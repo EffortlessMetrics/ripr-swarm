@@ -6242,21 +6242,24 @@ every unmet condition keeps the earlier reading, `exposed` included. Tests are
 not read: the proof is about the owner alone.
 
 1. The guard is a direct statement of the body, has no `else`, holds only
-   `return Err(X);`, and is the file's only change outside a top-level inline
-   `mod` (a test module): a diff that also edits the converter, the helper or
-   the rest of the owner is credited by those edits' own findings.
+   `return Err(X);`, and is the file's only change outside the braces of a
+   top-level inline `mod` (usually a test module): a diff that also edits the
+   converter, the helper or the rest of the owner is credited by those edits'
+   own findings. The line of the module's opening brace counts as outside.
 2. The condition is `p == "lit"` (either side) or `p.is_empty()`, where `p` is
    the owner's only parameter, a shared `&str` that no binding in the body rebinds.
    The literal has no escape and no prefix. A `String` is not read, since a
    trait method named `parse` on it would win over `str::parse`.
-3. `X` is a declared variant of a workspace enum, bare or over literals.
+3. `X` is a declared variant of a workspace enum that the owner's file names,
+   bare or over literals (`Self::Variant` is not read).
    Equal tokens then spell equal values, with whitespace inside a literal
    counted. An associated function or constant (`String::from(..)`,
    `E::next()`) is not read, since equal tokens need not give equal values.
 4. Every other statement is `let name = text;` or `let name = text.trim();`,
    and the body ends in one tail. The body holds no attribute.
 5. The tail is `text.parse()` followed by `.map_err(|_| X)`, `.map_err(f)` or
-   `.or_else(|_| Err(X))`; a `match` on `text.parse()` whose every arm that is
+   `.or_else(|_| Err(X))` (the `map_err` closure body is `X` itself, not a
+   block); a `match` on `text.parse()` whose every arm that is
    not `Ok(..)` alternatives only gives `Err(X)` and has no arm guard; or a
    call `h(text)` of a helper of this shape. `f` holds only `X`.
 6. `f` or `h` is read only when the name has exactly one `fn` definition
@@ -6268,12 +6271,15 @@ not read: the proof is about the owner alone.
    `extern crate`, item macro call or `macro_rules!`, and nothing in it defines, binds
    or imports `Ok`, `Err`, `Result`, `str` or an integer type name (a `fn`,
    `struct`, `enum`, `type`, generic parameter or `use` of that name counts).
-   No source file of the workspace holds an `include!`, which could place the
-   file inside a module that rebinds one. Those names then mean what they
+   No source file the run indexes (in the draft and fast modes, the changed
+   packages and their dependents) holds the text `include!`, which could
+   place the file inside a module that rebinds one; a generated-code
+   `include!` therefore also turns the reading off. Those names then mean what they
    usually mean. One limit is accepted: a derive or attribute macro on another
    item that expands to such a definition is not seen.
 8. The parsed type is an integer read from a turbofish, or from the
-   `Result<T, _>` return when the value reaches it unconverted: directly, or
+   `Result<T, _>` return (spelled `Result<`, not by a path) when the value
+   reaches it unconverted: directly, or
    through a `match` whose every `Ok` arm is `Ok(name) => Ok(name)` with at
    least one such arm (a literal pattern such as `Ok(0) => Ok(0)` leaves the
    type open). The literal certainly fails to parse as it:

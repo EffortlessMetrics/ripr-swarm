@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 struct Case {
     name: &'static str,
-    /// A whole-file hunk that only adds lines.
+    /// A whole-file hunk.
     hunk: &'static str,
     /// `tests/t.rs`.
     test: &'static str,
@@ -40,6 +40,7 @@ fn predicate_classes(case: &Case) -> Result<Vec<ExposureClass>, String> {
         .hunk
         .lines()
         .skip(1)
+        .filter(|line| !line.starts_with('-'))
         .map(|line| format!("{}\n", line.get(1..).unwrap_or_default()))
         .collect();
     let patch = format!(
@@ -115,6 +116,21 @@ fn a_guard_the_failed_parse_already_answers_is_not_exposed() -> Result<(), Strin
             predicate_classes(case)?,
             [ExposureClass::WeaklyExposed],
             "{}",
+            case.name
+        );
+    }
+    Ok(())
+}
+
+/// The guard changes no result, but something the rule does not read could:
+/// it stands aside and the earlier reading stays.
+#[test]
+fn a_guard_beside_something_unread_keeps_its_reading() -> Result<(), String> {
+    for case in STANDS_ASIDE {
+        let classes = predicate_classes(case)?;
+        assert!(
+            classes.iter().all(|class| *class == ExposureClass::Exposed),
+            "{}: {classes:?}",
             case.name
         );
     }
@@ -488,9 +504,38 @@ fn t1() {
 }
 "#,
     },
+    Case {
+        name: "test_added_in_an_inline_module",
+        hunk: r#"@@ -1,12 +1,17 @@
+ #[derive(Debug, PartialEq, Clone)]
+ pub enum E { Invalid(usize), Other }
+ 
+ pub fn parse(s: &str) -> Result<u32, E> {
++    if s == "-1" {
++        return Err(E::Invalid(0));
++    }
+     s.parse().map_err(|_| E::Invalid(0))
+ }
+ 
+ #[cfg(test)]
+ mod tests {
+     #[test]
+     fn old() {}
++    #[test]
++    fn new() {}
+ }
+"#,
+        test: r#"use added_guard::*;
+
+#[test]
+fn t0() {
+    assert_eq!(parse("-1"), Err(E::Invalid(0)));
+}
+"#,
+    },
 ];
 
-/// Each test fails without its added guard.
+/// Each test's result differs with and without its added guard.
 const OTHER_VALUE: &[Case] = &[
     Case {
         name: "two_str_guards",
@@ -1642,6 +1687,84 @@ fn t0() {
 +        return Err(E::Invalid(0));
 +    }
      s.parse().map_err(conv)
+ }
+"#,
+        test: r#"use added_guard::*;
+
+#[test]
+fn t0() {
+    assert_eq!(parse("-1"), Err(E::Invalid(0)));
+}
+"#,
+    },
+];
+
+/// Each test passes with and without its added guard, read on the head.
+const STANDS_ASIDE: &[Case] = &[
+    Case {
+        name: "converter_edited_in_the_same_diff",
+        hunk: r#"@@ -1,9 +1,12 @@
+ #[derive(Debug, PartialEq, Clone)]
+ pub enum E { Invalid(usize), Other }
+ 
+ fn conv(_e: std::num::ParseIntError) -> E {
+-    E::Other
++    E::Invalid(0)
+ }
+ pub fn parse(s: &str) -> Result<u32, E> {
++    if s == "-1" {
++        return Err(E::Invalid(0));
++    }
+     s.parse().map_err(conv)
+ }
+"#,
+        test: r#"use added_guard::*;
+
+#[test]
+fn t0() {
+    assert_eq!(parse("-1"), Err(E::Invalid(0)));
+}
+"#,
+    },
+    Case {
+        name: "line_removed_just_above_an_inline_module",
+        hunk: r#"@@ -1,10 +1,12 @@
+ #[derive(Debug, PartialEq, Clone)]
+ pub enum E { Invalid(usize), Other }
+-pub const LIMIT: usize = 3;
+ mod extra {
+     pub fn id(x: usize) -> usize { x }
+ }
+ 
+ pub fn parse(s: &str) -> Result<u32, E> {
++    if s == "-1" {
++        return Err(E::Invalid(0));
++    }
+     s.parse().map_err(|_| E::Invalid(0))
+ }
+"#,
+        test: r#"use added_guard::*;
+
+#[test]
+fn t0() {
+    assert_eq!(parse("-1"), Err(E::Invalid(0)));
+}
+"#,
+    },
+    Case {
+        name: "include_in_a_module_of_the_file",
+        hunk: r#"@@ -1,9 +1,12 @@
+ #[derive(Debug, PartialEq, Clone)]
+ pub enum E { Invalid(usize), Other }
+ mod extra {
+     include!("extra.rs");
+ }
+ 
+ pub fn parse(s: &str) -> Result<u32, E> {
++    if s == "-1" {
++        return Err(E::Invalid(0));
++    }
+     s.parse().map_err(|_| E::Invalid(0))
  }
 "#,
         test: r#"use added_guard::*;

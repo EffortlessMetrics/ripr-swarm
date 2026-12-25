@@ -167,8 +167,9 @@ fn parse_already_gives(
     };
     parse_target(&guard.owner, Some(guard.position), &error, owner, index)
         .is_some_and(|target| certainly_fails(&input, &target))
-        // An `include!` may place the owner's file inside a module that
-        // rebinds a relied-on name; which file it names is not read.
+        // An `include!` in an indexed file may place the owner's file inside
+        // a module that rebinds a relied-on name; which file it names is
+        // not read.
         && !index
             .files()
             .values()

@@ -3,6 +3,7 @@
 id = "RIPR-SPEC-0197"
 tests = [
   "crates/ripr/tests/added_guard_rest_value.rs::a_condition_ending_in_a_multibyte_character_is_still_analyzed",
+  "crates/ripr/tests/added_guard_rest_value.rs::a_guard_beside_something_unread_keeps_its_reading",
   "crates/ripr/tests/added_guard_rest_value.rs::a_guard_the_asserted_input_can_tell_apart_stays_exposed",
   "crates/ripr/tests/added_guard_rest_value.rs::a_guard_the_failed_parse_already_answers_is_not_exposed",
 ]
