@@ -431,7 +431,35 @@ fn extract_tests_expanding_suite_factories(
             .into_iter()
             .collect::<Vec<_>>()
             .into();
-        let shared_imports: Shared<TypeScriptImport> = imports.clone().into();
+        // A `let` that only ever loads one module's export is that import,
+        // not a binding that hides it (#21253).
+        let loaded = if source.contains("import(") {
+            super::hook_import::hook_assigned_imports(&ret.program.body)
+        } else {
+            Vec::new()
+        };
+        if !loaded.is_empty() {
+            let is_loaded = |binding: &TypeScriptScopeBinding| {
+                loaded.iter().any(|import| import.local == binding.name)
+            };
+            for test in &mut tests {
+                if test.scope_bindings.iter().any(is_loaded) {
+                    let kept: Vec<TypeScriptScopeBinding> = test
+                        .scope_bindings
+                        .iter()
+                        .filter(|binding| !is_loaded(binding))
+                        .cloned()
+                        .collect();
+                    test.scope_bindings = kept.into();
+                }
+            }
+        }
+        let shared_imports: Shared<TypeScriptImport> = imports
+            .iter()
+            .cloned()
+            .chain(loaded)
+            .collect::<Vec<_>>()
+            .into();
         let type_only_import_locals = type_only_import_names(&ret.program.body);
         for test in &mut tests {
             test.type_only_import_locals = type_only_import_locals.clone();
@@ -2339,11 +2367,13 @@ fn collect_hook_assignment(
         }
         _ => {}
     }
-    let mut strings = StringLiteralSpans::default();
-    oxc_ast_visit::Visit::visit_statement(&mut strings, stmt);
-    for name in assigned_names_outside_strings(source, stmt.span(), &strings) {
-        out.push((name, ScopeValue::Other));
-    }
+    // From the tree, not the text: `try { const { cart: other } = load(); }`
+    // declares names and writes none (#21253).
+    let mut written: Vec<String> = super::owners::identifier_writes(std::slice::from_ref(stmt))
+        .into_iter()
+        .collect();
+    written.sort();
+    out.extend(written.into_iter().map(|name| (name, ScopeValue::Other)));
 }
 
 /// The writes a call statement with callback arguments makes to names outside
