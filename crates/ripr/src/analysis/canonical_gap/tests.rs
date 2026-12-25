@@ -492,3 +492,105 @@ fn strongly_gripped_seams_do_not_get_canonical_gap_identities() {
     assert!(canonical_gap_identity(&entry).is_none());
     assert!(canonical_gap_identities(&[entry]).is_empty());
 }
+
+fn error_return_seam(kind: SeamKind, line: usize, expression: &str) -> ClassifiedSeam {
+    let mut entry =
+        classified_gap_with_expression("src/pricing.rs::pricing::parse", line, expression, "x");
+    let required = match kind {
+        SeamKind::ErrorVariant => RequiredDiscriminator::ErrorVariant {
+            variant: "E::Empty".to_string(),
+        },
+        _ => RequiredDiscriminator::ReturnValue {
+            description: expression.to_string(),
+        },
+    };
+    entry.seam = RepoSeam::new(
+        "src/pricing.rs",
+        "src/pricing.rs::pricing::parse",
+        kind,
+        line * 10,
+        line,
+        expression,
+        required,
+        ExpectedSink::ReturnValue,
+    );
+    entry.evidence.seam_id = entry.seam.id().clone();
+    entry
+}
+
+fn error_path_id(prefix: &str, entry: &ClassifiedSeam, expression: &str) -> String {
+    crate::analysis::fingerprint_probe_id(
+        prefix,
+        &crate::analysis::sanitize_path(entry.seam.file()),
+        "error_path",
+        entry.seam.owner(),
+        &crate::analysis::normalize_rust_expression(expression),
+        1,
+    )
+    .0
+}
+
+/// #20497: `ripr check` mints the error-path probe on `return Err(..)` from
+/// the statement; the `error_variant` seam holds only the operand.
+#[test]
+fn error_path_probe_on_a_return_statement_names_its_error_variant_seam() {
+    let variant = error_return_seam(SeamKind::ErrorVariant, 16, "Err(E::Empty)");
+    let statement = error_return_seam(SeamKind::ReturnValue, 16, "return Err(E::Empty)");
+    let seams = [statement.clone(), variant.clone()];
+    let printed = error_path_id("probe", &variant, "return Err(E::Empty)");
+    let operand_form = error_path_id("probe", &variant, "Err(E::Empty)");
+    assert_ne!(printed, operand_form);
+
+    assert!(probe_id_names_seam(&printed, &variant, &seams));
+    assert!(!probe_id_names_seam(&printed, &statement, &seams));
+    // Check prints the operand form when the `return` sits in a closure, and
+    // the inventory does not say whether this one does.
+    assert!(probe_id_names_seam(&operand_form, &variant, &seams));
+    assert!(!probe_id_names_seam(&operand_form, &statement, &seams));
+
+    // Without the statement sibling on its line (a tail `Err(..)`), the
+    // seam's own text stands, as before.
+    for siblings in [
+        vec![variant.clone()],
+        vec![
+            error_return_seam(SeamKind::ReturnValue, 17, "return Err(E::Empty)"),
+            variant.clone(),
+        ],
+        vec![
+            error_return_seam(SeamKind::ReturnValue, 16, "return Err(E::Odd)"),
+            variant.clone(),
+        ],
+    ] {
+        assert!(probe_id_names_seam(&operand_form, &variant, &siblings));
+        assert!(!probe_id_names_seam(&printed, &variant, &siblings));
+    }
+
+    // The repo producer mints from the seam itself: unchanged.
+    let repo_operand = error_path_id("repo-probe", &variant, "Err(E::Empty)");
+    let repo_statement = error_path_id("repo-probe", &variant, "return Err(E::Empty)");
+    assert!(probe_id_names_seam(&repo_operand, &variant, &seams));
+    assert!(!probe_id_names_seam(&repo_statement, &variant, &seams));
+}
+
+/// Beside a tail `Err(..)` of the same variant, the statement ID names the
+/// returned seam alone. The operand ID is what check prints for the tail and
+/// for a `return` inside a closure, so it names both and the caller refuses it
+/// as ambiguous: picking the tail could start work on a line nobody changed.
+#[test]
+fn an_operand_id_shared_by_a_return_and_a_tail_stays_ambiguous() {
+    let returned = error_return_seam(SeamKind::ErrorVariant, 16, "Err(E::Empty)");
+    let statement = error_return_seam(SeamKind::ReturnValue, 16, "return Err(E::Empty)");
+    let tail = error_return_seam(SeamKind::ErrorVariant, 20, "Err(E::Empty)");
+    let seams = [statement, returned.clone(), tail.clone()];
+    let printed_return = error_path_id("probe", &returned, "return Err(E::Empty)");
+    let printed_tail = error_path_id("probe", &tail, "Err(E::Empty)");
+    let named = |id: &str| -> Vec<usize> {
+        seams
+            .iter()
+            .filter(|entry| probe_id_names_seam(id, entry, &seams))
+            .map(|entry| entry.seam.display_line())
+            .collect()
+    };
+    assert_eq!(named(&printed_return), vec![16]);
+    assert_eq!(named(&printed_tail), vec![16, 20]);
+}
