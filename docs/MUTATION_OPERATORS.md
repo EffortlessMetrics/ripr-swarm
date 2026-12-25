@@ -153,11 +153,14 @@ pin there still reads `weakly_exposed` (#14816).
 the result of the function that reads it, as long as no test asserts on the
 constant itself
 ([#12950](https://github.com/EffortlessMetrics/ripr-swarm/issues/12950)). A
-numeric constant imported from another module reads `no_static_path`. A string
-constant can read `exposed`, for example when it sits in the same file as a
-function that returns it directly and a bare `assert` compares the call with a
-literal; the same pin through `self.assertEqual` or a local variable stays
-`static_unknown`. A deleted call statement and a body replaced with `None` stay
+numeric constant imported from another module reads `no_static_path`.
+A constant can read `exposed` when it sits in the same file as a function that
+returns it directly, and a bare `assert` compares the call with a literal. A
+number can also be returned in a sum or product (`return a + LIMIT`), and its
+literal must be the result before the change. The same pin
+through `self.assertEqual` or a local variable stays `static_unknown`, and so
+does a constant read in a condition, in `min(...)`, or through a local before the
+return. A deleted call statement and a body replaced with `None` stay
 `weakly_exposed` even under a test that pins them.
 
 **TypeScript.** A changed module constant read by a function in the same file

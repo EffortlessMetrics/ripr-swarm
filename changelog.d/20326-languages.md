@@ -8,4 +8,5 @@
   `rust_ungripped_ts_missing_external_oracle` state (#20326)
 - The mutation-operator matrix matches current TypeScript results for
   default-parameter and module-constant changes, and says how results differ
-  for imported constants and narrower test shapes (#20326)
+  for imported constants and narrower test shapes. Its Python note says which
+  return and assertion shapes let a module constant read `exposed` (#20326)
