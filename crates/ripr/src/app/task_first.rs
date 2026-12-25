@@ -2836,6 +2836,31 @@ pub(crate) fn count_gripped_seams_check_reads_open(
     )
 }
 
+/// How many seams pilot withholds on the change (`withheld_on_change`) the
+/// default `ripr check` reads as a gap (#16230): a finding on that seam that
+/// is neither `exposed` nor unreached or limited. Check's Start here can then
+/// name a spot pilot's ranking never lists. `findings` is the one check run
+/// the caller already made for the change.
+pub(crate) fn count_withheld_seams_check_reads_as_gap(
+    classified: &[crate::analysis::ClassifiedSeam],
+    withheld_on_change: impl Fn(&crate::analysis::ClassifiedSeam) -> bool,
+    findings: &[crate::domain::Finding],
+) -> usize {
+    classified
+        .iter()
+        .filter(|entry| withheld_on_change(entry))
+        .filter(|entry| {
+            findings.iter().any(|finding| {
+                finding.class != crate::domain::ExposureClass::Exposed
+                    && !super::gap_bound_repair::finding_reads_unreached_or_limited(finding)
+                    && super::repair_card_handoff::finding_names_seam_by_location(
+                        finding, entry, classified,
+                    )
+            })
+        })
+        .count()
+}
+
 /// An exact seam start still needs the same no-path veto as the editor and
 /// MCP when the current change binds an unreached finding to it.
 pub(crate) fn changed_seam_no_path_start_refusal(
