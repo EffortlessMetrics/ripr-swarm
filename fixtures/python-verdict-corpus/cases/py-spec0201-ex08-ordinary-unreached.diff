@@ -1,0 +1,9 @@
+diff --git a/mapping.py b/mapping.py
+--- a/mapping.py
++++ b/mapping.py
+@@ -10,4 +10,4 @@
+ 
+ 
+ def plain_helper(value):
+-    return value + 3
++    return value + 4
