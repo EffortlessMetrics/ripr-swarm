@@ -283,6 +283,15 @@ pub(crate) fn ts_returned_literal_already_expected(
             .iter()
             .all(|file| owner_named_only_in_checks(file, owner, root))
         && no_other_source_names_owner(owner, &accounted, sources)
+        && accounted.iter().all(|file| {
+            super::imported_recorders::imports_no_recorder(
+                &file.test.file,
+                sources,
+                alias_map,
+                root,
+                may_record_a_read,
+            )
+        })
         && !super::discovery::workspace_may_hold_component_sources(root)
 }
 
@@ -758,6 +767,56 @@ fn defines_a_read(source: &str, code: &str) -> bool {
                 .count();
             quotes_the_name(source, method)
                 || super::classifier::word_occurrences(code, method) > member_reads
+        })
+}
+
+/// Whether an imported file may hold an object that records what is read from
+/// it, or replace a read. Production code spells `Object.prototype` and calls
+/// `.valueOf()` without doing either, so only a write to a prototype and a
+/// `valueOf` it defines count here.
+fn may_record_a_read(source: &str, code: &str) -> bool {
+    let packed: String = code
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    let unread = packed.replace(".valueof(", "(");
+    REPLACING_WORDS.iter().any(|word| unread.contains(word))
+        || writes_a_prototype(&packed)
+        || ["['prototype']", "[\"prototype\"]", "[`prototype`]"]
+            .iter()
+            .any(|quoted| source.contains(quoted))
+        || replaces_a_static_read(code)
+        || defines_a_read(source, code)
+}
+
+/// Whether `packed` (lower case, no white space) writes to a prototype:
+/// `X.prototype.y = ..`, `X.prototype[..]`, `assign(X.prototype, ..)`,
+/// `Object.setPrototypeOf(..)`. A local that is only named `prototype` is not
+/// one.
+fn writes_a_prototype(packed: &str) -> bool {
+    packed.contains("setprototypeof")
+        || packed.match_indices("prototype").any(|(at, word)| {
+            let Some(after) = packed.get(at + word.len()..) else {
+                return true;
+            };
+            let member = after
+                .strip_prefix('.')
+                .map_or(after, |rest| rest.trim_start_matches(is_word));
+            after.starts_with('[')
+                || (member.starts_with('=')
+                    && !member.starts_with("==")
+                    && (after.starts_with('.')
+                        || packed.get(..at).is_none_or(|before| before.ends_with('.'))))
+                || (after.starts_with(',')
+                    && packed.get(..at).is_some_and(|before| {
+                        before
+                            .rsplit(['(', ';', '{', '}'])
+                            .nth(1)
+                            .is_some_and(|call| {
+                                call.ends_with("assign") || call.ends_with("defineproperties")
+                            })
+                    }))
         })
 }
 

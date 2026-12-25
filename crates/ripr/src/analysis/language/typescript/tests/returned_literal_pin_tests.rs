@@ -1336,3 +1336,150 @@ fn a_relaxed_clause_a_check_may_tell_keeps_its_verdict() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// A helper file that hands the test an object recording what is read from it
+/// lets a second check notice an edit that returns the same value.
+#[test]
+fn an_imported_file_that_may_record_the_read_keeps_exposed() -> Result<(), String> {
+    const OLD: &str = "  return value.a === 1 && value.b === 2;";
+    const OR: &str = "  return value.a === 1 || value.b === 2;";
+    let source = |line: &str| {
+        format!(
+            "// A pair.\n// Both parts count.\n\nexport function isScript(value: any): boolean {{\n{line}\n}}\n"
+        )
+    };
+    let getter = "export const log: number[] = [];\nexport const tracked = { a: 1, get b() { log.push(1); return 2; } };\n";
+    let has = "export const log: string[] = [];\nexport const tracked = { has(key: string) { log.push(key); return true; } };\n";
+    let plain = "export const log: number[] = [1];\nexport const tracked = { a: 1, b: 2 };\n";
+    let reads_prototype = "export type Names = keyof typeof globalThis;\nexport const log: number[] = [1];\nconst base = { a: 1, b: 2 };\nconst prototype = Object.getPrototypeOf(base);\nexport const tracked = prototype === Object.prototype ? base : prototype;\n";
+    let writes = "export const log: number[] = [1];\nclass Pair {}\nPair.prototype.a = 1;\nexport const tracked = new Pair();\n";
+    let global = "export const log: number[] = [1];\nglobalThis.Object = { keys: () => [] } as any;\nexport const tracked = { a: 1, b: 2 };\n";
+    let writes_quoted = "export const log: number[] = [1];\nclass Pair {}\nPair['prototype'].a = 1;\nexport const tracked = new Pair();\n";
+    let test = |from: &str| {
+        format!(
+            "import {{ expect, it }} from 'vitest';\nimport {{ isScript }} from '../src/script';\nimport {{ tracked, log }} from '{from}';\n\nit('reads both', () => {{\n  expect(isScript(tracked)).toBe(true);\n  expect(log).toHaveLength(1);\n}});\n"
+        )
+    };
+    let barrel = "export { tracked, log } from './recorder';\n";
+    let star = "export * from './other';\nexport * from './recorder';\n";
+    let wrapper = "import { tracked as inner } from './recorder';\nexport { log } from './recorder';\nexport const tracked = inner;\n";
+    let other = "import { tracked } from './recorder';\n\nexport class Url {\n  get host() {\n    return tracked.a;\n  }\n}\n";
+    for (label, from, files, new, class) in [
+        (
+            "recorder-getter",
+            "./helpers",
+            vec![("tests/helpers.ts", getter)],
+            OR,
+            ExposureClass::Exposed,
+        ),
+        (
+            "recorder-barrel",
+            "./helpers",
+            vec![
+                ("tests/helpers/index.ts", barrel),
+                ("tests/helpers/recorder.ts", getter),
+            ],
+            OR,
+            ExposureClass::Exposed,
+        ),
+        (
+            "recorder-star",
+            "./helpers",
+            vec![
+                ("tests/helpers/index.ts", star),
+                ("tests/helpers/other.ts", other),
+                ("tests/helpers/recorder.ts", getter),
+            ],
+            OR,
+            ExposureClass::Exposed,
+        ),
+        (
+            "recorder-second-hop",
+            "./helpers",
+            vec![("tests/helpers.ts", wrapper), ("tests/recorder.ts", getter)],
+            OR,
+            ExposureClass::Exposed,
+        ),
+        (
+            "recorder-missing",
+            "./gone",
+            vec![("tests/helpers.ts", plain)],
+            OR,
+            ExposureClass::Exposed,
+        ),
+        (
+            "recorder-prototype",
+            "./helpers",
+            vec![("tests/helpers.ts", writes)],
+            OR,
+            ExposureClass::Exposed,
+        ),
+        (
+            "recorder-prototype-quoted",
+            "./helpers",
+            vec![("tests/helpers.ts", writes_quoted)],
+            OR,
+            ExposureClass::Exposed,
+        ),
+        // Controls: a plain object, a local only named `prototype`
+        // beside a type over `globalThis`, and a getter in a file the barrel only
+        // happens to export as well, which itself uses the name.
+        (
+            "recorder-plain",
+            "./helpers",
+            vec![("tests/helpers.ts", plain)],
+            OR,
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "recorder-global",
+            "./helpers",
+            vec![("tests/helpers.ts", global)],
+            OR,
+            ExposureClass::Exposed,
+        ),
+        (
+            "recorder-prototype-local",
+            "./helpers",
+            vec![("tests/helpers.ts", reads_prototype)],
+            OR,
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "recorder-elsewhere",
+            "./helpers",
+            vec![
+                ("tests/helpers/index.ts", star),
+                ("tests/helpers/other.ts", other),
+                ("tests/helpers/recorder.ts", plain),
+            ],
+            OR,
+            ExposureClass::WeaklyExposed,
+        ),
+    ] {
+        let finding = finding_beside(
+            label,
+            &source(new),
+            &test(from),
+            vec![one_line(5, OLD, new)],
+            &files,
+        )?;
+        assert_eq!(finding.class, class, "{label}: {:?}", finding.missing);
+    }
+    // The edit to a literal reads the same way.
+    let old = "  return value.has('a');";
+    let finding = finding_beside(
+        "recorder-literal",
+        &source("  return true;"),
+        &test("./helpers"),
+        vec![one_line(5, old, "  return true;")],
+        &[("tests/helpers.ts", has)],
+    )?;
+    assert_eq!(
+        finding.class,
+        ExposureClass::Exposed,
+        "{:?}",
+        finding.missing
+    );
+    Ok(())
+}

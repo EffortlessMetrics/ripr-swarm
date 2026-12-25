@@ -173,6 +173,7 @@ mod hook_require;
 #[cfg(test)]
 mod identifier_write_scale_tests;
 mod ignored_emit;
+mod imported_recorders;
 mod infection_shape;
 #[cfg(test)]
 mod infection_shape_tests;

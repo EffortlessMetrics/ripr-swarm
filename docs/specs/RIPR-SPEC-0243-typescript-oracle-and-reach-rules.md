@@ -5790,6 +5790,14 @@ keys); do not take the next number.
     object literal, defines a getter or its own version of one of
     those methods, spells a `\u` escape, loads a module outside its
     import lines (`importActual` included), or uses a namespace object other than as `S.member`;
+  - a workspace file that supplies a name the related test's file imports,
+    through any re-export and with that file's own imports, when it does the
+    same: an exported object whose getter counts its reads lets a second check
+    notice the edit. Such a file may spell `prototype` and call `.valueOf()`,
+    but not write to a prototype. A file that is missing, does not parse,
+    computes the path of a module it loads, or is the 65th read refuses too. A
+    file a barrel only happens to export as well does not count, and neither a
+    package nor a setup file named in the runner's configuration is read;
   - a non-direct relation, a truthiness or other non-exact assertion, a
     negated, dynamic, mock or error expected side, a member or transform of
     the result, and any assertion expecting another value (`0` and `-0` are
@@ -5847,6 +5855,7 @@ keys); do not take the next number.
   `a_call_that_may_do_more_than_read_keeps_exposed`,
   `a_called_function_the_diff_changes_keeps_exposed`,
   `a_test_file_that_may_watch_the_call_keeps_exposed`,
+  `an_imported_file_that_may_record_the_read_keeps_exposed`,
   `a_module_named_after_its_export_is_read_through_the_barrel`,
   `an_edited_clause_settles_the_result_it_cannot_change`,
   `a_relaxed_clause_no_check_can_tell_is_not_exposed` and
@@ -6243,8 +6252,9 @@ keys); do not take the next number.
   values; `classify_resolved_owner` in `classifier.rs` withholds
   `observation_confirmed` when every one of them already expects the literal.
   `pure_reads.rs` beside it decides whether an expression, and every function
-  it calls, only computes a value, and `returned_clause_guard.rs` works out
-  the result a changed condition keeps.
+  it calls, only computes a value, `returned_clause_guard.rs` works out the
+  result a changed condition keeps, and `imported_recorders.rs` reads the
+  files a related test imports from.
 - #17759: `crates/ripr/src/analysis/language/typescript/collapsed_ternary_guard.rs`
   reads the collapsed conditional; `ts_return_change_witnessed` and
   `ts_collapsed_arm_witnessed` in `classifier.rs` evaluate observed literal

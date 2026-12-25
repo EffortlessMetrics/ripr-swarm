@@ -589,7 +589,8 @@ impl<'a> Visit<'a> for Bindings {
 
 /// `true` when the file may give a [`STATIC_READS`] call another meaning:
 /// `Object.keys = ..`, `Object['keys'] = ..`, `Object.assign(Object, ..)`,
-/// `Reflect.set(Object, ..)`, or a write through the global object.
+/// `Reflect.set(Object, ..)`, or a write through the global object. A bare
+/// `typeof globalThis`, as in `keyof typeof globalThis`, writes nothing.
 pub(super) fn replaces_a_static_read(code: &str) -> bool {
     let packed: String = code.chars().filter(|c| !c.is_whitespace()).collect();
     STATIC_READS.iter().any(|path| {
@@ -603,7 +604,14 @@ pub(super) fn replaces_a_static_read(code: &str) -> bool {
             })
         }) || text_after_mentions(&packed, global).any(|rest| rest.starts_with('['))
             || packed.contains(&format!("assign({global},"))
-    }) || ["globalThis", "global.", "window.", "Reflect."]
+    }) || ["global.", "window.", "Reflect."]
         .iter()
         .any(|word| packed.contains(word))
+        || packed.match_indices("globalThis").any(|(at, word)| {
+            let named_only = packed.get(..at).is_some_and(|b| b.ends_with("typeof"))
+                && packed
+                    .get(at + word.len()..)
+                    .is_some_and(|rest| !rest.starts_with(['.', '[']));
+            !named_only
+        })
 }
