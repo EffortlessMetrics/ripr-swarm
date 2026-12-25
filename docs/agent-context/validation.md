@@ -188,8 +188,10 @@ first, then the lib-test unit in four passes of about 10 to 10.6 GB that
 each hold a quarter of the gated test areas. Together the passes lint every
 file. A `dead_code`, `unused_imports` or `unused_macros` finding is set
 aside only when another pass that compiled the file shows the item in use;
-one the single-unit lint would report, or one that cannot be settled, fails
-the run. Set `RIPR_PRECOMMIT_WHOLE_CLIPPY=1` to run
+one the single-unit lint would report is meant to fail the run, and one that
+cannot be settled fails it. This is a local check with the limits listed in
+RIPR-SPEC-0280 Rule 10; hosted qualification lints the whole unit and
+decides. Set `RIPR_PRECOMMIT_WHOLE_CLIPPY=1` to run
 the single call instead (it needs the swap file below).
 
 ### Lib unit tests on a small host

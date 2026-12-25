@@ -22,8 +22,9 @@
 //! file shows the place in use: it stays silent about it and flags nothing
 //! that holds it (rustc reports an unused item once and says nothing about
 //! its fields, variants, trait items or nested items). A finding on an item
-//! declared inside a body always stays, and code a macro made counts only
-//! for passes that hold the macro call. A finding this rule cannot settle
+//! declared inside a body, made by a macro call inside a body, or below a
+//! `_`-named owner always stays, and code a macro made counts only for
+//! passes that hold the macro call. A finding this rule cannot settle
 //! fails the run. Any other failure of any pass fails the run, as does
 //! anything this module cannot read with certainty, including a pass whose
 //! compiler was stopped early.
@@ -276,9 +277,9 @@ struct UsageFinding {
     /// struct of a flagged field, the enum of a variant, the `impl` header of
     /// a method. They name the item whose own finding would hide this one.
     context: Vec<(Range, String)>,
-    /// The files of the macro calls that made the flagged code, when it comes
-    /// from a macro. A pass that does not hold them never made the code.
-    call_sites: Vec<String>,
+    /// The macro calls that made the flagged code, when it comes from a
+    /// macro. A pass that does not hold their files never made the code.
+    call_sites: Vec<Range>,
     rendered: String,
 }
 
@@ -318,16 +319,16 @@ fn normal_name(name: &str) -> String {
     parts.join("/")
 }
 
-/// The files of the macro calls a span was expanded from, outermost last.
-fn call_site_files(span: &Value) -> Option<Vec<String>> {
-    let mut files = Vec::new();
+/// The macro calls a span was expanded from, outermost last.
+fn call_sites(span: &Value) -> Option<Vec<Range>> {
+    let mut calls = Vec::new();
     let mut expansion = &span["expansion"];
     while !expansion.is_null() {
         let call = &expansion["span"];
-        files.push(normal_name(call["file_name"].as_str()?));
+        calls.push(span_range(call)?);
         expansion = &call["expansion"];
     }
-    Some(files)
+    Some(calls)
 }
 
 fn span_range(span: &Value) -> Option<Range> {
@@ -444,7 +445,7 @@ pub(crate) fn pass_findings(output: &str) -> Result<PassFindings, String> {
         let places = spans
             .iter()
             .filter(|span| span["is_primary"] == true)
-            .map(|span| Some((span_range(span)?, span_text(span), call_site_files(span)?)))
+            .map(|span| Some((span_range(span)?, span_text(span), call_sites(span)?)))
             .collect::<Option<Vec<_>>>()
             .unwrap_or_default();
         let context = spans
@@ -521,9 +522,14 @@ fn item_extent(tree: &ra_ap_syntax::SyntaxNode, start: u64) -> Option<(u64, u64)
     ))
 }
 
-/// Whether the item that owns the name at `start` is declared inside a
-/// function, constant or closure body. `None` when the place cannot be found.
-fn declared_in_body(tree: &ra_ap_syntax::SyntaxNode, start: u64) -> Option<bool> {
+/// Whether the place at `start` is one rustc can stay silent about without
+/// marking anything this module reads: it sits inside a function, constant
+/// or closure body, below an item whose name starts with `_` (rustc reports
+/// neither such an item nor what it holds) or, for a macro call (`call`),
+/// inside another macro call's tokens. A flagged place of macro-made code
+/// lies in the macro's own definition tokens, which says nothing.
+/// `None` when the place cannot be found.
+fn silently_owned(tree: &ra_ap_syntax::SyntaxNode, start: u64, call: bool) -> Option<bool> {
     let offset = TextSize::from(u32::try_from(start).ok()?);
     if offset > tree.text_range().end() {
         return None;
@@ -533,8 +539,18 @@ fn declared_in_body(tree: &ra_ap_syntax::SyntaxNode, start: u64) -> Option<bool>
         matches!(
             node.kind(),
             SyntaxKind::BLOCK_EXPR | SyntaxKind::STMT_LIST | SyntaxKind::CLOSURE_EXPR
-        )
+        ) || (call && node.kind() == SyntaxKind::TOKEN_TREE)
+            || node.children().any(|child| {
+                child.kind() == SyntaxKind::NAME
+                    && child.text_range().start() != offset
+                    && child.text().to_string().starts_with('_')
+            })
     }))
+}
+
+fn has_underscore_word(text: &str) -> bool {
+    text.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .any(|word| word.len() > 1 && word.starts_with('_'))
 }
 
 /// Parsed source files, read once each through the caller's reader.
@@ -559,10 +575,10 @@ impl Sources<'_> {
         item_extent(self.tree(&range.file)?, range.start)
     }
 
-    /// Whether a finding's item is declared inside a body; unknown counts.
-    fn in_body(&mut self, range: &Range) -> bool {
+    /// Whether a place is silently owned ([`silently_owned`]); unknown counts.
+    fn silently_owned(&mut self, range: &Range, call: bool) -> bool {
         self.tree(&range.file)
-            .and_then(|tree| declared_in_body(tree, range.start))
+            .and_then(|tree| silently_owned(tree, range.start, call))
             .unwrap_or(true)
     }
 }
@@ -624,14 +640,28 @@ pub(crate) fn failing_findings(
             let compiles = |pass: &Pass| {
                 pass.compiled.as_ref().is_some_and(|files| {
                     files.contains(file)
-                        && finding.call_sites.iter().all(|site| files.contains(site))
+                        && finding
+                            .call_sites
+                            .iter()
+                            .all(|site| files.contains(&site.file))
                 })
             };
             // An item declared inside a body can be named only there, and
             // rustc stays silent about it wherever the body's owner is
             // unused or is a trait method of an unused type. A pass that
             // flags it has a live owner, so the whole unit flags it too.
-            let local = finding.lint == "dead_code" && sources.in_body(&finding.range);
+            // The same holds for code made by a macro call inside a body,
+            // and no silence settles a place below a `_`-named owner.
+            let local = finding.lint == "dead_code"
+                && (sources.silently_owned(&finding.range, false)
+                    || finding
+                        .call_sites
+                        .iter()
+                        .any(|site| sources.silently_owned(site, true))
+                    || finding
+                        .context
+                        .iter()
+                        .any(|(_, text)| has_underscore_word(text)));
             if !lists_known || !compiles(pass) || local {
                 failing.insert(finding.rendered.clone());
                 continue;
@@ -725,6 +755,16 @@ pub(crate) fn pass_start(target_dir: &Path) -> Result<SystemTime, String> {
         .map_err(|error| format!("{}: {error}", mark.display()))
 }
 
+/// The directory that holds the modules below the module file `file`,
+/// with a closing `/`: `a/` for `a/mod.rs`, `a/b/` for `a/b.rs`.
+fn module_dir(file: &str) -> String {
+    let stem = file.strip_suffix(".rs").unwrap_or(file);
+    match stem.strip_suffix("/mod") {
+        Some(dir) => format!("{dir}/"),
+        None => format!("{stem}/"),
+    }
+}
+
 fn fresh_dep_info(
     dir: &Path,
     since: SystemTime,
@@ -794,10 +834,24 @@ pub(crate) fn compiled_since(
             ));
         }
     };
+    // A dependency file also lists what the unit only read, such as an
+    // `include_str!` of a module file below a skipped gated file. So nothing
+    // in a skipped file's module directory counts as held either.
     let kept = plan.groups.get(group).map_or(&[][..], Vec::as_slice);
+    let skipped_dirs = plan
+        .gates
+        .iter()
+        .filter(|(_, area)| !kept.contains(area))
+        .map(|(file, _)| module_dir(file))
+        .collect::<Vec<_>>();
     Ok(sources
         .into_iter()
         .filter(|file| plan.gates.get(file).is_none_or(|area| kept.contains(area)))
+        .filter(|file| {
+            !skipped_dirs
+                .iter()
+                .any(|dir| file.starts_with(dir.as_str()))
+        })
         .collect())
 }
 
@@ -822,6 +876,11 @@ pub(crate) fn host_plan(root: &Path) -> Option<Plan> {
         eprintln!("precommit: linting the ripr lib tests as one unit ({reason})");
         None
     };
+    // The build script turns the same gates on from this variable and allows
+    // the three usage lints with them.
+    if std::env::var_os("RIPR_LIB_TEST_AREAS").is_some_and(|value| !value.is_empty()) {
+        return decline("RIPR_LIB_TEST_AREAS already selects lib test areas".to_string());
+    }
     let args = vec![
         "metadata".to_string(),
         "--manifest-path".to_string(),

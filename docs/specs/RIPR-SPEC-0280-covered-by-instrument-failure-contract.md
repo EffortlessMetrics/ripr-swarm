@@ -385,8 +385,10 @@ own diagnostic marks beside it, or an item an `impl` header beside it names;
 an extent that cannot be read counts as enclosing. A finding on an item
 declared inside a function, constant or closure body always stays: such an
 item can be used only there, and rustc is silent about it under an unused
-owner. Code a macro made counts only for the passes that hold the files of
-the macro calls that made it. File names are compared with `.` and `..`
+owner. So does a finding on code made by a macro call that sits inside a
+body or inside another macro call's tokens, and a finding below an item whose
+name starts with `_`, which rustc never reports. Code a macro made counts
+only for the passes that hold the files of the macro calls that made it. File names are compared with `.` and `..`
 resolved, because a `#[path]` keeps its spelling in diagnostics and
 dependency files. Each flagged place of a diagnostic is judged on its own,
 and the part of its range that no pass shows in use fails the run.
@@ -394,8 +396,9 @@ and the part of its range that no pass shows in use fails the run.
 Which files a pass held is the unit's dependency file, written after a mark
 file made when the pass started (in `debug/deps`, or
 `debug/build/ripr/<hash>/out` from Cargo 1.100), less the gated files of the
-areas the pass skips: rustc lists a file it opened and then left out by the
-file's own gate. On main `972b00d5` plus this rule, the four passes reported
+areas the pass skips and less everything in those files' module directories:
+rustc lists a file it opened and then left out by the file's own gate, and
+a file something only read with `include_str!`. On main `972b00d5` plus this rule, the four passes reported
 2,656 places for the three lints and none remained after judging, as the
 whole-unit lint is clean there.
 
@@ -412,7 +415,8 @@ file cannot be identified. The failure shows the findings that were read and
 names `RIPR_PRECOMMIT_WHOLE_CLIPPY`.
 
 Staging is not used, and the single `--all-targets` call runs as before,
-when `cargo metadata` cannot be read, when `CARGO_BUILD_TARGET` is set, when
+when `cargo metadata` cannot be read, when `CARGO_BUILD_TARGET` or
+`RIPR_LIB_TEST_AREAS` is set, when
 a file under `crates/ripr/src` sets `ripr_lib_test_skip` in any form other
 than the one-line file gate (it could leave a file out unseen), when
 `RIPR_PRECOMMIT_WHOLE_CLIPPY` is set to anything but `0`, when the `ripr`

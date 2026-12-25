@@ -130,6 +130,7 @@ fn pass(findings: Option<PassFindings>, compiled: &[&str]) -> Pass {
 
 const SHARED: &str = "crates/ripr/src/testing/helpers.rs";
 const GATED: &str = "crates/ripr/src/lsp/tests/open.rs";
+const BELOW: &str = "crates/ripr/src/lsp/tests/open/child.rs";
 
 #[test]
 fn staging_is_offered_only_for_the_target_shape_it_covers() {
@@ -420,7 +421,7 @@ fn a_finding_stays_when_the_other_pass_flags_an_enclosing_item() -> Result<(), S
 #[test]
 fn macro_made_code_counts_only_for_passes_that_hold_the_call() -> Result<(), String> {
     let (start, end) = place("fn later", "later");
-    let made = |call_file: &str| {
+    let made = |call_file: &str, call_start: u64| {
         serde_json::json!({
             "reason": "compiler-message",
             "message": {
@@ -429,7 +430,8 @@ fn macro_made_code_counts_only_for_passes_that_hold_the_call() -> Result<(), Str
                 "spans": [{
                     "file_name": SHARED, "byte_start": start, "byte_end": end, "is_primary": true,
                     "expansion": { "span": {
-                        "file_name": call_file, "byte_start": 1, "byte_end": 2, "expansion": null,
+                        "file_name": call_file, "byte_start": call_start, "byte_end": call_start + 2,
+                        "expansion": null,
                     } },
                 }],
             },
@@ -439,16 +441,25 @@ fn macro_made_code_counts_only_for_passes_that_hold_the_call() -> Result<(), Str
     // The call is in a gated file only the first pass holds: the second
     // pass never made the function, so its silence shows nothing.
     let gated_call = [
-        pass(failed(&[made(GATED)])?, &[SHARED, GATED]),
+        pass(failed(&[made(GATED, 0)])?, &[SHARED, GATED]),
         pass(None, &[SHARED]),
     ];
     assert_eq!(failing_findings(&gated_call), ["error: made by a macro"]);
     // Both passes hold the call: the silent one uses what the macro made.
+    let module_level = place("struct Wrap;", "struct").0;
     let shared_call = [
-        pass(failed(&[made(SHARED)])?, &[SHARED]),
+        pass(failed(&[made(SHARED, module_level)])?, &[SHARED]),
         pass(None, &[SHARED]),
     ];
     assert_eq!(failing_findings(&shared_call), Vec::<String>::new());
+    // The call sits inside a function body: what it made is local to that
+    // body, so the finding stays whatever the other pass says.
+    let in_body = place("fn inner() {}", "fn").0;
+    let body_call = [
+        pass(failed(&[made(SHARED, in_body)])?, &[SHARED]),
+        pass(None, &[SHARED]),
+    ];
+    assert_eq!(failing_findings(&body_call), ["error: made by a macro"]);
     Ok(())
 }
 
@@ -469,6 +480,49 @@ fn a_file_has_one_name_however_its_path_is_spelled() -> Result<(), String> {
     let read = failed(&[error_line(Some("unused_imports"), spelled, 5, 9, "unused")])?;
     // Only the first pass holds the gated file: its finding stays.
     let passes = [pass(read, &[SHARED, GATED]), pass(None, &[SHARED])];
+    assert_eq!(failing_findings(&passes).len(), 1);
+    Ok(())
+}
+
+/// rustc reports neither a `_`-named item nor what it holds, so no pass's
+/// silence shows a place below one in use.
+#[test]
+fn a_finding_below_an_underscore_owner_stays() -> Result<(), String> {
+    let text = "struct _Guard {\n    x: u8,\n}\nstruct Plain {\n    y: u8,\n}\n";
+    let field = |needle: &str, name: &str, owner: &str| {
+        let start = text.find(needle).map_or(u64::MAX - 1, |at| at as u64);
+        let owner_start = text.find(owner).map_or(u64::MAX - 1, |at| at as u64);
+        member_line(
+            name,
+            start,
+            start + 1,
+            (owner_start, owner_start + owner.len() as u64, owner),
+        )
+    };
+    let judge = |line: String| -> Result<Vec<String>, String> {
+        let passes = [pass(failed(&[line])?, &[SHARED]), pass(None, &[SHARED])];
+        Ok(super::failing_findings(&passes, &|_| {
+            Some(text.to_string())
+        }))
+    };
+    assert_eq!(judge(field("x: u8", "x", "_Guard"))?.len(), 1);
+    assert_eq!(judge(field("y: u8", "y", "Plain"))?, Vec::<String>::new());
+    Ok(())
+}
+
+/// One unknown file list settles nothing, even when another pass with a
+/// known list is silent.
+#[test]
+fn one_unknown_file_list_among_three_passes_keeps_the_finding() -> Result<(), String> {
+    let dead = error_line(Some("dead_code"), SHARED, 10, 20, "never used");
+    let passes = [
+        pass(failed(&[dead])?, &[SHARED]),
+        pass(None, &[SHARED]),
+        Pass {
+            findings: None,
+            compiled: None,
+        },
+    ];
     assert_eq!(failing_findings(&passes).len(), 1);
     Ok(())
 }
@@ -712,7 +766,7 @@ fn the_pass_file_list_is_the_fresh_dependency_file_less_skipped_gates() -> Resul
     write(
         &unit,
         "ripr-0f46.d",
-        &format!("crates/ripr/src/lib.rs {SHARED} {GATED}"),
+        &format!("crates/ripr/src/lib.rs {SHARED} {GATED} {BELOW}"),
     )?;
     // Another target of the package and another package do not count.
     write(&unit, "ripr-bbbb.d", "crates/ripr/src/main.rs")?;
@@ -724,6 +778,12 @@ fn the_pass_file_list_is_the_fresh_dependency_file_less_skipped_gates() -> Resul
     let skipped = compiled_since(&plan, 1, before)?;
     assert!(
         !skipped.contains(GATED) && skipped.contains(SHARED),
+        "{skipped:?}"
+    );
+    // A module file below the gated file is listed when something only
+    // reads it (`include_str!`): the skipping pass did not lint it.
+    assert!(
+        kept.contains(BELOW) && !skipped.contains(BELOW),
         "{skipped:?}"
     );
     // A file from before the pass started is not this pass's.
