@@ -11271,13 +11271,28 @@ pub(crate) fn classify_resolved_owner(
 ) -> Option<Finding> {
     // #17532: a module mock applies only to its own test file (and setup
     // files), so the `mocked_module` limit is file-scoped in `mock_scope`.
+    // #20478: a changed `throw` behind an unchanged one-line guard is read
+    // through the braced spelling of the same owner, by the same rules. The
+    // finding names the `throw` statement, as for that spelling.
+    // Only a lone replacement: with more edits the guard-entry rule drops
+    // earlier exits, and the braced reading would credit calls that leave.
+    let braced = context
+        .single_line_replacement
+        .then(|| {
+            super::one_line_guard_throw::braced_guard_throw(owner, line, line_text, old_line_text)
+        })
+        .flatten();
     super::mock_scope::classify_with_file_scoped_mocks(context, |context| {
         classify_resolved_owner_once(
             file,
             line,
-            line_text,
-            old_line_text,
-            owner,
+            braced
+                .as_ref()
+                .map_or(line_text, |view| view.statement.as_str()),
+            braced
+                .as_ref()
+                .map_or(old_line_text, |view| Some(view.old_statement.as_str())),
+            braced.as_ref().map_or(owner, |view| &view.owner),
             owners,
             context,
             all_tests,
@@ -11286,7 +11301,9 @@ pub(crate) fn classify_resolved_owner(
             reexport_index,
             alias_map,
             alias_unavailable,
-            ast_shape.clone(),
+            // The AST shape of the one line is the guard's; the statement's
+            // own text names its shape.
+            braced.as_ref().map_or_else(|| ast_shape.clone(), |_| None),
         )
     })
 }
@@ -13876,7 +13893,15 @@ fn classify_resolved_owner_once(
         && context
             .removed_throw_candidates
             .iter()
-            .all(|removed| old_line_text.is_some_and(|old| old.trim() == removed))
+            // A one-line guard's removed line is read as its `throw`
+            // statement (#20478), as `old_line_text` is then.
+            .all(|removed| {
+                old_line_text.is_some_and(|old| {
+                    old.trim() == removed
+                        || super::one_line_guard_throw::guarded_throw_statement(file, removed)
+                            == Some(old)
+                })
+            })
         // Only a test that calls the owner itself: through an exported
         // wrapper (`ModuleEntryCall`) the wrapper's own unchanged throws can
         // fire first with a message that contains the pinned one.

@@ -225,6 +225,7 @@ mod omitted_default_flow;
 #[cfg(test)]
 #[path = "tests/omitted_default_flow_tests.rs"]
 mod omitted_default_flow_tests;
+mod one_line_guard_throw;
 mod prototype_write_guard;
 pub(crate) use nested_owner_call::{NestedOwnerIdentity, nested_owner_call};
 mod oracle;

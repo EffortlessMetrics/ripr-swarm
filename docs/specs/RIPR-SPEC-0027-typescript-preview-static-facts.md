@@ -793,6 +793,19 @@ boundary without changing the guards (#4104 E):
   length, an asynchronous modifier, a spread or a computed cell gives no
   such credit. `crates/ripr/tests/typescript_inline_array_return.rs` checks
   the braced control and the guarded form.
+- **One-line guarded throw** (#20478): when a replacement line keeps an
+  `else`-less `if (<condition>)` byte for byte and changes only the `throw`
+  it runs (bare, or alone in a one-statement block), the line is classified as
+  the braced spelling of the same owner: family `error_path`, the same oracle,
+  payload, other-throw-site and guard-entry rules, and the finding names the
+  `throw` statement. Credit is never given by a rule of its own. The `if` must
+  be alone on its line in a function body or block of the owner, the diff must
+  replace that one line of the file, and the guard-entry rule must be able to
+  read the guard (it does not read non-ASCII owner source). An `else` on
+  either line, a brace-less parent, a `case` list, template or comment text, a
+  changed condition and a one-line `Promise.reject` arm keep their previous
+  reading. `crates/ripr/tests/typescript_inline_guard_throw.rs` compares both
+  spellings.
 - **Unreadable changed `if` withholds** (#10776): the dead-expectation check
   folds the two branch returns of the changed `if` and withholds a boundary
   witness whose numeric expectation equals neither. When the changed line is a

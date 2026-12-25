@@ -1,0 +1,11 @@
+# Registers the one-line guarded throw parity tests (#20478) under RIPR-SPEC-0027.
+[[extend]]
+id = "RIPR-SPEC-0027"
+tests = [
+  "crates/ripr/tests/typescript_inline_guard_throw.rs::inline_guarded_throw_reads_as_the_braced_throw",
+  "crates/ripr/tests/typescript_inline_guard_throw.rs::inline_guarded_throw_gives_no_credit_the_braced_throw_does_not",
+  "crates/ripr/tests/typescript_inline_guard_throw.rs::inline_guarded_throw_keeps_unread_shapes_as_before",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/one_line_guard_throw.rs",
+]
