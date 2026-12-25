@@ -32,9 +32,10 @@ Start here:
   Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
   Why weak: a related test reaches this change but does not observe the exact changed value
   Changed behavior: closed = false;
-  Missing check: The change writes `false` to `closed`, a local of `countBeforeClose`, in a branch
-    inside a loop; no related assertion is shown to depend on that write, so it may pass on both
-    versions. Add an input whose result differs only when the branch runs
+  Missing check: Every related assertion calls `countBeforeClose` with inputs on which the old and
+    the changed code return the same value, so it passes on both versions. Add an input on which the
+    two versions differ. For example, `countBeforeClose("a,b,c]a,b,c]")` gives `2` before the change
+    and `4` after it
   Related test: test/scan.test.ts:4 counts the commas before the bracket
   Next step — TypeScript preview advisory: the related test's check is already strong, but ripr
     cannot tie it to the changed line; exercise the changed branch with an input that flips it. No
