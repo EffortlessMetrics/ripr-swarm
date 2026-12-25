@@ -11992,6 +11992,21 @@ fn classify_resolved_owner_once(
         alias_map,
         workspace_root,
     ));
+    // RIPR-SPEC-0471: what each related test sees of a component before and
+    // after the change.
+    let render_reading = if context.single_line_replacement {
+        ts_render_reading(
+            workspace_root,
+            owner,
+            (line, old_line_text, line_text),
+            related_candidates,
+        )
+    } else {
+        None
+    };
+    if let Some(TsRenderReading::Seen(test, assertion)) = &render_reading {
+        pin_facts.credit(&test.file, assertion);
+    }
     if !pin_facts.is_empty() {
         project_credited_pin_rows(&mut related, &mut row_evidence, &pin_facts);
     }
@@ -12873,14 +12888,33 @@ fn classify_resolved_owner_once(
             change,
         )];
     }
-    if matches!(verdict.class, ExposureClass::Exposed)
-        && let Some(missing) = ts_render_unseen(&post_ladder_context)
-    {
-        verdict.class = ExposureClass::WeaklyExposed;
-        verdict.discriminate_state = StageState::Weak;
-        verdict.missing = vec![missing];
-        verdict.next_step = Some(ts_render_unseen_next_step(owner));
-        verdict.input_not_shown = true;
+    match &render_reading {
+        Some(TsRenderReading::Unseen(missing))
+            if matches!(
+                verdict.class,
+                ExposureClass::Exposed | ExposureClass::WeaklyExposed
+            ) =>
+        {
+            verdict.class = ExposureClass::WeaklyExposed;
+            verdict.discriminate_state = StageState::Weak;
+            verdict.missing = vec![missing.clone()];
+            verdict.next_step = Some(ts_render_unseen_next_step(owner));
+            verdict.input_not_shown = true;
+        }
+        Some(TsRenderReading::Seen(test, assertion))
+            if static_limit.is_none()
+                && !literal_already_expected
+                && matches!(
+                    verdict.class,
+                    ExposureClass::WeaklyExposed | ExposureClass::StaticUnknown
+                ) =>
+        {
+            verdict.class = ExposureClass::Exposed;
+            verdict.observe_state = StageState::Yes;
+            verdict.discriminate_state = StageState::Yes;
+            verdict.missing = vec![ts_render_seen_summary(owner, test, assertion)];
+        }
+        _ => {}
     }
     // RIPR-SPEC-0246 rule 7: a setup hook that calls the owner outside every
     // test body. It reads an actionable gap, never a credit.
@@ -13248,6 +13282,7 @@ fn classify_resolved_owner_once(
             strongest_kind,
             OracleKind::Unknown | OracleKind::SmokeOnly | OracleKind::RelationalCheck
         )
+        && render_reading.is_none()
         && !push_raw_eligible
         && closure_count.is_none()
         && !every_call_misses_the_boundary)
@@ -13655,6 +13690,10 @@ fn classify_resolved_owner_once(
             "For `{}`, the modeled rejecting path gives {} calls before the edit and {} after it for {} attempts.",
             witness.test_name, witness.before, witness.after, witness.input
         )
+    } else if let Some(TsRenderReading::Seen(test, assertion)) = &render_reading
+        && matches!(class, ExposureClass::Exposed)
+    {
+        ts_render_seen_summary(owner, test, assertion)
     } else if let Some(verdict) = infection
         .as_ref()
         .filter(|verdict| verdict.shape != "default_applied")
@@ -14027,6 +14066,16 @@ fn classify_resolved_owner_once(
             witness.input,
             witness.before,
             witness.after
+        ));
+    }
+    if let Some(TsRenderReading::Seen(test, assertion)) = &render_reading
+        && matches!(class, ExposureClass::Exposed)
+    {
+        evidence.push(format!(
+            "typescript_render_run: {} ({}:{})",
+            test.name,
+            normalized_path(&test.file),
+            test.evidence_line(assertion)
         ));
     }
     if let Some(witness) = &comparison {
@@ -15557,43 +15606,86 @@ fn ts_render_unseen_next_step(owner: &TypeScriptOwner) -> String {
     )
 }
 
-/// RIPR-SPEC-0471 rule 1 (#17571): every related test renders the component
-/// and passes on both versions of the changed line, so none notices the
-/// change. One test that cannot be worked out keeps the verdict.
-fn ts_render_unseen(context: &TsPostLadderContext<'_>) -> Option<String> {
-    if !context.single_line_replacement {
-        return None;
-    }
-    let mut tests: Vec<&TypeScriptTest> = Vec::new();
-    for candidate in context.candidates {
+/// What the related tests see of a component change (RIPR-SPEC-0471).
+enum TsRenderReading<'a> {
+    /// Rule 1: every test passes on both versions; the missing line.
+    Unseen(String),
+    /// Rule 2: this assertion holds on one of the two versions only.
+    Seen(&'a TypeScriptTest, &'a TypeScriptAssertion),
+}
+
+fn ts_render_seen_summary(
+    owner: &TypeScriptOwner,
+    test: &TypeScriptTest,
+    assertion: &TypeScriptAssertion,
+) -> String {
+    format!(
+        "Worked out from source, the assertion of `{}` ({}:{}) holds for only one of the pages that `{}` renders before and after the change.",
+        test.name,
+        normalized_path(&test.file),
+        test.evidence_line(assertion),
+        owner.name
+    )
+}
+
+/// RIPR-SPEC-0471 (#17571): one test whose assertion holds on one version
+/// only notices the change. A change that every related test answers the same
+/// way is noticed by none; one test that cannot be worked out leaves that
+/// open.
+fn ts_render_reading<'a>(
+    workspace_root: Option<&Path>,
+    owner: &TypeScriptOwner,
+    (line, old_line_text, line_text): (usize, Option<&str>, &str),
+    candidates: &[TypeScriptRelatedCandidate<'a>],
+) -> Option<TsRenderReading<'a>> {
+    use render_run::TestAnswer;
+    let mut tests: Vec<&'a TypeScriptTest> = Vec::new();
+    for candidate in candidates {
         if !tests.iter().any(|test| std::ptr::eq(*test, candidate.test)) {
             tests.push(candidate.test);
         }
     }
     let outcomes = render_run::outcomes(
-        context.workspace_root?,
-        &context.owner.file,
-        (context.line, context.old_line_text?, context.line_text),
+        workspace_root?,
+        &owner.file,
+        (line, old_line_text?, line_text),
         &tests,
     )?;
-    let unseen = outcomes
-        .iter()
-        .all(|outcome| outcome.passes_before && outcome.passes_after);
+    let seen = tests.iter().zip(&outcomes).find_map(|(test, outcome)| {
+        let outcome = outcome.as_ref()?;
+        let ((TestAnswer::Passes, TestAnswer::FailsAt(first, last))
+        | (TestAnswer::FailsAt(first, last), TestAnswer::Passes)) = (outcome.before, outcome.after)
+        else {
+            return None;
+        };
+        let assertion = test.assertions.iter().find(|assertion| {
+            (first..=last).contains(&assertion.line) && assertion.observed_expression.is_some()
+        })?;
+        Some(TsRenderReading::Seen(test, assertion))
+    });
+    if seen.is_some() {
+        return seen;
+    }
+    let unseen = outcomes.iter().all(|outcome| {
+        outcome.is_some_and(|outcome| {
+            (outcome.before, outcome.after) == (TestAnswer::Passes, TestAnswer::Passes)
+        })
+    });
     unseen.then(|| {
         let names: Vec<String> = tests
             .iter()
             .take(MAX_LISTED_ENTRY_NAMES)
             .map(|test| format!("`{}`", test.name))
             .collect();
-        format!(
+        TsRenderReading::Unseen(format!(
             "No related test notices the change to `{}`: with the props that {} use{}, the old and the new code give every assertion the same answer.",
-            context.owner.name,
+            owner.name,
             match tests.len().saturating_sub(names.len()) {
                 0 => names.join(", "),
                 more => format!("{} and {more} more", names.join(", ")),
             },
             if tests.len() == 1 { "s" } else { "" },
-        )
+        ))
     })
 }
 

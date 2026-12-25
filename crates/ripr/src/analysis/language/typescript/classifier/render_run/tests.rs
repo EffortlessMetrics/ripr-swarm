@@ -23,7 +23,10 @@ fn run_file(component: &str, test: &str, line: usize) -> Result<bool, &'static s
     // The product runs on the parse worker, whose stack is larger still.
     std::thread::Builder::new()
         .stack_size(64 * 1024 * 1024)
-        .spawn(move || run_test(&component, &test, line, &Allocator::default()))
+        .spawn(move || {
+            run_test(&component, &test, line, &Allocator::default())
+                .map(|answer| answer == TestAnswer::Passes)
+        })
         .map_err(|_error| "no thread")?
         .join()
         .unwrap_or(Err("panicked"))
@@ -239,6 +242,10 @@ fn anything_outside_the_subset_stops_the_run() {
             "attribute name",
         ),
         (
+            "render(<C n={1} />);\nexpect(screen.findByText('9')).toBeTruthy();",
+            "query not awaited",
+        ),
+        (
             "render(<C n={1} />);\nexpect(screen.getByRole('button')).toBeNull();",
             "query",
         ),
@@ -259,12 +266,20 @@ fn a_test_file_that_changes_its_environment_is_not_read() {
             "{HEAD}{setup}\nit('works', () => {{\nrender(<C n={{1}} />);\nexpect(screen.getByText('1').textContent).toBe('1');\n}});\n"
         )
     };
-    assert_eq!(run_file(component, &test("const unused = 1;"), 5), Ok(true));
+    for setup in [
+        "const unused = 1;",
+        "describe('x', () => { const n = 1; it('y', () => {}); });",
+    ] {
+        assert_eq!(run_file(component, &test(setup), 5), Ok(true), "{setup}");
+    }
     for setup in [
         "vi.mock('./C', () => ({ C: () => null }));",
         "vi.spyOn(Math, 'round');",
         "beforeEach(() => { document.body.innerHTML = ''; });",
         "install();",
+        "import './patch';",
+        "describe('x', () => { patch(); });",
+        "describe.skip('x', () => { const made = patch(); });",
     ] {
         assert!(run_file(component, &test(setup), 5).is_err(), "{setup}");
     }
@@ -307,4 +322,47 @@ fn an_attribute_under_another_name_is_not_read_as_absent() {
     }
     let body = "render(<C />);\nexpect(screen.getByTestId('b').getAttribute('id')).toBeNull();\nexpect((-0).toFixed(2)).toBe('0.00');";
     assert_eq!(run(component, body), Ok(true));
+}
+
+#[test]
+fn a_failing_test_names_the_statement_that_fails() {
+    let source = |file: &str, source: String| RunSource {
+        file: PathBuf::from(file),
+        source,
+    };
+    let component = source(
+        "src/C.tsx",
+        "export function C({ n }) { return <b>{n}</b>; }".to_string(),
+    );
+    for (body, lines) in [
+        (
+            "render(<C n={1} />);\nexpect(screen.getByText('1')).toBeTruthy();\nexpect(\n  screen.getByText('2'),\n).toBeInTheDocument();",
+            (7, 9),
+        ),
+        (
+            "render(<C n={1} />);\n{\n  screen.getByText('2');\n}",
+            (7, 7),
+        ),
+    ] {
+        let test = source(
+            "src/C.test.tsx",
+            format!("{HEAD}it('works', () => {{\n{body}\n}});\n"),
+        );
+        assert_eq!(
+            run_test(&component, &test, 4, &Allocator::default()),
+            Ok(TestAnswer::FailsAt(lines.0, lines.1)),
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn a_text_query_reads_the_value_of_an_input_button() {
+    let component = "export function C({ n }) { return <form><input type=\"submit\" value={`Send ${n}`} /><input /></form>; }";
+    for (text, passes) in [("Send 1", true), ("Send", false)] {
+        let body = format!(
+            "render(<C n={{1}} />);\nexpect(screen.queryByText('{text}')).toBeInTheDocument();"
+        );
+        assert_eq!(run(component, &body), Ok(passes), "{text}");
+    }
 }

@@ -38,23 +38,31 @@ struct RunSource {
     source: String,
 }
 
-/// Whether one test passes on the old and on the new version of a line.
+/// What the run answers for one test on one version of a line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct RenderOutcome {
-    pub(crate) passes_before: bool,
-    pub(crate) passes_after: bool,
+pub(crate) enum TestAnswer {
+    Passes,
+    /// The first and last line of the test statement that fails.
+    FailsAt(usize, usize),
 }
 
-/// The outcome of every test on the component before and after one replaced
-/// line, or `None` when any of them leaves the modeled subset.
+/// One test on the old and on the new version of a line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RenderOutcome {
+    pub(crate) before: TestAnswer,
+    pub(crate) after: TestAnswer,
+}
+
+/// The outcome of each test on the component before and after one replaced
+/// line, `None` for a test that leaves the modeled subset. No outcome at all
+/// when a version cannot be read.
 pub(crate) fn outcomes(
     root: &Path,
     component: &Path,
     (line, old_text, new_text): (usize, &str, &str),
     tests: &[&TypeScriptTest],
-) -> Option<Vec<RenderOutcome>> {
-    let renders = |test: &&TypeScriptTest| test.body_text.contains("render(");
-    if tests.is_empty() || tests.len() > MAX_TESTS || !tests.iter().all(renders) {
+) -> Option<Vec<Option<RenderOutcome>>> {
+    if tests.len() > MAX_TESTS || !tests.iter().any(|test| test.body_text.contains("render(")) {
         return None;
     }
     let after = read_run_source(root, component)?;
@@ -62,16 +70,14 @@ pub(crate) fn outcomes(
         file: after.file.clone(),
         source: with_line(&after.source, line, new_text, old_text)?,
     };
-    tests
-        .iter()
-        .map(|test| {
-            let test_source = read_run_source(root, &test.file)?;
-            Some(RenderOutcome {
-                passes_after: passes(&after, &test_source, test.line)?,
-                passes_before: passes(&before, &test_source, test.line)?,
-            })
+    let outcome = |test: &&TypeScriptTest| {
+        let test_source = read_run_source(root, &test.file)?;
+        Some(RenderOutcome {
+            after: answer(&after, &test_source, test.line)?,
+            before: answer(&before, &test_source, test.line)?,
         })
-        .collect()
+    };
+    Some(tests.iter().map(outcome).collect())
 }
 
 fn read_run_source(root: &Path, file: &Path) -> Option<RunSource> {
@@ -103,7 +109,7 @@ fn with_line(source: &str, line: usize, new_text: &str, old_text: &str) -> Optio
     Some(lines.join("\n"))
 }
 
-fn passes(component: &RunSource, test: &RunSource, test_line: usize) -> Option<bool> {
+fn answer(component: &RunSource, test: &RunSource, test_line: usize) -> Option<TestAnswer> {
     let (component, given) = (component.clone(), test.clone());
     super::super::parse::parse_on_worker(&test.file, &test.source, move |_, _, allocator| {
         run_test(&component, &given, test_line, allocator).ok()
@@ -129,7 +135,12 @@ struct Machine<'a> {
     depth: usize,
     /// The next call is the test callback, which may be `async`.
     entering_test: bool,
+    /// The expression under the last `await`, and whether the next call is it.
+    awaited: Option<oxc_span::Span>,
+    awaiting: bool,
     asserted: bool,
+    /// The innermost statement of the test file that failed.
+    failed: Option<oxc_span::Span>,
     /// Every scope of the run. A function and the scope that names it hold
     /// each other, so the run empties them all when it ends.
     scopes: Vec<Scope<'a>>,
@@ -145,13 +156,14 @@ impl Drop for Machine<'_> {
 }
 
 /// Whether the test registered at `test_line` of `test` passes with the
-/// component file as given. `Err` names what stopped the run.
+/// component file as given, and where it fails. `Err` names what stopped the run.
 fn run_test(
     component: &RunSource,
     test: &RunSource,
     test_line: usize,
     allocator: &Allocator,
-) -> Result<bool, &'static str> {
+) -> Result<TestAnswer, &'static str> {
+    let mut failed = None;
     let outcome = (|| {
         let mut machine = Machine {
             modules: Vec::new(),
@@ -159,20 +171,31 @@ fn run_test(
             steps: 0,
             depth: 0,
             entering_test: false,
+            awaited: None,
+            awaiting: false,
             asserted: false,
+            failed: None,
             scopes: Vec::new(),
         };
         for given in [test, component] {
             let module = load(given, machine.modules.len(), allocator)?;
             machine.modules.push(module);
         }
-        machine.run(test_line)?;
-        Ok(machine.asserted)
+        let ended = machine.run(test_line);
+        failed = machine.failed;
+        ended.map(|()| machine.asserted)
     })();
     match outcome {
-        Ok(true) => Ok(true),
+        Ok(true) => Ok(TestAnswer::Passes),
         Ok(false) => Err("no assertion ran"),
-        Err(Stop::Thrown) => Ok(false),
+        Err(Stop::Thrown) => {
+            let line = |at: u32| {
+                let before = test.source.bytes().take(at as usize);
+                1 + before.filter(|byte| *byte == b'\n').count()
+            };
+            let (start, end) = failed.map_or((0, 0), |span| (span.start, span.end));
+            Ok(TestAnswer::FailsAt(line(start), line(end)))
+        }
         Err(Stop::Unknown(why)) => Err(why),
     }
 }
@@ -189,6 +212,16 @@ fn load<'a>(given: &RunSource, index: usize, allocator: &'a Allocator) -> Run<Mo
         return unknown("parse error");
     }
     let program: &'a Program<'a> = allocator.alloc(parsed.program);
+    // `import "./patch";` can change anything the run relies on.
+    let runs_unread_code = program.body.iter().any(|statement| {
+        matches!(statement, Statement::ImportDeclaration(import)
+            if import.specifiers.is_none()
+                && import.source.value.starts_with('.')
+                && !import.source.value.ends_with(".css"))
+    });
+    if runs_unread_code {
+        return unknown("import for its effects");
+    }
     Ok(Module {
         file: given.file.clone(),
         program,
@@ -227,6 +260,61 @@ fn body_of<'a>(function: &'a Expression<'a>) -> Option<&'a [Statement<'a>]> {
             .map(|body| body.statements.as_slice()),
         _ => None,
     }
+}
+
+/// Whether a suite only registers tests, hooks and constants.
+fn quiet_suite(call: &CallExpression<'_>) -> bool {
+    let Some(body) = call.arguments.last().and_then(|callback| {
+        match callback.as_expression().map(unwrapped)? {
+            Expression::ArrowFunctionExpression(arrow) => Some(&arrow.body.statements),
+            Expression::FunctionExpression(function) => Some(&function.body.as_ref()?.statements),
+            _ => None,
+        }
+    }) else {
+        return false;
+    };
+    body.iter().all(|statement| match statement {
+        Statement::ExpressionStatement(expression) => {
+            let Expression::CallExpression(call) = &expression.expression else {
+                return false;
+            };
+            let mut callee = &call.callee;
+            loop {
+                callee = match callee {
+                    Expression::Identifier(name) => {
+                        return match name.name.as_str() {
+                            "it" | "test" | "beforeEach" | "beforeAll" | "afterEach"
+                            | "afterAll" => true,
+                            "describe" => quiet_suite(call),
+                            _ => false,
+                        };
+                    }
+                    Expression::CallExpression(inner) => &inner.callee,
+                    Expression::StaticMemberExpression(member) => &member.object,
+                    _ => return false,
+                };
+            }
+        }
+        Statement::VariableDeclaration(declared) => declared.declarations.iter().all(|one| {
+            one.init.as_ref().is_none_or(|value| {
+                matches!(
+                    unwrapped(value),
+                    Expression::ArrowFunctionExpression(_)
+                        | Expression::FunctionExpression(_)
+                        | Expression::StringLiteral(_)
+                        | Expression::NumericLiteral(_)
+                        | Expression::BooleanLiteral(_)
+                        | Expression::ObjectExpression(_)
+                        | Expression::ArrayExpression(_)
+                )
+            })
+        }),
+        Statement::FunctionDeclaration(_)
+        | Statement::TSTypeAliasDeclaration(_)
+        | Statement::TSInterfaceDeclaration(_)
+        | Statement::EmptyStatement(_) => true,
+        _ => false,
+    })
 }
 
 impl<'a> Machine<'a> {
@@ -323,6 +411,8 @@ impl<'a> Machine<'a> {
                         Some("describe") if call.span.start <= at && at < call.span.end => {
                             inner = Some((*call).as_ref());
                         }
+                        // Its body runs before any test does.
+                        Some("describe") if !quiet_suite(call) => return unknown("suite call"),
                         Some("it" | "test" | "describe" | "afterEach" | "afterAll") => {}
                         _ => {
                             // `it.each(..)(..)` and the like: another test.
@@ -330,6 +420,7 @@ impl<'a> Machine<'a> {
                             if !["it.", "test.", "describe."]
                                 .iter()
                                 .any(|other| written.starts_with(other))
+                                || (written.starts_with("describe.") && !quiet_suite(call))
                             {
                                 return unknown("suite call");
                             }

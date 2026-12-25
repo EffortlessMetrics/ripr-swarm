@@ -136,7 +136,10 @@ impl<'a> Machine<'a> {
                 let right = self.eval(&binary.right, scope)?;
                 binary_value(binary.operator, &left, &right)?
             }
-            Expression::AwaitExpression(awaited) => self.eval(&awaited.argument, scope)?,
+            Expression::AwaitExpression(awaited) => {
+                self.awaited = Some(unwrapped(&awaited.argument).span());
+                self.eval(&awaited.argument, scope)?
+            }
             Expression::CallExpression(_)
             | Expression::StaticMemberExpression(_)
             | Expression::ComputedMemberExpression(_) => match self.link(expression, scope)? {
@@ -283,11 +286,13 @@ impl<'a> Machine<'a> {
                 },
             }
         }
+        self.awaiting = self.awaited == Some(call.span);
         self.call(&callee, arguments).map(Link::Value)
     }
 
     pub(super) fn call(&mut self, callee: &Val<'a>, arguments: Vec<Val<'a>>) -> Run<Val<'a>> {
         self.step()?;
+        let awaiting = std::mem::take(&mut self.awaiting);
         let Val::Fun(function) = callee else {
             return unknown("call of a value that is not a function");
         };
@@ -300,6 +305,10 @@ impl<'a> Machine<'a> {
                 self.run_closure(closure, arguments)
             }
             Fun::Native(name) => self.native_call(name, arguments),
+            // A `findBy` query that is not awaited is a promise.
+            Fun::Method(_, name) if name.starts_with("find") && !awaiting => {
+                unknown("query not awaited")
+            }
             Fun::Method(receiver, name) => {
                 let receiver = receiver.clone();
                 self.method_call(&receiver, name, arguments)
@@ -405,9 +414,15 @@ impl<'a> Machine<'a> {
             }
         }
         for statement in statements {
-            match self.statement(statement, scope)? {
-                Flow::Next => {}
-                stopped => return Ok(stopped),
+            match self.statement(statement, scope) {
+                Ok(Flow::Next) => {}
+                Err(Stop::Thrown) => {
+                    if scope.module == 0 {
+                        self.failed.get_or_insert(statement.span());
+                    }
+                    return Err(Stop::Thrown);
+                }
+                stopped => return stopped,
             }
         }
         Ok(Flow::Next)
