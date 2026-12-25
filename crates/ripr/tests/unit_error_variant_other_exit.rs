@@ -2,6 +2,9 @@
 //! source of `Err(E::Minus)` when the tail can return the same unit variant
 //! (`s.parse().map_err(|_| E::Minus)`), so an exact pin on it is not shown
 //! to notice the guard. A variant with a payload already reads that way.
+//!
+//! #20552: an exit written `Err(E::DEF)` is read through the associated
+//! constant or function it names, and a tail that panics returns no error.
 
 use ripr::{CheckInput, Mode, OutputFormat, check_workspace, render_check};
 use serde_json::Value;
@@ -128,6 +131,68 @@ fn an_early_unit_error_that_is_the_only_source_stays_exposed() -> Result<(), Str
     let got = classes("Ok(1)", "")?;
     if got.len() != 2 || !got.iter().all(|class| class.ends_with(" exposed")) {
         return Err(format!("Ok(1) tail: expected both exposed, got {got:?}"));
+    }
+    Ok(())
+}
+
+/// The associated items of `E` that the exits below return.
+const ITEMS: &str = "
+impl E {
+    pub const DEF: E = E::Minus;
+    pub const VIA: E = Self::DEF;
+    pub const REST: E = E::Other;
+    pub fn empty() -> E {
+        Self::Minus
+    }
+    pub fn at(offset: usize) -> E {
+        E::Invalid(offset)
+    }
+    pub fn built() -> E {
+        build()
+    }
+}
+
+fn build() -> E {
+    E::Other
+}
+";
+
+#[test]
+fn an_exit_through_an_associated_item_of_the_same_value_is_not_exposed() -> Result<(), String> {
+    for tail in [
+        "if s.len() < 9 {\n        return Err(E::DEF);\n    }\n    Ok(1)",
+        "if s.len() < 9 {\n        return Err(E::VIA);\n    }\n    Ok(1)",
+        "if s.len() < 9 {\n        return Err(E::empty());\n    }\n    Ok(1)",
+        "if s.len() < 9 {\n        return Err(E::DEF);\n    }\n    panic!(\"long\")",
+        "s.parse().map_err(|_| E::DEF)",
+    ] {
+        let got = classes(tail, ITEMS)?;
+        if got.is_empty() || got.iter().any(|class| class.ends_with(" exposed")) {
+            return Err(format!("{tail}: expected no exposed, got {got:?}"));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn an_exit_that_cannot_return_the_value_keeps_the_credit() -> Result<(), String> {
+    for tail in [
+        "if s.len() < 9 {\n        return Err(E::Other);\n    }\n    Ok(1)",
+        "if s.len() < 9 {\n        return Err(E::REST);\n    }\n    Ok(1)",
+        "if s.len() < 9 {\n        return Err(E::at(0));\n    }\n    Ok(1)",
+        "if s.len() < 9 {\n        return Err(E::built());\n    }\n    Ok(1)",
+        // `-1` never reaches these exits, so the test does notice the guard.
+        "if s.is_empty() {\n        return Err(E::DEF);\n    }\n    Ok(1)",
+        "if s.len() > 8 && s.contains('x') {\n        return Err(E::empty());\n    }\n    Ok(1)",
+        "panic!(\"no number\")",
+        "unreachable!()",
+        "panic!(\n        \"no number in {s}\"\n    );",
+        "if s.len() < 9 {\n        return Err(E::REST);\n    }\n    todo!()",
+    ] {
+        let got = classes(tail, ITEMS)?;
+        if got.is_empty() || !got.iter().all(|class| class.ends_with(" exposed")) {
+            return Err(format!("{tail}: expected every line exposed, got {got:?}"));
+        }
     }
     Ok(())
 }

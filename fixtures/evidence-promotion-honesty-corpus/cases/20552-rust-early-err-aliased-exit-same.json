@@ -1,0 +1,21 @@
+{
+  "id": "20552-rust-early-err-aliased-exit-same",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/early_err_aliased_exit_same",
+  "vector": "other_exit_returns_the_same_error_through_an_associated_constant",
+  "control": "must_stay_weakly_exposed",
+  "probe_family": "error_path",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

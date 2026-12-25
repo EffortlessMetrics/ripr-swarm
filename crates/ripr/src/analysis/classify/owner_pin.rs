@@ -41,6 +41,7 @@
 //! read its `fn` text, and an out-of-workspace trait in scope that also
 //! names the method is not detected.
 
+mod aliased_exit;
 mod beside_owner_type;
 mod call_term_fold;
 mod loop_range_bound;
@@ -6591,9 +6592,16 @@ fn collect_exit_records(expression: &ast::Expr, records: &mut Vec<ast::RecordExp
 /// (every other exit builds `Ok(..)` or a different variant of the same
 /// type, and the body has no `?`), and when the probe is no early
 /// `return Err(..)` this reader can place in the owner.
+///
+/// #20552: those gates compare exits by spelling, so an exit through an
+/// associated constant or function of the enum is read through its
+/// declaration ([`aliased_exit::siblings_may_build`]), and a last statement
+/// that only panics builds no `Err`.
 pub(in crate::analysis) fn early_err_may_share_its_value(
     probe: &Probe,
     owner: &FunctionSummary,
+    tests: &[(&TestSummary, crate::domain::RelationReason)],
+    index: &RustIndex,
 ) -> bool {
     // Only an added exit: a changed one (`E::A` to `E::B`) runs for the same
     // inputs in both versions and returns its own old value there, whatever
@@ -6629,7 +6637,22 @@ pub(in crate::analysis) fn early_err_may_share_its_value(
         },
     };
     // Which exits can build the value does not depend on the old text.
-    return_path_gate_from(&owner.body, expression, None, changed_line).is_none()
+    let gate = return_path_gate_from(&owner.body, expression, None, changed_line).or_else(|| {
+        let body = aliased_exit::with_panicking_tail_as_ok(&owner.body)?;
+        return_path_gate_from(&body, expression, None, changed_line)
+    });
+    match gate {
+        None => true,
+        Some(ReturnPathGate::ErrVariant {
+            qualifier,
+            variant,
+            siblings,
+            ..
+        }) => {
+            aliased_exit::siblings_may_build(owner, &qualifier, &variant, &siblings, tests, index)
+        }
+        Some(_) => false,
+    }
 }
 
 /// A changed whole returned closure can confirm observation only through
