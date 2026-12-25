@@ -1,0 +1,11 @@
+# Registers the detection-reason paragraph of the not-enabled note (#17738).
+[[extend]]
+id = "RIPR-SPEC-0082"
+tests = [
+  "crates/ripr/tests/check_not_analyzed_note_pointer.rs::an_undetected_preview_language_says_what_detection_looked_for",
+  "crates/ripr/tests/check_not_analyzed_note_pointer.rs::an_undetected_javascript_root_names_every_package_source_directory",
+  "crates/ripr/tests/check_not_analyzed_note_pointer.rs::an_explicit_language_list_prints_no_detection_reason",
+]
+code = [
+  "crates/ripr/src/output/not_enabled_reason.rs",
+]
