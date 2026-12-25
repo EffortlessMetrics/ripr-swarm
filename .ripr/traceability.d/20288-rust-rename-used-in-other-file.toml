@@ -1,0 +1,11 @@
+[[extend]]
+id = "RIPR-SPEC-0348"
+tests = [
+  "crates/ripr/tests/rust_rename_used_in_other_file.rs::a_constant_the_child_still_matches_on_keeps_its_probe",
+  "crates/ripr/tests/rust_rename_used_in_other_file.rs::a_function_the_child_still_calls_keeps_its_probe",
+  "crates/ripr/tests/rust_rename_used_in_other_file.rs::a_rename_no_other_file_spells_still_seeds_no_probe",
+]
+code = [
+  "crates/ripr/src/analysis/probes/diff.rs",
+  "crates/ripr/src/analysis/probes/identifier_rename.rs",
+]

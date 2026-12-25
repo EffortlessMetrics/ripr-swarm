@@ -290,8 +290,18 @@ pub(crate) fn probes_for_file_with_relations(
     // proves at the declaration (`HEADER_NAME_MAP[b]` -> `TOKEN_MAP[b]`)
     // reads the same item, and the declaration line only renames it.
     if let (Some(facts), Some(old_source)) = (find_file_facts(index, &changed.path), old_source) {
-        let rename_only =
-            super::identifier_rename::rename_only_lines(changed, &facts.source, old_source);
+        let spelled_elsewhere = |name: &str| {
+            index.files().values().any(|other| {
+                other.path != facts.path
+                    && super::identifier_rename::spells_identifier(&other.source, name)
+            })
+        };
+        let rename_only = super::identifier_rename::rename_only_lines(
+            changed,
+            &facts.source,
+            old_source,
+            &spelled_elsewhere,
+        );
         for &new_side_line in &rename_only.added {
             if let Some(&added_index) = added_at.get(&new_side_line) {
                 skip_added[added_index] = true;

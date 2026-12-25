@@ -1,0 +1,2 @@
+crates/ripr/tests/rust_rename_used_in_other_file.rs|Command::new|1|rust-rename-used-in-other-file-20288|#20288: integration test spawns git to build an isolated temp repository (init, add, two commits with a fixed fixture identity) so check_workspace reads a real base and head; temp fixtures only, no shell, network, or user-repository mutation.
+crates/ripr/tests/rust_rename_used_in_other_file.rs|use std::process::Command|1|rust-rename-used-in-other-file-20288|#20288: the import for the git fixture commands above.
