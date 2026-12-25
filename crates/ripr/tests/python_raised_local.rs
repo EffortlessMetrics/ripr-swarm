@@ -138,7 +138,13 @@ fn a_value_assertion_does_not_observe_a_message_that_only_a_raise_reads() -> Res
             "def limit(size):\n    msg = \"OLD\"\n    if not size:\n        raise ValueError(msg)\n    if size > 9:\n        raise TypeError(msg)\n    return 1\n",
         ),
     ] {
-        assert_eq!(class_of(source, RETURNS)?, "weakly_exposed", "{name}");
+        let finding = finding(source, RETURNS)?;
+        assert_eq!(finding["classification"], "weakly_exposed", "{name}");
+        let missing = finding["missing"].to_string();
+        assert!(
+            missing.contains("only in a raised exception"),
+            "{name}\n{missing}"
+        );
     }
     Ok(())
 }
@@ -260,23 +266,23 @@ fn a_text_the_function_may_return_or_store_keeps_its_value_assertion() -> Result
         ),
         (
             "a value that calls something",
-            "def limit(size):\n    if size:\n        return 1\n    msg = record(\"OLD\")\n    raise ValueError(msg)\n",
+            "def limit(size):\n    msg = record(\"OLD\")\n    if not size:\n        raise ValueError(msg)\n    return 1\n",
         ),
         (
             "stored in a module name before the raise",
-            "LAST = None\n\n\ndef limit(size):\n    global LAST\n    if size:\n        return 1\n    msg = \"OLD\"\n    LAST = msg\n    raise ValueError(msg)\n",
+            "LAST = None\n\n\ndef limit(size):\n    global LAST\n    msg = \"OLD\"\n    LAST = msg\n    if not size:\n        raise ValueError(msg)\n    return 1\n",
         ),
         (
             "stored by the raise itself",
-            "SEEN = []\n\n\ndef limit(size):\n    if size:\n        return 1\n    msg = \"OLD\"\n    raise ValueError(SEEN.append(msg))\n",
+            "SEEN = []\n\n\ndef limit(size):\n    msg = \"OLD\"\n    if not size:\n        raise ValueError(SEEN.append(msg))\n    return 1\n",
         ),
         (
             "a manager that may swallow the raise",
-            "def limit(size):\n    with guard():\n        if not size:\n            msg = \"OLD\"\n            raise ValueError(msg)\n    return 1\n",
+            "def limit(size):\n    with guard():\n        msg = \"OLD\"\n        if not size:\n            raise ValueError(msg)\n    return 1\n",
         ),
         (
             "added to later",
-            "def limit(size):\n    if size:\n        return 1\n    msg = \"OLD\"\n    msg += \" more\"\n    raise ValueError(msg)\n",
+            "def limit(size):\n    msg = \"OLD\"\n    msg += \" more\"\n    if not size:\n        raise ValueError(msg)\n    return 1\n",
         ),
         (
             "read after a brace inside a string of an f-string",
@@ -296,11 +302,11 @@ fn a_text_the_function_may_return_or_store_keeps_its_value_assertion() -> Result
         ),
         (
             "raised through a helper that may store it",
-            "def limit(size):\n    if size:\n        return 1\n    msg = \"OLD\"\n    raise limit.error(msg)\n",
+            "def limit(size):\n    msg = \"OLD\"\n    if not size:\n        raise limit.error(msg)\n    return 1\n",
         ),
         (
             "a module name",
-            "def limit(size):\n    global msg\n    if size:\n        return 1\n    msg = \"OLD\"\n    raise ValueError(msg)\n",
+            "def limit(size):\n    global msg\n    msg = \"OLD\"\n    if not size:\n        raise ValueError(msg)\n    return 1\n",
         ),
     ] {
         assert_eq!(class_of(source, RETURNS)?, "exposed", "{name}");
