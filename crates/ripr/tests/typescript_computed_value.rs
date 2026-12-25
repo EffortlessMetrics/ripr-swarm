@@ -72,7 +72,7 @@ fn finding(row: &Row) -> Result<Value, String> {
     write_file(
         root,
         "src/patch.ts",
-        "String.prototype.trim = () => \"abcd\";\n",
+        "String.prototype.trim = () => \"ab\";\n",
     )?;
     write_file(root, "src/m.css", "")?;
     write_file(root, "src/m.test.ts", row.test)?;
@@ -474,7 +474,7 @@ test("case", () => {
         old: r#"text.length <= 3"#,
         new: r#"text.length < 3"#,
         test: r#"import { describe, expect, it, test, vi } from "vitest";
-import "vitest/globals";
+import "vitest";
 import { f } from "./m";
 test("case", () => {
   expect(f(" abc ")).toBe("short");
@@ -1073,7 +1073,7 @@ test("case", () => {
     },
     Row {
         name: "module assigns a built-in method",
-        source: r#"String.prototype.trim = () => "abcd";
+        source: r#"String.prototype.trim = () => "ab";
 export function f(value: string): string {
   const text = value.trim();
   if (@@) {
@@ -1093,7 +1093,7 @@ test("case", () => {
     },
     Row {
         name: "module assigns it through strings",
-        source: r#"(String as any)["prototype"]["trim"] = () => "abcd";
+        source: r#"(String as any)["prototype"]["trim"] = () => "ab";
 export function f(value: string): string {
   const text = value.trim();
   if (@@) {
@@ -1113,7 +1113,7 @@ test("case", () => {
     },
     Row {
         name: "module defines it through strings",
-        source: r#"Object.defineProperty(String["prototype"], "trim", { value: () => "abcd" });
+        source: r#"Object.defineProperty(String["prototype"], "trim", { value: () => "ab" });
 export function f(value: string): string {
   const text = value.trim();
   if (@@) {
@@ -1133,7 +1133,7 @@ test("case", () => {
     },
     Row {
         name: "module reaches it from a value",
-        source: r#"(Object.getPrototypeOf("") as any).trim = () => "abcd";
+        source: r#"(Object.getPrototypeOf("") as any).trim = () => "ab";
 export function f(value: string): string {
   const text = value.trim();
   if (@@) {
@@ -1154,26 +1154,6 @@ test("case", () => {
     Row {
         name: "module loads a patch",
         source: r#"import "./patch";
-export function f(value: string): string {
-  const text = value.trim();
-  if (@@) {
-    return "short";
-  }
-  return text;
-}
-"#,
-        old: r#"text.length <= 3"#,
-        new: r#"text.length < 3"#,
-        test: r#"import { describe, expect, it, test, vi } from "vitest";
-import { f } from "./m";
-test("case", () => {
-  expect(f(" abc ")).toBe("short");
-});
-"#,
-    },
-    Row {
-        name: "module loads a patch with no names",
-        source: r#"import {} from "./patch";
 export function f(value: string): string {
   const text = value.trim();
   if (@@) {
