@@ -1,0 +1,25 @@
+# An early return behind a condition the build fixes takes a call away from a
+# later relational comparison (#21481).
+[[extend]]
+id = "RIPR-SPEC-0164"
+tests = [
+  "crates/ripr/tests/build_fixed_early_return.rs::an_integration_test_is_credited_only_where_the_changed_line_runs",
+  "crates/ripr/tests/build_fixed_early_return.rs::a_unit_test_reads_the_test_option_the_other_way",
+  "crates/ripr/tests/build_fixed_early_return.rs::an_open_option_is_named_as_the_reason",
+]
+code = [
+  "crates/ripr/src/analysis/classify/activation/earlier_exit/build_flag.rs",
+]
+fixtures = [
+  "fixtures/rust_build_fixed_early_return",
+  "fixtures/rust_build_fixed_guard_passed",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/rust_build_fixed_early_return",
+  "fixtures/rust_build_fixed_guard_passed",
+  "fixtures/evidence-promotion-honesty-corpus/cases/21481-rust-build-fixed-early-return.json",
+  "fixtures/evidence-promotion-honesty-corpus/cases/21481-rust-build-fixed-guard-passed.json",
+]
