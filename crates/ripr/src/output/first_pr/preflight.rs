@@ -647,8 +647,8 @@ pub(super) enum PreviewProject {
     Python,
     /// TypeScript or JavaScript project markers at the root.
     TypeScript,
-    /// The `ripr.toml` resolved for the root enables Python and Python source sits
-    /// below the root (a nested `py/pyproject.toml` monorepo layout).
+    /// The configuration resolved for the root enables Python and Python source
+    /// sits below the root (a nested `py/pyproject.toml` monorepo layout).
     ConfiguredPython,
     /// The `ripr.toml` resolved for the root enables TypeScript and TypeScript or
     /// JavaScript source sits below the root.
@@ -669,15 +669,18 @@ pub(super) fn preview_project(root: &Path) -> Option<PreviewProject> {
 }
 
 /// A nested project counts only when the configuration `ripr check` resolves
-/// for this root explicitly enables its language: the root's own `ripr.toml`
-/// or one inherited from an ancestor inside the repository. `ripr check`
+/// for this root enables its language: the root's own `ripr.toml`, one
+/// inherited from an ancestor inside the repository, or detection of Python
+/// packages below a root no other language claims (#20828). `ripr check`
 /// analyzes the nested project on exactly that evidence, so first-pr admits
-/// the root on the same evidence. Marker presence below the root is not
-/// enough on its own: a tooling-only `tools/pyproject.toml` is not a project
-/// `ripr check` reads, and source of that language must sit below the root.
+/// the root on the same evidence. A `tools/pyproject.toml` below a root
+/// another language claims is not enough, and source of that language must
+/// sit below the root.
 fn configured_nested_preview_project(root: &Path) -> Option<PreviewProject> {
     let config = crate::config::load_for_root(root).ok()?;
-    if !crate::config::languages_enabled_is_explicit(&config) {
+    if !crate::config::languages_enabled_is_explicit(&config)
+        && crate::config::language_detection::nested_python_packages_unclaimed(root).is_empty()
+    {
         return None;
     }
     let enabled = |language: LanguageId| {

@@ -4735,7 +4735,7 @@ tests = [
   "crates/ripr/tests/first_pr_run_chain.rs::run_chain_in_a_typescript_repo_runs_the_check_output_route",
   "crates/ripr/tests/first_pr_nested_preview_project.rs::the_supplied_check_output_selects_the_nested_python_gap",
   "crates/ripr/tests/first_pr_nested_preview_project.rs::run_chain_builds_the_ledger_from_check_output_not_repo_exposure",
-  "crates/ripr/tests/first_pr_nested_preview_project.rs::without_root_config_the_root_stays_wrong_and_names_the_package",
+  "crates/ripr/tests/first_pr_nested_preview_project.rs::without_root_config_the_nested_package_is_admitted_as_check_reads_it",
   "crates/ripr/tests/first_pr_nested_preview_project.rs::a_root_config_for_another_language_does_not_admit_the_python_package",
   "crates/ripr/tests/first_pr_nested_preview_project.rs::a_tooling_only_pyproject_below_an_enabled_root_is_not_a_project",
   "crates/ripr/tests/first_pr_nested_preview_project.rs::an_inherited_ancestor_config_admits_a_member_root_as_check_does",

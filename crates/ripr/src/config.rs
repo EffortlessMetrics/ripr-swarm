@@ -739,6 +739,16 @@ fn add_detected_preview_languages(
             );
         }
     }
+    // A root that holds only Python packages in subfolders (`libs/*`) is a
+    // Python project too (#20828). A root another language claims keeps its
+    // own reading, and a binary without `lang-python` discloses the files as
+    // not analyzed instead of refusing.
+    if LanguageId::Python.is_available()
+        && !config.languages.enabled.contains(&LanguageId::Python)
+        && !language_detection::nested_python_packages_unclaimed(root).is_empty()
+    {
+        config.languages.enabled.push(LanguageId::Python);
+    }
     // Unlike Python, a binary built without `lang-typescript` stays silent:
     // `detect_typescript_project` is inert there, and a root `tsconfig.json`
     // alone is common in Rust repositories with a web frontend.
