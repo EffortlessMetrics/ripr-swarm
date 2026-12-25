@@ -2023,7 +2023,7 @@ operand the owner rebinds keeps the same limitation. A constructor dunder
 not such a case: when the constructor rows cannot read what those builds
 pass (a base class other than `object` or a class of the module holding
 only undecorated, non-dunder methods with no defaults or computed
-annotations that nothing else in the module spells, a body that replaces the input, a factory, subclass or setup-side build), the
+annotations that nothing else in the module spells, a body that replaces the input or rebinds its receiver, such as `import defaults as self` (#20167), a factory, subclass or setup-side build), the
 finding fails closed the same way and says the inputs of those builds could
 not be read (#19864; before, it kept the oracle verdict, and a test whose
 inputs never reached the boundary read `exposed`). A dataclass field that
@@ -2333,6 +2333,11 @@ read-out: the boolean the classifier uses is derived from the surfaced
   `def` with no `yield` or `yield from` (an `async def` or a generator returns
   unrun), and the decorator must be the standard library's `dataclass`, not a
   module-level function of that name, which may pass `init=False` (#19746).
+  The class body names `__post_init__` nowhere else outside quoted text and
+  other methods' bodies (a sibling that calls `self.__post_init__()` keeps the
+  credit), and the `def` carries no decorator: a later rebinding (`__post_init__ = ...`),
+  `del __post_init__`, a second `def` under an `if` or a decorator leaves the
+  generated `__init__` calling something else (#20167).
   `strong_oracle_observes_removed_type_guard` (`direct`) credits an `__eq__`
   edit that deletes the leading `isinstance(other, <own class>) and` from the
   method's only `return`, when the remaining expression is exactly

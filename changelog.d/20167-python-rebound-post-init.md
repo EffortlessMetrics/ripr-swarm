@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: building a `@dataclass` inside `pytest.raises` no longer counts as checking a raise in its `__post_init__` when the class body rebinds, deletes, redefines or decorates `__post_init__`, such as a later `__post_init__ = lambda self: None`. The generated `__init__` then calls something else, so the raise never runs and the test cannot tell the old message from the new one (#20167).
