@@ -170,51 +170,51 @@ the test active. A name the test sets is the test's own from the point the
 write runs on every path to the guard (#19466): a mutating method on it
 (`os.environ.update(..)`), a `monkeypatch` method or a `mock.patch` family call
 in the body that names it (`monkeypatch.setattr(sys, ..)`,
-`patch.dict(os.environ, ..)`), or an attribute or item write
-(`sys.platform = ..`). A patch decorator is not read. A write after the guard,
-in one `if` arm only, in an `except` handler, or in a `with` item whose block
-has ended does not count; a write in a loop, `try` or `with` body, in both arms
-of an `if`, in one arm whose other arm returns, skips, raises or calls
-`pytest.fail`, or in an arm chosen by something the test supplies, does. So
-does the write that settles the literal environment key its own `if` asks
-about: it fills in a missing key (`if "K" not in os.environ:`), removes a
-present one, or sets one that is not the string asked for (`if
-os.environ.get("K") != "1":`), where the condition is one membership test,
-truth test or comparison with `None` or a string literal, any default of the
-read is a literal, and a removal stands directly in the arm. `setenv`/`delenv`,
-`os.environ["K"] = ..`, `os.environ.pop("K")`, `.setdefault("K", ..)`,
-`.update({"K": ..})`, `monkeypatch.setitem(os.environ, "K", ..)` and
-`patch.dict(os.environ, {"K": ..})` set only their literal key `K`, which a
-later `os.environ.get("K")`, `os.getenv("K")`, `os.environ["K"]` or `"K" in
-os.environ` reads. A key the write does not name as a literal, or `patch.dict`
-with `clear=True`, sets any key. `expanduser` reads `HOME` and `USERPROFILE`. A
-read whose key the reader cannot name, `expandvars`, or any other use of `os`
-itself but `os.name` counts as set once any key is. An exiting branch asserts
-first only when the assertion's block cannot swallow it: a `with` body counts
-under `pytest.raises`-style blocks, `open`, the `mock.patch` family, `tempfile`
-handles, `warnings.catch_warnings`, and calls whose method name is `open`,
-`at_level`, `disabled`, `subTest` or `freeze_time` (`path.open(..)`,
-`caplog.at_level(..)`, `capsys.disabled()`), or `monkeypatch.context()`, and
-not under `contextlib.suppress` or any other context manager, which may swallow
-it. An assertion under `contextlib.suppress` of `AssertionError`, `Exception`,
-`BaseException` or an argument that is not a plain name, or in a `try` whose
-first handler that catches an `AssertionError` (a bare `except:` or one of
-these three, alone or in a tuple) only passes, returns, skips, prints or warns,
-outside the guard does not keep the test active. When such a block swallows an
-assertion or a call that may assert (by bare name or on `self`, a statement of
-its own), a `pytest.fail` or `raise AssertionError` that the test reaches later
-outside it does, as in a hand-written `pytest.raises`; so does a `pytest.fail`
-later in the block unless it catches `BaseException`. In an `if`/`else` arm
-only the `try` form with the failure in its body or `else` is read. An arm of
-an `if`/`else` chain asserts when an assertion, a `raise AssertionError` or a
-`pytest.fail` stands in it: one nested under another outside condition counts
-only when that `if` asserts on every branch too, and none after a nested
-statement that may return or skip before it asserts counts. In a loop, a
-handler or a branch on something the test supplies, an assertion counts as if
-it ran, and `pytest.fail` alone there, or in a `try` with handlers whose body
-holds no such call, does not. A condition that calls a bare name (`if
-is_adult(18):`) runs code the test imports and is not a guard. The finding
-reads `test_activation_unresolved` with the guard's line and condition.
+`patch.dict(os.environ, ..)`), or an attribute or item write (`sys.platform =
+..`). A patch decorator is not read. A write after the guard, in one `if` arm
+only, in an `except` handler, or in a `with` item whose block has ended does
+not count; a write in a loop, `try` or `with` body, in both arms of an `if`, in
+one arm whose other arm returns, skips, raises or calls `pytest.fail`, or in an
+arm chosen by something the test supplies, does. So does the write that settles
+the literal environment key its own `if` asks about: it fills in a missing key
+(`if "K" not in os.environ:`), removes a present one, or sets one that is not
+the string asked for (`if os.environ.get("K") != "1":`), where the condition is
+one membership test, truth test or comparison with `None` or a string literal,
+any default of the read is a literal, and a removal stands directly in the arm.
+`setenv`/`delenv`, `os.environ["K"] = ..`, `os.environ.pop("K")`,
+`.setdefault("K", ..)`, `.update({"K": ..})`, `monkeypatch.setitem(os.environ,
+"K", ..)` and `patch.dict(os.environ, {"K": ..})` set only their literal key
+`K`, which a later `os.environ.get("K")`, `os.getenv("K")`, `os.environ["K"]`
+or `"K" in os.environ` reads. A key the write does not name as a literal, or
+`patch.dict` with `clear=True`, sets any key. `expanduser` reads `HOME` and
+`USERPROFILE`. A read whose key the reader cannot name, `expandvars`, or any
+other use of `os` itself but `os.name` counts as set once any key is. An
+exiting branch asserts first only when the assertion's block cannot swallow it:
+a `with` body counts under `pytest.raises`-style blocks, `open`, the
+`mock.patch` family, `tempfile` handles, `warnings.catch_warnings`, and calls
+whose method name is `open`, `at_level`, `disabled`, `subTest` or `freeze_time`
+(`path.open(..)`, `caplog.at_level(..)`, `capsys.disabled()`), or
+`monkeypatch.context()`, and not under `contextlib.suppress` or any other
+context manager, which may swallow it. An assertion under `contextlib.suppress`
+of `AssertionError`, `Exception`, `BaseException` or an argument that is not a
+plain name, or in a `try` whose first handler that catches an `AssertionError`
+(a bare `except:` or one of these three, alone or in a tuple) only passes,
+returns, skips, prints or warns, outside the guard does not keep the test
+active. When such a block swallows an assertion or a call that may assert (by
+bare name or on `self`, a statement of its own), a `pytest.fail` or a `raise`
+of an exception that the test reaches later outside it does, as in a
+hand-written `pytest.raises`; so does a `pytest.fail` later in the block unless
+it catches `BaseException`. In an `if`/`else` arm only the `try` form with the
+failure in its body or `else` is read. An arm of an `if`/`else` chain asserts
+when an assertion, a `raise AssertionError` or a `pytest.fail` stands in it:
+one nested under another outside condition counts only when that `if` asserts
+on every branch too, and none after a nested statement that may return or skip
+before it asserts counts. In a loop, a handler or a branch on something the
+test supplies, an assertion counts as if it ran, and `pytest.fail` alone there,
+or in a `try` with handlers whose body holds no such call, does not. A
+condition that calls a bare name (`if is_adult(18):`) runs code the test
+imports and is not a guard. The finding reads `test_activation_unresolved` with
+the guard's line and condition.
 
 Oracle admission does not prove the absence of side effects. Expected-failure
 bodies may execute, conditional skips may be inactive, and a pytest-skipped

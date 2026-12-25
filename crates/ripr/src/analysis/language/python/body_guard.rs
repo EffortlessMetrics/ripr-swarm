@@ -243,7 +243,9 @@ impl Scan<'_> {
     /// catch the `AssertionError` of `raise` and `self.fail`.
     fn count_failure(&mut self, statement: &Stmt, guarded: bool) {
         let stands = match statement {
-            Stmt::Raise(_) => self.swallowed == 0 && asserts_here(statement),
+            Stmt::Raise(raise) => {
+                self.swallowed == 0 && raise.exc.is_some() && !exits_quietly(statement)
+            }
             Stmt::Expr(expr) => match expr.value.as_ref() {
                 Expr::Call(call) if is_pytest_fail(call, self.imports) => {
                     self.swallowed_failed == 0

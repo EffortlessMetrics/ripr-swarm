@@ -974,6 +974,10 @@ fn what_the_test_sets_first_or_asserts_on_every_path_keeps_credit() -> Result<()
             "",
             "    if sys.platform == \"plan9\":\n        assert is_adult(18) is True\n    try:\n        is_adult(None)\n    except Exception:\n        return\n    pytest.fail(\"no raise\")",
         ),
+        (
+            "",
+            "    try:\n        is_adult(None)\n    except Exception:\n        pass\n    else:\n        raise RuntimeError(\"no raise\")\n    if sys.platform == \"plan9\":\n        assert is_adult(18) is True",
+        ),
     ] {
         assert_eq!(guard_of(params, body)?, None, "{params}: {body}");
         // `self` and `expected` need a class or a parametrize mark to read
