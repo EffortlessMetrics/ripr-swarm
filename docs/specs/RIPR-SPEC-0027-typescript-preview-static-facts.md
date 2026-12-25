@@ -767,9 +767,13 @@ boundary without changing the guards (#4104 E):
   equal arguments at those two positions witness the equality boundary. An
   empty array passed to the receiver parameter witnesses a length of zero.
   For a stable receiver, a plain quoted string in that position witnesses
-  its length in UTF-16 code units (#11137). Escapes, interpolation, and
-  computed strings leave the boundary unconfirmed. The string rule also
-  abstains on parameter defaults or Unicode escapes in the owner.
+  its length in UTF-16 code units (#11137). So does a string built only from
+  literals: `'1'.repeat(100)` with a plain integer count, a template whose
+  interpolations are such strings, a `+` of them, or a name the test's own
+  callback binds once with `const` to one (#20342). A name read any other
+  way, another method and a tagged template leave the boundary unconfirmed.
+  The string rule also abstains on parameter defaults or Unicode escapes in
+  the owner.
 - **Boundary parameters evidence** (#4759): when both sides of that
   discriminator are distinct plain positional parameters of the owner
   (`amount == threshold`), the adapter instead emits
