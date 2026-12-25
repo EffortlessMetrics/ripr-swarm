@@ -927,11 +927,19 @@ wrong credits.
      target's root file reaches every module of the target), when the
      owner's crate root declares or renames that name, or
      when the test's file, the owner's file or a file above the owner starts
-     with `#!` other than `#![`. A test the rules above already credit keeps
-     its credit whatever this reading says. A `mod` whose `path` attribute
-     is spelled with a comment or a space inside (`#[path /* c */ = ".."]`,
-     `# [path = ".."]`) and a `#[r#cfg(..)]` are read as a `cfg` on the
-     module in every reading.
+     with `#!` other than `#![`. A build may drop what a `cfg` guards, and
+     then a glob or a macro beside it may supply the name, so this reading
+     also follows no re-export that carries `cfg` or `cfg_attr`, enters no
+     module that carries one, that a file under one mounts or that shares
+     its name with another inline module, and is not taken when an import
+     in the test's file or anything in the test body names `cfg`, when the
+     test's file, the owner's file or a file above the owner spells
+     `r#cfg`, or when a `mod` on the way to the owner has a `path`
+     attribute written in any way but `#[path = ".."]` or
+     `#[path = r".."]`. A path call is not read when the test body holds a
+     `use`, a `mod` or an `extern`, and `use twin::rates::{self};` counts as
+     an import of `rates`. A test the rules above already credit keeps its
+     credit whatever this reading says.
      Pinned by `crates/ripr/tests/free_module_path_reach.rs`.
    - A method call `recv.name(..)` names only a function with a `self`
      receiver in an `impl` or `trait` block. `recv` must be a plain local
