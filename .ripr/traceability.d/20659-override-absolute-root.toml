@@ -1,0 +1,6 @@
+# `[[overrides]]` path and crate rows match finding files under an absolute analysis root (#20659).
+[[extend]]
+id = "RIPR-SPEC-0007"
+tests = [
+  "crates/ripr/src/config/override_tests.rs::rows_match_finding_files_under_an_absolute_analysis_root",
+]
