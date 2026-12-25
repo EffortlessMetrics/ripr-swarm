@@ -1100,6 +1100,20 @@ operand of `x > 1 || y` may be masked by `y`. The sink establishes
 propagation only. A test that passes only an original arm's literal still
 leaves infection short of `yes`.
 
+Entered inserted guard with a constant bound (#20535): a pure insertion
+whose line is `if <parameter> <op> <CONSTANT>` (every such line of a
+whole-tree check) takes the inserted-guard reading (#12414), which needs the
+constant's integer value from the owner's file to say whether a test input
+enters the guard. When some related test input enters it, no missing input
+is named. The boundary then reads as the same guard does with the literal
+spelled: infection is `weak` ("no detected value matches changed boundary
+<CONSTANT> [<value>]") when the related tests pass integer owner inputs and
+none equals the constant's value. It stays `unknown` when the constant has
+no single readable value (another file, two declarations), when a numeric
+owner input does not read as an integer, and when some owner input equals
+the value without the boundary reading having credited it (the value passed
+as another parameter).
+
 Guarded boundary rule (#13037): a changed comparison joined by top-level
 `&&` to guards that are each a bare owner parameter or its negation
 (`order_cents >= FREE_OVER_CENTS && !express`) compares the parameter with
@@ -1225,6 +1239,11 @@ Output determinism (#14230):
 - `crates/ripr/tests/output_determinism.rs::typescript_check_output_is_byte_identical_across_runs_workers_and_write_order`
 
 Fixture coverage:
+
+- `crates/ripr/tests/whole_tree_constant_boundary.rs` (entered inserted
+  guard with a constant bound: weak and baselined like the literal; an input
+  on the value stays exposed; an unreadable constant and the value passed as
+  another parameter stay unknown; the diff route names the same gap)
 
 - `crates/ripr/tests/guarded_boundary_13037.rs` (guarded boundary rule: a
   guard-holding boundary pin is exposed; guard-missing rows, no boundary

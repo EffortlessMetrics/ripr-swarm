@@ -4484,7 +4484,7 @@ fn decoded_char_literal_inner(inner: &str) -> Option<char> {
 
 /// Decimal, hex, octal or binary integer literals with `_` separators and an
 /// optional integer type suffix. `0x07FF` and `0x7FF` are the same value.
-fn integer_value(text: &str) -> Option<i128> {
+pub(in crate::analysis) fn integer_value(text: &str) -> Option<i128> {
     let (negative, digits) = match text.strip_prefix('-') {
         Some(rest) => (true, rest.trim_start()),
         None => (false, text),

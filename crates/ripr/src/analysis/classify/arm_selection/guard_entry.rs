@@ -664,6 +664,15 @@ impl GuardEntry {
         self.branch == Branch::AfterReturn
     }
 
+    /// The guard's integer bound: the literal the condition spells, or the
+    /// value its named constant resolved to. `None` for a float guard.
+    pub(in crate::analysis) fn integer_bound(&self) -> Option<i128> {
+        match self.domain {
+            Domain::Integer { bound, .. } => Some(bound),
+            Domain::Float { .. } => None,
+        }
+    }
+
     /// The guarded parameter's name.
     pub(in crate::analysis) fn parameter(&self) -> &str {
         &self.parameter

@@ -1287,6 +1287,21 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                         literal.1.label()
                     ),
                 )
+            } else if let Some(summary) = unresolved_boundary
+                .is_none()
+                .then_some(())
+                .filter(|()| probe_literals.is_empty())
+                .and(owner)
+                .and_then(|owner| {
+                    entered_guard_constant_boundary_summary(probe, owner, &input_literals, index)
+                })
+            {
+                // #20535: a guard on a pure insertion (every line of a
+                // whole-tree check) that some test input enters names no
+                // missing input (#12414). When its bound is a constant ripr
+                // read to decide that entry, the boundary reads as the same
+                // guard does with the literal spelled: no input on it.
+                StageEvidence::new(StageState::Weak, Confidence::Medium, summary)
             } else if probe_literals.is_empty() {
                 StageEvidence::new(
                     StageState::Unknown,
@@ -2858,6 +2873,50 @@ fn unresolved_boundary_summary(reason: &str) -> String {
         ""
     };
     format!("Changed boundary input is unresolved: {reason}; activation/infection is unknown{next}")
+}
+
+/// #20535: the weak reading for an inserted guard `param <op> CONST` whose
+/// constant ripr resolved (the #12414 guard reading needs that value to say
+/// a test enters it) when no numeric owner input sits on the constant's
+/// value. `None` unless the probe is such a guard, its bound is a named
+/// constant with one readable integer value, and the related tests pass
+/// numeric owner inputs, none of them equal to it: an input equal to the
+/// value that the boundary reading did not credit stays unknown.
+fn entered_guard_constant_boundary_summary(
+    probe: &Probe,
+    owner: &FunctionSummary,
+    input_literals: &[String],
+    index: &crate::analysis::rust_index::RustIndex,
+) -> Option<String> {
+    let (left, right) = comparison_operands(&probe.expression)?;
+    let name = [right.as_str(), left.as_str()]
+        .into_iter()
+        .find_map(crate::analysis::value_resolution::constant_operand_name)?;
+    let bound = super::arm_selection::GuardEntry::establish_inserted_predicate(
+        probe,
+        owner,
+        |bound_name| super::arm_selection::named_integer_bound(index, owner, bound_name),
+    )?
+    .integer_bound()?;
+    // Every numeric input must read as an integer: one ripr cannot value
+    // might be the boundary.
+    let mut inputs = input_literals
+        .iter()
+        .filter(|literal| literal_kind(literal) == (false, false))
+        .map(|literal| super::arm_selection::integer_value(literal).map(|value| (value, literal)))
+        .collect::<Option<Vec<_>>>()?;
+    if inputs.is_empty() || inputs.iter().any(|(value, _)| *value == bound) {
+        return None;
+    }
+    inputs.sort();
+    let inputs = inputs
+        .into_iter()
+        .map(|(_, literal)| literal.as_str())
+        .collect::<Vec<_>>();
+    Some(format!(
+        "Tests have input literals [{}], but no detected value matches changed boundary {name} [{bound}]",
+        list_or_unknown(&inputs)
+    ))
 }
 
 /// Numeric, char or byte: (quoted, byte-prefixed).

@@ -1,0 +1,14 @@
+[[extend]]
+id = "RIPR-SPEC-0001"
+tests = [
+  "crates/ripr/tests/whole_tree_constant_boundary.rs::a_same_file_constant_boundary_reads_weak_and_is_baselined",
+  "crates/ripr/tests/whole_tree_constant_boundary.rs::the_constant_reads_as_the_same_guard_with_the_literal_spelled",
+  "crates/ripr/tests/whole_tree_constant_boundary.rs::an_input_on_the_constant_value_keeps_the_exposed_reading",
+  "crates/ripr/tests/whole_tree_constant_boundary.rs::a_constant_ripr_cannot_value_stays_unknown",
+  "crates/ripr/tests/whole_tree_constant_boundary.rs::the_constant_value_passed_as_another_parameter_stays_unknown",
+  "crates/ripr/tests/whole_tree_constant_boundary.rs::the_diff_route_and_the_whole_tree_route_name_the_same_gap",
+]
+code = [
+  "crates/ripr/src/analysis/classify/infection.rs",
+  "crates/ripr/src/analysis/classify/arm_selection/guard_entry.rs",
+]
