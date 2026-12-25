@@ -1124,6 +1124,11 @@ fn classify_change_for_owner_inner<'a>(
             )
         })
     });
+    // #20316: a condition that only chooses between same-length returned
+    // list literals leaves their length and shared elements as they were.
+    let chosen_lists = owner_source.and_then(|source| {
+        super::chosen_return_lists::chosen_lists(source, owner, line_text, old_line_text)
+    });
     let module_globals = owner_source
         .map(|source| owner_global_names(source, owner))
         .unwrap_or_default();
@@ -1149,11 +1154,6 @@ fn classify_change_for_owner_inner<'a>(
             line_text,
             old_line_text,
         )
-    });
-    // #20316: a condition that only chooses between same-length returned
-    // list literals leaves their length and shared elements as they were.
-    let chosen_lists = owner_source.and_then(|source| {
-        super::chosen_return_lists::chosen_lists(source, owner, line_text, old_line_text)
     });
     let line_facts = ChangedLineFacts {
         guard_entered,
