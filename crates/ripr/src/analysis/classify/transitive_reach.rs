@@ -1579,6 +1579,10 @@ pub(in crate::analysis) struct OwnerReach<'g, 'a> {
     /// Every name with a name path to the owner at any depth, built on the
     /// first assertion that asks (#11552).
     unbounded_reaching: OnceLock<HashSet<&'a str>>,
+    /// The locals that may carry the owner's result, by test body. They do
+    /// not depend on the assertion, so a test with many assertions is parsed
+    /// once (#7894).
+    carrying_locals: Mutex<HashMap<String, Arc<BTreeSet<String>>>>,
 }
 
 impl OwnerReach<'_, '_> {
@@ -1759,10 +1763,27 @@ impl OwnerReach<'_, '_> {
         let closure = self
             .unbounded_reaching
             .get_or_init(|| self.graph.names_reaching_unbounded(&self.owner_name));
-        super::derived_value::asserted_value_may_derive(&test.body, &assertion.text, &|name| {
+        let is_source = |name: &str| {
             self.graph
                 .function_may_run_owner(name, &self.owner_name, closure)
-        })
+        };
+        let known = self
+            .carrying_locals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(test.body.as_str())
+            .cloned();
+        let carrying = known.unwrap_or_else(|| {
+            let carrying = Arc::new(super::derived_value::carrying_locals(
+                &test.body, &is_source,
+            ));
+            self.carrying_locals
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(test.body.to_string(), Arc::clone(&carrying));
+            carrying
+        });
+        super::derived_value::asserted_value_may_derive(&carrying, &assertion.text, &is_source)
     }
 
     /// #17875: whether every call of the owner's name in `assertion_text` is
@@ -3120,6 +3141,7 @@ impl<'a> TransitiveReachIndex<'a> {
             // the name walk.
             path_untraced,
             unbounded_reaching: OnceLock::new(),
+            carrying_locals: Mutex::default(),
         }
     }
 

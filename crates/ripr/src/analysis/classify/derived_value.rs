@@ -12,13 +12,13 @@ use ra_ap_syntax::{
     ast::{self, HasArgList},
 };
 
-/// Whether the operands of `assertion` read a value of `test_body` that may
-/// derive from a call of a name `is_source` accepts.
-pub(super) fn asserted_value_may_derive(
+/// The locals of `test_body` that may hold a value derived from a call of a
+/// name `is_source` accepts. It depends on no assertion, so a caller computes
+/// it once per test and asks [`asserted_value_may_derive`] for each assertion.
+pub(super) fn carrying_locals(
     test_body: &str,
-    assertion: &str,
     is_source: &dyn Fn(&str) -> bool,
-) -> bool {
+) -> BTreeSet<String> {
     let body = SourceFile::parse(test_body, Edition::CURRENT).tree();
     let flows: Vec<Flow> = body.syntax().descendants().flat_map(flows_at).collect();
     let mut carrying: BTreeSet<String> = BTreeSet::new();
@@ -34,14 +34,23 @@ pub(super) fn asserted_value_may_derive(
             }
         }
         if carrying.len() == before {
-            break;
+            return carrying;
         }
     }
+}
+
+/// Whether the operands of `assertion` read one of the `carrying` locals of
+/// its test ([`carrying_locals`]) or call a name `is_source` accepts.
+pub(super) fn asserted_value_may_derive(
+    carrying: &BTreeSet<String>,
+    assertion: &str,
+    is_source: &dyn Fn(&str) -> bool,
+) -> bool {
     let operands = crate::analysis::extract::assertion_oracle_text(assertion);
     let operands = operands.as_deref().unwrap_or(assertion);
     let read = format!("fn read() {{ {operands}; }}");
     let read = SourceFile::parse(&read, Edition::CURRENT).tree();
-    carries(read.syntax(), &carrying, is_source)
+    carries(read.syntax(), carrying, is_source)
 }
 
 /// Names that take the value of any of the source nodes.

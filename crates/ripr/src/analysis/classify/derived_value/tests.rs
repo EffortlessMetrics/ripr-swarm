@@ -1,11 +1,13 @@
 use super::*;
 
 fn derives(statements: &str, assertion: &str) -> bool {
-    asserted_value_may_derive(
-        &format!("fn t() {{ {statements} {assertion} }}"),
-        assertion,
-        &|name| name == "build",
-    )
+    derives_in(&format!("fn t() {{ {statements} {assertion} }}"), assertion)
+}
+
+fn derives_in(test_body: &str, assertion: &str) -> bool {
+    let is_source = |name: &str| name == "build";
+    let carrying = carrying_locals(test_body, &is_source);
+    asserted_value_may_derive(&carrying, assertion, &is_source)
 }
 
 #[test]
@@ -31,8 +33,7 @@ fn a_value_passed_on_through_locals_may_derive_from_the_call() {
         "build(3).into_iter().for_each(|c| { let d = wrap(c); assert_eq!(d.cap, 4); });",
     ] {
         assert!(
-            asserted_value_may_derive(&format!("fn t() {{ {assertion} }}"), read, &|name| name
-                == "build"),
+            derives_in(&format!("fn t() {{ {assertion} }}"), read),
             "{assertion}"
         );
     }
