@@ -1,0 +1,13 @@
+# Edits of a panic's text alone (#21007).
+[[extend]]
+id = "RIPR-SPEC-0240"
+tests = [
+  "crates/ripr/src/analysis/classify/panic_text_change/tests.rs::only_a_changed_expect_text_is_a_panic_text_change",
+  "crates/ripr/src/analysis/classify/panic_text_change/tests.rs::a_literal_reads_the_text_only_when_it_tells_old_from_new",
+  "crates/ripr/src/analysis/classify/panic_text_change/tests.rs::a_line_inside_a_string_literal_is_not_code",
+]
+fixtures = [
+  "fixtures/rust_expect_text_edit_unread",
+  "fixtures/rust_expect_text_edit_pinned_by_should_panic",
+]
+code = ["crates/ripr/src/analysis/classify/panic_text_change.rs"]

@@ -3160,6 +3160,19 @@ impl ClassifiedProbeEvidence {
         } else {
             discriminate
         };
+        // #21007: an assertion on the returned value passes with any panic
+        // text, so it does not discriminate an edit of that text alone.
+        let discriminate = if context.unread_panic_text
+            && matches!(discriminate.state, StageState::Yes | StageState::Weak)
+        {
+            StageEvidence::new(
+                StageState::Weak,
+                Confidence::Medium,
+                crate::analysis::classify::PanicTextChange::summary(),
+            )
+        } else {
+            discriminate
+        };
         // Tests kept only as suggested locations never run the owner, so
         // they neither activate the change nor observe it.
         let reach_ruled_out = reach.state == StageState::No

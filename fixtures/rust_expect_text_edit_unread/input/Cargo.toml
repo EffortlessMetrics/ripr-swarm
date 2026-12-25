@@ -1,0 +1,4 @@
+[package]
+name = "rust_expect_text_edit_unread"
+version = "0.1.0"
+edition = "2024"

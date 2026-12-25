@@ -21,6 +21,9 @@
 //! equivalent rewrite, which no input separates, is not claimed, since the
 //! gap statement would send the reader after a test that cannot exist.
 
+mod removed_constant;
+
+use self::removed_constant::Constant;
 use super::unary_tail::{
     SoleReplacedLine, another_definition_may_answer_the_name, base_item_is_the_restored_owner,
     sole_replaced_line,
@@ -39,6 +42,14 @@ use ra_ap_syntax::{AstNode, SyntaxNode, ast, ast::HasAttrs};
 pub(in crate::analysis) enum OwnerBaseline {
     AgreeingInputs(String),
     EquivalentRangeCount,
+    /// The old owner returned this constant from the replaced line (#21011).
+    RemovedConstant(RemovedConstant),
+}
+
+/// The constant the replaced line returned, and its spelling there.
+pub(in crate::analysis) struct RemovedConstant {
+    value: Constant,
+    spelled: String,
 }
 
 /// Agreement evidence for `owner`, a free function or a method of a named
@@ -67,12 +78,19 @@ pub(in crate::analysis) fn sole_line_owner_baseline(
         return None;
     }
     let line = probe.location.line;
+    let replaced = sole_replaced_line(owner, changed, line)?;
+    let removed_constant = (probe.family == ProbeFamily::ReturnValue)
+        .then(|| removed_constant::removed_constant(&replaced))
+        .flatten()
+        .filter(|value| {
+            removed_constant::every_use_pins(&owner.name, value, tests, false).is_some()
+        });
     let SoleReplacedLine {
         current,
         old,
         baseline,
         ..
-    } = sole_replaced_line(owner, changed, line)?;
+    } = replaced;
     let constructors = receiver_constructors(owner, index);
     let agreement = if matches!(
         owner_change_visibility_at_receiver(
@@ -92,7 +110,10 @@ pub(in crate::analysis) fn sole_line_owner_baseline(
     {
         OwnerBaseline::EquivalentRangeCount
     } else {
-        return None;
+        OwnerBaseline::RemovedConstant(RemovedConstant {
+            value: removed_constant?,
+            spelled: old.trim().to_string(),
+        })
     };
     base_item_is_the_restored_owner(owner, changed, index, modules, line, &current, &old)
         .then_some(agreement)
@@ -201,6 +222,31 @@ fn receiver_constructors(
     ReceiverConstructors::beside_owner(&file.source, owner)
 }
 
+const REMOVED_CONSTANT_PREFIX: &str = "The replaced line returned ";
+
+impl OwnerBaseline {
+    /// The missing check and the next step when `infect` is the weak reading
+    /// of a [`Self::RemovedConstant`].
+    pub(in crate::analysis) fn removed_constant_guidance(
+        &self,
+        infect: &StageEvidence,
+    ) -> Option<(String, String)> {
+        let Self::RemovedConstant(RemovedConstant { spelled, .. }) = self else {
+            return None;
+        };
+        infect.summary.starts_with(REMOVED_CONSTANT_PREFIX).then(|| {
+            (
+                format!(
+                    "No test expects a result other than `{spelled}`, which the replaced line returned"
+                ),
+                format!(
+                    "Add a test whose input gives a result other than `{spelled}` and assert that result; the replaced line returned `{spelled}`, so the present tests pass on both versions."
+                ),
+            )
+        })
+    }
+}
+
 /// The weak infection that replaces a credited one when every related test
 /// asserts the owner where both versions agree, or when the changed count
 /// itself operates on an identical primitive range.
@@ -216,6 +262,15 @@ pub(in crate::analysis) fn agreeing_inputs_infection(
             "Both versions count the same primitive range after the endpoint literals are converted to their element type, so the return value is unchanged".to_owned()
         }
         OwnerBaseline::EquivalentRangeCount => return None,
+        OwnerBaseline::RemovedConstant(RemovedConstant { value, spelled }) => {
+            let pin = removed_constant::every_use_pins(
+                &owner.name,
+                value,
+                tests,
+                owner_has_other_callers,
+            )?;
+            format!("{REMOVED_CONSTANT_PREFIX}`{spelled}`, and every related test expects that same value (for example `{pin}`), so the tests pass on both versions; no test input reaches a difference")
+        }
         OwnerBaseline::AgreeingInputs(baseline) => {
             let RangeChangeVisibility::EveryAssertedInputAgrees(call) =
                 owner_change_visibility_at_receiver(

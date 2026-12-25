@@ -1,0 +1,24 @@
+{
+  "id": "rust_removed_constant_result_agreeing_pin_never_exposed",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/rust_removed_constant_result_agreeing_pin",
+  "vector": "a_pin_of_the_constant_the_replaced_line_returned",
+  "control": "must_stay_weakly_exposed",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

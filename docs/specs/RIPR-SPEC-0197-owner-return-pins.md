@@ -5914,6 +5914,32 @@ that grants credit (the exact-input separation and unary-tail readings, the
 contradiction verdicts and the relational truth reading) still stops at a
 call.
 
+#### A pin of the constant the replaced line returned (#21011)
+
+`0` changed to `out` at the end of a summing loop, under
+`assert_eq!(total(&[]), 0)`, read `exposed`. The old owner answered `0`
+wherever it reached that line and its other lines did not change, so the
+assertion passes on both versions.
+
+When the diff replaces exactly the owner's tail line, or one line that is a
+whole `return` statement, and the replaced line spells one constant, the
+infection stage is `weak` if every use of the owner in the related tests
+expects that same constant. The finding stays below `exposed`, its missing
+check names the old constant, and its next step asks for an input whose result
+differs. A constant is an integer, `bool` or string literal, `None`, an empty
+`Vec` or `String` constructor, `Default::default()` where the declared return
+type has one of those as its default, or `Some`, `Ok` or `Err` around one.
+
+The reading only downgrades, and it is off when:
+
+- a test expects another value, binds the result first, compares it with a
+  name, or uses the owner outside such an assertion;
+- a related test does not name the owner while another function calls it, since
+  that test may run it unseen;
+- a related test is `#[should_panic]`;
+- the replaced line is no constant, or sits in a closure, a nested function,
+  or an `async`, `const` or `unsafe` block.
+
 #### Receivers, tuple results and other changed syntax (#15272)
 
 Three shapes passed identically on both versions and still read `exposed`.

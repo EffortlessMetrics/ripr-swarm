@@ -1,0 +1,282 @@
+//! #21011: the replaced line gave the owner's result as one constant, and
+//! every related test pins exactly that constant.
+//!
+//! `assert_eq!(total(&[]), 0)` passes on `out` and passes on the `0` that
+//! `out` replaced, because the old owner answered `0` wherever it reached that
+//! line. The owner's other lines are the same on both sides, so a pinned call
+//! that leaves before the line cannot tell the versions apart either.
+
+use super::super::owner_value_sink::{macro_arguments, parse_expression};
+use super::super::unary_tail::SoleReplacedLine;
+use crate::analysis::extract::mask_comments_and_strings;
+use crate::analysis::facts::TestFact as TestSummary;
+use crate::analysis::syntax::parse_clean_source_file;
+use ra_ap_syntax::{AstNode, ast, ast::HasArgList};
+
+/// A value a constant tail and a test's expectation can both spell.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Constant {
+    Integer(i128),
+    Bool(bool),
+    Text(String),
+    EmptyList,
+    None,
+    Wrapped(&'static str, Box<Constant>),
+}
+
+/// The constant the old owner returned from the replaced line: the whole line
+/// is the body's tail expression or one `return` statement.
+pub(super) fn removed_constant(line: &SoleReplacedLine) -> Option<Constant> {
+    let old = line.old.trim();
+    // Cheap refusal before the parse: a constant spells no binding.
+    if old.is_empty() || old.len() > 80 {
+        return None;
+    }
+    let parse = parse_clean_source_file(&line.baseline)?;
+    let function = parse.tree().syntax().children().find_map(ast::Fn::cast)?;
+    let returned_type = function.ret_type()?.ty()?.syntax().text().to_string();
+    let body = function.body()?;
+    let on_the_line = |node: &ra_ap_syntax::SyntaxNode| {
+        let start = usize::from(node.text_range().start());
+        line.baseline
+            .get(..start)
+            .is_some_and(|before| before.matches('\n').count() == line.offset)
+    };
+    let tail = body
+        .tail_expr()
+        .filter(|tail| on_the_line(tail.syntax()) && tail.syntax().text() == old);
+    let returned = || {
+        body.syntax()
+            .descendants()
+            .filter_map(ast::ReturnExpr::cast)
+            .find(|exit| {
+                on_the_line(exit.syntax())
+                    && old.strip_suffix(';').unwrap_or(old).trim_end() == exit.syntax().text()
+                    && exit
+                        .syntax()
+                        .ancestors()
+                        .skip(1)
+                        .take_while(|node| node != body.syntax())
+                        .all(|node| {
+                            !ast::ClosureExpr::can_cast(node.kind())
+                                && !ast::Fn::can_cast(node.kind())
+                                && !ast::BlockExpr::cast(node)
+                                    .is_some_and(|block| block.modifier().is_some())
+                        })
+            })?
+            .expr()
+    };
+    constant(&tail.or_else(returned)?, &returned_type)
+}
+
+/// An example pin when each use of `owner` in `tests` is an assertion that
+/// its result is `expected`. `None` when some use is anything else, so a
+/// result bound first or an expected value read from a table keeps its
+/// present reading.
+pub(super) fn every_use_pins(
+    owner: &str,
+    expected: &Constant,
+    tests: &[&TestSummary],
+    owner_has_other_callers: bool,
+) -> Option<String> {
+    let mut example = None;
+    for test in tests {
+        let uses = word_count(&mask_comments_and_strings(&test.body), owner)
+            .saturating_sub(usize::from(test.name == owner));
+        if uses == 0 {
+            // It may run the owner through another function.
+            if owner_has_other_callers {
+                return None;
+            }
+            continue;
+        }
+        if test.attrs.iter().any(|attr| attr.contains("should_panic")) {
+            return None;
+        }
+        let pins: Vec<_> = test
+            .assertions
+            .iter()
+            .filter(|assertion| pins(&assertion.text, owner, expected))
+            .collect();
+        if pins.len() != uses {
+            return None;
+        }
+        example = example.or_else(|| pins.first().map(|pin| pin.text.trim().to_string()));
+    }
+    example
+}
+
+fn word_count(code: &str, word: &str) -> usize {
+    code.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .filter(|part| *part == word)
+        .count()
+}
+
+/// Whether `assertion` holds exactly when a call of `owner` gives `expected`.
+fn pins(assertion: &str, owner: &str, expected: &Constant) -> bool {
+    let Some(call) = macro_call(assertion) else {
+        return false;
+    };
+    let Some(arguments) = macro_arguments(&call) else {
+        return false;
+    };
+    let name = call.path().map(|path| path.syntax().text().to_string());
+    match (name.as_deref(), arguments.as_slice()) {
+        (Some("assert_eq"), [left, right, ..]) => {
+            [(left, right), (right, left)]
+                .into_iter()
+                .any(|(actual, wanted)| {
+                    parse_expression(actual).is_some_and(|actual| calls(&actual, owner))
+                        && parse_expression(wanted)
+                            // The expectation has the constant's type, so a bare
+                            // `Default::default()` is not read here.
+                            .and_then(|wanted| constant(&wanted, ""))
+                            .is_some_and(|wanted| wanted == *expected)
+                })
+        }
+        (Some("assert"), [condition, ..]) => match parse_expression(condition) {
+            Some(ast::Expr::PrefixExpr(negated)) => {
+                *expected == Constant::Bool(false)
+                    && negated.op_kind() == Some(ast::UnaryOp::Not)
+                    && negated.expr().is_some_and(|inner| calls(&inner, owner))
+            }
+            Some(condition) if calls(&condition, owner) => *expected == Constant::Bool(true),
+            Some(ast::Expr::MethodCallExpr(check)) => {
+                let holds = match check
+                    .name_ref()
+                    .map(|name| name.text().to_string())
+                    .as_deref()
+                {
+                    Some("is_empty") => {
+                        matches!(expected, Constant::EmptyList)
+                            || *expected == Constant::Text(String::new())
+                    }
+                    Some("is_none") => *expected == Constant::None,
+                    _ => false,
+                };
+                holds && check.receiver().is_some_and(|result| calls(&result, owner))
+            }
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+fn calls(expression: &ast::Expr, owner: &str) -> bool {
+    match expression {
+        ast::Expr::CallExpr(call) => matches!(call.expr(), Some(ast::Expr::PathExpr(callee))
+            if callee
+                .path()
+                .and_then(|path| path.segment())
+                .and_then(|segment| segment.name_ref())
+                .is_some_and(|name| name.text() == owner)),
+        ast::Expr::MethodCallExpr(call) => call.name_ref().is_some_and(|name| name.text() == owner),
+        _ => false,
+    }
+}
+
+fn macro_call(text: &str) -> Option<ast::MacroCall> {
+    match parse_expression(text.trim().trim_end_matches(';'))? {
+        ast::Expr::MacroExpr(call) => call.macro_call(),
+        _ => None,
+    }
+}
+
+/// The constant `expression` spells, where a `Default::default()` takes the
+/// default of `returned_type`.
+fn constant(expression: &ast::Expr, returned_type: &str) -> Option<Constant> {
+    match expression {
+        ast::Expr::Literal(literal) => match literal.kind() {
+            ast::LiteralKind::IntNumber(number) => i128::try_from(number.value().ok()?)
+                .ok()
+                .map(Constant::Integer),
+            ast::LiteralKind::Bool(value) => Some(Constant::Bool(value)),
+            ast::LiteralKind::String(text) => Some(Constant::Text(text.value().ok()?.into_owned())),
+            _ => None,
+        },
+        ast::Expr::PrefixExpr(prefix) if prefix.op_kind() == Some(ast::UnaryOp::Neg) => {
+            match constant(&prefix.expr()?, "")? {
+                Constant::Integer(value) => value.checked_neg().map(Constant::Integer),
+                _ => None,
+            }
+        }
+        ast::Expr::ParenExpr(inner) => constant(&inner.expr()?, returned_type),
+        ast::Expr::RefExpr(inner) if inner.mut_token().is_none() => {
+            constant(&inner.expr()?, returned_type)
+        }
+        ast::Expr::ArrayExpr(array) => array
+            .exprs()
+            .next()
+            .is_none()
+            .then_some(Constant::EmptyList),
+        ast::Expr::MacroExpr(call) => {
+            let call = call.macro_call()?;
+            (call.path()?.syntax().text() == "vec"
+                && macro_arguments(&call).is_some_and(|arguments| arguments.is_empty()))
+            .then_some(Constant::EmptyList)
+        }
+        ast::Expr::PathExpr(path) => (path.syntax().text() == "None").then_some(Constant::None),
+        ast::Expr::MethodCallExpr(call) => {
+            let plain = call.arg_list()?.args().next().is_none()
+                && matches!(
+                    call.name_ref()?.text(),
+                    "to_string" | "to_owned" | "into"
+                );
+            match call.receiver()? {
+                text @ ast::Expr::Literal(_) if plain => match constant(&text, "")? {
+                    text @ Constant::Text(_) => Some(text),
+                    _ => None,
+                },
+                _ => None,
+            }
+        }
+        ast::Expr::CallExpr(call) => {
+            let callee = call.expr()?.syntax().text().to_string();
+            let mut arguments = call.arg_list()?.args();
+            match (callee.as_str(), arguments.next(), arguments.next()) {
+                ("String::new" | "String::default", None, None) => {
+                    Some(Constant::Text(String::new()))
+                }
+                ("String::from", Some(text @ ast::Expr::Literal(_)), None) => {
+                    match constant(&text, "")? {
+                        text @ Constant::Text(_) => Some(text),
+                        _ => None,
+                    }
+                }
+                ("Default::default", None, None) => default_of(returned_type),
+                ("Some", Some(inner), None) => wrapped("Some", &inner),
+                ("Ok", Some(inner), None) => wrapped("Ok", &inner),
+                ("Err", Some(inner), None) => wrapped("Err", &inner),
+                (path, None, None) => {
+                    let element = path.strip_prefix("Vec")?;
+                    let element = element
+                        .strip_suffix("::new")
+                        .or_else(|| element.strip_suffix("::default"))?;
+                    (element.is_empty() || element.starts_with("::<") && element.ends_with('>'))
+                        .then_some(Constant::EmptyList)
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+fn wrapped(variant: &'static str, inner: &ast::Expr) -> Option<Constant> {
+    Some(Constant::Wrapped(variant, Box::new(constant(inner, "")?)))
+}
+
+fn default_of(returned_type: &str) -> Option<Constant> {
+    match returned_type {
+        "bool" => Some(Constant::Bool(false)),
+        "String" | "&str" | "&'static str" => Some(Constant::Text(String::new())),
+        "u8" | "u16" | "u32" | "u64" | "u128" | "usize" | "i8" | "i16" | "i32" | "i64" | "i128"
+        | "isize" => Some(Constant::Integer(0)),
+        generic if generic.starts_with("Vec<") => Some(Constant::EmptyList),
+        generic if generic.starts_with("Option<") => Some(Constant::None),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,129 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::owner_baseline"))]
+use super::*;
+use crate::analysis::rust_index::summarize_file;
+use std::path::PathBuf;
+
+fn removed(signature: &str, before: &str, old: &str) -> Option<Constant> {
+    let baseline = format!("fn {signature} {{\n    {before}\n    {old}\n}}");
+    removed_constant(&SoleReplacedLine {
+        offset: 2,
+        current: "    out".to_string(),
+        old: format!("    {old}"),
+        baseline,
+    })
+}
+
+#[test]
+fn a_removed_tail_or_return_of_a_constant_is_read() {
+    let empty = Constant::Text(String::new());
+    for (signature, old, value) in [
+        ("f() -> u8", "0", Constant::Integer(0)),
+        ("f() -> i8", "return -1;", Constant::Integer(-1)),
+        ("f() -> bool", "false", Constant::Bool(false)),
+        ("f() -> String", "String::new()", empty.clone()),
+        (
+            "f() -> String",
+            "\"a\".to_string()",
+            Constant::Text("a".to_string()),
+        ),
+        ("f() -> String", "Default::default()", empty),
+        ("f() -> Vec<u8>", "vec![]", Constant::EmptyList),
+        ("f() -> Vec<u8>", "Vec::<u8>::new()", Constant::EmptyList),
+        ("f() -> Vec<u8>", "Default::default()", Constant::EmptyList),
+        ("f() -> Option<u8>", "None", Constant::None),
+        (
+            "f() -> Option<u8>",
+            "Some(3)",
+            Constant::Wrapped("Some", Box::new(Constant::Integer(3))),
+        ),
+    ] {
+        assert_eq!(removed(signature, "work();", old), Some(value), "{old}");
+    }
+}
+
+#[test]
+fn a_removed_line_that_is_no_returned_constant_is_not_read() {
+    for (signature, before, old) in [
+        ("f() -> u8", "work();", "count"),
+        ("f() -> u8", "work();", "0 + count"),
+        ("f() -> u8", "work();", "let out = 0; 0"),
+        ("f() -> Vec<u8>", "work();", "vec![1]"),
+        ("f() -> Custom", "work();", "Default::default()"),
+        // The constant is another value's part, or leaves a closure.
+        ("f() -> u8", "1 +", "0"),
+        ("f() -> u8", "let g = || {", "return 0; }; g()"),
+    ] {
+        assert_eq!(removed(signature, before, old), None, "{before} {old}");
+    }
+}
+
+fn example(tests: &str, expected: &Constant, owner_has_other_callers: bool) -> Option<String> {
+    let facts = summarize_file(PathBuf::from("tests/t.rs"), tests.to_string());
+    let tests: Vec<_> = facts.tests.iter().collect();
+    every_use_pins("total", expected, &tests, owner_has_other_callers)
+}
+
+#[test]
+fn only_tests_that_all_expect_the_constant_agree_with_it() {
+    let zero = Constant::Integer(0);
+    let pin = "assert_eq!(total(&[]), 0)";
+    for (body, expected, agrees) in [
+        (format!("{pin};"), &zero, true),
+        (
+            "assert_eq!(0, crate::total(&[]), \"why\");".to_string(),
+            &zero,
+            true,
+        ),
+        (
+            "assert!(!total(&[]));".to_string(),
+            &Constant::Bool(false),
+            true,
+        ),
+        (
+            "assert!(total(&[]).is_empty());".to_string(),
+            &Constant::EmptyList,
+            true,
+        ),
+        (
+            "assert_eq!(total(\"a\"), Vec::<char>::new());".to_string(),
+            &Constant::EmptyList,
+            true,
+        ),
+        // Another value, or a use the reader does not see through.
+        ("assert_eq!(total(&[]), 1);".to_string(), &zero, false),
+        (
+            "assert!(total(&[]));".to_string(),
+            &Constant::Bool(false),
+            false,
+        ),
+        (format!("{pin}; assert_eq!(total(&[7]), 7);"), &zero, false),
+        (
+            format!("{pin}; let r = total(&[7]); assert_eq!(r, 7);"),
+            &zero,
+            false,
+        ),
+        (
+            "assert_eq!(total(&[]), EXPECTED);".to_string(),
+            &zero,
+            false,
+        ),
+        ("assert_ne!(total(&[]), 0);".to_string(), &zero, false),
+    ] {
+        let source = format!("#[test]\nfn t() {{ {body} }}\n");
+        assert_eq!(
+            example(&source, expected, false).is_some(),
+            agrees,
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn a_test_that_may_run_the_owner_unseen_keeps_the_credit() {
+    let zero = Constant::Integer(0);
+    let tests = "#[test]\nfn t() { assert_eq!(total(&[]), 0); }\n#[test]\nfn u() { assert_eq!(caller(), 7); }\n";
+    assert!(example(tests, &zero, false).is_some());
+    assert!(example(tests, &zero, true).is_none());
+    let panics = "#[test]\n#[should_panic]\nfn t() { assert_eq!(total(&[]), 0); }\n";
+    assert!(example(panics, &zero, false).is_none());
+}

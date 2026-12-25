@@ -323,6 +323,28 @@ preserves an established panic marker and its reason rather than obscuring
 it with a second prefix. This changes no grip class or stage state and grants
 no new observation, panic or snapshot credit.
 
+### Edits of a panic's text alone (#21007)
+
+`v.pop().expect("a")` returns the same value whatever its text is, so an
+assertion on the returned value does not discriminate an edit of that text,
+however exact it is. When a changed line differs from the line it replaces only
+in the string literal of an `.expect("..")` or `.expect_err("..")` call, or in
+the swap between such a call and `unwrap()` / `unwrap_err()`, the discriminate
+stage stays `weak`, the finding stays below `exposed`, the missing check names
+the panic text (`panic_text_unread`), and the next step says that no test is
+needed when the text does not matter.
+
+The reading only withholds credit, and it is off when:
+
+- a related test reads the text: a string literal in the test or its attributes
+  (`#[should_panic(expected = "..")]` included) is in one of the two texts and
+  not in the other, or the test calls `catch_unwind`;
+- the line changes anything else, or its old text is not paired in the diff;
+- the workspace defines a function named like the call (`expect`, `unwrap`),
+  which may use its argument for more than a panic;
+- the argument is not one plain string literal, or the line starts inside a
+  string literal that spans lines.
+
 ### Profile-dependent `debug_assert_eq!`
 
 `debug_assert_eq!` runs under the default `cargo test` profile and is

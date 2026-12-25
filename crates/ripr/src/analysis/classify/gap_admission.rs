@@ -591,7 +591,7 @@ fn opens_format_template(before: &str) -> bool {
 /// `\t`, `\r`, `\0`, `\\`, `\"`, `\'`) decoded. `None` for any other
 /// escape (`\u{..}`, `\x..`, a line continuation), so text that is not
 /// decoded is never compared.
-fn unescape(contents: &str) -> Option<String> {
+pub(super) fn unescape(contents: &str) -> Option<String> {
     let mut value = String::with_capacity(contents.len());
     let mut chars = contents.chars();
     while let Some(ch) = chars.next() {
