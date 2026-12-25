@@ -446,7 +446,7 @@ fn gap_diagnostic_hover_renders_typed_regeneration_spec_modes() -> Result<(), St
                 "command_id": "ripr:check:repo-exposure",
                 "role": "regeneration",
                 "execution_mode": "shell_required",
-                "human_display": "ripr check --root . --mode instant --format repo-exposure-json > repo.json"
+                "human_display": "ripr check --root /workspace --mode instant --format repo-exposure-json > /workspace/target/ripr/reports/repo-exposure.json"
             }
         ]),
     );
@@ -454,7 +454,7 @@ fn gap_diagnostic_hover_renders_typed_regeneration_spec_modes() -> Result<(), St
     let hover = diagnostic_hover_response(&diagnostic);
     let md = extract_markup(&hover)?;
     let direct = "- regenerate (direct): `ripr reports gap-ledger --repo-exposure repo.json --out ledger.json --out-md ledger.md`";
-    let shell_required = "- regenerate (shell_required): `ripr check --root . --mode instant --format repo-exposure-json > repo.json`";
+    let shell_required = "- regenerate (shell_required): `ripr check --root /workspace --mode instant --format repo-exposure-json > /workspace/target/ripr/reports/repo-exposure.json`";
     let legacy = "- regenerate: `cargo xtask ripr-pr --check`";
     for needle in [direct, shell_required, legacy] {
         if !md.contains(needle) {
