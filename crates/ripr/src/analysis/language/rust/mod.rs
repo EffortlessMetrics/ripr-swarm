@@ -290,13 +290,16 @@ fn drop_unreached_test_files(
 /// The repo-scan form of the diff path's drop (#6979): no file is a changed
 /// one, and the index is already built, so the unreached files lose only
 /// their tests. Their functions stay, so repo seam seeding is unchanged.
+/// `keep` (a targeted rerun's named test file) keeps its tests so the caller
+/// can refuse it by name; the result says whether that file is unreached.
 pub(in crate::analysis) fn withhold_unreached_tests(
     root: &Path,
     source_role_context: &workspace::SourceRoleContext,
     test_harnesses: &[crate::config::TestHarnessRegistration],
     index: &mut RustIndex,
-) {
-    let unreached = {
+    keep: Option<&Path>,
+) -> bool {
+    let mut unreached = {
         let sources = index
             .files()
             .iter()
@@ -310,7 +313,11 @@ pub(in crate::analysis) fn withhold_unreached_tests(
             .filter(|path| orphans.contains(&workspace::normalize_path(path)))
             .collect::<BTreeSet<_>>()
     };
+    let kept = keep.map(workspace::normalize_path);
+    let listed = unreached.len();
+    unreached.retain(|path| Some(workspace::normalize_path(path)) != kept);
     crate::analysis::facts::withhold_tests_in_files(index, &unreached);
+    unreached.len() < listed
 }
 
 /// The files that hold tests and that no Cargo target's module tree

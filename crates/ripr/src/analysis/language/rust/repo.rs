@@ -124,6 +124,7 @@ impl RustAdapter {
             &repo_source_role_context,
             &options.test_harnesses,
             &mut index,
+            None,
         );
         rust_index::apply_oracle_policy(&mut index, oracle_policy);
         // #13703: keep raw bytes only for files whose indexed text differs;

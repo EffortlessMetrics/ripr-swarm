@@ -1693,8 +1693,8 @@ pub(crate) fn inventory_changed_test_classified_seams_at_with_config_node(
         .analyzable;
     let mut state =
         workspace_state_from_paths(root, workspace_key_inputs(root, config), rust_files);
-    let mut cached = state
-        .build_index_single_pass(config)
+    let (mut cached, changed_test_unreached) = state
+        .build_index_single_pass_keeping(config, Some(changed_test))
         .map_err(TargetedTestInventoryError::from)?;
     let workspace_cache_key = state.cache_key();
     let changed_test_key = inventory_scope_key(changed_test);
@@ -1727,6 +1727,15 @@ pub(crate) fn inventory_changed_test_classified_seams_at_with_config_node(
                 test_node.map_or(String::new(), |node| format!("::{node}"))
             ),
             0,
+        ));
+    }
+    if changed_test_unreached {
+        return Err(selector_limitation(
+            CHANGED_TEST_OWNER_UNRESOLVED,
+            format!(
+                "targeted rerun changed test `{changed_test}` is in a file no Cargo target compiles"
+            ),
+            selected_tests.len(),
         ));
     }
 
@@ -4616,7 +4625,7 @@ impl OwnedWorkspaceState {
                 self.workspace_root.display()
             ));
         }
-        self.withhold_unreached_tests(config, &mut cached.index);
+        self.withhold_unreached_tests(config, &mut cached.index, None);
         Ok(cached)
     }
 
@@ -4627,6 +4636,17 @@ impl OwnedWorkspaceState {
         &mut self,
         config: &RiprConfig,
     ) -> Result<super::facts::CachedRustIndex, String> {
+        let (cached, _) = self.build_index_single_pass_keeping(config, None)?;
+        Ok(cached)
+    }
+
+    /// [`Self::build_index_single_pass`] that keeps the tests of `keep` and
+    /// says whether no Cargo target compiles it.
+    fn build_index_single_pass_keeping(
+        &mut self,
+        config: &RiprConfig,
+        keep: Option<&Path>,
+    ) -> Result<(super::facts::CachedRustIndex, bool), String> {
         debug_assert!(self.files_content_hash.is_empty());
         debug_assert!(self.files.windows(2).all(|pair| pair[0] <= pair[1]));
         let mut cached =
@@ -4638,13 +4658,18 @@ impl OwnedWorkspaceState {
                 Arc::clone(&self.inputs.providers),
             )?;
         self.files_content_hash = cached.files_content_hash.clone();
-        self.withhold_unreached_tests(config, &mut cached.index);
-        Ok(cached)
+        let keep_unreached = self.withhold_unreached_tests(config, &mut cached.index, keep);
+        Ok((cached, keep_unreached))
     }
 
     /// #6979: a test in a file no Cargo target compiles never runs, so no
     /// seam evidence may credit it (the diff path's drop).
-    fn withhold_unreached_tests(&self, config: &RiprConfig, index: &mut RustIndex) {
+    fn withhold_unreached_tests(
+        &self,
+        config: &RiprConfig,
+        index: &mut RustIndex,
+        keep: Option<&Path>,
+    ) -> bool {
         let context = layout_role_context(
             &self.workspace_root,
             config,
@@ -4655,7 +4680,8 @@ impl OwnedWorkspaceState {
             &context,
             harness_registrations(config),
             index,
-        );
+            keep,
+        )
     }
 
     /// Re-read the corpus and require the bytes this state hashed (#9899).
