@@ -52,10 +52,11 @@ pub(super) struct ParentModule {
     consts: Vec<String>,
     /// The names of the modules it declares (`mod std;` rebinds `std`).
     modules: Vec<String>,
-    /// The module defines a `macro_rules!` item and invokes that macro at
-    /// module level, so the invocation may generate a `const`/`static` or
-    /// `use` binding that the items above do not show (#20056).
-    invokes_defined_macro: bool,
+    /// The module invokes, at module level, a `macro_rules!` item it defines
+    /// or a constant-making one another workspace file defines, so the
+    /// invocation may generate a `const`/`static` or `use` binding that the
+    /// items above do not show (#20056).
+    may_gain_macro_bindings: bool,
     /// The same file layout is declared under more than one crate root
     /// (for example `lib.rs` and `main.rs`) with differing immediate
     /// parent scopes, so no single parent module is established (#20074).
@@ -146,12 +147,15 @@ impl ParentModule {
     /// facts, a file mounted under an inline module is found by searching
     /// these and checking the file layout. `None` when the file does not
     /// parse cleanly.
-    pub(super) fn file_declarations(source: &str) -> Option<(Self, Vec<MountedDeclaration>)> {
+    pub(super) fn file_declarations(
+        source: &str,
+        workspace_macro_binds: &dyn Fn(&str) -> bool,
+    ) -> Option<(Self, Vec<MountedDeclaration>)> {
         let parse = crate::analysis::syntax::parse_clean_source_file(source)?;
         let starts = line_starts(source);
         let line_of = |offset: usize| starts.partition_point(|start| *start <= offset);
         let tree = parse.tree();
-        let root = std::rc::Rc::new(Self::of_scope(tree.syntax()));
+        let root = std::rc::Rc::new(Self::of_scope(tree.syntax(), workspace_macro_binds));
         // One read per scope, however many `mod name;` items it holds.
         let mut read = std::collections::BTreeMap::new();
         read.insert(
@@ -161,7 +165,9 @@ impl ParentModule {
         let mut scope_module = |scope: &SyntaxNode| {
             std::rc::Rc::clone(
                 read.entry(usize::from(scope.text_range().start()))
-                    .or_insert_with(|| std::rc::Rc::new(Self::of_scope(scope))),
+                    .or_insert_with(|| {
+                        std::rc::Rc::new(Self::of_scope(scope, workspace_macro_binds))
+                    }),
             )
         };
         let mut declarations = Vec::new();
@@ -236,7 +242,10 @@ impl ParentModule {
         super_depth(&self.uses)
     }
 
-    fn of_scope(scope: &SyntaxNode) -> Self {
+    /// Reads one module's own items. `workspace_macro_binds` answers whether
+    /// a macro of that name, defined in any workspace file, may expand to a
+    /// constant (`crate::d!();`, #20056).
+    fn of_scope(scope: &SyntaxNode, workspace_macro_binds: &dyn Fn(&str) -> bool) -> Self {
         let mut module = Self::default();
         let mut defined_macros: Vec<String> = Vec::new();
         let mut invoked_macros: Vec<String> = Vec::new();
@@ -274,9 +283,12 @@ impl ParentModule {
                     .extend(item.name().map(|name| plain(name.text())));
             }
         }
-        module.invokes_defined_macro = defined_macros
+        module.may_gain_macro_bindings = defined_macros
             .iter()
-            .any(|defined| invoked_macros.iter().any(|invoked| invoked == defined));
+            .any(|defined| invoked_macros.iter().any(|invoked| invoked == defined))
+            || invoked_macros
+                .iter()
+                .any(|name| workspace_macro_binds(name));
         module
     }
 }
@@ -312,6 +324,8 @@ pub(super) struct ParentQuery<'a> {
     /// Whether a module glob bringing a same-named constant is considered
     /// (the scrutinee's variants are known).
     pub(super) module_glob_counts: bool,
+    /// Every CamelCase name the workspace gives a module (#20056).
+    pub(super) module_names: &'a std::collections::BTreeSet<String>,
 }
 
 impl TestFileScopes {
@@ -366,9 +380,12 @@ impl TestFileScopes {
                     .filter(|node| ast::Module::can_cast(node.kind()))
                 && let Some(enclosing) = module.parent()
             {
+                // The variants of an owner's file that invokes an item macro
+                // are not known (`declared_enum_variants`), so no bare name is
+                // read through one of another file's macros here.
                 facts.inline_parents.push(InlineParent {
                     range: range_of(&module),
-                    parent: ParentModule::of_scope(&enclosing),
+                    parent: ParentModule::of_scope(&enclosing, &|_| false),
                 });
             }
         }
@@ -436,11 +453,12 @@ impl TestFileScopes {
 /// name that does not come from the enum, or a module glob when no import of
 /// the module brings the name in as the enum's variant.
 fn binds_outside_enum(module: &ParentModule, query: &ParentQuery<'_>) -> bool {
-    // A `macro_rules!` the module defines and invokes at module level may
-    // expand to a `const`/`static` or `use` of the input's name, which the
-    // direct items do not show, so the name is not read as the variant
-    // (#20056). A macro that is only defined expands nothing here.
-    if module.invokes_defined_macro {
+    // A `macro_rules!` the module defines, or takes from another workspace
+    // file, and invokes at module level may expand to a `const`/`static` or
+    // `use` of the input's name, which the direct items do not show, so the
+    // name is not read as the variant (#20056). A macro that is only defined
+    // expands nothing here.
+    if module.may_gain_macro_bindings {
         return true;
     }
     let uses = module.uses.as_slice();
@@ -473,14 +491,20 @@ fn binds_outside_enum(module: &ParentModule, query: &ParentQuery<'_>) -> bool {
         } else {
             before
         };
-        query.scrutinee_type.is_some() && before == query.scrutinee_type && last == query.name
+        query.scrutinee_type.is_some()
+            && before.filter(|segment| !query.module_names.contains(*segment))
+                == query.scrutinee_type
+            && last == query.name
     };
     let enum_glob = |import: &UsePath| {
         let mut segments = import.path.rsplit("::");
         import.alias.is_none()
             && segments.next() == Some("*")
             && query.scrutinee_type.is_some()
-            && segments.next() == query.scrutinee_type
+            && segments
+                .next()
+                .filter(|segment| !query.module_names.contains(*segment))
+                == query.scrutinee_type
     };
     let mut enum_brings_name = false;
     for import in uses {
@@ -518,7 +542,8 @@ fn binds_outside_enum(module: &ParentModule, query: &ParentQuery<'_>) -> bool {
                 && segments.next() == Some("*")
                 && !segments.next().is_some_and(|module| {
                     matches!(module, "super" | "self")
-                        || module.starts_with(|ch: char| ch.is_ascii_uppercase())
+                        || (module.starts_with(|ch: char| ch.is_ascii_uppercase())
+                            && !query.module_names.contains(module))
                 })
                 && !(matches!(root, "std" | "core" | "alloc") && (extern_root || !rebound(root)))
         })

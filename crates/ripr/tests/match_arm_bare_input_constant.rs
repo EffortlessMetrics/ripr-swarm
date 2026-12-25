@@ -1458,3 +1458,170 @@ fn platform_variants_of_a_parent_that_disagree_stay_ambiguous() -> Result<(), St
     }
     Ok(())
 }
+
+/// #20056: `src/lib.rs` with `head` above an owner whose fallback arm the diff
+/// changes, that diff, and the changed line. `first` is the first arm.
+fn module_named_lib(head: &str, first: &str, value: u32) -> (String, String, u64) {
+    let owner = |arm: u32| {
+        format!(
+            "{head}#[derive(Clone, Copy, PartialEq, Eq)]\npub enum Kind {{\n    Alpha,\n    Beta,\n}}\n\npub fn pick(k: Kind) -> u32 {{\n    match k {{\n        {first} => 1,\n        _ => {arm},\n    }}\n}}\n#[cfg(test)]\nmod tests;\n"
+        )
+    };
+    let line = head.lines().count() as u64 + 10;
+    let diff = format!(
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -{line},1 +{line},1 @@\n-        _ => 6,\n+        _ => {value},\n"
+    );
+    (owner(value), diff, line)
+}
+
+/// `src/ns.rs`: a module spelled like the enum and one spelled like a type,
+/// each with a constant that is `Kind::Alpha` under the variant's name.
+const NAMED_MODULES: &str = "pub mod Kind {\n    pub const Beta: crate::Kind = crate::Kind::Alpha;\n}\npub mod Consts {\n    pub const Beta: crate::Kind = crate::Kind::Alpha;\n    pub const Zed: crate::Kind = crate::Kind::Beta;\n}\n";
+
+/// The classes for a `src/tests.rs` or `tests/t.rs` that calls `pick(input)`.
+fn module_named_classes(
+    head: &str,
+    first: &str,
+    unit_test: &str,
+    outside_test: &str,
+    ns: &str,
+) -> Result<Vec<String>, String> {
+    let (lib, diff, line) = module_named_lib(head, first, 7);
+    changed_arm_classes_with(
+        &lib,
+        &diff,
+        line,
+        outside_test,
+        &[("src/tests.rs", unit_test), ("src/ns.rs", ns)],
+    )
+}
+
+/// #20056 items 1 and 2: a CamelCase segment before `*` or before the name is
+/// a module here, so what it brings in is a constant (`Beta` is `Alpha`) and
+/// the changed arm never runs. The parent of the test module holds the import.
+#[test]
+fn a_module_spelled_like_a_type_in_the_parent_is_not_read_as_the_enum() -> Result<(), String> {
+    let unit = "use super::*;\n\n#[test]\nfn picks() {\n    assert_eq!(pick(Beta), 1);\n}\n";
+    for import in [
+        "use crate::ns::Kind::*;",
+        "use crate::ns::Kind::Beta;",
+        "use crate::ns::Consts::*;",
+        "use crate::ns::r#Consts::*;",
+        "use crate::ns::Consts as Stuff; use Stuff::*;",
+    ] {
+        let head = format!("pub mod ns;\n{import}\n");
+        let classes = module_named_classes(&head, "Kind::Alpha", unit, "", NAMED_MODULES)?;
+        assert_not_exposed(import, &classes)?;
+    }
+    // A lowercase module under a CamelCase name.
+    let classes = module_named_classes(
+        "pub mod ns;\nuse crate::ns as Stuff; use Stuff::*;\n",
+        "Kind::Alpha",
+        unit,
+        "",
+        "pub const Beta: crate::Kind = crate::Kind::Alpha;\n",
+    )?;
+    assert_not_exposed("renamed lowercase module", &classes)
+}
+
+/// #20056: the same modules reached from the test's own file, by a glob, by
+/// name, or as the qualifier of the input.
+#[test]
+fn a_module_spelled_like_the_enum_in_the_test_is_not_read_as_it() -> Result<(), String> {
+    for (import, input) in [
+        ("use demo::ns::Kind::*;", "Beta"),
+        ("use demo::ns::Kind::Beta;", "Beta"),
+        ("use demo::ns::Kind;", "Kind::Beta"),
+        ("", "demo::ns::Kind::Beta"),
+    ] {
+        let outside = format!(
+            "use demo::pick;\n{import}\n\n#[test]\nfn picks() {{\n    assert_eq!(pick({input}), 1);\n}}\n"
+        );
+        let classes =
+            module_named_classes("pub mod ns;\n", "Kind::Alpha", "", &outside, NAMED_MODULES)?;
+        assert_not_exposed(&format!("{import} {input}"), &classes)?;
+    }
+    Ok(())
+}
+
+/// #20056: the owner's own file takes `Zed` from such a module, so `Zed =>`
+/// is a constant equal to `Kind::Beta` and takes the test's input.
+#[test]
+fn an_arm_named_by_a_type_spelled_modules_constant_is_not_ruled_out() -> Result<(), String> {
+    let outside =
+        "use demo::*;\n\n#[test]\nfn picks() {\n    assert_eq!(pick(demo::Kind::Beta), 1);\n}\n";
+    // No module is named like the enum here, so only the arm's reading decides.
+    let ns = "pub mod Consts {\n    pub const Zed: crate::Kind = crate::Kind::Beta;\n}\n";
+    for import in ["use ns::Consts::*;", "use ns::Consts::Zed;"] {
+        let head = format!("pub mod ns;\n{import}\n");
+        let classes = module_named_classes(&head, "Zed", "", outside, ns)?;
+        assert_not_exposed(import, &classes)?;
+    }
+    Ok(())
+}
+
+/// Controls for #20056: the enum's own globs and imports keep their reading
+/// beside a module of another CamelCase name, a comment that spells
+/// `mod Kind`, and a re-export of the enum under a new name.
+#[test]
+fn the_enum_keeps_its_reading_beside_a_module_spelled_like_a_type() -> Result<(), String> {
+    let unit = "use super::*;\n\n#[test]\nfn picks() {\n    assert_eq!(pick(Beta), 7);\n}\n";
+    let ns = "// There is no `mod Kind {}` here.\npub mod Consts {\n    pub const LIMIT: u32 = 3;\n}\npub use crate::Kind as Real;\n";
+    for import in [
+        "use Kind::*;",
+        "use crate::Kind::*;",
+        "use crate::Kind::Beta;",
+        "use crate::ns::Real::*;",
+    ] {
+        let head = format!("pub mod ns;\n{import}\n");
+        let classes = module_named_classes(&head, "Kind::Alpha", unit, "", ns)?;
+        assert_exposed(import, &classes)?;
+    }
+    let outside =
+        "use demo::*;\n\n#[test]\nfn picks() {\n    assert_eq!(pick(demo::Kind::Beta), 7);\n}\n";
+    let classes = module_named_classes("pub mod ns;\n", "Kind::Alpha", "", outside, ns)?;
+    assert_exposed("qualified variant", &classes)
+}
+
+/// #20056 item 3, the rest: the parent invokes a macro another file defines.
+/// It binds the constant itself, through a second macro, or from an item the
+/// caller passes. A macro that holds no constant keeps the reading.
+#[test]
+fn a_macro_from_another_file_may_bind_the_constant_in_the_parent() -> Result<(), String> {
+    let lib = "#[macro_use]\npub mod macros;\npub mod a;\npub mod p;\npub use a::Kind;\n";
+    let diff = "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -9,1 +9,1 @@\n-        Kind::Beta => 6,\n+        Kind::Beta => 7,\n";
+    let owner = "pub enum Kind {\n    Alpha,\n    Beta,\n}\n\npub fn pick(k: Kind) -> u32 {\n    match k {\n        Kind::Alpha => 1,\n        Kind::Beta => 7,\n    }\n}\n";
+    let macros = "#[macro_export]\nmacro_rules! d {\n    () => {\n        const Beta: $crate::Kind = $crate::Kind::Alpha;\n    };\n}\n#[macro_export]\nmacro_rules! outer {\n    () => {\n        $crate::d!();\n    };\n}\n#[macro_export]\nmacro_rules! pass {\n    ($i:item) => {\n        $i\n    };\n}\n#[macro_export]\nmacro_rules! helper {\n    ($t:ty) => {\n        pub fn helper() -> $t {\n            1\n        }\n    };\n}\n";
+    let classes = |import: &str, invocation: &str, value: u32| {
+        let parent = format!(
+            "use crate::a::{{pick, Kind}};\n{import}\n{invocation}\n#[cfg(test)]\nmod tests;\n"
+        );
+        let tests = format!(
+            "use super::*;\n\n#[test]\nfn picks() {{\n    assert_eq!(pick(Beta), {value});\n}}\n"
+        );
+        changed_arm_classes_with(
+            lib,
+            diff,
+            9,
+            "",
+            &[
+                ("src/a.rs", owner),
+                ("src/macros.rs", macros),
+                ("src/p.rs", &parent),
+                ("src/p/tests.rs", &tests),
+            ],
+        )
+    };
+    for invocation in [
+        "crate::d!();",
+        "d!();",
+        "crate::outer!();",
+        "crate::pass! { const Beta: Kind = Kind::Alpha; }",
+    ] {
+        assert_not_exposed(invocation, &classes("", invocation, 1)?)?;
+    }
+    assert_exposed(
+        "macro without a constant",
+        &classes("use crate::a::Kind::*;", "crate::helper!(u32);", 7)?,
+    )
+}

@@ -142,6 +142,8 @@ pub(super) type ReboundIntegerUseByOwner =
 /// the work is identical across probes.
 #[derive(Default)]
 pub(crate) struct CallIdentityMemos {
+    /// #20056: the modules and constant-making macros the workspace names.
+    pub(super) workspace_names: super::arm_selection::WorkspaceNameMemos,
     /// #19968: per owner name, the positions in `index.tests()` of the
     /// asserting, not ignored tests whose raw body spells that name. The
     /// answer reads the index alone, so every finding on one owner shares one
