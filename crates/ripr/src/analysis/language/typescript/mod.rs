@@ -57,6 +57,8 @@ mod actionability_proptest_tests;
 mod added_alternative_guard;
 #[cfg(test)]
 mod added_alternative_guard_tests;
+mod vitest_reexport;
+
 mod admission;
 #[cfg(test)]
 mod admission_tests;
@@ -250,7 +252,6 @@ mod prototype_methods_tests;
 #[cfg(test)]
 mod reexport_boundary_witness_tests;
 mod value_hiding_guard;
-mod vitest_reexport;
 pub(crate) use package::detect_framework_for_root;
 #[cfg(test)]
 mod ambient_declaration_tests;
