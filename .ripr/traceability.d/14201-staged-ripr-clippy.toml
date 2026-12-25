@@ -1,0 +1,29 @@
+# RIPR-SPEC-0280 Rule 10: staged `ripr` Clippy on a memory-constrained host.
+[[extend]]
+id = "RIPR-SPEC-0280"
+tests = [
+  "xtask/src/staged_clippy_tests.rs::staging_is_offered_only_for_the_target_shape_it_covers",
+  "xtask/src/staged_clippy_tests.rs::groups_are_disjoint_cover_every_area_and_balance_by_size",
+  "xtask/src/staged_clippy_tests.rs::each_pass_skips_exactly_the_other_groups_and_keeps_usage_lints_on",
+  "xtask/src/staged_clippy_tests.rs::a_usage_finding_counts_only_when_every_compiling_pass_reports_it",
+  "xtask/src/staged_clippy_tests.rs::a_usage_finding_in_a_file_only_one_pass_compiles_counts",
+  "xtask/src/staged_clippy_tests.rs::a_grouped_import_counts_for_the_names_no_pass_uses",
+  "xtask/src/staged_clippy_tests.rs::a_member_finding_stays_when_the_other_pass_flags_its_owner",
+  "xtask/src/staged_clippy_tests.rs::places_of_one_diagnostic_are_judged_separately",
+  "xtask/src/staged_clippy_tests.rs::staging_needs_a_known_low_memory_host_and_no_opt_out",
+  "xtask/src/staged_clippy_tests.rs::any_other_error_fails_whichever_pass_reports_it",
+  "xtask/src/staged_clippy_tests.rs::an_unknown_file_list_keeps_the_finding",
+  "xtask/src/staged_clippy_tests.rs::pass_output_is_read_from_cargo_json_lines_or_refused",
+  "xtask/src/staged_clippy_tests.rs::dependency_file_sources_are_read_with_escaped_spaces",
+  "xtask/src/staged_clippy_tests.rs::the_pass_file_list_is_the_fresh_dependency_file_less_skipped_gates",
+  "xtask/src/staged_clippy_tests.rs::a_finding_stays_when_the_other_pass_flags_an_enclosing_item",
+  "xtask/src/staged_clippy_tests.rs::a_gate_is_read_in_one_form_only",
+  "xtask/src/precommit_v2.rs::tests::staged_ripr_clippy_judges_lib_test_passes_together",
+]
+code = [
+  "xtask/src/staged_clippy.rs",
+  "xtask/src/precommit_v2.rs",
+]
+outputs = [
+  "docs/agent-context/validation.md",
+]

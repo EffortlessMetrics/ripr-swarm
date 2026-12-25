@@ -345,6 +345,81 @@ count as reach too, since a macro can turn data into test names. Over-reaching o
 build. Hosted `ci-policy` and the standalone `cargo xtask check-file-policy`
 build and list every applicable selector.
 
+### Rule 10: local `precommit` lints the `ripr` lib tests in passes on a memory-constrained host
+
+Rule 8's cap keeps two large units apart. It does not make one unit smaller:
+on a 4-core, 15 GB host (main `8d8c9cb1`, #14201) the `clippy-driver` that
+checks the `ripr` lib-test unit for `clippy -p ripr --all-targets` reached
+13.0 GB and was stopped by the memory limit, 1,920 s into a `precommit` run
+for a one-line edit. The lib test module files carry area gates (#17707):
+with `ripr_lib_test_skip = "<area>"` set, that area's files leave the unit.
+Linted with no gated area the unit peaked at 9.1 GB; with a quarter of the
+gated source, 10.0 to 10.6 GB.
+
+When the smallest readable memory bound (Rule 8) is below 24 GiB,
+`RIPR_PRECOMMIT_WHOLE_CLIPPY` is not set, and the impact plan lints `ripr` as
+a package, local `precommit` replaces `clippy -p ripr --all-targets` with:
+
+1. `clippy -p ripr --lib --bins --examples --test '*'` and
+   `clippy -p ripr --bins --profile test`, which are every unit of the
+   package except the lib-test unit;
+2. `clippy -p ripr --lib --profile test --message-format=json` once per area
+   group, each pass skipping the other groups' areas through Clippy's own
+   `--cfg` arguments. The gated areas are split into four groups of similar
+   source size. A gated file and the modules below it are linted in exactly
+   one pass and every other file in all of them. `ripr_lib_tests` stays
+   unset, so no lint is switched off.
+
+All calls keep `-D warnings`. A pass does not hold the other groups' tests,
+so `dead_code`, `unused_imports` and `unused_macros` can fire there for an
+item only those tests use. The whole unit uses an item exactly when some pass
+uses it. A finding of one of these three lints is therefore set aside only
+when another pass shows the flagged place in use: that pass held the file,
+reports nothing of the same lint on that place, and flags nothing that holds
+the place. rustc reports an unused item once and stays silent about what it
+holds: the fields and variants of a type, the items of a trait, anything
+declared inside a function or constant body. So a pass shows nothing about a
+place, and the finding stays, when the pass flags an item whose source extent
+(read from the file's syntax tree) encloses the place, an item the finding's
+own diagnostic marks beside it, or an item an `impl` header beside it names;
+an extent that cannot be read counts as enclosing. Each flagged place of a
+diagnostic is judged on its own, and the part of its range that no pass shows
+in use fails the run; an unused item is never dropped.
+
+Which files a pass held is the unit's dependency file, written after a mark
+file made when the pass started (in `debug/deps`, or
+`debug/build/ripr/<hash>/out` from Cargo 1.100), less the gated files of the
+areas the pass skips: rustc lists a file it opened and then left out by the
+file's own gate. On main `972b00d5` plus this rule, the four passes reported
+2,656 places for the three lints and none remained after judging, as the
+whole-unit lint is clean there.
+
+Everything else fails the run: any other error of any pass; a failed pass
+that is not shown to have finished, which needs Cargo's closing
+`could not compile ... due to N previous errors` line with N equal to the
+error diagnostics read and no `process didn't exit successfully` or signal
+text after Cargo's last JSON line (a compiler stopped from outside may
+already have printed some findings, and Cargo still names a count for it);
+truncated or unparseable output; a usage finding
+without a primary range or in a file its own pass did not compile; and, when
+any usage finding exists, any pass, passing ones included, whose dependency
+file cannot be identified. The failure shows the findings that were read and
+names `RIPR_PRECOMMIT_WHOLE_CLIPPY`.
+
+Staging is not used, and the single `--all-targets` call runs as before,
+when `cargo metadata` cannot be read, when `CARGO_BUILD_TARGET` is set, when
+a file under `crates/ripr/src` sets `ripr_lib_test_skip` in any form other
+than the one-line file gate (it could leave a file out unseen), when
+`RIPR_PRECOMMIT_WHOLE_CLIPPY` is set to anything but `0`, when the `ripr`
+package has a target
+the two calls of step 1 do not match exactly (a bench, an example built as a
+test, a binary or library without unit tests, no integration test, a target
+of two kinds), when fewer than two groups exist, for a plan that widens to
+workspace Clippy, and for every other package. Hosted lint is unchanged.
+
+Not covered: a lint that fires only when test files of two different groups
+are in one unit. Hosted qualification lints the whole unit.
+
 ## Decisions
 
 1. **Bound by attempts and by summed duration.** Adopted: both
@@ -382,6 +457,13 @@ build and list every applicable selector.
    source, but a `#[path]` into it can), and resolving every binary and
    integration-test selector in source (a substring filter over a whole
    target needs the complete module tree, which macros hide).
+8. **Lint the lib tests in passes, judged together.** Adopted: the existing
+   area gates, set through Clippy's arguments so no other unit is rebuilt,
+   with the three usage lints kept on and judged across passes. Rejected:
+   `RIPR_LIB_TEST_AREAS` (it reruns the build script, which rechecks the
+   library and its 660 dependents on every pass, and it allows the three
+   lints), reporting the lib-test lint as not run on a small host, and
+   relying on each session to add swap.
 
 ## Required Evidence
 
@@ -491,6 +573,20 @@ succeeds, the existing enumeration mode and packet acceptance checks apply.
    `package_unreached_by_local_change`; the `ripr` selectors are built and
    listed. With `crates/ripr/src/agent/loop_commands.rs` changed instead,
    `xtask` (which compiles that file through `#[path]`) is listed too.
+13. Local `precommit` on a 4-core host with 15 GB and
+   `crates/ripr/src/analysis/sort.rs` changed: `ripr` is linted by two
+   other-target calls and four lib-test passes; no call names
+   `--all-targets` for `ripr`. A helper only one group's tests use is
+   reported by three passes and not by the fourth, and the run passes. An
+   unused import in a gated test file is reported by its one pass, and the
+   run fails with that finding. A field that the one pass building its
+   struct never reads is reported there while the other passes report the
+   struct, and the run fails with the field's finding. A pass whose compiler
+   is stopped after printing a finding fails the run. A function declared
+   inside a helper that only one group uses is reported by that group's pass
+   while the others report the helper, and the run fails with the inner
+   function's finding. With `RIPR_PRECOMMIT_WHOLE_CLIPPY=1`, or on
+   a 32 GB host, the single `--all-targets` call runs.
 
 Source resolution precedes combined preparation: only the native remainder may
 reuse preparation, source-resolved rows remain explicitly not listed, and the
