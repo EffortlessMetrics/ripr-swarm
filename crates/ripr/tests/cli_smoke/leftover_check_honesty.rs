@@ -338,3 +338,66 @@ fn clean_tree_non_source_and_formatting_only_last_commit_are_coherent()
     );
     Ok(())
 }
+
+// #20297: on a fresh clone the last commit is often docs or a version bump, so
+// the first check has nothing to show. The last line names an earlier commit
+// that has, as a command that works when it is copied.
+#[test]
+fn a_last_commit_without_source_names_an_earlier_one_to_check()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = unique_temp_workspace("check-earlier-source-commit");
+    std::fs::create_dir_all(root.join("src"))?;
+    init_git_fixture_repo(&root)?;
+    // Renamed, not added: a leftover `master` would be offered as the base.
+    super::run_git(&root, &["branch", "-M", "main"])?;
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"sm\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )?;
+    let source = |bound: &str| format!("pub fn gate(x: u64) -> bool {{\n    x > {bound}\n}}\n");
+    std::fs::write(root.join("src/lib.rs"), source("100"))?;
+    commit_all(&root, "initial")?;
+    std::fs::write(root.join("src/lib.rs"), source("200"))?;
+    commit_all(&root, "raise the bound")?;
+    let root_arg = root.display().to_string();
+    let source_last = run_ripr(&["check", "--root", &root_arg, "--quiet"]);
+
+    std::fs::create_dir_all(root.join("tests"))?;
+    std::fs::write(root.join("tests/t.rs"), "#[test]\nfn t() {}\n")?;
+    commit_all(&root, "tests only")?;
+    std::fs::write(root.join("README.md"), "updated\n")?;
+    commit_all(&root, "docs only")?;
+    let docs_last = run_ripr(&["check", "--root", &root_arg, "--quiet"]);
+    let named = run_ripr(&["check", "--root", &root_arg, "--quiet", "--base", "HEAD~3"]);
+    let json = run_ripr(&["check", "--root", &root_arg, "--quiet", "--json"]);
+
+    // A new branch without a commit: a plain rerun reads uncommitted edits.
+    super::run_git(&root, &["checkout", "-b", "feature"])?;
+    let new_branch = run_ripr(&["check", "--root", &root_arg, "--quiet"]);
+    let _ = std::fs::remove_dir_all(&root);
+
+    let stderr =
+        |output: &std::process::Output| String::from_utf8_lossy(&output.stderr).into_owned();
+    let stdout =
+        |output: &std::process::Output| String::from_utf8_lossy(&output.stdout).into_owned();
+    let note = "is the newest earlier commit that changed source";
+    let docs_err = stderr(&docs_last);
+    let last_line = docs_err.lines().last().unwrap_or_default();
+    assert!(last_line.contains(note), "{docs_err}");
+    assert!(last_line.contains(" --base HEAD~3 ("), "{docs_err}");
+    assert!(
+        stdout(&named).contains("Changed behavior: x > 200"),
+        "{}",
+        stdout(&named)
+    );
+
+    for quiet in [&source_last, &json, &new_branch] {
+        assert!(!stderr(quiet).contains(note), "{}", stderr(quiet));
+    }
+    assert!(
+        stdout(&new_branch).contains("edit a tracked source file or commit a change, then re-run"),
+        "{}",
+        stdout(&new_branch)
+    );
+    Ok(())
+}
