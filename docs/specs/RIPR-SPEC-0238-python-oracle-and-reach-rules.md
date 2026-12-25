@@ -3292,6 +3292,31 @@ mutant calibrates the rule; ripr reports only the static shape.
     owner names and non-discriminating absent-key pins keep
     the imported-name limitation.
 
+37. **An edit that every tested call answers alike is not credited**
+    (#21137). When a one-line edit of a module-level, undecorated function
+    would be `exposed`, ripr runs every call the related tests make on both
+    versions. When it has read every call and each returns the same value both
+    times, no assertion on a result can notice the edit, and the finding is
+    `weakly_exposed`. So `max(n, 0)` made `max(n, 1)` is not credited by
+    `assert f(5) == 5` alone, and is by `assert f(-1) == 0` beside it, in the
+    same test or another. The same holds for a comparison of a computed value
+    (`x + 1 > 1000` made `x + 1 >= 1000`), a condition with `and` or `or`, and a
+    changed default. The message names one call with its value. ripr then runs
+    nearby inputs, and asks for one that returned two different values; when it
+    finds none, as for `sum(n)` made `sum(n, 0)`, it asks for no test and says
+    that the edit may not change a result.
+
+    The function's assignments, `if` statements and expressions over numbers,
+    ASCII text, lists, tuples and dicts are run, with calls of plain functions of
+    its module. The credit stays when any call, argument or statement is not read
+    (a loop of the function, a list or dict of its module, a method, an imported
+    call), when the function may be reached another way (a
+    helper, a fixture, a module-level call, another function of its module), when
+    a test may replace a name the function reads, and when a test could tell
+    equal values apart: `2` and `2.0` are one value only to `==`, and a list and
+    its copy only where the test does nothing but compare. The tests are
+    `crates/ripr/src/analysis/language/python/version_run/equal_answers/tests.rs`.
+
 ### Verdict ladder
 
 No finding is produced for docstring, comment or blank changes, header-only

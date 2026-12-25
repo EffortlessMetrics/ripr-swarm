@@ -119,7 +119,7 @@ pub(super) fn python_inactive_closure_argument_evidence(
             "Related tests reach the changed call, but every strong related test call settles `{}` before it reads its argument.",
             call.callee
         ),
-        discriminator,
+        discriminator: Some(discriminator),
         observed_values,
     })
 }
