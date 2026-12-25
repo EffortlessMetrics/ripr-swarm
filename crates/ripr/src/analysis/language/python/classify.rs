@@ -1886,6 +1886,22 @@ fn classify_change_for_owner_inner<'a>(
                 }
                 (evidence, _) => evidence,
             }
+            .or_else(|| {
+                super::boundary::predicate_edit::whole_condition_gap(
+                    (line, line_text, old_line_text?),
+                    owner,
+                    &related_candidates,
+                    &focus,
+                )
+                .filter(|_| {
+                    super::constant_arithmetic::owner_paths_enumerated(
+                        owner,
+                        owner_source,
+                        &related_candidates,
+                        (owners, all_tests),
+                    )
+                })
+            })
         })
         .flatten()
     });

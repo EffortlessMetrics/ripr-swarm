@@ -1,0 +1,53 @@
+# Registers the whole-condition same-truth reading (#20393) under the Python
+# oracle and reach rules spec.
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/tests/python_20393_python_early_raise_call_branch.rs::a_raises_pin_on_an_earlier_raise_with_a_skipped_branch_is_not_credited",
+  "crates/ripr/tests/python_20393_python_early_raise_call_branch.rs::the_async_timeout_sighting_is_not_credited",
+  "crates/ripr/tests/python_20393_python_early_raise_call_branch.rs::an_exact_value_call_that_changes_arm_keeps_exposed",
+  "crates/ripr/tests/python_20393_python_early_raise_call_branch.rs::a_raises_pin_whose_input_changes_arm_keeps_exposed",
+  "crates/ripr/tests/python_20393_python_early_raise_call_branch.rs::a_raises_pin_whose_input_enters_the_branch_both_ways_is_not_credited",
+  "crates/ripr/tests/python_20393_python_early_raise_call_branch.rs::an_input_the_reader_cannot_bind_keeps_its_class",
+  "crates/ripr/tests/python_20393_python_early_raise_call_branch.rs::an_assert_raises_regex_on_an_earlier_raise_is_not_credited",
+  "crates/ripr/tests/python_20393_python_early_raise_call_branch.rs::an_assert_raises_regex_whose_input_changes_arm_keeps_exposed",
+  "crates/ripr/tests/python_20393_python_early_raise_call_branch.rs::an_elif_header_with_a_skipped_branch_is_not_credited",
+  "crates/ripr/tests/python_20393_python_early_raise_call_branch.rs::an_elif_header_whose_input_changes_arm_keeps_exposed",
+  "crates/ripr/tests/python_20393_python_early_raise_call_branch.rs::a_nested_header_with_a_skipped_branch_is_not_credited",
+  "crates/ripr/tests/python_20393_python_early_raise_call_branch.rs::a_nested_header_whose_input_changes_arm_keeps_exposed",
+  "crates/ripr/tests/python_20393_python_early_raise_call_branch.rs::a_not_test_with_an_added_alternative_the_input_misses_is_not_credited",
+  "crates/ripr/tests/python_20393_python_early_raise_call_branch.rs::a_not_test_with_an_added_alternative_the_input_takes_keeps_exposed",
+  "crates/ripr/tests/python_20393_python_early_raise_call_branch.rs::a_removed_alternative_the_input_never_took_is_not_credited",
+  "crates/ripr/tests/python_20393_python_early_raise_call_branch.rs::a_default_that_skips_the_branch_both_ways_is_not_credited",
+  "crates/ripr/tests/python_20393_python_early_raise_call_branch.rs::a_default_that_changes_arm_keeps_exposed",
+  "crates/ripr/tests/python_20393_python_early_raise_call_branch.rs::keyword_arguments_that_skip_the_branch_both_ways_are_not_credited",
+  "crates/ripr/tests/python_20393_python_early_raise_call_branch.rs::keyword_arguments_that_change_arm_keep_exposed",
+  "crates/ripr/tests/python_20393_python_early_raise_call_branch.rs::parametrize_rows_that_all_keep_their_arm_are_not_credited",
+  "crates/ripr/tests/python_20393_python_early_raise_call_branch.rs::a_parametrize_row_that_changes_arm_keeps_exposed",
+  "crates/ripr/tests/python_20393_python_early_raise_call_branch.rs::one_call_of_two_that_changes_arm_keeps_exposed",
+  "crates/ripr/tests/python_20393_python_early_raise_call_branch.rs::an_exact_value_call_that_keeps_its_arm_is_not_credited",
+  "crates/ripr/tests/python_20393_python_early_raise_call_branch.rs::a_smoke_call_that_changes_arm_does_not_credit",
+  "crates/ripr/tests/python_20393_python_early_raise_call_branch.rs::truthiness_to_identity_with_a_zero_input_keeps_exposed",
+  "crates/ripr/tests/python_20393_python_early_raise_call_branch.rs::a_method_owner_keeps_its_class",
+  "crates/ripr/tests/python_20393_python_early_raise_call_branch.rs::a_rebound_parameter_keeps_its_class",
+  "crates/ripr/tests/python_20393_python_early_raise_call_branch.rs::a_splat_call_keeps_its_class",
+  "crates/ripr/tests/python_20393_python_early_raise_call_branch.rs::a_recursive_owner_keeps_its_class",
+  "crates/ripr/tests/python_20393_python_early_raise_call_branch.rs::an_owner_with_a_nested_scope_keeps_its_class",
+  "crates/ripr/tests/python_20393_python_early_raise_call_branch.rs::a_test_python_evaluates_and_the_rule_cannot_read_keeps_its_class",
+  "crates/ripr/tests/python_20393_python_early_raise_call_branch.rs::a_module_caller_that_passes_the_arm_changing_input_keeps_exposed",
+  "crates/ripr/tests/python_20393_python_early_raise_call_branch.rs::a_setup_method_call_that_changes_arm_keeps_exposed",
+  "crates/ripr/tests/python_20393_python_early_raise_call_branch.rs::a_fixture_call_that_changes_arm_keeps_exposed",
+  "crates/ripr/tests/python_20393_python_early_raise_call_branch.rs::a_test_helper_call_that_changes_arm_keeps_exposed",
+  "crates/ripr/tests/python_20393_python_early_raise_call_branch.rs::a_test_loop_over_inputs_with_an_arm_changing_one_keeps_exposed",
+]
+fixtures = [
+  "fixtures/python_condition_same_truth_raises_weakly_exposed",
+  "fixtures/python_condition_changed_arm_raises_control",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/boundary/predicate_edit/condition_truth.rs",
+]
+outputs = [
+  "fixtures/python_condition_same_truth_raises_weakly_exposed/expected/check.json",
+  "fixtures/python_condition_changed_arm_raises_control/expected/check.json",
+]
