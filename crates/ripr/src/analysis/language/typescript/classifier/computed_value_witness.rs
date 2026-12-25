@@ -48,7 +48,7 @@ pub(super) fn ts_computed_value_witness(
     let root = names.workspace_root?;
     if !matches!(
         owner.owner_kind,
-        OwnerKind::Function | OwnerKind::ArrowFunction
+        OwnerKind::Function | OwnerKind::ArrowFunction | OwnerKind::ModuleFunction
     ) {
         return None;
     }
