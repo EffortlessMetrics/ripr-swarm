@@ -685,6 +685,8 @@ impl<'a> Run<'a> {
             Expression::RegExpLiteral(literal) => {
                 let raw = literal.raw.as_ref()?.as_str();
                 let (_, flags) = raw.rsplit_once('/')?;
+                // Read again each time the code gets here.
+                budget::spend(raw.len())?;
                 let pattern = Pattern::parse(literal.regex.pattern.text.as_str(), flags)?;
                 Some(Value::Regex(Rc::new(pattern)))
             }

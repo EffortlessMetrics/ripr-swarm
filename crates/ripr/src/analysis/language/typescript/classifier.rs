@@ -12993,39 +12993,27 @@ fn classify_resolved_owner_once(
             change,
         )];
     }
-    // After every rule that names a shape of its own.
-    let mut inputs_hide_change = false;
-    if matches!(verdict.class, ExposureClass::Exposed)
-        && let Some(unseen) = unseen_by_tested_inputs().or_else(line_never_reached)
-    {
-        inputs_hide_change = true;
-        verdict.class = ExposureClass::WeaklyExposed;
-        verdict.observe_state = StageState::Weak;
-        verdict.discriminate_state = StageState::Weak;
-        verdict.missing = vec![unseen];
-    }
     // The rules above judge the tests that call the owner. A test of one of
     // its callers can notice the edit all the same (`g` returns `f(n) + 1`),
     // and that reach reads unknown, as it does when it is the only one.
-    let callers_may_notice =
-        !context.tested_callers.is_empty() || context.cross_module_fan_in_limited;
     // A constant has readers, not callers: the test that pins its new value
     // keeps the remedy that names it.
     let is_constant = matches!(owner.owner_kind, OwnerKind::ModuleFunction)
         && super::probe_shape::module_scalar_constant_literal(line_text).is_some();
-    let mut tested_caller_unknown = static_limit.is_none()
+    let tested_caller_unknown = static_limit.is_none()
         && matches!(verdict.class, ExposureClass::WeaklyExposed)
-        && (ladder_exposed
-            || returned_expression_unexercised
-            || literal_already_expected
-            || projected_read_hides_change
-            || !loose_demoted.is_empty()
-            || !binding_demoted.tests.is_empty()
-            || error_facts.reads_moved_error_keys())
+        && (ladder_exposed || returned_expression_unexercised || literal_already_expected)
         && !is_constant
-        && callers_may_notice;
+        && (!context.tested_callers.is_empty() || context.cross_module_fan_in_limited);
     if tested_caller_unknown {
-        ts_leave_to_tested_callers(&mut verdict, &owner.name, &context.tested_callers);
+        verdict.class = ExposureClass::StaticUnknown;
+        verdict.observe_state = StageState::Unknown;
+        verdict.discriminate_state = StageState::Unknown;
+        verdict.missing = vec![ts_tested_caller_summary(
+            &owner.name,
+            &context.tested_callers,
+            verdict.missing.first().map_or("", String::as_str),
+        )];
     }
     // RIPR-SPEC-0246 rule 7: a setup hook that calls the owner outside every
     // test body. It reads an actionable gap, never a credit.
@@ -13051,6 +13039,36 @@ fn classify_resolved_owner_once(
             "A synchronous mocha setup hook calls `{}` outside every test body, and no related test asserts the changed effect through a call it makes; whether a test observes what the hook set is not established either way.",
             owner.name
         )];
+    }
+    // After every rule that names a shape of its own.
+    let mut inputs_hide_change = false;
+    if matches!(verdict.class, ExposureClass::Exposed)
+        && let Some(unseen) = unseen_by_tested_inputs().or_else(line_never_reached)
+    {
+        inputs_hide_change = true;
+        verdict.class = ExposureClass::WeaklyExposed;
+        verdict.observe_state = StageState::Weak;
+        verdict.discriminate_state = StageState::Weak;
+        verdict.missing = vec![unseen];
+    }
+    // The step back for a tested caller, for the rules that read the owner's
+    // own assertions.
+    let callers_may_notice =
+        !context.tested_callers.is_empty() || context.cross_module_fan_in_limited;
+    let own_tests_blind = inputs_hide_change
+        || projected_read_hides_change
+        || !loose_demoted.is_empty()
+        || !binding_demoted.tests.is_empty()
+        || error_facts.reads_moved_error_keys();
+    let mut tested_caller_unknown = tested_caller_unknown;
+    if own_tests_blind
+        && callers_may_notice
+        && !is_constant
+        && static_limit.is_none()
+        && matches!(verdict.class, ExposureClass::WeaklyExposed)
+    {
+        tested_caller_unknown = true;
+        ts_leave_to_tested_callers(&mut verdict, &owner.name, &context.tested_callers);
     }
     // #9874: credit only an exact retry/count witness. All other counted
     // loop shapes continue through the rule 8 abstention below.
@@ -14428,6 +14446,19 @@ struct TsLadderVerdict {
     input_not_shown: bool,
 }
 
+/// Reads `verdict` as unknown and names the tested callers before its own
+/// missing line.
+fn ts_leave_to_tested_callers(verdict: &mut TsLadderVerdict, owner: &str, callers: &[String]) {
+    verdict.class = ExposureClass::StaticUnknown;
+    verdict.observe_state = StageState::Unknown;
+    verdict.discriminate_state = StageState::Unknown;
+    verdict.missing = vec![ts_tested_caller_summary(
+        owner,
+        callers,
+        verdict.missing.first().map_or("", String::as_str),
+    )];
+}
+
 /// What the post-ladder rules read besides the verdict.
 struct TsPostLadderContext<'a> {
     single_line_replacement: bool,
@@ -14447,19 +14478,6 @@ struct TsPostLadderContext<'a> {
     reexport_index: &'a ReExportIndex,
     alias_map: Option<&'a TsAliasMap>,
     workspace_root: Option<&'a Path>,
-}
-
-/// Reads `verdict` as unknown and names the tested callers before its own
-/// missing line.
-fn ts_leave_to_tested_callers(verdict: &mut TsLadderVerdict, owner: &str, callers: &[String]) {
-    verdict.class = ExposureClass::StaticUnknown;
-    verdict.observe_state = StageState::Unknown;
-    verdict.discriminate_state = StageState::Unknown;
-    verdict.missing = vec![ts_tested_caller_summary(
-        owner,
-        callers,
-        verdict.missing.first().map_or("", String::as_str),
-    )];
 }
 
 /// Missing-evidence line for an edit the owner's own tests do not notice,

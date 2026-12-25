@@ -47,6 +47,23 @@ impl Set {
         }
     }
 
+    /// The same set in as few ranges as it takes, so a class that lists a
+    /// character a thousand times costs no more than one that lists it once.
+    fn merged(mut self) -> Self {
+        self.ranges.sort_unstable();
+        let mut merged: Vec<(u8, u8)> = Vec::new();
+        for (from, to) in self.ranges {
+            match merged.last_mut() {
+                Some((_, end)) if from <= end.saturating_add(1) => *end = (*end).max(to),
+                _ => merged.push((from, to)),
+            }
+        }
+        Self {
+            negated: self.negated,
+            ranges: merged,
+        }
+    }
+
     fn accepts(&self, byte: u8, fold: bool) -> bool {
         let holds = |byte: u8| {
             self.ranges
@@ -230,7 +247,7 @@ impl Reader<'_> {
         }
         loop {
             let low = match self.take()? {
-                b']' => return Some(Node::Set(set)),
+                b']' => return Some(Node::Set(set.merged())),
                 b'\\' => {
                     let escaped = self.take()?;
                     let escaped = if escaped == b'b' {
