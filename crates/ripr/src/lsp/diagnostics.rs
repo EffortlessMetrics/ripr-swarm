@@ -1022,9 +1022,23 @@ pub(super) fn empty_scope_diagnostic(snapshot: &AnalysisSnapshot) -> Diagnostic 
     } else {
         super::backend::EMPTY_SCOPE_LSP_RETRY_ROUTE
     };
+    // An empty diff is the ordinary state of a clean checkout, and the marker
+    // sits on every open file, so it is a Hint: readable on the line, absent
+    // from the Problems list. A recovery outside these two routes names input
+    // ripr did not read and stays Information.
+    let severity = if [
+        super::backend::EMPTY_SCOPE_LSP_DELETION_ROUTE,
+        super::backend::EMPTY_SCOPE_LSP_RETRY_ROUTE,
+    ]
+    .contains(&recovery)
+    {
+        DiagnosticSeverity::HINT
+    } else {
+        DiagnosticSeverity::INFORMATION
+    };
     Diagnostic {
         range: Range::default(),
-        severity: Some(DiagnosticSeverity::INFORMATION),
+        severity: Some(severity),
         code: Some(NumberOrString::String(
             super::diagnostic_catalog::DIAGNOSTIC_EMPTY_SCOPE_CODE.to_string(),
         )),
@@ -1149,8 +1163,19 @@ pub(super) fn quarantine_withdrawal_diagnostic(reason: DocumentStalenessReason) 
             OUTSIDE_ANALYZED_ROOT_ROUTE,
         ),
     };
+    // Typing, or a save whose analysis is still to come, withdraws the file's
+    // rows many times a minute and resolves by itself. As Information each
+    // keystroke swapped the Problems entries for this one. The states a user
+    // has to repair stay Information.
+    let severity = match reason {
+        DocumentStalenessReason::InvalidIncrementalChange
+        | DocumentStalenessReason::DocumentStoreLimitReached
+        | DocumentStalenessReason::NoAnalyzedSavedContent
+        | DocumentStalenessReason::OutsideAnalyzedRoot => DiagnosticSeverity::INFORMATION,
+        _ => DiagnosticSeverity::HINT,
+    };
     Diagnostic {
-        severity: Some(DiagnosticSeverity::INFORMATION),
+        severity: Some(severity),
         code: Some(NumberOrString::String(
             super::diagnostic_catalog::DIAGNOSTIC_QUARANTINE_WITHDRAWN_CODE.to_string(),
         )),
@@ -1340,8 +1365,14 @@ fn analysis_pending_diagnostic_for(
     } else {
         super::diagnostic_catalog::DIAGNOSTIC_ANALYSIS_PENDING_CODE
     };
+    // A first analysis that is already under way needs nothing from the user.
+    let severity = if !withdrawn && recovery == AnalysisPendingRecovery::AnalysisRunning {
+        DiagnosticSeverity::HINT
+    } else {
+        DiagnosticSeverity::INFORMATION
+    };
     Diagnostic {
-        severity: Some(DiagnosticSeverity::INFORMATION),
+        severity: Some(severity),
         code: Some(NumberOrString::String(code.to_string())),
         source: Some("ripr".to_string()),
         message,

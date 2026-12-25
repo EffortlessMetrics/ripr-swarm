@@ -63,11 +63,39 @@ suite('Passive stale status presentation (#5319)', () => {
 
   test('after-save deferred spot inventory is disclosed without warning styling (#17414)', () => {
     const text = statusText('analysisDeferred');
-    assert.strictEqual(text, '$(history) ripr: spots deferred');
+    assert.strictEqual(text, '$(history) ripr: changes checked');
     assert.ok(!text.includes('$(warning)'), text);
     assert.ok(!text.includes('$(check)'), 'deferred must not read as the healthy completed state');
     assert.strictEqual(statusBarColors('analysisDeferred'), undefined);
     assert.strictEqual(canProjectFirstUsefulAction('analysisDeferred'), false);
+  });
+
+  test('an empty diff does not claim that changes were checked', () => {
+    for (const outcomeKind of ['no_scope', 'no_changed_lines', 'no_behavioral_candidates']) {
+      for (const runStatus of ['seams_deferred', 'full']) {
+        const status = statusForRunStatus(runStatus, { outcomeKind });
+        assert.strictEqual(status.kind, 'analysisNothingToCheck', `${runStatus} ${outcomeKind}`);
+        assert.ok((status.detail ?? '').includes('not an all-clear'), status.detail);
+      }
+    }
+    assert.strictEqual(statusText('analysisNothingToCheck'), '$(dash) ripr: nothing to check');
+    assert.strictEqual(statusBarColors('analysisNothingToCheck'), undefined);
+    assert.strictEqual(canProjectFirstUsefulAction('analysisNothingToCheck'), false);
+    // A real answer, a degraded run, unsaved edits and an unread language keep
+    // their own states.
+    assert.strictEqual(
+      statusForRunStatus('seams_deferred', { outcomeKind: 'complete_no_findings' }).kind,
+      'analysisDeferred'
+    );
+    assert.strictEqual(statusForRunStatus('limited', { outcomeKind: 'no_scope' }).kind, 'analysisLimited');
+    assert.strictEqual(
+      statusForRunStatus('full', { outcomeKind: 'no_scope', dirtyRoutedDocuments: ['src/lib.rs'] }).kind,
+      'stale'
+    );
+    assert.strictEqual(
+      statusForRunStatus('full', { outcomeKind: 'no_scope', unavailableLanguages: [{ language: 'python' }] }).kind,
+      'languageNotEnabled'
+    );
   });
 
   test('a finding-level static limit is disclosed without warning styling (#19689)', () => {
@@ -83,7 +111,7 @@ suite('Passive stale status presentation (#5319)', () => {
 
   test('filtered findings keep a persistent distinct status', () => {
     assert.strictEqual(statusText('analysisFiltered'), '$(filter) ripr: findings hidden');
-    assert.ok(statusBarColors('analysisFiltered'));
+    assert.strictEqual(statusBarColors('analysisFiltered'), undefined, 'hidden findings can be the steady state');
     const filtered = statusForRunStatus('full', { withheldCount: 3 });
     assert.strictEqual(filtered.kind, 'analysisFiltered');
     assert.ok(filtered.summary.includes('3 finding(s) are hidden'));
@@ -169,6 +197,7 @@ const MAIN_STATUS_BAR_VISIBILITY: Record<RiprStatusKind, boolean> = {
   ready: true,
   analysisRunning: true,
   analysisReady: true,
+  analysisNothingToCheck: true,
   analysisFiltered: true,
   analysisLimited: true,
   analysisDeferred: true,

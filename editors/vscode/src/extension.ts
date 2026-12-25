@@ -347,6 +347,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.workspace.onDidChangeTextDocument((event) => {
       if (event.document.isDirty) {
         controller?.markWorkspaceStale(event.document);
+      } else {
+        controller?.markWorkspaceClean(event.document);
       }
     }),
     vscode.workspace.onDidSaveTextDocument((document) => {

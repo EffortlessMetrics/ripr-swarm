@@ -600,6 +600,12 @@ export class RiprClientController {
   private reportedEnabledLanguages: string[] | undefined;
   private typedAnalysisStatusState: RiprAnalysisStatusPayload['state'] | undefined;
   private readonly dirtyRiprDocuments = new Set<string>();
+  /**
+   * The status `markWorkspaceClean` restored, and for which document. VS Code
+   * reports a buffer clean just before it reports the save that cleaned it, so
+   * the save still replaces exactly this status with the queued one.
+   */
+  private cleanWithoutSave: { uri: string; status: RiprStatusState } | undefined;
   private firstUsefulAction: FirstUsefulActionStatus | undefined;
   private setupStatus: RiprSetupStatus = setupStatusWithoutWorkspace();
   private workspaceRootState: RiprWorkspaceRootState = workspaceRootStateNoWorkspace();
@@ -1635,8 +1641,11 @@ export class RiprClientController {
     if (!this.client || !isRiprFileDocument(document)) {
       return;
     }
-    this.dirtyRiprDocuments.delete(document.uri.toString());
-    if (this.dirtyRiprDocuments.size === 0 && this.status.kind === 'stale') {
+    const uri = document.uri.toString();
+    this.dirtyRiprDocuments.delete(uri);
+    const cleanedBySave = this.cleanWithoutSave?.uri === uri && this.cleanWithoutSave.status === this.status;
+    this.cleanWithoutSave = undefined;
+    if (this.dirtyRiprDocuments.size === 0 && (this.status.kind === 'stale' || cleanedBySave)) {
       this.updateStatus({
         kind: 'analysisQueued',
         summary: 'ripr saved-workspace analysis is queued after save.',
@@ -1650,35 +1659,61 @@ export class RiprClientController {
     if (!isRiprFileDocument(document)) {
       return;
     }
-    const closedWasDirty = this.dirtyRiprDocuments.delete(document.uri.toString());
-    if (this.client && closedWasDirty && this.dirtyRiprDocuments.size === 0 && this.status.kind === 'stale') {
-      // #7340: for a no-save close the on-disk file is byte-identical to the
-      // analyzed snapshot, so the last completed state still describes current
-      // diagnostics. Restore it instead of claiming a queued analysis: the
-      // did_close-triggered refresh is debounced and can silently no-op (no
-      // configured root, configuration failure), in which case a 'queued'
-      // claim would spin until an unrelated event overwrote it — the defect
-      // this fixes. A typed cancelled or superseded refresh can also leave
-      // 'stale' with no dirty buffer, so only a close that actually discards
-      // a dirty buffer restores the completed state. When the close-triggered
-      // refresh does run, its started/completed log lines supersede this
-      // restored status. Before the first completed refresh there is nothing
-      // to restore, so report the paused state with the real refresh
-      // triggers.
-      const closedUnsaved = `Closed unsaved ${document.languageId} buffer without saving: ${document.uri.fsPath}`;
-      const restored = this.lastCompletedStatus;
-      this.updateStatus(restored
-        ? {
-            ...restored,
-            detail: [restored.detail, closedUnsaved].filter((line): line is string => Boolean(line)).join('\n')
-          }
-        : {
-            kind: 'ready',
-            summary: 'ripr diagnostics describe the saved workspace.',
-            detail: closedUnsaved,
-            nextStep: 'Open or save a Rust or enabled preview-language file to refresh diagnostics.'
-          });
+    this.restoreCompletedStatusAfterDiscard(
+      document,
+      `Closed unsaved ${document.languageId} buffer without saving: ${document.uri.fsPath}`
+    );
+  }
+
+  /**
+   * An open buffer matches its saved file again with no `didSave`: the edit
+   * was undone, or the file was reverted or renamed away. Without this the
+   * "unsaved changes" status outlived the edit and every later analysis until
+   * that file was saved.
+   */
+  markWorkspaceClean(document: vscode.TextDocument): void {
+    if (!isRiprFileDocument(document)) {
+      return;
     }
+    const uri = document.uri.toString();
+    if (this.restoreCompletedStatusAfterDiscard(
+      document,
+      `No unsaved changes remain: ${document.uri.fsPath}`
+    )) {
+      this.cleanWithoutSave = { uri, status: this.status };
+    }
+  }
+
+  /** Returns whether the last completed status was restored. */
+  private restoreCompletedStatusAfterDiscard(document: vscode.TextDocument, note: string): boolean {
+    const wasDirty = this.dirtyRiprDocuments.delete(document.uri.toString());
+    if (!this.client || !wasDirty || this.dirtyRiprDocuments.size > 0 || this.status.kind !== 'stale') {
+      return false;
+    }
+    // #7340: the on-disk file is byte-identical to the analyzed snapshot, so
+    // the last completed state still describes current diagnostics. Restore it
+    // instead of claiming a queued analysis: the did_close-triggered refresh
+    // is debounced and can silently no-op (no configured root, configuration
+    // failure), in which case a 'queued' claim would spin until an unrelated
+    // event overwrote it — the defect this fixes. A typed cancelled or
+    // superseded refresh can also leave 'stale' with no dirty buffer, so only
+    // discarding a dirty buffer restores the completed state. When a refresh
+    // does run, its started/completed log lines supersede this restored
+    // status. Before the first completed refresh there is nothing to restore,
+    // so report the paused state with the real refresh triggers.
+    const restored = this.lastCompletedStatus;
+    this.updateStatus(restored
+      ? {
+          ...restored,
+          detail: [restored.detail, note].filter((line): line is string => Boolean(line)).join('\n')
+        }
+      : {
+          kind: 'ready',
+          summary: 'ripr diagnostics describe the saved workspace.',
+          detail: note,
+          nextStep: 'Open or save a Rust or enabled preview-language file to refresh diagnostics.'
+        });
+    return true;
   }
 
   async copyContext(target?: RiprContextTarget): Promise<void> {
@@ -2529,6 +2564,7 @@ export class RiprClientController {
             : undefined,
           components: status.components,
           unavailableLanguages: status.unavailable_languages,
+          outcomeKind: status.analysis_outcome?.kind,
           withheldCount: typeof status.withheld_findings?.count === 'number'
             ? status.withheld_findings.count
             : undefined
@@ -3617,6 +3653,7 @@ function serverStartedSummary(kind: RiprStatusKind): string {
     case 'analysisQueued':
     case 'analysisRunning':
     case 'analysisReady':
+    case 'analysisNothingToCheck':
     case 'analysisFiltered':
     case 'analysisLimited':
     case 'analysisDeferred':
@@ -3659,6 +3696,8 @@ function evidenceFreshnessSummary(kind: RiprStatusKind): string {
       return 'limited; run ripr: Refresh Full Analysis for full evidence';
     case 'analysisDeferred':
       return 'diagnostics current for the saved workspace; spot and gap evidence deferred until ripr: Refresh Full Analysis';
+    case 'analysisNothingToCheck':
+      return 'current for the saved workspace; its diff against the base holds no changed behavior ripr checks';
     case 'analysisStaticLimit':
       return 'current saved-workspace status reported by server refresh; some findings name a static analysis limit, which a refresh does not change';
     case 'analysisQueued':
@@ -4079,6 +4118,8 @@ interface RiprAnalysisStatusPayload {
   unavailable_languages?: AnalysisStatusUnavailableLanguage[];
   /** #13636: gaps the committed snapshot now finds exposed; the server's rows. */
   resolved_findings?: AnalysisStatusResolvedFindings | null;
+  /** The run's typed outcome; only its `kind` is read here. */
+  analysis_outcome?: { kind?: string } | null;
   /** Profile-withheld findings from the committed snapshot (#5276): present
    * with a zero count when nothing is withheld, null without a snapshot. */
   withheld_findings?: {
@@ -4328,6 +4369,8 @@ export function statusForRunStatus(
     unavailableLanguages?: readonly AnalysisStatusUnavailableLanguage[];
     /** Canonical findings the diagnostic profile withheld (#5276). */
     withheldCount?: number;
+    /** `analysis_outcome.kind` of the committed snapshot. */
+    outcomeKind?: string;
   } = {}
 ): RiprStatusState {
   const status = presentRunStatus(runStatus, input);
@@ -4354,6 +4397,7 @@ function presentRunStatus(
     components?: readonly AnalysisStatusComponent[];
     unavailableLanguages?: readonly AnalysisStatusUnavailableLanguage[];
     withheldCount?: number;
+    outcomeKind?: string;
   }
 ): RiprStatusState {
   const dirty = input.dirtyRoutedDocuments ?? [];
@@ -4375,6 +4419,24 @@ function presentRunStatus(
       summary: 'ripr analysis completed with stale or limited evidence.',
       detail: input.detail,
       nextStep: `Run ${input.retryCommand ?? 'ripr: Restart Server'} after resolving the reported limitation.`
+    };
+  }
+  // A clean checkout, or a diff with no changed behavior: "changes checked"
+  // would claim work the run did not do. An unavailable language explains the
+  // empty scope better, and names what to do about it.
+  if (
+    (runStatus === 'seams_deferred' || runStatus === 'full')
+    && EMPTY_SCOPE_OUTCOME_KINDS.has(input.outcomeKind ?? '')
+    && validUnavailableLanguages(input.unavailableLanguages).length === 0
+  ) {
+    return {
+      kind: 'analysisNothingToCheck',
+      summary: 'ripr found no changed behavior to check in the saved diff against the base.',
+      detail: [
+        input.detail,
+        'This describes the diff ripr read, not the tests: it is not an all-clear. Untracked files are not part of the diff.'
+      ].filter((line): line is string => Boolean(line)).join('\n'),
+      nextStep: 'Change and save a file ripr reads, or set ripr.baseRef to the revision your change branches from.'
     };
   }
   if (runStatus === 'seams_deferred') {
@@ -4544,6 +4606,13 @@ function statusForUnavailableLanguages(
       : languageStep
   };
 }
+
+/** `AnalysisOutcomeKind::is_empty_scope` in ripr-contract. */
+const EMPTY_SCOPE_OUTCOME_KINDS: ReadonlySet<string> = new Set([
+  'no_scope',
+  'no_changed_lines',
+  'no_behavioral_candidates'
+]);
 
 /**
  * Compose the next safe action for a limited-family run (#5004, #5999).

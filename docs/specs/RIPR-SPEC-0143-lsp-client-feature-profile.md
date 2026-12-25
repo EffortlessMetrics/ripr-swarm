@@ -101,14 +101,18 @@ profile fields.
   root `.git/HEAD` the ordinary registration already watches), the common
   `packed-refs`, and every path below the common `refs/`. A commit on the
   current branch, a checkout in a linked worktree, and a fetch or rebase that
-  moves the base each write one of these. If the Git location probe is
+  moves the base each write one of these. The same registration watches the
+  worktree's own Git `index` (#20490): staging a new file or untracking one
+  changes which files the diff covers and writes nothing else. If the Git location probe is
   inconclusive, each ordinary analysis attempt can retry it. If the client
   rejects the ref registration, the ordinary watchers stay installed and the
   next analysis attempts the missing registration again. Root transitions
   release the registrations the client accepted. A ref-store
   event refreshes when the active HEAD name or commit or the effective analysis
   base changes, or when that identity cannot be read; a fetch of an unrelated
-  ref or a `git pack-refs` does not refresh. Other diagnostic inputs
+  ref or a `git pack-refs` does not refresh. An index event refreshes only
+  when the number of tracked files in the index header changed, so a
+  `git status` or a staged edit does not refresh. Other diagnostic inputs
   in the same notification retain their own refresh rules. The same
   registration carries a create and change watcher for analyzed source files and a
   delete watcher for every path under the root (#14099): an event for a file that is not open and no longer holds
@@ -389,7 +393,9 @@ and never the raw capability document or the client name.
   root.
 - `crates/ripr/src/lsp/backend/git_ref_watch_tests.rs`
   — the Git ref watch (#18077): a commit with base `HEAD` refreshes through
-  the loose ref and `packed-refs` while `git pack-refs` and the index do not;
+  the loose ref and `packed-refs` while `git pack-refs` does not; staging a
+  new file or untracking one refreshes through the index, while `git status`,
+  a staged edit and a commit do not (#20490);
   a linked worktree watches its own `HEAD` and the common refs outside the
   root; a subdirectory root watches the repository's ref stores; a symlinked
   root is not read as a linked worktree; a root Git refuses has nothing to
@@ -400,11 +406,13 @@ and never the raw capability document or the client name.
   refreshes (#18031; required on hosted Linux, skipped where Git cannot
   create reftable repositories).
 - `crates/ripr/src/lsp/tests/git_ref_registration_tests.rs::a_files_checkout_registers_its_loose_and_packed_refs`
-  — a files-format checkout registers `packed-refs` and `refs/**` anchored at
+  — a files-format checkout registers `index`, `packed-refs` and `refs/**` anchored at
   the Git directory, without repeating the root `.git/HEAD`.
 - `crates/ripr/tests/lsp_lifecycle/incremental_differential.rs::a_commit_on_the_current_branch_refreshes_through_the_ref_watch`
   — the real server, with base `HEAD`, refreshes on the loose-ref event of a
   commit alone and then serves the findings a fresh server serves.
+- `crates/ripr/tests/lsp_lifecycle/incremental_differential.rs::untracking_a_changed_file_refreshes_through_the_index_watch`
+  — the same for the index event of `git rm --cached` alone.
 - `crates/ripr/src/lsp/capabilities/tests.rs::generic_pull_client_gets_document_pull_without_workspace_pull`
   — a generic pull client is offered document pull only; the `riprEditor`
   client keeps workspace pull.

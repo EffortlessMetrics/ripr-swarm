@@ -77,10 +77,11 @@ static-language vocabulary:
 | Condition | Required phrasing |
 |---|---|
 | `snapshot == None` | Return empty `Vec` (no lens at all) |
-| class is `no_static_path` | `"ripr: no static test path found (no path) · static, cached"` |
+| class is `no_static_path` | `"ripr: no static test path found (no path) · static"` |
 | `N == 0`, class is not `no_static_path` | `"ripr: no related tests found (CLASS)"` |
-| `N >= 1`, class is `exposed` | `"ripr: N related tests (exposed) · static, cached"` |
-| `N >= 1`, class is not `exposed` | `"ripr: N related tests, no static check of this change (CLASS) · static, cached"` |
+| `N >= 1`, class is `exposed` | `"ripr: N related tests (exposed) · static"` |
+| `N >= 1`, class is not `exposed` | `"ripr: N related tests, no static check of this change (CLASS) · static"` |
+| any | No snapshot age: an editor keeps a rendered title until it asks again, so an age in it goes wrong at once. The hover states the age |
 | Any TS/Python finding (preview) | Prefix with `"preview: "`; the class in parentheses does not repeat "preview" (#14462) |
 
 Forbidden words in any codeLens title (enforced by `check-static-language`):
@@ -301,21 +302,21 @@ result:   [] (empty array, not a 0-count lens)
 
 ```
 finding:  class=exposed, related_tests.len()=3, language_status=None, no navigable related test
-title:    "ripr: 3 related tests (exposed) · static, cached · refresh saved workspace"
+title:    "ripr: 3 related tests (exposed) · static · refresh saved workspace"
 ```
 
 ### Rust NoStaticPath, 0 related tests
 
 ```
 finding:  class=no_static_path, related_tests.len()=0, language_status=None
-title:    "ripr: no static test path found (no path) · static, cached · refresh saved workspace"
+title:    "ripr: no static test path found (no path) · static · refresh saved workspace"
 ```
 
 ### TypeScript Preview, Exposed, 1 related test
 
 ```
 finding:  class=exposed, related_tests.len()=1, language_status=Some(Preview), no navigable related test
-title:    "preview: 1 related test (exposed) · static, cached · refresh saved workspace"
+title:    "preview: 1 related test (exposed) · static · refresh saved workspace"
 ```
 
 ### URI mismatch — filter works

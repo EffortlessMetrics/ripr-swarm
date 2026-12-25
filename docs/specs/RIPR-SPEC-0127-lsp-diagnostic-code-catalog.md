@@ -49,10 +49,15 @@ constructor that is the single source of truth for that family:
 - delivery-limitation codes: `ripr-diagnostic-budget-omitted` (#2596) names
   current diagnostics withheld by the passive push budget;
   `ripr-diagnostic-quarantine-withdrawn` (#7771) names a dirty-buffer
-  document whose saved-state diagnostics were withdrawn;
+  document whose saved-state diagnostics were withdrawn. It is a Hint when the
+  next save or analysis resolves it by itself, so ordinary typing adds no entry
+  to a Problems list, and Information when the user has to act
+  (`invalid_incremental_change`, `document_store_limit_reached`,
+  `no_analyzed_saved_content`, `outside_analyzed_root`);
   `ripr-diagnostic-analysis-pending` (#7774) names a workspace no analysis
   snapshot exists for yet, served on both pull paths in place of an empty
-  report that would claim a clean workspace;
+  report that would claim a clean workspace. It is a Hint while an attempt is
+  queued or running and Information otherwise;
   `ripr-diagnostic-analysis-failed` (#17006) is the same marker, with the
   same catalog metadata, once the latest attempt failed (and the withdrawal
   marker after a failure), so a client filtering by code can tell "has not
@@ -81,8 +86,9 @@ constructor that is the single source of truth for that family:
   diagnostic (`data.kind` `empty_scope`). With no base requested and a
   `no_scope` run that changed no file, its sentence names the default base the
   run used and says the saved diff against it changes no file ripr reads. It
-  is an Information advisory served
-  at serve time (never a Warning, never stored in a batch, so there is no
+  is a Hint served
+  at serve time, because it sits on every open file of a clean checkout (never
+  a Warning, never stored in a batch, so there is no
   anchor file to invent): no changed behavior was found in the analyzed
   scope, this is a static advisory, not an all-clear and not runtime
   evidence, with the set-a-base route. It carries no finding identity, repair

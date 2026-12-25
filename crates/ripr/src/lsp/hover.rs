@@ -822,6 +822,11 @@ fn value_at<'a>(value: &'a Value, path: &[&str]) -> Option<&'a Value> {
     Some(current)
 }
 
+/// How many related tests a finding hover lists, as the seam hover does. A
+/// changed line in a widely used function can have dozens, and the full list
+/// pushed every other section out of view.
+const HOVER_RELATED_TESTS: usize = 5;
+
 fn finding_hover_markdown(diagnostic: &Diagnostic, finding: &Finding) -> String {
     let classification = diagnostic
         .code
@@ -883,7 +888,7 @@ fn finding_hover_markdown(diagnostic: &Diagnostic, finding: &Finding) -> String 
     if !finding.related_tests.is_empty() {
         lines.push(String::new());
         lines.push("## Related Tests".to_string());
-        for test in &finding.related_tests {
+        for test in finding.related_tests.iter().take(HOVER_RELATED_TESTS) {
             // #5344: a test that misses the change says why instead of
             // listing a `none` oracle grade.
             let why = crate::output::related_test_miss::related_test_miss_reason(
@@ -927,6 +932,16 @@ fn finding_hover_markdown(diagnostic: &Diagnostic, finding: &Finding) -> String 
                 code_span(&format!("{}:{}", test.file.display(), test.line)),
                 code_span(&test.name.to_string()),
                 oracle_text
+            ));
+        }
+        let omitted = finding
+            .related_tests
+            .len()
+            .saturating_sub(HOVER_RELATED_TESTS);
+        if omitted > 0 {
+            let tests = if omitted == 1 { "test" } else { "tests" };
+            lines.push(format!(
+                "- {omitted} more related {tests}; `ripr explain` lists them all"
             ));
         }
     }

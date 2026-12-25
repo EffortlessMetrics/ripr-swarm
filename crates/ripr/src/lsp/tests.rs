@@ -3564,6 +3564,69 @@ fn hover_for_position_returns_none_when_no_diagnostic_matches() -> Result<(), St
     }
 }
 
+/// A changed line in a widely used function can have dozens of related tests;
+/// listing each one pushed the rest of the hover out of view.
+#[test]
+fn finding_hover_lists_five_related_tests_and_counts_the_rest() -> Result<(), String> {
+    let hover_text = |count: usize| -> Result<String, String> {
+        let mut finding = sample_finding();
+        finding.related_tests = (0..count)
+            .map(|index| RelatedTest {
+                name: format!("related_{index}"),
+                file: PathBuf::from("tests/pricing.rs"),
+                line: 10 + index,
+                oracle: Some("assert_eq!(total, expected)".to_string()),
+                oracle_kind: OracleKind::ExactValue,
+                oracle_strength: OracleStrength::Strong,
+                relation_reason: None,
+                relation_confidence: None,
+                miss: None,
+                miss_support: None,
+                role: crate::domain::RelatedTestRole::Contributing,
+            })
+            .collect();
+        let diagnostic = diagnostic_for_finding(Path::new("/workspace"), &finding);
+        let uri = test_uri("file:///workspace/src/pricing.rs")?;
+        let (service, _socket) = LspService::new(|client| Backend::new(client, PathBuf::from(".")));
+        let backend = service.inner();
+        backend
+            .refresh_plan(sample_workspace_diagnostics(
+                PathBuf::from("/workspace"),
+                uri.clone(),
+                vec![diagnostic],
+                vec![finding],
+            ))
+            .ok_or("expected refresh plan")?;
+        match backend
+            .hover_for_position(&hover_params(uri, 87, 1))
+            .ok_or("expected finding hover")?
+            .contents
+        {
+            HoverContents::Markup(markup) => Ok(markup.value),
+            _ => Err("expected markup hover".to_string()),
+        }
+    };
+    let rows = |text: &str| text.matches("`tests/pricing.rs:").count();
+
+    let five = hover_text(5)?;
+    assert!(rows(&five) >= 5 && five.contains("`related_4`"), "{five}");
+    assert!(!five.contains("more related test"), "{five}");
+
+    let six = hover_text(6)?;
+    assert!(!six.contains("`related_5`"), "{six}");
+    assert!(
+        six.contains("- 1 more related test; `ripr explain`"),
+        "{six}"
+    );
+
+    let many = hover_text(65)?;
+    assert!(
+        many.contains("- 60 more related tests; `ripr explain`"),
+        "{many}"
+    );
+    Ok(())
+}
+
 #[test]
 fn finding_hover_renders_related_tests_and_oracle_text() -> Result<(), String> {
     let (service, _socket) = LspService::new(|client| Backend::new(client, PathBuf::from(".")));
@@ -34737,7 +34800,7 @@ fn hover_and_lens_prose_uses_plain_words() -> Result<(), String> {
     // name are skipped; everything else is scanned.
     let finding = fix_route_rust_finding();
     let markdown = finding_hover_markdown_for(&finding)?;
-    let lens = super::lens::related_test_lens_title(&finding, None);
+    let lens = super::lens::related_test_lens_title(&finding);
     let mut scanned = 0;
     for line in markdown.lines().chain(std::iter::once(lens.as_str())) {
         // A stage row keeps its exempt stage label (`* discriminator yes:`);
@@ -34816,7 +34879,7 @@ fn hover_keeps_unbackticked_source_text_in_unlisted_producer_summaries() -> Resu
 fn hover_discriminator_row_agrees_with_weakly_exposed_lens() -> Result<(), String> {
     let finding = fix_route_rust_finding();
     let markdown = finding_hover_markdown_for(&finding)?;
-    let lens = super::lens::related_test_lens_title(&finding, None);
+    let lens = super::lens::related_test_lens_title(&finding);
     assert!(
         lens.contains("no static check of this change (weak)"),
         "{lens}"
@@ -37954,7 +38017,7 @@ fn clean_tree_serves_a_passive_empty_scope_marker_and_a_tree_with_rows_does_not(
         return Err(format!("exactly one marker expected: {items:?}"));
     };
     if !is_marker(marker)
-        || marker.severity != Some(DiagnosticSeverity::INFORMATION)
+        || marker.severity != Some(DiagnosticSeverity::HINT)
         || !marker.message.contains("not an all-clear")
         || !marker.message.contains("not runtime evidence")
     {
