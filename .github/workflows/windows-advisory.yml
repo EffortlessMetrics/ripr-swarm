@@ -452,15 +452,13 @@ jobs:
       # fact is that the job mixes both selections, so the build is paid
       # explicitly here.
       #
-      # `cargo test -p xtask --no-run` is the facade command's own build
-      # selection: both select the xtask package with its default features and
-      # targets. The facade's only extra Cargo arguments are the TESTNAME
-      # positional and the harness flags after `--`; a test-name filter changes
-      # which tests run, never what Cargo compiles (`preparation_args_identity`
-      # in `xtask/src/policy/file_policy.rs` asserts the same invariant, and xtask
-      # has no lib target, so there are no doctests). `--bin xtask` is
-      # deliberately absent because the facade command selects the whole
-      # package. The step runs under `!cancelled()` with its own 25-minute budget
+      # `cargo test -p xtask --no-run` is the build selection the facade step
+      # below takes its test executable from: the xtask package with its
+      # default features and targets (`preparation_args_identity` in
+      # `xtask/src/policy/file_policy.rs` asserts that a test-name filter
+      # changes which tests run, never what Cargo compiles, and xtask has no
+      # lib target, so there are no doctests). `--bin xtask` is deliberately
+      # absent because the facade step selects the whole package. The step runs under `!cancelled()` with its own 25-minute budget
       # and fails closed: a failed or timed-out warm-up fails this step and the
       # job, while the facade and admission steps still run under their own
       # `!cancelled()` guards and admission still refuses missing evidence. The
@@ -515,7 +513,7 @@ jobs:
         run: |
           mkdir -p target target/ripr/reports
           rm -f target/ripr/reports/file-policy.md target/ripr/reports/file-policy.subject.json target/advisory-run/xtask-policy-facade.exe
-          facade_exe="$(cargo test -p xtask --no-run --message-format=json | jq -r 'select(.reason == "compiler-artifact" and .profile.test == true and .target.name == "xtask" and (.target.kind | index("bin")) and .executable != null) | .executable' | tail -n 1)"
+          facade_exe="$(cargo test -p xtask --no-run --message-format=json-render-diagnostics | jq -r 'select(.reason == "compiler-artifact" and .profile.test == true and .target.name == "xtask" and (.target.kind | index("bin")) and .executable != null) | .executable' | tail -n 1)"
           [ -n "$facade_exe" ] || { echo "::error::cargo test -p xtask --no-run named no xtask test executable"; exit 1; }
           cp -- "$facade_exe" target/advisory-run/xtask-policy-facade.exe
           root="$(pwd -W)"
