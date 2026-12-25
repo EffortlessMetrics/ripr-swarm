@@ -757,8 +757,10 @@ pub(in crate::analysis) fn changes_sibling_direct_return_tail_probe(
         return true;
     }
     early_return_exit(probe, owner, index).is_some()
-        || entered_exit(probe, owner, index).is_some()
-        || (whole_body_tail_line(owner, &identity).is_some() && fixed_value_tail(owner))
+        || match whole_body_tail_line(owner, &identity) {
+            Some(_) => fixed_value_tail(owner),
+            None => entered_exit(probe, owner, index).is_some(),
+        }
 }
 
 /// #15198: whether `probe` changes a whole-body tail that computes its value

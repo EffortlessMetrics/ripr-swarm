@@ -268,11 +268,18 @@ fn single_digit_early_return_literal_is_credited() -> Result<(), String> {
     Ok(())
 }
 
+/// The class of a changed `return 0` in `function` under one test body.
+fn early_class(function: &str, before: &str, assertion: &str) -> Result<ExposureClass, String> {
+    let findings =
+        TempRepo::create(&lib(function, assertion), &fn_diff(before, function))?.findings()?;
+    Ok(finding_on_line(&findings, 3, "return 0")?.class.clone())
+}
+
 #[test]
-fn second_source_of_the_same_literal_stays_fail_closed() -> Result<(), String> {
-    // The tail also builds `0`, so a passing pin at `0` never proves the
-    // changed exit ran: `dup(false)` returns the tail's `0` without touching
-    // the changed line.
+fn a_second_source_of_the_same_literal_is_credited_only_where_the_exit_runs() -> Result<(), String>
+{
+    // The tail also builds `0`, so a passing pin at `0` proves nothing by
+    // itself: `dup(false)` returns the tail's `0` without the changed line.
     let function = "pub fn dup(pick: bool) -> u64 {
     if pick {
         return 0;
@@ -285,27 +292,26 @@ fn second_source_of_the_same_literal_stays_fail_closed() -> Result<(), String> {
     }
     0
 }";
-    let findings = TempRepo::create(
-        &lib(
-            function,
-            "assert_eq!(dup(true), 0);\n        assert_eq!(dup(false), 0);",
-        ),
-        &fn_diff(before, function),
-    )?
-    .findings()?;
-    let early = finding_on_line(&findings, 3, "return 0")?;
     assert_ne!(
-        early.class,
-        ExposureClass::Exposed,
-        "a second source of the same literal must not be credited: {early:?}"
+        early_class(function, before, "assert_eq!(dup(false), 0);")?,
+        ExposureClass::Exposed
+    );
+    // `dup(true)` takes the exit, and was `5`.
+    assert_eq!(
+        early_class(
+            function,
+            before,
+            "assert_eq!(dup(true), 0);\n        assert_eq!(dup(false), 0);"
+        )?,
+        ExposureClass::Exposed
     );
     Ok(())
 }
 
 #[test]
-fn computed_sibling_exit_stays_fail_closed() -> Result<(), String> {
-    // `x * 2` may be `0` for `x == 0`, so a passing pin at `0` does not
-    // prove the changed exit ran.
+fn a_computed_sibling_exit_is_credited_only_where_the_changed_exit_runs() -> Result<(), String> {
+    // `x * 2` is `0` for `x == 0`, so a passing pin at `0` proves nothing by
+    // itself.
     let function = "pub fn computed(flag: bool, x: u64) -> u64 {
     if flag {
         return 0;
@@ -318,16 +324,13 @@ fn computed_sibling_exit_stays_fail_closed() -> Result<(), String> {
     }
     x * 2
 }";
-    let findings = TempRepo::create(
-        &lib(function, "assert_eq!(computed(true, 3), 0);"),
-        &fn_diff(before, function),
-    )?
-    .findings()?;
-    let early = finding_on_line(&findings, 3, "return 0")?;
     assert_ne!(
-        early.class,
-        ExposureClass::Exposed,
-        "a computed sibling exit must not be credited: {early:?}"
+        early_class(function, before, "assert_eq!(computed(false, 0), 0);")?,
+        ExposureClass::Exposed
+    );
+    assert_eq!(
+        early_class(function, before, "assert_eq!(computed(true, 3), 0);")?,
+        ExposureClass::Exposed
     );
     Ok(())
 }
