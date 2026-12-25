@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::seam_cache"))]
 use super::*;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};

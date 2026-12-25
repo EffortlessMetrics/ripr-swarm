@@ -1,0 +1,10 @@
+[[extend]]
+id = "RIPR-SPEC-0228"
+fixtures = [
+  "fixtures/rust_field_collection_wrapped_helper",
+  "fixtures/rust_field_collection_wrapped_pin",
+]
+tests = [
+  "crates/ripr/src/analysis/classify/reveal/tests.rs::identically_wrapped_operands_are_judged_unwrapped",
+  "crates/ripr/src/analysis/classify/reveal/tests.rs::wrapped_equality_unwrapping_reads_only_matching_wrappers",
+]

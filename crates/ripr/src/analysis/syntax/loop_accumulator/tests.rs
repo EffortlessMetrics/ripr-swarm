@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::syntax"))]
 use super::*;
 use crate::analysis::syntax::parse_clean_source_file;
 
@@ -54,6 +55,77 @@ fn plain_and_subtracting_forms_and_iter_walks_qualify() {
         accumulator(second).map(|found| found.walked_position),
         Some(1)
     );
+}
+
+#[test]
+fn word_count_with_split_whitespace_count_is_an_accumulator() {
+    let source = "pub fn word_count(lines: &[&str]) -> usize {
+    let mut count = 0;
+    for line in lines {
+        count += line.split_whitespace().count();
+    }
+    count
+}
+";
+    assert_eq!(
+        accumulator(source),
+        Some(LoopAccumulator {
+            local: "count".to_string(),
+            walked_position: 0,
+            term: None,
+        })
+    );
+}
+
+#[test]
+fn str_lines_slice_with_explicit_lifetime_qualifies() {
+    let source = "pub fn word_count(lines: &[&'static str]) -> usize {
+    let mut count = 0;
+    for line in lines {
+        count += line.split_whitespace().count();
+    }
+    count
+}
+";
+    assert!(accumulator(source).is_some());
+}
+
+#[test]
+fn only_a_real_str_slice_or_vec_of_str_is_a_walked_lines_parameter() {
+    let word_count = |param: &str| {
+        accumulator(&format!(
+            "pub fn word_count(lines: {param}) -> usize {{
+    let mut count = 0;
+    for line in lines {{
+        count += line.split_whitespace().count();
+    }}
+    count
+}}
+"
+        ))
+    };
+    for genuine in [
+        "&[&str]",
+        "&mut [&str]",
+        "Vec<&str>",
+        "&Vec<&str>",
+        "&mut Vec<&str>",
+    ] {
+        assert!(word_count(genuine).is_some(), "{genuine} walks &str lines");
+    }
+    // A by-value user type whose name merely starts with `mut`, and other
+    // look-alikes, can yield a different item type: no count receipt.
+    for rival in [
+        "mutVec<&str>",
+        "mutVec",
+        "MyVec<&str>",
+        "other::Vec<&str>",
+        "Vec<&str, A>",
+        "&[String]",
+        "&[&[u8]]",
+    ] {
+        assert_eq!(word_count(rival), None, "{rival} is not a &str lines walk");
+    }
 }
 
 #[test]
@@ -143,4 +215,152 @@ fn the_accumulator_at_a_line_is_found_by_its_offset_from_the_fn_line() {
     assert!(loop_accumulator_at(SUM, 3).is_some());
     assert!(loop_accumulator_at(SUM, 2).is_none());
     assert!(loop_accumulator_at(SUM, 5).is_none());
+}
+
+#[test]
+fn integer_literal_value_rejects_computed_or_non_decimal_tokens() {
+    for text in ["5 + 3", "15 - 1", "15 + x", "0X10", "-5u32"] {
+        assert_eq!(integer_literal_value(text), None, "{text}");
+    }
+    assert_eq!(integer_literal_value("5u32"), Some(5));
+    assert_eq!(integer_literal_value("-5_i64"), Some(-5));
+    assert_eq!(integer_literal_value("1_000"), Some(1_000));
+}
+
+#[test]
+fn integer_literal_value_rejects_identifier_like_underscore_4() {
+    assert!(integer_literal_value("_4").is_none());
+    assert!(integer_literal_value("n").is_none());
+    assert_eq!(integer_literal_value("0_4"), Some(4));
+}
+
+#[test]
+fn range_fold_constant_add_zero_accumulates_no_indices() -> Result<(), String> {
+    let body = "fn sum_to(n: u32) -> u32 {
+    let mut acc = 0;
+    for i in 0..n {
+        acc += 0;
+    }
+    acc
+}\n";
+    let bound = loop_range_bound_at(body, 2)
+        .ok_or_else(|| "loop_range_bound_at constant-update body returned None".to_string())?;
+    assert!(matches!(
+        bound.update,
+        crate::analysis::syntax::loop_accumulator::RangeBoundUpdate::Constant(0)
+    ));
+    let fold = fold_range_line_for_argument(body, 2, "    for i in 0..n {", &bound, 5)
+        .ok_or_else(|| "fold_range_line_for_argument returned None".to_string())?;
+    assert_eq!(fold.trip_count, 5);
+    assert_eq!(fold.fold, 0);
+    Ok(())
+}
+
+#[test]
+fn loop_header_range_probe_expression_matches_only_range_iterables() {
+    assert!(is_loop_header_range_probe_expression("0..n"));
+    assert!(is_loop_header_range_probe_expression("1..=n"));
+    assert!(!is_loop_header_range_probe_expression(
+        "xs.iter().copied().find(|x| x % 2 == 0)"
+    ));
+    assert!(!is_loop_header_range_probe_expression("acc + 1"));
+}
+
+const SUM_TO_RANGE: &str = "fn sum_to(n: u32) -> u32 {
+    let mut acc = 0;
+    for i in 1..=n {
+        acc += i;
+    }
+    acc
+}\n";
+
+#[test]
+fn range_fold_uses_constant_time_arithmetic() {
+    let bound = loop_range_bound_at(SUM_TO_RANGE, 2);
+    assert!(bound.is_some(), "range-bound shape");
+    let huge = 10_000_000_000i128;
+    let expected_fold = huge * (huge + 1) / 2;
+    assert_eq!(
+        bound.as_ref().and_then(|bound| {
+            fold_range_line_for_argument(SUM_TO_RANGE, 2, "    for i in 1..=n {", bound, huge)
+        }),
+        Some(RangeFold {
+            trip_count: 10_000_000_000,
+            fold: expected_fold,
+        })
+    );
+}
+
+#[test]
+fn range_fold_covers_exclusive_empty_negative_and_subtracting_shapes() {
+    let bound = loop_range_bound_at(SUM_TO_RANGE, 2);
+    assert!(bound.is_some(), "shape");
+    if let Some(bound) = bound.as_ref() {
+        let fold_at = |for_line: &str, argument: i128| {
+            fold_range_line_for_argument(SUM_TO_RANGE, 2, for_line, bound, argument)
+        };
+        assert_eq!(
+            fold_at("    for i in 1..n {", 5),
+            Some(RangeFold {
+                trip_count: 4,
+                fold: 10,
+            })
+        );
+        assert_eq!(
+            fold_at("    for i in 1..=n {", 5),
+            Some(RangeFold {
+                trip_count: 5,
+                fold: 15,
+            })
+        );
+        assert_eq!(
+            fold_at("    for i in 1..=n {", 0),
+            Some(RangeFold {
+                trip_count: 0,
+                fold: 0,
+            })
+        );
+        assert_eq!(
+            fold_at("    for i in 5..=n {", 3),
+            Some(RangeFold {
+                trip_count: 0,
+                fold: 0,
+            })
+        );
+    }
+
+    let subtracting = "fn sum_to(n: u32) -> u32 {
+    let mut acc = 0;
+    for i in 1..=n {
+        acc -= i;
+    }
+    acc
+}\n";
+    let sub_bound = loop_range_bound_at(subtracting, 2);
+    assert!(
+        sub_bound.as_ref().is_some_and(|bound| bound.subtracts),
+        "subtracting shape"
+    );
+    assert_eq!(
+        sub_bound.as_ref().and_then(|bound| {
+            fold_range_line_for_argument(subtracting, 2, "    for i in 1..=n {", bound, 3)
+        }),
+        Some(RangeFold {
+            trip_count: 3,
+            fold: -6,
+        })
+    );
+}
+
+#[test]
+fn range_fold_returns_none_on_overflow() {
+    let bound = loop_range_bound_at(SUM_TO_RANGE, 2);
+    assert!(bound.is_some(), "shape");
+    let start = i128::MAX - 1;
+    let for_line = format!("    for i in {start}..=n {{");
+    if let Some(bound) = bound.as_ref() {
+        assert!(
+            fold_range_line_for_argument(SUM_TO_RANGE, 2, &for_line, bound, i128::MAX).is_none()
+        );
+    }
 }

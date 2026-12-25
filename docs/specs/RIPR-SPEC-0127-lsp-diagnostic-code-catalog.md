@@ -72,10 +72,16 @@ constructor that is the single source of truth for that family:
   refusals, non-UTF-8 TypeScript or Python files), read-limit refusals and
   absent-from-worktree files are not marked. At most 50 such files are marked
   and the cut is silent; `ripr/analysisStatus` carries every limitation;
-  the same code also marks (#13441) every in-root document of a snapshot whose
+  `ripr-diagnostic-empty-scope` (#13441; its own code since #17338, when it
+  stopped sharing `ripr-diagnostic-language-not-analyzed`, whose cause was
+  wrong for an analyzed language with an empty diff) marks every in-root
+  document of a snapshot whose
   outcome is an empty scope (`no_scope`, `no_changed_lines`,
   `no_behavioral_candidates`) and which holds no finding, gap row or stored
-  diagnostic (`data.kind` `empty_scope`). It is an Information advisory served
+  diagnostic (`data.kind` `empty_scope`). With no base requested and a
+  `no_scope` run that changed no file, its sentence names the default base the
+  run used and says the saved diff against it changes no file ripr reads. It
+  is an Information advisory served
   at serve time (never a Warning, never stored in a batch, so there is no
   anchor file to invent): no changed behavior was found in the analyzed
   scope, this is a static advisory, not an all-clear and not runtime
@@ -86,8 +92,9 @@ constructor that is the single source of truth for that family:
   the marker state changes (re-served to other open documents, cleared from
   quarantined open documents when it is withdrawn), once when a document is
   opened after the snapshot committed, and retracts it when a document is
-  closed or the workspace root changes or the session shuts down; the same
-  code and the same serve-time lifecycle also mark (#13562) every in-root
+  closed or the workspace root changes or the session shuts down; the
+  `ripr-diagnostic-language-not-analyzed` code with the same serve-time
+  lifecycle also marks (#13562) every in-root
   document of a snapshot whose outcome is incomplete (`partial_with_limitations`,
   `unsupported_input`, `analysis_failed`) and which holds no finding, gap row
   or stored diagnostic (`data.kind` `incomplete_analysis`), so an incomplete
@@ -206,6 +213,7 @@ Named fixture families earn the following defaults:
 | failed attempt | `ripr-diagnostic-analysis-failed` | `inspect_only` | same kinds as the pending code |
 | wrong-root | same pending code | `inspect_only` | `select_workspace_root` is allowed, not invented |
 | unsupported | `ripr-diagnostic-language-not-analyzed` | `inspect_only` | typed `no_bounded_action` |
+| empty scope | `ripr-diagnostic-empty-scope` | `inspect_only` | `repair_configuration`, `refresh_analysis` |
 | overflowed | `ripr-scope-diff-oversized`, `ripr-diagnostic-budget-omitted` | `inspect_only` | `retrieve_overflow` |
 
 The emitted diagnostic wire `code` strings stay byte-identical. This slice
@@ -339,14 +347,14 @@ test-sufficiency claim.
   codes not resolving, closed recovery/actionability invariants, the named
   fixture families, instance-only stale join, typed unavailable recovery, and
   capability-invariant catalog state.
-- `diagnostics.rs::seam_diagnostic_tests::gap_record_diagnostic_fails_closed_for_unregistered_kind`
+- `crates/ripr/src/lsp/diagnostics/seam_diagnostic_tests.rs::gap_record_diagnostic_fails_closed_for_unregistered_kind`
   covers the emission site itself: a gap record whose kind is not a governed
   code produces no diagnostic, while a registered kind still emits one.
-- `diagnostics.rs::seam_diagnostic_tests::emitted_named_family_codes_keep_catalog_metadata`
+- `crates/ripr/src/lsp/diagnostics/seam_diagnostic_tests.rs::emitted_named_family_codes_keep_catalog_metadata`
   covers production constructors for pending, overflow, and unsupported
   markers: they keep their existing wire recovery ids and resolve to the
   catalog metadata for those families.
-- `analysis_pending_tests.rs::analysis_pending_marker_names_a_running_attempt_instead_of_asking_to_start_one`
+- `crates/ripr/src/lsp/backend/delivery_selection_parity_tests/analysis_pending_tests.rs::analysis_pending_marker_names_a_running_attempt_instead_of_asking_to_start_one`
   pins the pull marker's `analysis_running` route while an attempt is queued
   or running and the return to `save_or_refresh` after a failed state with no
   recorded failure;
@@ -361,17 +369,17 @@ test-sufficiency claim.
   pins `analysis_running` on a push save that retries a failed attempt; and
   `analysis_pending_tests.rs::analysis_pending_blocked_routes_win_over_a_running_attempt`
   pins blocked routes over a running attempt (#14447).
-- `lsp/tests.rs::hover_without_evidence_states_are_distinct_and_static` and
+- `crates/ripr/src/lsp/tests.rs::hover_without_evidence_states_are_distinct_and_static` and
   the two `backend.rs::pull_disclosure_dedup_tests::no_evidence_hover_*` tests pin the in-progress
   and clean-workspace hover states against their discriminating negatives
   (idle session, snapshot without `no_changed_lines`).
 - The existing LSP diagnostic unit tests continue to pass unchanged, pinning
   the byte-identical emitted code strings for known kinds.
-- `lsp/tests.rs::out_of_root_document_names_the_root_instead_of_save_then_refresh`
+- `crates/ripr/src/lsp/tests.rs::out_of_root_document_names_the_root_instead_of_save_then_refresh`
   pins the `outside_analyzed_root` pull marker, result id and workspace-status
   reason for a file outside the root, against an in-root never-saved file
   that keeps `save_then_refresh` (#15462).
-- `lsp/tests.rs::non_file_document_keeps_save_then_refresh_outside_a_root`
+- `crates/ripr/src/lsp/tests.rs::non_file_document_keeps_save_then_refresh_outside_a_root`
   pins that a buffer with no admitted file path (an `untitled:` document)
   keeps `no_analyzed_saved_content` while a root is set, and that no root
   keeps the stored reason (#15462).
