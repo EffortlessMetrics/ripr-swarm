@@ -6,7 +6,7 @@ mod discover;
 mod module_graph;
 mod named_dependent_scope;
 mod path_dependencies;
-mod project_facts_digest;
+pub(super) mod project_facts_digest;
 #[cfg_attr(
     not(test),
     expect(
@@ -20,14 +20,16 @@ mod source_role;
 
 pub(crate) use assertion_dependency::{
     AnyhowIdentity, JsonRootEligibilityMemo, MetadataProbeFailure, ProviderPass,
-    config_snapshot_identity, locked_at_audited_version,
+    config_snapshot_identity, locked_audited_version,
 };
 #[cfg(test)]
 pub(crate) use assertion_dependency::{
-    verified_anyhow_identity, verified_bolero_identity, verified_proptest_identity,
+    locked_at_audited_version, verified_anyhow_identity, verified_bolero_identity,
+    verified_proptest_identity,
 };
 pub(crate) use cargo_input_identity::{
-    cargo_configuration_may_select_a_target, cargo_input_identity,
+    cargo_configuration_may_select_a_target, cargo_input_identity, in_root_configuration_identity,
+    root_depends_on_ancestor_cargo_inputs,
 };
 pub(in crate::analysis) use cargo_targets::manifest_targets_scanned;
 pub(crate) use cargo_targets::{
@@ -37,9 +39,11 @@ pub(crate) use cargo_targets::{
 };
 pub(crate) use discover::is_regular_source_below_root;
 pub(crate) use module_graph::{
-    apply_module_graph_evidence, covered_rust_source_manifest_dirs, discovers_targets,
-    inherited_workspace_edition, normalize_components, standalone_packages_have_no_source_aliases,
-    target_manifest_directories,
+    apply_module_graph_evidence, apply_module_graph_evidence_inside_workspace,
+    autodiscovered_test_is_shadowed, covered_rust_source_manifest_dirs, discovers_targets,
+    inherited_workspace_edition, loaded_files_in_shadowed_test_root_trees, normalize_components,
+    shadowed_tree_files_running_tests_load, standalone_packages_have_no_source_aliases,
+    target_manifest_directories, workspace_symlink_identity,
 };
 pub(crate) use path_dependencies::{
     PathDependencyAdjacency, PathDependencyGraphStatus, reverse_dependent_scope_expansion,
@@ -58,7 +62,7 @@ pub use discover::discover_rust_files;
 pub(crate) use discover::{
     changed_source_files_absent_from_worktree, discover_preview_language_files,
     discover_python_test_files, discover_readable_rust_files, discover_routed_language_files,
-    discover_rust_files_tolerating_unreadable, discover_unanalyzed_source_files,
+    discover_rust_files_tolerating_unreadable, discover_unanalyzed_source_files_bounded,
     has_inspectable_source_file, limitations_for_absent_changed_files,
     limitations_for_unreadable_unchanged_paths, refuse_unreadable_dir_over_changed_path,
     split_unreadable_unchanged_files, supplement_absent_file_limitations,

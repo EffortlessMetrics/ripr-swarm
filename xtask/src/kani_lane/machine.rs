@@ -147,7 +147,7 @@ impl Report {
                 "Before/after file equality is not atomic source custody or proof of bytes consumed by the verifier.",
                 "Captured text may have been lossily decoded by the existing process helper; hashes do not commit original pipe bytes.",
                 "Provider/solver/toolchain identity and process-tree cleanup are not independently established.",
-                "Preflight bounding remains owned by #12581; this artifact does not introduce a second probe executor.",
+                "The availability probe is one bounded process observation; its record does not authenticate the tool or establish native proof.",
                 "A native verdict does not establish specification adequacy, registered assurance or merge authority.",
             ].map(str::to_string).to_vec(),
         }

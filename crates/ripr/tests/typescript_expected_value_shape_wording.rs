@@ -96,3 +96,30 @@ fn an_object_literal_holding_variables_says_it_contains_variables() -> Result<()
     assert!(!flat.contains(GENERIC), "{text}");
     Ok(())
 }
+
+/// #17780: the fixture changes a comparison (`base == 0` is its boundary), so
+/// the advice says when a literal expected value helps and what to do when
+/// the test's input is not at the boundary.
+#[test]
+fn a_changed_comparison_names_the_boundary_case() -> Result<(), String> {
+    for call in ["computePrice(0, 2)", "computePrice(7, 2)"] {
+        let text = check_with_test(&format!(
+            "{HEAD}    const expected = 0;\n    expect({call}).toBe(expected);\n}});\n"
+        ))?;
+        let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(flat.contains(GENERIC), "{text}");
+        assert!(
+            flat.contains(
+                "if that test's input is at the changed boundary `base == 0`, replace that expected value with a literal"
+            ),
+            "{text}"
+        );
+        assert!(
+            flat.contains(
+                "if it is not, add a test input at that boundary and assert the exact result"
+            ),
+            "{text}"
+        );
+    }
+    Ok(())
+}
