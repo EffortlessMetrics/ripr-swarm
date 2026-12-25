@@ -24,8 +24,8 @@ use crate::analysis::classify::{
     pushed_collection_compared_whole, pushed_literal_path, reach_evidence_with_diff,
     removed_exit_guard, returned_array_construction_plain, returned_comparison_view,
     returned_tuple_holding_predicate, reveal_outcome, same_test_pairing_missing_summary,
-    setter_plainly_writes, signature_parameters, threshold_move_oracle_pairs,
-    unconditional_owner_insert_field, unexercised_mask_bits, use_may_rebind_owner,
+    setter_plainly_writes, signature_parameters, test_file_may_rebind_owner,
+    threshold_move_oracle_pairs, unconditional_owner_insert_field, unexercised_mask_bits,
     wrapper_return_boundary_pinned,
 };
 use crate::analysis::extract::{
@@ -1939,15 +1939,7 @@ impl ClassifiedProbeEvidence {
             !test.attrs.iter().any(|attr| attr.contains("should_panic"))
                 && pin_syntax.admits(test, assertion, context.index)
                 && context.owner_fn.is_some_and(|owner| {
-                    context.index.files().get(&test.file).is_some_and(|facts| {
-                        !use_may_rebind_owner(
-                            &facts.source,
-                            &owner.name,
-                            &owner.file,
-                            owner.start_line,
-                            &test.file,
-                        )
-                    })
+                    !test_file_may_rebind_owner(&test.file, owner, context.index)
                 })
         };
         // #14701: the record field a predicate probe sets, for the same-test
