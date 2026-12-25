@@ -171,6 +171,29 @@ owner; the separate mixed weak-direct rule below can still name an independent
 unresolved macro path. The subprocess-binary and property-macro limits stay
 `no_static_path`-only.
 
+#### Which proximity-test macros leave reach undecided (#20861)
+
+Reach for an owner that only proximity tests relate to is `no` only when no
+proximity test invokes a macro that might expand to a call of the owner. The
+assertion, formatting and panic macros already listed are read as calling
+nothing. So are the compiler built-ins that expand to a literal (`cfg!`,
+`line!`, `column!`, `file!`, `module_path!`, `option_env!`,
+`include_bytes!`), but only as a bare name the workspace does not rebind. A
+user `macro_rules! cfg` may build the owner's call with `paste!`, and a
+path-qualified call (`my::cfg!`) may name a user macro; either keeps reach
+`weak`. The name and path come from rust-analyzer's lexer, not from the bytes
+before the `!`: `écfg!` and `a·cfg!` are other identifiers, `r#cfg!` is a raw
+name that matches no listed built-in, and a comment or an invisible mark after
+`::` still leaves the call path-qualified. Each keeps reach `weak` (#20997
+review). The other readers of test-body macros keep the shorter list, so they
+still treat the seven built-ins as unread.
+
+Known limit: the older names (`dbg!`, `env!`, `matches!` and the rest) are
+still read without the rebinding check. The shared rebinding scan counts
+`use alloc::{format, ..}` as a binding. Applying it to the older names moved
+six `no_std` bytesize verdict-corpus rows from `no_static_path` to
+`weakly_exposed`, with no user macro involved.
+
 #### `infection_unknown` with an owner-named test (#11481)
 
 The same trigger also admits an `infection_unknown` finding with `weak` reach
