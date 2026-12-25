@@ -1,0 +1,25 @@
+{
+  "id": "17872-rust-owner-value-kept-apart-by-asserted-method",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/owner_value_kept_apart_by_asserted_method",
+  "vector": "asserted_method_keeps_old_and_new_apart",
+  "control": "must_stay_exposed",
+  "probe_family": "predicate",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

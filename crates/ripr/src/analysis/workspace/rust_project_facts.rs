@@ -160,7 +160,7 @@ fn excluded_workspace_prefixes(workspace_root: &Path) -> Result<BTreeSet<String>
     if !manifest.is_file() {
         return Ok(BTreeSet::new());
     }
-    let text = fs::read_to_string(&manifest)
+    let text = crate::bounded_input::read_metadata_toml(&manifest)
         .map_err(|error| format!("read workspace manifest: {error}"))?;
     let value: toml::Value =
         toml::from_str(&text).map_err(|error| format!("parse workspace manifest: {error}"))?;
@@ -267,7 +267,7 @@ fn repository_layout_identity(workspace_root: &Path) -> Result<String, String> {
     if !manifest.is_file() {
         return Ok("layout:non-cargo".to_string());
     }
-    let text = fs::read_to_string(&manifest)
+    let text = crate::bounded_input::read_metadata_toml(&manifest)
         .map_err(|error| format!("read workspace manifest: {error}"))?;
     let value: toml::Value =
         toml::from_str(&text).map_err(|error| format!("parse workspace manifest: {error}"))?;

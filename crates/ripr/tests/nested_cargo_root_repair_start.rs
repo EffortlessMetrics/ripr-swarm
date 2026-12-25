@@ -27,6 +27,47 @@ static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 const WITHHELD: &str = "no repair start offered: this root is not the exact Git top-level";
 
+/// The top-level path the withheld-start advisory names in parentheses.
+/// The parenthetical closes at the advisory clause that follows it, not at
+/// the first `)`, so a fixture temp path containing `)` is parsed whole.
+fn named_top_level(text: &str) -> Option<&str> {
+    const AFTER: &str = "), and a repair attempt starts only there";
+    let marker = format!("{WITHHELD} (");
+    let start = text.find(&marker)? + marker.len();
+    let rest = &text[start..];
+    let end = rest.find(AFTER)?;
+    Some(&rest[..end])
+}
+
+/// The documented rendering of the canonicalized fixture top-level on
+/// Windows: `root_path_display` spells `\` as `/` and folds a reducible
+/// verbatim drive root (the `\\?\` prefix plus a drive letter, colon and
+/// native separators) to the plain drive-letter slash spelling. The fixture
+/// lives under the host temp dir, a local drive path, so `canonicalize` hands
+/// back that verbatim drive form; any other shape is refused instead of
+/// guessed at.
+fn documented_windows_top_level(canonical_top: &Path) -> Result<String, String> {
+    let raw = canonical_top.to_string_lossy();
+    let Some(rest) = raw.strip_prefix(r"\\?\") else {
+        return Err(format!(
+            "canonicalized Windows top-level `{raw}` has no verbatim prefix; cannot assert the documented fold"
+        ));
+    };
+    let bytes = rest.as_bytes();
+    if bytes.len() < 3 || !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' || bytes[2] != b'\\' {
+        return Err(format!(
+            "canonicalized Windows top-level `{raw}` is not a reducible drive root; cannot assert the documented fold"
+        ));
+    }
+    let expected = rest.replace('\\', "/");
+    if expected.starts_with("//?/") || expected.starts_with("//./") || expected.contains('\\') {
+        return Err(format!(
+            "documented Windows top-level `{expected}` still carries a verbatim or native prefix"
+        ));
+    }
+    Ok(expected)
+}
+
 fn write(path: &Path, text: &str) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
@@ -143,10 +184,49 @@ fn check_at_a_nested_cargo_root_withholds_the_start_and_names_the_top_level() ->
             ));
         }
         let top = std::fs::canonicalize(&top).map_err(|error| format!("canonicalize: {error}"))?;
-        let named = format!("{WITHHELD} ({})", top.display());
-        if !text.contains(&named) {
+        let inner =
+            std::fs::canonicalize(&inner).map_err(|error| format!("canonicalize: {error}"))?;
+        let shown = named_top_level(&text)
+            .ok_or_else(|| format!("{label}: withheld start names no top-level:\n{text}"))?;
+        let inner_name = inner
+            .file_name()
+            .ok_or_else(|| format!("{label}: nested root has no file name: {}", inner.display()))?
+            .to_string_lossy()
+            .into_owned();
+        // `root_path_display` documents the shape: Unix keeps the selected
+        // path's characters exactly; Windows folds a reducible verbatim prefix
+        // and spells `\` as `/`. Assert the documented rendering of this
+        // fixture's real top-level on each host, rather than a loose suffix
+        // that could match another path or a verbatim spelling.
+        if cfg!(windows) {
+            if shown.contains('\\') || shown.starts_with("//?/") || shown.starts_with("//./") {
+                return Err(format!(
+                    "{label}: named top-level keeps a native or verbatim spelling `{shown}`:\n{text}"
+                ));
+            }
+            let expected = documented_windows_top_level(&top)?;
+            if shown != expected {
+                return Err(format!(
+                    "{label}: named top-level `{shown}` is not the documented folded fixture top-level `{expected}`:\n{text}"
+                ));
+            }
+        } else if shown != top.display().to_string() {
             return Err(format!(
-                "{label}: nested check must name the top-level `{named}`:\n{text}"
+                "{label}: named top-level `{shown}` is not the Git top-level `{}`:\n{text}",
+                top.display()
+            ));
+        }
+        // Negative control: the advisory must name the Git top-level, never
+        // the nested Cargo root the check ran from, so this cannot pass on a
+        // message that merely contains some path.
+        let inner_native = inner.to_string_lossy();
+        let inner_portable = inner_native.replace('\\', "/");
+        if shown.ends_with(&format!("/{inner_name}"))
+            || shown == inner_native
+            || shown == inner_portable
+        {
+            return Err(format!(
+                "{label}: withheld start names the nested root `{shown}`, not the top-level:\n{text}"
             ));
         }
     }
