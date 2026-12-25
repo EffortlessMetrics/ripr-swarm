@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Tests a `TestCase` subclass inherits from a mixin in a sibling test module
 //! (#17852, #6650), established end to end through `analyze_diff` on
 //! cachetools-shaped workspaces: `tests/__init__.py` defines
