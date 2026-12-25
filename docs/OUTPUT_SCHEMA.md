@@ -22729,10 +22729,12 @@ Both compare one canonical repo-exposure snapshot per requested revision.
 The artifact is producer-owned and versioned independently from the check and
 repo-exposure schemas. Native PR evidence qualification gives each revision its own
 120-second capture window. For an advisory experiment, set
-`RIPR_PILOT_MAX_COLD_FILES` to limit cold inventory builds. An exact classified
-cache hit remains eligible at any size. An oversized miss records the revision
-as unavailable and reports the selected file count and limit. The other
-revision is evaluated independently.
+`RIPR_PILOT_MAX_COLD_FILES` to limit cold inventory builds in `ripr pilot`,
+including the per-revision snapshots `cargo xtask ripr-pr` takes. The limit
+does not apply to `ripr pr-evidence --canonical-delta`, whose snapshots do not
+read it. An exact classified cache hit remains eligible at any size. An
+oversized miss records the revision as unavailable and reports the selected
+file count and limit. The other revision is evaluated independently.
 
 The top-level contract is:
 
