@@ -1171,7 +1171,8 @@ followed into the parent. `toMatchObject({ code: "E_BAD" })` with
 `code = "E_BAD"` as a class field stays the same when the message changes and
 reads `broad_error` / weak. A class of another file, a constructor this
 reading does not follow, and a payload with any other matcher keep the
-ladder's reading.
+ladder's reading. When a caller of the owner is tested, a payload that
+lists no moved field reads `static_unknown` instead ("Tested callers").
 
 Every error payload, on any change, also reads `broad_error` / weak when
 the test body names the owner as a whole word but the payload's actual

@@ -12835,7 +12835,9 @@ fn classify_resolved_owner_once(
     // and that reach reads unknown, as it does when it is the only one.
     let tested_caller_unknown = static_limit.is_none()
         && matches!(verdict.class, ExposureClass::WeaklyExposed)
-        && (ladder_exposed || returned_expression_unexercised)
+        && (ladder_exposed
+            || returned_expression_unexercised
+            || error_facts.reads_moved_error_keys())
         && (!context.tested_callers.is_empty() || context.cross_module_fan_in_limited);
     if tested_caller_unknown {
         verdict.class = ExposureClass::StaticUnknown;
