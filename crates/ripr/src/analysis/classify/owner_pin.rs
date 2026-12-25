@@ -14994,16 +14994,22 @@ fn public_use_statements(source: &str) -> Vec<&str> {
 /// library and the workspace names `base` or globs (a re-export of a
 /// foreign item), or a workspace file renames an item to `base` or aliases
 /// a type as `base`.
-fn workspace_may_export_other(index: &RustIndex, base: &str) -> bool {
-    index.files().values().any(|facts| {
+pub(super) fn workspace_may_export_other(index: &RustIndex, base: &str) -> bool {
+    let leads_elsewhere = |statement: &String| {
+        (contains_as_whole_word(statement, base) || statement.contains('*'))
+            && use_statement_first_segment(statement)
+                .is_none_or(|root| !(STD_ROOTS.contains(&root) || is_workspace_root(root, index)))
+    };
+    index.files().iter().any(|(file, facts)| {
         file_renames_to(&facts.source, base)
             || file_aliases_type(&facts.source, base)
-            || file_use_statements(&facts.source).iter().any(|statement| {
-                (contains_as_whole_word(statement, base) || statement.contains('*'))
-                    && use_statement_first_segment(statement).is_none_or(|root| {
-                        !(STD_ROOTS.contains(&root) || is_workspace_root(root, index))
-                    })
-            })
+            || (file_use_statements(&facts.source)
+                .iter()
+                .any(leads_elsewhere)
+                // #21161: `mod enc; pub use enc::T;` stays in the workspace.
+                && super::reveal::own_use_statements(file, &facts.source)
+                    .iter()
+                    .any(leads_elsewhere))
     })
 }
 
@@ -16974,6 +16980,11 @@ pub(super) fn module_declaration_name(declaration: &str) -> Option<String> {
 /// `fn`: a `static`/`const` (any form) or a tuple struct. Type-only
 /// items share no namespace with a value call.
 fn declares_value_twin(masked: &str, name: &str) -> bool {
+    declares_value_item(masked, name) || declares_constructor(masked, name)
+}
+
+/// Whether a `const` or `static` called `name` is declared in `masked`.
+pub(super) fn declares_value_item(masked: &str, name: &str) -> bool {
     let name = strip_raw(name);
     ["static", "const"].iter().any(|keyword| {
         whole_word_offsets(masked, keyword)
@@ -16989,7 +17000,13 @@ fn declares_value_twin(masked: &str, name: &str) -> bool {
                 };
                 strip_item_name(rest, name).is_some()
             })
-    }) || whole_word_offsets(masked, "struct")
+    })
+}
+
+/// Whether `masked` declares a tuple or unit `struct` called `name`.
+fn declares_constructor(masked: &str, name: &str) -> bool {
+    let name = strip_raw(name);
+    whole_word_offsets(masked, "struct")
         .into_iter()
         .any(|offset| {
             strip_item_name(masked[offset + "struct".len()..].trim_start(), name)

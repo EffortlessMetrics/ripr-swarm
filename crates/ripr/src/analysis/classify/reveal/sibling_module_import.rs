@@ -15,7 +15,7 @@ use std::path::{Component, Path};
 
 /// [`file_use_statements`], with a top-level `use enc::..` written
 /// `use self::enc::..` when `enc` is a top-level module of the same file.
-pub(super) fn use_statements_of(file: &Path, source: &str) -> Vec<String> {
+pub(in crate::analysis::classify) fn use_statements_of(file: &Path, source: &str) -> Vec<String> {
     let mut statements = file_use_statements(source);
     if !file
         .components()

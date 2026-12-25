@@ -53,6 +53,7 @@ mod member_qualifier;
 mod method_return;
 mod module_helper;
 mod operator_dispatch;
+mod own_struct_import;
 mod parent_tuple_import;
 mod parse_dispatch;
 mod path_arg;
@@ -8338,7 +8339,10 @@ fn inherent_receiver_call_resolves_with_method_return_proof(
             }
             if ty.is_empty() {
                 let head = name;
-                if test_module_rebinds_free_function(index, test, head) {
+                if test_module_rebinds_free_function(index, test, head)
+                    && !(head == impl_type
+                        && own_struct_import::only_names_the_workspace_struct(index, head))
+                {
                     return false;
                 }
                 // #18914: `use super::Name;` names this file's own tuple

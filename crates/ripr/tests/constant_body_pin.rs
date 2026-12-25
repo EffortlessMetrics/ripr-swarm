@@ -148,6 +148,49 @@ fn a_pin_on_the_constant_itself_is_not_credited() -> Result<(), String> {
             "None",
             "assert_eq!(p(None), None);",
         ),
+        // So did an exit inside a macro's arguments.
+        case(
+            "a_macro_exit_gave_it_too",
+            "fn p(s: Option<u32>) -> Option<Vec<u32>>",
+            "Some(vec![s?])",
+            "None",
+            "assert_eq!(p(None), None);",
+        ),
+        case(
+            "a_format_exit_gave_it_too",
+            "fn p(s: Option<u32>) -> Option<String>",
+            "Some(format!(\"{}\", s?))",
+            "None",
+            "assert_eq!(p(None), None);",
+        ),
+        case(
+            "float",
+            "fn sum(s: &[f64]) -> f64",
+            "s.iter().sum()",
+            "0.0",
+            "assert_eq!(sum(&[]), 0.0);",
+        ),
+        case(
+            "untyped_default",
+            "fn n(s: &str) -> usize",
+            "s.len()",
+            "Default::default()",
+            "assert_eq!(n(\"\"), 0);",
+        ),
+        case(
+            "typed_default",
+            "fn n(s: &str) -> usize",
+            "s.len()",
+            "usize::default()",
+            "assert_eq!(n(\"\"), 0);",
+        ),
+        case(
+            "expected_default",
+            "fn n(s: &str) -> usize",
+            "s.len()",
+            "0",
+            "assert_eq!(n(\"\"), Default::default());",
+        ),
         case(
             "an_early_return_gave_it_too",
             "fn n(x: u32) -> u32",
@@ -218,6 +261,27 @@ fn a_pin_that_separates_the_constant_reads_exposed() -> Result<(), String> {
             "10",
             "20",
             "assert_eq!(n(), 20);",
+        ),
+        case(
+            "float_counted",
+            "fn sum(s: &[f64]) -> f64",
+            "s.iter().sum()",
+            "0.0",
+            "assert_eq!(sum(&[1.5]), 1.5);",
+        ),
+        case(
+            "default_counted",
+            "fn n(s: &str) -> usize",
+            "s.len()",
+            "Default::default()",
+            "assert_eq!(n(\"ab\"), 2);",
+        ),
+        case(
+            "other_float",
+            "fn n() -> f64",
+            "1.5",
+            "2.5",
+            "assert_eq!(n(), 2.5);",
         ),
         // The old body builds the other side whatever its payload is.
         case(

@@ -59,8 +59,9 @@ impl ChangedDefault {
     }
 
     /// Whether `assertion` compares the field with a literal that neither
-    /// version uses as the default.
-    pub(super) fn is_not_taken_in(&self, assertion: &str) -> bool {
+    /// version uses as the default, or with a value that `test_body` itself
+    /// puts into the field.
+    pub(super) fn is_not_taken_in(&self, assertion: &str, test_body: &str) -> bool {
         if !assertion.trim_start().contains("assert_eq!") {
             return false;
         }
@@ -69,8 +70,9 @@ impl ChangedDefault {
         };
         let expects_another = |read: &str, expected: &str| {
             reads_field(read, &self.field)
-                && literal(expected)
+                && (literal(expected)
                     .is_some_and(|expected| expected != self.old && expected != self.new)
+                    || writes_field(test_body, &self.field, expected))
         };
         expects_another(left, right) || expects_another(right, left)
     }
@@ -119,8 +121,67 @@ fn reads_field(operand: &str, field: &str) -> bool {
         if read.name_ref().is_some_and(|name| name.text() == field))
 }
 
+/// Whether `body` writes `value`, a literal or a name, as the input of `field`:
+/// `field: Some(value)`, `field: value`, `.with_field(value)` or a bare
+/// `Some(value)`. Macro arguments, so other assertions, are not read.
+fn writes_field(body: &str, field: &str, value: &str) -> bool {
+    let Some(value) = expression(value) else {
+        return false;
+    };
+    let name = match &value {
+        ast::Expr::PathExpr(path) => Some(path.syntax().text().to_string()),
+        ast::Expr::Literal(_) => None,
+        _ => return false,
+    };
+    let value = literal_of(&value);
+    if name.is_none() && value.is_none() {
+        return false;
+    }
+    let is_value = |written: &ast::Expr| match written {
+        ast::Expr::PathExpr(path) => {
+            name.is_some() && name.as_deref() == Some(path.syntax().text().to_string().as_str())
+        }
+        ast::Expr::Literal(_) => value.is_some() && literal_of(written) == value,
+        _ => false,
+    };
+    // The body is a whole function or its statements.
+    [body.to_string(), format!("fn probe() {{ {body}\n }}")]
+        .iter()
+        .find_map(|source| parse_clean_source_file_memoized(source))
+        .is_some_and(|parse| {
+            parse.tree().syntax().descendants().any(|node| {
+                if let Some(call) = ast::MethodCallExpr::cast(node.clone()) {
+                    return call
+                        .name_ref()
+                        .is_some_and(|name| name.text().contains(field))
+                        && call
+                            .arg_list()
+                            .is_some_and(|list| list.args().any(|written| is_value(&written)));
+                }
+                if let Some(call) = ast::CallExpr::cast(node.clone()) {
+                    return call
+                        .expr()
+                        .is_some_and(|callee| callee.syntax().text() == "Some")
+                        && call
+                            .arg_list()
+                            .is_some_and(|list| list.args().any(|written| is_value(&written)));
+                }
+                ast::RecordExprField::cast(node).is_some_and(|written| {
+                    written
+                        .field_name()
+                        .is_some_and(|name| name.text() == field)
+                        && written.expr().is_some_and(|written| is_value(&written))
+                })
+            })
+        })
+}
+
 fn literal(text: &str) -> Option<Literal> {
-    let ast::Expr::Literal(literal) = expression(text)? else {
+    literal_of(&expression(text)?)
+}
+
+fn literal_of(value: &ast::Expr) -> Option<Literal> {
+    let ast::Expr::Literal(literal) = value else {
         return None;
     };
     match literal.kind() {

@@ -6063,7 +6063,22 @@ holds however the input was built, and also when the changed field is on a line
 of its own. An assertion that expects the old or the new default keeps the
 credit.
 
+The same holds when the test itself writes the expected value, a literal or a
+name, into the field (#21207): `timeout_ms: Some(W)`, `Some(30_000)` or
+`.with_timeout_ms(30_000)`. Then the input holds that value on both versions,
+even when it equals a default.
+
 The tests are `crates/ripr/tests/untaken_field_default.rs`.
+
+### A tuple struct imported by a path of the workspace (#21219)
+
+`E(3).f()` under `use crate::enc::E;`, `use crate::E;`, `use crate::enc::*;` or
+`use super::{E};` calls the owner's method when `E` is the only item of that
+name in the workspace: one type, no function, `const` or `static`, no rename or
+alias to the name, and no import that may bring it from another crate. Any of
+those keeps the test unrelated, as before.
+
+The tests are `crates/ripr/tests/own_struct_import.rs`.
 
 ### A bare import of a sibling module is the crate's own path (#21161)
 
@@ -6248,6 +6263,12 @@ A whole body that is `true` or `false` is the returned value, so
 are credited by the same rule, and by the pin rules for a returned `bool`.
 
 The tests are `crates/ripr/tests/constant_side_check.rs`.
+
+A float literal, `T::default()` of a std type, and a body `Default::default()`
+under a declared std return type are constants too (#21207). An expected
+`Default::default()` stands for the default of the returned type. A `?` or
+`return` inside the arguments of a macro counts as an exit, so an old body
+`Some(vec![x?])` does not always build `Some`.
 
 ### A deleted early return that gives the remaining tail's value (#14936)
 

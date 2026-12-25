@@ -63,20 +63,41 @@ impl Builder {
 }
 
 const SET: &str = "let b = Builder { url: String::new(), timeout_ms: Some(500) };";
+/// The input is the old default itself.
+const SET_TO_DEFAULT: &str = "let b = Builder { url: String::new(), timeout_ms: Some(30_000) };";
+const SET_BY_NAME: &str =
+    "const W: u64 = 500; let b = Builder { url: String::new(), timeout_ms: Some(W) };";
 const UNSET: &str = "let b = Builder { url: String::new(), timeout_ms: None };";
 
 #[test]
 fn a_test_that_sets_the_field_does_not_observe_the_default() -> Result<(), String> {
     let lines = "Request {\n            url: self.url,\n            timeout_ms: self.timeout_ms.unwrap_or(DEFAULT),\n        }";
-    for (name, literal, read) in [
-        ("one_line", ONE_LINE, "assert_eq!(r.timeout_ms, 500);"),
-        ("reversed", ONE_LINE, "assert_eq!(500_u64, r.timeout_ms);"),
-        ("own_line", lines, "assert_eq!(r.timeout_ms, 500);"),
+    for (name, literal, set, read) in [
+        ("one_line", ONE_LINE, SET, "assert_eq!(r.timeout_ms, 500);"),
+        (
+            "reversed",
+            ONE_LINE,
+            SET,
+            "assert_eq!(500_u64, r.timeout_ms);",
+        ),
+        ("own_line", lines, SET, "assert_eq!(r.timeout_ms, 500);"),
+        (
+            "set_to_default",
+            ONE_LINE,
+            SET_TO_DEFAULT,
+            "assert_eq!(r.timeout_ms, 30_000);",
+        ),
+        (
+            "set_by_name",
+            ONE_LINE,
+            SET_BY_NAME,
+            "assert_eq!(r.timeout_ms, W);",
+        ),
     ] {
-        let found = classes(name, literal, &format!("{SET} let r = b.build(); {read}"))?;
+        let found = classes(name, literal, &format!("{set} let r = b.build(); {read}"))?;
         assert!(
             !found.iter().any(|class| class == "exposed"),
-            "{name}: both versions return 500, found {found:?}"
+            "{name}: both versions return the input, found {found:?}"
         );
     }
     Ok(())
@@ -92,6 +113,12 @@ fn a_test_that_expects_either_default_keeps_its_credit() -> Result<(), String> {
         (
             "new_default",
             format!("{UNSET} let r = b.build(); assert_eq!(r.timeout_ms, 3000);"),
+        ),
+        (
+            "default_by_name",
+            format!(
+                "const D: u64 = 30_000; {UNSET} let r = b.build(); assert_eq!(r.timeout_ms, D);"
+            ),
         ),
         // The second assertion takes the default.
         (

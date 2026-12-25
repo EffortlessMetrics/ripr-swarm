@@ -24,6 +24,8 @@ use ra_ap_syntax::{
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Constant {
     Integer(i128),
+    /// The bits of the value, with `-0.0` read as `0.0`.
+    Float(u64),
     Bool(bool),
     Char(char),
     Text(String),
@@ -146,14 +148,17 @@ impl ConstantBody {
         expected: &str,
         change: Option<&PointerReturnChange>,
     ) -> bool {
-        let Some(expected) = expression_constant(expected) else {
-            return false;
-        };
         let returned = match &self.new {
             Constant::Wrapped("Some" | "Ok", inner) if unwrapped => inner,
             whole => whole,
         };
-        if *returned != expected {
+        // `Default::default()` takes the type it is compared with.
+        let same = if expression(expected).is_some_and(|value| is_untyped_default(&value)) {
+            returned.is_a_default()
+        } else {
+            expression_constant(expected).is_some_and(|expected| *returned == expected)
+        };
+        if !same {
             return false;
         }
         let old_differs = self.old_is_another_constant()
@@ -218,14 +223,70 @@ pub(in crate::analysis::classify) fn is_the_whole_boolean_body(
     matches!(value, Some(Constant::Bool(_))) && value == body_constant(&owner.body)
 }
 
+impl Constant {
+    fn float(value: f64) -> Self {
+        Self::Float((value + 0.0).to_bits())
+    }
+
+    /// What `default()` returns for the std type `name`.
+    fn default_of(name: &str) -> Option<Self> {
+        let compact: String = name.split_whitespace().collect();
+        let base = compact
+            .trim_start_matches('<')
+            .split('<')
+            .next()?
+            .trim_end_matches([':', '>']);
+        Some(match base {
+            "u8" | "u16" | "u32" | "u64" | "u128" | "usize" | "i8" | "i16" | "i32" | "i64"
+            | "i128" | "isize" => Self::Integer(0),
+            "f32" | "f64" => Self::float(0.0),
+            "bool" => Self::Bool(false),
+            "char" => Self::Char('\0'),
+            "String" | "&str" | "&'staticstr" => Self::Text(String::new()),
+            "Vec" => Self::EmptyList,
+            "Option" => Self::None,
+            "()" => Self::Unit,
+            _ => return None,
+        })
+    }
+
+    fn is_a_default(&self) -> bool {
+        match self {
+            Self::Integer(value) => *value == 0,
+            Self::Float(_) => *self == Self::float(0.0),
+            Self::Bool(value) => !value,
+            Self::Char(value) => *value == '\0',
+            Self::Text(text) => text.is_empty(),
+            Self::Unit | Self::None | Self::EmptyList => true,
+            Self::Wrapped(..) => false,
+        }
+    }
+}
+
 /// The constant that is the whole body of the function `definition`.
 fn body_constant(definition: &str) -> Option<Constant> {
-    constant(&tail_expression(definition)?)
+    let tail = tail_expression(definition)?;
+    if is_untyped_default(&tail) {
+        let function = tail.syntax().ancestors().find_map(ast::Fn::cast)?;
+        return Constant::default_of(&function.ret_type()?.ty()?.syntax().text().to_string());
+    }
+    constant(&tail)
+}
+
+/// Whether `value` is `Default::default()`.
+fn is_untyped_default(value: &ast::Expr) -> bool {
+    matches!(value, ast::Expr::CallExpr(call)
+        if call.arg_list().is_some_and(|list| list.args().next().is_none())
+            && call.expr().is_some_and(|callee| callee.syntax().text() == "Default::default"))
+}
+
+fn expression(text: &str) -> Option<ast::Expr> {
+    let text = text.trim().trim_end_matches(';');
+    tail_expression(&format!("fn probe() {{ {text}\n }}"))
 }
 
 fn expression_constant(text: &str) -> Option<Constant> {
-    let text = text.trim().trim_end_matches(';');
-    body_constant(&format!("fn probe() {{ {text}\n }}"))
+    constant(&expression(text)?)
 }
 
 fn side(constant: &Constant) -> Option<&'static str> {
@@ -237,14 +298,15 @@ fn side(constant: &Constant) -> Option<&'static str> {
 }
 
 /// The side the one expression `text` builds for every input. `Some(x?)` can
-/// return `None` instead, so an exit inside the payload refuses.
+/// return `None` instead, so an exit inside the payload refuses, in a macro's
+/// arguments (`Some(vec![x?])`) too.
 fn built_side(text: &str) -> Option<&'static str> {
-    let text = text.trim().trim_end_matches(';');
-    let tail = tail_expression(&format!("fn probe() {{ {text}\n }}"))?;
+    let tail = expression(text)?;
     if tail
         .syntax()
-        .descendants()
-        .any(|node| ast::TryExpr::can_cast(node.kind()) || ast::ReturnExpr::can_cast(node.kind()))
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .any(|token| matches!(token.text(), "?" | "return"))
     {
         return None;
     }
@@ -284,6 +346,7 @@ fn constant(expression: &ast::Expr) -> Option<Constant> {
         ast::Expr::PrefixExpr(prefix) if prefix.op_kind() == Some(ast::UnaryOp::Neg) => {
             match constant(&prefix.expr()?)? {
                 Constant::Integer(value) => value.checked_neg().map(Constant::Integer),
+                Constant::Float(bits) => Some(Constant::float(-f64::from_bits(bits))),
                 _ => None,
             }
         }
@@ -339,8 +402,13 @@ fn call_constant(call: &ast::CallExpr) -> Option<Constant> {
         (_, Some(_)) => return None,
         (first, None) => first.map(|argument| constant(&argument)),
     };
+    if argument.is_none()
+        && let Some(name) = callee.strip_suffix("::default")
+    {
+        return Constant::default_of(name);
+    }
     match (callee.as_str(), argument) {
-        ("String::new" | "String::default", None) => Some(Constant::Text(String::new())),
+        ("String::new", None) => Some(Constant::Text(String::new())),
         ("Vec::new", None) => Some(Constant::EmptyList),
         ("String::from" | "Cow::Borrowed" | "Cow::Owned" | "Cow::from", Some(Some(inner))) => {
             matches!(inner, Constant::Text(_)).then_some(inner)
@@ -367,11 +435,14 @@ fn literal_constant(literal: &ast::Literal) -> Option<Constant> {
                 .suffix()
                 .is_some_and(|suffix| suffix.starts_with('f'))
             {
-                return None;
+                return number.value_string().parse().ok().map(Constant::float);
             }
             i128::try_from(number.value().ok()?)
                 .ok()
                 .map(Constant::Integer)
+        }
+        ast::LiteralKind::FloatNumber(number) => {
+            number.value_string().parse().ok().map(Constant::float)
         }
         _ => None,
     }

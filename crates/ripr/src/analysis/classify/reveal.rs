@@ -5613,7 +5613,7 @@ fn analyze_related_assertions(
                 && !(return_admission.assertion_reads_other_receiver_method)(test, assertion)
                 && !changed_default
                     .as_ref()
-                    .is_some_and(|default| default.is_not_taken_in(&assertion.text));
+                    .is_some_and(|default| default.is_not_taken_in(&assertion.text, &test.body));
             has_token_match &= matched;
             // A read of the written field collection matches the probe even
             // when it shares no name with the changed line
@@ -7249,6 +7249,7 @@ mod untaken_default;
 
 /// `use enc::f;` beside `mod enc;` in a library file.
 mod sibling_module_import;
+pub(super) use sibling_module_import::use_statements_of as own_use_statements;
 
 mod owner_independent_operands;
 
