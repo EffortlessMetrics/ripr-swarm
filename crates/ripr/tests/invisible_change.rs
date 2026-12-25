@@ -963,6 +963,40 @@ fn a_receiver_named_by_a_let_is_read_like_the_spelled_one() -> Result<(), String
 }
 
 #[test]
+fn a_constructor_in_another_file_may_be_the_one_a_call_runs() -> Result<(), String> {
+    // The inherent `default` stores 4, and `from(0i32)` runs the other impl.
+    let derived = format!("#[derive(Default)]\n{BUILT_PART}\nmod other;\n");
+    let from = BUILT_PART.to_string()
+        + "\nimpl From<u64> for ByteSize {\n    fn from(n: u64) -> Self {\n        Self(n)\n    }\n}\nmod other;\n";
+    for (lib, line, other, body) in [
+        (
+            derived,
+            BUILT_LINE + 1,
+            "use crate::ByteSize;\nimpl ByteSize {\n    pub fn default() -> Self {\n        Self(4)\n    }\n}\n",
+            "    assert_eq!(ByteSize::default().part(), 1);",
+        ),
+        (
+            from,
+            BUILT_LINE,
+            "use crate::ByteSize;\nimpl From<i32> for ByteSize {\n    fn from(_: i32) -> Self {\n        Self(4)\n    }\n}\n",
+            "    assert_eq!(ByteSize::from(0i32).part(), 1);",
+        ),
+    ] {
+        let findings = findings_with_modules(
+            &lib,
+            line,
+            BUILT_PART_OLD,
+            &built_test(body),
+            &[("src/other.rs", other)],
+        )?;
+        let finding = return_value(&findings)?;
+        assert!(!reads_same_value(finding), "{body}: {finding:?}");
+        assert_eq!(finding.class, ExposureClass::Exposed, "{body}: {finding:?}");
+    }
+    Ok(())
+}
+
+#[test]
 fn a_named_receiver_that_separates_the_versions_keeps_the_credit() -> Result<(), String> {
     // Controls: a receiver that holds 4 or 8, one changed after its `let`, a
     // hand-written `Default`, and a `from` that scales its argument.

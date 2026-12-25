@@ -2192,6 +2192,8 @@ fn directly_mutated_field(expression: &str) -> Option<String> {
         || !punct(&tokens, 5, '(')
         || !COLLECTION_MUTATORS.contains(&ident(&tokens, 4)?)
         || matching_close(&tokens, 5) != Some(tokens.len() - 1)
+        // `push({ *count += 1; 7 })` changes more than the field.
+        || tokens[6..].contains(&Tok::Punct('='))
     {
         return None;
     }

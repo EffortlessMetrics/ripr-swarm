@@ -5,4 +5,5 @@ tests = [
   "crates/ripr/tests/unobserved_change.rs::a_brace_in_a_string_is_not_a_whole_object_comparison",
   "crates/ripr/tests/unobserved_change.rs::the_whole_receiver_still_observes_the_write",
   "crates/ripr/tests/unobserved_change.rs::a_rendering_of_the_written_text_observes_the_write",
+  "crates/ripr/tests/unobserved_change.rs::a_rendering_of_other_text_observes_no_write",
 ]

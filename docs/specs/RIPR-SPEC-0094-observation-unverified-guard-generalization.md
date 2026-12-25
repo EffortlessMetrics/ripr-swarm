@@ -375,7 +375,10 @@ compares all of the text `v` prints. That text shows the write when `v` is a
 `String` the test passes as `&mut` to the owner or to a caller of it
 (`put(&mut s, 7)`), or when the `Display` of `v`'s type, an alias or a constant
 of it, is the owner or calls it. A rendering of any other value
-(`format!("{}", 7)`) confirms nothing. The other conditions of Part C still
+(`format!("{}", 7)`) confirms nothing. Neither does a buffer lent to another
+type's function of the owner's name (`Other::put(&mut s)`), a buffer the owner
+takes while the changed line writes only `self` (`self.log.push(1)`), or a local
+that holds a part of the displayed value (`Version::parse("7").len()`). The other conditions of Part C still
 hold, so a value bound once to a literal of the type's bare name
 (`let v = Version { major: 7 };`) stays unconfirmed: the reading does not know
 whether that value runs the changed line.

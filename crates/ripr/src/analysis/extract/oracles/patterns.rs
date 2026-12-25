@@ -856,10 +856,17 @@ pub(super) fn is_whole_object_equality_assertion(line: &str) -> bool {
     code.contains('{')
         || strings.iter().any(|&(open, close, raw)| {
             let contents = &line[open + 1..close];
-            !raw && (code[..open].trim_end().ends_with("format!(")
-                && has_debug_placeholder(contents)
+            !raw && (opens_a_format_call(&code[..open]) && has_debug_placeholder(contents)
                 || is_debug_rendering(contents))
         })
+}
+
+/// Whether `code` ends in `format!(`, with any delimiter and spacing.
+fn opens_a_format_call(code: &str) -> bool {
+    let code = code.trim_end();
+    code.strip_suffix(['(', '[', '{'])
+        .and_then(|code| code.trim_end().strip_suffix('!'))
+        .is_some_and(|code| code.trim_end().ends_with("format"))
 }
 
 /// Whether string contents read as the `Debug` text of a struct with named

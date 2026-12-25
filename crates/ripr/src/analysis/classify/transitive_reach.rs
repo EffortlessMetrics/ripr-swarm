@@ -1674,13 +1674,62 @@ impl OwnerReach<'_, '_> {
         &self,
         test: &TestFact,
         assertion: &OracleFact,
+        owner: &FunctionSummary,
+        changed: &str,
     ) -> bool {
         let Some(value) = super::written_text::rendered_value(&assertion.text) else {
             return false;
         };
-        super::written_text::is_written_buffer(&test.body, &value, |name| {
-            name == self.owner_name || self.reaching.contains(name)
+        super::written_text::is_written_buffer(&test.body, &value, |loan| {
+            if loan.callee == self.owner_name {
+                self.may_write_the_loan(owner, changed, &loan)
+            } else {
+                self.reaching.contains(loan.callee)
+            }
         }) || super::written_text::is_value_of(&test.body, &value, self.display_types())
+    }
+
+    /// Whether the call behind `loan` may be the owner writing the changed
+    /// text into the buffer. `Other::put(&mut s)` runs another type's `put`,
+    /// and `self.record()` writes none of the owner's parameters.
+    fn may_write_the_loan(
+        &self,
+        owner: &FunctionSummary,
+        changed: &str,
+        loan: &super::written_text::Loan<'_>,
+    ) -> bool {
+        let self_type = |function: &FunctionSummary| match &function.item.container {
+            FunctionContainer::Inherent { self_ty }
+            | FunctionContainer::TraitImpl { self_ty, .. } => self_ty
+                .split('<')
+                .next()
+                .and_then(|base| base.trim().rsplit("::").next())
+                .map(str::to_string),
+            _ => None,
+        };
+        let is_another_type = loan.qualifier.is_some_and(|qualifier| {
+            self_type(owner).as_deref() != Some(qualifier)
+                && self
+                    .graph
+                    .by_name
+                    .get(loan.callee)
+                    .into_iter()
+                    .flatten()
+                    .any(|function| self_type(function).as_deref() == Some(qualifier))
+        });
+        if is_another_type {
+            return false;
+        }
+        // `Log::put(&mut log, &mut s)` writes the receiver out.
+        let receiver = usize::from(loan.qualifier.is_some() && owner.item.has_self_param);
+        let parameters = super::activation::function_parameters(owner);
+        let parameter = loan
+            .position
+            .checked_sub(receiver)
+            .and_then(|position| parameters.get(position));
+        !changed.trim_start().starts_with("self.")
+            || parameter
+                .is_none_or(|parameter| super::reveal::contains_as_whole_word(changed, parameter))
     }
 
     /// The names of the types, their aliases and their constants whose

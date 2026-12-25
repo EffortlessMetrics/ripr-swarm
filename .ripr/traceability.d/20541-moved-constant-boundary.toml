@@ -4,4 +4,6 @@ id = "RIPR-SPEC-0186"
 tests = [
   "crates/ripr/tests/moved_constant_boundary_20541.rs::a_boundary_input_that_passes_on_both_versions_is_not_exposed",
   "crates/ripr/tests/moved_constant_boundary_20541.rs::an_input_that_separates_the_versions_keeps_its_credit",
+  "crates/ripr/tests/moved_constant_boundary_20541.rs::a_case_row_that_is_not_read_leaves_the_reading_alone",
+  "crates/ripr/tests/moved_constant_boundary_20541.rs::a_constant_of_another_module_is_not_the_moved_one",
 ]

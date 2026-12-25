@@ -757,10 +757,9 @@ impl ClassifiedProbeEvidence {
                     && owner.body.as_str().contains("self.")
             })
             .and_then(|owner| {
-                let file = context.index.files().get(&owner.file)?;
-                crate::analysis::test_grip_evidence::ReceiverConstructors::beside_owner(
-                    &file.source,
+                crate::analysis::test_grip_evidence::ReceiverConstructors::of_owner(
                     owner,
+                    context.index,
                 )
             });
         let reached_tests: Vec<&TestSummary> = test_summaries
@@ -2401,10 +2400,15 @@ impl ClassifiedProbeEvidence {
                 effect_state_carried: &|test, assertion| {
                     if assertion.kind != OracleKind::WholeObjectEquality {
                         let shown = context.owner_fn.is_some_and(|owner| {
-                            assertion.text.contains("format!")
+                            assertion.text.contains("format")
                                 && owner_reach
                                     .get_or_init(|| proximity_reach.owner_reach(&owner.name))
-                                    .assertion_compares_written_text(test, assertion)
+                                    .assertion_compares_written_text(
+                                        test,
+                                        assertion,
+                                        owner,
+                                        &context.probe.expression,
+                                    )
                         });
                         return if shown {
                             crate::analysis::classify::EffectObservation::WrittenText

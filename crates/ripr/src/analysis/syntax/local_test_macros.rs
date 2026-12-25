@@ -1153,16 +1153,35 @@ fn match_rows(
     matcher: &RepetitionMatcher,
     invocation: &ast::TokenTree,
 ) -> Option<Vec<RowBindings>> {
-    let mut elements = inner_elements(invocation.syntax());
+    let elements = inner_elements(invocation.syntax());
     // The one optional trailing separator belongs to no row, so it is taken
     // off before the rows are split. When the row itself ends in that token,
     // the invocation's last one is the last row's own.
     if let Some(trailing) = matcher.trailing
         && elements.last().map(|element| element.kind()) == Some(trailing)
         && !matches!(matcher.row.last(), Some(RowItem::Separator(RowSeparator::Token(kind))) if *kind == trailing)
+        && let Some((_, rows)) = elements.split_last()
     {
-        elements.pop();
+        let read = rows_of(matcher, rows);
+        // A row that ends in `$end:tt` may take the token itself.
+        let may_end_a_row = matches!(matcher.row.last(), Some(RowItem::Variable { fragment, .. }) if fragment == "tt");
+        return if may_end_a_row {
+            match (read, rows_of(matcher, &elements)) {
+                (Some(rows), None) | (None, Some(rows)) => Some(rows),
+                _ => None,
+            }
+        } else {
+            read
+        };
     }
+    rows_of(matcher, &elements)
+}
+
+/// The rows of a table whose optional trailing separator is taken off.
+fn rows_of(
+    matcher: &RepetitionMatcher,
+    elements: &[NodeOrToken<SyntaxNode, SyntaxToken>],
+) -> Option<Vec<RowBindings>> {
     let mut rows = Vec::new();
     let mut position = 0;
     while position < elements.len() {
@@ -1194,13 +1213,13 @@ fn match_rows(
                     }
                     // A `:` joined to the next `:` is rustc's one `::`
                     // token, which is not this separator.
-                    if *kind == SyntaxKind::COLON && colon_joined_to_next(&elements, position) {
+                    if *kind == SyntaxKind::COLON && colon_joined_to_next(elements, position) {
                         return None;
                     }
                     position += 1;
                 }
                 RowItem::Separator(RowSeparator::FatArrow) => {
-                    if !fat_arrow_at(&elements, position) {
+                    if !fat_arrow_at(elements, position) {
                         return None;
                     }
                     position += 2;
@@ -1212,7 +1231,7 @@ fn match_rows(
                         // puncts, but rustc binds each as one `tt`; a punct
                         // fused to the next cannot be bound as one element.
                         "tt" => {
-                            if punct_fused_to_next(&elements, position) {
+                            if punct_fused_to_next(elements, position) {
                                 return None;
                             }
                             1
@@ -1257,7 +1276,7 @@ fn match_rows(
                                 Some(end) => (position..elements.len())
                                     .find(|&at| match end {
                                         RowSeparator::Token(kind) => elements[at].kind() == kind,
-                                        RowSeparator::FatArrow => fat_arrow_at(&elements, at),
+                                        RowSeparator::FatArrow => fat_arrow_at(elements, at),
                                     })
                                     .map_or(elements.len() - position, |at| at - position),
                             }

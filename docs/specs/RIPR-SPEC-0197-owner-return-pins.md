@@ -6116,6 +6116,10 @@ Three more constructors are read as well:
   The condition is folded at the call's arguments. One the fold does not read
   leaves the whole constructor unread.
 
+A `default` or `from` for the type in another file leaves these two calls
+unread: an inherent one wins over the trait's, and a second `From` impl takes
+another argument type.
+
 These too only downgrade.
 
 ### A partly changed struct literal confirms only through its changed fields (#10916)

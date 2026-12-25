@@ -1027,6 +1027,8 @@ fn a_brace_in_a_string_literal_is_not_a_whole_object() {
         r#"assert_eq!(s.len(), 1, "{:?}", s);"#,
         r#"assert_eq!(format!("{{:?}}"), text);"#,
         r#"assert_eq!(text, "see Config {here}");"#,
+        r#"assert_eq!(format! ("{}", s), expected);"#,
+        r#"assert_eq!(format!["{}", s], expected);"#,
     ] {
         assert_ne!(
             classify_assertion(text).kind,
@@ -1038,6 +1040,8 @@ fn a_brace_in_a_string_literal_is_not_a_whole_object() {
         r#"assert_eq!(s, Buf { cells: vec![7] });"#,
         r#"assert_eq!(format!("{:?}", s), expected);"#,
         r#"assert_eq!(format!("{s:#?}"), expected);"#,
+        r#"assert_eq!(format! ("{:?}", s), expected);"#,
+        r#"assert_eq!(format!["{:?}", s], expected);"#,
         r#"assert_eq!(text, "Buf { cells: [7] }");"#,
         r#"assert_eq!(text, "Buf {\n    cells: [7],\n}");"#,
     ] {

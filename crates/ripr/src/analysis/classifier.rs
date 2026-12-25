@@ -630,6 +630,7 @@ fn classify_with_owner(
             probe,
             owner,
             candidate_index.changed_consts(),
+            index,
         )
     });
     // #14815: a prefix `-`/`!` added to or removed from the owner's whole

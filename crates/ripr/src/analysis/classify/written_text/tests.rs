@@ -8,6 +8,8 @@ fn one_placeholder_renders_one_value() {
         (r#"assert_eq!("7", format!("{v}"));"#, "v"),
         (r#"assert_eq!(format!("{0}", self::V), "7");"#, "self::V"),
         (r#"assert_eq!(format!("{}", 7), "7");"#, "7"),
+        (r#"assert_eq!(std::format!("{}", v), "7");"#, "v"),
+        (r#"assert_eq!(::std::format!["{}", v], "7");"#, "v"),
     ] {
         assert_eq!(
             rendered_value(assertion).as_deref(),
@@ -19,6 +21,7 @@ fn one_placeholder_renders_one_value() {
         r#"assert_eq!(v.name(), "{v}");"#,
         r#"assert_eq!(format!("{} {}", v, w), "7 8");"#,
         r#"assert_eq!(format!("v{}", v), "v7");"#,
+        r#"assert_eq!(ours::format!("{}", v), "7");"#,
         r#"assert_eq!(format!("{:>4}", v), "   7");"#,
         r#"assert_eq!(format!("{{}}"), "{}");"#,
         r#"assert_eq!(format!("{}", v), format!("{}", w));"#,
@@ -29,7 +32,9 @@ fn one_placeholder_renders_one_value() {
 
 #[test]
 fn a_buffer_is_written_when_a_call_that_reaches_the_owner_borrows_it() {
-    let written = |body: &str| is_written_buffer(body, "s", |name| name == "put");
+    let written = |body: &str| {
+        is_written_buffer(body, "s", |loan| loan.callee == "put" && loan.position == 0)
+    };
     assert!(written(
         "fn t() { let mut s = String::new(); put(&mut s, 7); }"
     ));
@@ -49,13 +54,18 @@ fn a_buffer_is_written_when_a_call_that_reaches_the_owner_borrows_it() {
 #[test]
 fn a_value_is_of_a_type_it_or_its_binding_names() {
     let types = ["Version".to_string(), "BIG".to_string()];
-    let body = "fn t() { let v = super::Version { major: 1 }; let n = 7; }";
+    let body = "fn t() { let v = super::Version { major: 1 }; let n = 7; \
+                let len = Version::parse(\"7\").len(); let major = Version::parse(\"7\").major; \
+                let next: Version = Pair::of(Version::parse(\"7\")).first; }";
     for (value, expected) in [
         ("v", true),
         ("&v", true),
         ("BIG", true),
         ("Version { major: 1 }", true),
         ("n", false),
+        ("len", false),
+        ("major", false),
+        ("next", true),
         ("7", false),
     ] {
         assert_eq!(is_value_of(body, value, &types), expected, "{value}");

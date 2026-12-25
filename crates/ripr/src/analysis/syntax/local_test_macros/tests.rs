@@ -876,6 +876,14 @@ fn an_optional_trailing_separator_ends_a_table_and_nothing_else_does() {
             assert!(expanded[0].text.contains(test), "{matcher}: {expanded:?}");
         }
     }
+    // The last token may be the `$end` of the last row.
+    for (end, expected) in [(";", 1), (",", 1), ("; ;", 1), ("; ; ;", 0)] {
+        let source = format!(
+            "macro_rules! cases {{\n    ($($name:ident => ($input:expr, $want:expr) $end:tt)* $(;)?) => {{\n        $( #[test] fn $name() {{ assert_eq!(gate($input), $want) $end }} )*\n    }};\n}}\ncases! {{ edge => (10, true) {end} }}\n"
+        );
+        let expanded = expand_local_test_macros(&source);
+        assert_eq!(expanded.len(), expected, "{end}: {expanded:?}");
+    }
     for (matcher, rows) in [
         // Two trailing tokens, or one with no row at all.
         (format!("{arrow} $(,)?"), "a: 1 => 2,,"),

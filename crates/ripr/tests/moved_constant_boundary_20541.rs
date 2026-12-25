@@ -3,7 +3,7 @@
 //! comparison is read with the old value, so a test that passes on both
 //! versions earns no `exposed`, and one that separates them keeps it.
 
-use ripr::{CheckInput, ExposureClass, Mode, OutputFormat, ProbeFamily, check_workspace};
+use ripr::{CheckInput, ExposureClass, Finding, Mode, OutputFormat, ProbeFamily, check_workspace};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -18,30 +18,44 @@ impl Drop for Fixture {
 /// The class of the changed comparison when `CAP` goes from `old` to `new`
 /// and the one test's body is `body`.
 fn class_with(old: u64, new: u64, body: &str) -> Result<ExposureClass, String> {
-    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-    let fixture = Fixture(std::env::temp_dir().join(format!(
-        "ripr-moved-constant-{}-{}",
-        std::process::id(),
-        SEQUENCE.fetch_add(1, Ordering::Relaxed)
-    )));
     let constant = if old == new {
         format!(" pub const CAP: u64 = {new};\n")
     } else {
         format!("-pub const CAP: u64 = {old};\n+pub const CAP: u64 = {new};\n")
     };
     let diff = format!(
-        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,4 +1,4 @@\n{constant} pub fn over(n: u64) -> bool {{\n-    n > CAP\n+    n >= CAP\n }}\n"
+        "@@ -1,4 +1,4 @@\n{constant} pub fn over(n: u64) -> bool {{\n-    n > CAP\n+    n >= CAP\n }}\n"
     );
     let lib =
         format!("pub const CAP: u64 = {new};\npub fn over(n: u64) -> bool {{\n    n >= CAP\n}}\n");
     let test = format!("use app::*;\n#[test]\nfn pins() {{\n    {body}\n}}\n");
+    class_of(&diff, &lib, &test)
+}
+
+/// The class of the changed comparison in `lib` after the hunks `hunks`,
+/// under the test file `test`.
+fn class_of(hunks: &str, lib: &str, test: &str) -> Result<ExposureClass, String> {
+    finding_of(hunks, lib, test).map(|finding| finding.class)
+}
+
+/// The finding of the changed comparison, as [`class_of`] reads it.
+fn finding_of(hunks: &str, lib: &str, test: &str) -> Result<Finding, String> {
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let fixture = Fixture(std::env::temp_dir().join(format!(
+        "ripr-moved-constant-{}-{}",
+        std::process::id(),
+        SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    )));
+    let diff = format!(
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n{hunks}"
+    );
     for (relative, text) in [
         (
             "Cargo.toml",
             "[package]\nname = \"app\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n",
         ),
-        ("src/lib.rs", lib.as_str()),
-        ("tests/over.rs", test.as_str()),
+        ("src/lib.rs", lib),
+        ("tests/over.rs", test),
         ("diff.patch", diff.as_str()),
     ] {
         let path = fixture.0.join(relative);
@@ -70,7 +84,7 @@ fn class_with(old: u64, new: u64, body: &str) -> Result<ExposureClass, String> {
             .any(|related| related.name == "pins"),
         "the test must be related: {finding:?}"
     );
-    Ok(finding.class.clone())
+    Ok(finding.clone())
 }
 
 #[test]
@@ -112,5 +126,39 @@ fn an_input_that_separates_the_versions_keeps_its_credit() -> Result<(), String>
             "CAP {old} to {new}: {body}"
         );
     }
+    Ok(())
+}
+
+/// 15 is over 10 and under 20. As `15 + 0` its row is not read, so the rows
+/// that are read do not settle the comparison.
+#[test]
+fn a_case_row_that_is_not_read_leaves_the_reading_alone() -> Result<(), String> {
+    let hunks = "@@ -1,4 +1,4 @@\n-pub const CAP: u64 = 10;\n+pub const CAP: u64 = 20;\n pub fn over(n: u64) -> bool {\n-    n > CAP\n+    n >= CAP\n }\n";
+    let lib = "pub const CAP: u64 = 20;\npub fn over(n: u64) -> bool {\n    n >= CAP\n}\n";
+    for (row, expected) in [
+        ("15, false", ExposureClass::Exposed),
+        ("15 + 0, false", ExposureClass::StaticUnknown),
+        ("10, false", ExposureClass::InfectionUnknown),
+    ] {
+        let test = format!(
+            "use app::over;\nuse rstest::rstest;\n#[rstest]\n#[case(20, true)]\n#[case({row})]\nfn pins(#[case] n: u64, #[case] want: bool) {{\n    assert_eq!(over(n), want);\n}}\n"
+        );
+        assert_eq!(class_of(hunks, lib, &test)?, expected, "{row}");
+    }
+    Ok(())
+}
+
+/// The compared `CAP` is the module's own, which stays 20.
+#[test]
+fn a_constant_of_another_module_is_not_the_moved_one() -> Result<(), String> {
+    let hunks = "@@ -1,1 +1,1 @@\n-pub const CAP: u64 = 10;\n+pub const CAP: u64 = 20;\n@@ -5,1 +5,1 @@\n-        n > CAP\n+        n >= CAP\n";
+    let lib = "pub const CAP: u64 = 20;\npub mod inner {\n    const CAP: u64 = 20;\n    pub fn over(n: u64) -> bool {\n        n >= CAP\n    }\n}\n";
+    let test = "use app::inner::over;\n#[test]\nfn pins() {\n    assert!(over(20));\n}\n";
+    let finding = finding_of(hunks, lib, test)?;
+    let summary = &finding.ripr.infect.summary;
+    assert!(
+        !summary.contains("also moves the constant"),
+        "the moved value must not be used: {summary}"
+    );
     Ok(())
 }

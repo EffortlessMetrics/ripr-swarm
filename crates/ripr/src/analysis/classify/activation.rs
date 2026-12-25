@@ -4362,6 +4362,7 @@ impl MovedConstant {
         probe: &Probe,
         owner: &FunctionSummary,
         changed: &super::ChangedConsts,
+        index: &crate::analysis::rust_index::RustIndex,
     ) -> Option<Self> {
         if !matches!(
             probe.family,
@@ -4377,6 +4378,10 @@ impl MovedConstant {
                 return None;
             }
             let (before, after) = changed.moved_integer(&owner.file, name)?;
+            // Another item or local of the name may be the one compared.
+            if !declared_once(&index.files().get(&owner.file)?.source, name) {
+                return None;
+            }
             Some(Self {
                 operand: operand.clone(),
                 before,
@@ -4470,7 +4475,16 @@ impl MovedConstant {
                     |_, seen| std::ptr::eq(seen, call),
                     &ReceiverParameters::none(),
                 );
+                // A `#[case(..)]` row the reader cannot read is left out of
+                // `rows`, so the ones that remain are not all inputs.
+                let cases = related_tests
+                    .iter()
+                    .filter(|test| test.calls.iter().any(|seen| std::ptr::eq(seen, call)))
+                    .map(|test| crate::analysis::value_resolution::rstest_case_row_count(test))
+                    .max()
+                    .unwrap_or(0);
                 !rows.is_empty()
+                    && rows.len() >= cases
                     && rows.iter().all(|row| {
                         parameter_value(row, tested)
                             .and_then(|cell| plain_integer(&cell.value))
@@ -4481,6 +4495,22 @@ impl MovedConstant {
                     })
             })
     }
+}
+
+/// Whether `source` declares `name` as a `const`, `static` or `let` once.
+fn declared_once(source: &str, name: &str) -> bool {
+    let masked = crate::analysis::extract::mask_comments_and_strings(source);
+    let mut words = masked
+        .split(|character: char| !(character.is_alphanumeric() || character == '_'))
+        .filter(|word| !word.is_empty())
+        .peekable();
+    let mut declared = 0;
+    while let Some(word) = words.next() {
+        if matches!(word, "const" | "static" | "let") && words.peek() == Some(&name) {
+            declared += 1;
+        }
+    }
+    declared == 1
 }
 
 fn comparison_holds(operator: &str, left: i128, right: i128) -> bool {

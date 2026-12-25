@@ -349,9 +349,11 @@ the old value and the new one with the new value, at every owner call of the
 related tests. If every call is read as integers and none separates the two,
 infection is unknown. When the two comparisons agree for every integer (`CAP`
 from 10 to 11), the edit is an equivalent rewrite and keeps its reading
-(#17309), as `n > 10` to `n >= 11` does. A call that separates them, a call that is not read, a
+(#17309), as `n > 10` to `n >= 11` does. A call that separates them, a call that is not read
+(also when one `#[case(..)]` row of its test is not), a
 test that names the constant (it may feed the moved value to the owner), a
-constant in another file and a receiver field keep the reading they had. The
+constant in another file, a second declaration of the name in the owner's file
+and a receiver field keep the reading they had. The
 rule only withholds credit; the same edit written with number literals is a
 separate reading and does not change. Proof:
 `crates/ripr/tests/moved_constant_boundary_20541.rs`.

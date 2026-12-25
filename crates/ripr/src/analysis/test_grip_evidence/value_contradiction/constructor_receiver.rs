@@ -23,7 +23,8 @@
 //! anything new, and the callers use the reading only for "the versions
 //! agree at this call": it can withhold credit and cannot grant it.
 
-use crate::analysis::facts::{FunctionImplContext, FunctionSummary};
+use crate::analysis::facts::{FunctionContainer, FunctionImplContext, FunctionSummary};
+use crate::analysis::rust_index::RustIndex;
 use crate::analysis::syntax::fn_signature::TypeNameBindings;
 use crate::analysis::syntax::parse_clean_source_file_memoized;
 use ra_ap_syntax::{
@@ -326,6 +327,41 @@ impl ReceiverConstructors {
         })
     }
 
+    /// [`Self::beside_owner`] for the owner's own file, without a `default` or
+    /// `from` that a function in another file may be the one to run: an
+    /// inherent one wins over the trait's, and a second `From` impl takes
+    /// another argument type.
+    pub(in crate::analysis) fn of_owner(
+        owner: &FunctionSummary,
+        index: &RustIndex,
+    ) -> Option<Self> {
+        let mut read = Self::beside_owner(&index.files().get(&owner.file)?.source, owner)?;
+        let elsewhere = |name: &str| {
+            index
+                .files()
+                .iter()
+                .filter(|(file, _)| **file != owner.file)
+                .flat_map(|(_, facts)| facts.functions.iter())
+                .any(|function| {
+                    let (FunctionContainer::Inherent { self_ty }
+                    | FunctionContainer::TraitImpl { self_ty, .. }) = &function.item.container
+                    else {
+                        return false;
+                    };
+                    function.name == name
+                        && self_ty.rsplit("::").next() == Some(read.self_type.as_str())
+                })
+        };
+        let hidden: Vec<&str> = ["default", "from"]
+            .into_iter()
+            .filter(|name| read.constructors.contains_key(*name) && elsewhere(name))
+            .collect();
+        for name in hidden {
+            read.constructors.remove(name);
+        }
+        (!read.constructors.is_empty()).then_some(read)
+    }
+
     /// The receiver fields `call` builds when it is `Type::name(literal, ..)`
     /// naming one of these constructors, keyed by position as a tuple-struct
     /// literal's are. A field the fold does not read at these arguments is
@@ -589,6 +625,10 @@ fn early_return(expr: &ast::Expr) -> Option<(String, ast::Expr)> {
     let ast::Expr::ReturnExpr(returned) = returned else {
         return None;
     };
+    // A `cfg` may compile the exit out.
+    if returned.attrs().next().is_some() {
+        return None;
+    }
     Some((
         branch.condition()?.syntax().text().to_string(),
         returned.expr()?,

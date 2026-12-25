@@ -13,7 +13,7 @@ use ra_ap_syntax::{AstNode, SyntaxNode};
 
 /// The value whose whole text the assertion compares, as written.
 pub(super) fn rendered_value(assertion: &str) -> Option<String> {
-    if !assertion.contains("format!") {
+    if !assertion.contains("format") {
         return None;
     }
     let mut values = assertion_comparison_operands(assertion)?
@@ -32,7 +32,11 @@ fn rendered_operand(operand: &str) -> Option<String> {
         return None;
     };
     let call = call.macro_call()?;
-    if call.path()?.syntax().text() != "format" {
+    let path = call.path()?.syntax().text().to_string();
+    if !matches!(
+        path.trim_start_matches("::"),
+        "format" | "std::format" | "alloc::format"
+    ) {
         return None;
     }
     let arguments = macro_arguments(&call)?;
@@ -48,12 +52,22 @@ fn rendered_operand(operand: &str) -> Option<String> {
     }
 }
 
+/// One call of a test that borrows the buffer mutably.
+pub(super) struct Loan<'a> {
+    /// The called function's own name.
+    pub(super) callee: &'a str,
+    /// `Log` in `Log::put(..)`.
+    pub(super) qualifier: Option<&'a str>,
+    /// The place of the buffer among the written arguments.
+    pub(super) position: usize,
+}
+
 /// Whether `value` is a local `String` of the test that one of its calls
-/// passes as `&mut` to the owner or to a function `reaches_owner` names.
+/// passes as `&mut` to a function `writes` accepts.
 pub(super) fn is_written_buffer(
     test_body: &str,
     value: &str,
-    reaches_owner: impl Fn(&str) -> bool,
+    writes: impl Fn(Loan<'_>) -> bool,
 ) -> bool {
     let name = value.trim_start_matches('&').trim();
     let read = || {
@@ -74,7 +88,7 @@ pub(super) fn is_written_buffer(
         (is_string
             && std::iter::once(body.clone())
                 .chain(in_macros)
-                .any(|root| lends_to(&root, name, &reaches_owner)))
+                .any(|root| lends_to(&root, name, &writes)))
         .then_some(())
     };
     read().is_some()
@@ -92,34 +106,53 @@ fn sole_initializer(body: &SyntaxNode, name: &str) -> Option<ast::Expr> {
     ast::LetStmt::cast(pattern.syntax().parent()?)?.initializer()
 }
 
-fn lends_to(root: &SyntaxNode, name: &str, reaches_owner: &impl Fn(&str) -> bool) -> bool {
-    root.descendants().any(|node| {
-        let (callee, arguments) = if let Some(call) = ast::MethodCallExpr::cast(node.clone()) {
-            (call.name_ref(), call.arg_list())
-        } else if let Some(call) = ast::CallExpr::cast(node) {
-            let callee = match call.expr() {
-                Some(ast::Expr::PathExpr(path)) => path
-                    .path()
-                    .and_then(|path| path.segment())
-                    .and_then(|segment| segment.name_ref()),
-                _ => None,
-            };
-            (callee, call.arg_list())
-        } else {
-            return false;
+fn lends_to(root: &SyntaxNode, name: &str, writes: &impl Fn(Loan<'_>) -> bool) -> bool {
+    let is_loan = |argument: &ast::Expr| {
+        matches!(argument, ast::Expr::RefExpr(reference)
+            if reference.mut_token().is_some()
+                && reference
+                    .expr()
+                    .is_some_and(|lent| lent.syntax().text() == name))
+    };
+    let accepted = |node: SyntaxNode| {
+        let (callee, qualifier, arguments) = match ast::MethodCallExpr::cast(node.clone()) {
+            Some(call) => (call.name_ref()?, None, call.arg_list()?),
+            None => {
+                let call = ast::CallExpr::cast(node)?;
+                let ast::Expr::PathExpr(path) = call.expr()? else {
+                    return None;
+                };
+                let path = path.path()?;
+                let qualifier = path
+                    .qualifier()
+                    .and_then(|path| path.segment()?.name_ref())
+                    .map(|name| name.text().to_string());
+                (path.segment()?.name_ref()?, qualifier, call.arg_list()?)
+            }
         };
-        callee.is_some_and(|callee| reaches_owner(callee.text().trim_start_matches("r#")))
-            && arguments.is_some_and(|arguments| {
-                arguments.args().any(|argument| {
-                    matches!(argument, ast::Expr::RefExpr(reference)
-                        if reference.mut_token().is_some()
-                            && reference
-                                .expr()
-                                .is_some_and(|lent| lent.syntax().text() == name))
-                })
-            })
-    })
+        let position = arguments.args().position(|argument| is_loan(&argument))?;
+        writes(Loan {
+            callee: callee.text().trim_start_matches("r#"),
+            qualifier: qualifier.as_deref(),
+            position,
+        })
+        .then_some(())
+    };
+    root.descendants().any(|node| accepted(node).is_some())
 }
+
+/// Methods that turn a value into a plain one of another type.
+const PLAIN_RESULTS: &[&str] = &[
+    "capacity",
+    "cmp",
+    "count",
+    "eq",
+    "is_empty",
+    "len",
+    "ne",
+    "partial_cmp",
+    "to_string",
+];
 
 /// Whether `value` names one of `types` (a type, an alias or a constant of
 /// one), itself or through the one `let` that binds it.
@@ -132,7 +165,23 @@ pub(super) fn is_value_of(test_body: &str, value: &str, types: &[String]) -> boo
     let read = || {
         let parse = parse_clean_source_file_memoized(test_body)?;
         let body = parse.tree().syntax().clone();
-        let binding = sole_initializer(&body, name)?.syntax().parent()?;
+        let initializer = sole_initializer(&body, name)?;
+        let binding = initializer.syntax().parent()?;
+        let annotated = ast::LetStmt::cast(binding.clone())?
+            .ty()
+            .is_some_and(|ty| names_one(&ty.syntax().text().to_string()));
+        // `Version::parse("7").len()` and `Version::parse("7").major` name
+        // the type and hold a value of another one.
+        let is_part = match &initializer {
+            ast::Expr::FieldExpr(_) => true,
+            ast::Expr::MethodCallExpr(call) => call
+                .name_ref()
+                .is_some_and(|name| PLAIN_RESULTS.contains(&name.text().trim())),
+            _ => false,
+        };
+        if is_part && !annotated {
+            return None;
+        }
         names_one(&binding.text().to_string()).then_some(())
     };
     read().is_some()

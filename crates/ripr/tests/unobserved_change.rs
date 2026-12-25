@@ -233,6 +233,88 @@ impl fmt::Display for Version {
     )
 }
 
+/// The pushed value counts through a borrow, so the count shows the push.
+#[test]
+fn a_push_that_also_writes_elsewhere_keeps_its_observer() -> Result<(), String> {
+    const COUNTED: &str = "\
+#[derive(Default)]
+pub struct Log { log: Vec<u32> }
+#[derive(Debug, PartialEq)]
+pub struct Receipt { pub n: u32 }
+impl Log {
+    pub fn add(&mut self, count: &mut u32) {
+«||        self.log.push({ *count += 1; 7 });
+»    }
+    pub fn len(&self) -> usize { self.log.len() }
+}
+";
+    assert_rows(
+        COUNTED,
+        ProbeFamily::CallDeletion,
+        ExposureClass::Exposed,
+        &[
+            "let mut count = 0;\n        let mut l = Log::default();\n        l.add(&mut count);\n        assert_eq!(Receipt { n: count }, Receipt { n: 1 });",
+        ],
+    )
+}
+
+/// A rendered buffer the changed line does not write, and a value that only
+/// comes out of the displayed type.
+#[test]
+fn a_rendering_of_other_text_observes_no_write() -> Result<(), String> {
+    const STORE: &str = "\
+#[derive(Default)]
+pub struct Store { log: Vec<u32> }
+pub struct Other;
+impl Other {
+    pub fn put(out: &mut String) { out.push('a'); }
+}
+impl Store {
+    pub fn save(&mut self, _out: &mut String) {
+«||        self.log.push(1);
+»    }
+    pub fn len(&self) -> usize { self.log.len() }
+}
+";
+    const PUT: &str = "\
+pub struct A;
+pub struct B;
+impl A {
+    pub fn put(out: &mut String) {
+«||        out.push_str(\"a\");
+»    }
+}
+impl B {
+    pub fn put(out: &mut String) { out.push_str(\"b\"); }
+}
+";
+    for (lib, body) in [
+        (
+            STORE,
+            "let mut st = Store::default();\n        let mut s = String::new();\n        st.save(&mut s);\n        assert_eq!(format!(\"{}\", s), \"\");",
+        ),
+        (
+            PUT,
+            "let mut s = String::new();\n        A::put(&mut s);\n        let mut t = String::new();\n        B::put(&mut t);\n        assert_eq!(format!(\"{}\", t), \"b\");",
+        ),
+    ] {
+        assert_ne!(
+            class_of(lib, ProbeFamily::CallDeletion, body)?,
+            ExposureClass::Exposed,
+            "{body}"
+        );
+    }
+    assert_eq!(
+        class_of(
+            PUT,
+            ProbeFamily::CallDeletion,
+            "let mut s = String::new();\n        A::put(&mut s);\n        assert_eq!(format!(\"{}\", s), \"a\");",
+        )?,
+        ExposureClass::Exposed
+    );
+    Ok(())
+}
+
 #[test]
 fn the_whole_receiver_still_observes_the_write() -> Result<(), String> {
     for family in [ProbeFamily::SideEffect, ProbeFamily::CallDeletion] {
