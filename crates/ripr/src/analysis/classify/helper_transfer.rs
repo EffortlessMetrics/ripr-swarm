@@ -1736,6 +1736,28 @@ pub(crate) fn resolve_chain_noting_private_rule(
     (chain, fired)
 }
 
+/// The chain of `owner` when the name-keyed walk found none because the
+/// owner's one entry is a method of its own name
+/// (`qualified_hop::namesake_method_delegation`, #5330). Any other chain is
+/// returned unchanged.
+pub(in crate::analysis) fn or_namesake_method_delegation(
+    chain: HelperChain,
+    owner: &FunctionSummary,
+    index: &RustIndex,
+    workspace_complete: bool,
+) -> HelperChain {
+    if !chain.hops.is_empty() || !workspace_complete {
+        return chain;
+    }
+    match qualified_hop::namesake_method_delegation(owner, index) {
+        Some(hop) => HelperChain {
+            hops: vec![hop],
+            stop_above: None,
+        },
+        None => chain,
+    }
+}
+
 /// [`resolve_chain`] with the private-entry rule off.
 pub(crate) fn resolve_chain_without_private_rule(
     callee_name: &str,
@@ -2619,6 +2641,18 @@ fn extend_chain(
             stop_above: Some(uniqueness_stop_edge(&caller.name)),
         }
     };
+    // #5330: the name-keyed climb stops at a free function whose method entry
+    // shares its name; the delegation above it is read by identity instead.
+    if hops.is_empty()
+        && workspace_complete
+        && next_visited.len() < MAX_HELPER_HOPS
+        && let Some(delegation) = qualified_hop::namesake_method_delegation(caller, index)
+    {
+        return HelperChain {
+            hops: vec![hop, delegation],
+            stop_above: None,
+        };
+    }
     // #18342: nothing spells a `Display`/`Debug` `fmt`, so the name-based
     // chain stops at it. The one production function that formats the
     // impl's type in the same file is the edge above it, carried as reach
@@ -4661,8 +4695,13 @@ fn hops_forward_owner_result_with(
             };
             let own_module = qualified_hop::own_module_qualifier(hop, callee);
             let qualifier = hop.crate_qualifier.as_deref().or(own_module.as_deref());
+            // #5330: a method delegating to the free function of its own
+            // name carries reach only. Test calls of that name are read by
+            // name in places that cannot tell the two apart, so no result is
+            // credited through it.
             if hop.reach_only()
                 || (hop.module_qualified && qualifier.is_none())
+                || (hop.module_qualified && hop.caller.name == callee)
                 || hop.receiver.is_some()
             {
                 return false;

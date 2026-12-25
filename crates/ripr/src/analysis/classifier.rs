@@ -260,6 +260,12 @@ fn classify_with_owner(
                 index,
                 workspace_complete,
             );
+            let chain = super::classify::or_namesake_method_delegation(
+                chain,
+                owner,
+                index,
+                workspace_complete,
+            );
             (Some(chain), fired)
         }
         None => (None, false),
@@ -284,8 +290,13 @@ fn classify_with_owner(
         && polled.related.is_empty()
         && let Some(owner) = owner_fn
     {
-        resolved_chain = Some(super::classify::resolve_chain_without_private_rule(
-            &owner.name,
+        resolved_chain = Some(super::classify::or_namesake_method_delegation(
+            super::classify::resolve_chain_without_private_rule(
+                &owner.name,
+                index,
+                workspace_complete,
+            ),
+            owner,
             index,
             workspace_complete,
         ));

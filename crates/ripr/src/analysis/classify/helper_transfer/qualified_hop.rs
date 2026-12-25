@@ -28,7 +28,7 @@
 
 use super::HelperHop;
 use crate::analysis::classify::{call_identity, related_tests};
-use crate::analysis::facts::{FunctionContainer, FunctionSummary, RustIndex};
+use crate::analysis::facts::{FunctionContainer, FunctionSourceRole, FunctionSummary, RustIndex};
 use std::collections::BTreeSet;
 
 pub(super) fn qualified_free_hop(
@@ -41,10 +41,22 @@ pub(super) fn qualified_free_hop(
         .iter()
         .filter(|function| function.name == callee_name);
     let callee = candidates.next()?;
-    if candidates.next().is_some()
-        || callee.item.container != FunctionContainer::Free
-        || !callee.item.has_body
-    {
+    if candidates.next().is_some() {
+        return None;
+    }
+    qualified_hop_to(caller, callee, index)
+}
+
+/// The hop of [`qualified_free_hop`] once its caller has decided which
+/// function the name means: `callee` is a module-level `fn`, and `caller`
+/// spells its module path to it.
+fn qualified_hop_to(
+    caller: &FunctionSummary,
+    callee: &FunctionSummary,
+    index: &RustIndex,
+) -> Option<HelperHop> {
+    let callee_name = callee.name.as_str();
+    if callee.item.container != FunctionContainer::Free || !callee.item.has_body {
         return None;
     }
     if !in_own_library(index, caller)
@@ -57,7 +69,12 @@ pub(super) fn qualified_free_hop(
     let caller_module = call_identity::root_library_member_module_path(index, caller)?;
     let callee_module = call_identity::root_library_item_module_path(index, callee)?;
 
-    let mut mentions = caller.calls.iter().filter(|call| call.name == callee_name);
+    let mut mentions = caller.calls.iter().filter(|call| {
+        // A method named like its callee records its own `fn name(` header
+        // as a call of that name (#5330); the header is not a call.
+        call.name == callee_name
+            && !(caller.name == callee_name && is_own_header(&call.text, callee_name))
+    });
     let call = mentions.next()?;
     if mentions.next().is_some() {
         return None;
@@ -88,6 +105,83 @@ pub(super) fn qualified_free_hop(
         verified_macro_roots: super::audited_macro_roots::verified_macro_roots(caller, index),
         diverging_handlers: Vec::new(),
     })
+}
+
+/// Whether `text` is the declaration line `fn name(..` and nothing else that
+/// names `name`: a one-line body calling `name` keeps the fact, and the sole
+/// mention rule below then declines it.
+fn is_own_header(text: &str, name: &str) -> bool {
+    let masked = crate::analysis::language::mask_rust_comments_and_strings(text);
+    masked.match_indices(name).count() == 1
+        && masked
+            .split_once(name)
+            .is_some_and(|(head, _)| head.split_whitespace().next_back() == Some("fn"))
+}
+
+/// The chain of a changed free function whose one public entry is an
+/// inherent method of the same name (#5330): `VersionReq::min_version(&self)`
+/// is `eval::min_version(self)`. The name-keyed chain stops there because the
+/// name is not unique, but the two cannot be confused at either end: the
+/// method spells the free function's module path, and a method call
+/// (`req.min_version()`) can never run a free function.
+///
+/// Fail closed, all of:
+///
+/// - `owner` is a module-level `fn` of a library, private to its crate;
+/// - every other function of its name is an inherent method taking `self`, or
+///   lives in a plain integration-test file (another crate, which cannot name
+///   the private owner);
+/// - exactly one production function calls the name other than by method
+///   syntax, it is one of those methods, and its call resolves to the owner by
+///   [`qualified_free_hop`]'s rules.
+///
+/// The chain has that one hop. It is not climbed by name: a test reaches the
+/// method only by a receiver call whose receiver is typed as the impl type.
+pub(in crate::analysis) fn namesake_method_delegation(
+    owner: &FunctionSummary,
+    index: &RustIndex,
+) -> Option<HelperHop> {
+    if owner.item.container != FunctionContainer::Free
+        || owner.source_role != FunctionSourceRole::Production
+        || !call_identity::owner_is_private_to_its_crate(index, owner)
+    {
+        return None;
+    }
+    let functions = index.functions();
+    let mut methods = Vec::new();
+    for function in functions.iter() {
+        if function.name.trim_start_matches("r#") != owner.name.trim_start_matches("r#")
+            || (function.file == owner.file && function.start_line == owner.start_line)
+            || call_identity::is_plain_integration_test_file(index, &function.file)
+        {
+            continue;
+        }
+        if !matches!(function.item.container, FunctionContainer::Inherent { .. })
+            || !function.item.has_self_param
+        {
+            return None;
+        }
+        methods.push((function.file.clone(), function.start_line));
+    }
+    if methods.is_empty() {
+        return None;
+    }
+    let mut callers = super::direct_callers(&owner.name, Some(&owner.id), index)
+        .into_iter()
+        .filter(|caller| {
+            !caller.source_role.is_evidence_role()
+                && !call_identity::is_plain_integration_test_file(index, &caller.file)
+                && caller
+                    .calls
+                    .iter()
+                    .filter(|call| call.name == owner.name)
+                    .any(|call| !super::mentions_only_as_receiver_call(&call.text, &owner.name))
+        });
+    let caller = callers.next()?;
+    if callers.next().is_some() || !methods.contains(&(caller.file.clone(), caller.start_line)) {
+        return None;
+    }
+    qualified_hop_to(caller, owner, index)
 }
 
 /// The qualifier this route resolved for `hop`, spelled as the caller wrote
