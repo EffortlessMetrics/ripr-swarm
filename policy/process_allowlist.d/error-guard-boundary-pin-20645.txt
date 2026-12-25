@@ -1,2 +1,1 @@
 crates/ripr/tests/error_guard_boundary_pin.rs|Command::new|1|error-guard-boundary-pin|#20645: runs git and the built ripr binary over temporary one-crate repositories to read seam grips and one repair attempt; no network or credential operation.
-crates/ripr/tests/error_guard_boundary_pin.rs|use std::process::{Command|1|error-guard-boundary-pin|#20645: imports Command only for the bounded invocations described above.
