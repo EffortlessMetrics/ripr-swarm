@@ -165,6 +165,25 @@ fn a_name_that_leads_to_the_moved_value_does_not_confirm() -> Result<(), String>
 }
 
 #[test]
+fn the_order_of_two_tests_does_not_restore_the_credit() -> Result<(), String> {
+    // `even` and `odd` call each other, and only `even` calls the moved `zed`.
+    let calls = "pub fn even(n: u64) -> bool { if n == 0 { zed() } else { odd(n - 1) } }\n\
+                 pub fn odd(n: u64) -> bool { if n == 0 { false } else { even(n - 1) } }\n";
+    let zed = |value: bool| format!("pub fn zed() -> bool {{ {value} }}\n{calls}");
+    let first = "assert_eq!(over(10), even(0));";
+    let second = "let e = odd(1);\n    assert_eq!(over(10), e);";
+    for (one, two) in [(first, second), (second, first)] {
+        let test = format!("{}\n#[test]\nfn u() {{\n    {two}\n}}\n", test_body(one));
+        assert_ne!(
+            boundary_class(&zed(false), &zed(true), &test)?,
+            ExposureClass::Exposed,
+            "{one} then {two}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn an_expected_value_the_diff_leaves_alone_keeps_the_credit() -> Result<(), String> {
     let other_old = "pub const YES: bool = true;\npub struct P;\npub struct Q;\nimpl P { pub fn e() -> bool { true } }\nimpl Q { pub fn e() -> bool { false } }\n";
     let other_new = other_old.replace("{ false }", "{ true }");

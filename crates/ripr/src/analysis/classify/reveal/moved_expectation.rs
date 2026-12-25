@@ -37,7 +37,9 @@ struct Reader<'a> {
     index: &'a RustIndex,
     test: &'a TestSummary,
     owner: &'a FunctionSummary,
-    seen: BTreeSet<Mention>,
+    /// The names already read, each with its `in_test` and steps left. Steps
+    /// only go down, so a repeat has its answer and the answer was no.
+    seen: BTreeSet<(Mention, bool, usize)>,
 }
 
 /// The `use path as name` renames of one file, by name.
@@ -149,7 +151,7 @@ impl Reader<'_> {
     }
 
     fn mention_moves(&mut self, mention: &Mention, in_test: bool, depth: usize) -> bool {
-        if mention.name == self.owner.name || !self.seen.insert(mention.clone()) {
+        if mention.name == self.owner.name || !self.seen.insert((mention.clone(), in_test, depth)) {
             return false;
         }
         if mention.is_macro {
