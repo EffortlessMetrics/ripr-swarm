@@ -47,7 +47,7 @@ fn a_test_that_can_use_the_default_keeps_the_credit() -> Result<(), String> {
         "import lib\n\n\ndef test_clip():\n    assert lib.clip(\"a\" * 90) == \"a\" * 78\n",
         // One call passes the width and another does not, either way round.
         "import lib\nfrom lib import clip\n\n\ndef test_clip():\n    assert clip(\"abcdef\", 3) == \"abc\"\n    assert lib.clip(\"a\" * 90) == \"a\" * 78\n",
-        "import lib\n\n\ndef test_clip():\n    assert lib.clip(lib.clip(\"a\" * 90), 79) == \"a\" * 78\n",
+        "from lib import clip\n\n\ndef test_clip():\n    assert clip(clip(\"a\" * 90), 79) == \"a\" * 78\n",
         // The function passed as a value may be called without the width.
         "import lib\n\n\ndef test_clip():\n    f = lib.clip\n    assert lib.clip(\"abcdef\", 3) == \"abc\"\n    assert f(\"a\" * 90) == \"a\" * 78\n",
         "import lib\n\n\ndef test_clip():\n    args = (\"a\" * 90,)\n    assert lib.clip(*args) == \"a\" * 78\n",

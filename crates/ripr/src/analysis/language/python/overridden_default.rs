@@ -11,14 +11,12 @@
 //! owner without the parameter. A use it cannot read (a `*args` call, the
 //! function passed as a value, `getattr`) leaves the credit alone.
 
-use super::{PythonOwner, PythonTest};
 use super::assertion_selection::{PythonAssertionFocus, select_relevant_assertion};
 use super::no_behavior::{ChangedDefaultParam, analyze_call_args, call_arglists_with_offsets};
-use super::related_tests::{
-    PythonRelatedCandidate, cross_module_callers, owner_module_callees,
-};
+use super::related_tests::{PythonRelatedCandidate, cross_module_callers, owner_module_callees};
 use super::static_limits::is_simple_python_identifier;
 use super::term_activation::code_mention_count;
+use super::{PythonOwner, PythonTest};
 use crate::domain::OracleStrength;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -91,13 +89,18 @@ fn test_texts(test: &PythonTest) -> impl Iterator<Item = &str> {
 
 /// Whether the test calls the owner, passes every changed parameter in each
 /// call, and names the owner nowhere else.
-fn every_use_binds(test: &PythonTest, owner: &PythonOwner, changed: &[ChangedDefaultParam]) -> bool {
+fn every_use_binds(
+    test: &PythonTest,
+    owner: &PythonOwner,
+    changed: &[ChangedDefaultParam],
+) -> bool {
     let mut spellings: BTreeSet<String> = owner_module_callees(test, owner).into_iter().collect();
     spellings.insert(owner.name.clone());
     let quoted = [format!("'{}'", owner.name), format!("\"{}\"", owner.name)];
     let mut called = false;
     for text in test_texts(test) {
-        if code_mention_count(text, "getattr") > 0 && quoted.iter().any(|name| text.contains(name)) {
+        if code_mention_count(text, "getattr") > 0 && quoted.iter().any(|name| text.contains(name))
+        {
             return false;
         }
         // The calls read under each last name (`clip` for `lib.clip`).
@@ -112,7 +115,10 @@ fn every_use_binds(test: &PythonTest, owner: &PythonOwner, changed: &[ChangedDef
                 *count += 1;
             }
         }
-        if calls.iter().any(|(name, count)| code_uses(text, name) > *count) {
+        if calls
+            .iter()
+            .any(|(name, count)| code_uses(text, name) > *count)
+        {
             return false;
         }
         called |= calls.values().any(|count| *count > 0);
