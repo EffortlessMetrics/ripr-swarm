@@ -1170,6 +1170,10 @@ pub(super) struct TestImportContext<'a> {
     /// The class names `IsolatedAsyncioTestCase` as a direct base, so
     /// unittest also runs its `asyncSetUp` hook before each test.
     pub(super) async_case: bool,
+    /// Set for the second read of a module's top level that collects only the
+    /// classes an imported base may make a unittest case
+    /// (`project_case_bases.rs`).
+    pub(super) assumed: Option<&'a super::project_case_bases::AssumedCases>,
 }
 
 /// `@unittest.skip(...)`, `skipIf(...)` and `skipUnless(...)` decide whether
@@ -1333,6 +1337,7 @@ pub(super) fn collect_tests_from_statements(
         statements,
         import_context.definition,
         base_parametrize_scope,
+        import_context.assumed,
     );
     let setup_receivers = if class_context.is_some() {
         super::setup_receivers::setup_receivers(
@@ -1353,6 +1358,11 @@ pub(super) fn collect_tests_from_statements(
     for (index, stmt) in statements.iter().enumerate() {
         if let Some(previous) = index.checked_sub(1) {
             apply_definition_import(file, &statements[previous], &mut definition_imports);
+        }
+        if import_context.assumed.is_some_and(|assumed| {
+            !matches!(stmt, Stmt::ClassDef(class) if assumed.classes.contains(class.name.as_str()))
+        }) {
+            continue;
         }
         let first_pushed = out.len();
         match stmt {
@@ -1795,6 +1805,7 @@ pub(super) fn collect_tests_from_statements(
                             },
                             subclassed: class_is_listed_as_base(statements, class_name),
                             async_case: names_isolated_async_case(class),
+                            assumed: None,
                         },
                         out,
                     );
@@ -1828,6 +1839,7 @@ pub(super) fn collect_tests_from_statements(
                                 // A consumer class runs the mixin's tests under its own hooks.
                                 subclassed: true,
                                 async_case: false,
+                                assumed: None,
                             },
                             &mut from_mixin,
                         );
@@ -2449,6 +2461,7 @@ impl<'a> LocalTestClasses<'a> {
         statements: &'a [Stmt],
         initial_imports: &[PythonImport],
         parametrize_scope: ParametrizeScope<'_>,
+        assumed: Option<&super::project_case_bases::AssumedCases>,
     ) -> Self {
         let scope = ScopeClasses::of(statements);
         let mut found = Self {
@@ -2477,6 +2490,13 @@ impl<'a> LocalTestClasses<'a> {
             for (name, (_, class)) in &scope.defs {
                 if !own_unittest.contains(name)
                     && (is_unittest_class(class)
+                        || assumed.is_some_and(|assumed| {
+                            class
+                                .bases
+                                .iter()
+                                .filter_map(expr_full_name)
+                                .any(|base| assumed.bases.contains(&base))
+                        })
                         || scope
                             .local_bases(name)
                             .iter()
@@ -2629,6 +2649,55 @@ impl<'a> LocalTestClasses<'a> {
     }
 }
 
+/// The top-level classes with `test*` members that only an imported base can
+/// make a unittest case, with the dotted paths of those bases
+/// (`project_case_bases.rs`, #21496). A `Test*` class is left out: pytest
+/// collects it whatever its base is.
+pub(super) fn classes_with_imported_bases(
+    statements: &[Stmt],
+    imports: &[PythonImport],
+) -> (
+    super::project_case_bases::AssumedCases,
+    Vec<super::project_case_bases::ImportedBaseClass>,
+) {
+    let scope = ScopeClasses::of(statements);
+    let mut assumed = super::project_case_bases::AssumedCases::default();
+    let mut classes = Vec::new();
+    for (&name, _) in &scope.defs {
+        let family: Vec<&ast::StmtClassDef> = scope
+            .ancestors_or_self(name)
+            .iter()
+            .filter_map(|ancestor| scope.defs.get(ancestor).map(|(_, class)| *class))
+            .collect();
+        if name.starts_with("Test")
+            || family.iter().any(|class| is_unittest_class(class))
+            || family
+                .iter()
+                .all(|class| test_member_names(class).is_empty())
+        {
+            continue;
+        }
+        let mut paths = Vec::new();
+        for base in family.iter().flat_map(|class| &class.bases) {
+            if let Some(base) = expr_full_name(base)
+                && let Some(path) =
+                    super::project_case_bases::imported_path(&base, statements, imports)
+            {
+                assumed.bases.insert(base);
+                paths.push(path);
+            }
+        }
+        if !paths.is_empty() {
+            assumed.classes.insert(name.to_string());
+            classes.push(super::project_case_bases::ImportedBaseClass {
+                class: name.to_string(),
+                bases: paths,
+            });
+        }
+    }
+    (assumed, classes)
+}
+
 /// The `test*` members of each top-level class no runner collects in this
 /// module, read as unittest tests of that class (`Mixin.test_x`), for a
 /// `TestCase` subclass in a sibling test module that inherits it
@@ -2649,7 +2718,7 @@ pub(super) fn collect_exported_mixin_tests(
         class_names: &[],
         class_opaque: false,
     };
-    let local_classes = LocalTestClasses::of(file, source, statements, &[], scope);
+    let local_classes = LocalTestClasses::of(file, source, statements, &[], scope, None);
     let classes = ScopeClasses::of(statements);
     for stmt in statements {
         let Stmt::ClassDef(class) = stmt else {
@@ -2686,6 +2755,7 @@ pub(super) fn collect_exported_mixin_tests(
                 // A consumer class runs the mixin's tests under its own hooks.
                 subclassed: true,
                 async_case: false,
+                assumed: None,
             },
             &mut from_mixin,
         );
@@ -2765,7 +2835,8 @@ pub(super) fn imported_mixin_uses(
         class_names: &[],
         class_opaque: false,
     };
-    let local_classes = LocalTestClasses::of(file, source, statements, &[], parametrize_scope);
+    let local_classes =
+        LocalTestClasses::of(file, source, statements, &[], parametrize_scope, None);
     let scope = ScopeClasses::of(statements);
     let module_imports = collect_imports_from_statements(file, statements);
     let mark_aliases = super::test_activation::mark_aliases(statements, &module_imports);

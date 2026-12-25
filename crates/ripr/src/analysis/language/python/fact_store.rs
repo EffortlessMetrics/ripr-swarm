@@ -125,7 +125,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// `45`: each test records the source of the same-module and same-class
 /// helpers it calls (`replacing_helpers`, #19495); `44` entries lack them, so
 /// a helper that replaces the owner method on its receiver is not read.
-pub(crate) const PYTHON_FILE_FACT_SCHEMA_VERSION: &str = "45";
+/// `46`: a test file records the tests of classes that only an imported base
+/// can make a unittest case (`imported_base_tests`, #21496); `45` entries
+/// lack them, so those tests would stay unread.
+pub(crate) const PYTHON_FILE_FACT_SCHEMA_VERSION: &str = "46";
 
 /// Approximate per-run ceiling on newly persisted fact bytes. The parse
 /// already happened by store time, so exhausting the budget only skips the

@@ -413,6 +413,7 @@ mod parse_budget;
 mod plain_case_bases;
 mod positional_only_marker;
 mod probe_shape;
+mod project_case_bases;
 mod property_read;
 mod raised_local;
 mod reexports;
@@ -1935,6 +1936,8 @@ impl PythonAdapter {
             BTreeMap::new();
         let mut imported_mixin_uses: Vec<(PathBuf, Vec<imported_mixins::PythonImportedMixinUse>)> =
             Vec::new();
+        let mut imported_base_tests: Vec<(PathBuf, project_case_bases::ImportedBaseTests)> =
+            Vec::new();
         let mut generated_machines_by_file: BTreeMap<
             PathBuf,
             Vec<generated_machine::PythonGeneratedMachine>,
@@ -2069,6 +2072,9 @@ impl PythonAdapter {
                             },
                         );
                     }
+                    if !facts.imported_base_tests.tests.is_empty() {
+                        imported_base_tests.push((relative.clone(), facts.imported_base_tests));
+                    }
                     if !facts.imported_mixin_uses.is_empty() {
                         imported_mixin_uses.push((relative.clone(), facts.imported_mixin_uses));
                     }
@@ -2086,6 +2092,13 @@ impl PythonAdapter {
             // A module that exists but was not read still makes the name
             // ambiguous.
             |path| workspace_read.sources.contains_key(path) || options.root.join(path).exists(),
+        );
+        // A class whose imported base is a unittest case has tests too
+        // (#21496).
+        project_case_bases::attach_imported_base_tests(
+            &mut all_tests,
+            imported_base_tests,
+            &workspace_read.sources,
         );
         // Before every reader of the test list: a class that no runner
         // collects contributes no test (#17880).

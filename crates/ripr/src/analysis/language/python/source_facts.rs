@@ -89,6 +89,10 @@ pub(super) struct PythonSourceFacts {
     /// import binds (`imported_mixins.rs`, #17852).
     #[serde(default)]
     pub(super) imported_mixin_uses: Vec<super::imported_mixins::PythonImportedMixinUse>,
+    /// A test file's classes that only an imported base can make a unittest
+    /// case, with their tests (`project_case_bases.rs`, #21496).
+    #[serde(default)]
+    pub(super) imported_base_tests: super::project_case_bases::ImportedBaseTests,
     /// What this non-test module's own level proves about route
     /// applications: factories and router inclusions (`route_apps.rs`,
     /// #14144/#14145). Default for a test file or one that does not parse.
@@ -706,6 +710,7 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         exported_mixin_tests: Vec::new(),
         overriding_mixins: Vec::new(),
         imported_mixin_uses: Vec::new(),
+        imported_base_tests: Default::default(),
         route_apps: super::route_apps::RouteAppFacts::default(),
         generated_machines: Vec::new(),
     };
@@ -764,6 +769,11 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
                 source,
                 Some(&module.body),
                 &mut rewritten.exported_mixin_tests,
+            );
+            super::known_equality_helpers::prove_known_equality_helpers(
+                source,
+                Some(&module.body),
+                &mut rewritten.imported_base_tests.tests,
             );
             rewritten.derived_bindings =
                 Some(super::derived_expectation::FileBindings::read(&module.body));
@@ -904,6 +914,7 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         almost_unittest_root: None,
         subclassed: false,
         async_case: false,
+        assumed: None,
         admission: &admission,
     };
     collect_tests_from_statements(
@@ -915,6 +926,33 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         module_import_context,
         &mut snapshot.tests,
     );
+    // The tests of classes that only the workspace pass can call unittest
+    // cases (#21496). They take every module-level pass below, then move to
+    // `imported_base_tests` at the end.
+    let certain_tests = snapshot.tests.len();
+    if is_test_file(file) {
+        let (assumed, classes) =
+            super::owners_tests::classes_with_imported_bases(&module.body, &imports);
+        if !classes.is_empty() {
+            collect_tests_from_statements(
+                file,
+                source,
+                &module.body,
+                None,
+                false,
+                TestImportContext {
+                    assumed: Some(&assumed),
+                    ..module_import_context
+                },
+                &mut snapshot.tests,
+            );
+            snapshot.imported_base_tests.classes = classes;
+        }
+    }
+    let assumed_names: Vec<String> = snapshot.tests[certain_tests..]
+        .iter()
+        .map(|test| test.qualified_name.clone())
+        .collect();
     super::owners_tests::apply_replaced_checks(source, &module.body, &mut snapshot.tests);
     // A sibling module's class may inherit this module's mixins (#17852).
     // Their tests take every module-level pass below with this module's own
@@ -1105,6 +1143,16 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         .eq(exported_names.iter())
     {
         snapshot.exported_mixin_tests = exported;
+    }
+    let assumed = snapshot
+        .tests
+        .split_off(certain_tests.min(snapshot.tests.len()));
+    if assumed
+        .iter()
+        .map(|test| &test.qualified_name)
+        .eq(assumed_names.iter())
+    {
+        snapshot.imported_base_tests.tests = assumed;
     }
     snapshot
 }
