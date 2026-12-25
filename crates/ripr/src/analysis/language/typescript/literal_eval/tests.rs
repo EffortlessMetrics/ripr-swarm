@@ -400,3 +400,48 @@ fn the_readers_that_keep_credit_refuse_arrays() {
         None
     );
 }
+
+/// #20446: an added cut is separated by a string longer than it, however far
+/// that is from the asserted input.
+#[test]
+fn an_added_cut_agrees_on_a_shorter_string_and_differs_on_a_longer_one() {
+    let long = format!("\"{}\"", "x".repeat(101));
+    for cut in ["slice", "substring", "substr"] {
+        let new = format!("s.{cut}(0, 100)");
+        assert_eq!(agree("s", &new, &["s"], &["\"foo\""]), Some(true), "{cut}");
+        assert_eq!(agree("s", &new, &["s"], &["\"\""]), Some(true), "{cut}");
+        assert_eq!(agree("s", &new, &["s"], &[&long]), Some(false), "{cut}");
+    }
+    // Past the longest probe the two are not shown to differ.
+    assert_eq!(agree("s", "s.slice(0, 20000)", &["s"], &["\"foo\""]), None);
+    // `s.slice(0)` is `s` for every string.
+    assert_eq!(agree("s", "s.slice(0)", &["s"], &["\"foo\""]), None);
+}
+
+#[test]
+fn erased_types_and_the_older_cut_methods_evaluate_like_javascript() {
+    for (old, new) in [
+        ("`\"${s}\"`", "`\"${(s as string).slice(0, 100)}\"`"),
+        ("s!", "(s satisfies string).trim()"),
+    ] {
+        assert_eq!(agree(old, new, &["s"], &["\"foo\""]), Some(true), "{new}");
+    }
+    for (cut, whole) in [
+        ("s.substring(2, 0)", "\"fo\""),
+        ("s.substring(-1, 2)", "\"fo\""),
+        ("s.substr(1, 1)", "\"o\""),
+        ("s.substr(-2)", "\"oo\""),
+    ] {
+        // Both sides are read, and equal only at this input.
+        assert_eq!(agree(cut, whole, &["s"], &["\"foo\""]), Some(true), "{cut}");
+    }
+    assert_eq!(
+        agree("s.substr(-2, 1)", "\"o\"", &["s"], &["\"foo\""]),
+        None
+    );
+    // A negative count cuts everything, so no input separates the two.
+    assert_eq!(
+        agree("s.substr(1, -1)", "\"\"", &["s"], &["\"foo\""]),
+        None
+    );
+}

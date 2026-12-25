@@ -44,6 +44,13 @@ impl GuardCondition {
         }
     }
 
+    /// Replace the text with one that names only parameters and literals.
+    /// It no longer reads what the statements before the guard bind.
+    pub(crate) fn write_out(&mut self, text: String) {
+        self.text = text;
+        self.entry_prefix = None;
+    }
+
     /// The condition as a reader would write the arm's guard.
     pub(crate) fn display(&self) -> String {
         let text = self.shown.as_ref().unwrap_or(&self.text);

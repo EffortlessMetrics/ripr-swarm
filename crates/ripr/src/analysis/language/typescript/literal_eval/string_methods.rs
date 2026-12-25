@@ -13,6 +13,7 @@
 //! (a non-empty pattern, a replacement without `$`), and `slice(start)` /
 //! `slice(start, end)` with integer bounds, fold the same way. A regex
 //! pattern, a `$` replacement pattern or a fractional bound is unsupported.
+//! `substring` and `substr` fold with the same bounds (#20446).
 
 use super::{Env, Val, evaluate};
 use oxc_ast::ast::{CallExpression, Expression};
@@ -63,6 +64,17 @@ pub(super) fn string_method_call(
         }
         ("slice", [Val::Num(start)]) => slice(&text, *start, None)?,
         ("slice", [Val::Num(start), Val::Num(end)]) => slice(&text, *start, Some(*end))?,
+        // A negative bound reads as 0, and the smaller bound comes first.
+        ("substring", [Val::Num(start)]) => slice(&text, start.max(0.0), None)?,
+        ("substring", [Val::Num(start), Val::Num(end)]) => {
+            let (start, end) = (start.max(0.0), end.max(0.0));
+            slice(&text, start.min(end), Some(start.max(end)))?
+        }
+        ("substr", [Val::Num(start)]) => slice(&text, *start, None)?,
+        // The second argument is a length; one from a negative start is left.
+        ("substr", [Val::Num(start), Val::Num(length)]) if *start >= 0.0 => {
+            slice(&text, *start, Some(start + length.max(0.0)))?
+        }
         _ => return None,
     };
     Some(Val::Str(folded))
@@ -133,4 +145,30 @@ pub(super) fn probe_axis(value: &Val) -> Vec<Val> {
         _ => {}
     }
     axis
+}
+
+/// #20446: for a string argument, one string longer than each length the edit
+/// names (`100` in an added `.slice(0, 100)`). Only whole lengths up to
+/// `LONGEST` are tried, so a probe stays cheap.
+pub(super) fn longer_than_named(value: &Val, constants: &[f64]) -> Vec<Val> {
+    const LONGEST: f64 = 10_000.0;
+    let Val::Str(text) = value else {
+        return Vec::new();
+    };
+    if !is_plain_ascii(text) {
+        return Vec::new();
+    }
+    let unit = if text.is_empty() { "a" } else { text.as_str() };
+    constants
+        .iter()
+        .filter(|named| (1.0..=LONGEST).contains(*named))
+        .filter_map(|named| Some(Val::Str(unit.repeat(whole(*named)? / unit.len() + 1))))
+        .collect()
+}
+
+/// `number` as a count or an index: a whole number that is not negative.
+pub(super) fn whole(number: f64) -> Option<usize> {
+    (number.fract() == 0.0 && number.abs() <= 1e9)
+        .then_some(number as i64)
+        .and_then(|number| usize::try_from(number).ok())
 }

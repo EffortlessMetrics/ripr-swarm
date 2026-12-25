@@ -12,6 +12,7 @@ use changed_constant::{
     TsChangedConstant, array_argument_pins_length, typescript_changed_constant,
 };
 
+mod guarded_return_arm;
 mod nullish_param_guard;
 
 // ── Observation guard (RIPR-SPEC-0098) ───────────────────────────────────────
@@ -3254,6 +3255,12 @@ pub(crate) fn ts_returned_expression_unexercised(
     {
         return false;
     }
+    // #20446: a call that provably leaves the changed `return`'s `if` arm
+    // untaken runs the same code on both versions, whatever the expression
+    // would give for its arguments.
+    let arm = (single_line_replacement && state_operands.is_none() && guarded_params.is_empty())
+        .then(|| guarded_return_arm::GuardedArm::read(line, line_text, owner, workspace_root))
+        .flatten();
     let mut evaluated = false;
     for candidate in candidates {
         if !candidate.relation.uses_oracle() {
@@ -3345,6 +3352,9 @@ pub(crate) fn ts_returned_expression_unexercised(
             for arguments in argument_lists {
                 if !nullish_param_guard::arguments_skip_guards(&arguments, &guarded_params) {
                     return false;
+                }
+                if arm.as_ref().is_some_and(|arm| arm.skipped_by(&arguments)) {
+                    continue;
                 }
                 let agree = if numeric_identity {
                     if arguments
@@ -6144,7 +6154,7 @@ pub(crate) fn owner_module_names_owner_once(owner: &TypeScriptOwner, root: &Path
 /// type, and a member read off one of the owner's own stable parameters
 /// inside the owner, are not uses of the owner. Every other mention still
 /// counts, in literals and comments too.
-fn owner_module_names_owner_once_beside_properties(
+pub(super) fn owner_module_names_owner_once_beside_properties(
     owner: &TypeScriptOwner,
     root: &Path,
     params: &[String],
@@ -12653,6 +12663,14 @@ fn classify_resolved_owner_once(
                     {
                         return format!(
                             "Every related assertion calls `{}` with literal inputs on which the old and the changed state update add the same amount; an exact assertion on those inputs passes on both versions. Add an input on which the two updates differ.",
+                            owner.name
+                        );
+                    }
+                    if let Some(limit) = old_line_text
+                        .and_then(|old| guarded_return_arm::added_length_limit(old, line_text))
+                    {
+                        return format!(
+                            "Every related assertion calls `{}` with literal inputs that the added cut at {limit} characters leaves whole, or that never run the changed line; an exact assertion on those inputs passes on both versions. Add an input longer than {limit} characters.",
                             owner.name
                         );
                     }

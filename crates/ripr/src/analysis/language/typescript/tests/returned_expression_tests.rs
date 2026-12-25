@@ -11,25 +11,35 @@ const RANK: &str = "export function rank(score: number): string {\n  return scor
 const RANK_OLD: &str = "  return score >= 90 ? \"gold\" : \"silver\";";
 
 fn finding_for(label: &str, source: &str, removed: &str, test: &str) -> Result<Finding, String> {
+    finding_on_line(label, source, 2, removed, test)
+}
+
+fn finding_on_line(
+    label: &str,
+    source: &str,
+    line: usize,
+    removed: &str,
+    test: &str,
+) -> Result<Finding, String> {
     let root = ts_unique_tempdir(label)?;
     ts_write_file(&root.join("src/owner.ts"), source)?;
     ts_write_file(&root.join("tests/owner.test.ts"), test)?;
     let added = source
         .lines()
-        .nth(1)
+        .nth(line - 1)
         .ok_or_else(|| "fixture line absent".to_string())?
         .to_string();
     let changed = ChangedFile {
         path: PathBuf::from("src/owner.ts"),
         added_lines: vec![crate::analysis::diff::ChangedLine {
-            line: 2,
+            line,
             text: added,
-            new_side_line: 2,
+            new_side_line: line,
         }],
         removed_lines: vec![crate::analysis::diff::ChangedLine {
-            line: 2,
+            line,
             text: removed.to_string(),
-            new_side_line: 2,
+            new_side_line: line,
         }],
     };
     let result = TypeScriptAdapter.analyze_diff(
@@ -41,7 +51,7 @@ fn finding_for(label: &str, source: &str, removed: &str, test: &str) -> Result<F
     result?
         .findings
         .into_iter()
-        .find(|finding| finding.probe.location.line == 2)
+        .find(|finding| finding.probe.location.line == line)
         .ok_or_else(|| format!("{label}: expected a finding on the changed line"))
 }
 
@@ -264,5 +274,63 @@ fn numeric_identity_needs_a_whole_call_without_global_folds() -> Result<(), Stri
         &clamp_test(&[("clamp(2)", "-0")]),
     )?;
     assert!(!finding.ripr.infect.summary.contains("same number"));
+    Ok(())
+}
+
+const SHOW_OLD: &str = "    return `\"${input}\"`;";
+
+fn show(guard: &str) -> String {
+    format!(
+        "export function show(input: unknown): string {{\n  const type = typeof input;\n  if ({guard}) {{\n    return `\"${{(input as string).slice(0, 100)}}\"`;\n  }}\n  return type;\n}}\n"
+    )
+}
+
+fn show_test(calls: &[(&str, &str)]) -> String {
+    let body: String = calls
+        .iter()
+        .map(|(input, expected)| format!("  expect(show({input})).toBe({expected});\n"))
+        .collect();
+    format!(
+        "import {{ expect, test }} from \"vitest\";\nimport {{ show }} from \"../src/owner\";\ntest(\"show\", () => {{\n{body}}});\n"
+    )
+}
+
+/// #20446: no test passes a string the added `.slice(0, 100)` would cut, and
+/// the call with a number never runs the line.
+#[test]
+fn a_cut_longer_than_every_tested_string_withdraws_exposed() -> Result<(), String> {
+    let short = show_test(&[("\"foo\"", "'\"foo\"'"), ("1", "\"number\"")]);
+    for guard in ["type === \"string\"", "typeof input === \"string\""] {
+        let finding = finding_on_line("ts-returned-cut-short", &show(guard), 4, SHOW_OLD, &short)?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{guard}");
+        assert!(
+            finding
+                .missing
+                .iter()
+                .any(|text| text.contains("Add an input longer than 100 characters")),
+            "{:?}",
+            finding.missing
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_cut_string_or_an_unread_guard_keeps_exposed() -> Result<(), String> {
+    let guard = show("type === \"string\"");
+    let long = format!("\"{}\"", "x".repeat(120));
+    let expected = format!("'\"{}\"'", "x".repeat(120));
+    let cut = show_test(&[(&long, &expected), ("1", "\"number\"")]);
+    let finding = finding_on_line("ts-returned-cut-long", &guard, 4, SHOW_OLD, &cut)?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
+    // The number's own call is not shown to skip the line: `type` may be
+    // another binding here.
+    let rebound = guard.replace(
+        "  if (type",
+        "  for (const type of [\"string\"]) log(type);\n  if (type",
+    );
+    let short = show_test(&[("\"foo\"", "'\"foo\"'"), ("1", "\"number\"")]);
+    let finding = finding_on_line("ts-returned-cut-rebound", &rebound, 5, SHOW_OLD, &short)?;
+    assert_eq!(finding.class, ExposureClass::Exposed);
     Ok(())
 }

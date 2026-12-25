@@ -482,7 +482,13 @@ fn separated_on_probe_grid(
             // #17985: a flag is flipped and a string re-cased, padded and
             // emptied, so `a && b` against `a || b` and `s.toLowerCase()`
             // against `s` are separated.
-            other => string_methods::probe_axis(other),
+            // #20446: and made longer than each number the edit names, so
+            // `s.slice(0, 100)` is separated from `s`.
+            other => {
+                let mut axis = string_methods::probe_axis(other);
+                axis.extend(string_methods::longer_than_named(other, constants));
+                axis
+            }
         })
         .collect();
     let mut combinations: usize = 1;
@@ -586,6 +592,10 @@ fn evaluate(expression: &Expression<'_>, env: &Env, depth: usize) -> Option<Val>
     let next = depth + 1;
     match expression {
         Expression::ParenthesizedExpression(inner) => evaluate(&inner.expression, env, next),
+        // TypeScript erases these, so the value is the inner expression's.
+        Expression::TSAsExpression(inner) => evaluate(&inner.expression, env, next),
+        Expression::TSSatisfiesExpression(inner) => evaluate(&inner.expression, env, next),
+        Expression::TSNonNullExpression(inner) => evaluate(&inner.expression, env, next),
         Expression::NumericLiteral(literal) => Some(Val::Num(literal.value)),
         Expression::StringLiteral(literal) => Some(Val::Str(literal.value.to_string())),
         Expression::BooleanLiteral(literal) => Some(Val::Bool(literal.value)),
