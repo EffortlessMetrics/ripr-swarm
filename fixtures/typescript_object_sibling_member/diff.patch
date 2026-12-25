@@ -1,0 +1,12 @@
+diff --git a/src/m.ts b/src/m.ts
+index 0000000..1111111 100644
+--- a/src/m.ts
++++ b/src/m.ts
+@@ -1,6 +1,6 @@
+ export const api = {
+   add(a: number, b: number) {
+-    return a + b;
++    return a + b + 1;
+   },
+   sub(a: number, b: number) {
+     return a - b;

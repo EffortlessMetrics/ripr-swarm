@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript: an exact assertion no longer earns `exposed` when its expected side holds the same call of the changed function as its actual side (`const first = fee(1); expect(fee(1)).toBe(first)`), whether through a local, a module constant, a hook variable, a helper or `it.each` rows (#20322). Neither does one on a name whose nearest declaration holds a value the test wrote, such as a loop variable that hides the result (#20323). An expected side written with literals keeps its credit.
