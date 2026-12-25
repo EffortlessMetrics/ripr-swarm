@@ -234,7 +234,7 @@ fn agent_receipt_out_path_anchors_relative_out_at_root() -> Result<(), String> {
     let cwd = std::env::current_dir()
         .map_err(|err| format!("read test working directory failed: {err}"))?;
     let absolute_root = cwd.join("receipt-anchor-root");
-    let anchored = resolve_agent_receipt_out_path(
+    let anchored = resolve_agent_document_out_path(
         &absolute_root,
         Path::new("target/ripr/reports/agent-receipt.json"),
     )?;
@@ -246,7 +246,7 @@ fn agent_receipt_out_path_anchors_relative_out_at_root() -> Result<(), String> {
         ));
     }
     let absolute_out = cwd.join("elsewhere").join("receipt.json");
-    let passthrough = resolve_agent_receipt_out_path(&absolute_root, &absolute_out)?;
+    let passthrough = resolve_agent_document_out_path(&absolute_root, &absolute_out)?;
     if passthrough != absolute_out {
         return Err(format!(
             "absolute --out must pass through: {}",
@@ -254,7 +254,7 @@ fn agent_receipt_out_path_anchors_relative_out_at_root() -> Result<(), String> {
         ));
     }
     let relative_root = Path::new("some-checkout");
-    let anchored_relative = resolve_agent_receipt_out_path(relative_root, Path::new("out.json"))?;
+    let anchored_relative = resolve_agent_document_out_path(relative_root, Path::new("out.json"))?;
     let expected_relative = cwd.join(relative_root).join("out.json");
     if anchored_relative != expected_relative {
         return Err(format!(
