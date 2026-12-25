@@ -28,6 +28,9 @@ use oxc_parser::Parser;
 use oxc_span::GetSpan;
 use std::collections::HashMap;
 
+/// Calls that load a module by its path.
+const LOADERS: [&str; 3] = ["require", "requireActual", "importActual"];
+
 /// The changed line and what the diff changed around it.
 pub(super) struct ChangedAt<'a> {
     pub(super) line: usize,
@@ -244,6 +247,9 @@ impl<'a> Visit<'a> for Mentions<'_> {
             }
             _ => None,
         };
+        // `jest.requireActual("./checkout").half()` may run the owner from a
+        // file ripr does not hold.
+        self.unread |= name.is_some_and(|name| LOADERS.contains(&name));
         if name.is_some_and(|name| self.is_owner(name)) {
             self.called += 1;
             let arguments = self.arguments(call);
@@ -257,6 +263,10 @@ impl<'a> Visit<'a> for Mentions<'_> {
         if test.is_some() {
             self.tests.pop();
         }
+    }
+
+    fn visit_import_expression(&mut self, _: &ImportExpression<'a>) {
+        self.unread = true;
     }
 
     fn visit_identifier_reference(&mut self, name: &IdentifierReference<'a>) {

@@ -4083,8 +4083,9 @@ line. The finding reads `weakly_exposed` when all of these hold:
   of its owner calls, on any receiver, with literal arguments that keep the
   line from running. A test without an exact assertion earns no such credit and
   is not asked;
-- its file names the owner only in calls inside tests, and no string of the file
-  spells the owner's name (`vi.spyOn(menu, "add")`);
+- its file names the owner only in calls inside tests, no string of the file
+  spells the owner's name (`vi.spyOn(menu, "add")`), and the file loads no
+  module by a call (`require(..)`, `jest.requireActual(..)`, `import(..)`);
 - no other code outside the test files names the owner, since that code may
   call it with other arguments.
 

@@ -206,6 +206,13 @@ fn a_line_an_exact_test_may_reach_keeps_its_credit() -> Result<(), String> {
                 ),
             ),
             (
+                "the test loads a module by a call",
+                &LABELLED,
+                menu(
+                    "  menu.add(false);\n  require(\"./setup\").open(menu);\n  const found = find(menu, \"help\");\n  expect(found).toBe(null);\n",
+                ),
+            ),
+            (
                 "another function runs the line",
                 &LABELLED_FOR_ANOTHER,
                 menu(
