@@ -66,6 +66,29 @@ impl ShadowAuthority<'_> {
         }
     }
 
+    /// [`Self::body_shadows_callee_at_line`] for a caller that knows only the
+    /// call's line and must not credit a shadowed call: a `let` that ends on
+    /// the call's own line counts too, because the call may follow it
+    /// (`let f = |a| a; f(1)`). A call in that `let`'s initializer loses
+    /// credit with it.
+    pub(crate) fn body_may_shadow_callee_on_line(
+        self,
+        masked_body: &str,
+        callee: &str,
+        body_line: usize,
+    ) -> bool {
+        self.body_shadows_callee_at_line(masked_body, callee, body_line)
+            || match self {
+                Self::LexicalMaskedBody => test_body_let_shadow_line(masked_body, callee)
+                    .is_some_and(|shadow_after| {
+                        let_end_line(masked_body, shadow_after) <= body_line
+                    }),
+                Self::ParserBodyFacts { let_bindings, .. } => let_bindings
+                    .iter()
+                    .any(|binding| binding.name == callee && binding.line <= body_line),
+            }
+    }
+
     /// Combined defeat for one call site with a known byte offset in the
     /// stored body text.
     pub(crate) fn body_shadows_call_at(
@@ -414,11 +437,16 @@ pub(crate) fn body_shadows_callee_at_line(body: &str, callee: &str, body_line: u
     let Some(shadow_after) = test_body_let_shadow_line(body, callee) else {
         return false;
     };
-    let semicolon_line = body[..shadow_after.saturating_sub(1)]
+    body_line > let_end_line(body, shadow_after)
+}
+
+/// The line of the `;` that ends the `let` whose shadow starts at
+/// `shadow_after`.
+fn let_end_line(body: &str, shadow_after: usize) -> usize {
+    body[..shadow_after.saturating_sub(1)]
         .bytes()
         .filter(|byte| *byte == b'\n')
-        .count();
-    body_line > semicolon_line
+        .count()
 }
 
 /// Binding patterns inside one match arm, after the `if` guard is removed.

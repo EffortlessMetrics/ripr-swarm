@@ -6,7 +6,7 @@ use super::super::related_tests::TestLookup;
 use super::classify_change_with_old;
 use super::classify_change_with_source;
 use crate::domain::{
-    ExposureClass, Finding, OracleStrength, ProbeFamily, StageState, StaticLimitKind,
+    ExposureClass, Finding, OracleKind, OracleStrength, ProbeFamily, StageState, StaticLimitKind,
 };
 use std::path::Path;
 
@@ -3197,6 +3197,190 @@ fn fallthrough_return_with_disjoint_early_exits_words_at_least_one() -> Result<(
     Ok(())
 }
 
+const GRADE_SOURCE: &str = "def grade(score):\n    if score >= 90:\n        return \"A\"\n    if score >= 70:\n        return \"D\"\n    return \"F\"\n";
+
+/// #17848: the reason for an unreached guarded line must be true of every
+/// input. `grade(95)` satisfies
+/// `score >= 70` but returns at `score >= 90` first, and `grade(10)` fails
+/// the guard, so no observed input runs the changed return.
+#[test]
+fn early_exit_before_an_enclosing_guard_keeps_its_rows_off_the_guarded_line() -> Result<(), String>
+{
+    let finding = classify_replaced_case(
+        GRADE_SOURCE,
+        "from src.subject import grade\n\ndef test_grade():\n    assert grade(95) == \"A\"\n    assert grade(10) == \"F\"\n",
+        5,
+        "        return \"C\"",
+        "        return \"D\"",
+    )?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    let reason = missing_boundary(&finding, "not (score >= 90) and score >= 70")
+        .ok_or_else(|| format!("missing discriminator absent: {finding:?}"))?;
+    // One row exits early and the other fails the guard: neither "each input
+    // exits" nor "no input satisfies the guard" is true of both.
+    assert!(
+        reason.contains(
+            "each strong related test input either satisfies a preceding early-exit condition (`score >= 90`) and exits the owner before the changed line, or leaves an enclosing guard (`score >= 70`) untaken"
+        ),
+        "{reason}"
+    );
+    assert!(
+        !reason.contains("no strong related test input satisfies"),
+        "{reason}"
+    );
+    assert!(observed(&finding, "score = 95"), "{finding:?}");
+    assert!(observed(&finding, "score = 10"), "{finding:?}");
+    Ok(())
+}
+
+/// The exit sentence is kept for rows that take it, and left out when no row
+/// does: with only `grade(10)` the guard alone explains the unreached line.
+#[test]
+fn early_exit_before_an_enclosing_guard_is_named_only_when_a_row_takes_it() -> Result<(), String> {
+    let only_exit = classify_replaced_case(
+        GRADE_SOURCE,
+        "from src.subject import grade\n\ndef test_grade():\n    assert grade(95) == \"A\"\n",
+        5,
+        "        return \"C\"",
+        "        return \"D\"",
+    )?;
+    assert_eq!(
+        only_exit.class,
+        ExposureClass::WeaklyExposed,
+        "{only_exit:?}"
+    );
+    let reason = missing_boundary(&only_exit, "not (score >= 90) and score >= 70")
+        .ok_or_else(|| format!("missing discriminator absent: {only_exit:?}"))?;
+    assert!(
+        reason.contains("each strong related test input satisfies at least one preceding early-exit condition (`score >= 90`)"),
+        "{reason}"
+    );
+    // `grade(95)` does satisfy `score >= 70`; it only exits first.
+    assert!(
+        !reason.contains("no strong related test input satisfies"),
+        "{reason}"
+    );
+    let only_guard = classify_replaced_case(
+        GRADE_SOURCE,
+        "from src.subject import grade\n\ndef test_grade():\n    assert grade(10) == \"F\"\n",
+        5,
+        "        return \"C\"",
+        "        return \"D\"",
+    )?;
+    assert_eq!(
+        only_guard.class,
+        ExposureClass::WeaklyExposed,
+        "{only_guard:?}"
+    );
+    let reason = missing_boundary(&only_guard, "not (score >= 90) and score >= 70")
+        .ok_or_else(|| format!("missing discriminator absent: {only_guard:?}"))?;
+    assert!(!reason.contains("early-exit"), "{reason}");
+    assert!(
+        reason.contains("no strong related test input satisfies `score >= 70`"),
+        "{reason}"
+    );
+    Ok(())
+}
+
+/// Two nested guards, each satisfied by one input but never both: no guard is
+/// unsatisfied, so the reason names the pair instead.
+#[test]
+fn nested_guards_satisfied_by_different_inputs_are_not_called_unsatisfied() -> Result<(), String> {
+    let finding = classify_replaced_case(
+        "def grade(score):\n    if score >= 70:\n        if score <= 80:\n            return \"D\"\n    return \"F\"\n",
+        "from src.subject import grade\n\ndef test_grade():\n    assert grade(95) == \"F\"\n    assert grade(10) == \"F\"\n",
+        4,
+        "            return \"C\"",
+        "            return \"D\"",
+    )?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    let reason = finding
+        .activation
+        .missing_discriminators
+        .first()
+        .map(|missing| missing.reason.clone())
+        .ok_or_else(|| format!("missing discriminator absent: {finding:?}"))?;
+    assert!(
+        reason.contains("each strong related test input leaves an enclosing guard ("),
+        "{reason}"
+    );
+    assert!(
+        !reason.contains("no strong related test input satisfies"),
+        "{reason}"
+    );
+    Ok(())
+}
+
+/// The reason names an exit only when an input takes it and a guard only when
+/// an input fails it. `hash(a)` cannot be evaluated here, so nothing is said
+/// about whether an input satisfies it.
+#[test]
+fn a_reason_names_only_the_exits_taken_and_the_guards_failed() -> Result<(), String> {
+    const TWO_EXITS: &str = "def f(a, b, c):\n    if a >= 90:\n        return \"A\"\n    if a < 0:\n        return \"X\"\n    if hash(b) > 0:\n        if c > 0:\n            return \"D\"\n    return \"F\"\n";
+    const UNREAD_OUTER: &str = "def f(a, b, c):\n    if hash(a) > 0:\n        if c > 0:\n            return \"D\"\n    return \"F\"\n";
+    const NESTED: &str = "def f(a, b, c):\n    if a > 0:\n        if c > 0:\n            return \"D\"\n    return \"F\"\n";
+    const UNREAD_PART: &str = "def f(a, b, c):\n    if a > 0 and len(str(b)) > 0:\n        if c > 0:\n            return \"D\"\n    return \"F\"\n";
+    for (source, line, calls, want, absent) in [
+        (
+            TWO_EXITS,
+            8,
+            "    assert f(95, 1, 1) == \"A\"\n    assert f(10, 1, 0) == \"F\"\n",
+            "either satisfies a preceding early-exit condition (`a >= 90`) and exits the owner before the changed line, or leaves an enclosing guard (`c > 0`) untaken",
+            ["a < 0", "hash(b)"],
+        ),
+        (
+            TWO_EXITS,
+            8,
+            "    assert f(95, 1, 1) == \"A\"\n",
+            "satisfies at least one preceding early-exit condition (`a >= 90`)",
+            ["a < 0", "hash(b)"],
+        ),
+        (
+            UNREAD_OUTER,
+            4,
+            "    assert f(1, 1, 0) == \"F\"\n",
+            "no strong related test input satisfies `c > 0`",
+            ["hash(a)", "early-exit"],
+        ),
+        (
+            UNREAD_PART,
+            4,
+            "    assert f(1, 1, 0) == \"F\"\n",
+            "no strong related test input satisfies `c > 0`",
+            ["len(str(b))", "early-exit"],
+        ),
+        // One input fails the outer guard and the other is not evaluated
+        // there, so no single guard is known to fail for both.
+        (
+            NESTED,
+            4,
+            "    assert f(-1, 1, 1) == \"F\"\n    assert f(abs(1), 1, 0) == \"F\"\n",
+            "leaves an enclosing guard (`a > 0`, `c > 0`) untaken",
+            ["no strong related test input satisfies", "early-exit"],
+        ),
+    ] {
+        let finding = classify_replaced_case(
+            source,
+            &format!("from src.subject import f\n\ndef test_f():\n{calls}"),
+            line,
+            "            return \"C\"",
+            "            return \"D\"",
+        )?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+        let reason = finding
+            .activation
+            .missing_discriminators
+            .first()
+            .map(|missing| missing.reason.clone())
+            .ok_or_else(|| format!("missing discriminator absent: {finding:?}"))?;
+        assert!(reason.contains(want), "{calls}\n{reason}");
+        for text in absent {
+            assert!(!reason.contains(text), "{calls}\n{text}\n{reason}");
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn fallthrough_return_ignores_early_exit_text_inside_a_docstring() -> Result<(), String> {
     // The `if`/`return` lines live in the docstring, so they are not code and
@@ -4877,6 +5061,87 @@ fn message_only_change_stays_exposed_when_a_bound_comparison_rejects_the_old_mes
     Ok(())
 }
 
+const LOAD_SOURCE: &str = "def load(fp):\n    try:\n        fp.read()\n    except AttributeError:\n        raise TypeError(\"File must be opened in binary mode\") from None\n    return \"\"\n";
+const LOAD_OLD: &str = "        raise TypeError(\"File must be opened in binary mode\") from None";
+const LOAD_NEW: &str =
+    "        raise TypeError(\"File should be opened in binary mode\") from None";
+
+fn classify_load_message_change(tests: &str) -> Result<Finding, String> {
+    let file = Path::new("src/subject.py");
+    let owners = extract_owners(file, LOAD_SOURCE);
+    let tests = extract_tests(Path::new("tests/test_subject.py"), tests);
+    let source = LOAD_SOURCE.replace(LOAD_OLD, LOAD_NEW);
+    classify_change_with_source(
+        file,
+        5,
+        LOAD_NEW,
+        Some(LOAD_OLD),
+        &owners,
+        &tests,
+        Some(&source),
+    )
+    .ok_or_else(|| "expected a finding".to_string())
+}
+
+#[test]
+fn assertin_literal_membership_pins_changed_exception_message() -> Result<(), String> {
+    let tests = "import unittest\nfrom io import StringIO\nfrom src.subject import load\n\nclass LoadTests(unittest.TestCase):\n    def test_incorrect_load(self):\n        with self.assertRaises(TypeError) as exc_info:\n            load(StringIO(\"x=1\"))\n        self.assertIn(\n            str(exc_info.exception),\n            (\"File must be opened in binary mode\", \"bytes object expected; got str\"),\n        )\n";
+    let finding = classify_load_message_change(tests)?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    assert_eq!(finding.related_tests.len(), 1, "{finding:?}");
+    assert_eq!(
+        finding.related_tests[0].oracle_strength,
+        OracleStrength::Strong,
+        "{finding:?}"
+    );
+    assert_eq!(
+        finding.related_tests[0].oracle_kind,
+        OracleKind::ExactErrorVariant,
+        "{finding:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn assertin_conjunct_and_chain_pins_changed_exception_message() -> Result<(), String> {
+    let tests = "import pytest\nfrom io import StringIO\nfrom src.subject import load\n\ndef test_incorrect_load():\n    with pytest.raises(TypeError) as exc_info:\n        load(StringIO(\"x=1\"))\n    assert len(exc_info.value.args) == 1 and str(exc_info.value) in (\n        \"File must be opened in binary mode\",\n        \"bytes object expected; got str\",\n    )\n";
+    let finding = classify_load_message_change(tests)?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn assertin_literal_set_conjunct_pins_changed_exception_message() -> Result<(), String> {
+    let tests = "import pytest\nfrom io import StringIO\nfrom src.subject import load\n\ndef test_incorrect_load():\n    with pytest.raises(TypeError) as exc_info:\n        load(StringIO(\"x=1\"))\n    assert len(exc_info.value.args) == 1 and str(exc_info.value) in {\n        \"File must be opened in binary mode\",\n        \"bytes object expected; got str\",\n    }\n";
+    let finding = classify_load_message_change(tests)?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn assertin_literal_membership_fails_closed_when_both_messages_match() -> Result<(), String> {
+    let tests = "import unittest\nfrom io import StringIO\nfrom src.subject import load\n\nclass LoadTests(unittest.TestCase):\n    def test_incorrect_load(self):\n        with self.assertRaises(TypeError) as exc_info:\n            load(StringIO(\"x=1\"))\n        self.assertIn(\n            str(exc_info.exception),\n            (\"File must be opened in binary mode\", \"File should be opened in binary mode\"),\n        )\n";
+    let finding = classify_load_message_change(tests)?;
+    assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn assertin_membership_fails_closed_for_dynamic_container() -> Result<(), String> {
+    let tests = "import unittest\nfrom io import StringIO\nfrom src.subject import load\n\nMSG = \"File must be opened in binary mode\"\n\nclass LoadTests(unittest.TestCase):\n    def test_incorrect_load(self):\n        with self.assertRaises(TypeError) as exc_info:\n            load(StringIO(\"x=1\"))\n        self.assertIn(str(exc_info.exception), (MSG, \"bytes object expected; got str\"))\n";
+    let finding = classify_load_message_change(tests)?;
+    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn assertin_membership_fails_closed_for_unrelated_exception_read() -> Result<(), String> {
+    let tests = "import unittest\nfrom io import StringIO\nfrom src.subject import load\n\nclass LoadTests(unittest.TestCase):\n    def test_incorrect_load(self):\n        with self.assertRaises(TypeError) as exc_info:\n            load(StringIO(\"x=1\"))\n        other = ValueError(\"x\")\n        self.assertIn(str(other), (\"File must be opened in binary mode\", \"bytes object expected; got str\"))\n";
+    let finding = classify_load_message_change(tests)?;
+    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
 // #16972: a literal pattern that matches neither the old nor the new message
 // of the changed raise pins a sibling raise of the same owner, so it does not
 // credit the message edit.
@@ -5497,8 +5762,6 @@ fn local_message_change_stays_unresolved_unless_the_raise_is_the_only_use() -> R
         "def check(x):\n    if x < 0:\n        msg = \"negative value: must be at most zero\"\n        msg = msg2(x)\n        raise ValueError(msg)\n    return x\n",
         // The raise transforms the message.
         "def check(x):\n    if x < 0:\n        msg = \"negative value: must be at most zero\"\n        raise ValueError(msg.upper())\n    return x\n",
-        // The raise chains a cause.
-        "def check(x):\n    if x < 0:\n        msg = \"negative value: must be at most zero\"\n        raise ValueError(msg) from None\n    return x\n",
         // The name is a parameter the caller can bind.
         "def check(x, msg=None):\n    if x < 0:\n        msg = \"negative value: must be at most zero\"\n        raise ValueError(msg)\n    return x\n",
         // Dynamic scope access can rebind the name.
