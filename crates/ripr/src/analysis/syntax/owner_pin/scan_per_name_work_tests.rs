@@ -153,7 +153,7 @@ fn a_file_without_binding_sites_is_scanned_once_for_all_names() {
 /// The premise of the skip above: a per-name scan finds nothing where the
 /// scan for all names finds nothing.
 #[test]
-fn a_per_name_scan_finds_nothing_where_the_scan_for_all_names_does() {
+fn a_per_name_scan_finds_nothing_where_the_scan_for_all_names_does() -> Result<(), &'static str> {
     let names = ["assert_eq", "assert", "vec", "info", "json", "anyhow"];
     let mut empty = 0;
     for source in [
@@ -182,17 +182,24 @@ fn a_per_name_scan_finds_nothing_where_the_scan_for_all_names_does() {
         "proptest! { fn p(x in 0..1) { assert_eq!(x, x); } }",
     ] {
         let source = format!("{source}\n#[test]\nfn t() {{ assert_eq!(1, 1); assert!(true); }}\n");
+        let file = parse_clean_source_file(&source)
+            .ok_or("the source parses")?
+            .tree();
+        // As production scans: the other names keep their standard meaning.
         let scan = |trusted: &[&str]| {
-            macro_binding_ambiguity_sets(
+            macro_binding_sites_in_tree(
                 &source,
                 &BTreeSet::new(),
-                trusted,
+                &ScanNames {
+                    trusted,
+                    known: &names,
+                    known_bound: &BoundNames::default(),
+                },
                 &BTreeSet::new(),
                 &|_, _| false,
                 &|_| false,
-                None,
+                &BindingFreeFileIndex::collect(file.syntax()),
             )
-            .0
         };
         if !scan(&names).is_empty() {
             continue;
@@ -203,6 +210,7 @@ fn a_per_name_scan_finds_nothing_where_the_scan_for_all_names_does() {
         }
     }
     assert!(empty >= 4, "{empty} sources without a site");
+    Ok(())
 }
 
 /// The narrowed lookup agrees with normalizing every package name.
