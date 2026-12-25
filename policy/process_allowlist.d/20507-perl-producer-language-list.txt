@@ -1,0 +1,2 @@
+crates/ripr/tests/config_perl_producer_language_list.rs|Command::new|1|cli-tests|Runs the built ripr binary (CARGO_BIN_EXE_ripr) as `check --diff --json` on a copy of the sample project under the temp dir, with a stand-in exporter script on PATH that only touches a marker file, to pin when the managed Perl producer is run. No network or repository mutation; bounded by `.output()`.
+crates/ripr/tests/config_perl_producer_language_list.rs|use std::process::Command|1|cli-tests|Import for the exact-binary spawn site described above.
