@@ -3187,6 +3187,141 @@ mod tests {
         Ok(())
     }
 
+    /// #19956: under the frozen docs qualification inventory, a cohort that
+    /// changes `docs/CLI_REFERENCE.md` (a path that selects the contract tests
+    /// in an ordinary local run) records the docs-route skip row and runs no
+    /// `cargo test`; an earlier failure there does not list the tests as
+    /// unrun. The inventory is read from the environment, so each case runs
+    /// the composition in a child of this test binary.
+    #[test]
+    fn docs_cohort_skips_the_ripr_contract_tests_and_never_lists_them_as_unrun()
+    -> Result<(), String> {
+        const CHILD_ROOT: &str = "RIPR_TEST_DOCS_COHORT_CONTRACT_ROOT";
+        const CHILD_POLICY: &str = "RIPR_TEST_DOCS_COHORT_CONTRACT_POLICY";
+        const OBSERVED: &str = "docs cohort contract-test rows observed";
+        const NAME: &str =
+            "docs_cohort_skips_the_ripr_contract_tests_and_never_lists_them_as_unrun";
+        if let Some(root) = std::env::var_os(CHILD_ROOT) {
+            let root = PathBuf::from(root);
+            let policy_fails = std::env::var(CHILD_POLICY).as_deref() == Ok("fail");
+            let mut cargo_calls = Vec::new();
+            let result = run_composition_in(
+                root.clone(),
+                false,
+                &mut |_, _| {
+                    if policy_fails {
+                        Err("fixture policy failure".to_string())
+                    } else {
+                        Ok(())
+                    }
+                },
+                &mut |program, args| {
+                    if program == "cargo" {
+                        cargo_calls.push(args.to_vec());
+                        // Stand in for Cargo without compiling the fixture.
+                        return run_status("git", &["--version".to_string()]);
+                    }
+                    run_status(program, args)
+                },
+            );
+            require(
+                result.is_err() == policy_fails,
+                format!("policy_fails={policy_fails}: result {result:?}"),
+            )?;
+            require(
+                !cargo_calls
+                    .iter()
+                    .any(|args| is_cargo("cargo", args, "test")),
+                format!("docs cohort ran cargo test: {cargo_calls:?}"),
+            )?;
+            let report = fs::read_to_string(root.join(REPORT_JSON))
+                .map_err(|error| format!("read report: {error}"))?;
+            let parsed: serde_json::Value =
+                serde_json::from_str(&report).map_err(|error| error.to_string())?;
+            require(
+                parsed
+                    .pointer("/qualification_scope/kind")
+                    .and_then(serde_json::Value::as_str)
+                    == Some("native_docs_cohort"),
+                format!("the run did not load the docs inventory: {report}"),
+            )?;
+            require(
+                ripr_contract_tests_trigger(
+                    &parsed
+                        .pointer("/change_set/changes")
+                        .and_then(serde_json::Value::as_array)
+                        .ok_or("change set missing")?
+                        .iter()
+                        .filter_map(|change| change.get("path")?.as_str().map(str::to_owned))
+                        .collect::<Vec<_>>(),
+                ) == Some("docs/CLI_REFERENCE.md"),
+                format!("the cohort does not select the contract tests: {report}"),
+            )?;
+            let skipped = parsed
+                .get("skipped")
+                .and_then(serde_json::Value::as_array)
+                .ok_or("skipped obligations missing")?
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .collect::<Vec<_>>();
+            require(
+                skipped.contains(&RIPR_CONTRACT_TESTS_DOCS_COHORT) != policy_fails
+                    && !skipped.contains(&RIPR_CONTRACT_TESTS_UNSELECTED)
+                    && !skipped.contains(&RIPR_CONTRACT_TESTS_NOT_RUN),
+                format!("policy_fails={policy_fails}: skipped rows {skipped:?}"),
+            )?;
+            println!("{OBSERVED}");
+            return Ok(());
+        }
+        let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+        for policy in ["pass", "fail"] {
+            let fixture = ripr_contract_fixture()?;
+            let base = fixture.git_text(&["rev-parse", "HEAD"])?;
+            fixture.write("docs/CLI_REFERENCE.md", "changed\n")?;
+            fixture.git(&["commit", "-q", "-am", "cohort"])?;
+            let head = fixture.git_text(&["rev-parse", "HEAD"])?;
+            let root = fs::canonicalize(&fixture.path).map_err(|error| error.to_string())?;
+            let scope = repo_policy::qualification_scope::capture(&root, &base, &base, &head)?;
+            // Outside the fixture: the inventory refuses untracked source.
+            let inventory = PathBuf::from(format!("{}.docs-scope.nul", root.display()));
+            fs::write(&inventory, scope.bytes()).map_err(|error| error.to_string())?;
+            let output = crate::run::capture_bytes_in_dir_with_timeout(
+                &executable,
+                &[NAME, "--nocapture"].map(str::to_string),
+                Path::new("."),
+                &[
+                    (CHILD_ROOT, &root.display().to_string()),
+                    (CHILD_POLICY, policy),
+                    (
+                        repo_policy::qualification_scope::FILE_ENV,
+                        &inventory.display().to_string(),
+                    ),
+                    ("RIPR_DOCS_PROTECTED_MAIN", &base),
+                    ("RIPR_DOCS_EVENT_BASE", &base),
+                    ("RIPR_DOCS_EVENT_HEAD", &head),
+                ],
+                &[],
+                std::time::Duration::from_secs(120),
+                "precommit docs cohort contract-test control",
+            );
+            match fs::remove_file(&inventory) {
+                Ok(()) | Err(_) => {}
+            }
+            let output = output?;
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            require(
+                !output.timed_out
+                    && output.status.is_some_and(|status| status.success())
+                    && stdout.contains(OBSERVED),
+                format!(
+                    "policy={policy}: child failed\n{stdout}\n{}",
+                    String::from_utf8_lossy(&output.stderr)
+                ),
+            )?;
+        }
+        Ok(())
+    }
+
     /// RIPR-SPEC-0280 Rule 9 (#14201): a package the local change set cannot
     /// reach is handed to the policy leg as unreached and disclosed; nothing
     /// is unreached for an incomplete change set, a workspace-wide control
