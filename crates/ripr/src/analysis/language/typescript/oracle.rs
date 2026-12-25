@@ -1,5 +1,6 @@
 //! Oracle analysis for the TypeScript preview adapter.
 
+use super::one_value_check::single_value_matcher;
 use super::*;
 
 mod unused_callback;

@@ -1,6 +1,6 @@
 //! A length pin cannot distinguish the value appended by a single push, and a
 //! check that cannot reach a value written to an argument does not see it.
-use super::single_value_guard::SingleValueReach;
+use super::one_value_check::SingleValueReach;
 use super::unseen_write::{Unseen, UnseenWrite};
 use super::*;
 use std::collections::HashMap;

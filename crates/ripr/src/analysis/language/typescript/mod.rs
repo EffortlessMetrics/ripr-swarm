@@ -137,11 +137,11 @@ mod fast_check;
 mod fast_check_tests;
 mod keyed_write;
 mod named_object_calls;
+mod one_value_check;
 mod passed_closure_guard;
 mod push_argument_guard;
 #[cfg(test)]
 mod signed_literal_boundary_input_tests;
-mod single_value_guard;
 mod spy_test_file_names;
 mod tap;
 mod unseen_write;

@@ -1308,7 +1308,7 @@ call keeps its plain truthiness reading, `smoke_only` / smoke.
   the reading they had. Such a check is withheld from a changed assignment on
   the way to the outcome, and from a changed `return` whose old and new
   expression give the tested literal input the same value
-  (`single_value_guard.rs`). Pinned by
+  (`one_value_check.rs`). Pinned by
   `crates/ripr/tests/typescript_single_value_check.rs`.
 - A keyed write (#21457): when the changed side-effect line is one call of
   `set`, `setItem`, `setAttribute`, `setHeader`, `append`, `delete`,
@@ -6349,7 +6349,7 @@ keys); do not take the next number.
   the `NON_LITERAL_LOAD` entry of `dynamic_load_specifiers` in
   `tests_extract.rs` widen `default_object_second_binding`.
 - #21212: `single_value_matcher` in
-  `crates/ripr/src/analysis/language/typescript/boolean_projection_guard.rs`,
+  `crates/ripr/src/analysis/language/typescript/one_value_check.rs`,
   asked by the Jest, AVA and chai assertion builders in `oracle.rs`.
 - #21457: `unseen_write.rs` and `keyed_write.rs` in
   `crates/ripr/src/analysis/language/typescript/`, asked by

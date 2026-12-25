@@ -10,8 +10,8 @@ tests = [
   "crates/ripr/tests/typescript_unseen_write.rs::a_check_that_may_reach_the_written_value_keeps_its_credit",
 ]
 code = [
-  "crates/ripr/src/analysis/language/typescript/boolean_projection_guard.rs::single_value_matcher",
-  "crates/ripr/src/analysis/language/typescript/single_value_guard.rs::SingleValueReach::is_missed_by",
+  "crates/ripr/src/analysis/language/typescript/one_value_check.rs::single_value_matcher",
+  "crates/ripr/src/analysis/language/typescript/one_value_check.rs::SingleValueReach::is_missed_by",
   "crates/ripr/src/analysis/language/typescript/keyed_write.rs::KeyedWrite::leaves_alone",
   "crates/ripr/src/analysis/language/typescript/unseen_write.rs::UnseenWrite::missed_by",
 ]

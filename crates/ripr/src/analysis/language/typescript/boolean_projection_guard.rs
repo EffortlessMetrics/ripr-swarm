@@ -58,53 +58,6 @@ pub(crate) fn demote_boolean_projection(
     }
 }
 
-/// The one value a matcher that takes no expected argument accepts: AVA
-/// `t.true(x)`, chai `assert.isTrue(x)` and `expect(x).to.be.true` pass only
-/// for the boolean `true` itself, and `toBeNull()` only for `null`, as
-/// `toBe(true)` and `toBe(null)` do. `None` for every other method, and for a
-/// boolean projection (`t.true(x > 0)`), a comparison or a combination of
-/// values, which stay the truthiness check they were.
-///
-/// The caller answers for the library: tape's `t.true` is an alias of `t.ok`
-/// and accepts any truthy value.
-pub(crate) fn single_value_matcher(method: &str, observed: Option<&str>) -> Option<&'static str> {
-    let expected = match method {
-        "true" | "isTrue" => "true",
-        "false" | "isFalse" => "false",
-        "null" | "isNull" | "toBeNull" => "null",
-        "undefined" | "isUndefined" | "toBeUndefined" => "undefined",
-        _ => return None,
-    };
-    let observed = observed?;
-    let masked = ts_mask_literals_and_comments(observed);
-    let code = strip_outer_parens(masked.trim());
-    (boolean_projection(observed).is_none() && !combines_values(code)).then_some(expected)
-}
-
-/// `true` when `code` compares or combines values at nesting depth zero
-/// (`get(x) === 1`, `a(x) || b(x)`): its boolean says little about any one of
-/// them.
-fn combines_values(code: &str) -> bool {
-    let bytes = code.as_bytes();
-    let mut depth = 0usize;
-    has_top_level_equality(code)
-        || bytes.iter().enumerate().any(|(index, byte)| {
-            match byte {
-                b'(' | b'[' | b'{' => depth += 1,
-                b')' | b']' | b'}' => depth = depth.saturating_sub(1),
-                _ => {}
-            }
-            let next = bytes.get(index + 1);
-            depth == 0
-                && match byte {
-                    b'&' | b'|' => next == Some(byte),
-                    // `a?.b` reads one value; `a ?? b` and `a ? b : c` pick one.
-                    b'?' => next != Some(&b'.'),
-                    _ => false,
-                }
-        })
-}
-
 fn boolean_projection(observed: &str) -> Option<Projection> {
     let masked = ts_mask_literals_and_comments(observed);
     let code = strip_outer_parens(masked.trim());
