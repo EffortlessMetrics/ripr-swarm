@@ -2605,18 +2605,21 @@ fn python_no_repair_card_reason_and_step(finding: &Finding) -> (String, &'static
             reason,
             crate::output::gap_vocabulary::INSPECT_BOUNDARY_INPUTS,
         )
-    } else if let Some(scope_reason) = repo_scope_no_repair_reason(finding) {
-        // #5531: the typed repo scope, not placement, is why no card exists.
-        (scope_reason, "add or strengthen a test by hand")
-    } else if let Some(test) = uncredited_boundary_test(&finding.evidence) {
-        uncredited_boundary_reason_and_step(&test)
-    } else if crate::output::gap_vocabulary::reached_only_through_helpers(&finding.missing) {
+    } else if crate::output::gap_vocabulary::reached_only_through_helpers(&finding.missing)
+        && repo_scope_no_repair_reason(finding).is_none()
+        && uncredited_boundary_test(&finding.evidence).is_none()
+    {
         // #20570: the tests that reach this code may already notice the
         // change; ripr just does not follow the chain to their assertions.
         (
             crate::output::gap_vocabulary::HELPER_ONLY_REASON.to_string(),
             crate::output::gap_vocabulary::CHECK_EXISTING_TESTS_FIRST,
         )
+    } else if let Some(scope_reason) = repo_scope_no_repair_reason(finding) {
+        // #5531: the typed repo scope, not placement, is why no card exists.
+        (scope_reason, "add or strengthen a test by hand")
+    } else if let Some(test) = uncredited_boundary_test(&finding.evidence) {
+        uncredited_boundary_reason_and_step(&test)
     } else if finding.activation.missing_discriminators.is_empty() {
         // #11103: the boundary decline already names the equality in the
         // Missing check but cannot bind one operand to a test input, so no
