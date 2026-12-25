@@ -5,7 +5,9 @@ mod boundary_numeric_kind_tests;
 mod changed_constant;
 
 use super::inline_new_receiver::{INLINE_NEW_RECEIVER, rewrite_inline_new_receivers};
-use super::local_constant::{BodyConstant, test_body_integer_constant, test_file_integer_constant};
+use super::local_constant::{
+    BodyConstant, test_body_integer_constant, test_body_string_constant, test_file_integer_constant,
+};
 use super::whole_owner_value::{observed_without_comments, whole_owner_call};
 use super::*;
 use changed_constant::{
@@ -5773,6 +5775,13 @@ pub(crate) fn ts_predicate_boundary_row_activation(
                 alias_map,
                 workspace_root,
             );
+            // #20342: `const longest = '1'.repeat(100); parse(longest)` reaches
+            // a length boundary as the string itself does.
+            let arguments = if left.ends_with(".length") || right.ends_with(".length") {
+                substitute_string_arguments(arguments, candidate.test)
+            } else {
+                arguments
+            };
             let witnessed = if let Some(operand) = left.strip_prefix("typeof ") {
                 // #11196: a `typeof <param> == "<kind>"` guard is witnessed by
                 // an input of that kind, never by the kind's name as a string.
@@ -7490,6 +7499,18 @@ pub(crate) fn substitute_constant_arguments(
                 return value;
             }
             argument
+        })
+        .collect()
+}
+
+/// Each bare-name argument the test's own callback binds once to a string
+/// built only from literals, as its initializer spells it (#20342).
+fn substitute_string_arguments(arguments: Vec<String>, test: &TypeScriptTest) -> Vec<String> {
+    arguments
+        .into_iter()
+        .map(|argument| {
+            test_body_string_constant(&test.file, &test.body_text, argument.trim())
+                .unwrap_or(argument)
         })
         .collect()
 }
@@ -9812,8 +9833,9 @@ fn boundary_literal_reaches_read_argument(
     })
 }
 
-/// A plain string carries its JavaScript length in UTF-16 code units. Count
-/// only a whole, unescaped literal at the receiver's own position (#11137).
+/// A string built only from literals carries its JavaScript length in UTF-16
+/// code units: a quoted literal, `'1'.repeat(100)`, a template or a `+` of
+/// such strings, at the receiver's own position (#11137, #20342).
 fn argument_pins_length(
     owner: &TypeScriptOwner,
     base: &str,
@@ -9827,11 +9849,12 @@ fn argument_pins_length(
     {
         return body.trim().is_empty() && numeric_literal_value(literal).as_deref() == Some("0");
     }
-    quoted_plain_string(value)
-        && !value.contains(['\r', '\n'])
-        && super::boundary_input::integer_literal(literal)
-            .and_then(|length| usize::try_from(length).ok())
-            == Some(value[1..value.len() - 1].encode_utf16().count())
+    super::boundary_input::integer_literal(literal)
+        .and_then(|length| usize::try_from(length).ok())
+        .is_some_and(|length| {
+            super::string_argument::literal_string_value(value)
+                .is_some_and(|value| value.encode_utf16().count() == length)
+        })
         && owner.source_text.as_deref().is_some_and(|source| {
             // A later initializer can reassign an earlier parameter before
             // the body runs. A Unicode escape can hide a write from the
