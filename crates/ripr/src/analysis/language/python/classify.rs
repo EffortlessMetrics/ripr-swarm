@@ -1141,7 +1141,7 @@ fn classify_change_for_owner_inner<'a>(
     // #20314: a changed constructor argument that the returned class leaves
     // out of `==` is invisible to a whole-object comparison.
     let equality_blind = owner_source.is_some_and(|source| {
-        super::equality_blind::only_uncompared_arguments_changed(
+        super::sink_alignment::equality_blind::only_uncompared_arguments_changed(
             source,
             owner,
             line_text,

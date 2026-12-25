@@ -1090,7 +1090,7 @@ pub(super) fn oracle_is_pure_len_aggregate(oracle: &str, changed_literals: &str)
 #[derive(Clone, Copy, Debug, Default)]
 pub(in crate::analysis::language::python) struct ChangedLineFacts {
     /// The changed line returns an object whose changed fields its `==`
-    /// leaves out (#20314, [`super::equality_blind`]).
+    /// leaves out (#20314, [`equality_blind`]).
     pub(in crate::analysis::language::python) equality_blind: bool,
     /// Every strong related call provably enters the guards around the line
     /// (#9833), so a guarded write is read as run.
@@ -2150,7 +2150,7 @@ pub(super) fn sink_alignment_and_rows(
             )
             && !assertion_calls_stand_in(unit, owner)
             && !(equality_blind
-                && super::equality_blind::compares_whole_objects(
+                && equality_blind::compares_whole_objects(
                     &unit.text,
                     &coarse_owner_names(unit),
                     line_text,
@@ -2880,6 +2880,8 @@ fn dedent_python(source: &str) -> String {
         .collect::<Vec<_>>()
         .join("\n")
 }
+
+pub(super) mod equality_blind;
 
 #[cfg(test)]
 mod builtin_token_tests;

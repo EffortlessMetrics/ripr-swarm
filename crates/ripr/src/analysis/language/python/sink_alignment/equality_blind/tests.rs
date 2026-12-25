@@ -1,6 +1,6 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
-use super::super::classify::classify_change_with_source;
-use super::super::owners_tests::{extract_owners, extract_tests};
+use super::super::super::classify::classify_change_with_source;
+use super::super::super::owners_tests::{extract_owners, extract_tests};
 use crate::domain::ExposureClass;
 use std::path::Path;
 

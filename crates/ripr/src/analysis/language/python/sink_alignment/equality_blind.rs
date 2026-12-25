@@ -26,10 +26,12 @@
 //!
 //! Static evidence only: this compares source text, it does not run the test.
 
-use super::imported_call_operator::same_expression;
-use super::module_constants::{ModuleBindingFacts, visit_exprs_in_statements, visit_statements};
-use super::source_facts::parse_module_result;
-use super::{PythonOwner, expr_full_name};
+use super::super::imported_call_operator::same_expression;
+use super::super::module_constants::{
+    ModuleBindingFacts, visit_exprs_in_statements, visit_statements,
+};
+use super::super::source_facts::parse_module_result;
+use super::super::{PythonOwner, expr_full_name};
 use rustpython_parser::ast::{
     Alias, CmpOp, Constant, Expr, ExprCall, Mod, Operator, Stmt, StmtClassDef, StmtFunctionDef,
 };
@@ -50,7 +52,7 @@ const CONSTRUCTION_HOOKS: [&str; 7] = [
 
 /// Whether the changed line returns a construction in which only arguments
 /// that the class's equality leaves out changed.
-pub(super) fn only_uncompared_arguments_changed(
+pub(in crate::analysis::language::python) fn only_uncompared_arguments_changed(
     source: &str,
     owner: &PythonOwner,
     line_text: &str,

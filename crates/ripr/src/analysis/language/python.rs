@@ -380,7 +380,6 @@ mod discriminators;
 mod effect_alignment;
 #[cfg(test)]
 mod effect_order_tests;
-mod equality_blind;
 #[cfg(test)]
 mod exception_body_call_tests;
 mod exception_variant;

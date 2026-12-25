@@ -2,13 +2,13 @@
 [[extend]]
 id = "RIPR-SPEC-0238"
 tests = [
-  "crates/ripr/src/analysis/language/python/equality_blind/tests.rs::an_equality_that_leaves_the_changed_field_out_does_not_observe_it",
-  "crates/ripr/src/analysis/language/python/equality_blind/tests.rs::a_read_of_the_field_itself_keeps_the_credit",
-  "crates/ripr/src/analysis/language/python/equality_blind/tests.rs::an_equality_that_may_see_the_field_keeps_the_credit",
-  "crates/ripr/src/analysis/language/python/equality_blind/tests.rs::an_argument_that_may_raise_or_is_compared_keeps_the_credit",
+  "crates/ripr/src/analysis/language/python/sink_alignment/equality_blind/tests.rs::an_equality_that_leaves_the_changed_field_out_does_not_observe_it",
+  "crates/ripr/src/analysis/language/python/sink_alignment/equality_blind/tests.rs::a_read_of_the_field_itself_keeps_the_credit",
+  "crates/ripr/src/analysis/language/python/sink_alignment/equality_blind/tests.rs::an_equality_that_may_see_the_field_keeps_the_credit",
+  "crates/ripr/src/analysis/language/python/sink_alignment/equality_blind/tests.rs::an_argument_that_may_raise_or_is_compared_keeps_the_credit",
 ]
 code = [
-  "crates/ripr/src/analysis/language/python/equality_blind.rs",
+  "crates/ripr/src/analysis/language/python/sink_alignment/equality_blind.rs",
 ]
 fixtures = [
   "fixtures/python_equality_leaves_changed_field_out",
