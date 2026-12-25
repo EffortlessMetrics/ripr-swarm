@@ -206,6 +206,12 @@ subset:
   test ripr reads as `strong`/`medium` on another finding of the same
   changed function in this run.
   No related test bound to it may assert only weakly (`weak` or `smoke`).
+  That exact test must be one this diff adds (#20302): its first line is an
+  added line. Exact tests that were there before the change leave the
+  finding listed as an `unconfirmed_gaps=` row under an `open=` line that
+  asks for one test of the changed line, with `verify=refused`; write that
+  test and run VERIFY again. A changed line another finding already reads
+  `exposed` on needs no added test.
   The loop may end in DONE; report the `limits=` as unproven, not as
   exposed. Any gap, `no_static_path`, weak or smoke-only related test, test
   without an exact assertion, preview finding or suppressed unexposed
