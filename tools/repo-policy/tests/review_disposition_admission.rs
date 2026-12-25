@@ -497,7 +497,7 @@ fn issue_8157_narrative_false_positive_controls() -> Result<(), String> {
 fn issue_14355_negated_change_phrase_is_not_a_blocker() -> Result<(), String> {
     let head = "a".repeat(40);
     let at = "2026-11-11T11:00:28Z";
-    let cases: [(&str, bool); 67] = [
+    let cases: [(&str, bool); 74] = [
         // The strip-exercising control: this admits only because the strip ran.
         ("REVIEW_READY\nResolved with no code change needed.", true),
         (
@@ -533,6 +533,23 @@ fn issue_14355_negated_change_phrase_is_not_a_blocker() -> Result<(), String> {
         ("REVIEW_READY\nA change is needed.", false),
         ("REVIEW_READY\nChanges required.", false),
         ("REVIEW_READY\nRepairs required.", false),
+        // #16193: a subject word from the widened closed set is still filler.
+        (
+            "REVIEW_READY\nThe key is the same, so no cache version change is needed.",
+            true,
+        ),
+        ("REVIEW_READY\nNo test changes needed.", true),
+        ("REVIEW_READY\nNo schema change is required.", true),
+        ("REVIEW_READY\nCache version change is needed.", false),
+        (
+            "REVIEW_READY\nNo cache version change needed. The build is red.",
+            false,
+        ),
+        ("REVIEW_READY\nNo findings and schema change needed.", false),
+        (
+            "SOURCE_REVIEW_READY\nNo cache version change is needed. REPAIR_REQUIRED.",
+            false,
+        ),
         (
             "REVIEW_READY\nNo code change needed, but repairs required.",
             false,
@@ -2122,6 +2139,84 @@ fn pull_description_carrier_binds_the_exact_head_and_adds_no_authority() -> Resu
         &check_reviews(&negative_then_reply, &head)?,
         false,
         "negative then neutral reply without a description line",
+    )
+}
+
+/// #14755: a refusal written with the prefixed family (`SOURCE_REVIEW_NOT_READY`,
+/// `REVIEW_WITHDRAWN`, ...) is a stated disposition. Before the fix such a body
+/// matched no state token at the start of its line, read as neutral, and the
+/// description carrier admitted the head over it. A prose mention of the same
+/// token stays narration (#11566).
+#[test]
+fn issue_14755_prefixed_refusal_markers_veto_every_carrier() -> Result<(), String> {
+    let head = "a".repeat(40);
+    let line = format!("Source review: REVIEW_READY {head}");
+    let ready_pull = pull_object("MEMBER", "o/r", &head, &line);
+    let at = "2026-11-15T01:00:01Z";
+    let refusals = [
+        "SOURCE_REVIEW_NOT_READY",
+        "REVIEW_NOT_READY",
+        "SOURCE_REVIEW_WITHDRAWN",
+        "REVIEW_WITHDRAWN",
+        "SOURCE_REVIEW_SUPERSEDED",
+        "REVIEW_CHANGES_REQUESTED",
+        "source_review_not_ready",
+        "**SOURCE_REVIEW_NOT_READY**",
+        "- SOURCE_REVIEW_NOT_READY: the oracle reads the wrong field",
+        "Status: SOURCE_REVIEW_WITHDRAWN",
+    ];
+    for (index, body) in refusals.into_iter().enumerate() {
+        let alone = serde_json::json!([review("b", "COMMENTED", &head, at, body)]);
+        expect_outcome(
+            &check_reviews_with_pull(&alone, &ready_pull, &head, &format!("14755-{index}"))?,
+            false,
+            &format!("{body:?} over the description carrier"),
+        )?;
+        let with_ready = serde_json::json!([
+            review("a", "COMMENTED", &head, at, "SOURCE_REVIEW_READY"),
+            review("b", "COMMENTED", &head, at, body),
+        ]);
+        expect_outcome(
+            &check_reviews(&with_ready, &head)?,
+            false,
+            &format!("{body:?} beside another reviewer's ready marker"),
+        )?;
+        let after_ready = format!("SOURCE_REVIEW_READY\n\n{body}");
+        let retracted = serde_json::json!([review("a", "COMMENTED", &head, at, &after_ready)]);
+        expect_outcome(
+            &check_reviews(&retracted, &head)?,
+            false,
+            &format!("{body:?} on a later line of a ready body"),
+        )?;
+    }
+    // Controls: the description carrier still admits beside a neutral or
+    // narrating review, and a ready marker still admits alone.
+    for (index, body) in [
+        "Thanks, will look.",
+        "The earlier note quoted `SOURCE_REVIEW_NOT_READY` in passing.",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let reviews = serde_json::json!([review("b", "COMMENTED", &head, at, body)]);
+        expect_outcome(
+            &check_reviews_with_pull(
+                &reviews,
+                &ready_pull,
+                &head,
+                &format!("14755-control-{index}"),
+            )?,
+            true,
+            &format!("{body:?} beside the description carrier"),
+        )?;
+    }
+    expect_outcome(
+        &check_reviews(
+            &serde_json::json!([review("a", "COMMENTED", &head, at, "SOURCE_REVIEW_READY")]),
+            &head,
+        )?,
+        true,
+        "ready marker alone",
     )
 }
 
