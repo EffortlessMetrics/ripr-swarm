@@ -31,6 +31,11 @@ pub(super) struct Uses {
     pub(super) dropped: HashSet<u32>,
     /// Every call without a spread.
     pub(super) calls: Vec<Read>,
+    /// Every member read from a name, outermost first.
+    pub(super) members: Vec<(Range<u32>, Read)>,
+    /// Members a `delete` removes.
+    pub(super) deleted: HashSet<u32>,
+    pub(super) big_numbers: bool,
     holders: Vec<Holder>,
 }
 
@@ -222,6 +227,49 @@ impl JudgedFile {
         Some(owner_uses)
     }
 
+    /// [`Self::owner_uses`] for a changed member of an object. A read of a
+    /// member the edit does not reach tells nothing, whoever does it; a write
+    /// to one could make the edit show there.
+    pub(super) fn object_uses(
+        &self,
+        siblings: &SiblingMembers,
+        line_text: &str,
+    ) -> Option<Vec<(String, usize)>> {
+        let uses = &self.bindings.uses;
+        let canonical = self.canonical();
+        let may_fail = uses.big_numbers
+            || !only_returns_plain_operators(line_text)
+            || uses
+                .places
+                .iter()
+                .any(|(name, ..)| matches!(name.as_str(), "BigInt" | "Symbol"));
+        let mut owner_uses = Vec::new();
+        for (name, scope, at) in &uses.places {
+            let read = Read::Name(name.clone(), *scope);
+            if !canonical.is_owner(&read, &Vec::new()) && !self.names.receivers.contains(name) {
+                continue;
+            }
+            let sibling = uses.members.iter().find(|(place, read)| {
+                place.start == *at
+                    && canonical
+                        .owner_path(read)
+                        .is_some_and(|path| siblings.holds(&path))
+            });
+            let end = match sibling {
+                Some(_) if uses.deleted.contains(at) => return None,
+                Some((place, _)) => place.end as usize,
+                None if may_fail || !self.is_accounted(*at, true, &mut Vec::new()) => return None,
+                None => {
+                    let text = self.source.get(*at as usize..)?;
+                    *at as usize + text.find('(').unwrap_or(text.len())
+                }
+            };
+            let start = *at as usize;
+            owner_uses.push((self.source.get(start..end)?.to_string(), start));
+        }
+        Some(owner_uses)
+    }
+
     fn canonical(&self) -> Canonical<'_> {
         Canonical {
             file: &self.bindings,
@@ -306,4 +354,31 @@ impl JudgedFile {
             Read::Opaque => false,
         }
     }
+}
+
+/// `return a + b + 1;`: the line can neither fail nor make a later one fail.
+/// A call, a member, `in` and the like can.
+fn only_returns_plain_operators(line_text: &str) -> bool {
+    let text = ts_mask_literals_and_comments(line_text);
+    let Some(value) = text.trim().strip_prefix("return ") else {
+        return false;
+    };
+    let is_word = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '$');
+    let mut before = ' ';
+    for c in value.chars() {
+        let calls = c == '(' && (is_word(before) || before == ')');
+        let reads = c == '.' && !before.is_ascii_digit();
+        if calls || reads || !(is_word(c) || c == '.' || " ()+-*/%<>=!&|?:,;'\"".contains(c)) {
+            return false;
+        }
+        if c != ' ' {
+            before = c;
+        }
+    }
+    !value.split(|c: char| !is_word(c)).any(|word| {
+        matches!(
+            word,
+            "new" | "throw" | "await" | "yield" | "in" | "instanceof" | "delete" | "import"
+        )
+    })
 }
