@@ -206,14 +206,14 @@ fn write_workspace_delta(
         if revision_subtree_absent_at_revision(&git_root, revision, subtree)? {
             return empty_complete_snapshot(label);
         }
-        let tree = if subtree.is_empty() {
-            format!("{revision}^{{tree}}")
-        } else {
-            format!("{revision}:{subtree}")
-        };
+        // Materialize the whole revision, not only the selected member
+        // (#19196): a committed `ripr.toml` or workspace manifest above the
+        // member governs it in the checkout, and in the source-repository
+        // driver's worktree, so the snapshot must see it too.
+        let whole = format!("{revision}^{{tree}}");
         let oid = run_git_output_bytes(
             &git_root,
-            &["rev-parse", "--verify", "--end-of-options", &tree],
+            &["rev-parse", "--verify", "--end-of-options", &whole],
         )?;
         let tree_oid = std::str::from_utf8(&oid)
             .map_err(|err| format!("decode tree ID: {err}"))?
@@ -226,8 +226,21 @@ fn write_workspace_delta(
             Some(PR_EVIDENCE_GIT_DEADLINE),
         )
         .map_err(|err| format!("materialize {label} revision {revision}: {err}"))?;
+        // The materialized revision is the whole repository the snapshot may
+        // read (#19196). Without a `.git` entry, configuration discovery and
+        // Git walk on into the temporary directory's ancestors, so a
+        // `ripr.toml` or a repository above it would shape both snapshots.
+        // An empty `.git` file ends both walks here; pilot records the
+        // current change as unavailable, as it does outside a repository.
+        fs::write(tree.join(".git"), "")
+            .map_err(|err| format!("bound {label} snapshot tree: {err}"))?;
+        let selected_root = if subtree.is_empty() {
+            tree.clone()
+        } else {
+            tree.join(subtree)
+        };
         let output = tree.with_file_name("pilot-output");
-        pilot(&tree, &output).map_err(|err| format!("{label} snapshot failed: {err}; address the reported error and rerun `ripr pr-evidence --canonical-delta`"))?;
+        pilot(&selected_root, &output).map_err(|err| format!("{label} snapshot failed: {err}; address the reported error and rerun `ripr pr-evidence --canonical-delta`"))?;
         let exposure_path = output.join("repo-exposure.json");
         let text = fs::read_to_string(&exposure_path)
             .map_err(|err| format!("read {label} snapshot: {err}"))?;
