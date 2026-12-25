@@ -101,6 +101,7 @@ pub(crate) use policy_root::{
 mod portable_consumer;
 mod pr_admission_preflight;
 mod precommit_formatting;
+mod precommit_relocation_owners;
 mod product_gate_plan;
 mod product_route_parity;
 mod provider_review_observations;
@@ -816,6 +817,8 @@ fn precommit_policy_remaining(
         Some(_) => {}
         None => check_workflows()?,
     }
+    // #19956: seconds here, or an ejection after the queue's full test build.
+    precommit_relocation_owners::run(collect_all)?;
     check_droid_review_config()?;
     check_spec_format()?;
     check_spec_numbering()?;

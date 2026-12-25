@@ -42,7 +42,9 @@ import posixpath
 import re
 import subprocess
 import sys
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
+from itertools import repeat
 from pathlib import Path
 from typing import Callable, Iterable
 
@@ -1576,6 +1578,23 @@ def indirect_loads(path: str, text: str, crate_dir: str) -> tuple[set[str], list
     return found, unresolved
 
 
+def _file_loads(repo: Path, f: str) -> tuple[set[str], list[str]]:
+    """`indirect_loads` of one tracked file; one that cannot be read or lexed is
+    reported as unresolved."""
+    try:
+        text = (repo / f).read_text(encoding="utf-8")
+    except (UnicodeDecodeError, OSError) as why:
+        return set(), [f"{f}: unreadable ({why.__class__.__name__})"]
+    crate_dir = posixpath.dirname(f)
+    while crate_dir and not (repo / crate_dir / "Cargo.toml").exists():
+        crate_dir = posixpath.dirname(crate_dir)
+    try:
+        return indirect_loads(f, text, crate_dir)
+    except Refusal as why:
+        named = "loads" in text or "include" in text or "path" in text
+        return set(), [f"{f}: not lexable ({why})"] if named else []
+
+
 def indirect_owners(repo: Path) -> tuple[list[str], list[str]]:
     """Tracked published-source files that some tracked `.rs` file loads
     through `#[path]` or `include!` (the INDIRECT_OWNERS_PATH contents), and
@@ -1586,23 +1605,12 @@ def indirect_owners(repo: Path) -> tuple[list[str], list[str]]:
     tracked = set(files)
     owners: set[str] = set()
     unresolved: list[str] = []
-    for f in files:
-        try:
-            text = (repo / f).read_text(encoding="utf-8")
-        except (UnicodeDecodeError, OSError) as why:
-            unresolved.append(f"{f}: unreadable ({why.__class__.__name__})")
-            continue
-        crate_dir = posixpath.dirname(f)
-        while crate_dir and not (repo / crate_dir / "Cargo.toml").exists():
-            crate_dir = posixpath.dirname(crate_dir)
-        try:
-            loads, missed = indirect_loads(f, text, crate_dir)
-        except Refusal as why:
-            if "loads" in text or "include" in text or "path" in text:
-                unresolved.append(f"{f}: not lexable ({why})")
-            continue
-        unresolved.extend(missed)
-        owners.update(t for t in loads if t in tracked and t.startswith(SOURCE_ROOTS) and t != f)
+    # Lexing every tracked file is most of a minute on one core, and each file
+    # is independent. Results keep the listing order.
+    with ProcessPoolExecutor() as pool:
+        for f, (loads, missed) in zip(files, pool.map(_file_loads, repeat(repo), files, chunksize=32), strict=True):
+            unresolved.extend(missed)
+            owners.update(t for t in loads if t in tracked and t.startswith(SOURCE_ROOTS) and t != f)
     return sorted(owners), unresolved
 
 
