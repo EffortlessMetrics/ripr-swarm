@@ -33,6 +33,7 @@ import { statusText, statusSummary, canProjectFirstUsefulAction, workspaceStatus
 import type { RiprStatusKind, RiprStatusState, FirstUsefulActionStatus } from './statusRender';
 import { RiprStatusBarController } from './statusBar';
 import { repairUnavailableMessage } from './repairUnavailableMessage';
+import { isFileNotFound, readReportFile } from './reportFile';
 import {
   REPAIR_COCKPIT_DETAILS_HEADER,
   missingRepairQueueLeadLine,
@@ -555,7 +556,7 @@ const defaultRuntime: RiprClientRuntime = {
         )
       : new LanguageClient('ripr', 'ripr', serverOptions, clientOptions),
   createFileSystemWatcher: (pattern) => vscode.workspace.createFileSystemWatcher(pattern),
-  readFile: readOptionalFile,
+  readFile: readReportFile,
   fileExists: fileExistsOnDisk,
   openFileInEditor: openFileInVsCodeEditor,
   runRipr,
@@ -4988,22 +4989,6 @@ async function fileExistsOnDisk(filePath: string): Promise<boolean> {
     }
     throw error;
   }
-}
-
-async function readOptionalFile(filePath: string): Promise<string | undefined> {
-  try {
-    return await fs.readFile(filePath, 'utf8');
-  } catch (error) {
-    if (isFileNotFound(error)) {
-      return undefined;
-    }
-    throw error;
-  }
-}
-
-function isFileNotFound(error: unknown): boolean {
-  return typeof error === 'object' && error !== null && 'code' in error
-    && (error as { code?: unknown }).code === 'ENOENT';
 }
 
 function parseFirstUsefulAction(
