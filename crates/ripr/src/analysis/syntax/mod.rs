@@ -75,6 +75,7 @@ pub(crate) use owner_pin::{
     qualified_drop_in_root,
 };
 pub(crate) use owner_pin::{LiteralRangeInputs, literal_range_inputs_at};
+pub(crate) use owner_pin::{names_workspace_package, trusted_macro_binding_site_sets_asking};
 #[cfg(test)]
 pub(crate) use owner_pin::{returns_leave_reads, returns_leave_the_function_uncached};
 pub(crate) use pattern_pin::{PatternPins, pattern_pins};

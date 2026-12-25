@@ -490,7 +490,7 @@ impl CallIdentityMemos {
 
     /// Positions (in [`RustIndex::functions`] order) of the functions whose
     /// name, `r#` prefix removed, is `unraw_name`; ascending.
-    pub(super) fn function_positions_named<'m>(
+    pub(in crate::analysis) fn function_positions_named<'m>(
         &'m self,
         index: &RustIndex,
         unraw_name: &str,
