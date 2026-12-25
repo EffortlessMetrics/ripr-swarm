@@ -205,11 +205,15 @@ fn run_pilot(mut options: PilotOptions, output: PilotOutput) -> Result<(), Strin
         return Err(message);
     }
 
-    crate::atomic_file::ensure_default_output_contained(&options.root)?;
-    // #9365: `RIPR_CACHE_DIR` moves only the cache. The default report
-    // directory stays under the root's `target/ripr`, so judge it regardless.
-    if !options.out_explicit {
-        crate::atomic_file::ensure_report_output_contained(&options.root)?;
+    // #9365: the report directory is judged too. A canonical snapshot writes to
+    // a temporary directory, so it keeps the shared guard and its next step.
+    match output {
+        PilotOutput::Packet => {
+            crate::atomic_file::ensure_pilot_output_contained(&options.root, &options.out_dir)?;
+        }
+        PilotOutput::Snapshot => {
+            crate::atomic_file::ensure_default_output_contained(&options.root)?;
+        }
     }
     let config = load_for_root(&options.root)?;
     // Refuse an invalid RIPR_PILOT_SEAM_BUDGET (#4529) before the analysis

@@ -1197,7 +1197,11 @@ Point RIPR_CACHE_DIR at a writable directory.",
         lines.push(warning.clone());
     }
 
-    for name in ["mcp_config", "mcp_stdio_executable"] {
+    for name in [
+        "mcp_config",
+        "mcp_stdio_executable",
+        output::doctor::PILOT_OUTPUT_LOCATION_CHECK,
+    ] {
         if let Some(check) = check_named(report, name) {
             let evidence = check.evidence.as_deref().unwrap_or(name);
             if binary.compact_path_advisory() == Some(evidence) {

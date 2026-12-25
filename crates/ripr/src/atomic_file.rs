@@ -20,8 +20,15 @@ static TEMP_FILE_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::Ato
 /// only for commands whose output is entirely redirected by that variable;
 /// report-only writers use [`ensure_report_output_contained`].
 pub(crate) fn ensure_default_output_contained(root: &Path) -> Result<(), String> {
+    ensure_default_output_contained_recovering(root, OutputRecovery::Cache)
+}
+
+fn ensure_default_output_contained_recovering(
+    root: &Path,
+    recovery: OutputRecovery,
+) -> Result<(), String> {
     let cache_dir_env = std::env::var("RIPR_CACHE_DIR").ok();
-    ensure_default_output_contained_with(root, cache_dir_env.as_deref())?;
+    check_output_tree(root, cache_dir_env.as_deref(), recovery)?;
     // An explicit `RIPR_CACHE_DIR` waives the check above, so the default tree
     // self-ignores only once it is established as contained on its own.
     if cache_dir_env.is_none_or(|value| value.trim().is_empty())
@@ -41,6 +48,58 @@ pub(crate) fn ensure_report_output_contained(root: &Path) -> Result<(), String> 
     ensure_default_output_contained_with(root, None)?;
     register_self_ignoring_output_root(root);
     Ok(())
+}
+
+/// `ripr pilot`'s guard: it writes the cache and, under `--out`, its reports.
+/// `RIPR_CACHE_DIR` moves only the cache, so an `out_dir` spelled under
+/// `{root}/target/ripr` is judged as well, whether it is the default or a typed
+/// `--out`: ripr prints `ripr pilot --out <root>/target/ripr/pilot` itself
+/// (#9365). The match is lexical because a linked `target` resolves elsewhere.
+/// Any other `--out` is the caller's own choice.
+pub(crate) fn ensure_pilot_output_contained(root: &Path, out_dir: &Path) -> Result<(), String> {
+    ensure_default_output_contained_recovering(root, OutputRecovery::Pilot)?;
+    let under_output_tree = lexical_absolute(out_dir)
+        .zip(lexical_absolute(&root.join(DEFAULT_OUTPUT_ROOT)))
+        .is_some_and(|(out, tree)| out.starts_with(tree));
+    if under_output_tree {
+        pilot_report_output_refusal(root)?;
+        register_self_ignoring_output_root(root);
+    }
+    Ok(())
+}
+
+/// Why `ripr pilot` would refuse its default report directory, without writing.
+pub(crate) fn pilot_report_output_refusal(root: &Path) -> Result<(), String> {
+    check_output_tree(root, None, OutputRecovery::Pilot)
+}
+
+/// Which next step an output-tree refusal can truthfully offer.
+#[derive(Clone, Copy)]
+enum OutputRecovery {
+    /// `RIPR_CACHE_DIR` alone moves the caller's output.
+    Cache,
+    /// `ripr pilot` also writes reports, so it needs `--out` as well.
+    Pilot,
+}
+
+const PILOT_RELOCATION: &str = "move both outputs by adding RIPR_CACHE_DIR and an --out outside target/ to the command, for example: RIPR_CACHE_DIR=/var/cache/ripr ripr pilot --out /tmp/ripr-pilot";
+
+impl OutputRecovery {
+    fn for_link(self) -> &'static str {
+        match self {
+            Self::Cache => {
+                "choose the location yourself, for example: RIPR_CACHE_DIR=/var/cache/ripr ripr check"
+            }
+            Self::Pilot => PILOT_RELOCATION,
+        }
+    }
+
+    fn for_unreadable(self) -> &'static str {
+        match self {
+            Self::Cache => "set RIPR_CACHE_DIR to another location",
+            Self::Pilot => PILOT_RELOCATION,
+        }
+    }
 }
 
 /// Repository-relative default output tree that ignores itself.
@@ -216,6 +275,14 @@ pub(crate) fn ensure_default_output_contained_with(
     root: &Path,
     cache_dir_env: Option<&str>,
 ) -> Result<(), String> {
+    check_output_tree(root, cache_dir_env, OutputRecovery::Cache)
+}
+
+fn check_output_tree(
+    root: &Path,
+    cache_dir_env: Option<&str>,
+    recovery: OutputRecovery,
+) -> Result<(), String> {
     if cache_dir_env.is_some_and(|value| !value.trim().is_empty()) {
         return Ok(());
     }
@@ -254,8 +321,9 @@ pub(crate) fn ensure_default_output_contained_with(
             for entry in entries {
                 let entry = entry.map_err(|error| {
                     format!(
-                        "refusing to write ripr output: cannot enumerate {}: {error}; check that the directory is readable, or set RIPR_CACHE_DIR to another location",
-                        ripr_dir.display()
+                        "refusing to write ripr output: cannot enumerate {}: {error}; check that the directory is readable, or {}",
+                        ripr_dir.display(),
+                        recovery.for_unreadable()
                     )
                 })?;
                 children.push(entry.path());
@@ -266,8 +334,9 @@ pub(crate) fn ensure_default_output_contained_with(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => {
             return Err(format!(
-                "refusing to write ripr output: cannot enumerate {}: {error}; check that the directory is readable, or set RIPR_CACHE_DIR to another location",
-                ripr_dir.display()
+                "refusing to write ripr output: cannot enumerate {}: {error}; check that the directory is readable, or {}",
+                ripr_dir.display(),
+                recovery.for_unreadable()
             ));
         }
     }
@@ -284,9 +353,10 @@ pub(crate) fn ensure_default_output_contained_with(
         return Err(format!(
             "refusing to write ripr output: {} {problem} (workspace {}). \
              A repository can check in a link to redirect where ripr writes. Next step: replace it with a real directory, \
-             or choose the location yourself, for example: RIPR_CACHE_DIR=/var/cache/ripr ripr check",
+             or {}",
             path.display(),
-            root.display()
+            root.display(),
+            recovery.for_link()
         ));
     }
     Ok(())

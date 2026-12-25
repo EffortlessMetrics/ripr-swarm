@@ -114,6 +114,27 @@ fn output_location_refusal(root: &Path, cache_dir_env: Option<&str>) -> Option<S
     crate::atomic_file::ensure_default_output_contained_with(root, cache_dir_env).err()
 }
 
+/// Name of the advisory doctor adds when only `ripr pilot` would refuse:
+/// `RIPR_CACHE_DIR` waives [`OUTPUT_LOCATION_CHECK`] for `ripr check`, but
+/// pilot's reports still go under `target/ripr` (#9365).
+pub(crate) const PILOT_OUTPUT_LOCATION_CHECK: &str = "pilot_output_location";
+
+/// Pilot's refusal of its default report directory, or `None`.
+fn pilot_location_refusal(root: &Path) -> Option<String> {
+    crate::atomic_file::pilot_report_output_refusal(root).err()
+}
+
+fn record_pilot_location_refusal(report: &mut DoctorReport, refusal: &str) {
+    let refusal = refusal
+        .strip_prefix("refusing to write ripr output: ")
+        .unwrap_or(refusal)
+        .replacen(". Next step: ", "; ", 1);
+    report.add_advisory_check(
+        PILOT_OUTPUT_LOCATION_CHECK,
+        format!("`ripr pilot` refuses its default report directory here: {refusal}"),
+    );
+}
+
 fn record_output_location_refusal(report: &mut DoctorReport, refusal: &str) {
     // The human screen splits evidence into state and fix at the first
     // `; `. One guard refusal carries its recovery after `Next step:`.
@@ -445,6 +466,10 @@ impl DoctorFirstCommand {
                 "- Recommended first command: {}, then run `ripr doctor --root <path>`",
                 bare_root_work_tree_route_or_plain(root)
             )],
+            Self::OutsideGit if pilot_location_refusal(root).is_some() => vec![
+                "- Recommended first command: fix the Git check and the `ripr pilot` report location above, then rerun `ripr doctor`"
+                    .to_string(),
+            ],
             Self::OutsideGit => {
                 use crate::agent::loop_commands::shell_arg;
                 // Whole-repository pilot exploration is a runnable command
@@ -506,10 +531,21 @@ impl DoctorFirstCommand {
                             &shell_arg(bound_arg.as_deref().unwrap_or(".")),
                         );
                         let route = crate::domain::unborn_first_commit_route(&check);
+                        // #9365: offer pilot only where it would run.
+                        let pilot = pilot_location_refusal(root).is_none();
+                        let explore = |command: &str| {
+                            if pilot {
+                                format!(
+                                    "; or, without Git history, explore the repository: `{command}`"
+                                )
+                            } else {
+                                String::new()
+                            }
+                        };
                         let mut lines = vec![format!(
                             "- Recommended first command: this repository has no commits yet, \
-                             so `ripr check` has no base to diff; {route}; or, without Git \
-                             history, explore the repository: `{bash}`"
+                             so `ripr check` has no base to diff; {route}{}",
+                            explore(&bash)
                         )];
                         if let crate::output::markdown::PowershellForm::Translated(powershell) =
                             crate::output::markdown::powershell_form(&bash)
@@ -521,8 +557,8 @@ impl DoctorFirstCommand {
                             let ps_route = crate::domain::unborn_first_commit_route(&ps_check);
                             lines.push(format!(
                                 "- Recommended first command (PowerShell): this repository has \
-                                 no commits yet, so `ripr check` has no base to diff; {ps_route}; or, without \
-                                 Git history, explore the repository: `{powershell}`"
+                                 no commits yet, so `ripr check` has no base to diff; {ps_route}{}",
+                                explore(&powershell)
                             ));
                         }
                         lines
@@ -2476,6 +2512,9 @@ fn evaluate_doctor_core_with_probe_for_detection(
     let output_refusal = (root_status == DoctorStatus::Pass)
         .then(|| output_location_refusal(root, std::env::var("RIPR_CACHE_DIR").ok().as_deref()))
         .flatten();
+    let pilot_refusal = (root_status == DoctorStatus::Pass && output_refusal.is_none())
+        .then(|| pilot_location_refusal(root))
+        .flatten();
     report.add_check("root_directory", root_status, Some(root_evidence));
     report.mark_check_elapsed("root_directory", root_started.elapsed());
     if let RustToolchainScope::NotInScope(reason) = &rust_scope {
@@ -2590,7 +2629,7 @@ fn evaluate_doctor_core_with_probe_for_detection(
                 DoctorStatus::Fail,
                 Some(outside_work_tree_evidence(
                     root,
-                    output_refusal.is_some(),
+                    output_refusal.is_some() || pilot_refusal.is_some(),
                     matches!(
                         &rust_scope,
                         RustToolchainScope::NotInScope(reason)
@@ -2617,6 +2656,9 @@ fn evaluate_doctor_core_with_probe_for_detection(
     report.mark_check_elapsed("git_repository", git_started.elapsed());
     if let Some(refusal) = &output_refusal {
         record_output_location_refusal(&mut report, refusal);
+    }
+    if let Some(refusal) = &pilot_refusal {
+        record_pilot_location_refusal(&mut report, refusal);
     }
     match &config {
         Ok(config) if !config.load_warnings.is_empty() => {

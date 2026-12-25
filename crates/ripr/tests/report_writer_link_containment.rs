@@ -66,6 +66,8 @@ impl Fixture {
             .args(args)
             .current_dir(&self.repo)
             .env("RIPR_CACHE_DIR", &self.cache)
+            // A fixture without `.git` is outside Git, wherever TMPDIR sits.
+            .env("GIT_CEILING_DIRECTORIES", &self.base)
             .output()
             .map_err(|e| format!("run ripr {args:?}: {e}"))
     }
@@ -171,6 +173,79 @@ fn pilot_default_out_refuses_escaping_parents_even_with_cache_dir_set() -> Resul
             fixture
                 .assert_refused_and_untouched(&output)
                 .map_err(|e| format!("{link} {root_args:?}: {e}"))?;
+        }
+    }
+    Ok(())
+}
+
+/// Every refusal names a next step that `pilot` itself accepts: both outputs
+/// moved. `RIPR_CACHE_DIR` alone would only reach the report refusal.
+#[cfg(feature = "lang-rust")]
+#[test]
+fn pilot_refusal_next_step_runs_and_printed_pilot_command_is_guarded() -> Result<(), String> {
+    let fixture = pilot_fixture("pilot-next-step", Some("target"))?;
+    let repo = fixture.repo.to_string_lossy().into_owned();
+    let out = fixture.repo.join("target/ripr/pilot");
+    let out = out.to_string_lossy().into_owned();
+
+    // The command `agent status` and `first-pr` print, replayed as printed.
+    let printed = fixture.run(&["pilot", "--root", &repo, "--out", &out])?;
+    fixture.assert_refused_and_untouched(&printed)?;
+
+    let next_step = "replace it with a real directory, or move both outputs by adding \
+         RIPR_CACHE_DIR and an --out outside target/ to the command, for example: \
+         RIPR_CACHE_DIR=/var/cache/ripr ripr pilot --out /tmp/ripr-pilot";
+    let stderr = String::from_utf8_lossy(&printed.stderr);
+    if !stderr.contains(next_step) {
+        return Err(format!("unexpected next step: {stderr}"));
+    }
+
+    let elsewhere = fixture.base.join("reports");
+    let followed = fixture.run(&["pilot", "--out", &elsewhere.to_string_lossy()])?;
+    if !followed.status.success() || !elsewhere.join("pilot-summary.json").is_file() {
+        return Err(format!(
+            "the advised form must run, got {:?}: {}",
+            followed.status,
+            String::from_utf8_lossy(&followed.stderr)
+        ));
+    }
+    match count_files(&fixture.victim) {
+        0 => Ok(()),
+        leaked => Err(format!("{leaked} file(s) written through the link")),
+    }
+}
+
+/// Doctor must not send a user to a `pilot` that would refuse (#9365). Outside
+/// Git, and with an unborn `HEAD`, it normally recommends whole-repository pilot.
+#[cfg(feature = "lang-rust")]
+#[test]
+fn doctor_does_not_recommend_pilot_where_its_reports_are_refused() -> Result<(), String> {
+    for (label, link, unborn, refused) in [
+        ("doctor-linked", Some("target/ripr/pilot"), false, true),
+        ("doctor-plain", None, false, false),
+        (
+            "doctor-unborn-linked",
+            Some("target/ripr/pilot"),
+            true,
+            true,
+        ),
+        ("doctor-unborn-plain", None, true, false),
+    ] {
+        let fixture = pilot_fixture(label, link)?;
+        if unborn {
+            // The smallest directory Git reads as a repository with no commit.
+            for dir in [".git/objects", ".git/refs/heads"] {
+                fs::create_dir_all(fixture.repo.join(dir)).map_err(|e| e.to_string())?;
+            }
+            fs::write(fixture.repo.join(".git/HEAD"), "ref: refs/heads/main\n")
+                .map_err(|e| e.to_string())?;
+        }
+        let output = fixture.run(&["doctor", "--root", "."])?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let offers_pilot = stdout.contains("ripr pilot --root");
+        let advises = stdout.contains("`ripr pilot` refuses its default report directory here");
+        if offers_pilot == refused || advises != refused {
+            return Err(format!("{label}: {stdout}"));
         }
     }
     Ok(())

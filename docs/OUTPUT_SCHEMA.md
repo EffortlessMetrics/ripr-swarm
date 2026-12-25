@@ -859,7 +859,9 @@ capability without failing installed-binary analysis. An additive
 `generated_workflow` advisory check appears when
 `.github/workflows/ripr.yml` installs ripr without a version (the 0.10
 template) or pins a version other than the running one; its `evidence` names
-the refresh command. When the root has a `.mcp.json`, an additive `mcp_config`
+the refresh command. An additive `pilot_output_location` advisory check appears
+when `RIPR_CACHE_DIR` waives `output_location` but `ripr pilot` would still
+refuse its default report directory under `target/ripr`. When the root has a `.mcp.json`, an additive `mcp_config`
 check reports `pass` if its `ripr` server entry specifies `ripr mcp --stdio` (what
 `ripr init --mcp` writes) and `advisory` otherwise, with `evidence` naming the
 problem; it never changes `status`, and no file means no check. A matching
