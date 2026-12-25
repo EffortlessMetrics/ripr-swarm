@@ -32,8 +32,9 @@ use std::rc::Rc;
 /// with two self calls does not grow without bound.
 const MAX_CALLS: usize = 64;
 /// How deep the calls may nest. The fold is itself recursive, so this and the
-/// size limits below together bound the stack one owner call takes.
-const MAX_DEPTH: usize = 16;
+/// size limits below together bound the stack one owner call takes: about
+/// 1 MiB in a debug build, within the 2 MiB a spawned thread gets.
+const MAX_DEPTH: usize = 12;
 /// The largest body read, in tokens.
 const MAX_TOKENS: usize = 160;
 /// How deep the body's parentheses and braces may nest.

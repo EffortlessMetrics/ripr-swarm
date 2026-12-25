@@ -9,4 +9,7 @@ tests = [
   "crates/ripr/tests/recursive_owner_same_value.rs::an_owner_that_also_calls_a_helper_keeps_its_verdict",
   "crates/ripr/tests/recursive_owner_same_value.rs::a_call_past_the_depth_limit_keeps_its_verdict",
   "crates/ripr/tests/recursive_owner_same_value.rs::a_large_owner_keeps_its_verdict",
+  "crates/ripr/tests/recursive_owner_same_value.rs::an_owner_call_past_the_call_limit_keeps_its_verdict",
+  "crates/ripr/tests/recursive_owner_same_value.rs::each_size_limit_stops_the_reading",
+  "crates/ripr/tests/recursive_owner_same_value.rs::an_associated_function_keeps_its_verdict",
 ]

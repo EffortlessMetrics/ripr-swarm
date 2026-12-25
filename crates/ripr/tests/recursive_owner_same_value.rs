@@ -234,7 +234,7 @@ fn an_owner_that_also_calls_a_helper_keeps_its_verdict() -> Result<(), String> {
 }
 
 /// Even inputs reach the exit at 0 on both versions, one call per two. The
-/// reading stops at 16 nested calls and then says nothing.
+/// reading stops at 12 nested calls and then says nothing.
 #[test]
 fn a_call_past_the_depth_limit_keeps_its_verdict() -> Result<(), String> {
     let owner = Owner {
@@ -243,11 +243,85 @@ fn a_call_past_the_depth_limit_keeps_its_verdict() -> Result<(), String> {
         new: "    3 * cut(n - 2)",
         after: "}\n",
     };
-    expect_class(&[(&owner, "assert_eq!(cut(32), 0);")], "weakly_exposed")?;
-    expect_class(&[(&owner, "assert_eq!(cut(34), 0);")], "exposed")
+    expect_class(&[(&owner, "assert_eq!(cut(24), 0);")], "weakly_exposed")?;
+    expect_class(&[(&owner, "assert_eq!(cut(26), 0);")], "exposed")
 }
 
-/// Bodies past the size limits are not run, and do not exhaust the stack.
+/// The calls double at each step: 62 of them at 10, 126 at 12.
+#[test]
+fn an_owner_call_past_the_call_limit_keeps_its_verdict() -> Result<(), String> {
+    let owner = Owner {
+        before: "pub fn cut(n: u32) -> u32 {\n    if n == 0 {\n        return 0;\n    }\n    if n == 1 {\n        return 1;\n    }\n",
+        old: "    cut(n - 2) + cut(n - 2)",
+        new: "    cut(n - 2) + 2 * cut(n - 2)",
+        after: "}\n",
+    };
+    expect_class(&[(&owner, "assert_eq!(cut(10), 0);")], "weakly_exposed")?;
+    expect_class(&[(&owner, "assert_eq!(cut(12), 0);")], "exposed")
+}
+
+/// Each size limit alone: the largest body it lets through is read, and one
+/// step more is not.
+#[test]
+fn each_size_limit_stops_the_reading() -> Result<(), String> {
+    let exits = |count: usize| {
+        let more: String = (1..count)
+            .map(|n| format!("    if n == {} {{\n        return 7;\n    }}\n", 50 + n))
+            .collect();
+        format!("pub fn cut(n: u32) -> u32 {{\n    if n <= 1 {{\n        return 1;\n    }}\n{more}")
+    };
+    let call = |parens: usize, zeros: usize| {
+        format!(
+            "{}cut(n - 1){}{}",
+            "(".repeat(parens),
+            ")".repeat(parens),
+            " + 0".repeat(zeros)
+        )
+    };
+    // `if`s, brackets nested, and tokens (19 and two for each `+ 0`).
+    for (expected, before, call) in [
+        ("weakly_exposed", exits(8), call(0, 0)),
+        ("exposed", exits(9), call(0, 0)),
+        ("weakly_exposed", exits(1), call(6, 0)),
+        ("exposed", exits(1), call(7, 0)),
+        ("weakly_exposed", exits(1), call(0, 70)),
+        ("exposed", exits(1), call(0, 71)),
+    ] {
+        let owner = Owner {
+            before: &before,
+            old: &format!("    n * {call}"),
+            new: &format!("    n + {call}"),
+            after: "}\n",
+        };
+        expect_class(&[(&owner, "assert_eq!(cut(1), 1);")], expected)?;
+    }
+    for (expected, exit) in [("weakly_exposed", "!(n > 1)"), ("exposed", "!!(n <= 1)")] {
+        let owner = Owner {
+            before: &format!(
+                "pub fn cut(n: u32) -> u32 {{\n    if {exit} {{\n        return 1;\n    }}\n"
+            ),
+            ..EARLY_RETURN
+        };
+        expect_class(&[(&owner, "assert_eq!(cut(1), 1);")], expected)?;
+    }
+    Ok(())
+}
+
+/// The bare call in an associated function runs the free function of that
+/// name: 300 on the old version and 103 on the new, where a self call would
+/// give 6 on both.
+#[test]
+fn an_associated_function_keeps_its_verdict() -> Result<(), String> {
+    let owner = Owner {
+        before: "pub fn cut(n: u32) -> u32 {\n    n + 98\n}\n\npub struct S;\n\nimpl S {\n    pub fn cut(n: u32) -> u32 {\n        if n <= 1 {\n            return 1;\n        }\n",
+        old: "        n * cut(n - 1)",
+        new: "        n + cut(n - 1)",
+        after: "    }\n}\n",
+    };
+    expect_class(&[(&owner, "assert_eq!(app::S::cut(3), 300);")], "exposed")
+}
+
+/// Bodies far past the size limits do not exhaust the stack.
 #[test]
 fn a_large_owner_keeps_its_verdict() -> Result<(), String> {
     let exits: String = (0..80)
