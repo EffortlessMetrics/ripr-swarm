@@ -23,9 +23,10 @@
 //! subject is a bare owner parameter, or `p.lower()`, `p.casefold()`,
 //! `p.upper()`, `p.strip()` or `str(p)` of one.
 //!
-//! Each altered member (removed, added, or both for a changed member) needs a
-//! strong related call row whose literal input equals that member and whose
-//! membership result differs between the old and the new collection. Python
+//! Each altered member (removed or added) needs a strong related call row whose
+//! literal input equals that member and whose membership result differs between
+//! the old and the new collection. One member written over another at the same
+//! place needs such a row for either of the two (#21441). Python
 //! equates `True` with `1` and `False` with `0`: removing `1` while `True`
 //! stays changes nothing, so such a member is not altered. A member hit
 //! flips only the comparison; a compound condition may still not flip, which
