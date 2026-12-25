@@ -9,7 +9,7 @@ pub(in crate::analysis) use evidence::assertion_text_with_local_initializers;
 pub(in crate::analysis) use evidence::owner_parameter_names;
 pub(in crate::analysis) use finding::oracle_binds_sink_identity;
 
-use self::evidence::ClassifiedProbeEvidence;
+use self::evidence::{ClassifiedProbeEvidence, related_tests_agree};
 use self::finding::build_finding_with_origins;
 use self::owner::resolve_owner_function;
 use super::classify::{
@@ -785,6 +785,20 @@ fn classify_with_owner(
     let reveal_expression = enclosing_err.as_deref().unwrap_or(reveal_expression);
     let mut evidence =
         ClassifiedProbeEvidence::gather(&context, reveal_expression, transitive_reach);
+    // #20831: a credited finding is read again when every test that calls the
+    // owner agrees with both versions of the change.
+    if context.const_flow.is_none()
+        && context.binding_return_flow.is_none()
+        && evidence.classify(context.probe) == ExposureClass::Exposed
+        && related_tests_agree(&context)
+    {
+        context.tests_agree = true;
+        let withheld =
+            ClassifiedProbeEvidence::gather(&context, reveal_expression, transitive_reach);
+        if withheld.classify(context.probe) != ExposureClass::Exposed {
+            evidence = withheld;
+        }
+    }
     #[cfg(feature = "lang-rust")]
     {
         context.tier_flow = changed_file

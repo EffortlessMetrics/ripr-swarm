@@ -43,7 +43,11 @@ fn hides(forwarders: &[&str], test_body: &str) -> Result<bool, String> {
         &assertion.text,
         OperandFiles {
             helper_ignores_argument: &|name| name == "konst",
-            rebind_a_read_name: &|| rebinds_a_read_name(&source),
+            rebind_a_read_name: &|returned| rebinds_a_read_name(&source, returned),
+            returned_value_change: false,
+            old_owner: None,
+            owner_source: None,
+            owner_file_changed_lines: None,
         },
     ))
 }
@@ -211,14 +215,33 @@ fn a_file_that_gives_a_read_name_another_meaning_is_not_read() {
         "trait Show { fn to_string(self) -> String; }",
         "fn broken(",
     ] {
-        assert!(rebinds_a_read_name(item), "{item}");
+        assert!(rebinds_a_read_name(item, false), "{item}");
         assert!(
-            rebinds_a_read_name(&format!("#[test]\nfn t() {{ {item} }}\n")),
+            rebinds_a_read_name(&format!("#[test]\nfn t() {{ {item} }}\n"), false),
             "{item}"
         );
     }
     assert!(!rebinds_a_read_name(
-        "use std::cmp::min;\nuse core::fmt;\ntype Price = u32;\nstruct Spread { std: f64 }\nimpl Spread { fn std(&self) -> f64 { let std = self.std; std } }\nimpl Clone for Spread { fn clone(&self) -> Self { todo() } }\nfn low(v: Option<u32>) -> u32 { match v { Some(n) => n, None => 0u32 } }\n"
+        "use std::cmp::min;\nuse core::fmt;\ntype Price = u32;\nstruct Spread { std: f64 }\nimpl Spread { fn std(&self) -> f64 { let std = self.std; std } }\nimpl Clone for Spread { fn clone(&self) -> Self { todo() } }\nfn low(v: Option<u32>) -> u32 { match v { Some(n) => n, None => 0u32 } }\n",
+        false
+    ));
+}
+
+#[test]
+fn a_returned_value_also_reads_the_names_it_is_spelled_with() {
+    for item in [
+        "enum Mode { None, Fast }",
+        "use crate::fake::Vec;",
+        "struct String;",
+        "macro_rules! vec { () => {} }",
+        "trait Own { fn to_owned(self) -> u32; }",
+    ] {
+        assert!(rebinds_a_read_name(item, true), "{item}");
+        assert!(!rebinds_a_read_name(item, false), "{item}");
+    }
+    assert!(!rebinds_a_read_name(
+        "use std::{vec::Vec, string::String};\nextern crate alloc;\nuse alloc::vec;\n",
+        true
     ));
 }
 
