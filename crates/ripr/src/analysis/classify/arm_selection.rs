@@ -2544,12 +2544,16 @@ impl ArmSelector {
         let body = body_without_own_name(test, &self.owner);
         let masked = mask_comments_and_strings(&body);
         let mentions = whole_word_offsets(&masked, &self.owner);
-        // A nested `fn` of the owner's name is what a bare call runs.
-        if mentions.is_empty()
-            || mentions
-                .iter()
-                .any(|offset| masked[..*offset].trim_end().ends_with("fn"))
-        {
+        if mentions.is_empty() {
+            return None;
+        }
+        // A nested `fn` of the owner's name is what a bare call runs. The
+        // tokens of a `stringify!` define nothing.
+        let quoted = super::call_identity::stringify_ranges(&body);
+        if mentions.iter().any(|offset| {
+            masked[..*offset].trim_end().ends_with("fn")
+                && !quoted.iter().any(|range| range.contains(offset))
+        }) {
             return None;
         }
         let mut inputs = Vec::new();

@@ -4721,7 +4721,7 @@ fn call_site_offsets(
 /// never evaluated (#15278). `body` is read with comments and strings masked,
 /// so a delimiter inside either does not end the range; an unclosed tree runs
 /// to the end of `body`.
-fn stringify_ranges(body: &str) -> Vec<std::ops::Range<usize>> {
+pub(super) fn stringify_ranges(body: &str) -> Vec<std::ops::Range<usize>> {
     let masked = mask_comments_and_strings(body);
     let bytes = masked.as_bytes();
     let mut ranges = Vec::new();
