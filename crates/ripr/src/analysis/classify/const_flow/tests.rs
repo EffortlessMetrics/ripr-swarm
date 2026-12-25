@@ -535,7 +535,7 @@ fn a_changed_value_is_discriminated_or_indistinguishable_by_the_pins() -> Result
 #[test]
 fn a_test_written_for_the_new_value_discriminates_it() -> Result<(), String> {
     let new = "pub const LIMIT: u32 = 11;";
-    let updated = "#[test]\nfn pins() { assert!(within(11)); assert!(!within(12)); }";
+    let updated = "#[test]\nfn pins() { assert!(within(11));\nassert!(!within(12)); }";
     let Some(super::ConstFlow::Discriminated(detail)) = decide(updated, OLD, new)? else {
         return Err("the updated test was not credited".to_string());
     };
@@ -558,14 +558,14 @@ fn a_test_that_fails_with_both_values_decides_nothing() -> Result<(), String> {
     let new = "pub const LIMIT: u32 = 12;";
     for tests in [
         // One assertion for each value.
-        "#[test]\nfn mixed() { assert!(within(11)); assert!(!within(12)); }",
-        "#[test]\nfn mixed() { assert!(!within(12)); assert!(within(11)); }",
+        "#[test]\nfn mixed() { assert!(within(11));\nassert!(!within(12)); }",
+        "#[test]\nfn mixed() { assert!(!within(12));\nassert!(within(11)); }",
         // The test's own check of the constant is the outdated one.
-        "#[test]\nfn mixed() { assert_eq!(LIMIT, 10); assert!(within(11)); }",
+        "#[test]\nfn mixed() { assert_eq!(LIMIT, 10);\nassert!(within(11)); }",
         "#[test]\nfn mixed() { if LIMIT != 10 { panic!(); } assert!(within(11)); }",
-        "#[test]\nfn mixed() { assert_eq!(LIMIT, 10, \"limit\"); assert!(within(11)); }",
+        "#[test]\nfn mixed() { assert_eq!(LIMIT, 10, \"limit\");\nassert!(within(11)); }",
         // Only the test's own check of the constant tells the values apart.
-        "#[test]\nfn direct() { assert_eq!(LIMIT, 12); assert!(within(3)); }",
+        "#[test]\nfn direct() { assert_eq!(LIMIT, 12);\nassert!(within(3)); }",
         // Holds with neither.
         "#[test]\nfn wrong() { assert!(within(20)); }",
         // A test nobody could pass beside one written for the new value.
@@ -578,7 +578,7 @@ fn a_test_that_fails_with_both_values_decides_nothing() -> Result<(), String> {
 
 #[test]
 fn a_rewrite_is_not_credited_by_a_test_that_fails_with_its_value() -> Result<(), String> {
-    let tests = "#[test]\nfn pins() { assert!(!within(10)); assert!(within(11)); }";
+    let tests = "#[test]\nfn pins() { assert!(!within(10));\nassert!(within(11)); }";
     assert_eq!(decide(tests, OLD, "pub const LIMIT: u32 = 5 + 5;")?, None);
     Ok(())
 }
