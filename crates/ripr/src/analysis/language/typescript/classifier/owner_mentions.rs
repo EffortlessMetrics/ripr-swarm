@@ -68,8 +68,9 @@ pub(super) fn expected_moves_with_owner(source: &str, names: &[&str], expected: 
 
 /// `true` when a test file outside `judged` may run the owner in a way ripr
 /// does not relate: it loads the owner's module, or a file that hands the
-/// owner on, and names the owner or another name of it; or it loads a
-/// file that discovery leaves out, such as a build of the module.
+/// owner on, and names the owner or another name of it; or it checks
+/// something in a file that discovery leaves out, such as a build of the
+/// module. Type tests (`m.spec-d.ts`) run nothing.
 pub(super) fn another_test_may_run_owner(
     owner: &TypeScriptOwner,
     judged: &[&Path],
@@ -80,11 +81,35 @@ pub(super) fn another_test_may_run_owner(
     sources.iter().any(|(path, text)| {
         super::super::discovery::is_test_file(path)
             && *path != owner.file
+            && !is_type_test(path)
             && (super::super::returned_literal_pin_guard::loads_an_undiscovered_path(text)
+                && (handed.is_named_in(text) || checks_something(text))
                 || !judged.contains(&normalized_path(path))
                     && handed.is_loaded_by(path, text)
                     && handed.is_named_in(text))
     })
+}
+
+fn is_type_test(path: &Path) -> bool {
+    path.file_stem()
+        .and_then(|stem| stem.to_str())
+        .is_some_and(|stem| stem.ends_with("-d"))
+}
+
+/// Whether `text` registers a test or asserts: a launcher or a generator
+/// beside the tests (`tests/browser/launch.cjs`) does neither.
+fn checks_something(text: &str) -> bool {
+    let code = ts_mask_literals_and_comments(text);
+    ["it", "test", "describe", "suite", "expect", "assert"]
+        .iter()
+        .any(|word| {
+            identifier_offsets(&code, word).into_iter().any(|at| {
+                // `/^a/.test(line)` is a regex.
+                !code
+                    .get(..at)
+                    .is_some_and(|before| before.trim_end().ends_with('.'))
+            })
+        })
 }
 
 /// The byte ranges of the import statements of masked `code`.
@@ -303,6 +328,10 @@ impl HandedOn {
         };
         let start = before.rfind(QUOTES).map_or(0, |quote| quote + 1);
         let end = after.find(QUOTES).map_or(text.len(), |quote| at + quote);
+        let opener = text.get(..start.saturating_sub(1)).unwrap_or_default();
+        if is_a_title(opener) {
+            return false;
+        }
         let Some(parts) = text
             .get(start..end)
             .and_then(|specifier| resolve_relative_specifier(importer, specifier))
@@ -326,6 +355,19 @@ impl HandedOn {
                 .iter()
                 .any(|name| !identifier_offsets(text, name).is_empty())
     }
+}
+
+/// Whether a string right after `opener` is the title of a group or a test:
+/// `describe('xorWith', ..)` loads nothing.
+fn is_a_title(opener: &str) -> bool {
+    opener.trim_end().strip_suffix('(').is_some_and(|head| {
+        let word = head
+            .rsplit(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$' | '.')))
+            .next()
+            .unwrap_or_default();
+        let call = word.split('.').next().unwrap_or_default();
+        TITLE_CALLS.contains(&call) || matches!(call, "it" | "test")
+    })
 }
 
 /// How an import path can end when it loads `file`: `m`, and for an index

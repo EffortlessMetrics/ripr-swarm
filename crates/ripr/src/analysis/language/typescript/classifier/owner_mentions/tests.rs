@@ -80,8 +80,31 @@ fn a_test_file_that_loads_the_module_its_own_way_may_run_the_owner() {
         ),
         (
             "tests/o.test.ts",
-            "import { g } from '../src/build/m';",
+            "import { g } from '../src/build/m';\ntest('g', () => check(g(1)));",
             true,
+        ),
+        (
+            "tests/run.mjs",
+            "import * as all from '../dist/index.mjs';\nrun(all.f(1));",
+            true,
+        ),
+        // A launcher checks nothing, and `/^f/.test(line)` is no test.
+        (
+            "tests/launch.cjs",
+            "const p = require('/tmp/node_modules/playwright');\nif (/^a/.test(p.name)) p.go();",
+            false,
+        ),
+        // A type test runs nothing.
+        (
+            "tests/m.spec-d.ts",
+            "import { f } from '../src/m';\nexpectTypeOf(f).toBeFunction();",
+            false,
+        ),
+        // The title of a group is no import.
+        (
+            "src/other/m.test.ts",
+            "import { f } from './m';\ndescribe('m', () => {\n  it.skip('m', () => expect(f(1)).toBe(1));\n});",
+            false,
         ),
         (
             "tests/o.test.ts",
