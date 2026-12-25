@@ -21,10 +21,11 @@ use super::{
 use crate::analysis::facts::{FunctionSummary, TestFact as TestSummary};
 use crate::domain::OracleStrength;
 use ra_ap_syntax::{
-    AstNode, AstToken, SyntaxKind, SyntaxNode, SyntaxToken, ast,
+    AstNode, AstToken, SyntaxKind, SyntaxNode, SyntaxToken, TextSize, ast,
     ast::{HasAttrs, HasName},
 };
 use std::cell::OnceCell;
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 /// How many inputs an owner is tried on.
@@ -37,6 +38,9 @@ pub(in crate::analysis) struct RelatedTests<'a> {
     pub(in crate::analysis) owner: &'a FunctionSummary,
     pub(in crate::analysis) forwarders: &'a [&'a FunctionSummary],
     pub(in crate::analysis) tests: &'a [&'a TestSummary],
+    /// A test and a check it calls, for each check that is written out in
+    /// `tests` ([`super::TestCases`]).
+    pub(in crate::analysis) checks: &'a [(&'a str, &'a str)],
     /// The owner's file and the files of the tests.
     pub(in crate::analysis) sources: &'a [&'a str],
     pub(in crate::analysis) files: OperandFiles<'a>,
@@ -171,13 +175,7 @@ pub(in crate::analysis) fn a_test_may_tell_apart(
         apart = seen.apart || (seen.strong && seen.agrees != Some(true));
         !apart
     });
-    apart
-        || run_by_another_name(
-            related.owner,
-            related.forwarders,
-            related.tests,
-            related.sources,
-        )
+    apart || run_by_another_name(related)
 }
 
 /// Whether some assertion of the tests calls the owner or a forwarder, none of
@@ -190,8 +188,8 @@ pub(in crate::analysis) fn tests_agree_on_the_change(
         owner,
         forwarders,
         tests,
-        sources,
         files,
+        ..
     } = *related;
     let current = owner.body.as_str();
     let Some(baseline) = baseline_text(current, change, files.old_owner) else {
@@ -225,7 +223,7 @@ pub(in crate::analysis) fn tests_agree_on_the_change(
         || tests
             .iter()
             .any(|test| checks_by_hand(&test.body, &names, body.writes_any()))
-        || run_by_another_name(owner, forwarders, tests, sources)
+        || run_by_another_name(related)
     {
         return false;
     }
@@ -421,14 +419,17 @@ fn holds_one_call(expr: &ast::Expr, names: &[&str]) -> bool {
 /// (`fn check(n: u64) { assert_eq!(owner(n), 7); }`), a value that holds it
 /// (`const F: fn(u64) -> u64 = owner;`) or an import that renames it. A file
 /// that does not parse cannot show that none does.
-fn run_by_another_name(
-    owner: &FunctionSummary,
-    forwarders: &[&FunctionSummary],
-    tests: &[&TestSummary],
-    sources: &[&str],
-) -> bool {
+fn run_by_another_name(related: &RelatedTests<'_>) -> bool {
+    let RelatedTests {
+        owner,
+        forwarders,
+        tests,
+        checks,
+        sources,
+        ..
+    } = *related;
     let mut mentions: Vec<Mention> = Vec::new();
-    for source in sources {
+    for (file, source) in sources.iter().enumerate() {
         let Some(parse) = parse_clean_source_file_memoized(source) else {
             return true;
         };
@@ -478,6 +479,7 @@ fn run_by_another_name(
                     if let Some(from) = function.name() {
                         mentions.push(Mention {
                             from: from.text().to_string(),
+                            at: (file, function.syntax().text_range().start()),
                             is_test,
                             is_implicit,
                             name: token.text().to_string(),
@@ -503,6 +505,21 @@ fn run_by_another_name(
     }) {
         return true;
     }
+    // Tests of one name in two modules are told apart by their number.
+    let is_written_out = |call: &Mention| {
+        let written_out = checks
+            .iter()
+            .filter(|(test, check)| *test == call.from && *check == call.name)
+            .count();
+        let calling: BTreeSet<_> = mentions
+            .iter()
+            .filter(|mention| {
+                mention.is_test && mention.from == call.from && mention.name == call.name
+            })
+            .map(|mention| mention.at)
+            .collect();
+        calling.len() <= written_out
+    };
     mentions
         .iter()
         .filter(|mention| mention.is_test && runs.contains(&mention.name.as_str()))
@@ -513,6 +530,7 @@ fn run_by_another_name(
                 !forwarders
                     .iter()
                     .any(|forwarder| forwarder.name == mention.name)
+                    && !is_written_out(mention)
             }
         })
 }
@@ -520,6 +538,8 @@ fn run_by_another_name(
 /// One name a function's text spells.
 struct Mention {
     from: String,
+    /// Where that function stands: its file's position and its offset there.
+    at: (usize, TextSize),
     is_test: bool,
     /// Whether it is a trait's method, which an operator or a macro may call.
     is_implicit: bool,
@@ -544,7 +564,7 @@ impl Seeds {
     fn read<'a>(sources: impl Iterator<Item = &'a str>) -> Self {
         let mut seeds = Self {
             numbers: vec![0, 1, 2, 3, 7, -1],
-            texts: ["", "a", "ab"].map(str::to_string).to_vec(),
+            texts: ["", "a", "ab", " a "].map(str::to_string).to_vec(),
             decimals: Vec::new(),
         };
         for source in sources {
@@ -578,6 +598,11 @@ impl Seeds {
                     keep(&mut seeds.texts, text.into_owned());
                 }
             }
+        }
+        // A changed `to_lowercase()` shows in the other letter case only.
+        for text in seeds.texts.clone() {
+            keep(&mut seeds.texts, text.to_ascii_uppercase());
+            keep(&mut seeds.texts, text.to_ascii_lowercase());
         }
         seeds
     }

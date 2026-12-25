@@ -1,0 +1,19 @@
+{
+  "id": "21474-rust-check-cases-separating",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/check_cases_separating",
+  "vector": "one_call_of_a_check_tells_the_versions_apart",
+  "control": "must_stay_exposed",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

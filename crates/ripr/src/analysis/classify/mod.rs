@@ -56,7 +56,7 @@ pub(in crate::analysis) use unowned_literal::withhold_unowned_literal_gap;
 mod infection;
 mod limit_binding;
 pub(in crate::analysis) use limit_binding::{
-    declares_a_collection, only_a_capacity_changes, limit_call,
+    declares_a_collection, only_a_capacity_changes, limit_call, loses_a_call,
 };
 mod literal_assertion;
 pub(in crate::analysis) use literal_assertion::{

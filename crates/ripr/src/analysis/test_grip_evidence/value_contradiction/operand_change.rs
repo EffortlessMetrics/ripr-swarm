@@ -37,6 +37,7 @@ use std::rc::Rc;
 
 mod agreement;
 mod body_owner;
+mod cases;
 mod constants;
 mod file_functions;
 mod float;
@@ -48,6 +49,7 @@ pub(in crate::analysis) use agreement::{
     RelatedTests, a_test_may_tell_apart, tests_agree_on_the_change,
 };
 use body_owner::BodyOwner;
+pub(in crate::analysis) use cases::TestCases;
 use constants::Constants;
 use file_functions::{Calls, FileFunctions};
 use float::Float;
@@ -1161,6 +1163,9 @@ fn binary_value(op: BinaryOp, left: Operand, right: Operand) -> Option<Operand> 
             Some(Operand::Bool(right))
         }
         (BinaryOp::CmpOp(op), Operand::Bool(left), Operand::Bool(right)) => {
+            Some(Operand::Bool(compare(op, &left, &right)))
+        }
+        (BinaryOp::CmpOp(op), Operand::Text(left), Operand::Text(right)) => {
             Some(Operand::Bool(compare(op, &left, &right)))
         }
         (

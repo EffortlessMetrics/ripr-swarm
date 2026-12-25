@@ -8,7 +8,7 @@
 
 use super::body_owner::Declared;
 use super::{
-    BTreeMap, Operand, OperandFiles, Reading, Scope, Version, count_name_tokens,
+    BTreeMap, Operand, OperandFiles, Rc, Reading, RefCell, Scope, Version, count_name_tokens,
     parse_clean_source_file_memoized,
 };
 use crate::analysis::facts::{FunctionSummary, TestFact as TestSummary};
@@ -37,19 +37,12 @@ impl Constants {
         };
         let in_test = |name: &str| count_name_tokens(&test.body, name) > 0;
         let mut read = Self::default();
-        if let Some((source, changed)) = files.owner_source.zip(files.owner_file_changed_lines)
-            && let Some(parse) = parse_clean_source_file_memoized(source)
-        {
-            let file = parse.tree();
-            let file = file.syntax();
-            for (name, declared, value, item) in declared_once(file) {
+        if let Some((source, changed)) = files.owner_source.zip(files.owner_file_changed_lines) {
+            for constant in &FileConstants::of(source, changed).held {
                 // The name in another file may be another constant.
-                let one_meaning = test.file == owner.file || !in_test(&name);
-                if one_meaning
-                    && let Some(path) = path_of(&item, &name, file)
-                    && !touches(source, &item, changed)
-                {
-                    read.0.insert(path, (declared, value));
+                if test.file == owner.file || !in_test(&constant.name) {
+                    let held = (constant.declared.clone(), constant.value.clone());
+                    read.0.insert(constant.path.clone(), held);
                 }
             }
         }
@@ -65,6 +58,68 @@ impl Constants {
             }
         }
         read
+    }
+}
+
+/// The constants of one file that the diff leaves alone.
+struct FileConstants {
+    source: String,
+    changed: Vec<usize>,
+    held: Vec<FileConstant>,
+}
+
+struct FileConstant {
+    name: String,
+    path: String,
+    declared: Declared,
+    value: ast::Expr,
+}
+
+thread_local! {
+    /// The file last asked about. Each test of an owner asks about one file,
+    /// which may hold thousands of tests itself.
+    static LAST: RefCell<Option<Rc<FileConstants>>> = const { RefCell::new(None) };
+}
+
+impl FileConstants {
+    /// The constants of `source`, whose lines `changed` the diff touches.
+    fn of(source: &str, changed: &[usize]) -> Rc<Self> {
+        LAST.with(|last| {
+            if let Some(known) = &*last.borrow()
+                && known.changed == changed
+                && known.source == source
+            {
+                return Rc::clone(known);
+            }
+            let read = Rc::new(Self::read(source, changed));
+            *last.borrow_mut() = Some(Rc::clone(&read));
+            read
+        })
+    }
+
+    fn read(source: &str, changed: &[usize]) -> Self {
+        let mut held = Vec::new();
+        if let Some(parse) = parse_clean_source_file_memoized(source) {
+            let file = parse.tree();
+            let file = file.syntax();
+            for (name, declared, value, item) in declared_once(file) {
+                if let Some(path) = path_of(&item, &name, file)
+                    && !touches(source, &item, changed)
+                {
+                    held.push(FileConstant {
+                        name,
+                        path,
+                        declared,
+                        value,
+                    });
+                }
+            }
+        }
+        Self {
+            source: source.to_string(),
+            changed: changed.to_vec(),
+            held,
+        }
     }
 }
 

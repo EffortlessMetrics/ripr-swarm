@@ -22,6 +22,7 @@
 //! it changes a capacity, which no comparison of the contents shows. So is
 //! `Vec::with_capacity(n)` changed to `Vec::with_capacity(n + 1)` (#21272).
 
+use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::FunctionSummary;
 use crate::analysis::syntax::parse_clean_source_file_memoized;
 use crate::domain::{Probe, ProbeFamily};
@@ -103,6 +104,23 @@ pub(in crate::analysis) fn limit_call(probe: &Probe, owner: &FunctionSummary) ->
     let mut without = body.to_string();
     without.replace_range(usize::from(taken.start())..usize::from(taken.end()), "");
     Some(LimitCall { without, room_only })
+}
+
+/// Whether some call in `expression` is spelled less often in `current` than in
+/// `old` (#21474).
+pub(in crate::analysis) fn loses_a_call(expression: &str, old: &str, current: &str) -> bool {
+    let (old, current) = (
+        mask_comments_and_strings(old),
+        mask_comments_and_strings(current),
+    );
+    let count = |text: &str, name: &str| {
+        text.split(|character: char| !character.is_alphanumeric() && character != '_')
+            .filter(|word| *word == name)
+            .count()
+    };
+    super::reveal::called_names(expression)
+        .iter()
+        .any(|name| count(&old, name) > count(&current, name))
 }
 
 /// Where the link of a method chain that starts at `at` stands, when the chain

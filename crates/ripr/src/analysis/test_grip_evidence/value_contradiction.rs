@@ -3612,7 +3612,7 @@ mod tuple_pair;
 mod zero_factor;
 pub(in crate::analysis) use branch_line::skipped_branch_change;
 pub(in crate::analysis) use operand_change::{
-    OperandFiles, RelatedTests, a_test_may_tell_apart, asserted_operand_hides_change,
+    OperandFiles, RelatedTests, TestCases, a_test_may_tell_apart, asserted_operand_hides_change,
     rebinds_a_read_name, tests_agree_on_the_change,
 };
 use owner_fold::{Folded, OwnerFold, receiver_call};

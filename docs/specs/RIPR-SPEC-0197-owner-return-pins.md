@@ -6661,6 +6661,27 @@ and `?` for a text or a float are not read. Such a text keeps its reading.
 
 The tests are `crates/ripr/tests/text_format_21438.rs`.
 
+### A test that hands its inputs to a check or a table (#21474)
+
+`check(12, true)` with `fn check(n: i64, want: bool) { assert_eq!(fizz(n), want); }`
+asserts about `n` and `want`, which have a value only per call, and
+`for (x, want) in [(5, 5), (3, 3)] { assert_eq!(limit(x), want); }` only per row.
+Such a test is written out once per call and per row, with the names bound to
+the values, and each of these cases is read like a test of its own. The
+assertion loses its credit when every case has one value on both versions while
+another input tells them apart. One case that tells them apart keeps it.
+
+A test is written out only in full. It keeps its reading when a check is called
+anywhere but in a statement of its own, when a check or a loop may stop early
+(`return`, `?`, `break`), is generic or binds something `mut`, when the table is
+not spelled out in the test, and past 64 cases.
+
+Three more things are read for this: an `Option` argument, a comparison of two
+texts, and a call that the diff takes out of the returned expression, which no
+test notices when they all agree with both versions.
+
+The tests are `crates/ripr/tests/check_cases_21474.rs`.
+
 ### An asserted operand that reads the owner's value through other code (#17872)
 
 For a changed comparison, an equality whose operand holds the owner call

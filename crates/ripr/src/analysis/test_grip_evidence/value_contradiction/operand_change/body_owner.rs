@@ -355,14 +355,14 @@ fn plain_binding(pattern: &ast::IdentPat) -> Option<String> {
 
 impl Declared {
     /// Whether a value of this type is certain to be the one its literal
-    /// spells: a number or a text, or a list of them.
+    /// spells: a number or a text, or a list or an `Option` of them.
     pub(super) fn is_typed(&self) -> bool {
         match self {
             Self::Scalar(_) | Self::Float(_) | Self::Text | Self::Record(_) => true,
-            Self::List(element) => {
+            Self::List(element) | Self::Maybe(element) => {
                 matches!(**element, Self::Scalar(_) | Self::Float(_) | Self::Text)
             }
-            Self::Maybe(_) | Self::Outcome(_) | Self::Other => false,
+            Self::Outcome(_) | Self::Other => false,
         }
     }
 
@@ -462,7 +462,14 @@ impl Declared {
                     .collect()
             }
             Self::Record(shape) => shape.samples(seeds),
-            Self::Maybe(_) | Self::Outcome(_) | Self::Other => Vec::new(),
+            Self::Maybe(payload) => {
+                let held = payload.samples(seeds).into_iter();
+                std::iter::once(Operand::Maybe(None))
+                    .chain(held.map(|value| Operand::Maybe(Some(Box::new(value)))))
+                    .filter_map(|value| self.hold(value))
+                    .collect()
+            }
+            Self::Outcome(_) | Self::Other => Vec::new(),
         }
     }
 

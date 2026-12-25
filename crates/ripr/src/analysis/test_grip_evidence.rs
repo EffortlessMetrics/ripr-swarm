@@ -65,7 +65,7 @@ pub(in crate::analysis) use value_contradiction::FoldHelpers;
 use whole_value_field_pin::WholeValueFieldPin;
 
 pub(in crate::analysis) use value_contradiction::{
-    OperandFiles, RelatedTests, a_test_may_tell_apart, asserted_operand_hides_change,
+    OperandFiles, RelatedTests, TestCases, a_test_may_tell_apart, asserted_operand_hides_change,
     rebinds_a_read_name, tests_agree_on_the_change,
 };
 
