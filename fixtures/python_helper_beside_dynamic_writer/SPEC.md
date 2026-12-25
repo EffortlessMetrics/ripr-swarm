@@ -22,7 +22,7 @@ The expected static class per finding (machine-checked against
 `expected/check.json` by `check-fixture-contracts`, #12928):
 
 ```expected-classes
-PLACEHOLDER -> weakly_exposed
+probe:pkg_names.py:python_preview:e8e7735d -> weakly_exposed
 ```
 
 ## Must Not

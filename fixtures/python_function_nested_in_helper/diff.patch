@@ -1,0 +1,11 @@
+diff --git a/pkg/platforms.py b/pkg/platforms.py
+--- a/pkg/platforms.py
++++ b/pkg/platforms.py
+@@ -1,6 +1,6 @@
+ def _platforms(majors, last_before_26):
+     def is_skipped(major):
+-        return last_before_26 <= major < 26
++        return last_before_26 < major < 26
+ 
+     for major in majors:
+         if not is_skipped(major):

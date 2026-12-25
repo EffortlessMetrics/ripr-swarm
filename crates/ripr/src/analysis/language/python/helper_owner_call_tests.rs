@@ -135,6 +135,34 @@ fn given_a_file_that_spells_a_dynamic_writer_when_the_helper_is_rebound_then_no_
 }
 
 #[test]
+fn given_a_function_nested_in_a_helper_when_a_test_calls_the_helpers_caller_then_it_relates()
+-> Result<(), String> {
+    let function = "def _kept(names):\n    def inner(name):\n        return name == 'x'\n    return [n for n in names if not inner(n)]\n\n\ndef kept(names):\n    return _kept(names)\n";
+    let test = "from src.version import kept\n\n\ndef test_kept():\n    assert kept(['a', 'x']) == ['a']\n";
+    assert_eq!(
+        helper_relations(function, test, "_kept.inner")?,
+        ["test_kept via kept as helper_owner_call"]
+    );
+    let method = "class Names:\n    def _kept(self, names):\n        def inner(name):\n            return name == 'x'\n        return [n for n in names if not inner(n)]\n\n    def kept(self, names):\n        return self._kept(names)\n";
+    let test = "from src.version import Names\n\n\ndef test_kept():\n    assert Names().kept(['a', 'x']) == ['a']\n";
+    assert_eq!(
+        helper_relations(method, test, "Names._kept.inner")?,
+        ["test_kept via Names.kept as helper_owner_call"]
+    );
+    Ok(())
+}
+
+#[test]
+fn given_a_nested_function_its_parent_never_calls_when_the_parents_caller_is_tested_then_no_relation()
+-> Result<(), String> {
+    let source = "def _kept(names):\n    def inner(name):\n        return name == 'x'\n    return list(names)\n\n\ndef kept(names):\n    return _kept(names)\n";
+    let test = "from src.version import kept\n\n\ndef test_kept():\n    assert kept(['a', 'x']) == ['a', 'x']\n";
+    let relations = helper_relations(source, test, "_kept.inner")?;
+    assert!(relations.is_empty(), "{relations:?}");
+    Ok(())
+}
+
+#[test]
 fn given_a_chain_of_top_level_callers_then_the_relation_follows_bounded_hops() -> Result<(), String>
 {
     let source = "def leaf(x):\n    return x > 0\n\n\ndef mid(x):\n    return leaf(x)\n\n\ndef top(x):\n    return mid(x)\n";

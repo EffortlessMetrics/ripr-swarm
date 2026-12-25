@@ -272,6 +272,12 @@ from the test body only, so a test that builds the instance in a pytest
 fixture or a unittest `setUp` relates nothing through this route, and a
 subclass defined at module level of the test file is not seen.
 
+A module helper that such a dunder calls (`fquotmod` from `Duration.__add__`)
+also relates when the operand comes from a parametrize table: some row pytest
+runs builds an object of the class for that argname, inline or in a module list
+(`start + delta` with `(date(2000, 1, 1), Duration(years=1))`, #21231). An
+argname the body rebinds or `indirect=` routes to a fixture does not count.
+
 The relation is `helper_owner_call`: reach only, never an oracle, so the finding
 reads at most `weakly_exposed` (or `static_unknown` where another limit holds),
 never `exposed`, and the limitation below does not attach because a test is
