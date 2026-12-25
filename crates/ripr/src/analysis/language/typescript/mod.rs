@@ -144,6 +144,9 @@ mod spy_test_file_names;
 mod tap;
 pub(crate) use fact_store::TypeScriptFileFactStore;
 mod comment_whitespace_only;
+mod erased_type_lines;
+#[cfg(test)]
+mod erased_type_lines_tests;
 type MultilineRanges = (Vec<(usize, usize)>, Vec<(usize, usize)>);
 mod collection_member_hint;
 #[cfg(test)]
@@ -1855,11 +1858,19 @@ impl TypeScriptAdapter {
                     )
                 })
                 .unwrap_or_default();
+            // #20445: lines that differ from the old file only in type syntax
+            // TypeScript erases, in a signature of any number of lines.
+            let erased_types = source_by_normalized
+                .get(&changed_norm)
+                .map(|source| erased_type_lines::erased_type_lines(changed, source))
+                .unwrap_or_default();
             for added in &changed.added_lines {
                 if inside_private_member_boundary(&private_boundaries, added.line) {
                     continue;
                 }
-                if !is_probe_candidate(added.line, &added.text) {
+                if !is_probe_candidate(added.line, &added.text)
+                    || erased_types.added.contains(&added.line)
+                {
                     continue;
                 }
                 if wrapped_header_lines.contains(&added.line) {
@@ -2190,6 +2201,7 @@ impl TypeScriptAdapter {
             let deleted = deleted_lines::deleted_line_findings(
                 changed,
                 &counterparts,
+                &erased_types.removed,
                 source_by_normalized
                     .get(&normalized_path(&changed.path))
                     .map(|source| source.as_str()),

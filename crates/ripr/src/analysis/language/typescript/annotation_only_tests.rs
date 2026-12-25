@@ -174,7 +174,7 @@ fn runtime_signature_edits_keep_their_probe() {
     }
 }
 
-fn temp_workspace(label: &str) -> Result<PathBuf, String> {
+fn temp_workspace(label: &str, source: &str) -> Result<PathBuf, String> {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|err| format!("system time: {err}"))?
@@ -184,10 +184,7 @@ fn temp_workspace(label: &str) -> Result<PathBuf, String> {
         std::process::id()
     ));
     for (path, contents) in [
-        (
-            "src/t.ts",
-            "export interface Opts { n: number }\n\nexport function run(o: Opts, scale = 3): unknown {\n  return o.n * scale;\n}\n",
-        ),
+        ("src/t.ts", source),
         (
             "tests/t.test.ts",
             "import { run } from '../src/t';\ntest('runs', () => {\n  expect(run({ n: 2 })).toBeTruthy();\n});\n",
@@ -205,7 +202,21 @@ fn temp_workspace(label: &str) -> Result<PathBuf, String> {
 }
 
 fn findings_on_line_3(old_line: &str, label: &str) -> Result<usize, String> {
-    let root = temp_workspace(label)?;
+    let new_line = "export function run(o: Opts, scale = 3): unknown {";
+    let source =
+        format!("export interface Opts {{ n: number }}\n\n{new_line}\n  return o.n * scale;\n}}\n");
+    findings_on_changed_line_3(&source, &[new_line], &[old_line], label)
+}
+
+/// Findings on line 3 of `source`, where `added` starts and replaces
+/// `removed`.
+fn findings_on_changed_line_3(
+    source: &str,
+    added: &[&str],
+    removed: &[&str],
+    label: &str,
+) -> Result<usize, String> {
+    let root = temp_workspace(label, source)?;
     let options = AnalysisOptions {
         root: root.clone(),
         base: None,
@@ -224,16 +235,24 @@ fn findings_on_line_3(old_line: &str, label: &str) -> Result<usize, String> {
     };
     let changed_files = vec![ChangedFile {
         path: PathBuf::from("src/t.ts"),
-        added_lines: vec![crate::analysis::diff::ChangedLine {
-            line: 3,
-            new_side_line: 3,
-            text: "export function run(o: Opts, scale = 3): unknown {".to_string(),
-        }],
-        removed_lines: vec![crate::analysis::diff::ChangedLine {
-            line: 3,
-            new_side_line: 3,
-            text: old_line.to_string(),
-        }],
+        added_lines: added
+            .iter()
+            .enumerate()
+            .map(|(index, text)| crate::analysis::diff::ChangedLine {
+                line: 3 + index,
+                new_side_line: 3 + index,
+                text: text.to_string(),
+            })
+            .collect(),
+        removed_lines: removed
+            .iter()
+            .enumerate()
+            .map(|(index, text)| crate::analysis::diff::ChangedLine {
+                line: 3 + index,
+                new_side_line: 3,
+                text: text.to_string(),
+            })
+            .collect(),
     }];
     let result = TypeScriptAdapter.analyze_diff(&options, &OraclePolicy::default(), &changed_files);
     let _ = std::fs::remove_dir_all(&root);
@@ -268,6 +287,43 @@ fn analyze_diff_drops_return_type_only_change_and_keeps_default_value_change() -
         )?,
         1,
         "a default-value change is runtime behavior and must keep its probe"
+    );
+    Ok(())
+}
+
+/// #20445: a type edit on a line of a wrapped signature, and a union member
+/// removed from its own line, are no changed behavior. Without the
+/// `erased_types` checks in `mod.rs` and `deleted_lines.rs` each reads one
+/// finding.
+#[test]
+fn analyze_diff_drops_type_edits_inside_a_wrapped_signature() -> Result<(), String> {
+    let wrapped = |line: &str| {
+        format!(
+            "export function run(\n  o: Opts,\n{line}\n): number {{\n  return o.n * scale;\n}}\n"
+        )
+    };
+    let union = "  scale: 3 | 4,";
+    assert_eq!(
+        findings_on_changed_line_3(&wrapped(union), &[union], &["  scale: 3,"], "wrapped")?,
+        0,
+        "a wider union has no runtime behavior"
+    );
+    let default = "  scale: 3 | 4 = 4,";
+    assert_eq!(
+        findings_on_changed_line_3(
+            &wrapped(default),
+            &[default],
+            &["  scale: 3 = 3,"],
+            "wrapped-default"
+        )?,
+        1,
+        "the default value beside the type changed"
+    );
+    let members = "export function run(o: Opts, scale:\n    | 3\n    | 5,\n): number {\n  return o.n * scale;\n}\n";
+    assert_eq!(
+        findings_on_changed_line_3(members, &[], &["    | 4"], "union-member")?,
+        0,
+        "a removed union member leaves no base-side record"
     );
     Ok(())
 }

@@ -523,9 +523,20 @@ properties, `async`/generator, export shape, and body or initializer text. A
 line with a decorator, a constructor line, and a method line in a file that
 uses decorators keep their probe: under `emitDecoratorMetadata` decorated
 parameter and return types are emitted as runtime metadata. Return types, parameter and variable annotations, optional
-markers, generic parameter lists, and `this` parameters are ignored. Type
-syntax inside an expression (`as`, `satisfies`, generic call arguments) and
-multi-line signature fragments are not compared and keep their probe.
+markers, generic parameter lists, and `this` parameters are ignored.
+
+A changed block of a TypeScript file whose old and new lines differ only in
+erased type syntax produces no probe either, whatever number of lines the
+signature or type takes (#20445). The old and the new file are both parsed
+whole, and type annotations, the `?` of an optional parameter, type parameter
+declarations, and `as`, `satisfies` and `!` on an expression are dropped. The
+code left on the block's lines must then be equal, so a union member on its
+own line counts and a default value beside a changed type does not. Inside a
+function's signature the line breaks and the trailing comma may also differ,
+because a longer type makes a formatter wrap it. Every probe is kept in a
+JavaScript file, in a file with a decorator on either side, when a side does
+not parse, and when only the type arguments of a call changed
+(`make<A>()` to `make<B>()`): compiler plugins turn those into runtime values.
 
 The opening line of a new function, method, or arrow owner (an added line with
 no removed counterpart, starting an owner whose span holds another added,
