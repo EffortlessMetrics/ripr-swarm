@@ -910,17 +910,7 @@ fn mcp_classes_and_modes(root: &Path) -> Result<(Vec<String>, String, String), S
 /// The sorted finding classifications `ripr check --format json` reports
 /// on the same root, the CLI side of the parity oracle.
 fn cli_classes(root: &Path) -> Result<Vec<String>, String> {
-    let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
-        .args(["check", "--format", "json", "--root"])
-        .arg(root)
-        .output()
-        .map_err(|error| format!("spawn ripr check: {error}"))?;
-    let document: Value = serde_json::from_slice(&output.stdout).map_err(|error| {
-        format!(
-            "ripr check did not print JSON ({error}); stderr: {}",
-            String::from_utf8_lossy(&output.stderr)
-        )
-    })?;
+    let document = cli_check(root)?;
     let mut classes = document
         .pointer("/findings")
         .and_then(Value::as_array)
@@ -1034,7 +1024,6 @@ fn tool(session: &mut Session, name: &str, arguments: Value) -> Result<Value, St
 }
 
 /// `ripr check --format json` on the same root: the CLI side of the oracle.
-#[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
 fn cli_check(root: &Path) -> Result<Value, String> {
     let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
         .args(["check", "--format", "json", "--root"])
