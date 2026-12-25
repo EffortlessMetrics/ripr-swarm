@@ -102,4 +102,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/typescript_rounded_read_hides_change/input --diff <cwd>/fixtures/typescript_rounded_read_hides_change/diff.patch --mode fast probe:src_m.ts:typescript_preview:c90b3b6b
   ripr context --root <cwd>/fixtures/typescript_rounded_read_hides_change/input --diff <cwd>/fixtures/typescript_rounded_read_hides_change/diff.patch --mode fast --at probe:src_m.ts:typescript_preview:c90b3b6b
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

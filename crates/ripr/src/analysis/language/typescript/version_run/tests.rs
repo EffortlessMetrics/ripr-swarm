@@ -666,6 +666,22 @@ fn an_unseen_edit_comes_with_a_call_that_tells_the_versions_apart() -> Result<()
     Ok(())
 }
 
+/// An empty list gives an empty list on both versions (#21477).
+#[test]
+fn an_empty_list_is_asked_about_with_items() -> Result<(), String> {
+    let unseen = unseen(
+        "export function f(xs: number[]) {\n  return xs.map((x) => @@);\n}\n",
+        "x * 2",
+        "x * 3",
+        "import { f } from \"./m\";\nit(\"c\", () => { expect(f([])).toEqual([]); });\n",
+        &["f([])"],
+    )
+    .ok_or("the edit was not read as unseen")?;
+    let call = unseen.example.map(|example| example.call);
+    assert_eq!(call.as_deref(), Some("f([2, 3])"));
+    Ok(())
+}
+
 #[test]
 fn an_input_that_tells_the_versions_apart_is_found_near_the_tested_one() -> Result<(), String> {
     let returned = |given: &str| format!("export function f({given}) {{\n  return @@;\n}}\n");

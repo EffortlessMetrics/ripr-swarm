@@ -30,15 +30,16 @@ Start here:
   Language status: preview
   Static exposure: weak (severity: warning, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; related tests hold no exact-value oracle (weak or smoke assertion). Preview score, not on the same scale as Rust confidence.
-  Why weak: a related test reaches this change but does not observe the exact changed value
+  Why weak: a related test reaches this change, but ripr could not tell whether it would notice it
   Changed behavior: return x + 4;
   Missing check (1 of 3): Related test reaches `fee` but the strongest extracted oracle is
     `relational_check`; upgrade by adding an exact-value (`toBe` / `toEqual` / `toStrictEqual`)
     assertion or a `toThrow` form with an exact payload (string, object, or class reference)
   Related test: src/m.test.ts:4 is deterministic (assertion too weak to tell the old behavior from the new)
-  Next step — TypeScript preview advisory: add or strengthen a focused assertion for the missing
-    check `return value == x + 4`; no actionable repair packet is emitted until verify, receipt, and
-    edit-boundary fields are available
+  Next step — TypeScript preview advisory: check by hand whether the test at `src/m.test.ts:7`
+    already covers this change; only if it does not, add or strengthen a focused assertion for the
+    missing check `return value == x + 4`; no actionable repair packet is emitted until verify,
+    receipt, and edit-boundary fields are available
   Evidence: reach yes · infection unknown · propagation unknown · observation weak · assertion weak
     - reach yes: 1 related test(s) found for owner `fee`
     - infection unknown: TypeScript preview adapter does not yet model infection
@@ -48,10 +49,10 @@ Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/typescript_expected_side_same_owner_call/input --diff <cwd>/fixtures/typescript_expected_side_same_owner_call/diff.patch --mode fast probe:src_m.ts:typescript_preview:6350ffa5
   ripr context --root <cwd>/fixtures/typescript_expected_side_same_owner_call/input --diff <cwd>/fixtures/typescript_expected_side_same_owner_call/diff.patch --mode fast --at probe:src_m.ts:typescript_preview:6350ffa5
-  no repair start offered: ripr has no complete repair packet for this TypeScript finding (ripr cannot tell whether the test at `src/m.test.ts:7` covers this change: its `.toBe(...)` compares against a variable or computed value, not a literal); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`
+  no repair start offered: ripr has no complete repair packet for this TypeScript finding (ripr cannot tell whether the test at `src/m.test.ts:7` covers this change: its `.toBe(...)` compares against a variable or computed value, not a literal); whether a test notices this change is not established, so check it by hand as the Next step above says before adding or strengthening a test, then rerun `ripr check`
 
 More:
   Full evidence: rerun with --format human-full
   Machine data: rerun with --format json
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

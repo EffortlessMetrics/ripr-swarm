@@ -967,7 +967,10 @@ Each assertion expression is tried in this order; the first match wins:
 3. execution-context receiver `<first param>.<method>(...)`, only when
    the callback has a first parameter that does not shadow an imported
    assertion binding;
-4. `node:assert` or chai `assert` through an imported binding.
+4. `node:assert` or chai `assert` through an imported binding. A value
+   import of the `assert` export of `vitest` is chai's `assert` (Vitest
+   re-exports it, #20504); a type-only import, a re-export and another
+   export under that name are not.
 
    An un-awaited, un-returned statement `expect(..).resolves|rejects..`
    collects nothing and reads `static_unknown` (#11535): the promise settles
@@ -3591,6 +3594,14 @@ another way are refused on purpose: `require.main === module`, UMD
 `process.mainModule` all make `module.exports` unknowable, as do
 `arguments`, a `require` that is not called directly (`const r = require`,
 `require['main']`), bracket access on `process` and the string `'module'`.
+Two reads are not routes to the module object and are read as blank by the
+gate, by their parsed spans (#20506). An `arguments` reference inside a
+non-arrow function is that function's own object, not the CommonJS wrapper's,
+so only module-level `arguments` (and arrows there) refuses; a file that names
+`callee` or `caller` keeps the refusal for every `arguments`, since sloppy
+`arguments.callee.caller.arguments` walks back to the wrapper. `module.exports`
+passed whole as a call argument (`populate(module.exports, codes)`) hands the
+callee the exported value, which it can decorate but not replace.
 The gate must hold on two masks, the regex-aware one and a division-only one,
 so a `/` the regex heuristic misreads (`t! / 2`, `a = {} / 2`) cannot hide a
 write. A named import or member of a function export (`const { triple } =
@@ -4032,6 +4043,146 @@ on another fixture, a factory call, a statement that seeds the instance), a work
 test leave the parameter unresolved: the instance the test sees may not be
 the fresh one the constructor builds.
 
+**A change the tested inputs cannot show earns no exact credit (#18936,
+#20427, #20428, #20429, #21000).** This is the last question before `exposed`,
+asked after every rule that reads a shape of its own. When one replaced line
+lies inside a module-level function, ripr runs the old and the new version of
+that function on the inputs that the related assertions write. The finding reads `weakly_exposed` when all of these hold:
+
+- every assertion of every oracle-eligible related test is read, a weaker one
+  beside the exact one included, and the expression it observes has the same
+  value on both versions;
+- at least one of them calls the owner;
+- those test files call the owner nowhere else in a way that may be a check
+  ripr did not extract (`const verify = expect; verify(f("x"))`), and do not
+  hand it on under another name (`const g = f`);
+- no other test file loads the owner's module, or a file that exports the owner
+  again, and names the owner or a name either file gives it (`export const h =
+  f`, `export { f as h }`), and none loads a file that discovery leaves out,
+  such as a build;
+- some input near a tested one gives different values on the two versions.
+  Nearby inputs draw on the literals of the changed line, then of the
+  function and the file, and include longer and deeper lists, texts just past
+  a written length, and objects with their members in another order (#20844,
+  #20887, #20812, #20923). Where the function reads a missing value
+  (`a ?? 7`), the call without that argument or member is such an input. A
+  rewrite that changes no result finds none and keeps its class.
+
+Under a matcher that compares content, the order in which an object got its
+members does not count; where the code reads that order, it does.
+
+`expect(f("abc")).toBe(false)` for a list that gains `"c"`,
+`expect(pick(5, false)).toBe(false)` for `x > 5 && enabled` made
+`x >= 5 && enabled`, and `expect(slugify("abc")).toBe("abc")` for a changed
+`lowercase` default all pass on both versions. The finding names a call that
+tells the versions apart, with both results.
+
+The reading covers literals (`bigint` too), operators, templates, arrays,
+objects, destructuring, defaults, `const` and `let` locals, `if`, `switch`,
+`for`, `for..of`, `while`, `try` with `catch` and `finally`, `throw`,
+callbacks, `arguments`, other functions and constants of the same file and of
+the files it imports by a relative path, common string, array, `Math`,
+`Number`, `Object`, `JSON.stringify` and `Symbol.for` functions, `Map` and
+`Set`, `instanceof` and `Object.prototype.toString` for the built-in classes,
+`match`, and regular expressions without look-behind, named groups or
+back-references, over ASCII text. An array or an object is written to only
+while no other name holds it. A `Map` or a `Set` is written to only by the
+call that made it, so no assertion depends on what an earlier one did. The
+time in `new Date()` is a number the reading does not know.
+
+An assertion on a thrown error compares the class and what its constructor
+was given. `toBe` on an array or an object asks whether it is the very one the
+test names, and the answer must be the same on both versions.
+
+In the test it follows locals, module constants and tables. A `let` that the
+test assigns more than once holds what the last assignment above the
+assertion gave it. The tables are `for..of`,
+`for..in`, `forEach` and `it.each`: they run the assertion once for each row,
+and every row must give the same value on both versions. A helper that the test
+imports by a relative path runs with the version under test. An assertion
+under an `if`, or below `if (..) return`, counts as run unless the condition
+can be read and keeps it from running on that version. Everything
+else ends the reading and the class stays as it was: an import from a
+package or from another file of the change, an imported binding that its
+module writes to, a row that the test
+writes to, `this`, `new` of a class of the project, a clock or random number, module state that is
+written or exported, state that a returned function keeps between calls, a
+test file that mocks the module, rebinds the function
+or replaces a built-in the reading used, an expected side that ripr
+holds no text for. An expected side that is code (`toEqual(array)`) is run on
+both versions together with the observed value, and the pair must be the same.
+A built-in class that a test names in text (`"Date"`) or hands to the code it
+asserts on (`expect(isType(x, Date))`) is not replaced by that, unless the file
+also uses a way to replace globals, such as `globalThis`, `stubGlobal`,
+`spyOn` or `Object.defineProperty`. One reading has
+one work budget for both versions and all assertions, and one for the nearby
+inputs. A step, an
+item copied, sixteen characters built or compared, and a step of a regular
+expression each spend from it, and calls and nested values have a depth limit
+of their own. A loop that never ends or a list that doubles in it spends the
+budget, ends the reading and leaves the class as it was. The rule only withdraws credit. Owners:
+`typescript/version_run.rs`, `typescript/classifier/unseen_change.rs` and
+`typescript/classifier/owner_mentions.rs`.
+
+**A returned helper call that no tested input needs (#21242).** A larger edit can
+add `return uniqWith(result, comparator);` where no old line can stand in for
+it, because the old lines read names that are gone. The same question then
+compares the function with `return result;` in that place. When every assertion
+sees the same value and a nearby input separates the two, the finding reads
+`weakly_exposed` and names the call and an input that needs it. It reads only a
+`return` whose whole value is one call of a plain name with a first argument,
+written on one line. When every name of the old line is still in the function,
+the old line decides, so a test that tells the old line from the new one keeps
+its credit. The fixtures are `typescript_returned_helper_not_needed` and
+`typescript_returned_helper_needed_control`.
+
+**Members of a class (#21435).** The same question is asked of a method, a
+getter, a static method and a constructor. Each version makes the test's own
+object (`new Order(0)`) and runs the member on it, so `new Order(0).fee()` reads
+`weakly_exposed` when `this.qty * 2` becomes `this.qty * 3`, and the finding
+names an object that tells the two apart (`new Order(2).fee()`). A `let` that one
+`beforeEach` or `beforeAll` beside it fills in has that value. The credit stays
+when:
+
+- the class changes its objects after the constructor, extends another class,
+  has a decorator, a setter or a static block, or uses `this` other than to
+  read a member of it;
+- the test writes to the object, hands it to another function, or calls one of
+  its methods as a statement of its own;
+- code outside the test files names the member a second time.
+
+When the changed line is a whole statement that no tested call runs, the finding
+needs no separating input. The fixtures are
+`typescript_class_method_same_result` and
+`typescript_class_method_other_result_control`.
+
+**A line no exact test reaches earns no exact credit (#21282).** Asked at the
+same place, when the question above has no answer. `menu.add(false)` returns at
+`if (typeof item !== "object")`, before the added `this.label(item);`, so an
+exact assertion in that test, on whatever value, passes with and without the
+line. The finding reads `weakly_exposed` when all of these hold:
+
+- the changed line lies in an arm, or below an early exit, that the reader of
+  #17978 and #8569 above can state as a condition. When another changed line
+  stands above it, only the exits above that one count;
+- every oracle-eligible related test that carries an exact assertion shows each
+  of its owner calls, on any receiver, with literal arguments that keep the
+  line from running. A test without an exact assertion earns no such credit and
+  is not asked;
+- its file names the owner only in calls inside tests, and no string of the file
+  spells the owner's name (`vi.spyOn(menu, "add")`);
+- no other code outside the test files names the owner, since that code may
+  call it with other arguments.
+
+The rule only withdraws credit. A test that makes one call past the exit keeps
+it. Owner: `typescript/classifier/never_reached.rs`. The production-path
+positive and controls are
+`a_line_no_exact_test_reaches_earns_no_exact_credit` and
+`a_line_an_exact_test_may_reach_keeps_its_credit` in
+`crates/ripr/tests/typescript_unseen_change.rs`, with the fixtures
+`typescript_exact_test_never_reaches_line` and
+`typescript_exact_test_reaches_line_control`.
+
 **Rule 24. A change that moves two field values on one line is not witnessed
 by a read of a third, untouched field (#14814, #14857).** When a `return`
 line builds a literal of simple `key: value` fields and two or more values
@@ -4174,146 +4325,6 @@ hands on that global, and a returned expression that names `String`, `JSON` or
 `Math`.
 When a caller of the owner is tested, the finding
 reads `static_unknown` instead ("Tested callers").
-
-**A change the tested inputs cannot show earns no exact credit (#18936,
-#20427, #20428, #20429, #21000).** This is the last question before `exposed`,
-asked after every rule that reads a shape of its own. When one replaced line
-lies inside a module-level function, ripr runs the old and the new version of
-that function on the inputs that the related assertions write. The finding reads `weakly_exposed` when all of these hold:
-
-- every assertion of every oracle-eligible related test is read, a weaker one
-  beside the exact one included, and the expression it observes has the same
-  value on both versions;
-- at least one of them calls the owner;
-- those test files call the owner nowhere else in a way that may be a check
-  ripr did not extract (`const verify = expect; verify(f("x"))`), and do not
-  hand it on under another name (`const g = f`);
-- no other test file loads the owner's module, or a file that exports the owner
-  again, and names the owner or a name either file gives it (`export const h =
-  f`, `export { f as h }`), and none loads a file that discovery leaves out,
-  such as a build;
-- some input near a tested one gives different values on the two versions.
-  Nearby inputs draw on the literals of the changed line, then of the
-  function and the file, and include longer and deeper lists, texts just past
-  a written length, and objects with their members in another order (#20844,
-  #20887, #20812, #20923). Where the function reads a missing value
-  (`a ?? 7`), the call without that argument or member is such an input. A
-  rewrite that changes no result finds none and keeps its class.
-
-Under a matcher that compares content, the order in which an object got its
-members does not count; where the code reads that order, it does.
-
-`expect(f("abc")).toBe(false)` for a list that gains `"c"`,
-`expect(pick(5, false)).toBe(false)` for `x > 5 && enabled` made
-`x >= 5 && enabled`, and `expect(slugify("abc")).toBe("abc")` for a changed
-`lowercase` default all pass on both versions. The finding names a call that
-tells the versions apart, with both results.
-
-The reading covers literals (`bigint` too), operators, templates, arrays,
-objects, destructuring, defaults, `const` and `let` locals, `if`, `switch`,
-`for`, `for..of`, `while`, `try` with `catch` and `finally`, `throw`,
-callbacks, `arguments`, other functions and constants of the same file and of
-the files it imports by a relative path, common string, array, `Math`,
-`Number`, `Object`, `JSON.stringify` and `Symbol.for` functions, `Map` and
-`Set`, `instanceof` and `Object.prototype.toString` for the built-in classes,
-`match`, and regular expressions without look-behind, named groups or
-back-references, over ASCII text. An array or an object is written to only
-while no other name holds it. A `Map` or a `Set` is written to only by the
-call that made it, so no assertion depends on what an earlier one did. The
-time in `new Date()` is a number the reading does not know.
-
-An assertion on a thrown error compares the class and what its constructor
-was given. `toBe` on an array or an object asks whether it is the very one the
-test names, and the answer must be the same on both versions.
-
-In the test it follows locals, module constants and tables. A `let` that the
-test assigns more than once holds what the last assignment above the
-assertion gave it. The tables are `for..of`,
-`for..in`, `forEach` and `it.each`: they run the assertion once for each row,
-and every row must give the same value on both versions. A helper that the test
-imports by a relative path runs with the version under test. An assertion
-under an `if`, or below `if (..) return`, counts as run unless the condition
-can be read and keeps it from running on that version. Everything
-else ends the reading and the class stays as it was: an import from a
-package or from another file of the change, an imported binding that its
-module writes to, a row that the test
-writes to, `this`, `new` of a class of the project, a clock or random number, module state that is
-written or exported, state that a returned function keeps between calls, a
-test file that mocks the module, rebinds the function
-or replaces a built-in the reading used, an expected side that ripr
-holds no text for. An expected side that is code (`toEqual(array)`) is run on
-both versions together with the observed value, and the pair must be the same.
-A built-in class that a test names in text (`"Date"`) or hands to the code it
-asserts on (`expect(isType(x, Date))`) is not replaced by that, unless the file
-also uses a way to replace globals, such as `globalThis`, `stubGlobal`,
-`spyOn` or `Object.defineProperty`. One reading has
-one work budget for both versions and all assertions, and one for the nearby
-inputs. A step, an
-item copied, sixteen characters built or compared, and a step of a regular
-expression each spend from it, and calls and nested values have a depth limit
-of their own. A loop that never ends or a list that doubles in it spends the
-budget, ends the reading and leaves the class as it was. The rule only withdraws credit. Owners:
-`typescript/version_run.rs`, `typescript/classifier/unseen_change.rs` and
-`typescript/classifier/owner_mentions.rs`.
-
-**A returned helper call that no tested input needs (#21242).** A larger edit can
-add `return uniqWith(result, comparator);` where no old line can stand in for
-it, because the old lines read names that are gone. The same question then
-compares the function with `return result;` in that place. When every assertion
-sees the same value and a nearby input separates the two, the finding reads
-`weakly_exposed` and names the call and an input that needs it. It reads only a
-`return` whose whole value is one call of a plain name with a first argument,
-written on one line. When every name of the old line is still in the function,
-the old line decides, so a test that tells the old line from the new one keeps
-its credit. The fixtures are `typescript_returned_helper_not_needed` and
-`typescript_returned_helper_needed_control`.
-
-**Members of a class (#21435).** The same question is asked of a method, a
-getter, a static method and a constructor. Each version makes the test's own
-object (`new Order(0)`) and runs the member on it, so `new Order(0).fee()` reads
-`weakly_exposed` when `this.qty * 2` becomes `this.qty * 3`, and the finding
-names an object that tells the two apart (`new Order(2).fee()`). A `let` that one
-`beforeEach` or `beforeAll` beside it fills in has that value. The credit stays
-when:
-
-- the class changes its objects after the constructor, extends another class,
-  has a decorator, a setter or a static block, or uses `this` other than to
-  read a member of it;
-- the test writes to the object, hands it to another function, or calls one of
-  its methods as a statement of its own;
-- code outside the test files names the member a second time.
-
-When the changed line is a whole statement that no tested call runs, the finding
-needs no separating input. The fixtures are
-`typescript_class_method_same_result` and
-`typescript_class_method_other_result_control`.
-
-**A line no exact test reaches earns no exact credit (#21282).** Asked at the
-same place, when the question above has no answer. `menu.add(false)` returns at
-`if (typeof item !== "object")`, before the added `this.label(item);`, so an
-exact assertion in that test, on whatever value, passes with and without the
-line. The finding reads `weakly_exposed` when all of these hold:
-
-- the changed line lies in an arm, or below an early exit, that the reader of
-  #17978 and #8569 above can state as a condition. When another changed line
-  stands above it, only the exits above that one count;
-- every oracle-eligible related test that carries an exact assertion shows each
-  of its owner calls, on any receiver, with literal arguments that keep the
-  line from running. A test without an exact assertion earns no such credit and
-  is not asked;
-- its file names the owner only in calls inside tests, and no string of the file
-  spells the owner's name (`vi.spyOn(menu, "add")`);
-- no other code outside the test files names the owner, since that code may
-  call it with other arguments.
-
-The rule only withdraws credit. A test that makes one call past the exit keeps
-it. Owner: `typescript/classifier/never_reached.rs`. The production-path
-positive and controls are
-`a_line_no_exact_test_reaches_earns_no_exact_credit` and
-`a_line_an_exact_test_may_reach_keeps_its_credit` in
-`crates/ripr/tests/typescript_unseen_change.rs`, with the fixtures
-`typescript_exact_test_never_reaches_line` and
-`typescript_exact_test_reaches_line_control`.
 
 **Rule 25. A read of an unchanged child of a changed field is not witnessed
 (#14858).** When a changed field's new value is an object literal of simple

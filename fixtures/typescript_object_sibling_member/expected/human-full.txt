@@ -93,4 +93,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/typescript_object_sibling_member/input --diff <cwd>/fixtures/typescript_object_sibling_member/diff.patch --mode fast probe:src_m.ts:typescript_preview:353747da
   ripr context --root <cwd>/fixtures/typescript_object_sibling_member/input --diff <cwd>/fixtures/typescript_object_sibling_member/diff.patch --mode fast --at probe:src_m.ts:typescript_preview:353747da
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

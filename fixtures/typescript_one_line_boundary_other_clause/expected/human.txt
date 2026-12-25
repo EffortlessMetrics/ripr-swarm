@@ -38,8 +38,9 @@ Start here:
     it
   Related test: src/m.test.ts:4 returns the expected value
   Next step — TypeScript preview advisory: the related test's check is already strong, but ripr
-    cannot tie it to the changed line; exercise the changed branch with an input that flips it. No
-    actionable repair packet is emitted until the target shape is explicit
+    cannot tie it to the changed line; check by hand whether that test already notices this change,
+    and only if it does not, exercise the changed branch with an input that flips it. No actionable
+    repair packet is emitted until the target shape is explicit
   Evidence: reach yes · infection unknown · propagation unknown · observation weak · assertion weak
     - reach yes: 1 related test(s) found for owner `pick`
     - infection unknown: TypeScript preview adapter does not yet model infection
@@ -55,4 +56,4 @@ More:
   Full evidence: rerun with --format human-full
   Machine data: rerun with --format json
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

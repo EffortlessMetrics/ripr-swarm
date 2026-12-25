@@ -996,6 +996,31 @@ it("c", () => { expect(slugify("abc")).toBe("abc"); });
     )
 }
 
+/// The default counts only above a limit that another line holds (#21492).
+#[test]
+fn a_default_that_counts_above_a_limit_is_asked_about_there() -> Result<(), String> {
+    let edit = Edit {
+        source: r#"export function price(n: number, opts: { vip?: boolean } = {}) {
+  const vip = opts.vip ?? @@;
+  return vip ? (n > 100 ? 100 : n) : n;
+}
+"#,
+        old: "false",
+        new: "true",
+    };
+    let test = |n: &str, want: &str| {
+        file(&format!(
+            "import {{ price }} from \"./m\";\nit(\"c\", () => {{ expect(price({n})).toBe({want}); }});\n"
+        ))
+    };
+    let unseen = [
+        ("below", &edit, test("50", "50")),
+        ("at", &edit, test("100", "100")),
+    ];
+    assert_class(&unseen, "weakly_exposed")?;
+    assert_class(&[("above", &edit, test("200", "100"))], "exposed")
+}
+
 /// Controls of #20429.
 #[test]
 fn a_default_whose_branches_differ_keeps_its_credit() -> Result<(), String> {
@@ -1044,6 +1069,15 @@ it("c", () => { expect(f('xa')).toBe(true); });
                 file(
                     r#"import { f } from "./m";
 it("c", () => { expect(f('/a?b=1')).toBe('/a?b=1'); });
+"#,
+                ),
+            ),
+            (
+                "zero times a factor",
+                &FACTOR,
+                file(
+                    r#"import { f } from "./m";
+it("c", () => { expect(f(0)).toBe(0); });
 "#,
                 ),
             ),
@@ -1597,4 +1631,48 @@ fn a_callback_keeps_the_variable_of_its_round() -> Result<(), String> {
     };
     assert_class(&[("two rounds", &edit, test("[2, 2]", "2"))], "exposed")?;
     assert_class(&[("no rounds", &edit, test("[]", "0"))], "weakly_exposed")
+}
+
+/// A default both branches ignore for the tested input.
+const DEFAULT: Edit = Edit {
+    source: r#"export function price(n: number, opts: { vip?: boolean } = {}) {
+  const vip = opts.vip ?? @@;
+  return vip ? (n > 100 ? 100 : n) : n;
+}
+"#,
+    old: "false",
+    new: "true",
+};
+
+/// A changed factor.
+const FACTOR: Edit = Edit {
+    source: r#"export function f(n: number) { return @@; }
+"#,
+    old: "n * 2",
+    new: "n * 3",
+};
+
+/// #20429: the omitted option applies, and it decides only above 100.
+#[test]
+fn an_omitted_default_earns_credit_only_where_it_decides() -> Result<(), String> {
+    let test = |n: &str, want: &str| {
+        file(&format!(
+            "import {{ price }} from \"./m\";\nit(\"c\", () => {{ expect(price({n})).toBe({want}); }});\n"
+        ))
+    };
+    assert_class(&[("below", &DEFAULT, test("50", "50"))], "weakly_exposed")?;
+    assert_class(&[("above", &DEFAULT, test("200", "100"))], "exposed")
+}
+
+/// The reader runs the function itself, so it must end where the function
+/// does not. Such a reading has no answer and the class stays.
+#[test]
+fn a_call_the_reader_cannot_finish_keeps_the_class() -> Result<(), String> {
+    let calls = Edit {
+        source: "export function f(x: number, on = true): any {\n  const g = (n: number): number => (n < 2 ? n : g(n - 1) + g(n - 2));\n  const y = g(x * 10);\n  return x @@ 1000 && on;\n}\n",
+        old: ">",
+        new: ">=",
+    };
+    let test = file("import { f } from \"./m\";\nit(\"t\", () => { expect(f(6)).toBe(false) });\n");
+    assert_class(&[("a call that takes too long", &calls, test)], "exposed")
 }

@@ -422,7 +422,8 @@ impl<'a> Visit<'a> for FileFacts {
     }
 }
 
-/// The literals written on one line.
+/// The literals written on one line, and after them the ones on the owner's
+/// other lines: a changed default may decide only above a limit written there.
 #[derive(Default)]
 pub(super) struct LineLiterals {
     pub(super) words: Vec<String>,

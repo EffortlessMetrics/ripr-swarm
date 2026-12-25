@@ -3,6 +3,8 @@
 #[cfg(test)]
 mod boundary_numeric_kind_tests;
 mod changed_constant;
+mod owner_mentions;
+mod unseen_change;
 
 use super::inline_new_receiver::{INLINE_NEW_RECEIVER, rewrite_inline_new_receivers};
 use super::local_constant::{BodyConstant, test_body_integer_constant, test_file_integer_constant};
@@ -14,9 +16,7 @@ use changed_constant::{
 
 mod never_reached;
 mod nullish_param_guard;
-mod owner_mentions;
 mod projected_read;
-mod unseen_change;
 
 // ── Observation guard (RIPR-SPEC-0098) ───────────────────────────────────────
 
@@ -12447,6 +12447,7 @@ fn classify_resolved_owner_once(
                     key_change: key_change.as_ref(),
                 },
             ));
+
     // #18936, #20427, #20428, #20429: the last question for a credited
     // finding. Both versions of a small function are run on the inputs the
     // strong assertions write; the same value everywhere is a change none

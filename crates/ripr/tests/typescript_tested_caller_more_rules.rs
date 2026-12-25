@@ -179,15 +179,15 @@ const LISTED: Edit = Edit {
   return @@;
 }
 "#,
-    old: r#"["a", "b"].includes(s)"#,
-    new: r#"["a", "b", "c"].includes(s)"#,
+    old: r#"s === "a" || s === "b""#,
+    new: r#"s === "a" || s === "b" || s === "c""#,
 };
 
 /// A default the tests apply.
 const DEFAULT: Edit = Edit {
     source: r#"export function f(s: string, options: { upper?: boolean } = {}) {
   const upper = @@;
-  return upper ? s.toUpperCase() : s;
+  return upper && s === "a" ? "A" : s;
 }
 "#,
     old: "options.upper ?? false",

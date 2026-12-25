@@ -728,6 +728,11 @@ fn near<'a>(value: &Value<'a>, hints: &facts::LineLiterals) -> Vec<Value<'a>> {
             let mut axis = Vec::new();
             axis.extend(Value::array(items.iter().rev().cloned().collect()));
             axis.extend(Value::array(Vec::new()));
+            if items.is_empty() {
+                let numbers = vec![Value::Num(2.0), Value::Num(3.0)];
+                axis.extend(Value::array(numbers));
+                axis.extend(text("a".to_string()).and_then(|word| Value::array(vec![word])));
+            }
             for (at, item) in items.iter().enumerate().take(3) {
                 for moved in near(item, hints) {
                     let mut items = items.to_vec();

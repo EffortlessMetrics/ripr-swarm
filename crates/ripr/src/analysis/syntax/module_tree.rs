@@ -190,6 +190,41 @@ pub(crate) fn rust_module_tree_scan(text: &str) -> RustModuleTreeScan {
     scan
 }
 
+/// The module-tree edges of `text`, for a caller that reads only the edges
+/// and not whether the scan is complete.
+///
+/// Every edge comes from a `mod` item or an `include!` call written in the
+/// file, so a text that spells neither the word `mod` nor `include` has no
+/// edge and is answered without a parse (about half the files of a large
+/// workspace, #13738). Any other text is scanned as
+/// [`rust_module_tree_scan`] scans it.
+pub(crate) fn rust_module_tree_edges(text: &str) -> Vec<RustModuleTreeEdge> {
+    if !may_spell_module_tree_edge(text) {
+        return Vec::new();
+    }
+    rust_module_tree_scan(text).edges
+}
+
+/// Whether `text` spells `include` anywhere, or `mod` with no ASCII
+/// identifier byte on either side. The `mod` keyword and an `include!`
+/// callee are tokens the lexer cannot produce from any other spelling, so
+/// this over-approximates the files [`scan_module_tree`] finds an edge in:
+/// a comment, a string or a longer path segment that spells the word only
+/// costs the parse it had before. A non-ASCII neighbour counts as a
+/// boundary, which again only costs a parse.
+fn may_spell_module_tree_edge(text: &str) -> bool {
+    if text.contains("include") {
+        return true;
+    }
+    let bytes = text.as_bytes();
+    let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    text.match_indices("mod").any(|(at, _)| {
+        let before = at.checked_sub(1).and_then(|index| bytes.get(index));
+        let after = bytes.get(at + 3);
+        !before.is_some_and(|byte| is_ident(*byte)) && !after.is_some_and(|byte| is_ident(*byte))
+    })
+}
+
 fn scan_memo_lookup(text: &str) -> Option<RustModuleTreeScan> {
     let guard = SCAN_MEMO.lock().unwrap_or_else(PoisonError::into_inner);
     guard.as_ref()?.scans.get(text).cloned()
