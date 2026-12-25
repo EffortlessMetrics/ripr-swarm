@@ -373,6 +373,9 @@ pub(super) fn build_candidate(
     // Cargo to select/build the current candidate, including prepared consumers.
     // Windows refuses to replace ripr.exe while another test holds it (os error
     // 5); retain the existing bounded link retry and owned-process deadline.
+    // Leave the job count to Cargo. `--jobs 1` also held rustc to one codegen
+    // thread, so this build outran its step budget while every other test in
+    // the shard waited for Cargo's build lock.
     let started = Instant::now();
     let mut attempt = 1;
     let output = loop {
@@ -385,8 +388,6 @@ pub(super) fn build_candidate(
             "ripr",
             "--locked",
             "--offline",
-            "--jobs",
-            "1",
             "--message-format=json",
         ]);
         if expected.is_some() {

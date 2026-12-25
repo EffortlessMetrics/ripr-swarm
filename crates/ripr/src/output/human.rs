@@ -611,7 +611,7 @@ pub(crate) fn render_full_with_config_and_navigation(
             &output.root,
             JsonPointerWording::CheckFlag,
             shared_sections,
-            output.source_value_files(finding),
+            shown_value_files(&output.value_origins, finding).as_deref(),
             sections::FindingBlockStyle {
                 plain_repair_card_wording: false,
                 full_record_command: None,
@@ -1610,6 +1610,23 @@ fn render_all_no_path_disclosure(out: &mut String, output: &CheckOutput) {
     } else {
         "add co-located tests that observe the changed behavior"
     };
+    // #17336: a finding whose next step says tests cannot close its analyzer
+    // limitation must not be told here to add tests; the route comes from the
+    // shared next-step owner, never a second judgment in this renderer.
+    let analyzer_limited_count = output
+        .findings
+        .iter()
+        .filter(|finding| crate::output::next_step::tests_cannot_close_limitation(finding))
+        .count();
+    let tail = if analyzer_limited_count == output.findings.len() && analyzer_limited_count > 0 {
+        "tests through the public API cannot close ripr's tracing limitation, so add a test only if an independent check (for example running the real tests) confirms none does".to_string()
+    } else if analyzer_limited_count > 0 {
+        format!(
+            "if none does, {repair}; where a finding's next step says tests through the public API cannot close its limitation, add a test only for an independently confirmed gap"
+        )
+    } else {
+        format!("if none does, {repair}")
+    };
     // #8389: the lead sentence follows the classes, not the reach rollup. A
     // `no_static_path` finding is the only class that asserts absence of a
     // path; the three unknown classes mean ripr could not classify the change,
@@ -1638,7 +1655,7 @@ fn render_all_no_path_disclosure(out: &mut String, output: &CheckOutput) {
         format!("Note: {lead} {scope_summary} ripr found no Rust tests in the analyzed workspace.")
     } else {
         format!(
-            "Note: {lead} {scope_summary} This is not a coverage assessment. A test may already exercise these changes through macros, helper-call chains, or integration tests that ripr's static model does not yet trace; if none does, {repair}."
+            "Note: {lead} {scope_summary} This is not a coverage assessment. A test may already exercise these changes through macros, helper-call chains, or integration tests that ripr's static model does not yet trace; {tail}."
         )
     };
     // #6340: name the tests ripr cannot link to a Rust change. Human output
@@ -2048,7 +2065,7 @@ pub(crate) fn render_finding_with_context_command_and_files(
     config: &RiprConfig,
     commands: ExplainCommands<'_>,
     root: &Path,
-    files: Option<&[Option<std::path::PathBuf>]>,
+    files: Option<&[Option<&Path>]>,
 ) -> String {
     let context_command = commands.context;
     // #7476: explain reuses check's evidence window, but rejects the
@@ -2169,6 +2186,7 @@ mod evidence_lines;
 /// The glossary rewrite of internal reason phrases, for app-built refusals
 /// that quote a classifier reason in default human text.
 pub(crate) use evidence_lines::plain_internal_wording;
+pub(crate) use evidence_lines::shown_value_files;
 mod explain;
 #[cfg(test)]
 mod hidden_locations_tests;

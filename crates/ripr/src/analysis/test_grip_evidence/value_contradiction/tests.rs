@@ -1445,6 +1445,71 @@ fn a_change_inside_a_cast_operand_no_asserted_input_separates_is_invisible() -> 
     Ok(())
 }
 
+/// #19705: a byte literal is the `u8` integer it spells, as a call argument
+/// and as an owner operand.
+#[test]
+fn a_byte_literal_input_or_operand_is_read_as_its_integer() -> Result<(), String> {
+    let (before, after) = ("(b - 48) as u64", "((b - 48) % 9) as u64");
+    let owner = "pub fn owner(b: u8) -> u64 {\n    ((b - 48) % 9) as u64\n}";
+    // `b'3'` is 51 and `b'7'` is 55: 3 and 7 on both versions.
+    let agreeing =
+        "#[test]\nfn t() {\n    assert_eq!(owner(b'3'), 3);\n    assert_eq!(owner(b'7'), 7);\n}";
+    // `b'9'` is 57: 9 before and 0 after.
+    let separating =
+        "#[test]\nfn t() {\n    assert_eq!(owner(b'3'), 3);\n    assert_eq!(owner(b'9'), 0);\n}";
+    assert!(invisible(owner, before, after, agreeing)?);
+    assert!(!invisible(owner, before, after, separating)?);
+    // The same owner written with `b'0'`.
+    let (before, after) = ("(b - b'0') as u64", "((b - b'0') % 9) as u64");
+    let owner = "pub fn owner(b: u8) -> u64 {\n    ((b - b'0') % 9) as u64\n}";
+    assert!(invisible(owner, before, after, agreeing)?);
+    assert!(!invisible(owner, before, after, separating)?);
+    let plain = "#[test]\nfn t() {\n    assert_eq!(owner(51), 3);\n}";
+    assert!(invisible(owner, before, after, plain)?);
+    // A `char` argument is not a byte and stays unread.
+    let as_char = "#[test]\nfn t() {\n    assert_eq!(owner('3' as u8), 3);\n}";
+    assert!(!invisible(owner, before, after, as_char)?);
+    Ok(())
+}
+
+/// #19705: the owner pin's both-versions comparison reads the same literals,
+/// so a separating byte input is told from one at which the versions agree.
+#[test]
+fn a_byte_literal_owner_folds_on_both_versions_for_the_owner_pin() -> Result<(), String> {
+    let source = "pub fn owner(b: u8) -> u64 {\n    ((b - b'0') % 9) as u64\n}\n";
+    let adapter = RaRustSyntaxAdapter;
+    let facts = adapter
+        .summarize_file(std::path::Path::new("src/lib.rs"), source)
+        .map_err(|error| format!("source summarizes: {error}"))?;
+    let function = facts
+        .functions
+        .iter()
+        .find(|function| function.name == "owner")
+        .ok_or("owner function is indexed")?;
+    let change = PointerReturnChange::new(
+        function,
+        Some("(b - b'0') as u64"),
+        "((b - b'0') % 9) as u64",
+        true,
+    )
+    .ok_or("the change is recorded")?;
+    assert!(change.folds_both_versions());
+    assert_eq!(
+        change.versions_agree_at_call("owner(b'3')", None),
+        Some(true)
+    );
+    assert_eq!(change.versions_agree_at_call("owner(51)", None), Some(true));
+    assert_eq!(
+        change.versions_agree_at_call("owner(b'9')", None),
+        Some(false)
+    );
+    assert_eq!(
+        change.versions_agree_at_call("owner(57)", None),
+        Some(false)
+    );
+    Ok(())
+}
+
 /// #14840: the both-versions fold reads a cast and a record parameter's
 /// fields, so an asserted input at which the versions agree withholds
 /// credit, and an input at which they differ keeps it.
@@ -1866,6 +1931,42 @@ fn operand_overflow_is_observed_apart_from_other_refusals() {
     assert!(overflowed);
     let (_, overflowed) = observe("fn f(n: u32) -> bool { other(n) > 0 }", 0);
     assert!(!overflowed);
+}
+
+/// #18728: only an operand that reads a parameter has the parameter's type.
+/// Literal-only arithmetic computes in `i32`, so a span past a narrow
+/// parameter's width is not that parameter overflowing.
+#[test]
+fn literal_only_comparison_arithmetic_is_not_read_as_parameter_overflow() {
+    let observe = |body: &str, argument: i128| {
+        observe_operand_overflow(|| fold_function_value(body, &[argument]))
+    };
+    let (_, overflowed) = observe(
+        "fn f(a: u8) -> i32 { if a > 5 { if 300 + 1 > 5 { 1 } else { 0 } } else { 1 } }",
+        10,
+    );
+    assert!(!overflowed);
+    // A parameter read only inside a nested comparison types that
+    // comparison, not the enclosing operand.
+    let (_, overflowed) = observe(
+        "fn f(a: u8) -> i32 { if (if a > 1 { 300 } else { 0 }) + 1 > 5 { 1 } else { 0 } }",
+        10,
+    );
+    assert!(!overflowed);
+    // Control: the same span read through the parameter still overflows `u8`.
+    let (value, overflowed) = observe("fn f(a: u8) -> i32 { if a + 291 > 5 { 1 } else { 0 } }", 10);
+    assert_eq!((value, overflowed), (None, true));
+    // Control: a parenthesized operand keeps its parameter read.
+    for body in [
+        "fn f(a: u8) -> i32 { if (a + 291) > 5 { 1 } else { 0 } }",
+        "fn f(a: u8) -> i32 { if (a) + 291 > 5 { 1 } else { 0 } }",
+    ] {
+        let (value, overflowed) = observe(body, 10);
+        assert_eq!((value, overflowed), (None, true), "{body}");
+    }
+    // Control: a parameter on either side of the comparison counts.
+    let (value, overflowed) = observe("fn f(a: u8) -> i32 { if 5 < a * 30 { 1 } else { 0 } }", 10);
+    assert_eq!((value, overflowed), (None, true));
 }
 
 // #17347: a module integer const the owner names is read as its literal, so

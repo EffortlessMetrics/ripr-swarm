@@ -673,6 +673,7 @@ fn command_specific_help_usage_lines_are_stable() {
     // #9807: help names the volatile timing fields, the byte-stable
     // default, and the opt-in that restores them.
     assert!(DOCTOR_HELP.contains("--timings"));
+    assert!(DOCTOR_HELP.contains("--quiet"));
     assert!(DOCTOR_HELP.contains("byte-stable"));
     assert!(DOCTOR_HELP.contains("elapsed_ms"));
     assert!(DOCTOR_HELP.contains("Cargo.toml"));
@@ -953,6 +954,7 @@ const SWARM_QUEUE_PARSER_RS: &str = include_str!("../commands/swarm/queue.rs");
 const SWARM_INGEST_PARSER_RS: &str = include_str!("../commands/swarm/ingest.rs");
 const RERUN_PARSER_RS: &str = include_str!("../rerun.rs");
 const MCP_PARSER_RS: &str = include_str!("../../mcp/mod.rs");
+const PR_LEDGER_PARSER_RS: &str = include_str!("../commands/pr/ledger.rs");
 const PR_SUMMARY_PARSER_RS: &str = include_str!("../commands/pr/summary.rs");
 const ANNOTATIONS_PARSER_RS: &str = include_str!("../commands/annotations.rs");
 const PR_EVIDENCE_PARSER_RS: &str = include_str!("../commands/pr_evidence.rs");
@@ -1181,7 +1183,7 @@ const PARSER_SOURCES: &[(&str, &str, &[&str])] = &[
     ("pr-evidence", PR_EVIDENCE_PARSER_RS, &["parse_options"]),
     (
         "pr-ledger record",
-        CLI_COMMANDS_RS,
+        PR_LEDGER_PARSER_RS,
         &["parse_pr_evidence_ledger_options"],
     ),
     (
@@ -1896,7 +1898,11 @@ fn help_flags_are_consistent_for_key_commands() {
             ],
         ),
         ("gate", GATE_HELP, &["--pr-guidance", "--mode"]),
-        ("doctor", DOCTOR_HELP, &["--root", "--json", "--profile"]),
+        (
+            "doctor",
+            DOCTOR_HELP,
+            &["--root", "--json", "--quiet", "--profile"],
+        ),
         (
             "capabilities",
             CAPABILITIES_HELP,

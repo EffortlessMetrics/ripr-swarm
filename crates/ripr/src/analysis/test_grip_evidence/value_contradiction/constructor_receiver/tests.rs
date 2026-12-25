@@ -294,6 +294,16 @@ fn an_integer_owner_is_read_at_a_constructed_receiver() -> Result<(), String> {
             Some(InvisibilityReason::SameValueAtEveryAssertedInput),
         ),
         ("        assert_eq!(ByteSize::b(3).part(), 1);", None),
+        // #19705: a byte literal beside the call is rewritten first, and the
+        // rewritten texts still read the constructor-built receiver.
+        (
+            "        let _seen = b'3';\n        assert_eq!(ByteSize::b(0).part(), 0);",
+            Some(InvisibilityReason::SameValueAtEveryAssertedInput),
+        ),
+        (
+            "        let _seen = b'3';\n        assert_eq!(ByteSize::b(3).part(), 1);",
+            None,
+        ),
     ] {
         let source = with_test(production, body);
         let facts = RaRustSyntaxAdapter

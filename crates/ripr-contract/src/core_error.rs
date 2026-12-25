@@ -65,6 +65,8 @@ pub enum CoreError {
         /// The exact human diagnostic, also printed on stderr.
         detail: String,
     },
+    /// Fail-closed diff-scope guard with governed limit/count/route facts (#4861).
+    DiffScopeOversized(crate::diff_scope_guard::DiffScopeOversized),
     /// Unmigrated remainder. Display-only until a later family is typed.
     Message(String),
     /// Structured wrap that preserves the source kind.
@@ -373,7 +375,10 @@ impl CoreError {
         match self {
             Self::GitInvocationTimeout { .. } => true,
             Self::Context { source, .. } => source.is_git_invocation_timeout(),
-            Self::AnalysisCancelled(_) | Self::CheckFailure { .. } | Self::Message(_) => false,
+            Self::AnalysisCancelled(_)
+            | Self::CheckFailure { .. }
+            | Self::DiffScopeOversized(_)
+            | Self::Message(_) => false,
         }
     }
 
@@ -383,9 +388,27 @@ impl CoreError {
         match self {
             Self::AnalysisCancelled(_) => true,
             Self::Context { source, .. } => source.is_analysis_cancelled(),
-            Self::GitInvocationTimeout { .. } | Self::CheckFailure { .. } | Self::Message(_) => {
-                false
-            }
+            Self::GitInvocationTimeout { .. }
+            | Self::CheckFailure { .. }
+            | Self::DiffScopeOversized(_)
+            | Self::Message(_) => false,
+        }
+    }
+
+    /// True for a typed diff-scope guard, including through `with_context` (#4861).
+    pub fn is_diff_scope_oversized(&self) -> bool {
+        self.diff_scope_oversized().is_some()
+    }
+
+    /// The originating oversized scope facts, through any context wrappers.
+    pub fn diff_scope_oversized(&self) -> Option<&crate::diff_scope_guard::DiffScopeOversized> {
+        match self {
+            Self::DiffScopeOversized(guard) => Some(guard),
+            Self::Context { source, .. } => source.diff_scope_oversized(),
+            Self::GitInvocationTimeout { .. }
+            | Self::AnalysisCancelled(_)
+            | Self::CheckFailure { .. }
+            | Self::Message(_) => None,
         }
     }
 
@@ -403,9 +426,10 @@ impl CoreError {
         match self {
             Self::CheckFailure { kind, .. } => Some(*kind),
             Self::Context { source, .. } => source.check_failure_kind(),
-            Self::GitInvocationTimeout { .. } | Self::AnalysisCancelled(_) | Self::Message(_) => {
-                None
-            }
+            Self::GitInvocationTimeout { .. }
+            | Self::AnalysisCancelled(_)
+            | Self::DiffScopeOversized(_)
+            | Self::Message(_) => None,
         }
     }
 
@@ -414,9 +438,8 @@ impl CoreError {
     /// timeout, and [`ANALYSIS_FAILED_IDENTITY`] for everything else
     /// (unmigrated messages, cancellation, and any future family until it
     /// is typed). Purely structural: message text is never inspected, so a
-    /// scope-guard message still reads as the fallback here — the CLI routes
-    /// those to the frozen scope-guard renderer first, and #4861 owns typing
-    /// them.
+    /// diff-scope guard returns `ANALYSIS_FAILED_IDENTITY` here — the CLI routes
+    /// those to the frozen scope-guard renderer first.
     pub fn check_refusal(&self) -> CheckRefusal {
         if let Some(kind) = self.check_failure_kind() {
             return CheckRefusal {
@@ -481,6 +504,7 @@ impl fmt::Display for CoreError {
                 GIT_TIMEOUT_REPAIR_GUIDANCE
             ),
             Self::AnalysisCancelled(cancellation) => cancellation.fmt(formatter),
+            Self::DiffScopeOversized(guard) => guard.fmt(formatter),
             Self::CheckFailure { detail, .. } => formatter.write_str(detail),
             Self::Message(message) => formatter.write_str(message),
             Self::Context { context, source } => write!(formatter, "{context}: {source}"),
@@ -495,8 +519,15 @@ impl Error for CoreError {
             Self::GitInvocationTimeout { .. }
             | Self::AnalysisCancelled(_)
             | Self::CheckFailure { .. }
+            | Self::DiffScopeOversized(_)
             | Self::Message(_) => None,
         }
+    }
+}
+
+impl From<crate::diff_scope_guard::DiffScopeOversized> for CoreError {
+    fn from(guard: crate::diff_scope_guard::DiffScopeOversized) -> Self {
+        Self::DiffScopeOversized(guard)
     }
 }
 

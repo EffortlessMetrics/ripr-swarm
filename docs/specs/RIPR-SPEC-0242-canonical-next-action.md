@@ -126,21 +126,21 @@ and unbounded `pr-evidence` path omit the object.
 
 ## Test Mapping
 
-- `crates/ripr/src/domain/next_action.rs::tests::control_1_disagreement_refuses_rather_than_choosing`
-- `crates/ripr/src/domain/next_action.rs::tests::control_10_each_gate_owns_its_negative`
-- `crates/ripr/src/domain/next_action.rs::tests::check_cases_map_to_their_closed_classes`
-- `crates/ripr/src/output/next_action.rs::tests::control_9_human_and_json_agree_from_one_dto`
-- `crates/ripr/src/output/next_action.rs::tests::control_8_stopped_renders_omit_command_strings`
-- `crates/ripr/src/app/repair_card.rs::tests::canonical_decision_and_reference_agree`
-- `crates/ripr/src/app/agent_status.rs::tests::canonical_decision_selects_the_status_arm`
-- `crates/ripr/src/output/human/triage.rs::tests::check_adapter_binds_the_ranked_winner_with_bounded_alternatives`
-- `crates/ripr/src/output/human/triage.rs::tests::worktree_flag_selector_misattributes_dirty_default_as_committed_history`
-- `crates/ripr/src/app/navigation.rs::tests::worktree_flag_alone_misattributes_a_dirty_default_run`
+- `crates/ripr/src/domain/next_action/tests.rs::control_1_disagreement_refuses_rather_than_choosing`
+- `crates/ripr/src/domain/next_action/tests.rs::control_10_each_gate_owns_its_negative`
+- `crates/ripr/src/domain/next_action/tests.rs::check_cases_map_to_their_closed_classes`
+- `crates/ripr/src/output/next_action/tests.rs::control_9_human_and_json_agree_from_one_dto`
+- `crates/ripr/src/output/next_action/tests.rs::control_8_stopped_renders_omit_command_strings`
+- `crates/ripr/src/app/repair_card/tests.rs::canonical_decision_and_reference_agree`
+- `crates/ripr/src/app/agent_status/tests.rs::canonical_decision_selects_the_status_arm`
+- `crates/ripr/src/output/human/triage/tests.rs::check_adapter_binds_the_ranked_winner_with_bounded_alternatives`
+- `crates/ripr/src/output/human/triage/tests.rs::worktree_flag_selector_misattributes_dirty_default_as_committed_history`
+- `crates/ripr/src/app/navigation/tests.rs::worktree_flag_alone_misattributes_a_dirty_default_run`
 - `crates/ripr/tests/cli_smoke/next_action.rs::agent_card_json_embeds_the_canonical_decision`
 - `crates/ripr/tests/cli_smoke/next_action.rs::default_dirty_check_binds_worktree_provenance_and_reopens_the_finding`
-- `crates/ripr/src/output/render.rs::tests::navigation_aware_check_json_embeds_the_shared_producer_decision`
-- `crates/ripr/src/output/render.rs::tests::restoring_the_generic_json_path_loses_the_canonical_action`
-- `crates/ripr/src/output/render.rs::tests::findings_budget_does_not_change_the_primary_canonical_action`
+- `crates/ripr/src/output/render/tests.rs::navigation_aware_check_json_embeds_the_shared_producer_decision`
+- `crates/ripr/src/output/render/tests.rs::restoring_the_generic_json_path_loses_the_canonical_action`
+- `crates/ripr/src/output/render/tests.rs::findings_budget_does_not_change_the_primary_canonical_action`
 - `crates/ripr/tests/check_agent_repair_route_agree.rs::python_human_agent_and_json_agree_the_gap_can_start`
 - `crates/ripr/tests/check_agent_repair_route_agree.rs::typescript_human_agent_and_json_agree_the_gap_can_start`
 - `crates/ripr/tests/check_agent_repair_route_agree.rs::python_without_a_route_does_not_get_an_agent_repair_start`

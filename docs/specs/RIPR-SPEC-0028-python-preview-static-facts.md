@@ -1130,7 +1130,20 @@ comments, strings, and docstrings:
   statement's first target is read this way; the right-hand side
   (`a.bump = b.bump`) and a later tuple or chain target still count,
   as does a store or delete through the attribute's value
-  (`del a.bump.cache`) (#19506);
+  (`del a.bump.cache`) (#19506). A
+  `.name(` call does not relate the test when every such call in it runs on
+  an instance of a plain class the test module defines with its own `name`
+  (`FakeClient().get("/")`, or `client = FakeClient()` assigned once then
+  `client.get(...)`; #17644). A plain class is defined once at module level
+  with no decorators, keywords or base other than `object`, and the module
+  does not also import, assign or redefine its name. A class that may
+  delegate to the owner is not such an instance's class: any method body that
+  makes a call other than an inert builtin or the construction of a module
+  class that defines no method (`self._call(path)`,
+  `StatusView(False).get(None)`), or names an import, a module-level function
+  or a module-level assigned name, keeps the call; a star import keeps every
+  call. Any other receiver,
+  including an unresolved fixture or parameter, keeps the call;
 - dunder method owner (`__init__`, `__eq__`, `__setitem__`, ...): only a
   reference to its class. Every class defines the same dunder names, so a
   test-local `def __init__` or `super().__init__(...)` in a helper class is
@@ -1477,6 +1490,15 @@ input unresolved. A plain write to the constant from another file that runs
 before the test (a sibling test module assigning `module.THRESHOLD` at
 import) is not seen; no extra fact is read for it.
 
+An argument the test computes from its own integer locals resolves to its
+value (#17881): `x = 3` then `clamp(x + 2)` is read as `clamp(5)`. Every name
+must be one the rule above binds to an integer literal; with the names
+respelled as their values, the argument is read as the closed integer
+expression RIPR-SPEC-0260 describes (`+`, `-`, `*`, `**`, a sign and
+parentheses). A float, a division, a bitwise operator, a bool, a call such as
+`abs(x)` and a name that rule refuses stay unread, so such a call binds no
+input, as before.
+
 A changed line whose old and new text differ only in a trailing `#` comment or
 in whitespace between tokens emits no probe (#10706). Both lines are lexed and
 compared by the source spelling of each token, so the statement is the same
@@ -1770,7 +1792,22 @@ values defined in RIPR-SPEC-0026:
   not records of their own, and a decorator deleted together with its `def`
   belongs to no owner. Class decorators are not covered (#18097)
 - `mocked_module` (e.g., `@patch(...)`, `patch.object(...)` (#4565) or `monkeypatch.setattr(...)`
-  observed at the related-test call site)
+  observed at the related-test call site). A related test whose every mock
+  site is a single-line literal dotted target sharing no segment with the
+  owner's file's identifiers, callees, imports, re-exporting modules or
+  module stem is not this limit for that owner (#9098), when the owner is an
+  undecorated top-level function that runs only code of its own file: every
+  call in it, and in the functions of that file it names, is of such a
+  function or of a value builtin, and it reads no attribute or imported name.
+  The values it works on are literals too: the test calls the owner by name
+  with literal arguments, defaults are literals, and a module variable it reads
+  is bound once, at the top level, to an immutable literal. Any other value can
+  bring another file's code along, as in `map(fs, [x])` or `t[x]`.
+  The substitution then cannot stand in for the owner. An owner that leaves
+  its file keeps this limit, because code there may reach the patched name.
+  Non-literal or concatenated targets, `patch.dict`, `patch.multiple`,
+  `monkeypatch.setitem`/`delattr`, a patch decorator and an unread owner
+  stay this limit
 - `opaque_custom_assertion_helper` (e.g., a related test observes the changed
   owner only through an `assert_*(...)` helper body the adapter does not
   inspect; a same-file helper that is only `assert` statements, called with
@@ -1986,7 +2023,7 @@ operand the owner rebinds keeps the same limitation. A constructor dunder
 not such a case: when the constructor rows cannot read what those builds
 pass (a base class other than `object` or a class of the module holding
 only undecorated, non-dunder methods with no defaults or computed
-annotations that nothing else in the module spells, a body that replaces the input, a factory, subclass or setup-side build), the
+annotations that nothing else in the module spells, a body that replaces the input or rebinds its receiver, such as `import defaults as self` (#20167), a factory, subclass or setup-side build), the
 finding fails closed the same way and says the inputs of those builds could
 not be read (#19864; before, it kept the oracle verdict, and a test whose
 inputs never reached the boundary read `exposed`). A dataclass field that
@@ -2095,6 +2132,19 @@ iteration alone does not establish observation of the changed final element.
 Step-two, conditional, early-exit, pre-loop rebinding, other statements and
 unreadable calls retain the existing unresolved boundary limitation. This is
 not general loop evaluation.
+
+For a Python `if` that gains an equality or inequality after `and`, the
+boundary reader compares the whole old and new conditions on each known
+strong call. It reads a single original equality with scalar operands that
+retain their call values. The same check applies when `==` changes to `<=`
+or `>=` on a parameter assigned in a leading `if` arm that every known
+strong call skips. This path reads up to 8 KiB of the function through the
+changed header and requires that every preceding statement is a skipped
+`if` without an `else`. When both versions take the same branch for every
+row, the finding is `weakly_exposed` and the missing discriminator asks for
+inputs that give the predicates different results. A distinguishing call, an
+unresolved call path or a rebinding that could execute leaves the existing
+verdict in place (#18203).
 
 Static-limit findings must fail closed. They keep any observed reachability and
 oracle facts, but their infection and propagation stages remain `unknown`, the
@@ -2245,6 +2295,11 @@ read-out: the boolean the classifier uses is derived from the surfaced
   `def` with no `yield` or `yield from` (an `async def` or a generator returns
   unrun), and the decorator must be the standard library's `dataclass`, not a
   module-level function of that name, which may pass `init=False` (#19746).
+  The class body names `__post_init__` nowhere else outside quoted text and
+  other methods' bodies (a sibling that calls `self.__post_init__()` keeps the
+  credit), and the `def` carries no decorator: a later rebinding (`__post_init__ = ...`),
+  `del __post_init__`, a second `def` under an `if` or a decorator leaves the
+  generated `__init__` calling something else (#20167).
   `strong_oracle_observes_removed_type_guard` (`direct`) credits an `__eq__`
   edit that deletes the leading `isinstance(other, <own class>) and` from the
   method's only `return`, when the remaining expression is exactly
@@ -2635,7 +2690,7 @@ an open string literal so a deeply bracketed literal still declines, but a
 closed literal cannot leave a bracket open for the code after it. Unbalanced
 brackets in separate literals such as `"\x1b[31m"` therefore do not accumulate
 into file nesting (#8561): covered by
-`crates/ripr/src/analysis/language/python/parse_budget.rs::tests::unbalanced_brackets_in_separate_strings_do_not_accumulate`
+`crates/ripr/src/analysis/language/python/parse_budget/tests.rs::unbalanced_brackets_in_separate_strings_do_not_accumulate`
 (including real nesting after the table still declining) and the CLI test
 `crates/ripr/tests/python_parse_nesting.rs::unbalanced_bracket_string_literals_do_not_trip_the_nesting_budget`.
 
@@ -3128,8 +3183,8 @@ Tests: `call_variant_tests.rs::inputs_without_trailing_whitespace_do_not_expose_
 `call_variant_tests.rs::an_exact_tie_rounds_to_the_even_digit`,
 `call_variant_tests.rs::a_count_past_the_leading_digit_keeps_a_round_change_exposed`,
 `call_variant_tests.rs::a_float_on_a_decimal_tie_keeps_a_round_change_exposed`,
-`boundary.rs::an_int_spelling_its_float_spelling_above_two_to_the_53rd`,
-`boundary.rs::a_float_spelling_is_the_nearest_double_not_its_digits`,
+`crates/ripr/src/analysis/language/python/boundary/literals_equal_tests.rs::an_int_spelling_its_float_spelling_above_two_to_the_53rd`,
+`crates/ripr/src/analysis/language/python/boundary/literals_equal_tests.rs::a_float_spelling_is_the_nearest_double_not_its_digits`,
 `call_variant_tests.rs::dicts_holding_the_key_do_not_expose_a_get_fallback_change`,
 `call_variant_tests.rs::a_dict_without_the_key_keeps_a_get_fallback_change_exposed`,
 `call_variant_tests.rs::an_unpacked_dict_keeps_a_get_fallback_change_exposed`,

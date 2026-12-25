@@ -5322,7 +5322,22 @@ fn analyze_related_assertions(
         let arm_selector = match_context
             .arm_selector
             .filter(|selector| selector.mentioned_by(test));
+        // #17829: a name bound by a literal-range `for`, or inside its body,
+        // holds a value ripr has not read. The test's own `let ages = ..`
+        // there is not the owner's `ages`, so the spelling confirms nothing.
+        let loop_names = crate::analysis::syntax::names_bound_in_literal_range_loops(&test.body);
+        let outside_loop_tokens: Vec<String> = match_context
+            .probe_tokens
+            .iter()
+            .filter(|token| !loop_names.contains(token))
+            .cloned()
+            .collect();
         let match_context = RevealMatchContext {
+            probe_tokens: if loop_names.is_empty() {
+                match_context.probe_tokens
+            } else {
+                &outside_loop_tokens
+            },
             arm_selector,
             arm_inputs_readable: arm_selector.is_some_and(|selector| {
                 selector.observed_inputs(test).is_some() && !selector.binds_owner_result(test)
@@ -5476,7 +5491,24 @@ fn analyze_related_assertions(
                     match_context.owner_callee,
                     return_admission.owner_is_free_function,
                 );
+            // #17829: inside a literal-range loop, a shared name confirms
+            // nothing for operands that vary with it (a recursive owner's own
+            // name in `for n in 0..=1 { assert_eq!(fact(n), 1) }`). The owner
+            // pin reads the range's values and still credits a separating one.
+            let range_operands_vary =
+                crate::analysis::test_grip_evidence::literal_range_operands_vary(test, assertion);
+            let (probe_tokens, owner_scoped_tokens): (&[String], &[String]) = if range_operands_vary
+            {
+                (&[], &[])
+            } else {
+                (
+                    match_context.probe_tokens,
+                    match_context.owner_scoped_tokens,
+                )
+            };
             let assertion_context = RevealMatchContext {
+                probe_tokens,
+                owner_scoped_tokens,
                 arm_pattern_pinned: match_context
                     .arm_selector
                     .is_some_and(|selector| selector.pattern_pin_selects(test, assertion)),
@@ -6167,7 +6199,13 @@ fn analyze_related_assertions(
                             import_defeats_owner,
                             cross_package_defeats_owner,
                         ))
-                    && !owner_value_masked;
+                    && !owner_value_masked
+                    // #17829: the unread inputs of a literal-range loop may
+                    // all give the old value too. A deleted call is noticed
+                    // whatever value it would have written.
+                    && (!range_operands_vary
+                        || owner_pinned
+                        || matches!(probe.family, ProbeFamily::CallDeletion));
                 proximity_confirmation_withheld |= !confirms_observation;
                 if confirm_required {
                     // Observation is confirmed when the assertion specifically
@@ -6718,6 +6756,17 @@ fn matching_close(text: &str, open: usize) -> Option<usize> {
         }
     }
     None
+}
+
+/// Whether a probe token other than the changed error's enum qualifier
+/// appears in `text` as a whole word (#18691). The qualifier alone names the
+/// type, not the changed variant or value, and the token extractor keeps it
+/// only for names longer than two characters.
+fn token_match_beyond_qualifier(probe_tokens: &[String], text: &str, qualifier: &str) -> bool {
+    probe_tokens
+        .iter()
+        .filter(|token| token.as_str() != qualifier)
+        .any(|token| contains_as_whole_word(text, token))
 }
 
 /// RIPR-SPEC-0231 examples 19 and 20: `assert_ne!(owner(..), Err(E::Bad))`
@@ -8433,7 +8482,14 @@ fn assertion_matches_probe_detail_with_literals(
         if matches!(family, ProbeFamily::ErrorPath) {
             return (false, false);
         }
-        return (token_match || effect_literal_match, false);
+        // #18691: the enum qualifier this assertion shares with the changed
+        // line is not an observation of it for any family. Counting it gave
+        // a long type name (`PayError`) a match that a short one (`E`, which
+        // the token extractor drops) never got, so the reading depended on
+        // the enum's name.
+        let beyond_qualifier =
+            token_match_beyond_qualifier(probe_tokens, &assertion.text, qualifier);
+        return (beyond_qualifier || effect_literal_match, false);
     }
     // Fail-closed: if error_construction_variant is None (no parseable variant
     // in the probe), fall through to the standard token_match + family_match
@@ -8458,8 +8514,20 @@ fn assertion_matches_probe_detail_with_literals(
         // probe only through the selection the `error_path` probe reads.
         let removed_exit_pin =
             removed_variant_selected && matches!(family, ProbeFamily::ReturnValue);
+        // #18691: an exact pin of a sibling variant shares only the enum
+        // qualifier with the changed line, which observes nothing whatever
+        // the enum is named (see the sibling branch above).
+        let observed_by_token = match error_construction_qualifier {
+            Some(qualifier)
+                if !variant_matches
+                    && names_only_sibling_variants(&assertion.text, qualifier, variant) =>
+            {
+                token_match_beyond_qualifier(probe_tokens, &assertion.text, qualifier)
+            }
+            _ => token_match,
+        };
         return (
-            token_match || effect_literal_match || removed_exit_pin,
+            observed_by_token || effect_literal_match || removed_exit_pin,
             variant_confirms,
         );
     }
@@ -8929,6 +8997,7 @@ fn crate_identifier(name: &str) -> String {
 /// A file, a name, and the invocation start of a generated owner of that
 /// name, which does not count as a rival definer (#9478).
 type MacroDefinedKey = (std::path::PathBuf, String, Option<u32>);
+type GeneratedOwnerInvocationKey = (std::path::PathBuf, String, usize);
 
 #[derive(Clone, Debug, Default)]
 pub(in crate::analysis) struct FileUseStatements {
@@ -8945,6 +9014,10 @@ pub(in crate::analysis) struct FileUseStatements {
             std::path::PathBuf,
             std::sync::Arc<super::macro_item_names::MacroSites>,
         >,
+    >,
+    /// Per (file, name, line): start of the owner-macro invocation (#9478).
+    generated_owner_invocations: crate::analysis::sync_memo::SyncMemo<
+        std::collections::BTreeMap<GeneratedOwnerInvocationKey, Option<u32>>,
     >,
 }
 
@@ -8972,6 +9045,26 @@ impl FileUseStatements {
         let defined = sites.may_define_beside(callee, own_invocation);
         self.macro_defined.borrow_mut().insert(key, defined);
         defined
+    }
+
+    /// Memoized [`generated_owner_invocation_start`] for one generated owner.
+    pub(in crate::analysis) fn generated_owner_invocation(
+        &self,
+        file: &std::path::Path,
+        source: &str,
+        name: &str,
+        line: usize,
+    ) -> Option<u32> {
+        let file = file.to_path_buf();
+        let key = (file.clone(), name.to_string(), line);
+        if let Some(known) = self.generated_owner_invocations.borrow().get(&key) {
+            return *known;
+        }
+        let start = crate::analysis::syntax::generated_owner_invocation_start(source, line, name);
+        self.generated_owner_invocations
+            .borrow_mut()
+            .insert(key, start);
+        start
     }
 
     /// `use_statements_import_foreign_callee_name` over `source`'s statements,
