@@ -1816,7 +1816,31 @@ fn ts_effect_code_derives_from_owner_result(
     test: &TypeScriptTest,
     hops: usize,
 ) -> bool {
-    let code = ts_effect_strip_await(code.trim());
+    let mut code = ts_effect_strip_await(code.trim());
+    // A parenthesized result that is the whole expression or is read further
+    // (`(await c.apply(..)).done()`) is read through its parentheses.
+    while let Some(inner) = code.strip_prefix('(')
+        && let Some(close) = ts_effect_matching_close(inner)
+    {
+        let rest = inner[close + 1..].trim_start();
+        let continues = rest.is_empty()
+            || [".", "?.", "!.", "[", "as ", "satisfies "]
+                .iter()
+                .any(|next| rest.starts_with(next));
+        if !continues {
+            break;
+        }
+        if ts_effect_reads_a_field(rest) {
+            return false;
+        }
+        if owner_names
+            .iter()
+            .any(|name| ts_effect_after_top_level_member_call(rest, name).is_some())
+        {
+            return true;
+        }
+        code = ts_effect_strip_await(inner[..close].trim());
+    }
     if code.is_empty() || ts_effect_top_level_arrow(code) {
         return false;
     }

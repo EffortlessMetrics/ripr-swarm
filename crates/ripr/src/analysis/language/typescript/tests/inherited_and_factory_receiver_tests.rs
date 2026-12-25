@@ -1108,7 +1108,22 @@ fn inline_factory_comparison_in_a_javascript_test_stays_unreached() -> Result<()
     let setup = "const limit = 1;\nconst other = 2;";
     let compared = "expect(makeCart < limit > (other).apply(100, 100)).toBe(100);";
     let plain = "expect(makeCart(1).apply(100, 100)).toBe(100);";
+    // TypeScript reads these as comparisons too: `limit + 1` is no type.
+    let arithmetic = "expect(makeCart < limit + 1 > (other).apply(100, 100)).toBe(100);";
+    let union = "expect(makeCart<string | number[]>(1).apply(100, 100)).toBe(100);";
     for (label, path, body, relates) in [
+        (
+            "recv-inline-ts-union-type-argument",
+            "test/c.test.ts",
+            union,
+            true,
+        ),
+        (
+            "recv-inline-ts-arithmetic-comparison",
+            "test/c.test.ts",
+            arithmetic,
+            false,
+        ),
         (
             "recv-inline-js-plain-control",
             "test/c.test.js",

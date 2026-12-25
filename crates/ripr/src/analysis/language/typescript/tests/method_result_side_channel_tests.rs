@@ -134,6 +134,14 @@ fn local_holding_a_method_call_result_does_not_confirm_the_side_channel() -> Res
             "const f = (n: number) => new Cart().apply(n, 1);\n    const r = f(100);\n    expect(r).toEqual(new Cart());",
         ),
         (
+            "mrsc-parenthesized-awaited-result",
+            "const c = new Cart();\n    const v = (await c.apply(100, 1)).done();\n    expect(v).toBe(0);",
+        ),
+        (
+            "mrsc-parenthesized-cast-result",
+            "const v = ((new Cart().apply(100, 1)) as Cart).done();\n    expect(v).toBe(0);",
+        ),
+        (
             "mrsc-alias-of-result-local",
             "const m = makeCart().apply(100, 1);\n    const r = m;\n    expect(r).toEqual(new Cart());",
         ),

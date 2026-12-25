@@ -15,6 +15,12 @@
 //! but earns no exact boundary witness.
 
 use std::borrow::Cow;
+use std::path::Path;
+
+use oxc_parser::Parser;
+use oxc_span::SourceType;
+
+use super::parse::parse_on_worker;
 
 use super::classifier::balanced_close_offset;
 use super::related_tests::is_javascript_identifier_char;
@@ -201,6 +207,11 @@ fn inline_factory_receiver_end(
             return None;
         }
         let close = type_arguments_close_offset(type_argument_text)?;
+        // `makeCart < limit + 1 > (other)` is two comparisons in TypeScript
+        // too: only text the parser reads as types is a type-argument list.
+        if !is_type_argument_list(&type_argument_text[..close]) {
+            return None;
+        }
         rest = type_argument_text[close + 1..].trim_start();
     }
     let arguments = rest.strip_prefix('(')?;
@@ -210,6 +221,20 @@ fn inline_factory_receiver_end(
         .strip_prefix("?.")
         .or_else(|| trimmed.strip_prefix('.'))?;
     Some(masked.len() - member.len())
+}
+
+/// `true` when `arguments` parses, with no error, as a type-argument list.
+fn is_type_argument_list(arguments: &str) -> bool {
+    let source = format!("let probe: Probe<{arguments}>;");
+    parse_on_worker(
+        Path::new("type_arguments.ts"),
+        &source,
+        |_, source, allocator| {
+            let parsed = Parser::new(allocator, source, SourceType::ts()).parse();
+            !parsed.panicked && parsed.errors.is_empty()
+        },
+    )
+    .unwrap_or(false)
 }
 
 /// The offset of the `>` that closes a type-argument list whose `<` was just
