@@ -21,6 +21,19 @@ const QUERY_VERBS: &[&str] = &[
     "findAllBy",
 ];
 
+/// What Testing Library looks up. `getById` or `findByEmail` is a project's
+/// own lookup.
+const QUERY_SUBJECTS: &[&str] = &[
+    "Role",
+    "LabelText",
+    "PlaceholderText",
+    "Text",
+    "DisplayValue",
+    "AltText",
+    "Title",
+    "TestId",
+];
+
 /// One assertion the adapter reached but could not read.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct UnreadCheck {
@@ -64,7 +77,8 @@ pub(super) fn first_unread_check(
         })
         .find_map(|candidate| {
             candidate.test.assertions.iter().find_map(|assertion| {
-                let called = unread_call(candidate.test, assertion, reads_callbacks)?;
+                let called = unread_call(candidate.test, assertion, reads_callbacks)
+                    .filter(|called| *called != owner.name)?;
                 Some(UnreadCheck {
                     test_name: candidate.test.name.clone(),
                     site: format!(
@@ -120,7 +134,7 @@ fn page_query(text: &str) -> Option<&str> {
         .find(|name| {
             QUERY_VERBS.iter().any(|verb| {
                 name.strip_prefix(verb)
-                    .is_some_and(|rest| rest.starts_with(|ch: char| ch.is_ascii_uppercase()))
+                    .is_some_and(|rest| QUERY_SUBJECTS.contains(&rest))
             })
         })
 }

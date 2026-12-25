@@ -193,3 +193,40 @@ fn a_missed_boundary_stays_a_gap() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// `getById` or `findByEmail` is a project's own lookup and no page query. A
+/// weak check on it, on the changed function or beside it, keeps the gap.
+#[test]
+fn a_lookup_with_a_query_like_name_keeps_the_gap() -> Result<(), String> {
+    for name in [
+        "getById",
+        "findByEmail",
+        "queryByName",
+        "getAllByTeam",
+        "getByText",
+    ] {
+        let test = format!(
+            "import {{ expect, it }} from 'vitest';\nimport {{ {name} }} from './lookup';\nit('finds', () => {{\n  expect({name}(1)).toBeTruthy();\n}});\n"
+        );
+        let source =
+            format!("export function {name}(id: number): number {{\n  return id * 100 + 2;\n}}\n");
+        let finding = edit(
+            "src/lookup.ts",
+            &source,
+            "@@ -2 +2 @@\n-  return id * 100 + 1;\n+  return id * 100 + 2;\n",
+            ("src/lookup.test.ts", &test),
+        )?;
+        assert_eq!(finding["classification"], "weakly_exposed", "{name}");
+    }
+    let beside = edit(
+        "src/total.ts",
+        "export function total(repo: { getById(id: number): number }, id: number): number {\n  return repo.getById(id) * 3;\n}\n",
+        "@@ -2 +2 @@\n-  return repo.getById(id) * 2;\n+  return repo.getById(id) * 3;\n",
+        (
+            "src/total.test.ts",
+            "import { expect, it } from 'vitest';\nimport { total } from './total';\nit('adds up', () => {\n  const repo = { getById: (id: number) => id };\n  expect(total(repo, 1)).toBeGreaterThan(0);\n  expect(repo.getById(1)).toBeDefined();\n});\n",
+        ),
+    )?;
+    assert_eq!(beside["classification"], "weakly_exposed");
+    Ok(())
+}
