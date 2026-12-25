@@ -56,3 +56,27 @@ fn generated_gitlab_ci_pin_comment_is_indented_and_complete() {
         );
     }
 }
+
+/// #20374: ripr 0.10.0 rejects `review-comments --check-output`, so a
+/// fallback pin must not pass it, while a generator that pins itself keeps
+/// the handoff unchanged.
+#[test]
+fn generated_gitlab_ci_passes_check_output_only_to_its_own_release() {
+    let latest = super::super::LATEST_RELEASED_VERSION;
+    let review = |yaml: &str| {
+        yaml.lines()
+            .filter(|line| line.trim_start().starts_with("ripr review-comments "))
+            .map(str::trim)
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+
+    assert_eq!(
+        review(&generated_gitlab_ci_for_version("9.9.9")),
+        r#"ripr review-comments --root . --base "$base_ref" --head "$CI_COMMIT_SHA" --out target/ripr/review/comments.json"#
+    );
+    assert_eq!(
+        review(&generated_gitlab_ci_for_version(latest)),
+        r#"ripr review-comments --root . --base "$base_ref" --head "$CI_COMMIT_SHA" --check-output target/ripr/pr/check.json --out target/ripr/review/comments.json"#
+    );
+}

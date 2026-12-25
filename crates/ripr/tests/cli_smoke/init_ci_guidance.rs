@@ -118,6 +118,41 @@ fn init_ci_followup_does_not_claim_adoption_for_config_only_or_preview() -> Test
     result
 }
 
+/// #20374: a development build pins an older release, so the GitLab job must
+/// not pass it a flag it rejects, and the preview must say what was left out.
+#[test]
+fn init_ci_gitlab_preview_matches_the_flags_of_its_pinned_release() -> TestResult {
+    let root = unique_temp_workspace("init-ci-gitlab-pin-flags");
+    std::fs::create_dir_all(&root)?;
+    let result: TestResult = (|| {
+        git_init_root(&root)?;
+        let root_arg = root.to_str().ok_or("fixture root must be UTF-8")?;
+        let output = run_command(
+            env!("CARGO_BIN_EXE_ripr"),
+            None,
+            &["init", "--root", root_arg, "--ci", "gitlab", "--dry-run"],
+        )?;
+        assert!(output.status.success(), "{output:?}");
+        let stdout = String::from_utf8(output.stdout)?;
+        let stderr = String::from_utf8(output.stderr)?;
+        let review = stdout
+            .lines()
+            .find(|line| line.trim_start().starts_with("ripr review-comments "))
+            .ok_or_else(|| format!("missing review-comments line: {stdout}"))?;
+        let own_pin = format!("version=\"{}\"", env!("CARGO_PKG_VERSION"));
+        if stdout.contains(&own_pin) {
+            assert!(review.contains("--check-output "), "{review}");
+            assert!(!stderr.contains("without `--check-output`"), "{stderr}");
+        } else {
+            assert!(!review.contains("--check-output"), "{review}");
+            assert!(stderr.contains("without `--check-output`"), "{stderr}");
+        }
+        Ok(())
+    })();
+    std::fs::remove_dir_all(&root)?;
+    result
+}
+
 /// A fixture Git repository with a nested crate, for the #15389 refusal.
 fn init_ci_subdir_repo(label: &str) -> Result<std::path::PathBuf, Box<dyn std::error::Error>> {
     let repo = unique_temp_workspace(label);

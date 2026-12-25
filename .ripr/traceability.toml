@@ -1746,6 +1746,8 @@ tests = [
   "crates/ripr/tests/cli_smoke.rs::init_writes_conservative_config_and_doctor_loads_it",
   "crates/ripr/tests/cli_smoke/init_ci_guidance.rs::init_ci_followup_explains_adoption_for_created_and_refreshed_workflows",
   "crates/ripr/tests/cli_smoke/init_ci_guidance.rs::init_ci_followup_does_not_claim_adoption_for_config_only_or_preview",
+  "crates/ripr/tests/cli_smoke/init_ci_guidance.rs::init_ci_gitlab_preview_matches_the_flags_of_its_pinned_release",
+  "crates/ripr/src/cli/commands/init_workflow/gitlab_ci_tests.rs::generated_gitlab_ci_passes_check_output_only_to_its_own_release",
   "crates/ripr/tests/cli_smoke/init_followups.rs::init_followups_replay_the_selected_root_from_foreign_cwd",
   "crates/ripr/tests/cli_smoke/init_followups.rs::init_refusal_retries_replay_the_selected_root",
   "crates/ripr/tests/cli_smoke/init_followups.rs::init_upgrade_warning_refresh_replays_selected_root",
