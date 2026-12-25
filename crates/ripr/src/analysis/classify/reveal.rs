@@ -736,7 +736,8 @@ struct RevealAssertionAnalysis {
     related: Vec<RelatedTest>,
     strongest: OracleStrength,
     strongest_kind: OracleKind,
-    /// Assertion row whose oracle supplied the selected discriminate strength.
+    /// The assertion row known to have established discriminate, when one is
+    /// settled (`discriminate_row`); None leaves the stage unattributed.
     discriminate_establishing: Option<RelatedTestRowIdentity>,
     /// Assertion rows that confirmed observation for this probe.
     observe_establishing: Vec<RelatedTestRowIdentity>,
@@ -5090,7 +5091,7 @@ fn analyze_related_assertions(
     let mut related = Vec::new();
     let mut strongest = OracleStrength::None;
     let mut strongest_kind = OracleKind::Unknown;
-    let mut discriminate_establishing = None;
+    let mut discriminate_row = discriminate_row::DiscriminateRow::default();
     let mut observe_establishing = Vec::new();
     let mut strongest_proximity_only = false;
     let mut strongest_observation_confirmed = false;
@@ -6274,12 +6275,19 @@ fn analyze_related_assertions(
                     strongest_proximity_only = is_proximity_only(*reason);
                     strongest_observation_confirmed = observation_confirmed;
                     strongest_owner_value_masked = owner_value_masked;
-                    discriminate_establishing = Some(RelatedTestRowIdentity {
-                        name: test.name.clone(),
-                        file: test.file.clone(),
-                        line: test.start_line,
-                        oracle: Some(assertion.text.clone()),
-                    });
+                }
+                if !constant_receipt {
+                    discriminate_row.read(
+                        relative_strength.rank(),
+                        sign_test_separates,
+                        observation_confirmed,
+                        || RelatedTestRowIdentity {
+                            name: test.name.clone(),
+                            file: test.file.clone(),
+                            line: test.start_line,
+                            oracle: Some(assertion.text.clone()),
+                        },
+                    );
                 }
                 if observation_confirmed && credits_oracle {
                     let identity = RelatedTestRowIdentity {
@@ -6360,7 +6368,7 @@ fn analyze_related_assertions(
         related,
         strongest,
         strongest_kind,
-        discriminate_establishing,
+        discriminate_establishing: discriminate_row.established(strongest.rank()),
         observe_establishing,
         strongest_proximity_only,
         strongest_observation_confirmed,
@@ -7231,6 +7239,8 @@ fn called_paths(text: &str) -> Vec<(Option<String>, String)> {
 
 #[cfg(any(test, kani))]
 mod cap_contract;
+
+mod discriminate_row;
 
 mod bound_wrapped_operand;
 mod helper_literal_argument;

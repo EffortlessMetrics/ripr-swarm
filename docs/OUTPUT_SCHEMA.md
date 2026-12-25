@@ -4862,6 +4862,10 @@ rows in Evidence-block order (`reach`, `infect`, `propagate`, `observe`,
   `role` (`establishing` or `contextual`) and either `related_test_index`
   into the finding's `related_tests` array or identity fields plus
   `outside_window: true` when the row fell outside the bounded window.
+  On `discriminate` an entry is written only when one row is settled: the
+  assertion's outcome was evaluated on both versions and differs, or it is the
+  only confirmed row at the strength the stage reports. Several tied rows
+  leave `tests` out, because one of them may pass on both versions.
   Omitted means unavailable, not a proven empty set; the general
   `related_tests` decision set is not stage provenance on its own.
 

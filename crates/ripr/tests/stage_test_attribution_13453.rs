@@ -120,3 +120,113 @@ fn rust_slice_table_try_exit_does_not_project_no_call_path_attribution() -> Resu
     }
     Ok(())
 }
+
+/// The test names the discriminate stage carries for one changed line
+/// (`old` to `new`) under `tests`, each `(name, assertion)` in file order.
+fn discriminate_names(
+    case: &str,
+    owner: &str,
+    (old, new): (&str, &str),
+    tests: &[(&str, &str)],
+) -> Result<Vec<String>, String> {
+    let root = std::env::temp_dir().join(format!("ripr-13453-{}-{case}", std::process::id()));
+    let named = write_and_check(&root, owner, (old, new), tests);
+    std::fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
+    named
+}
+
+fn write_and_check(
+    root: &Path,
+    owner: &str,
+    (old, new): (&str, &str),
+    tests: &[(&str, &str)],
+) -> Result<Vec<String>, String> {
+    let write = |path: &str, text: &str| {
+        let path = root.join(path);
+        let parent = path.parent().ok_or("no parent")?;
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        std::fs::write(&path, text).map_err(|error| error.to_string())
+    };
+    write(
+        "Cargo.toml",
+        "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )?;
+    write("src/lib.rs", owner)?;
+    let body = tests
+        .iter()
+        .map(|(name, assertion)| format!("#[test]\nfn {name}() {{\n    {assertion}\n}}\n"))
+        .collect::<String>();
+    write("tests/t.rs", &format!("use app::d;\n\n{body}"))?;
+    let line = owner
+        .lines()
+        .position(|line| line == new)
+        .ok_or("changed line missing")?
+        + 1;
+    write(
+        "change.patch",
+        &format!(
+            "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -{line} +{line} @@\n-{old}\n+{new}\n"
+        ),
+    )?;
+    let output = check_workspace(CheckInput {
+        root: root.to_path_buf(),
+        diff_file: Some(root.join("change.patch")),
+        mode: Mode::Fast,
+        ..CheckInput::default()
+    })?;
+    let finding = output.findings.first().ok_or("no finding")?;
+    let reveal = &finding.ripr.reveal;
+    if reveal.discriminate.state != ripr::domain::StageState::Yes {
+        return Err(format!("control must read yes: {:?}", reveal.discriminate));
+    }
+    Ok(reveal
+        .discriminate
+        .attributed_tests
+        .iter()
+        .map(|row| row.identity.name.clone())
+        .collect())
+}
+
+/// Two strong exact assertions tie, and only one of them notices the change.
+/// The stage never names the other one, whichever comes first in the file.
+#[test]
+fn a_test_that_passes_on_both_versions_is_never_named_for_discriminate() -> Result<(), String> {
+    let boundary = "pub fn d(a: u32) -> u32 {\n    if a >= 50 { 5 } else { 0 }\n}\n";
+    let boundary_change = (
+        "    if a > 50 { 5 } else { 0 }",
+        "    if a >= 50 { 5 } else { 0 }",
+    );
+    let value = "pub fn d(a: u32) -> u32 {\n    a + 2\n}\n";
+    let value_change = ("    a * 2", "    a + 2");
+    let rows = [
+        (
+            "boundary",
+            boundary,
+            boundary_change,
+            ("same", "assert_eq!(d(10), 0);"),
+            ("notices", "assert_eq!(d(50), 5);"),
+        ),
+        (
+            "value",
+            value,
+            value_change,
+            ("same", "assert_eq!(d(2), 4);"),
+            ("notices", "assert_eq!(d(3), 5);"),
+        ),
+    ];
+    for (case, owner, change, same, notices) in rows {
+        for (order, tests) in [
+            ("same-first", [same, notices]),
+            ("notices-first", [notices, same]),
+        ] {
+            let named = discriminate_names(&format!("{case}-{order}"), owner, change, &tests)?;
+            assert!(
+                !named.iter().any(|name| name == "same"),
+                "{case} {order}: {named:?}"
+            );
+        }
+        let alone = discriminate_names(&format!("{case}-alone"), owner, change, &[notices])?;
+        assert_eq!(alone, ["notices"], "{case}: the only strong row is named");
+    }
+    Ok(())
+}

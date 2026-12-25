@@ -79,6 +79,13 @@ Optional `tests` entries appear only when #13453 producer-backed attribution
 exists for that stage. Omitted means unavailable, not a proven empty set; the
 general `related_tests` decision set is not stage provenance on its own.
 
+On `discriminate`, a row is recorded only when the choice is settled: a rule
+evaluated the assertion on both versions and the outcomes differ, or it is the
+only confirmed row at the strength the stage reports. When several confirmed
+rows tie, `tests` is omitted. Under `a * 2` to `a + 2`, `d(2) == 4` and
+`d(3) == 5` are both strong exact assertions, and only the second one notices
+the change.
+
 `schema_version` stays `0.2`: the change is additive per the check contract's
 bump rule ("nested `finding` … may grow additively within the pinned
 version"), the same rule #10700 and #7258 used. `json-terse` codes nothing in
