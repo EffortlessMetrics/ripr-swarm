@@ -10801,17 +10801,11 @@ fn imports_only_from(file: &SyntaxNode, root: &str, name: &str) -> bool {
         .descendants()
         .filter_map(ast::NameRef::cast)
         .filter(|name_ref| unraw(name_ref.text()) == name)
-        .filter_map(|name_ref| {
-            name_ref
-                .syntax()
-                .ancestors()
-                .find_map(ast::UseTree::cast)
-                .map(|tree| (name_ref, tree))
-        })
+        .filter_map(|name_ref| name_ref.syntax().ancestors().find_map(ast::UseTree::cast))
         .peekable();
     !declared
         && imports.peek().is_some()
-        && imports.all(|(_, tree)| {
+        && imports.all(|tree| {
             let leaf = tree.rename().is_none()
                 && tree.path().is_some_and(|path| {
                     let path: String = path.syntax().text().to_string();
@@ -10827,7 +10821,7 @@ fn imports_only_from(file: &SyntaxNode, root: &str, name: &str) -> bool {
                 (None, Some(_)) => true,
                 (Some(outer), None) => outer
                     .path()
-                    .is_some_and(|path| path.syntax().text().to_string() == root),
+                    .is_some_and(|path| path.syntax().text() == root),
                 _ => false,
             }
         })

@@ -23,7 +23,7 @@ fn compared_task(tree: &ast::TokenTree) -> Option<()> {
     let call = tree.syntax().parent().and_then(ast::MacroCall::cast)?;
     let test = call.syntax().ancestors().find_map(ast::Fn::cast)?;
     let file = call.syntax().ancestors().last()?;
-    let compared = match call.path()?.segment()?.name_ref()?.text().as_ref() {
+    let compared = match call.path()?.segment()?.name_ref()?.text() {
         "assert" => 1,
         "assert_eq" | "assert_ne" => 2,
         _ => return None,
