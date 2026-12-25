@@ -6,6 +6,9 @@
 //! compares declarations rather than changed lines: a diff that adds an item
 //! below the owner marks the owner's own closing brace as added, and a deleted
 //! declaration has no line in the new file at all.
+//!
+//! Every difference counts unless [`Declaration::matters_to`] can say that it
+//! gives none of the names in play another meaning.
 
 use super::RustIndex;
 use super::record::attribute_keeps_fields;
@@ -14,202 +17,448 @@ use crate::analysis::facts::{FunctionContainer, FunctionSummary};
 use crate::analysis::syntax::parse_clean_source_file;
 use ra_ap_syntax::{
     AstNode, SyntaxKind, SyntaxNode, SyntaxToken,
-    ast::{self, HasName},
+    ast::{self, HasGenericParams, HasName},
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-/// The owner's file after and before the diff.
+type Names = BTreeSet<String>;
+
+/// What the owner's file declares after and before the diff, once the owner
+/// itself is known to differ only in its comparison.
 pub(in crate::analysis::classify) struct ReceiverSides {
-    self_ty: String,
-    owner: String,
-    new: ast::SourceFile,
-    old: ast::SourceFile,
+    new: Side,
+    old: Side,
+    /// The names the owner and the type use in either version.
+    names: Names,
+    answers: BTreeMap<Names, bool>,
+}
+
+struct Side {
+    declarations: Vec<Declaration>,
+    file_attributes: Vec<String>,
 }
 
 impl ReceiverSides {
-    /// `None` when the owner is not an inherent method, or one of the two texts
-    /// cannot be read.
+    /// `None` when the owner is not an inherent method, one of the two texts
+    /// cannot be read, or the diff changes more of the owner than the one
+    /// comparison that is its body. `before` is the old text of `line`.
     pub(in crate::analysis::classify) fn read(
         index: &RustIndex,
         owner: &FunctionSummary,
         changed: &ChangedFile,
+        line: usize,
+        before: &str,
     ) -> Option<Self> {
         let FunctionContainer::Inherent { self_ty } = &owner.item.container else {
             return None;
         };
         let source = &index.files().get(&owner.file)?.source;
-        let old = reconstruct_old_source(source, changed)?;
+        let old_source = reconstruct_old_source(source, changed)?;
+        let new = parse_clean_source_file(source)?.tree();
+        let old = parse_clean_source_file(&old_source)?.tree();
+
+        let line_of = |at: ra_ap_syntax::TextSize| {
+            source
+                .get(..usize::from(at))
+                .map_or(0, |before| before.matches('\n').count() + 1)
+        };
+        let new_owner = methods(&new, self_ty, &owner.name).find(|function| {
+            let range = function.syntax().text_range();
+            (line_of(range.start())..=line_of(range.end())).contains(&line)
+        })?;
+        let heading = |function: &ast::Fn| (path_of(function.syntax()), head_of(function.syntax()));
+        let new_heading = heading(&new_owner);
+        let mut old_owners =
+            methods(&old, self_ty, &owner.name).filter(|function| heading(function) == new_heading);
+        let old_owner = old_owners.next()?;
+        if old_owners.next().is_some() {
+            return None;
+        }
+        only_comparison(&new_owner)?;
+        let compact = |text: &str| text.split_whitespace().collect::<String>();
+        let old_comparison = compact(&tokens(only_comparison(&old_owner)?.syntax()));
+        if !compact(before).contains(&old_comparison) {
+            return None;
+        }
+
+        let mut names = Names::from([self_ty.clone()]);
+        names.extend(identifiers(new_owner.syntax()));
+        names.extend(identifiers(old_owner.syntax()));
         Some(Self {
-            self_ty: self_ty.clone(),
-            owner: owner.name.clone(),
-            new: parse_clean_source_file(source)?.tree(),
-            old: parse_clean_source_file(&old)?.tree(),
+            new: Side::read(&new, &new_owner, self_ty),
+            old: Side::read(&old, &old_owner, self_ty),
+            names,
+            answers: BTreeMap::new(),
         })
     }
 
     /// Whether the two versions give `test_body` the same receiver and the same
-    /// constants, and differ in the owner only by its one comparison, whose old
-    /// line is `before`.
-    pub(in crate::analysis::classify) fn differ_only_in_comparison(
-        &self,
-        line: usize,
-        before: &str,
-        test_body: &str,
-    ) -> bool {
-        let Some(new_owner) = self.methods(&self.new, &self.owner).find(|function| {
-            let range = function.syntax().text_range();
-            let start = line_of(&self.new, range.start());
-            (start..=line_of(&self.new, range.end())).contains(&line)
-        }) else {
-            return false;
-        };
-        let heading = |function: &ast::Fn| (path_of(function.syntax()), head_of(function.syntax()));
-        let new_heading = heading(&new_owner);
-        let mut old_owners = self
-            .methods(&self.old, &self.owner)
-            .filter(|function| heading(function) == new_heading);
-        let (Some(old_owner), None) = (old_owners.next(), old_owners.next()) else {
-            return false;
-        };
-        let compact = |text: &str| text.split_whitespace().collect::<String>();
-        let old_is_one_comparison = only_comparison(&old_owner)
-            .is_some_and(|old| compact(before).contains(&compact(&tokens(old.syntax()))));
-        if !old_is_one_comparison || only_comparison(&new_owner).is_none() {
+    /// constants.
+    pub(in crate::analysis::classify) fn agree_for(&mut self, test_body: &str) -> bool {
+        if self.new.file_attributes != self.old.file_attributes {
             return false;
         }
-
-        let mut names = identifiers_in(test_body);
-        let (new, old) = (
-            self.anchors(&self.new, &new_owner, &names),
-            self.anchors(&self.old, &old_owner, &names),
-        );
-        for anchor in new.iter().chain(&old) {
-            names.extend(identifiers(anchor));
+        let test_names = test_identifiers(test_body);
+        if let Some(answer) = self.answers.get(&test_names) {
+            return *answer;
         }
-        self.declarations(&self.new, &new_owner, &new, &names)
-            == self.declarations(&self.old, &old_owner, &old, &names)
-    }
-
-    /// The inherent functions of the receiver's type called `name`.
-    fn methods<'a>(
-        &'a self,
-        file: &ast::SourceFile,
-        name: &'a str,
-    ) -> impl Iterator<Item = ast::Fn> + 'a {
-        file.syntax()
-            .descendants()
-            .filter_map(ast::Fn::cast)
-            .filter(move |function| {
-                function.name().is_some_and(|found| found.text() == name)
-                    && self.is_inherent(function)
-            })
-    }
-
-    fn is_inherent(&self, function: &ast::Fn) -> bool {
-        function
-            .syntax()
-            .ancestors()
-            .skip(1)
-            .find_map(ast::Item::cast)
-            .is_some_and(|item| match item {
-                ast::Item::Impl(block) => {
-                    block.trait_().is_none()
-                        && block
-                            .self_ty()
-                            .is_some_and(|ty| tokens(ty.syntax()).trim() == self.self_ty)
+        let mut names = self.names.clone();
+        names.extend(test_names.iter().cloned());
+        // A declaration in play brings the names it is written with into play.
+        loop {
+            let before = names.len();
+            for declaration in self.new.declarations.iter().chain(&self.old.declarations) {
+                if declaration.matters_to(&names) {
+                    names.extend(declaration.brings_in.iter().cloned());
                 }
-                _ => false,
-            })
-    }
-
-    /// The declarations the answer starts from: the owner, the type, and every
-    /// inherent function of the type that `test_names` holds the name of.
-    fn anchors(
-        &self,
-        file: &ast::SourceFile,
-        owner: &ast::Fn,
-        test_names: &BTreeSet<String>,
-    ) -> Vec<SyntaxNode> {
-        let mut anchors = vec![owner.syntax().clone()];
-        for node in file.syntax().descendants() {
-            let is_anchor = match ast::Item::cast(node.clone()) {
-                Some(ast::Item::Struct(item)) => {
-                    item.name().is_some_and(|name| name.text() == self.self_ty)
-                }
-                Some(ast::Item::Fn(function)) => {
-                    function
-                        .name()
-                        .is_some_and(|name| test_names.contains(&*name.text()))
-                        && self.is_inherent(&function)
-                }
-                _ => false,
-            };
-            if is_anchor && node != *owner.syntax() {
-                anchors.push(node);
+            }
+            if names.len() == before {
+                break;
             }
         }
-        anchors
+        let answer = self.new.in_play(&names) == self.old.in_play(&names);
+        self.answers.insert(test_names, answer);
+        answer
+    }
+}
+
+/// One item of the file, other than the owner.
+struct Declaration {
+    kind: Kind,
+    /// The heads of the items around it, innermost first.
+    path: Vec<String>,
+    text: String,
+    identifiers: Names,
+    /// The names in play once this item is.
+    brings_in: Names,
+}
+
+enum Kind {
+    /// A constant, a type or a macro: it gives its own name a meaning.
+    Named(String),
+    /// A function in an `impl` for a type spelled with these names, or for a
+    /// type parameter (`None`).
+    Method(String, Option<Names>),
+    /// An `impl` of this trait of the file. The trait brings its name into play
+    /// when it has a method that is.
+    TraitImpl(String),
+    /// An import or a macro call that sits beside or above the owner, the type
+    /// or a constructor. `any_name` when it may declare names it does not spell.
+    InScope { any_name: bool },
+}
+
+impl Declaration {
+    /// Whether this item can give one of `names` a meaning.
+    fn matters_to(&self, names: &Names) -> bool {
+        match &self.kind {
+            Kind::Named(name) | Kind::TraitImpl(name) => names.contains(name),
+            Kind::Method(name, target) => {
+                names.contains(name)
+                    && target
+                        .as_ref()
+                        .is_none_or(|target| !target.is_disjoint(names))
+            }
+
+            Kind::InScope { any_name } => *any_name || !self.identifiers.is_disjoint(names),
+        }
+    }
+}
+
+impl Side {
+    fn read(file: &ast::SourceFile, owner: &ast::Fn, self_ty: &str) -> Self {
+        let mut anchors = vec![owner.syntax().clone()];
+        let mut local_traits = Names::new();
+        for item in file.syntax().descendants().filter_map(ast::Item::cast) {
+            match &item {
+                ast::Item::Struct(declared)
+                    if name_of(declared).is_some_and(|name| name == self_ty) =>
+                {
+                    anchors.push(item.syntax().clone());
+                }
+                ast::Item::Fn(function) if builds(function, self_ty) => {
+                    anchors.push(item.syntax().clone());
+                }
+                ast::Item::Trait(declared) => local_traits.extend(name_of(declared)),
+                _ => {}
+            }
+        }
+        let mut reader = SideReader {
+            anchors,
+            self_ty,
+            local_traits,
+            apart: false,
+            declarations: Vec::new(),
+        };
+        reader.visit(file.syntax());
+        Self {
+            declarations: reader.declarations,
+            file_attributes: file
+                .syntax()
+                .children()
+                .filter_map(ast::Attr::cast)
+                .filter(|attribute| !attribute_keeps_fields(attribute))
+                .map(|attribute| tokens(attribute.syntax()))
+                .collect(),
+        }
     }
 
-    /// Every item other than `owner` that can give one of `names` a meaning,
-    /// each with the modules and blocks around it. Blank lines, comments and
-    /// attributes that keep an item as it is are left out, and so is the order.
-    fn declarations(
-        &self,
-        file: &ast::SourceFile,
-        owner: &ast::Fn,
-        anchors: &[SyntaxNode],
-        names: &BTreeSet<String>,
-    ) -> Vec<(Vec<String>, String)> {
-        let mut found: Vec<(Vec<String>, String)> = file
-            .syntax()
-            .descendants()
-            .filter(|node| node != owner.syntax())
-            .filter(|node| {
-                let Some(item) = ast::Item::cast(node.clone()) else {
-                    return false;
-                };
-                let named = |name: Option<ast::Name>| {
-                    name.is_some_and(|name| names.contains(&*name.text()))
-                };
-                match item {
-                    ast::Item::Fn(function) => {
-                        named(function.name()) && self.is_inherent(&function)
-                    }
-                    ast::Item::Struct(item) => named(item.name()),
-                    ast::Item::Enum(item) => named(item.name()),
-                    ast::Item::Union(item) => named(item.name()),
-                    ast::Item::TypeAlias(item) => named(item.name()),
-                    ast::Item::Trait(item) => named(item.name()),
-                    ast::Item::Const(item) => named(item.name()),
-                    ast::Item::Static(item) => named(item.name()),
-                    ast::Item::MacroRules(item) => named(item.name()),
-                    ast::Item::MacroDef(item) => named(item.name()),
-                    // An import or a macro call reaches the names beside it
-                    // and below it.
-                    ast::Item::Use(_) | ast::Item::ExternCrate(_) | ast::Item::MacroCall(_) => {
-                        surrounds_any(node, anchors) && may_declare(node, names)
-                    }
-                    _ => false,
-                }
-            })
-            .map(|node| (path_of(&node), tokens(&node)))
+    /// The declarations `names` depend on. Their order means nothing.
+    fn in_play(&self, names: &Names) -> Vec<(&[String], &str)> {
+        let mut found: Vec<_> = self
+            .declarations
+            .iter()
+            .filter(|declaration| declaration.matters_to(names))
+            .map(|declaration| (declaration.path.as_slice(), declaration.text.as_str()))
             .collect();
-        found.sort();
-        let file_attributes = file
-            .syntax()
-            .children()
-            .filter_map(ast::Attr::cast)
-            .filter(|attribute| !attribute_keeps_fields(attribute))
-            .map(|attribute| (Vec::new(), tokens(attribute.syntax())));
-        found.extend(file_attributes);
+        found.sort_unstable();
         found
     }
 }
 
-fn line_of(file: &ast::SourceFile, at: ra_ap_syntax::TextSize) -> usize {
-    let text = file.syntax().text().to_string();
-    text[..usize::from(at)].matches('\n').count() + 1
+struct SideReader<'a> {
+    /// The owner, the type and the type's functions without a receiver.
+    anchors: Vec<SyntaxNode>,
+    self_ty: &'a str,
+    local_traits: Names,
+    /// Inside a module that holds no anchor. Its names stay in there, but a
+    /// method it gives the type does not.
+    apart: bool,
+    declarations: Vec<Declaration>,
+}
+
+impl SideReader<'_> {
+    fn visit(&mut self, scope: &SyntaxNode) {
+        for item in scope.children().filter_map(ast::Item::cast) {
+            self.read_item(&item);
+        }
+    }
+
+    fn holds_anchor(&self, scope: &SyntaxNode) -> bool {
+        self.anchors
+            .iter()
+            .any(|anchor| scope.text_range().contains_range(anchor.text_range()))
+    }
+
+    fn push(&mut self, item: &SyntaxNode, kind: Kind, text: String, brings_in: Names) {
+        self.declarations.push(Declaration {
+            kind,
+            path: path_of(item),
+            text,
+            identifiers: identifiers(item).collect(),
+            brings_in,
+        });
+    }
+
+    fn read_item(&mut self, item: &ast::Item) {
+        let node = item.syntax();
+        let all_names = || identifiers(node).collect::<Names>();
+        let name = match item {
+            ast::Item::Fn(function) => {
+                self.read_function(function);
+                return;
+            }
+            ast::Item::Impl(block) => {
+                self.read_impl(block);
+                return;
+            }
+            ast::Item::Trait(declared) => {
+                if let Some(list) = declared.assoc_item_list() {
+                    self.visit(list.syntax());
+                }
+                if let Some(name) = name_of(declared) {
+                    self.push(node, Kind::Named(name), head_of(node), Names::new());
+                }
+                return;
+            }
+            ast::Item::Module(module) => {
+                if let Some(list) = module.item_list() {
+                    let outer = self.apart;
+                    self.apart = outer || !self.holds_anchor(node);
+                    self.visit(list.syntax());
+                    self.apart = outer;
+                    if self.holds_anchor(node) {
+                        return;
+                    }
+                }
+                // `#[macro_use]` lets the module's macros out.
+                if code_tokens(node)
+                    .iter()
+                    .any(|token| token.text() == "macro_use")
+                {
+                    self.push(
+                        node,
+                        Kind::InScope { any_name: true },
+                        tokens(node),
+                        all_names(),
+                    );
+                    return;
+                }
+                name_of(module)
+            }
+            _ if self.apart => return,
+            ast::Item::Use(import) => {
+                let any_name = code_tokens(node)
+                    .iter()
+                    .any(|token| token.kind() == SyntaxKind::STAR)
+                    && !imports_standard_library(import);
+                self.push(node, Kind::InScope { any_name }, tokens(node), all_names());
+                return;
+            }
+            ast::Item::MacroCall(call) => {
+                let any_name = !call.path().is_some_and(|path| {
+                    matches!(
+                        tokens(path.syntax()).as_str(),
+                        "thread_local" | "std :: thread_local"
+                    )
+                });
+                self.push(node, Kind::InScope { any_name }, tokens(node), all_names());
+                return;
+            }
+            ast::Item::Struct(item) => name_of(item),
+            ast::Item::Enum(item) => name_of(item),
+            ast::Item::Union(item) => name_of(item),
+            ast::Item::TypeAlias(item) => name_of(item),
+            ast::Item::Const(item) => name_of(item),
+            ast::Item::Static(item) => name_of(item),
+            ast::Item::MacroRules(item) => name_of(item),
+            ast::Item::MacroDef(item) => name_of(item),
+            ast::Item::AsmExpr(_) | ast::Item::ExternBlock(_) | ast::Item::ExternCrate(_) => {
+                self.push(
+                    node,
+                    Kind::InScope { any_name: true },
+                    tokens(node),
+                    all_names(),
+                );
+                return;
+            }
+        };
+        if let Some(name) = name {
+            self.push(node, Kind::Named(name), tokens(node), all_names());
+        }
+    }
+
+    fn read_function(&mut self, function: &ast::Fn) {
+        let node = function.syntax();
+        let Some(name) = name_of(function).filter(|_| self.anchors.first() != Some(node)) else {
+            return;
+        };
+        let around = node.ancestors().skip(1).find_map(ast::Item::cast);
+        let (kind, brings_in) = match &around {
+            Some(ast::Item::Impl(block)) => {
+                let brings_in = if builds(function, self.self_ty) {
+                    identifiers(node).collect()
+                } else {
+                    Names::new()
+                };
+                (Kind::Method(name, impl_target(block)), brings_in)
+            }
+            // A trait with such a method matters wherever it is implemented.
+            Some(ast::Item::Trait(declared)) => (
+                Kind::Method(name, None),
+                name_of(declared).into_iter().collect(),
+            ),
+            _ if self.apart => return,
+            _ => (Kind::Named(name), Names::new()),
+        };
+        self.push(node, kind, tokens(node), brings_in);
+    }
+
+    fn read_impl(&mut self, block: &ast::Impl) {
+        let node = block.syntax();
+        if let Some(implemented) = block.trait_() {
+            let concerns_type =
+                impl_target(block).is_none_or(|target| target.contains(self.self_ty));
+            if concerns_type {
+                let name = trait_name(&implemented).unwrap_or_default();
+                if self.local_traits.contains(&name) {
+                    self.push(node, Kind::TraitImpl(name), head_of(node), Names::new());
+                } else if !STANDARD_TRAITS.contains(&name.as_str()) {
+                    // The trait's own methods are out of sight.
+                    let kind = Kind::InScope { any_name: true };
+                    self.push(node, kind, head_of(node), Names::new());
+                }
+            }
+        }
+        if let Some(list) = block.assoc_item_list() {
+            self.visit(list.syntax());
+        }
+    }
+}
+
+/// Standard traits whose methods a test does not reach by the name of an
+/// inherent method of the type.
+const STANDARD_TRAITS: [&str; 21] = [
+    "Add",
+    "AsRef",
+    "Clone",
+    "Copy",
+    "Debug",
+    "Default",
+    "Display",
+    "Drop",
+    "Eq",
+    "Error",
+    "From",
+    "FromStr",
+    "Hash",
+    "Mul",
+    "Ord",
+    "PartialEq",
+    "PartialOrd",
+    "Sub",
+    "TryFrom",
+    "Serialize",
+    "Deserialize",
+];
+
+/// The last segment of the path of an implemented trait.
+fn trait_name(implemented: &ast::Type) -> Option<String> {
+    let ast::Type::PathType(named) = implemented else {
+        return None;
+    };
+    let segment = named.path()?.segment()?.name_ref()?;
+    Some(plain(segment.text()))
+}
+
+/// The names an `impl`'s type is spelled with, or `None` for an `impl` with
+/// type parameters, which may cover any type.
+fn impl_target(block: &ast::Impl) -> Option<Names> {
+    if block.generic_param_list().is_some() {
+        return None;
+    }
+    block.self_ty().map(|ty| identifiers(ty.syntax()).collect())
+}
+
+/// Whether `function` is an inherent function of `self_ty` without a receiver.
+fn builds(function: &ast::Fn, self_ty: &str) -> bool {
+    is_inherent(function, self_ty)
+        && function
+            .param_list()
+            .is_none_or(|list| list.self_param().is_none())
+}
+
+fn is_inherent(function: &ast::Fn, self_ty: &str) -> bool {
+    let around = function
+        .syntax()
+        .ancestors()
+        .skip(1)
+        .find_map(ast::Item::cast);
+    matches!(around, Some(ast::Item::Impl(block)) if block.trait_().is_none()
+        && block.self_ty().is_some_and(|ty| tokens(ty.syntax()) == self_ty))
+}
+
+/// The inherent functions of `self_ty` called `name`.
+fn methods<'a>(
+    file: &ast::SourceFile,
+    self_ty: &'a str,
+    name: &'a str,
+) -> impl Iterator<Item = ast::Fn> + 'a {
+    file.syntax()
+        .descendants()
+        .filter_map(ast::Fn::cast)
+        .filter(move |function| {
+            name_of(function).is_some_and(|found| found == name) && is_inherent(function, self_ty)
+        })
 }
 
 /// The comparison a function's whole body is.
@@ -233,43 +482,88 @@ fn only_comparison(function: &ast::Fn) -> Option<ast::BinExpr> {
     }
 }
 
-/// The code tokens of `node`, outside the child nodes `left_out` picks: no
-/// blanks, no comments and no attribute that keeps an item as it is.
-fn code_tokens(node: &SyntaxNode, left_out: fn(SyntaxKind) -> bool) -> Vec<SyntaxToken> {
+fn imports_standard_library(import: &ast::Use) -> bool {
+    identifiers(import.syntax())
+        .next()
+        .is_some_and(|root| matches!(root.as_str(), "std" | "core" | "alloc"))
+}
+
+fn plain(name: &str) -> String {
+    name.strip_prefix("r#").unwrap_or(name).to_string()
+}
+
+fn name_of(item: &impl HasName) -> Option<String> {
+    item.name().map(|name| plain(name.text()))
+}
+
+/// The code tokens of `node`: no blanks, no comments, no attribute that keeps an
+/// item as it is, no visibility and no `const` before `fn`, none of which
+/// changes a value.
+fn code_tokens(node: &SyntaxNode) -> Vec<SyntaxToken> {
     let mut found = Vec::new();
+    push_code_tokens(node, |_| false, &mut found);
+    found
+}
+
+fn push_code_tokens(
+    node: &SyntaxNode,
+    left_out: fn(SyntaxKind) -> bool,
+    found: &mut Vec<SyntaxToken>,
+) {
+    let of_function = node.kind() == SyntaxKind::FN;
     for child in node.children_with_tokens() {
         if let Some(token) = child.as_token() {
-            if !token.kind().is_trivia() {
+            let const_function = of_function && token.kind() == SyntaxKind::CONST_KW;
+            if !token.kind().is_trivia() && !const_function {
                 found.push(token.clone());
             }
         } else if let Some(child) = child.as_node() {
             let keeps_item = ast::Attr::cast(child.clone())
                 .is_some_and(|attribute| attribute_keeps_fields(&attribute));
-            if !keeps_item && !left_out(child.kind()) {
-                found.extend(code_tokens(child, |_| false));
+            if !keeps_item && child.kind() != SyntaxKind::VISIBILITY && !left_out(child.kind()) {
+                push_code_tokens(child, |_| false, found);
             }
         }
     }
-    found
 }
 
+/// `tokens` as text, without the comma a formatter puts before a closing
+/// bracket.
 fn spelled(tokens: &[SyntaxToken]) -> String {
-    let texts: Vec<&str> = tokens.iter().map(SyntaxToken::text).collect();
-    texts.join(" ")
+    let mut text = String::new();
+    for (at, token) in tokens.iter().enumerate() {
+        let closes = tokens
+            .get(at + 1)
+            .is_some_and(|next| matches!(next.text(), ")" | "]" | "}"));
+        if token.kind() == SyntaxKind::COMMA && closes {
+            continue;
+        }
+        if !text.is_empty() {
+            text.push(' ');
+        }
+        text.push_str(token.text());
+    }
+    text
 }
 
 fn tokens(node: &SyntaxNode) -> String {
-    spelled(&code_tokens(node, |_| false))
+    spelled(&code_tokens(node))
 }
 
 /// An item without its body: `impl Quota`, `mod limits`, or a signature.
 fn head_of(item: &SyntaxNode) -> String {
-    spelled(&code_tokens(item, |kind| {
-        matches!(
-            kind,
-            SyntaxKind::BLOCK_EXPR | SyntaxKind::ITEM_LIST | SyntaxKind::ASSOC_ITEM_LIST
-        )
-    }))
+    let mut found = Vec::new();
+    push_code_tokens(
+        item,
+        |kind| {
+            matches!(
+                kind,
+                SyntaxKind::BLOCK_EXPR | SyntaxKind::ITEM_LIST | SyntaxKind::ASSOC_ITEM_LIST
+            )
+        },
+        &mut found,
+    );
+    spelled(&found)
 }
 
 /// The heads of the items around `node`, innermost first.
@@ -282,44 +576,29 @@ fn path_of(node: &SyntaxNode) -> Vec<String> {
 }
 
 fn identifiers(node: &SyntaxNode) -> impl Iterator<Item = String> {
-    code_tokens(node, |_| false)
+    code_tokens(node)
         .into_iter()
         .filter(|token| token.kind() == SyntaxKind::IDENT)
-        .map(|token| token.text().to_string())
+        .map(|token| plain(token.text()))
 }
 
-/// Every word of `text`. A word that is no name only makes the comparison read
-/// more declarations.
-fn identifiers_in(text: &str) -> BTreeSet<String> {
-    text.split(|ch: char| !ch.is_alphanumeric() && ch != '_')
-        .filter(|word| !word.is_empty())
-        .map(str::to_string)
-        .collect()
-}
-
-/// Whether the file, module or block that holds `item` also holds an anchor.
-fn surrounds_any(item: &SyntaxNode, anchors: &[SyntaxNode]) -> bool {
-    item.ancestors()
-        .skip(1)
-        .find(|ancestor| {
-            matches!(
-                ancestor.kind(),
-                SyntaxKind::SOURCE_FILE | SyntaxKind::MODULE | SyntaxKind::BLOCK_EXPR
-            )
-        })
-        .is_some_and(|scope| {
-            anchors
-                .iter()
-                .any(|anchor| scope.text_range().contains_range(anchor.text_range()))
-        })
-}
-
-/// Whether an import or a macro call mentions one of `names`, or may bring any
-/// name in (a glob, `#[macro_use]`).
-fn may_declare(item: &SyntaxNode, names: &BTreeSet<String>) -> bool {
-    code_tokens(item, |_| false).iter().any(|token| {
-        token.kind() == SyntaxKind::STAR
-            || token.text() == "macro_use"
-            || names.contains(token.text())
-    })
+/// The names a test uses, without its own. A body that does not parse alone
+/// gives every word of its text.
+fn test_identifiers(body: &str) -> Names {
+    let parsed = parse_clean_source_file(body).and_then(|parse| {
+        parse
+            .tree()
+            .syntax()
+            .descendants()
+            .find_map(ast::Fn::cast)
+            .and_then(|function| function.body())
+    });
+    match parsed {
+        Some(block) => identifiers(block.syntax()).collect(),
+        None => body
+            .split(|ch: char| !ch.is_alphanumeric() && ch != '_')
+            .filter(|word| !word.is_empty())
+            .map(str::to_string)
+            .collect(),
+    }
 }

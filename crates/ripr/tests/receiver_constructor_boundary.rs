@@ -1006,3 +1006,67 @@ fn a_declaration_the_diff_removes_is_not_overlooked() -> Result<(), String> {
     );
     Ok(())
 }
+
+#[test]
+fn an_old_method_import_or_macro_that_gave_another_answer_is_not_overlooked() -> Result<(), String>
+{
+    // `added` replaces `removed` on line 1; the operator edit is on `line`.
+    let class = |new: &str, removed: &str, test: &str| -> Result<String, String> {
+        let added = new.lines().next().ok_or("no first line")?;
+        let line = new
+            .lines()
+            .position(|line| line.contains(">="))
+            .ok_or("no comparison")?
+            + 1;
+        let text = new.lines().nth(line - 1).ok_or("no comparison")?;
+        let old = text.replace(">=", ">");
+        let first = format!("@@ -1 +1 @@\n-{removed}\n+{added}\n");
+        let operator = format!("@@ -{line} +{line} @@\n-{old}\n+{text}\n");
+        rewritten_class(new, &[&first, &operator], test)
+    };
+    let quota = "pub struct Quota {\n    pub limit: u64,\n}\n";
+    let test = "assert!(Quota { limit: 10 }.over());";
+    let literal = format!(
+        "{quota}impl Quota {{\n    pub fn over(&self) -> bool {{\n        self.limit >= 10\n    }}\n}}\n"
+    );
+    let constant = literal.replace(">= 10", ">= LIM");
+    let raised = "pub mod hi {\n    pub const LIM: u64 = 10;\n}\npub mod lo {\n    pub const LIM: u64 = 9;\n}\n";
+    for (new, removed, exposed) in [
+        // The test called the trait's method, which takes the value itself.
+        (
+            format!(
+                "pub trait Cmp: Sized {{ fn above(self) -> bool {{ true }} }}\nimpl Cmp for Quota {{}}\n{literal}"
+            ),
+            "pub trait Cmp: Sized { fn over(self) -> bool { true } }",
+            false,
+        ),
+        (
+            format!(
+                "pub trait Cmp: Sized {{ fn above(self) -> bool {{ true }} }}\nimpl Cmp for Quota {{}}\n{literal}"
+            ),
+            "pub trait Cmp: Sized { fn below(self) -> bool { true } }",
+            true,
+        ),
+        // The constant came from the other module.
+        (
+            format!("use hi as limits;\nuse limits::LIM;\n{raised}{constant}"),
+            "use lo as limits;",
+            false,
+        ),
+        // Edits that change no value.
+        (
+            format!("pub(crate) const fn unrelated() {{}}\n{literal}"),
+            "use std::collections::*;",
+            true,
+        ),
+        (
+            format!("impl Other {{ pub fn limit() -> u64 {{ 1 }} }}\npub struct Other;\n{literal}"),
+            "impl Other { pub fn limit() -> u64 { 2 } }",
+            true,
+        ),
+    ] {
+        let found = class(&new, removed, test)?;
+        assert_eq!(found == "exposed", exposed, "{removed}: {found}\n{new}");
+    }
+    Ok(())
+}

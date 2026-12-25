@@ -956,7 +956,7 @@ fn receiver_constructor_boundary_facts(
 /// owner did first. So the rows stay only when the owner's file, put back to its
 /// old text, builds and compares the receiver the same way
 /// ([`super::helper_transfer::ReceiverSides`]). A comparison with no old text
-/// has no old side.
+/// of its own keeps the reading it had.
 pub(in crate::analysis) fn drop_receivers_built_by_changed_code(
     probe: &Probe,
     owner_fn: Option<&FunctionSummary>,
@@ -971,21 +971,21 @@ pub(in crate::analysis) fn drop_receivers_built_by_changed_code(
     if !activation.observed_values.iter().any(built) {
         return;
     }
-    let sides = changed
-        .and_then(|changed| super::helper_transfer::ReceiverSides::read(index, owner, changed));
+    let mut sides = changed.and_then(|changed| {
+        let line = probe.location.line;
+        super::helper_transfer::ReceiverSides::read(index, owner, changed, line, before)
+    });
     let tests = index.tests();
     activation.observed_values.retain(|fact| {
         !built(fact)
-            || sides.as_ref().is_some_and(|sides| {
+            || sides.as_mut().is_some_and(|sides| {
                 tests
                     .iter()
                     .find(|test| {
                         fact.file.as_ref() == Some(&test.file)
                             && (test.start_line..=test.end_line).contains(&fact.line)
                     })
-                    .is_some_and(|test| {
-                        sides.differ_only_in_comparison(probe.location.line, before, &test.body)
-                    })
+                    .is_some_and(|test| sides.agree_for(&test.body))
             })
     });
 }
