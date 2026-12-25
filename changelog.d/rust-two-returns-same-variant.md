@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: an exact assertion on an error value (`assert_eq!(val(b"1z", 4), Err(HexError::Invalid { c: 'z', index: 5 }))`) is now credited for a changed field when the function returns the same variant from two places and the other one gives the field a different value at the test's input. A `match` arm that only reads the variant, such as one in a `Display` impl, no longer blocks the credit. Seen on rust-hex `val`, where ripr kept asking to strengthen an assertion that already pinned the field (#20616).
