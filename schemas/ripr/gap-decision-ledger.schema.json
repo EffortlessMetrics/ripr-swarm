@@ -223,7 +223,8 @@
             "file": {"type": "string"},
             "line": {"type": "integer", "minimum": 0},
             "owner": {"type": "string"},
-            "dedupe_fingerprint": {"type": "string"}
+            "dedupe_fingerprint": {"type": "string"},
+            "changed_expression": {"description": "The changed source line, without indentation, on Python and TypeScript repair records. Display only.", "type": "string"}
           }
         },
         "evidence_ids": {"type": "array", "items": {"type": "string"}},
@@ -276,6 +277,18 @@
             "cwd": {"type": "string"},
             "program": {"type": "string"},
             "args": {"type": "array", "items": {"type": "string"}, "minItems": 3, "maxItems": 3}
+          }
+        },
+        "finding_summary": {
+          "description": "Display-only reading of the source preview finding, the classification alone for `exposed` findings (#20331). It carries no eligibility, route or gate authority.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["classification"],
+          "properties": {
+            "classification": {"type": "string"},
+            "owner": {"type": "string"},
+            "changed": {"type": "string"},
+            "may_miss": {"type": "string"}
           }
         }
       }
