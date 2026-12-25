@@ -269,7 +269,10 @@ pub(crate) fn macro_inputs_may_bind(masked: &str, name: &str) -> bool {
         .any(|input| macro_input_may_bind(input, name))
 }
 
-/// The delimited input of each outermost macro call in `masked`.
+/// The delimited input of each outermost macro call in `masked`, and the
+/// rules of each `macro_rules! name { .. }` definition there (#19458): an
+/// invocation of a body-local macro expands to its rules' tokens, so a
+/// `use .. as dt;` in a rule binds `dt` where the macro is invoked.
 fn macro_inputs(masked: &str) -> Vec<&str> {
     let bytes = masked.as_bytes();
     let mut inputs = Vec::new();
@@ -277,12 +280,18 @@ fn macro_inputs(masked: &str) -> Vec<&str> {
     while let Some(found) = masked[at..].find('!') {
         let bang = at + found;
         at = bang + 1;
-        let named = masked[..bang]
-            .trim_end()
-            .bytes()
-            .last()
-            .is_some_and(is_ident_char);
-        let open = at + (masked[at..].len() - masked[at..].trim_start().len());
+        let before = masked[..bang].trim_end();
+        let named = before.bytes().last().is_some_and(is_ident_char);
+        let mut open = at + (masked[at..].len() - masked[at..].trim_start().len());
+        if named && defines_macro_rules(before) {
+            let name_len = masked[open..]
+                .bytes()
+                .take_while(|byte| is_ident_char(*byte))
+                .count();
+            let after_name = open + name_len;
+            open =
+                after_name + (masked[after_name..].len() - masked[after_name..].trim_start().len());
+        }
         if !named || !matches!(bytes.get(open), Some(b'(' | b'[' | b'{')) {
             continue;
         }
@@ -305,6 +314,16 @@ fn macro_inputs(masked: &str) -> Vec<&str> {
         at = close;
     }
     inputs
+}
+
+/// Whether `before` (the text ahead of a `!`) ends in the `macro_rules`
+/// keyword, not in a longer identifier that ends with it.
+fn defines_macro_rules(before: &str) -> bool {
+    before.strip_suffix("macro_rules").is_some_and(|rest| {
+        rest.as_bytes()
+            .last()
+            .is_none_or(|byte| !is_ident_char(*byte))
+    })
 }
 
 /// Whether `input` holds a glob import, or mentions `name` other than as a
