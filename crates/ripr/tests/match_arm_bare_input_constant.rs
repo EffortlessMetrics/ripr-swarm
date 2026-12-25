@@ -1347,118 +1347,6 @@ fn inline_gated_parent_classes(
     )
 }
 
-/// Imports the constant `Beta`, which equals `Kind::Alpha`, so `pick(Beta)`
-/// does not reach the changed `Kind::Beta` arm.
-const CONSTANT_IMPORT: &str = "use crate::consts::Beta;";
-const VARIANT_IMPORT: &str = "use self::Kind::*;";
-
-/// #20074: a declaration no test build contains is not a second parent. The
-/// disabled `outer` binds `Beta` to the constant and the real one binds the
-/// variant, so the parents would disagree if both counted.
-#[test]
-fn a_disabled_declaration_under_another_parent_does_not_hide_the_real_one() -> Result<(), String> {
-    for gate in [
-        "#[cfg(any())]",
-        "#[cfg(not(test))]",
-        "#[cfg(all(test, any()))]",
-        "#[cfg(all(unix, not(/* , */ test)))]",
-    ] {
-        let rival = format!(
-            "{gate}\npub mod outer {{\n    pub use crate::consts::Beta;\n    mod tests;\n}}"
-        );
-        assert_exposed(
-            gate,
-            &inline_gated_parent_classes(
-                &rival,
-                "",
-                &["#[cfg(test)]", "mod tests;"],
-                VARIANT_IMPORT,
-                7,
-            )?,
-        )?;
-    }
-    // The other way round, the real parent binds the constant.
-    assert_not_exposed(
-        "disabled variant parent",
-        &inline_gated_parent_classes(
-            "#[cfg(any())]\npub mod outer {\n    pub use self::Kind::*;\n    mod tests;\n}",
-            "",
-            &["#[cfg(test)]", "mod tests;"],
-            CONSTANT_IMPORT,
-            1,
-        )?,
-    )
-}
-
-/// #20074: a gate that `test` does not decide leaves the declaration in
-/// place, so the constant its parent binds is still read.
-#[test]
-fn a_declaration_behind_an_undecided_gate_still_names_its_parent() -> Result<(), String> {
-    for decls in [
-        &["#[cfg(all(test, unix))]", "mod tests;"][..],
-        &["#[cfg(unix)]", "mod tests;"][..],
-        &["#[cfg(test)]", "#[cfg(unix)]", "mod tests;"][..],
-        &["#[cfg(all(test, feature = \"std\"))]", "mod tests;"][..],
-        &["#[cfg(debug_assertions)]", "mod tests;"][..],
-        &["#[cfg(all(unix, /* x, not(test), */ test))]", "mod tests;"][..],
-        &[
-            "#[cfg(unix)]",
-            "mod tests;",
-            "#[cfg(windows)]",
-            "mod tests;",
-        ][..],
-        &["#[cfg(test)]", "mod tests;", "#[cfg(any())]", "mod tests;"][..],
-        &["#[cfg(any())]", "mod tests;", "#[cfg(test)]", "mod tests;"][..],
-    ] {
-        assert_not_exposed(
-            &decls.join(" "),
-            &inline_gated_parent_classes("", "", decls, CONSTANT_IMPORT, 1)?,
-        )?;
-        assert_exposed(
-            &decls.join(" "),
-            &inline_gated_parent_classes("", "", decls, VARIANT_IMPORT, 7)?,
-        )?;
-    }
-    for gate in ["#[cfg(unix)]", "#[cfg(feature = \"std\")]"] {
-        assert_not_exposed(
-            gate,
-            &inline_gated_parent_classes(
-                "",
-                gate,
-                &["#[cfg(test)]", "mod tests;"],
-                CONSTANT_IMPORT,
-                1,
-            )?,
-        )?;
-    }
-    Ok(())
-}
-
-/// #20074: two platform variants of the parent that bind the name
-/// differently stay ambiguous, whichever of them holds the changed arm.
-#[test]
-fn platform_variants_of_a_parent_that_disagree_stay_ambiguous() -> Result<(), String> {
-    for (rival, import, expected) in [
-        ("pub use self::Kind::*;", CONSTANT_IMPORT, 1),
-        ("pub use crate::consts::Beta;", VARIANT_IMPORT, 7),
-    ] {
-        let before = format!(
-            "#[cfg(windows)]\npub mod outer {{\n    {rival}\n    #[cfg(test)]\n    mod tests;\n}}"
-        );
-        assert_not_exposed(
-            rival,
-            &inline_gated_parent_classes(
-                &before,
-                "#[cfg(not(windows))]",
-                &["#[cfg(test)]", "mod tests;"],
-                import,
-                expected,
-            )?,
-        )?;
-    }
-    Ok(())
-}
-
 /// #20056: `src/lib.rs` with `head` above an owner whose fallback arm the diff
 /// changes, that diff, and the changed line. `first` is the first arm.
 fn module_named_lib(head: &str, first: &str, value: u32) -> (String, String, u64) {
@@ -1731,4 +1619,116 @@ fn a_macro_from_another_file_may_bind_the_constant_in_the_parent() -> Result<(),
         "macro without a constant",
         &classes("use crate::a::Kind::*;", "crate::helper!(u32);", 7)?,
     )
+}
+
+/// Imports the constant `Beta`, which equals `Kind::Alpha`, so `pick(Beta)`
+/// does not reach the changed `Kind::Beta` arm.
+const CONSTANT_IMPORT: &str = "use crate::consts::Beta;";
+const VARIANT_IMPORT: &str = "use self::Kind::*;";
+
+/// #20074: a declaration no test build contains is not a second parent. The
+/// disabled `outer` binds `Beta` to the constant and the real one binds the
+/// variant, so the parents would disagree if both counted.
+#[test]
+fn a_disabled_declaration_under_another_parent_does_not_hide_the_real_one() -> Result<(), String> {
+    for gate in [
+        "#[cfg(any())]",
+        "#[cfg(not(test))]",
+        "#[cfg(all(test, any()))]",
+        "#[cfg(all(unix, not(/* , */ test)))]",
+    ] {
+        let rival = format!(
+            "{gate}\npub mod outer {{\n    pub use crate::consts::Beta;\n    mod tests;\n}}"
+        );
+        assert_exposed(
+            gate,
+            &inline_gated_parent_classes(
+                &rival,
+                "",
+                &["#[cfg(test)]", "mod tests;"],
+                VARIANT_IMPORT,
+                7,
+            )?,
+        )?;
+    }
+    // The other way round, the real parent binds the constant.
+    assert_not_exposed(
+        "disabled variant parent",
+        &inline_gated_parent_classes(
+            "#[cfg(any())]\npub mod outer {\n    pub use self::Kind::*;\n    mod tests;\n}",
+            "",
+            &["#[cfg(test)]", "mod tests;"],
+            CONSTANT_IMPORT,
+            1,
+        )?,
+    )
+}
+
+/// #20074: a gate that `test` does not decide leaves the declaration in
+/// place, so the constant its parent binds is still read.
+#[test]
+fn a_declaration_behind_an_undecided_gate_still_names_its_parent() -> Result<(), String> {
+    for decls in [
+        &["#[cfg(all(test, unix))]", "mod tests;"][..],
+        &["#[cfg(unix)]", "mod tests;"][..],
+        &["#[cfg(test)]", "#[cfg(unix)]", "mod tests;"][..],
+        &["#[cfg(all(test, feature = \"std\"))]", "mod tests;"][..],
+        &["#[cfg(debug_assertions)]", "mod tests;"][..],
+        &["#[cfg(all(unix, /* x, not(test), */ test))]", "mod tests;"][..],
+        &[
+            "#[cfg(unix)]",
+            "mod tests;",
+            "#[cfg(windows)]",
+            "mod tests;",
+        ][..],
+        &["#[cfg(test)]", "mod tests;", "#[cfg(any())]", "mod tests;"][..],
+        &["#[cfg(any())]", "mod tests;", "#[cfg(test)]", "mod tests;"][..],
+    ] {
+        assert_not_exposed(
+            &decls.join(" "),
+            &inline_gated_parent_classes("", "", decls, CONSTANT_IMPORT, 1)?,
+        )?;
+        assert_exposed(
+            &decls.join(" "),
+            &inline_gated_parent_classes("", "", decls, VARIANT_IMPORT, 7)?,
+        )?;
+    }
+    for gate in ["#[cfg(unix)]", "#[cfg(feature = \"std\")]"] {
+        assert_not_exposed(
+            gate,
+            &inline_gated_parent_classes(
+                "",
+                gate,
+                &["#[cfg(test)]", "mod tests;"],
+                CONSTANT_IMPORT,
+                1,
+            )?,
+        )?;
+    }
+    Ok(())
+}
+
+/// #20074: two platform variants of the parent that bind the name
+/// differently stay ambiguous, whichever of them holds the changed arm.
+#[test]
+fn platform_variants_of_a_parent_that_disagree_stay_ambiguous() -> Result<(), String> {
+    for (rival, import, expected) in [
+        ("pub use self::Kind::*;", CONSTANT_IMPORT, 1),
+        ("pub use crate::consts::Beta;", VARIANT_IMPORT, 7),
+    ] {
+        let before = format!(
+            "#[cfg(windows)]\npub mod outer {{\n    {rival}\n    #[cfg(test)]\n    mod tests;\n}}"
+        );
+        assert_not_exposed(
+            rival,
+            &inline_gated_parent_classes(
+                &before,
+                "#[cfg(not(windows))]",
+                &["#[cfg(test)]", "mod tests;"],
+                import,
+                expected,
+            )?,
+        )?;
+    }
+    Ok(())
 }
