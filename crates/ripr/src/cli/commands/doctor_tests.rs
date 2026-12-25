@@ -6181,6 +6181,10 @@ fn doctor_progress_sink_honors_quiet_flag() {
     );
 }
 
+/// A manifest with something to install: a package that declares no
+/// dependency has nothing to install and reads as passing (#20301).
+const DECLARED_DEV_DEPENDENCY: &str = r#"{"devDependencies":{"vitest":"^2.0.0"}}"#;
+
 /// A TypeScript package root without installed dependencies cannot run the
 /// printed `npx --no-install <runner>` verify command, so doctor names the
 /// missing node_modules with the lockfile's install command, on the compact
@@ -6197,7 +6201,7 @@ fn node_modules_probe_names_missing_dependencies_with_the_install_command() -> R
         // Its own repository top, so a node_modules in the checkout that
         // holds the test directory is never inherited.
         std::fs::create_dir_all(root.join(".git")).map_err(|err| format!("create root: {err}"))?;
-        std::fs::write(root.join("package.json"), "{}")
+        std::fs::write(root.join("package.json"), DECLARED_DEV_DEPENDENCY)
             .map_err(|err| format!("write pkg: {err}"))?;
         if let Some(lockfile) = lockfile {
             std::fs::write(root.join(lockfile), "").map_err(|err| format!("write lock: {err}"))?;
@@ -6263,7 +6267,8 @@ fn node_modules_probe_accepts_pnp_and_hoisted_workspace_dependencies() -> Result
     let member = repo.join("packages/app");
     std::fs::create_dir_all(&member).map_err(|err| format!("create member: {err}"))?;
     std::fs::create_dir_all(repo.join(".git")).map_err(|err| format!("create .git: {err}"))?;
-    std::fs::write(member.join("package.json"), "{}").map_err(|err| format!("write: {err}"))?;
+    std::fs::write(member.join("package.json"), DECLARED_DEV_DEPENDENCY)
+        .map_err(|err| format!("write: {err}"))?;
     // Above the repository top: never counts.
     std::fs::create_dir_all(outer.join("node_modules"))
         .map_err(|err| format!("create outer node_modules: {err}"))?;
@@ -6278,7 +6283,8 @@ fn node_modules_probe_accepts_pnp_and_hoisted_workspace_dependencies() -> Result
     // The repository top itself has no parent to inherit from.
     std::fs::remove_dir_all(repo.join("node_modules"))
         .map_err(|err| format!("remove hoisted node_modules: {err}"))?;
-    std::fs::write(repo.join("package.json"), "{}").map_err(|err| format!("write: {err}"))?;
+    std::fs::write(repo.join("package.json"), DECLARED_DEV_DEPENDENCY)
+        .map_err(|err| format!("write: {err}"))?;
     let (status, _) = node_modules_runtime_probe(&repo);
     assert_eq!(status, output::doctor::DoctorStatus::Fail);
 
