@@ -17,6 +17,7 @@ pub(in crate::analysis) use constant_tail_change::{
     is_equal_constant_respelling, whole_body_unit_variant_tail,
 };
 #[cfg(feature = "lang-rust")]
+mod sealed_assertion;
 mod tier_flow;
 #[cfg(feature = "lang-rust")]
 pub(in crate::analysis) use tier_flow::{TierFlow, evaluate_tier_flow};
@@ -260,6 +261,7 @@ pub(in crate::analysis) use owner_value_sink::{
     owner_record_read_masked_anywhere, owner_tuple_component_read_masked_anywhere,
     same_file_super_glob, use_may_rebind_owner,
 };
+pub(in crate::analysis) use sealed_assertion::compares_only_the_tests_own_values;
 pub(in crate::analysis) use pinned_shape::{
     withhold_pinned_shape_gap, withhold_result_collect_err_pin,
 };

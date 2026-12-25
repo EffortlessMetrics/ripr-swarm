@@ -436,6 +436,14 @@ move or to read a value the test holds. Limits: a method call on the expected si
 followed, items are matched by name and type rather than by module, and a
 re-exported type that keeps its own name does not count as changed.
 
+Given a changed condition and an assertion whose every operand is a value the
+test body fixes by itself (a literal, or an immutable local bound once to one
+through tuples, arrays, operators, argument-free std methods or one field of a
+record literal), the assertion is capped the same way (#21140): it holds whatever
+the changed code does. Every other kind of change already refuses it. A call of
+any other function, a constant, a whole record and a `mut` or rebound local end
+that reading and keep today's.
+
 The scalar self-computed cap maps Strong and Medium to Weak and preserves
 Weak, Smoke, None and Unknown exactly. An independent assertion keeps its
 original strength. The exact-variant contract and its bounded proof are in

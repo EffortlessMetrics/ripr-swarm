@@ -1605,6 +1605,10 @@ impl ClassifiedProbeEvidence {
         // assertion asks or when the related-test window is ordered (#15026). The memo answers under its borrow without
         // cloning; unit-test contexts without a memo keep the per-probe cell.
         let owner_callers = std::cell::OnceCell::new();
+        // #21140: only a condition is credited by an assertion on the test's
+        // own values; every other family already refuses it, and its next step
+        // reads the assertion's own strength.
+        let reads_a_condition = context.probe.family == ProbeFamily::Predicate;
         let expected_reaches_owner = |ty: Option<&str>, name: &str| {
             context.owner_fn.is_some_and(|owner| {
                 if let Some(memo) = context.owner_caller_names {
@@ -2403,13 +2407,23 @@ impl ClassifiedProbeEvidence {
                         })
                 },
                 expected_reaches_owner: &expected_reaches_owner,
-                expected_side_moves: &|test, assertion| {
-                    context
-                        .moved_expectations
-                        .zip(context.owner_fn)
-                        .is_some_and(|(moved, owner)| {
-                            moved.expected_side_moves(context.index, test, &assertion.text, owner)
-                        })
+                equality_may_hold_on_both: &|test, assertion| {
+                    (reads_a_condition
+                        && crate::analysis::classify::compares_only_the_tests_own_values(
+                            test,
+                            &assertion.text,
+                        ))
+                        || context
+                            .moved_expectations
+                            .zip(context.owner_fn)
+                            .is_some_and(|(moved, owner)| {
+                                moved.expected_side_moves(
+                                    context.index,
+                                    test,
+                                    &assertion.text,
+                                    owner,
+                                )
+                            })
                 },
                 expected_operand_value: &|test, operand| {
                     context.owner_fn.and_then(|owner| {
