@@ -1898,7 +1898,7 @@ fn a_tested_caller_leaves_a_statement_deleted_with_its_branch_unknown() -> Resul
     assert!(caller.contains("label(80, [])"), "{caller}");
     for (label, test, class) in [
         (
-            "branch-untested-caller",
+            "branch-other-caller",
             SCAN_TEST,
             ExposureClass::WeaklyExposed,
         ),
