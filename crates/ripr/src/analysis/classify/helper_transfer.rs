@@ -2343,7 +2343,7 @@ fn ufcs_first_argument(masked: &str, open: usize) -> Option<&str> {
 /// type ([`receivers_are_entry_type`]). A receiver the test binds by one
 /// immutable `let` in its own block reads as the value it was bound to: with no
 /// `mut` and only plain integers read out of it, nothing can change it before
-/// the call.
+/// the call. A `let` that holds a `&mut` borrow can, so it is not read.
 pub(in crate::analysis::classify) fn entry_receiver_and_arguments(
     index: &RustIndex,
     test: &crate::analysis::facts::TestSummary,
@@ -2367,7 +2367,10 @@ pub(in crate::analysis::classify) fn entry_receiver_and_arguments(
     let receiver = line.get(end - receiver.len()..end)?;
     let arguments = split_call_arguments_text(line.get(dot + 1..)?, &entry.name)?;
     let receiver = if is_identifier(receiver) {
-        let_bound(receiver)?
+        let_bound(receiver).filter(|bound| {
+            let compact: String = bound.split_whitespace().collect();
+            !compact.contains("&mut") && !compact.contains("&raw")
+        })?
     } else {
         receiver.to_string()
     };

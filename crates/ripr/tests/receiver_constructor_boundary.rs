@@ -677,6 +677,48 @@ fn a_tuple_field_receiver_reads_a_let_and_a_parameter() -> Result<(), String> {
 }
 
 #[test]
+fn a_tuple_receiver_reads_only_what_the_call_uses() -> Result<(), String> {
+    let size = |parameters: &str| {
+        format!(
+            "pub struct Size(pub u64);\nimpl Size {{\n    pub fn full(&self, {parameters}) -> bool {{\n        {{cmp}}\n    }}\n}}\n"
+        )
+    };
+    for (parameters, operand, body, exposed) in [
+        // The unused argument may be anything when the boundary is fixed.
+        (
+            "_strict: bool",
+            "10",
+            "assert!(Size(10).full(false));",
+            true,
+        ),
+        ("n: u64", "n", "assert!(Size(2).full(2));", true),
+        // The compiled call compares 9.
+        (
+            "#[cfg(any())] spare: u64, n: u64, _other: u64",
+            "n",
+            "assert!(!Size(2).full(9, 2));",
+            false,
+        ),
+        // The borrow changes the field before the call.
+        (
+            "n: u64",
+            "n",
+            "let size: &mut Size = &mut Size(2);\n    size.0 = 9;\n    assert!(size.full(2));",
+            false,
+        ),
+    ] {
+        let class = field_class(
+            &size(parameters),
+            &format!("self.0 > {operand}"),
+            &format!("self.0 >= {operand}"),
+            body,
+        )?;
+        assert_eq!(class == "exposed", exposed, "{parameters} {body}: {class}");
+    }
+    Ok(())
+}
+
+#[test]
 fn a_tuple_index_is_not_the_boundary_value() -> Result<(), String> {
     // #20424: `n = 1` equals the index of `pair.1`, whose value is 9. The test
     // passes before and after the edit.
@@ -1145,6 +1187,12 @@ fn an_old_method_import_or_macro_that_gave_another_answer_is_not_overlooked() ->
             format!("\nuse std::fmt;\n{literal}"),
             "impl fmt::Write for Quota {}",
             true,
+        ),
+        // `Iterator` has methods that take the value itself.
+        (
+            format!("\n{literal}"),
+            "impl Iterator for Quota { type Item = u8; fn next(&mut self) -> Option<u8> { None } }",
+            false,
         ),
         // Edits that change no value.
         (

@@ -1025,16 +1025,15 @@ impl ReceiverBoundary {
         operand: &str,
         index: &crate::analysis::rust_index::RustIndex,
     ) -> Option<Self> {
-        let parameter = signature_parameter_texts(owner)
-            .iter()
-            .skip(1)
-            .position(|parameter| {
-                parameter.split_once(':').is_some_and(|(name, declared)| {
-                    name.trim() == operand
-                        && super::helper_transfer::is_integer_type(declared.trim())
-                })
-            });
+        let parameters = signature_parameter_texts(owner);
+        let parameter = parameters.iter().skip(1).position(|parameter| {
+            parameter.split_once(':').is_some_and(|(name, declared)| {
+                name.trim() == operand && super::helper_transfer::is_integer_type(declared.trim())
+            })
+        });
         match parameter {
+            // A `cfg` may drop a parameter, so a position names no argument.
+            Some(_) if parameters.iter().any(|text| text.trim().starts_with('#')) => None,
             Some(position) => Some(Self::Parameter(position)),
             None => receiver_boundary_value(owner, operand, index).map(Self::Value),
         }
@@ -1044,23 +1043,24 @@ impl ReceiverBoundary {
         matches!(self, Self::Parameter(_))
     }
 
-    /// The boundary at a call with these arguments: every argument is an
-    /// integer literal, or a name `binding` reads as one.
+    /// The boundary at a call with these arguments. A parameter needs every
+    /// argument to be an integer literal, or a name `binding` reads as one.
     fn value_at(
         &self,
         arguments: &[String],
         binding: &dyn Fn(&str) -> Option<String>,
     ) -> Option<String> {
+        let position = match self {
+            Self::Value(value) => return Some(value.clone()),
+            Self::Parameter(position) => *position,
+        };
         let values = arguments
             .iter()
             .map(|argument| {
                 super::helper_transfer::integer_literal(argument).or_else(|| binding(argument))
             })
             .collect::<Option<Vec<String>>>()?;
-        match self {
-            Self::Value(value) => Some(value.clone()),
-            Self::Parameter(position) => values.get(*position).cloned(),
-        }
+        values.get(position).cloned()
     }
 }
 

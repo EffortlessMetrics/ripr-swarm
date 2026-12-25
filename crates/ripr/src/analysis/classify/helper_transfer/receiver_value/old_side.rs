@@ -619,8 +619,9 @@ impl SideReader<'_> {
 }
 
 /// Standard traits whose methods a test does not reach by the name of an
-/// inherent method of the type.
-const STANDARD_TRAITS: [&str; 68] = [
+/// inherent method of the type. `Iterator` is not one: `is_sorted(self)` and
+/// others take the value itself, which method lookup prefers to `&self`.
+const STANDARD_TRAITS: [&str; 67] = [
     "Add",
     "AddAssign",
     "AsMut",
@@ -657,7 +658,6 @@ const STANDARD_TRAITS: [&str; 68] = [
     "IndexMut",
     "Into",
     "IntoIterator",
-    "Iterator",
     "LowerExp",
     "LowerHex",
     "Mul",
