@@ -548,6 +548,11 @@ fn an_unreferenced_new_function_starts_on_every_surface() -> Result<(), String> 
     assert_starts_check_recommendation(&repo, "loyalty")
 }
 
+/// Unchanged code that calls `checkout`. Without it nothing calls `checkout`,
+/// and its changed return value is a repair start of its own (#20755).
+const CHECKOUT_CALLER: &str =
+    "\npub fn quote(amount: u64) -> u64 {\n    checkout(amount) + 1\n}\n";
+
 /// A new function that other workspace code calls, but no test reaches, stays
 /// a refusal: only a function nothing in the workspace calls is admitted. Its
 /// reason says no test reaches the code instead of "cannot tell from reading".
@@ -555,8 +560,8 @@ fn an_unreferenced_new_function_starts_on_every_surface() -> Result<(), String> 
 fn a_called_but_unreached_new_function_refuses_with_the_no_path_reason() -> Result<(), String> {
     let repo = repo(
         "loyalty-called",
-        CALLED_BASE,
-        CALLED_NEW,
+        &format!("{CALLED_BASE}{CHECKOUT_CALLER}"),
+        &format!("{CALLED_NEW}{CHECKOUT_CALLER}"),
         LOYALTY_TEST,
         true,
     )?;
@@ -581,8 +586,8 @@ fn a_called_but_unreached_new_function_refuses_with_the_no_path_reason() -> Resu
 fn an_explicit_base_is_used_by_selection_and_before_phase() -> Result<(), String> {
     let repo = repo(
         "loyalty-explicit-base",
-        CALLED_BASE,
-        CALLED_NEW,
+        &format!("{CALLED_BASE}{CHECKOUT_CALLER}"),
+        &format!("{CALLED_NEW}{CHECKOUT_CALLER}"),
         LOYALTY_TEST,
         true,
     )?;

@@ -813,6 +813,12 @@ fn pilot_correct_root_genuinely_clean_control_reports_clean() -> Result<(), Stri
 #[test]
 fn pilot_incomplete_nonempty_ranking_keeps_count_and_loop_limits() -> Result<(), String> {
     let repo = Repo::create(NO_TEST)?;
+    // Called code no test reaches is a gap with no repair start, so the
+    // manual follow-up is printed. The caller returns nothing to test.
+    repo.write(
+        "src/lib.rs",
+        &format!("{NEW_SRC}\npub fn show(x: i32) {{\n    println!(\"{{}}\", dbl(x));\n}}\n"),
+    )?;
     std::fs::create_dir(repo.root.join("broken")).map_err(|error| error.to_string())?;
     repo.write("broken/Cargo.toml", "[package\n")?;
     repo.write(
