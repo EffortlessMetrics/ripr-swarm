@@ -19010,13 +19010,13 @@ fn a_mixed_group_is_a_hint_only_when_every_finding_is_about_removed_code() -> Re
     ] {
         let mut first = sample_finding();
         first.canonical_gap = Some(sample_canonical_gap());
-        first.source_currentness = first_side.clone();
+        first.source_currentness = *first_side;
         let mut second = first.clone();
         second.id = "probe:pricing:89:predicate".to_string();
         second.probe.id = ProbeId(second.id.clone());
         second.probe.location.line = 89;
         second.class = second_class.clone();
-        second.source_currentness = second_side.clone();
+        second.source_currentness = *second_side;
         let grouped = finding_diagnostics_by_uri(
             Path::new("/workspace"),
             &[first, second],
