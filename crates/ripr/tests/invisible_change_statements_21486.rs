@@ -115,6 +115,13 @@ fn a_test_on_which_both_versions_agree_is_not_credited() -> Result<(), String> {
             "assert_eq!(f(1, 0), 1);\n    assert_eq!(f(1, 4), 5);",
         ),
         (SUM, ("i > 3", "i >= 3"), "assert_eq!(f(3), 0);"),
+        // Limits above the fixed inputs that the comparison tries.
+        (EARLY, ("n >= 50", "n > 50"), "assert_eq!(f(0, 50), 0);"),
+        (
+            TOTAL,
+            ("total > 51", "total > 50"),
+            "assert_eq!(f(1, 0), 1);\n    assert_eq!(f(1, 4), 5);",
+        ),
     ] {
         assert_ne!(
             class(owner, change, assertion, "predicate")?,
