@@ -48,6 +48,10 @@ The contract is:
   success;
 - configured-off and suppressed evidence cannot block and must remain visible
   in decision metadata when present in inputs;
+- a change that hides its own gap through `ripr.toml` never reads `pass`: the
+  decision names each switched-off changed gap, each changed file that
+  `generated_file_patterns` left out, and a `ripr.toml` the range changes
+  (issue #21216). None of the three blocks;
 - imported runtime mutation calibration is confidence evidence only; the gate
   never runs a mutation tool;
 - when targeted mutation is routed, the evidence packet carries a structured
@@ -579,6 +583,9 @@ Calibrated gates must not:
   when no acknowledgement applies.
 - A configured-off or suppressed seam does not block and is counted as
   suppressed or not applicable.
+- A change that adds a boundary gap and switches its class off in `ripr.toml`
+  exits 0 with status `advisory`, one suppressed decision for the gap and a
+  warning that the range changes `ripr.toml`.
 - Ambiguous mutation calibration does not raise confidence enough to block.
 - Missing optional mutation calibration does not invent runtime confidence.
 - A severe RIPR gap with a safe Rust predicate/operator fact emits a bounded

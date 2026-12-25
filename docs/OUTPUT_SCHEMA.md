@@ -13145,7 +13145,13 @@ Field contract:
   missing from the working tree the review read: sparse checkout, local delete,
   symlink or an unread patch side prefix; present only when non-empty) follows
   the same rule, warning and `calibrated-gate` block, because nothing was read
-  from those files (#17231). The same warning-only rule holds
+  from those files (#17231). Two more optional lists say what `ripr.toml` did
+  to the run (#21216): `config_excluded_files` (changed Rust files that
+  `[languages.rust] generated_file_patterns` left out) and
+  `config_changed_files` (the `ripr.toml` files that apply to the root and that
+  the range itself changes, relative to the root). Each non-empty or malformed
+  list adds one warning, so the status is never `pass`, and neither blocks in
+  any mode. The same warning-only rule holds
   for the optional `static_limited_omitted_seams` (an integer, present only
   when nonzero): the part of `omitted_by_policy` that was withheld because
   static evidence is opaque or unknown at a stage. Those changed seams are not
@@ -13153,14 +13159,18 @@ Field contract:
   are itemized in `suppressed[]` and evaluated as `suppressed`, #13892), so a
   nonzero or malformed value adds a gate warning and the
   status is never `pass`; seams omitted because they are configured off or are
-  not gaps do not count. The same warning-only rule holds for the optional
+  not gaps do not count. A changed-line or changed-owner gap seam that severity
+  settings switched off is itemized in `suppressed[]` with the reason
+  `severity_off` and evaluated as `suppressed` with
+  `evidence.configured_off: true` (#21216). The same warning-only rule holds for the optional
   `budget_stopped_seams` from a review-comments document whose second stage
   stopped on its budget (#12940): related-test and same-file seams were not
   evaluated, so a nonzero or malformed value adds a gate warning and the status
   is never `pass` when that document is the candidate source. With
   `--gap-ledger` the ledger supplies the candidates and the coverage scope, so
   the review's budget stop applies only to its own candidates. The gate carries
-  `parser_declined_files`, `absent_changed_files`, `excluded_languages` and
+  `parser_declined_files`, `absent_changed_files`, `config_excluded_files`,
+  `config_changed_files`, `excluded_languages` and
   `diff_review_file_counts` from accompanying diff guidance. These disclosures
   qualify downstream baseline and Zero reports while the ledger retains its own
   coverage and candidate counts. A gate decision without `analysis_scope` (a build before #9301),

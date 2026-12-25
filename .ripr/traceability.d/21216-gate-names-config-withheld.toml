@@ -1,0 +1,16 @@
+# The gate names what `ripr.toml` hides from it (#21216).
+[[extend]]
+id = "RIPR-SPEC-0014"
+tests = [
+  "crates/ripr/tests/gate_names_config_withheld.rs::a_gap_the_change_hides_through_ripr_toml_is_named_and_never_passes",
+  "crates/ripr/tests/gate_names_config_withheld.rs::settings_already_on_the_base_name_the_gap_without_claiming_a_change",
+  "crates/ripr/tests/gate_names_config_withheld.rs::a_settings_change_that_hides_nothing_still_blocks",
+  "crates/ripr/tests/gate_names_config_withheld.rs::a_changed_ripr_toml_above_the_analyzed_root_is_named",
+  "crates/ripr/src/output/review_comments/config_scope/tests.rs::a_malformed_list_warns_instead_of_reading_as_nothing_hidden",
+  "crates/ripr/src/app/agent_brief/tests.rs::a_switched_off_changed_gap_is_itemized_in_both_selection_paths",
+]
+code = [
+  "crates/ripr/src/output/review_comments/config_scope.rs::config_scope_warnings",
+  "crates/ripr/src/app/review_config_scope.rs::review_config_scope",
+  "crates/ripr/src/app/agent_brief.rs::AgentBriefWithheldChangedGap",
+]
