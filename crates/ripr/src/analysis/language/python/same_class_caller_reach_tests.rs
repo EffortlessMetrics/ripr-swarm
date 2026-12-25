@@ -661,3 +661,134 @@ fn given_changed_line_stores_one_attribute_and_reads_another_then_reader_row_fir
     );
     Ok(())
 }
+
+/// Runs `body` as a test that imports `Parser`, against a change to the
+/// `_split` helper that only `Parser.parse` calls.
+fn finding_for_receiver_body(parameters: &str, body: &str) -> Result<Finding, String> {
+    let tests = format!("from pkg.parser import Parser\n\n\ndef test_parse({parameters}):\n{body}");
+    finding_at(PARSER_PY, &tests, "return self._strip(text.split(','))")
+}
+
+#[test]
+fn given_receiver_also_bound_to_something_else_then_no_same_class_reach() -> Result<(), String> {
+    // #18340 review: `parser` may hold another object when `parse` runs, so the
+    // construction beside it names no receiver of the call.
+    for (parameters, body) in [
+        (
+            "other",
+            "    parser = Parser('a')\n    parser = other\n    assert parser.parse('x') == ['x']\n",
+        ),
+        (
+            "other",
+            "    parser = Parser('a')\n    if (parser := other):\n        assert parser.parse('x') == ['x']\n",
+        ),
+        (
+            "other",
+            "    parser = Parser('a')\n    assert [parser.parse('x') for parser in other]\n",
+        ),
+        (
+            "other",
+            "    parser = Parser('a')\n    run = lambda parser: parser.parse('x')\n    assert run(other) == ['x']\n",
+        ),
+        (
+            "other",
+            "    parser = Parser('a')\n    for parser in other:\n        assert parser.parse('x') == ['x']\n",
+        ),
+        (
+            "other",
+            "    parser = Parser('a')\n    parser, _ = other\n    assert parser.parse('x') == ['x']\n",
+        ),
+        (
+            "other",
+            "    parser = Parser('a')\n    with other() as parser:\n        assert parser.parse('x') == ['x']\n",
+        ),
+        // `Parser.__enter__` may return another object.
+        (
+            "",
+            "    with Parser('a') as parser:\n        assert parser.parse('x') == ['x']\n",
+        ),
+        (
+            "go",
+            "    parser = Parser('a')\n    try:\n        go()\n    except Exception as parser:\n        assert parser.parse('x') == ['x']\n",
+        ),
+        (
+            "other",
+            "    parser = Parser('a')\n    match other:\n        case [parser]:\n            assert parser.parse('x') == ['x']\n",
+        ),
+        (
+            "",
+            "    parser = Parser('a')\n    from other import parser\n    assert parser.parse('x') == ['x']\n",
+        ),
+        (
+            "",
+            "    parser = Parser('a')\n    class parser:\n        parse = staticmethod(lambda text: [text])\n    assert parser.parse('x') == ['x']\n",
+        ),
+        (
+            "other",
+            "    parser = Parser('a')\n    def run(parser):\n        return parser.parse('x')\n    assert run(other) == ['x']\n",
+        ),
+        (
+            "parser",
+            "    if not parser:\n        parser = Parser('a')\n    assert parser.parse('x') == ['x']\n",
+        ),
+        (
+            "other",
+            "    Parser = other\n    assert Parser('a').parse('x') == ['x']\n",
+        ),
+        ("Parser", "    assert Parser('a').parse('x') == ['x']\n"),
+        (
+            "make",
+            "    assert make().Parser('a').parse('x') == ['x']\n",
+        ),
+        (
+            "make",
+            "    parser = Parser('a')\n    assert make().parser.parse('x') == ['x']\n",
+        ),
+    ] {
+        let finding = finding_for_receiver_body(parameters, body)?;
+        assert!(
+            !has_helper_row(&finding),
+            "({parameters})\n{body}{:?}",
+            finding.evidence
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn given_receiver_only_ever_built_from_the_class_then_same_class_reach() -> Result<(), String> {
+    for (parameters, body) in [
+        (
+            "",
+            "    result = (\n        Parser('a')\n        .parse('x')\n    )\n    assert result == ['x']\n",
+        ),
+        (
+            "",
+            "    parser = Parser('a')\n    result = (\n        parser\n        .parse('x')\n    )\n    assert result == ['x']\n",
+        ),
+        (
+            "",
+            "    parser: Parser = Parser('a')\n    assert parser.parse('x') == ['x']\n",
+        ),
+        (
+            "",
+            "    parser = Parser('a')\n    assert parser.parse('x') == ['x']\n    parser = Parser('b')\n    assert parser.parse('y') == ['y']\n",
+        ),
+        (
+            "",
+            "    if (parser := Parser('a')):\n        assert parser.parse('x') == ['x']\n",
+        ),
+        (
+            "texts",
+            "    parser = Parser('a')\n    assert [parser.parse(text) for text in texts]\n",
+        ),
+        (
+            "other",
+            "    parser = Parser('a')\n    text, _ = other, parser\n    assert parser.parse(text) == ['x']\n",
+        ),
+    ] {
+        let finding = finding_for_receiver_body(parameters, body)?;
+        assert_related_through(&finding, "Parser.parse");
+    }
+    Ok(())
+}

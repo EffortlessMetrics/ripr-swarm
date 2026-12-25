@@ -690,6 +690,20 @@
           "type": "integer",
           "minimum": 0
         },
+        "diff_review_file_counts": {
+          "description": "File counts measured by the base/head review when its diff includes unsupported source. Rows exist for changed production files admitted to seam extraction and changed files excluded for lack of an adapter. Other files, immediate callers and ledger records are outside these two counts.",
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["reviewed_changed_production_files", "unsupported_changed_files"],
+            "properties": {
+              "reviewed_changed_production_files": { "type": "integer", "minimum": 0 },
+              "unsupported_changed_files": { "type": "integer", "minimum": 0 }
+            }
+          }
+        },
         "excluded_languages": {
           "description": "Changed source outside adapter scope on the base/head route. Each row uses the check language-completeness projection. These rows are disclosure only and contribute no recommendations. Absent when there are no such rows, including on older documents.",
           "type": "array",
@@ -806,6 +820,52 @@
           "minLength": 1
         },
         "canonical_analysis_evaluated_seams": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "phase_timings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["phase", "elapsed_ms", "completed", "steps"],
+            "properties": {
+              "phase": {
+                "type": "string",
+                "minLength": 1
+              },
+              "elapsed_ms": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "completed": {
+                "type": "boolean"
+              },
+              "steps": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["step", "elapsed_ms", "completed"],
+                  "properties": {
+                    "step": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "elapsed_ms": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "completed": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "phase_timings_measured_through_unix_ms": {
           "type": "integer",
           "minimum": 0
         },

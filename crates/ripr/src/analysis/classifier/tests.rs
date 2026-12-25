@@ -442,10 +442,17 @@ fn given_withheld_helper_uniqueness_finding_then_rows_keep_reveal_misses() {
         .iter()
         .map(|test| (test.name.as_str(), test.relation_reason, test.miss))
         .collect();
+    // #19988: the smoke `assert!` takes the predicate run-context gate, and
+    // this index carries no source to show it runs, so its row keeps the
+    // admission miss reveal gave it. No row gets `no_call_path`.
     assert_eq!(
         rows,
         vec![
-            ("accepts_caret", Some(RelationReason::SameTestFile), None),
+            (
+                "accepts_caret",
+                Some(RelationReason::SameTestFile),
+                Some(RelatedTestMiss::AssertionAdmissionUnproven)
+            ),
             ("accepts_wildcard", Some(RelationReason::SameTestFile), None),
         ]
     );

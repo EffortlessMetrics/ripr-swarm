@@ -597,8 +597,12 @@ implies but does not spell out:
   of another name is read only when no own-name declaration names the
   file, and its `#[path]` is not resolved against the declaring file's
   parent. Raw-string `#[path]` literals (`r".."`, `r#".."#`) read their
-  inner text. The same layout declared under more than one crate root (`lib.rs` and `main.rs`) establishes
-  a single parent only when every root's parent scope chain binds the
+  inner text. A declaring file directly under `src/bin/` is a binary crate
+  root, so its inline modules resolve from `src/bin/` itself rather than from
+  a directory named after the file, exactly as `lib.rs` and `main.rs` roots
+  do; the stem-directory layout is still tried for the same file's module
+  role. The same layout declared under more than one crate root (`lib.rs`,
+  `main.rs` or a `src/bin/` root) establishes a single parent only when every root's parent scope chain binds the
   same names; differing scopes anywhere in the chain are ambiguous, and a
   bare input is not read as the variant through them (#20074). `super::super::*`
   climbs that many modules (a climb may stay in the same file), and a parent
@@ -827,13 +831,12 @@ the diff changes `None => 1` to `None => 0`.
   a macro defined outside the file that spells an item declaration of the
   owner's name (`emit!(fn suit_color(..) { .. });`) is ambiguous the same
   way; a call or bare mention there, and a std macro that expands to a
-  literal (`stringify!`), are not (#8467). Unit tests: `macro_item_names.rs`
-  `tests` and the `helper_transfer.rs` unit test
+  literal (`stringify!`), are not (#8467). Unit tests: `crates/ripr/src/analysis/classify/macro_item_names/tests.rs` and the `crates/ripr/src/analysis/classify/helper_transfer/tests.rs` unit test
   `test_call_is_shadowed_by_a_macro_defined_same_named_fn`, plus the shared-gate
   test `macro_defined_same_name_is_a_foreign_rebind_for_every_gate_caller` in
-  `reveal.rs` (covering the owner-pin callers).
+  `crates/ripr/src/analysis/classify/reveal/tests.rs` (covering the owner-pin callers).
 - `crates/ripr/tests/match_arm_table_selection.rs` and the
-  `arm_selection.rs` unit tests
+  `crates/ripr/src/analysis/classify/arm_selection/tests.rs` unit tests
   `integer_scrutinee_arithmetic_evaluates_the_input`,
   `a_value_equal_literal_respelling_reads_as_unchanged` and
   `a_constant_row_table_lends_its_cells_to_the_owner_call` (decisions 6
@@ -846,12 +849,12 @@ the diff changes `None => 1` to `None => 0`.
   value drops the return value; a changed, suffixed, float or string value
   keeps it. Verdict corpus cases `mined-allowlist-listed-row-ftp` and
   `mined-allowlisted-row-gopher`.
-- `crates/ripr/src/analysis/classify/arm_selection.rs` unit tests for
+- `crates/ripr/src/analysis/classify/arm_selection/tests.rs` unit tests for
   ranges and moved-input credit (examples 7 to 9):
   `integer_range_arms_select_by_value`,
   `an_input_that_moved_to_an_unequal_result_credits_a_changed_pattern`,
   `moved_input_credit_needs_provably_unequal_results`; and
-  `crates/ripr/src/analysis/probes/diff.rs`
+  `crates/ripr/src/analysis/probes/diff/tests.rs`
   `an_uncut_old_arm_head_carries_its_old_body`.
 - Verdict corpus cases `spec0229-unselected-range-arm` (example 7),
   `spec0229-range-widened-inside-input` and
@@ -905,6 +908,12 @@ closure are also refused. Direct standard assertions and supported eagerly calle
 local check helpers retain their credit. Admission filters assertion facts while
 preserving the original test summary and assertion cardinality.
 
+For a changed arm, an equality assertion contributes discriminator evidence
+only when its bare macro name has no confirmed rebinding at that invocation
+(#18471). A module-local replacement can discard the expected value and run a
+different arm. Diff and repository analysis share the binding-site lookup.
+An unaffected equality in the same test can still discriminate the changed arm.
+
 The public API controls in `crates/ripr/tests/match_arm_assert_admission.rs` bind a
 changed unknown-option parser arm to out-of-line tests. The adversarial fixture
 `fixtures/match_arm_shadowed_assert` additionally pins this false-promotion in
@@ -933,6 +942,32 @@ therefore refuse these rows as analyzer uncertainty. This is not exposure,
 resolved test debt, or evidence that a consumer's strict qualification passed.
 The supported direct-parameter genuine-gap case retains its canonical identity
 and missing discriminator.
+
+## Computed arm input (#15320)
+
+A changed, unguarded arm whose scrutinee is computed inside the owner (a call
+or method call in a tuple or other expression) is outside every selector rule:
+ripr cannot match a test's input against it statically, so the finding stays
+`weakly_exposed` whatever the tests assert. The limit is named only when the
+scrutinee reads at least one owner parameter, `self` or local binding derived
+from one, and the
+arm's value reaches the owner's result: the arm body is `return ..`, or its
+`match` is the owner's tail expression, the operand of a `return`, or bound by
+`let NAME = match ..` where `NAME` is later the tail or a `return` operand. An
+arm whose value only feeds something else (a log, a stored field) keeps its
+ordinary gap, as does a scrutinee built only from literals and constants.
+When a contributing related test calls the owner
+directly with a `strong` oracle (`Finding::exact_owner_pin`) and the finding is
+candidate-current with reach `yes`, discrimination `weak` and no input-boundary
+discriminator, the producer names `rust_computed_arm_input`. The limit needs all five of: (1) the exact assertion is on the owner call's own result: an `assert_eq!`/`assert_ne!` operand is the owner call itself (`owner(..)`, `x.owner(..)`, `Self::owner(..)`, optionally behind `&` and followed only by `?`, `.unwrap()` or `.await`), not an assertion on state beside a direct call, a value derived from the call (`owner(..).len()`), the call wrapped in another call or beside an operator, or another assertion macro; (2) the arm is unguarded at head and its pattern (and any base-side guard) is unchanged apart from binding names (`(Ok(_), Ok(_))` -> `(Ok(x), Ok(y))`), or the arm is new and the diff removed no arm line in the owner; a narrowed or widened pattern (`Ok(0) | Err(_)` -> `Err(_)`), a changed literal, constructor or guard, an old arm that cannot be paired unambiguously (more than one removed arm line in the owner) and an unavailable base-side text keep the ordinary gap, because the discriminating input is then the one that no longer takes the arm; (3) the match input is computed inside the owner from a parameter, `self` or a local whose value derives from one through `let`, `for` or arm bindings (a local bound only from literals or constants is the same on every call; names are tracked for the whole owner, so a name that any site binds from a non-input, such as `for i in 0..3` beside `for i in items`, a shadowing `let x = 3;`, a `let` with no initializer or a closure parameter, is not an input anywhere in the owner); (4) the arm's value reaches the owner's result, and the arm produces one: an arm whose body holds `panic!`, `unreachable!`, `todo!`, `unimplemented!`, a call of `exit`/`abort`, `continue` or `break` anywhere keeps its ordinary gap, since an assertion on the owner's result cannot observe it, and so does a `match` inside a closure (a `|` in the head of an enclosing block, which also refuses a `match` nested in an or-pattern arm's block), whose `return` and tail are the closure's; and (5) the diff changes no line of the owner from its first line through the `match` head, because a changed match input or a changed binding before it changes what selects every arm. The limit does not establish that any test input takes the arm, including when an earlier arm changed in the same diff or when the scrutinee mixes an owner input with a value no test controls (a clock, the environment): the `stop=` text asks for one exact assertion whose inputs take the arm. A shorthand field in a struct pattern (`P { x, .. }`) names the field it reads, so renaming it is a pattern change, not a binding rename. It is set last, so
+any other named limit wins. A parameter, field or local-name scrutinee, a
+guarded or removed arm, an owner with no input, an arm another test input
+positively leaves unselected, and an owner with no exact pin keep their
+ordinary reading. Class, stages and `verify=` refusal are unchanged and the
+canonical repair gap is withheld. The agent format prints a record (location,
+id, the pinning test) and `stop=` naming the computed input; the human digest
+says the exact assertion exists and the arm selection is unknown. Proof:
+`crates/ripr/tests/computed_arm_input.rs`.
 
 ## Dereferenced and borrowed parameter scrutinees (#19663)
 

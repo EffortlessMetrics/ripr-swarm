@@ -39,7 +39,8 @@ Start here:
   Suggested test file: tests/test_clip.py
   Suggested test: test_clip_rejects_a_negative_end
   Test node: tests/test_clip.py::test_clip_rejects_a_negative_end
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_error_message_repair_skips_uncatchable_class_test/input && python -m pytest tests/test_clip.py::test_clip_rejects_a_negative_end) (high)
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_error_message_repair_skips_uncatchable_class_test/input && python -m pytest tests/test_clip.py::test_clip_rejects_a_negative_end)
+  Verify confidence: high
   Next step — Python preview: strengthen the existing related test with an exception assertion for
     the missing check `raises ValueError matching "end must be -1 or a non-negative index, got
     {end}"`
