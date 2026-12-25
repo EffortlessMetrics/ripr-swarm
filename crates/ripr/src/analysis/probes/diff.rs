@@ -2646,7 +2646,7 @@ const KEYWORDS_BEFORE_NOT: [&str; 13] = [
     "await",
 ];
 
-/// Whole-file reads [`may_rebind_standard_macro`] did on this thread.
+// Whole-file reads `may_rebind_standard_macro` did on this thread.
 #[cfg(test)]
 thread_local! {
     static REBIND_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
