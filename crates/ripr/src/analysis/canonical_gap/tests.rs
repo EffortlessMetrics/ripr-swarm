@@ -543,8 +543,10 @@ fn error_path_probe_on_a_return_statement_names_its_error_variant_seam() {
 
     assert!(probe_id_names_seam(&printed, &variant, &seams));
     assert!(!probe_id_names_seam(&printed, &statement, &seams));
-    // Check never printed the operand form for this statement.
-    assert!(!probe_id_names_seam(&operand_form, &variant, &seams));
+    // Check prints the operand form when the `return` sits in a closure, and
+    // the inventory does not say whether this one does.
+    assert!(probe_id_names_seam(&operand_form, &variant, &seams));
+    assert!(!probe_id_names_seam(&operand_form, &statement, &seams));
 
     // Without the statement sibling on its line (a tail `Err(..)`), the
     // seam's own text stands, as before.
@@ -570,10 +572,12 @@ fn error_path_probe_on_a_return_statement_names_its_error_variant_seam() {
     assert!(!probe_id_names_seam(&repo_statement, &variant, &seams));
 }
 
-/// A `return Err(..)` and a tail `Err(..)` of one variant in one function
-/// print different check IDs, so each ID names its own seam.
+/// Beside a tail `Err(..)` of the same variant, the statement ID names the
+/// returned seam alone. The operand ID is what check prints for the tail and
+/// for a `return` inside a closure, so it names both and the caller refuses it
+/// as ambiguous: picking the tail could start work on a line nobody changed.
 #[test]
-fn return_and_tail_error_seams_of_one_variant_keep_separate_probe_ids() {
+fn an_operand_id_shared_by_a_return_and_a_tail_stays_ambiguous() {
     let returned = error_return_seam(SeamKind::ErrorVariant, 16, "Err(E::Empty)");
     let statement = error_return_seam(SeamKind::ReturnValue, 16, "return Err(E::Empty)");
     let tail = error_return_seam(SeamKind::ErrorVariant, 20, "Err(E::Empty)");
@@ -588,5 +592,5 @@ fn return_and_tail_error_seams_of_one_variant_keep_separate_probe_ids() {
             .collect()
     };
     assert_eq!(named(&printed_return), vec![16]);
-    assert_eq!(named(&printed_tail), vec![20]);
+    assert_eq!(named(&printed_tail), vec![16, 20]);
 }

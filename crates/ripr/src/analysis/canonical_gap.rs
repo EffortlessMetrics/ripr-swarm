@@ -141,10 +141,12 @@ pub(crate) fn probe_id_names_seam(
     } else {
         return false;
     };
-    // #20497: a diff probe on `return Err(..)` is minted from the statement.
-    let mint = |candidate: &ClassifiedSeam, ordinal: u32| match prefix {
-        "probe" => reminted_diff_probe_id(candidate, seams, ordinal),
-        _ => reminted_probe_id(candidate, prefix, ordinal),
+    // Whether `candidate` re-mints `id` at `rank`, from any source text its
+    // producer may have minted it from.
+    let mints = |candidate: &ClassifiedSeam, rank: u32, id: &str| {
+        probe_texts(candidate, prefix, seams).iter().any(|text| {
+            reminted_probe_id_from(candidate, prefix, text, rank).as_deref() == Some(id)
+        })
     };
     let explicit_ordinal = item
         .rsplit_once(':')
@@ -153,25 +155,18 @@ pub(crate) fn probe_id_names_seam(
     let Some(ordinal) = explicit_ordinal else {
         // No ordinal: the bare base ID names every seam re-minting it;
         // the caller owns the resulting ambiguity.
-        if mint(entry, 1).as_deref() != Some(item) {
-            return false;
-        }
-        let Some(base) = mint(entry, 1) else {
-            return false;
-        };
-        return seams
-            .iter()
-            .any(|candidate| mint(candidate, 1).as_deref() == Some(&*base));
+        return mints(entry, 1, item);
     };
-    if mint(entry, ordinal).as_deref() != Some(item) {
-        return false;
-    }
-    let Some(base) = mint(entry, 1) else {
+    let Some(base) = probe_texts(entry, prefix, seams)
+        .iter()
+        .find(|text| reminted_probe_id_from(entry, prefix, text, ordinal).as_deref() == Some(item))
+        .and_then(|text| reminted_probe_id_from(entry, prefix, text, 1))
+    else {
         return false;
     };
     let sharing = seams
         .iter()
-        .filter(|candidate| mint(candidate, 1).as_deref() == Some(&*base))
+        .filter(|candidate| mints(candidate, 1, &base))
         .count();
     match prefix {
         // `repo-probe:` ordinals CAN be rank-bound: the repo producer's
@@ -181,7 +176,7 @@ pub(crate) fn probe_id_names_seam(
         "repo-probe" => {
             let mut rank = 0u32;
             for candidate in seams {
-                if mint(candidate, 1).as_deref() == Some(&*base) {
+                if mints(candidate, 1, &base) {
                     rank += 1;
                     if candidate.seam.id() == entry.seam.id() {
                         return rank == ordinal;
@@ -250,28 +245,23 @@ pub(crate) fn probe_id_carries_ordinal(item: &str) -> bool {
             .is_some_and(|(_, fingerprint)| fingerprint.contains('.'))
 }
 
-/// Re-mint the `probe:` ID `ripr check` prints for one seam (#20497).
+/// The source texts `prefix`'s producer may have minted this seam's probe
+/// from, normally the seam's own expression alone.
 ///
-/// The diff producer mints an error-path probe on a `return Err(..)`
+/// #20497: the diff producer mints an error-path probe on a `return Err(..)`
 /// statement from the whole statement, while the `error_variant` seam carries
-/// only the operand, so the seam's own text re-mints an ID check never
-/// printed. The statement is read from the `return_value` seam the inventory
-/// holds on the same line of the same owner; without that sibling (a tail
-/// `Err(..)`, or a filtered inventory) the seam's own text stands.
-fn reminted_diff_probe_id(
-    entry: &ClassifiedSeam,
-    seams: &[ClassifiedSeam],
-    ordinal: u32,
-) -> Option<String> {
-    let statement = (entry.seam.kind() == SeamKind::ErrorVariant)
-        .then(|| return_statement_of(entry, seams))
-        .flatten();
-    reminted_probe_id_from(
-        entry,
-        "probe",
-        statement.as_deref().unwrap_or(entry.seam.expression()),
-        ordinal,
-    )
+/// only the operand. Inside a closure, an `async` block or a nested `fn` it
+/// mints from the operand instead. The inventory records a `return_value`
+/// sibling in both places and does not say which one this is, so a returned
+/// error answers to both texts. When a tail `Err(..)` of the same function
+/// has the same operand, the operand ID then names both seams and the caller
+/// refuses it as ambiguous instead of picking one the diff may not touch.
+fn probe_texts(entry: &ClassifiedSeam, prefix: &str, seams: &[ClassifiedSeam]) -> Vec<String> {
+    let mut texts = vec![entry.seam.expression().to_string()];
+    if prefix == "probe" && entry.seam.kind() == SeamKind::ErrorVariant {
+        texts.extend(return_statement_of(entry, seams));
+    }
+    texts
 }
 
 /// The `return <operand>` statement whose operand is this seam, as the
