@@ -3,22 +3,30 @@
 use super::*;
 use crate::analysis::PreviewLanguageAdvisory;
 
+/// An analysis root that is absolute on the host. `/work/mono` has no drive
+/// on Windows, so it would be resolved against the working directory.
+#[cfg(not(windows))]
+const MONO: &str = "/work/mono";
+#[cfg(windows)]
+const MONO: &str = concat!("C", ":/work/mono");
+
 #[test]
 fn single_changed_package_suggests_absolute_check_root() -> Result<(), String> {
     let disclosure = disclosure_from_parts(
-        Path::new("/work/mono"),
+        Path::new(MONO),
         &["services/a".to_string(), "services/b".to_string()],
         &["services/b/src/y.py".to_string()],
         1,
     );
+    let expected = format!("{MONO}/services/b");
     assert_eq!(
         disclosure.suggested_check_root.as_deref(),
-        Some("/work/mono/services/b")
+        Some(expected.as_str())
     );
     let hint = disclosure
         .human_hint()
         .ok_or_else(|| "expected human hint".to_string())?;
-    assert!(hint.contains("ripr check --root /work/mono/services/b`"));
+    assert!(hint.contains(&format!("ripr check --root {expected}`")));
     assert!(hint.contains("tests in the other packages are then not read"));
     Ok(())
 }
@@ -46,7 +54,7 @@ fn multiple_changed_packages_offer_no_single_root() -> Result<(), String> {
 #[test]
 fn agent_lines_encode_packages_and_root() {
     let disclosure = disclosure_from_parts(
-        Path::new("/mono"),
+        Path::new(MONO),
         &["pkg/a".to_string()],
         &["pkg/a/m.py".to_string()],
         1,
@@ -54,7 +62,7 @@ fn agent_lines_encode_packages_and_root() {
     let lines = disclosure.agent_lines();
     assert!(lines.contains("preview_python_nested_packages=pkg/a\n"));
     assert!(lines.contains("preview_python_nested_changed=pkg/a\n"));
-    assert!(lines.contains("preview_python_check_root=/mono/pkg/a\n"));
+    assert!(lines.contains(&format!("preview_python_check_root={MONO}/pkg/a\n")));
 }
 
 #[test]

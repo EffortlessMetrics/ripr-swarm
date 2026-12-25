@@ -638,7 +638,7 @@ changed line, not its strongest assertion overall (#5572):
    exception assertion; an error path never takes a normal-value assertion or
    a mock expectation, except on a changed `try:`, `except` or `finally:` line,
    where the handler's result is observed by any assertion. Predicates and
-   effects admit every shape, with one exception (#17974): when the owner
+   effects admit every shape, with two exceptions. First (#17974), when the owner
    source is available and nothing from the changed statement to the end of
    its function can raise (no `raise`, `assert`, call, subscript, division,
    unpacking target such as `a, b = value`, `yield` or `await` in that text,
@@ -646,7 +646,29 @@ changed line, not its strongest assertion overall (#5572):
    `try`, `with` or `match`), an exception assertion pins a raise that ended
    the call before the changed statement ran, and is not kept. A changed
    line outside a function, or source that does not parse, keeps every
-   shape.
+   shape. Second (#20284), a local whose changed value leaves its function
+   only inside a raised exception (`msg = "..."`, then
+   `raise ValueError(msg)`) takes the assertions an error path takes, and the
+   finding asks for one on the exception. This holds when every path from the
+   assignment ends in a `raise` past nothing but plain local bindings and
+   `if` statements, and one of those raises reads the value or a local made
+   from it. It also holds when the old and new values are constants, the
+   function assigns the name once, and only `raise` statements read it (an
+   attribute or keyword of the same name counts as another reader). Every
+   other form keeps every shape: a value that no `raise` reads; an assignment
+   or `raise` in a `try` body, a `with`, or a `try` with `finally`; a
+   function that declares a `global` or `nonlocal` name, holds a `lambda` or
+   nested `def`, is itself nested in another function, or both holds a `try`
+   and names itself (except on an attribute other than `__class__`, as in
+   `self.inner.pop(key)`, taken to be another object's); an old line that is not an assignment or a
+   value on its own, such as one entry of a dict; a raised call not spelled
+   as a class (`self.error(msg)`); and a value, condition or raised
+   expression that is more than names, text, numbers, tuples, lists, dicts,
+   attributes, subscripts, operators, formatting and pure builtins.
+   Attributes, subscripts and class calls are taken to store nothing. Such a
+   finding carries no missing discriminator from the shape of the assignment
+   itself, which would name a returned value, a call effect or a boundary
+   instead of the exception, and so has no repair card.
 2. Rank an assertion on the changed sink first (for a field change whose
    changed attribute or dict key is known, a sibling-field assertion ranks
    last), then the strongest, then a family-preferred shape, then a whole

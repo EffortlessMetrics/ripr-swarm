@@ -126,7 +126,7 @@ map is:
 | `ripr agent packet` and `ripr check --format agent-seam-packets-json` | `schema_version` | `0.5` |
 | `ripr agent brief` | `schema_version` | `0.2` |
 | `ripr agent receipt` (published as `schemas/ripr/agent-receipt.schema.json`) | `schema_version` | `0.5` |
-| `ripr agent verify` | `schema_version` | `0.3` |
+| `ripr agent verify` (published as `schemas/ripr/agent-verify.schema.json`) | `schema_version` | `0.3` |
 | `ripr agent repair --seam-id <id> --phase before --json` and `ripr repair --json` (#11584) start stdout (`agent-packet.schema.json#/$defs/repair_start`) | `schema_version` | `0.5` |
 | `ripr agent repair --gap-id <id> --phase before --json` gap-bound start stdout (`agent-gap-packet.schema.json#/$defs/gap_repair_start`; #17044) | `schema_version` | `0.5` |
 | `ripr agent repair --phase after --json` and `ripr continue --json` (#11584) success stdout | `schema_version` | `0.1` |
@@ -175,6 +175,7 @@ records that distinction.
 
 | Published schema | Current version | Version owner and rationale |
 | --- | --- | --- |
+| `schemas/ripr/agent-verify.schema.json` | `0.3` | `crates/ripr/src/output/outcome/mod.rs` (`AGENT_VERIFY_SCHEMA_VERSION`); the `ripr agent verify --json` stdout document, also written to `target/ripr/workflow/agent-verify.json` by the after phase of `ripr agent repair`. A verify refusal writes no stdout, so it has no schema |
 | `schemas/ripr/agent-receipt.schema.json` | `0.5` | `crates/ripr/src/output/agent_receipt.rs` (`AGENT_RECEIPT_SCHEMA_VERSION`); agent receipt (`ripr agent receipt --json` and the `target/ripr/reports/agent-receipt.json` the after phase of `ripr agent repair` writes), including the seam and gap-bound repair-attempt members
 | `schemas/ripr/agent-status.schema.json` | `0.1` | `crates/ripr/src/app/agent_status.rs`; agent status inventory (`ripr agent status --json`; the `--attempt` document is separate) |
 | `schemas/ripr/repo-exposure-summary.schema.json` | `0.1` | `crates/ripr/src/output/repo_exposure.rs` (`REPO_EXPOSURE_SUMMARY_SCHEMA_VERSION`); bounded repository summary (`ripr check --format repo-exposure-summary-json`) and its refusal form |
@@ -334,7 +335,7 @@ terse document rewrites repeated content. Exactly what differs:
 | `related_tests[].oracle` and `related_tests[].why` (#13673) | each related-test row's assertion line and miss sentence, repeated across findings that list the same test | coded the same way; an oracle line shares the code of the identical `assertion_texts` value; every other row field stays verbatim |
 | Related-test row cores (#13673) | every finding's `related_tests` rows repeat the same test's `name`, `file`, `line`, `oracle`, `oracle_kind` and `oracle_strength` | a core that appears in two or more rows is emitted once in the document-level `related_test_table`; each row that used it omits those fields and carries `table_row`, the zero-based table index, next to its per-finding `relation_reason`, `relation_confidence`, `miss` and `why`. A core seen once stays verbatim. `table_row` is a reference only when `related_test_table` is present: if any producer row already has a `table_row` key, nothing is hoisted |
 | `evidence_legend` | absent | code → full template, emitted only when useful, in first-appearance order; codes avoid literal values on coded surfaces |
-| `finding_routes` | present when the CLI has navigation, the subject is not a candidate tree (#11976) and at least one finding is emitted (each finding's `explain_command`, `stub_command` and `repair` route) | not emitted; the profile keeps per-finding commands out of the token budget. Run `ripr explain <id>` or read the routes from `json` when an agent needs them. This is the one top-level member terse does not carry, and it is not listed in `dropped_aliases` because it is not an alias of another field |
+| `finding_routes` | present when the CLI has navigation, the subject is not a candidate tree (#11976) and at least one finding is emitted (each finding's `explain_command`, `stub_command` and `repair` route) | not emitted; the profile keeps per-finding commands out of the token budget. Run `ripr explain <id>` or read the routes from `json` when an agent needs them. This is the one top-level member terse does not carry, and it is not listed in `dropped_aliases` because it is not an alias of another field. `canonical_next_action.stop.repair_route` is likewise absent from terse |
 | Next-action alias | both keys emitted | `suggested_next_action` is omitted only when its value equals `recommended_next_step` and is at least 24 UTF-8 bytes; the alias is listed once in `dropped_aliases` |
 | Activation aliases (#13673) | finding-level `observed_values` and `missing_discriminators` repeat `activation` | each is omitted only when it is non-empty and equal to the same-named array in that finding's `activation`; each dropped alias is listed once in `dropped_aliases` |
 | Gap id and stage-row aliases (#13673) | `canonical_gap_id` repeats `canonical_gap.id`; `evidence_stages` rows repeat the `ripr` stage states | `canonical_gap_id` is omitted when equal to `canonical_gap.id`. `evidence_stages` is omitted only when it is exactly the five `{stage, state, confidence}` rows (no `basis`) that `ripr` yields in order `reach, infect, propagate, observe, discriminate`; restore each row from `ripr.<stage>.state` and `.confidence`. Each dropped alias is listed once in `dropped_aliases` |
@@ -10906,6 +10907,9 @@ root-mismatched, revision-invalid, or content-tampered artifacts fail before
 movement is calculated. This is static artifact integrity/currentness
 validation; it does not execute tests or runtime mutation testing.
 
+The document is published as
+[`schemas/ripr/agent-verify.schema.json`](../schemas/ripr/agent-verify.schema.json).
+
 JSON shape:
 
 ```json
@@ -11054,6 +11058,12 @@ Field contract:
   movement, related-test count movement, `gap_movement`,
   `no_movement_reason`, `after_missing_discriminators`,
   `after_discriminate_state`, and `after_open_legs`.
+- `changed_seams[].gap_movement` / `unchanged_seams[].gap_movement` - whether
+  the seam needs review attention before and after: `closed` (it no longer
+  does), `opened` (it now does), `improved` or `regressed` (it still does, with
+  a better or worse class), `changed`, or `unchanged`. A `closed` movement
+  reads `improved` while the after evidence still has a statically
+  contradicted related test.
 - `new_gaps[]` / `resolved_gaps[]` - seam identity and static class for seam IDs
   present in only one snapshot.
 
@@ -19879,14 +19889,16 @@ Field contract:
   non-empty. While a changed line reaches every named seam (each
   `why_now.reason` is `changed_line_intersects_seam`), it says `expression`
   and `arm_result` are read from the changed code, so a new test asserts what
-  that code does now (an input whose behavior did not change keeps its
+  the change is meant to do and reports code that does otherwise instead of
+  asserting it (#20247; an input whose behavior did not change keeps its
   value), and that `candidate_values` are inputs or values to assert, not
   all of one kind (#15361). For any other named seam (a seam asked for by
   its ID, a repository fallback after a comment-only or an unrelated change,
   a seam chosen for its owner, its test or its file), it says the values are
   the current source's behavior, that a seam counts as changed code there
-  only where its `why_now.reason` is `changed_line_intersects_seam`, and the
-  same about `candidate_values` (#15361 review). The published
+  only where its `why_now.reason` is `changed_line_intersects_seam`, that a
+  test asserts what the code is meant to do and reports code that does
+  otherwise (#20247), and the same about `candidate_values` (#15361 review). The published
   schema does not declare this property: its
   root object accepts extra properties, and a newly declared property with a
   constraint counts as a breaking change under the schema-compatibility

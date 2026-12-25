@@ -42,6 +42,7 @@
 //! names the method is not detected.
 
 mod beside_owner_type;
+mod block_tail;
 mod call_term_fold;
 mod loop_range_bound;
 mod offset_core;
@@ -8294,6 +8295,7 @@ impl OwnerReturnPin {
         let expect_operands: [String; 2];
         let pointer_call;
         let path_value_call: Option<(usize, String)>;
+        let block_tail_call: Option<(usize, String)>;
         // RIPR-SPEC-0197: `assert!(owner(..) == v)` and its guard twin
         // `if owner(..) != v { return Err(..) }` read like `assert_eq!`. A
         // guard reads only its condition, never a macro inside its body,
@@ -8561,9 +8563,40 @@ impl OwnerReturnPin {
             } else {
                 None
             };
-            let operands = match (&pointer_call, &path_value_call) {
-                (Some((0, call)), _) | (_, Some((0, call))) => [call.as_str(), operands[1]],
-                (Some((1, call)), _) | (_, Some((1, call))) => [operands[0], call.as_str()],
+            // #20287: a plain block (or parenthesized) operand whose tail is
+            // the owner call reads as that call, bounded as the pointer
+            // reading above is and compared with a literal.
+            block_tail_call = (pointer_call.is_none()
+                && path_value_call.is_none()
+                && !self.awaited
+                && self.returns_scalar
+                && matches!(self.call, PinCall::Bare)
+                && matches!(self.path, ReturnPathGate::Any)
+                && (test.start_line..=test.end_line).contains(&assertion.line))
+            .then(|| {
+                [(0, 1), (1, 0)].into_iter().find_map(|(at, other)| {
+                    let call = block_tail::block_tail_reading(operands[at])?;
+                    helper_arguments::expected_literal(operands[other], index)?;
+                    self.awaited_call_shape(poll_context, &call, &self.name)?;
+                    self.pointer_mask_gate.admits(&call).then_some(())?;
+                    if self
+                        .pointer_return_change
+                        .as_ref()
+                        .is_some_and(|change| change.refuses_call(&call))
+                    {
+                        return None;
+                    }
+                    Some((at, call))
+                })
+            })
+            .flatten();
+            let operands = match (&pointer_call, &path_value_call, &block_tail_call) {
+                (Some((0, call)), _, _) | (_, Some((0, call)), _) | (_, _, Some((0, call))) => {
+                    [call.as_str(), operands[1]]
+                }
+                (Some((1, call)), _, _) | (_, Some((1, call)), _) | (_, _, Some((1, call))) => {
+                    [operands[0], call.as_str()]
+                }
                 _ => operands,
             };
             // trap-shine-debug-exact-control: the std rendering of a

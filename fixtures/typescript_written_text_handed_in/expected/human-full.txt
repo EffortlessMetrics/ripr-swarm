@@ -67,7 +67,7 @@ TypeScript preview card (advisory)
   changed behavior: predicate changed at src/serialize.ts:4: `text += "; Route=" + opts.path;`
   related test: test/serialize.test.ts:4 appends the note
   oracle: exact_value (strong)
-  suggested assertion shape: The related test's check is already strong, but ripr cannot tie it to the changed line. Exercise the changed branch with an input that flips it.
+  suggested assertion shape: The related test's check is already strong, but ripr cannot tie it to the changed line. Check by hand whether that test already notices this change; only if it does not, exercise the changed branch with an input that flips it.
   verify: npx --no-install vitest run test/serialize.test.ts
   repair packet ready: false
   why not actionable: TypeScript preview found related test evidence but cannot name a safe target check or observer shape
@@ -83,10 +83,10 @@ TypeScript repair packet (advisory)
   next capability needed: safe probe discriminator, repair kind, target shape, verify command, receipt command, and edit boundaries
 
 Next step
-  TypeScript preview advisory: the related test's check is already strong, but ripr cannot tie it to the changed line; exercise the changed branch with an input that flips it. No actionable repair packet is emitted until the target shape is explicit
+  TypeScript preview advisory: the related test's check is already strong, but ripr cannot tie it to the changed line; check by hand whether that test already notices this change, and only if it does not, exercise the changed branch with an input that flips it. No actionable repair packet is emitted until the target shape is explicit
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/typescript_written_text_handed_in/input --diff <cwd>/fixtures/typescript_written_text_handed_in/diff.patch --mode fast probe:src_serialize.ts:typescript_preview:764d5d7e
   ripr context --root <cwd>/fixtures/typescript_written_text_handed_in/input --diff <cwd>/fixtures/typescript_written_text_handed_in/diff.patch --mode fast --at probe:src_serialize.ts:typescript_preview:764d5d7e
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

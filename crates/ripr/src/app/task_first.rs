@@ -3594,7 +3594,7 @@ pub(crate) fn repair_start_withheld_note(
                 // #17339: after an ended attempt, the remaining work is the
                 // test that attempt added, not a caged existing test.
                 (Some(edited), _) => format!(
-                    "strengthening the assertion of the test you added (`{edited}`) by hand, leaving the existing tests unchanged: assert the exact value the changed code produces now at the changed input"
+                    "strengthening the assertion of the test you added (`{edited}`) by hand, leaving the existing tests unchanged: assert the exact value the change is meant to produce at the changed input (if the code produces something else, report it instead of asserting it)"
                 ),
                 (None, Some(test)) => {
                     format!("strengthening the oracle of the related test {test} by hand")

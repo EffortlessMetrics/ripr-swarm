@@ -3285,6 +3285,13 @@ pub(crate) fn worktree_tracked_content_matches_commit(
     let result = crate::git::run_git_output_with_deadline(
         root,
         &[
+            // Under `core.autocrlf` (the Windows Git default) `core.safecrlf`
+            // prints an "LF will be replaced by CRLF" warning for an edited
+            // LF file. That stderr text would turn a real difference into
+            // Unverified below. The setting only warns; it does not change
+            // what is compared (#19665).
+            "-c",
+            "core.safecrlf=false",
             "diff",
             "--quiet",
             "--no-ext-diff",
