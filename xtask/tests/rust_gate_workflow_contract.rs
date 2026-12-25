@@ -1138,10 +1138,11 @@ const OPTIONAL_DEPENDENCY_SEED_STEPS: &[&str] = &[
         continue-on-error: true
         timeout-minutes: 1
         env:
+          CAPTURE_LIBRARY_TESTS: ${{ steps.dependency-build.outputs.capture_library_tests }}
           CAPTURE_WITHOUT_XTASK: ${{ steps.dependency-build.outputs.capture_without_xtask }}
           CAPTURE_WORKSPACE: ${{ steps.dependency-build.outputs.capture_workspace }}
         run: |
-          python3 -I tools/ci/dependency-seed.py report --receipt "$RUNNER_TEMP/ripr-deps-cargo.json" --messages "$CAPTURE_WITHOUT_XTASK" "$CAPTURE_WORKSPACE"
+          python3 -I tools/ci/dependency-seed.py report --receipt "$RUNNER_TEMP/ripr-deps-cargo.json" --messages "$CAPTURE_LIBRARY_TESTS" "$CAPTURE_WITHOUT_XTASK" "$CAPTURE_WORKSPACE"
           mkdir -p target/nextest/ci/build-metrics
           for receipt in "$RUNNER_TEMP"/ripr-deps-*.json; do
             if [ -f "$receipt" ]; then cp -- "$receipt" target/nextest/ci/build-metrics/; fi
@@ -2081,6 +2082,7 @@ fn hosted_build_metrics_keep_commands_and_the_existing_artifact_root() -> Result
     assert_eq!(
         commands,
         [
+            "build_phase library-tests cargo test --no-run --locked --workspace --exclude xtask --lib --message-format=json-render-diagnostics",
             "build_phase without-xtask cargo test --no-run --locked --workspace --exclude xtask --message-format=json-render-diagnostics",
             "build_phase workspace cargo test --no-run --locked --workspace --message-format=json-render-diagnostics",
         ]
@@ -2143,6 +2145,7 @@ for ((i=0; i<100; i++)); do
   [ -s target/nextest/ci/build-metrics/system-memory.tsv ] && break
   /bin/sleep 0.01
 done
+if [[ "$*" == *--lib* ]]; then exit "$LIBRARY_EXIT"; fi
 if [ "$CASE" == first-signal137 ]; then kill -KILL "$$"; fi
 if [ "$CASE" == second-signal143 ] && [[ "$*" != *--exclude* ]]; then kill -TERM "$$"; fi
 if [[ "$*" == *--exclude* ]]; then exit "$FIRST_EXIT"; else exit "$SECOND_EXIT"; fi
@@ -2187,6 +2190,7 @@ exit "$status"
             .replace("${{ matrix.shard }}", "2");
         for (name, first, second, mode, reporter_fails) in [
             ("success", 0, 0, "valid", false),
+            ("library-fails", 0, 0, "valid", false),
             ("first-fails", 17, 0, "valid", false),
             ("second-fails", 0, 17, "valid", false),
             ("first-signal137", 137, 0, "valid", false),
@@ -2200,6 +2204,7 @@ exit "$status"
             ("reporter-fails", 17, 0, "valid", true),
             ("reporter-fails-success", 0, 0, "valid", true),
         ] {
+            let library = if name == "library-fails" { 23 } else { 0 };
             let path = std::env::temp_dir()
                 .join(format!("ripr-build-metrics-{}-{name}", std::process::id()));
             fs::create_dir(&path)?;
@@ -2248,6 +2253,7 @@ exit "$status"
                 )
                 .env("TRACE", scratch.0.join("trace"))
                 .env("CASE", name)
+                .env("LIBRARY_EXIT", library.to_string())
                 .env("FIRST_EXIT", first.to_string())
                 .env("SECOND_EXIT", second.to_string())
                 .env("TIMER_MODE", mode)
@@ -2258,19 +2264,33 @@ exit "$status"
                 .env("GITHUB_RUN_ATTEMPT", "4")
                 .env("GITHUB_OUTPUT", scratch.0.join("step-outputs"))
                 .output()?;
-            let expected_exit = if first != 0 { first } else { second };
+            let expected_exit = [library, first, second]
+                .into_iter()
+                .find(|&status| status != 0)
+                .unwrap_or(0);
             assert_eq!(
                 output.status.code(),
                 Some(expected_exit),
                 "{name}: {output:?}"
             );
             let trace = fs::read_to_string(scratch.0.join("trace"))?;
-            let expected = if first != 0 {
-                "test --no-run --locked --workspace --exclude xtask --message-format=json-render-diagnostics\n"
+            let phases = [
+                "test --no-run --locked --workspace --exclude xtask --lib --message-format=json-render-diagnostics\n",
+                "test --no-run --locked --workspace --exclude xtask --message-format=json-render-diagnostics\n",
+                "test --no-run --locked --workspace --message-format=json-render-diagnostics\n",
+            ];
+            let started = if library != 0 {
+                1
+            } else if first != 0 {
+                2
             } else {
-                "test --no-run --locked --workspace --exclude xtask --message-format=json-render-diagnostics\ntest --no-run --locked --workspace --message-format=json-render-diagnostics\n"
+                3
             };
-            assert_eq!(trace, expected, "{name}: Cargo count/order/argv changed");
+            assert_eq!(
+                trace,
+                phases[..started].concat(),
+                "{name}: Cargo count/order/argv changed"
+            );
             let metrics = scratch.0.join("target/nextest/ci/build-metrics");
             let context = fs::read_to_string(metrics.join("context.txt"))?;
             for field in [
@@ -2318,9 +2338,16 @@ exit "$status"
                 assert!(!system.contains("sampled_min_available_mb="), "{system}");
                 assert!(!system.contains("sampled_max_swap_used_mb="), "{system}");
             }
-            for (phase, status) in [("without-xtask", first), ("workspace", second)] {
-                if phase == "workspace" && first != 0 {
-                    assert!(!metrics.join("workspace.txt").exists(), "{name}");
+            for (index, (phase, status)) in [
+                ("library-tests", library),
+                ("without-xtask", first),
+                ("workspace", second),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if index >= started {
+                    assert!(!metrics.join(format!("{phase}.txt")).exists(), "{name}");
                     continue;
                 }
                 let result = fs::read_to_string(metrics.join(format!("{phase}.txt")))?;
