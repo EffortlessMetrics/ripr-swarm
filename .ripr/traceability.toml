@@ -13970,6 +13970,7 @@ tests = [
   "crates/ripr/tests/chain_through_type_name.rs::a_test_in_another_file_reaches_through_the_types_module",
   "crates/ripr/tests/chain_through_type_name.rs::a_type_of_the_same_name_from_elsewhere_does_not_carry_the_chain",
   "crates/ripr/tests/chain_through_caller.rs::an_unrelated_crate_import_keeps_the_chain",
+  "crates/ripr/tests/real_pull_request_gaps.rs::useful_findings_from_real_pull_requests_are_still_reported",
   "crates/ripr/tests/chain_through_caller.rs::a_crate_import_that_binds_the_entry_name_cuts_the_chain",
   "crates/ripr/tests/chain_through_caller.rs::a_macro_written_test_reaches_through_the_caller",
   "crates/ripr/tests/chain_through_caller.rs::a_package_left_out_of_the_index_keeps_the_chain",
@@ -14017,6 +14018,10 @@ fixtures = [
   "fixtures/binding_value_counterpart_width",
 ]
 code = [
+  "crates/ripr/src/analysis/classifier/evidence/reach_only_chain.rs",
+  "crates/ripr/src/analysis/classify/helper_transfer/typed_call_hop.rs",
+  "crates/ripr/src/analysis/classify/related_tests/assoc_entry_name.rs",
+  "crates/ripr/src/analysis/facts/package_scope.rs",
   "crates/ripr/src/analysis/classify/value_transfer.rs",
   "crates/ripr/src/analysis/classify/activation.rs",
   "crates/ripr/src/analysis/classify/related_tests.rs",

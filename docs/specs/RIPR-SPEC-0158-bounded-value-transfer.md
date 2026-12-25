@@ -384,6 +384,13 @@ exercised boundary from a missing one.
   whose Rust sources spell none of the chain's names (#21287). A package
   whose sources cannot be listed or read may declare any name, so it still
   cuts the chain.
+- A gap such a chain does not withdraw (#21212). When a macro writes every
+  test that reaches the owner through the chain, or the index holds only the
+  changed packages, the abstentions for an unread chain argument and for a
+  caller that does not forward the owner's result do not apply. The finding
+  keeps the infection reading it had without the chain, and its propagation
+  reads `weak`, so it is `weakly_exposed` or `reachable_unrevealed` and never
+  `exposed`. An abstention that rests on anything else still stands.
 - Asserting entry (#9329): a method hop does not forward the owner's result
   by the tail rule, but its top hop may be a `#[cfg(test)]` helper whose
   whole body is one `assert_eq!`/`assert_ne!` with one operand exactly the
@@ -815,6 +822,8 @@ the #3295 family fixtures.
   (`method_hop`), the free-callee caller filter (`chain_callers`, which drops a
   caller that only makes `x.name()` receiver calls, since a method call cannot
   resolve to a free fn) and the multi-caller rule (`resolve_multi_caller`).
+- `crates/ripr/src/analysis/classifier/evidence/reach_only_chain.rs` — the gap a
+  newly read chain keeps.
 - `crates/ripr/src/analysis/classify/helper_transfer/receiver_value.rs` — the one reader of
   a receiver argument and of a `self.<index>` projection.
 
