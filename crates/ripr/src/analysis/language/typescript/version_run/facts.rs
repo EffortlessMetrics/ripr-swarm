@@ -299,7 +299,11 @@ impl<'a> Visit<'a> for LineLiterals {
     }
 
     fn visit_numeric_literal(&mut self, literal: &NumericLiteral<'a>) {
-        if self.holds(literal.span) && self.numbers.len() < 4 {
+        let known = self
+            .numbers
+            .iter()
+            .any(|known| known.total_cmp(&literal.value).is_eq());
+        if self.holds(literal.span) && !known && self.numbers.len() < 6 {
             self.numbers.push(literal.value);
         }
     }

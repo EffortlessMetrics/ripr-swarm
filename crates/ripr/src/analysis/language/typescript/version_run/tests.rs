@@ -292,6 +292,22 @@ fn an_empty_list_is_asked_about_with_items() -> Result<(), String> {
     Ok(())
 }
 
+/// The changed number is asked about however often the line repeats another.
+#[test]
+fn a_line_with_many_numbers_is_asked_about_at_the_changed_one() -> Result<(), String> {
+    let unseen = unseen(
+        "export function f(y: number) {\n  return (y % 4 === 0 && y % 100 !== 0) || @@ === 0;\n}\n",
+        "y % 400",
+        "y % 300",
+        "import { f } from \"./m\";\nit(\"c\", () => { expect(f(2024)).toBe(true); });\n",
+        &["f(2024)"],
+    )
+    .ok_or("the edit was not read as unseen")?;
+    let call = unseen.example.map(|example| example.call);
+    assert_eq!(call.as_deref(), Some("f(400)"));
+    Ok(())
+}
+
 #[test]
 fn a_name_the_test_binds_itself_is_not_the_owner() {
     let source = "export function f(n: number) {\n  return @@;\n}\n";
