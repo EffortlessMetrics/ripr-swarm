@@ -173,9 +173,9 @@ impl Arms<'_> {
     /// An imported function may keep state of its own.
     fn calls_an_import(&self, condition: &str) -> bool {
         condition.contains('(')
-            && identifier_tokens(condition)
-                .iter()
-                .any(|name| self.imported.contains(name))
+            && condition
+                .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '$')
+                .any(|word| self.imported.iter().any(|name| name == word))
     }
 
     fn read_switch(&mut self, switch: &SwitchStatement<'_>) {
