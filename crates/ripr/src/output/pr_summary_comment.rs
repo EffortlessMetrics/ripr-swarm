@@ -271,9 +271,10 @@ fn is_preview_card(row: &Value) -> bool {
 }
 
 /// The third cell. A preview card's missing check and reason quote source, so
-/// they are shown as code; everything else is escaped prose.
+/// they are shown as code; everything else is escaped prose. So is a card
+/// without its changed source, as an older ledger writes it.
 fn may_miss_cell(row: &Value) -> String {
-    if is_preview_card(row) {
+    if is_preview_card(row) && non_blank(&row["changed_source"]["expression"]).is_some() {
         verbatim_code(&cut_to_cell(may_miss(row)))
     } else {
         prose(may_miss(row))

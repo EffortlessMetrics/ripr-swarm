@@ -60,10 +60,11 @@ fn may_miss(finding: &Value) -> Option<String> {
         .flatten()
         .filter_map(|line| line.as_str().map(str::to_string))
         .collect();
-    // #17344: a test already calls the changed boundary, so naming the check
+    // #17344: a test already checks the changed line, so naming the check
     // as missing would ask for a test that exists.
-    if let Some(test) = crate::output::human::uncredited_boundary_test(&evidence) {
-        let (reason, step) = crate::output::human::uncredited_boundary_reason_and_step(&test);
+    if let Some((reason, step)) =
+        crate::output::human::uncredited_assertion_reason_and_step(&evidence)
+    {
         return bounded(&format!("{reason}; {step}"), MAX_MAY_MISS_CHARS);
     }
     let discriminator = string_at(
