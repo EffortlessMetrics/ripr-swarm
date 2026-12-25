@@ -36,6 +36,17 @@ impl Fake {
 /// The class of the return-value finding on the changed line. `items` is the
 /// source after the owner; `body` is the source of the test module.
 fn return_value_class(name: &str, items: &str, body: &str) -> Result<String, String> {
+    changed_line_class(name, (ENCODING, OLD, NEW), items, body)
+}
+
+/// [`return_value_class`] for an owner of its own: its source, and the changed
+/// line before and after.
+fn changed_line_class(
+    name: &str,
+    (owner, old, new): (&str, &str, &str),
+    items: &str,
+    body: &str,
+) -> Result<String, String> {
     let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
         .join("item_receiver_pin")
         .join(name);
@@ -46,15 +57,15 @@ fn return_value_class(name: &str, items: &str, body: &str) -> Result<String, Str
     )
     .map_err(|e| e.to_string())?;
     let source =
-        format!("{ENCODING}{items}\n#[cfg(test)]\nmod tests {{\n{body}}}\n").replacen(OLD, NEW, 1);
+        format!("{owner}{items}\n#[cfg(test)]\nmod tests {{\n{body}}}\n").replacen(old, new, 1);
     let line = source
         .lines()
-        .position(|text| text == NEW)
+        .position(|text| text == new)
         .ok_or_else(|| format!("{name}: the changed line is missing"))?
         + 1;
     std::fs::write(root.join("src/lib.rs"), source).map_err(|e| e.to_string())?;
     let diff = format!(
-        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -{line},1 +{line},1 @@\n-{OLD}\n+{NEW}\n"
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -{line},1 +{line},1 @@\n-{old}\n+{new}\n"
     );
     std::fs::write(root.join("diff.patch"), diff).map_err(|e| e.to_string())?;
     let report = check_workspace(CheckInput {
@@ -193,6 +204,55 @@ fn an_item_receiver_that_hides_the_change_is_not_credited() -> Result<(), String
             return_value_class(name, items, &body)?,
             "exposed",
             "{name}: this test passes on both versions"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_receiver_whose_value_is_not_settled_is_not_credited() -> Result<(), String> {
+    // Every test here passes on both versions.
+    let two_blocks = "        { let e = CROCKFORD; assert_eq!(e.encode(4), 4); }\n        { let e = CROCKFORD; assert_eq!(e.encode(5), 5); }\n";
+    let rebound = "        let e = ONE;\n        let _ = e.encode(1);\n        let e = CROCKFORD;\n        assert_eq!(e.encode(4), 4);\n";
+    let one_beside = format!("{ZERO}pub const ONE: Encoding = Encoding {{ shift: 1 }};\n");
+    for (name, items, statements) in [
+        ("two_blocks", ZERO, two_blocks),
+        ("rebound", one_beside.as_str(), rebound),
+    ] {
+        assert_eq!(
+            return_value_class(name, items, &module(GLOB, statements))?,
+            "weakly_exposed",
+            "{name}: the local is bound twice"
+        );
+    }
+    let owner = "pub struct Encoding {
+    pub shift: u8,
+}
+impl Encoding {
+    pub fn encode(&self, data: u8) -> String {
+        format!(\"{}\", data + self.shift)
+    }
+}
+";
+    let change = (
+        owner,
+        "        format!(\"{}\", data + self.shift)",
+        "        format!(\"{}\", data - self.shift)",
+    );
+    for (name, statements) in [
+        (
+            "formatted",
+            "        assert_eq!(CROCKFORD.encode(4), \"4\");\n",
+        ),
+        (
+            "formatted_let",
+            "        let e = CROCKFORD;\n        assert_eq!(e.encode(4), \"4\");\n",
+        ),
+    ] {
+        assert_eq!(
+            changed_line_class(name, change, ZERO, &module(GLOB, statements))?,
+            "weakly_exposed",
+            "{name}: ripr does not evaluate this owner, and it reads the receiver"
         );
     }
     Ok(())

@@ -76,7 +76,7 @@ pub(in crate::analysis::classify) use value_collapse::changed_part_may_collapse;
 
 use super::super::rust_index::{FunctionSummary, OracleFact, RustIndex, TestSummary};
 use super::call_identity::{CallTarget, ConstantTable, OwnerCallIdentity};
-use super::related_tests::item_receiver::{is_anchored_item_path, item_receiver};
+use super::related_tests::item_receiver::{ItemReceiver, is_anchored_item_path, item_receiver};
 use super::reveal::{
     UsePath, assertion_comparison_operands, contains_as_whole_word,
     file_imports_foreign_callee_name, file_imports_own_item, file_use_statements,
@@ -6382,7 +6382,8 @@ impl OwnerReturnPin {
     /// #20378: whether the owner's two versions are not shown to differ at the
     /// value a `const` or `static` receiver holds. `receiver` is the item
     /// itself or a local the test binds to it; any other receiver answers
-    /// `false`, and so does an owner the fold does not read.
+    /// `false`. An owner whose two versions are not both known hides the
+    /// change, because nothing says what it does at the item's value.
     fn item_receiver_hides_change(
         &self,
         test: &TestSummary,
@@ -6392,13 +6393,13 @@ impl OwnerReturnPin {
         call_text: Option<&str>,
         index: &RustIndex,
     ) -> bool {
-        let Some(change) = self.pointer_return_change.as_ref() else {
-            return false;
-        };
         let Some(mut item) = item_receiver(index, test, receiver)
-            .or_else(|| item_receiver(index, test, local_item_path(test, receiver)?))
+            .or_else(|| local_item_receiver(index, test, receiver))
         else {
             return false;
+        };
+        let Some(change) = self.pointer_return_change.as_ref() else {
+            return true;
         };
         // `let mut e = NAME;` may hold another value by the time of the call.
         if contains_as_whole_word(&mask_comments_and_strings(&test.body), "mut") {
@@ -17770,13 +17771,22 @@ fn test_receiver_type(
     bound
 }
 
-/// #20378: the item path in `let receiver = PATH;`, when that is the one
-/// binding of the name in the test.
-fn local_item_path<'a>(test: &'a TestSummary, receiver: &str) -> Option<&'a str> {
-    match receiver_let_bindings(test, receiver)?.as_slice() {
-        [binding] => Some(binding.trim().strip_prefix('=')?.trim()),
-        _ => None,
+/// #20378: the item a test's `let receiver = PATH;` binds. When the test binds
+/// the name more than once, the call may run on any of those values, so the
+/// item keeps its type and loses its value.
+fn local_item_receiver(
+    index: &RustIndex,
+    test: &TestSummary,
+    receiver: &str,
+) -> Option<ItemReceiver> {
+    let bindings = receiver_let_bindings(test, receiver)?;
+    let mut item = bindings.iter().find_map(|binding| {
+        item_receiver(index, test, binding.trim().strip_prefix('=')?.trim())
+    })?;
+    if bindings.len() > 1 {
+        item.initializer = None;
     }
+    Some(item)
 }
 
 /// #6578: the declared type of a test parameter `[mut] receiver: T` that
