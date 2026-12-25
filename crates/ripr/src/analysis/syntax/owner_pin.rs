@@ -459,8 +459,8 @@ impl OwnerPinAssertions {
 /// on such a module, or on an inline one, only widens the textual scope of
 /// `macro_rules!` items whose definitions every scanned file already
 /// reports, so it adds no unseen binding. `#[macro_use]` on a
-/// manifest-verified `extern crate std` or `core` imports only the standard
-/// macros, so it adds none either (#17106). Any other `#[macro_use]` (an
+/// manifest-verified `extern crate std`, `core` or `alloc` imports only the
+/// standard macros, so it adds none either (#17106, #20652). Any other `#[macro_use]` (an
 /// `extern crate`, an unresolved module) stays ambiguous for every name.
 ///
 /// Every binding site the scan finds, in source order, including
@@ -1911,11 +1911,12 @@ fn macro_binding_sites_in_tree(
                             })
                 });
                 // `#[macro_use] extern crate std;` (the `no_std` crate's
-                // `std` feature gate) or `core`: the crate's exported macros
-                // are the standard ones the prelude already supplies, so it
-                // cannot rebind a trusted name. Like the standard alias
-                // (#14390), this holds only while the manifest proves the
-                // root is the standard crate; `alloc` has no such proof.
+                // `std` feature gate), `core` or `alloc`: the crate's exported
+                // macros are the standard ones (`alloc` exports `vec!` and
+                // `format!`), so it cannot rebind a trusted name. Like the
+                // standard alias (#14390), this holds only while the manifest
+                // proves the root is the standard crate. `alloc` takes the
+                // proof a plain `use alloc::vec;` takes (#15263, #20652).
                 let standard_extern_crate = attr
                     .syntax()
                     .parent()
@@ -1924,7 +1925,13 @@ fn macro_binding_sites_in_tree(
                     .is_some_and(|name| {
                         let name = name.text();
                         let name = name.trim_start_matches("r#");
-                        matches!(name, "std" | "core") && drop_in_verified(name)
+                        match name {
+                            "std" | "core" => drop_in_verified(name),
+                            "alloc" => drop_in_verified(
+                                crate::analysis::facts::drop_in::ALLOC_MACRO_IMPORT_ROOT,
+                            ),
+                            _ => false,
+                        }
                     });
                 if standard_extern_crate {
                     continue;
