@@ -41,9 +41,8 @@ pub(crate) use discover::is_regular_source_below_root;
 pub(crate) use module_graph::{
     apply_module_graph_evidence, apply_module_graph_evidence_inside_workspace,
     autodiscovered_test_is_shadowed, covered_rust_source_manifest_dirs, discovers_targets,
-    inherited_workspace_edition, keep_module_tree_scans, loaded_files_in_shadowed_test_root_trees,
-    normalize_components, shadowed_tree_files_running_tests_load,
-    standalone_packages_have_no_source_aliases, stored_module_tree_edges,
+    inherited_workspace_edition, loaded_files_in_shadowed_test_root_trees, normalize_components,
+    shadowed_tree_files_running_tests_load, standalone_packages_have_no_source_aliases,
     target_manifest_directories, workspace_symlink_identity,
 };
 pub(crate) use path_dependencies::{
@@ -71,6 +70,7 @@ pub(crate) use discover::{
     worktree_regular_source_file,
 };
 pub(crate) use discover::{is_ignored_dir_name, path_enters_ignored_dir};
+pub(crate) use module_graph::{keep_module_tree_scans, stored_module_tree_edges};
 pub(crate) use named_dependent_scope::{
     composes_modules, withheld_source_disables_crate_root_routing,
 };
