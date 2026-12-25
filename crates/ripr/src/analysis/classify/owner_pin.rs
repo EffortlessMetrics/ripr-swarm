@@ -6637,8 +6637,13 @@ pub(in crate::analysis) fn early_err_may_share_its_value(
         },
     };
     // Which exits can build the value does not depend on the old text.
-    let gate = return_path_gate_from(&owner.body, expression, None, changed_line).or_else(|| {
-        let body = aliased_exit::with_panicking_tail_as_ok(&owner.body)?;
+    let spelled = index
+        .files()
+        .get(&owner.file)
+        .and_then(|facts| aliased_exit::with_constant_errors_spelled(&owner.body, &facts.source));
+    let body = spelled.as_deref().unwrap_or(&owner.body);
+    let gate = return_path_gate_from(body, expression, None, changed_line).or_else(|| {
+        let body = aliased_exit::with_panicking_tail_as_ok(body)?;
         return_path_gate_from(&body, expression, None, changed_line)
     });
     match gate {

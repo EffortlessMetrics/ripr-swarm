@@ -1,19 +1,19 @@
 //! Whether a test's own input keeps the owner away from the exits that may
 //! return the added guard's error, so the assertion still notices the guard.
 
+mod compared;
+
 use std::collections::BTreeMap;
 
 use ra_ap_syntax::ast::{self, HasArgList, HasName};
-use ra_ap_syntax::{AstNode, SyntaxNode};
+use ra_ap_syntax::{AstNode, Direction, SyntaxNode};
 
 use super::{mentions, parse_clean_source_file};
-use crate::analysis::classify::owner_value_sink::parse_expression;
-use crate::analysis::classify::reveal::split_top_level_arguments;
 use crate::analysis::extract::mask_comments_and_strings;
-use crate::analysis::rust_index::{FunctionSummary, OracleFact};
+use crate::analysis::rust_index::{FunctionSummary, RustIndex, TestSummary};
 use crate::domain::OracleStrength;
 
-use super::super::{matching_close, whole_word_offsets};
+use super::super::whole_word_offsets;
 
 /// An input a condition reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -24,31 +24,34 @@ enum Input {
     Bool(bool),
 }
 
-/// Whether `assertion` compares a call of `owner` with the error `variant` and
-/// passes literals that every exit naming one of `shared` is guarded against.
-/// `false` whenever a guard, a parameter or an argument is not read.
+/// Whether an assertion of `test` compares a call of `owner` with the error
+/// `qualifier::variant` and passes literals that keep the owner away from every
+/// exit naming one of `shared`. `false` whenever a guard, a parameter or an
+/// argument is not read.
 pub(super) fn input_skips_every_exit(
     owner: &FunctionSummary,
     qualifier: &str,
     variant: &str,
     shared: &[&str],
-    assertion: &OracleFact,
+    test: &TestSummary,
+    index: &RustIndex,
 ) -> bool {
-    if assertion.strength != OracleStrength::Strong
-        || !assertion.text.contains(variant)
-        || assertion.text.contains("_ne!")
-        || assertion.text.contains("!=")
-    {
+    let mut strong = test
+        .assertions
+        .iter()
+        .filter(|assertion| assertion.strength == OracleStrength::Strong)
+        .peekable();
+    if strong.peek().is_none() {
         return false;
     }
+    let Some(reader) = compared::TestReader::read(test, index) else {
+        return false;
+    };
     let Some(parse) = parse_clean_source_file(&owner.body) else {
         return false;
     };
     let tree = parse.tree();
     let Some(function) = tree.syntax().descendants().find_map(ast::Fn::cast) else {
-        return false;
-    };
-    let Some(inputs) = call_inputs(&function, &owner.name, &assertion.text) else {
         return false;
     };
     let Some(body) = function.body() else {
@@ -58,7 +61,65 @@ pub(super) fn input_skips_every_exit(
         .filter(|(_, name)| shared.contains(&name.as_str()))
         .map(|(path, _)| path)
         .collect();
-    !exits.is_empty() && exits.iter().all(|exit| is_skipped(exit, &inputs))
+    !exits.is_empty()
+        && strong
+            .flat_map(|assertion| {
+                reader.argument_values(&owner.name, qualifier, variant, &assertion.text)
+            })
+            .filter_map(|arguments| owner_values(&function, arguments))
+            .any(|inputs| {
+                exits
+                    .iter()
+                    .all(|exit| is_skipped(exit, &inputs) || returns_before(exit, variant, &inputs))
+            })
+}
+
+/// Whether some `if` before `exit` returns for these inputs. One that names the
+/// added error does not count: it is the added guard, or may be.
+fn returns_before(exit: &SyntaxNode, variant: &str, inputs: &BTreeMap<String, Input>) -> bool {
+    exit.ancestors()
+        .take_while(|node| {
+            !ast::Fn::can_cast(node.kind()) && !ast::ClosureExpr::can_cast(node.kind())
+        })
+        .filter(|node| {
+            node.parent()
+                .is_some_and(|parent| ast::StmtList::can_cast(parent.kind()))
+        })
+        .flat_map(|statement| {
+            statement
+                .siblings(Direction::Prev)
+                .skip(1)
+                .collect::<Vec<_>>()
+        })
+        .filter_map(|statement| {
+            ast::IfExpr::cast(statement.clone())
+                .or_else(|| statement.children().find_map(ast::IfExpr::cast))
+                .filter(|_| !ast::LetStmt::can_cast(statement.kind()))
+        })
+        .any(|branch| {
+            let Some(then) = branch.then_branch() else {
+                return false;
+            };
+            let text = mask_comments_and_strings(&then.syntax().text().to_string());
+            then.statements()
+                .last()
+                .map(|last| last.syntax().clone())
+                .into_iter()
+                .chain(then.tail_expr().map(|tail| tail.syntax().clone()))
+                .last()
+                .is_some_and(|last| {
+                    ast::ReturnExpr::can_cast(last.kind())
+                        || last
+                            .first_child()
+                            .is_some_and(|inner| ast::ReturnExpr::can_cast(inner.kind()))
+                            && ast::ExprStmt::can_cast(last.kind())
+                })
+                && whole_word_offsets(&text, variant).is_empty()
+                && branch
+                    .condition()
+                    .and_then(|condition| evaluate(&condition, inputs))
+                    == Some(Input::Bool(true))
+        })
 }
 
 /// Whether some `if` around `exit` takes its other branch.
@@ -85,50 +146,60 @@ fn is_skipped(exit: &SyntaxNode, inputs: &BTreeMap<String, Input>) -> bool {
         })
 }
 
-/// The literal each parameter takes in the one call of `name` in `oracle`.
-/// `None` when a parameter is no plain immutable name, or a local shadows it.
-fn call_inputs(function: &ast::Fn, name: &str, oracle: &str) -> Option<BTreeMap<String, Input>> {
-    let masked = mask_comments_and_strings(oracle);
-    let mut calls = whole_word_offsets(&masked, name)
-        .into_iter()
-        .filter(|at| masked[at + name.len()..].starts_with('('));
-    let (Some(at), None) = (calls.next(), calls.next()) else {
-        return None;
-    };
-    let open = at + name.len();
-    let close = matching_close(&masked, open, b'(', b')')?;
-    let arguments = split_top_level_arguments(&oracle[open + 1..close])?;
+/// The value of each parameter for one list of arguments, and of each local
+/// that a plain `let` computes from them. A parameter that is no plain
+/// immutable name, or that a local shadows, has none. `None` when the
+/// arguments are not one for each parameter.
+fn owner_values(
+    function: &ast::Fn,
+    arguments: Vec<Option<Input>>,
+) -> Option<BTreeMap<String, Input>> {
     let list = function.param_list()?;
     let parameters: Vec<ast::Param> = list.params().collect();
     if list.self_param().is_some() || parameters.len() != arguments.len() {
         return None;
     }
-    let body = function.body()?;
-    let mut inputs = BTreeMap::new();
-    for (parameter, argument) in parameters.iter().zip(arguments) {
-        let Some(ast::Pat::IdentPat(pattern)) = parameter.pat() else {
-            continue;
+    // The name a pattern binds, when nothing else in the function binds it.
+    let sole_name = |pattern: Option<ast::Pat>| {
+        let Some(ast::Pat::IdentPat(pattern)) = pattern else {
+            return None;
         };
-        let parameter_name = pattern.name()?.text().to_string();
-        let shadowed = body
+        let name = pattern.name()?.text().to_string();
+        let bound = function
             .syntax()
             .descendants()
             .filter_map(ast::IdentPat::cast)
-            .filter_map(|pattern| pattern.name())
-            .any(|local| local.text() == parameter_name.as_str());
+            .filter(|other| other.name().is_some_and(|other| other.text() == name))
+            .count();
+        (pattern.mut_token().is_none() && bound == 1).then_some(name)
+    };
+    let mut values = BTreeMap::new();
+    for (parameter, value) in parameters.iter().zip(arguments) {
         let exclusive = parameter
             .ty()
             .is_some_and(|ty| ty.syntax().text().to_string().contains("mut "));
-        if pattern.mut_token().is_some() || exclusive || shadowed {
-            continue;
-        }
-        if let Some(value) = parse_expression(argument.trim())
-            .and_then(|argument| evaluate(&argument, &BTreeMap::new()))
+        if !exclusive
+            && let Some(value) = value
+            && let Some(name) = sole_name(parameter.pat())
         {
-            inputs.insert(parameter_name, value);
+            values.insert(name, value);
         }
     }
-    Some(inputs)
+    for local in function
+        .body()?
+        .syntax()
+        .descendants()
+        .filter_map(ast::LetStmt::cast)
+    {
+        if let Some(name) = sole_name(local.pat())
+            && let Some(value) = local
+                .initializer()
+                .and_then(|value| evaluate(&value, &values))
+        {
+            values.insert(name, value);
+        }
+    }
+    Some(values)
 }
 
 /// The value of a condition over literals and the read parameters.
@@ -177,6 +248,19 @@ fn evaluate(expression: &ast::Expr, inputs: &BTreeMap<String, Input>) -> Option<
                 _ => None,
             }
         }
+        ast::Expr::CallExpr(call) => {
+            let mut arguments = call.arg_list()?.args();
+            let argument = arguments.next()?;
+            match evaluate(&argument, inputs)? {
+                value @ Input::Text(_)
+                    if arguments.next().is_none()
+                        && call.expr()?.syntax().text() == "String::from" =>
+                {
+                    Some(value)
+                }
+                _ => None,
+            }
+        }
         ast::Expr::MethodCallExpr(call) => {
             let receiver = evaluate(&call.receiver()?, inputs)?;
             let name = call.name_ref()?.text().to_string();
@@ -207,6 +291,7 @@ fn method(name: &str, receiver: Input, argument: Option<Input>) -> Option<Input>
     };
     match (name, needle) {
         ("to_string" | "to_owned" | "into" | "as_str", None) => Some(receiver),
+        ("trim", None) => Some(Input::Text(text.trim().to_string())),
         ("len", None) => Some(Input::Int(i128::try_from(text.len()).ok()?)),
         ("is_empty", None) => Some(Input::Bool(text.is_empty())),
         ("starts_with", Some(needle)) => Some(Input::Bool(text.starts_with(&needle))),

@@ -71,12 +71,9 @@ pub(super) fn siblings_may_build(
         })
         .collect();
     !shared.is_empty()
-        && !tests
-            .iter()
-            .flat_map(|(test, _)| &test.assertions)
-            .any(|assertion| {
-                skipped::input_skips_every_exit(owner, qualifier, changed, &shared, assertion)
-            })
+        && !tests.iter().any(|(test, _)| {
+            skipped::input_skips_every_exit(owner, qualifier, changed, &shared, test, index)
+        })
 }
 
 /// The variants `qualifier::name` can build: itself when it is one, else every
@@ -138,6 +135,65 @@ fn associated_items(root: &SyntaxNode, qualifier: &str, name: &str) -> Vec<Synta
             _ => None,
         })
         .collect()
+}
+
+/// The value of the one `const name: T = value;` in `source`, read from its own
+/// text: the file may be large, and this is asked for each test.
+fn constant_value(source: &str, name: &str) -> Option<ast::Expr> {
+    let head = format!("const {name}:");
+    let mut declared = source.match_indices(&head);
+    let (Some((at, _)), None) = (declared.next(), declared.next()) else {
+        return None;
+    };
+    let line = source[..at].rfind('\n').map_or(0, |end| end + 1);
+    let before = source[line..at].trim();
+    if !(before.is_empty() || before.starts_with("pub")) {
+        return None;
+    }
+    let end = at + source[at..].find(';')? + 1;
+    parse_clean_source_file(&source[at..end])?
+        .tree()
+        .syntax()
+        .descendants()
+        .find_map(ast::Const::cast)?
+        .body()
+}
+
+/// `body` with each exit `Err(REST)` through a constant of `source`
+/// (`const REST: E = E::Other;`) written as the path the constant holds, so the
+/// gate compares that path. `None` when no exit is written so.
+pub(super) fn with_constant_errors_spelled(body: &str, source: &str) -> Option<String> {
+    let masked = mask_comments_and_strings(body);
+    let mut spelled = String::with_capacity(body.len());
+    let mut copied = 0;
+    for at in whole_word_offsets(&masked, "Err") {
+        let open = at + "Err".len();
+        let Some(close) = matching_close(&masked, open, b'(', b')') else {
+            continue;
+        };
+        let name = body[open + 1..close].trim();
+        let is_constant = name.starts_with(|ch: char| ch.is_ascii_uppercase())
+            && name
+                .chars()
+                .all(|ch| ch.is_ascii_uppercase() || ch.is_ascii_digit() || ch == '_');
+        if !is_constant {
+            continue;
+        }
+        let Some(value) = constant_value(source, name)
+            .filter(|value| matches!(value, ast::Expr::PathExpr(_)))
+            .map(|value| value.syntax().text().to_string())
+            .filter(|value| value.contains("::"))
+        else {
+            continue;
+        };
+        spelled.push_str(&body[copied..=open]);
+        spelled.push_str(&value);
+        copied = close;
+    }
+    (copied > 0).then(|| {
+        spelled.push_str(&body[copied..]);
+        spelled
+    })
 }
 
 /// Every path written `qualifier::name` or `Self::name` under `item`, with
