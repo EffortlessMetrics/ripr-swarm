@@ -833,8 +833,8 @@ ignored) in the server `env` beside `RIPR_MCP_TEXT_CONTENT`. Any other value,
 including the older explicit `slim`, keeps the slim default. The tool
 descriptions were also cut to purpose, when to call, safety boundary and
 failure codes. Measured over stdio (whole `tools/list` response line):
-45,938 bytes before #13803 with schemas, 11,884 by default after it, and
-40,955 with `full`. For the approximate cost of the current default listing, see the
+45,938 bytes before #13803 with schemas; the current listing is about 12 KB
+by default and 46 KB with `full`. For the approximate cost of the current default listing, see the
 [agent quickstart](../AGENT_QUICKSTART.md). With the schemas gone by default,
 each description names the failure codes an agent most needs before calling; the complete `code`
 enum stays in the full listing's `outputSchema`. An unrecognized value
@@ -1127,8 +1127,11 @@ config_invalid         workspace_ambiguous static_limitation
 cancelled              superseded          attempt_invalid
 seam_not_found         policy_omitted      witness_unavailable
 identity_unnameable    budget_overflow     incomplete_inventory
-owner_opt_out
+owner_opt_out          invalid_argument    stale_inventory
 ```
+
+A `resources/read` of a gap, limitation or repair-card URI can also answer
+`id_ambiguous`, which is not in the tools' `outputSchema` `code` enum.
 
 Before the first successful refresh the evidence tools fail with
 `no_snapshot` and the repair-attempt / receipt reads fail with
