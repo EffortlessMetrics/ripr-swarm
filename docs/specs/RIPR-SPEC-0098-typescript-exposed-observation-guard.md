@@ -146,6 +146,10 @@ package's own exact assertions pass on the edited code.
 The limitation names the local and asks for an input whose result differs
 only when the branch runs. No repair packet is offered.
 
+This rule sees only the tests that call the owner. When a test with an
+assertion also reaches the owner through an exported caller, the finding reads
+`static_unknown` instead (RIPR-SPEC-0243, tested callers, #21048).
+
 ### Downgraded arm
 
 When the observation guard FAILS for a SideEffect / CallDeletion probe,
