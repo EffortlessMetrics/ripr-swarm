@@ -1226,30 +1226,10 @@ fn validate_source_selector(path: &str, selector: &FilePolicyTestCommand) -> Res
     let command = &selector.command;
     covered_by_listing_args(path, selector)?;
     let words: Vec<_> = command.split_whitespace().skip(2).collect();
-    for (index, word) in words.iter().enumerate() {
-        if *word == "--" {
-            break;
-        }
-        if [
-            "--package=",
-            "--bin=",
-            "--test=",
-            "--example=",
-            "--features=",
-            "--target=",
-            "--profile=",
-            "--manifest-path=",
-        ]
-        .contains(word)
-        {
-            return Err(format!(
-                "{path}:{} missing operand for `{word}` in test-valued `covered_by`: {command}",
-                selector.line
-            ));
-        }
-        if matches!(
-            *word,
-            "-p" | "--package"
+    let takes_value = |flag: &str| {
+        matches!(
+            flag,
+            "--package"
                 | "--bin"
                 | "--test"
                 | "--example"
@@ -1257,9 +1237,17 @@ fn validate_source_selector(path: &str, selector: &FilePolicyTestCommand) -> Res
                 | "--target"
                 | "--profile"
                 | "--manifest-path"
-        ) && words
-            .get(index + 1)
-            .is_none_or(|value| value.starts_with('-'))
+        )
+    };
+    for (index, word) in words.iter().enumerate() {
+        if *word == "--" {
+            break;
+        }
+        if word.strip_suffix('=').is_some_and(takes_value)
+            || ((*word == "-p" || takes_value(word))
+                && words
+                    .get(index + 1)
+                    .is_none_or(|value| value.starts_with('-')))
         {
             return Err(format!(
                 "{path}:{} missing operand for `{word}` in test-valued `covered_by`: {command}",
