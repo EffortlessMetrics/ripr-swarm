@@ -795,8 +795,8 @@ scope binds itself is no helper (#19035). A helper whose name its module shows
 bound again (`helper = other`, a second `def`, a `global` declaration) has no
 such relation. A file whose bindings cannot be listed, because it has a star
 import or spells `setattr`, `__dict__`, `eval` or `sys.modules` somewhere, is no
-evidence of that, so its helpers relate as usual (#21238); route credit still
-needs every binding known. A function nested in a helper that calls it relates
+evidence of that, so its helpers relate as usual (#21238); route credit and
+the inputs a pure forwarder passes on still need every binding known. A function nested in a helper that calls it relates
 to the tests that reach that helper (#21240). The relation is uncertain,
 carries no graded oracle, and never reaches `exposed`, however exact the test's
 assertion on the entry point is. In a `weakly_exposed`

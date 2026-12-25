@@ -1647,7 +1647,7 @@ fn module_shows_rebound(function: &PythonOwner, name: &str) -> bool {
 }
 
 /// Whether every module-scope binding of the function's file is known.
-fn module_bindings_enumerated(function: &PythonOwner) -> bool {
+pub(super) fn module_bindings_enumerated(function: &PythonOwner) -> bool {
     !function
         .class_facts
         .module_rebound_names
