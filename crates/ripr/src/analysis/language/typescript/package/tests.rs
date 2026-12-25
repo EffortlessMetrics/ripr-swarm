@@ -1110,7 +1110,7 @@ fn verify_command_hostile_filename_is_shell_quoted() {
         verify_command_for_discovery(&discovery, Path::new("tests/x$(evil-cmd|sh).test.ts"));
     assert_eq!(
         result,
-        Some("npx --no-install jest --coverage=false 'tests/x$(evil-cmd|sh).test.ts'".to_string()),
+        Some("npx --no-install jest --coverage=false --runTestsByPath 'tests/x$(evil-cmd|sh).test.ts'".to_string()),
         "metacharacters must be neutralized by single-quoting"
     );
 }
@@ -1158,6 +1158,40 @@ fn verify_command_quotes_the_test_path_for_the_host_shell() {
         assert_eq!(
             verify_command_for_discovery_on(&discovery, Path::new(file), false),
             Some(format!("npx --no-install vitest run '{file}'"))
+        );
+    }
+}
+
+#[test]
+fn jest_verify_command_names_a_pattern_like_path_literally() {
+    let discovery = make_discovery(Some("."), Some(TsFramework::Jest), None);
+    for file in [
+        "pages/[id]/x.test.ts",
+        "app/(auth)/login.test.ts",
+        "src/routes/+page.test.ts",
+    ] {
+        for (windows, quote) in [(true, '"'), (false, '\'')] {
+            assert_eq!(
+                verify_command_for_discovery_on(&discovery, Path::new(file), windows),
+                Some(format!(
+                    "npx --no-install jest --coverage=false --runTestsByPath {quote}{file}{quote}"
+                ))
+            );
+        }
+    }
+}
+
+#[test]
+fn jest_verify_command_keeps_the_plain_form_for_an_ordinary_path() {
+    let discovery = make_discovery(Some("."), Some(TsFramework::Jest), None);
+    for (file, argument) in [
+        ("tests/math.test.ts", "tests/math.test.ts"),
+        ("tests/my file.test.ts", "'tests/my file.test.ts'"),
+        ("packages/@scope/x.test.ts", "'packages/@scope/x.test.ts'"),
+    ] {
+        assert_eq!(
+            verify_command_for_discovery_on(&discovery, Path::new(file), false),
+            Some(format!("npx --no-install jest --coverage=false {argument}"))
         );
     }
 }

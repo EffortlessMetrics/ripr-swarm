@@ -3527,7 +3527,8 @@ The evidence-first fields are additive in schema `0.2`:
     runner's local-binary launcher (`npx --no-install` for npm or an
     unresolved runner, `pnpm exec`, `yarn`, `bun run`), because devDependency
     binaries live in `node_modules/.bin`, which is not on `PATH`. No launcher
-    downloads a missing package.
+    downloads a missing package. Jest gets `--runTestsByPath` before a `<file>`
+    holding any of `()[]{}+*?^$|`, which it would otherwise read as a pattern.
   - `typescript_limitation: <name>` — ADDITIVE evidence line (RIPR-SPEC-0085
     §PR4, named limitation taxonomy). Emitted only when a REAL detected
     TypeScript construct triggers the named limitation. No existing field is

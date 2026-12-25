@@ -3725,9 +3725,10 @@ suite('Extension Smoke', () => {
       'npx --no-install mocha test/age.spec.js',
       'bun run jest tests/discount.test.ts',
       'npm test -- tests/math.test.ts',
-      // The one option a producer emits (#17346).
+      // The two options a producer emits (#17346, #20657).
       'npx --no-install jest --coverage=false tests/discount.test.ts',
-      'pnpm exec jest --coverage=false tests/token.test.ts'
+      'pnpm exec jest --coverage=false tests/token.test.ts',
+      "npx --no-install jest --coverage=false --runTestsByPath 'pages/[id]/x.test.ts'"
     ]) {
       assert.strictEqual(await verifyPacketState(verify), 'topRepairableGap', verify);
     }
@@ -3741,6 +3742,8 @@ suite('Extension Smoke', () => {
       'npx --no-install jest --config other.config.js tests/discount.test.ts',
       'npx --no-install jest --coverage=false --config other.config.js tests/discount.test.ts',
       'npx --no-install jest tests/discount.test.ts --coverage=false',
+      'npx --no-install jest --coverage=false --runTestsByPath --config other.config.js tests/discount.test.ts',
+      'npx --no-install jest --coverage=false --runTestsByPath ../outside/discount.test.ts',
       'npx --no-install vitest run --coverage=false tests/discount.test.ts',
       'node --test --import ./setup.mjs tests/math.test.ts',
       'npm test -- --watch tests/math.test.ts',

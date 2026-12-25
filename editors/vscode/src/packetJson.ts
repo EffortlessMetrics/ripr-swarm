@@ -106,9 +106,10 @@ export const TEST_RUNNER_VERIFY_COMMAND_PREFIXES: readonly string[] = [
   'venv/bin/python -m pytest',
   'pytest',
   'python -m unittest',
-  // `jest --coverage=false` precedes `jest` so the longer prefix is matched
-  // first: it is the one option a producer emits (#17346).
-  ...['jest --coverage=false', 'jest', 'vitest run', 'ava', 'mocha'].flatMap((bin) => [
+  // Longer Jest prefixes come first so they are matched first. They hold the
+  // two options a producer emits: coverage off (#17346) and a literal path in
+  // place of a pattern (#20657).
+  ...['jest --coverage=false --runTestsByPath', 'jest --coverage=false', 'jest', 'vitest run', 'ava', 'mocha'].flatMap((bin) => [
     `npx --no-install ${bin}`,
     `pnpm exec ${bin}`,
     `yarn ${bin}`,
