@@ -320,6 +320,8 @@ pub(crate) fn build_gate_decision_report(
                 for key in [
                     "parser_declined_files",
                     "absent_changed_files",
+                    super::review_comments::CONFIG_EXCLUDED_FILES,
+                    super::review_comments::CONFIG_CHANGED_FILES,
                     "excluded_languages",
                     "diff_review_file_counts",
                 ] {
@@ -390,6 +392,10 @@ pub(crate) fn build_gate_decision_report(
             warnings.push(ABSENT_BLOCK_WARNING.to_string());
         }
         warnings.extend(absent);
+        // #21216: files `ripr.toml` left out, and a `ripr.toml` the range
+        // itself changes. Configured scope never blocks, but it is not a
+        // clean result either.
+        warnings.extend(super::review_comments::config_scope_warnings(scope));
         warnings.extend(static_limited_scope_warning(scope));
         // #12940: a review stopped by its budget listed only changed-line and
         // changed-owner seams; warning-only like the static limitation, since
@@ -843,7 +849,8 @@ fn candidate_from_guidance_item(source: &str, item: &Value, suppressed: bool) ->
         verification_commands: Vec::new(),
         nearby_test_changed,
         suppressed,
-        configured_off: suppression_reason.as_deref() == Some("severity_off"),
+        configured_off: suppression_reason.as_deref()
+            == Some(crate::app::agent_brief::SEVERITY_OFF_CHANGED_GAP_REASON),
         suppression_reason,
         summary_reason,
         why_not_actionable,
@@ -1377,6 +1384,11 @@ fn gate_reason(
     if candidate.suppression_reason.as_deref() == Some("static_limitation") {
         return "changed gap withheld from repair guidance as `static_limitation`; \
                 preserved as advisory, not resolved"
+            .to_string();
+    }
+    if candidate.configured_off {
+        return "changed gap switched off by severity settings in ripr.toml; \
+                kept visible as suppressed, not resolved"
             .to_string();
     }
     if candidate.suppressed

@@ -756,6 +756,7 @@ pub(super) fn analysis_scope_json(scope: &ReviewCommentsAnalysisScope) -> Value 
     if !scope.absent_changed_files.is_empty() {
         value["absent_changed_files"] = json!(scope.absent_changed_files);
     }
+    scope.config_scope.insert_into(&mut value);
     value
 }
 

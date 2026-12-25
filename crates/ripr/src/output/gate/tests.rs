@@ -3010,12 +3010,11 @@ fn gate_summary_only_and_suppressed_candidates_remain_visible() -> Result<(), St
             .iter()
             .any(|decision| decision.gate_reason.contains("summary-only"))
     );
-    assert!(
-        report
-            .decisions
-            .iter()
-            .any(|decision| decision.gate_reason.contains("configured-hidden"))
-    );
+    assert!(report.decisions.iter().any(|decision| {
+        decision
+            .gate_reason
+            .contains("switched off by severity settings")
+    }));
     ignore_remove_dir_all(dir);
     Ok(())
 }
@@ -6200,6 +6199,7 @@ fn e2e_review_comments_doc_with_outcome(
         unevaluated_seams: 0,
         budget_stopped_seams: 0,
         absent_changed_files: Vec::new(),
+        config_scope: Default::default(),
         downstream_consumable: true,
         limitation: "review_comments_diff_scope_only",
         repair_route: "analysis/diff-scoped-large-repo-review-fast-path",

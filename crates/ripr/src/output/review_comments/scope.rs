@@ -3,6 +3,7 @@ use crate::output::gap_decision_ledger::GapRecord;
 use ripr_contract::analysis::language_outcome::LanguageCompletenessRow;
 use std::path::Path;
 
+use super::config_scope::ReviewConfigScope;
 use super::{display_paths, normalize_path_text};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -39,6 +40,8 @@ pub(crate) struct ReviewCommentsAnalysisScope {
     pub(crate) budget_stopped_seams: usize,
     /// Changed source files named by the diff that are not on disk (#4586).
     pub(crate) absent_changed_files: Vec<String>,
+    /// What `ripr.toml` kept out of this review (#21216).
+    pub(crate) config_scope: ReviewConfigScope,
     pub(crate) downstream_consumable: bool,
     pub(crate) limitation: &'static str,
     pub(crate) repair_route: &'static str,
@@ -68,6 +71,7 @@ impl ReviewCommentsAnalysisScope {
             unevaluated_seams: inventory.unevaluated_seams,
             budget_stopped_seams: 0,
             absent_changed_files: display_paths(&inventory.absent_changed_files),
+            config_scope: ReviewConfigScope::default(),
             downstream_consumable: true,
             limitation: "review_comments_diff_scope_only",
             repair_route: "analysis/diff-scoped-large-repo-review-fast-path",
@@ -98,6 +102,7 @@ impl ReviewCommentsAnalysisScope {
             unevaluated_seams: 0,
             budget_stopped_seams: 0,
             absent_changed_files: Vec::new(),
+            config_scope: ReviewConfigScope::default(),
             downstream_consumable: true,
             limitation: "review_comments_working_set_scope_only",
             repair_route: "analysis/review-comments-working-set",
@@ -147,6 +152,7 @@ impl ReviewCommentsAnalysisScope {
             unevaluated_seams: 0,
             budget_stopped_seams: 0,
             absent_changed_files: Vec::new(),
+            config_scope: ReviewConfigScope::default(),
             downstream_consumable: true,
             limitation: "review_comments_gap_ledger_artifact_scope_only",
             repair_route: "reports/gap-decision-ledger",

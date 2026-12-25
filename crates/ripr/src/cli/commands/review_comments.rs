@@ -910,6 +910,13 @@ fn review_comments_with_admission(
         (row, files)
     })
     .collect();
+    let config_scope = crate::app::review_config_scope::review_config_scope(
+        &input.root,
+        &config,
+        &parsed,
+        &options.base,
+        &options.head,
+    );
     let owner_files = changed_lines
         .iter()
         .map(|line| line.file.clone())
@@ -1182,6 +1189,7 @@ fn review_comments_with_admission(
         );
     analysis_scope.budget_stopped_seams = budget_stopped_seams.unwrap_or(0);
     analysis_scope.excluded_languages = excluded_languages;
+    analysis_scope.config_scope = config_scope;
     let analysis_outcome = load_review_comments_analysis_outcome(
         options.check_output.as_deref(),
         &input.root,
