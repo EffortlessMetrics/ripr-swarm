@@ -8,24 +8,25 @@
     "partially_discriminated": 132
   },
   "by_outcome": {
-    "abstained": 314,
-    "ideal": 574
+    "abstained": 311,
+    "false_actionable": 1,
+    "ideal": 576
   },
   "by_observed_verdict": {
-    "credited": 292,
-    "gap": 282,
-    "limited": 300,
+    "credited": 294,
+    "gap": 283,
+    "limited": 297,
     "silent": 14
   },
   "false_verdict_rate": {
-    "numerator": 0,
+    "numerator": 1,
     "denominator": 888,
-    "rate": "0.0000"
+    "rate": "0.0011"
   },
   "false_actionable_rate": {
-    "numerator": 0,
+    "numerator": 1,
     "denominator": 452,
-    "rate": "0.0000"
+    "rate": "0.0022"
   },
   "false_exposed_rate": {
     "numerator": 0,
@@ -38,24 +39,24 @@
     "rate": "0.0000"
   },
   "ideal_rate": {
-    "numerator": 574,
+    "numerator": 576,
     "denominator": 888,
-    "rate": "0.6464"
+    "rate": "0.6486"
   },
   "abstention_rate": {
-    "numerator": 314,
+    "numerator": 311,
     "denominator": 888,
-    "rate": "0.3536"
+    "rate": "0.3502"
   },
   "avoidable_abstention_rate": {
-    "numerator": 274,
+    "numerator": 271,
     "denominator": 888,
-    "rate": "0.3086"
+    "rate": "0.3052"
   },
   "missed_credit_rate": {
-    "numerator": 160,
+    "numerator": 157,
     "denominator": 452,
-    "rate": "0.3540"
+    "rate": "0.3473"
   },
   "contradiction_rate": {
     "numerator": 0,
@@ -72,7 +73,7 @@
     "credit_missed:none": 14,
     "credit_missed:propagation_unknown": 14,
     "credit_missed:reachable_unrevealed": 6,
-    "credit_missed:static_unknown": 60,
+    "credit_missed:static_unknown": 57,
     "credit_missed:weakly_exposed": 12,
     "gap_missed:infection_unknown": 27,
     "gap_missed:infection_unknown+propagation_unknown": 3,
@@ -160,19 +161,19 @@
     "upstream": {
       "cases_total": 41,
       "by_observed_verdict": {
-        "credited": 4,
-        "gap": 8,
-        "limited": 29
+        "credited": 6,
+        "gap": 9,
+        "limited": 26
       },
       "false_verdict_rate": {
-        "numerator": 0,
+        "numerator": 1,
         "denominator": 41,
-        "rate": "0.0000"
+        "rate": "0.0244"
       },
       "false_actionable_rate": {
-        "numerator": 0,
+        "numerator": 1,
         "denominator": 22,
-        "rate": "0.0000"
+        "rate": "0.0455"
       },
       "false_exposed_rate": {
         "numerator": 0,
@@ -185,31 +186,31 @@
         "rate": "0.0000"
       },
       "ideal_rate": {
-        "numerator": 12,
+        "numerator": 14,
         "denominator": 41,
-        "rate": "0.2927"
+        "rate": "0.3415"
       },
       "abstention_rate": {
-        "numerator": 29,
+        "numerator": 26,
         "denominator": 41,
-        "rate": "0.7073"
+        "rate": "0.6341"
       },
       "avoidable_abstention_rate": {
-        "numerator": 27,
+        "numerator": 24,
         "denominator": 41,
-        "rate": "0.6585"
+        "rate": "0.5854"
       },
       "missed_credit_rate": {
-        "numerator": 18,
+        "numerator": 15,
         "denominator": 22,
-        "rate": "0.8182"
+        "rate": "0.6818"
       },
       "abstention_by_cause": {
         "credit_missed:infection_unknown": 4,
         "credit_missed:infection_unknown+propagation_unknown": 2,
         "credit_missed:no_static_path": 7,
         "credit_missed:propagation_unknown": 1,
-        "credit_missed:static_unknown": 4,
+        "credit_missed:static_unknown": 1,
         "gap_missed:infection_unknown": 5,
         "gap_missed:no_static_path": 4,
         "gap_missed:propagation_unknown": 1,
@@ -3112,9 +3113,9 @@
       "ideal_verdict": "gap",
       "observed_verdict": "gap",
       "followed_retarget": false,
-      "changed_since_labeling": true,
+      "changed_since_labeling": false,
       "observed_classifications": [
-        "reachable_unrevealed"
+        "weakly_exposed"
       ],
       "stop_reasons": [],
       "outcome": "ideal",
@@ -4251,7 +4252,7 @@
       "changed_since_labeling": true,
       "observed_classifications": [
         "infection_unknown",
-        "reachable_unrevealed"
+        "weakly_exposed"
       ],
       "stop_reasons": [
         "infection_evidence_unknown"
@@ -4368,7 +4369,7 @@
       "followed_retarget": false,
       "changed_since_labeling": true,
       "observed_classifications": [
-        "reachable_unrevealed"
+        "weakly_exposed"
       ],
       "stop_reasons": [],
       "outcome": "ideal",
@@ -5335,9 +5336,9 @@
       "ideal_verdict": "gap",
       "observed_verdict": "gap",
       "followed_retarget": false,
-      "changed_since_labeling": true,
+      "changed_since_labeling": false,
       "observed_classifications": [
-        "reachable_unrevealed"
+        "weakly_exposed"
       ],
       "stop_reasons": [],
       "outcome": "ideal",
@@ -10532,16 +10533,14 @@
       "hard_case": true,
       "truth": "discriminated",
       "ideal_verdict": "credited",
-      "observed_verdict": "limited",
+      "observed_verdict": "credited",
       "followed_retarget": false,
       "changed_since_labeling": true,
       "observed_classifications": [
-        "static_unknown"
+        "exposed"
       ],
-      "stop_reasons": [
-        "gap_evidence_unresolved"
-      ],
-      "outcome": "abstained",
+      "stop_reasons": [],
+      "outcome": "ideal",
       "contradictions": [],
       "findings_scored": 1,
       "findings_contradicted": 0,
@@ -10557,16 +10556,14 @@
       "hard_case": true,
       "truth": "discriminated",
       "ideal_verdict": "credited",
-      "observed_verdict": "limited",
+      "observed_verdict": "credited",
       "followed_retarget": false,
       "changed_since_labeling": true,
       "observed_classifications": [
-        "static_unknown"
+        "exposed"
       ],
-      "stop_reasons": [
-        "gap_evidence_unresolved"
-      ],
-      "outcome": "abstained",
+      "stop_reasons": [],
+      "outcome": "ideal",
       "contradictions": [],
       "findings_scored": 1,
       "findings_contradicted": 0,
@@ -10582,16 +10579,14 @@
       "hard_case": true,
       "truth": "discriminated",
       "ideal_verdict": "credited",
-      "observed_verdict": "limited",
+      "observed_verdict": "gap",
       "followed_retarget": false,
       "changed_since_labeling": true,
       "observed_classifications": [
-        "static_unknown"
+        "weakly_exposed"
       ],
-      "stop_reasons": [
-        "gap_evidence_unresolved"
-      ],
-      "outcome": "abstained",
+      "stop_reasons": [],
+      "outcome": "false_actionable",
       "contradictions": [],
       "findings_scored": 1,
       "findings_contradicted": 0,
