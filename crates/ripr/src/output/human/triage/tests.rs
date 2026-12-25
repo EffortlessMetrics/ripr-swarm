@@ -538,6 +538,7 @@ fn a_cross_language_limited_finding_offers_no_rust_stub() {
                 file: "src/lib.rs".to_string(),
                 line: 3,
                 kind: "predicate",
+                preview: crate::app::test_stub::StubPreview::default(),
             },
         },
     ]);
