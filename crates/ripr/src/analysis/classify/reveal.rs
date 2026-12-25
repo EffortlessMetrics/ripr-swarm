@@ -3554,7 +3554,8 @@ fn only_field_reads_between(
         }
         // #19658: a literal index (`binding.path[0]`) is judged like the
         // bare field: what follows it decides whether it is a read.
-        let indexed = literal_index_rest(rest);
+        // #20422: so is a view of the whole collection (`binding.path[..]`).
+        let indexed = literal_index_rest(rest).or_else(|| rest.strip_prefix("[..]"));
         let rest = indexed.unwrap_or(rest);
         match rest.strip_prefix('.') {
             Some(method) => [
@@ -3566,6 +3567,7 @@ fn only_field_reads_between(
                 "get(",
                 "contains(",
                 "as_slice(",
+                "to_vec(",
             ]
             .iter()
             .any(|read| method.starts_with(read)),

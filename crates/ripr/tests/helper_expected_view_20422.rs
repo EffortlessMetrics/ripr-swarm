@@ -93,6 +93,21 @@ const ROWS: &[(Reading, &str)] = &[
         r##"assert_eq!(c.items.contains(&21), fixed().items.contains(&21));"##,
     ),
     (Apart, r##"assert_eq!(c.items, fixed().items);"##),
+    // The first line passes on both versions; the pin after it does not. The
+    // view only reads the collection, so the pin keeps its own credit.
+    (
+        Apart,
+        r##"assert_eq!(c.items.to_vec(), make_bag(20).items.to_vec()); assert_eq!(c.items, [21]);"##,
+    ),
+    (
+        Apart,
+        r##"assert_eq!(&c.items[..], &make_bag(20).items[..]); assert_eq!(c.items, [21]);"##,
+    ),
+    // A write between the two is still a write.
+    (
+        Together,
+        r##"assert_eq!(c.items.to_vec(), make_bag(20).items.to_vec()); c.items[..].fill(21); assert_eq!(c.items, [21]);"##,
+    ),
 ];
 
 /// The names of row `index`, so that every row changes its own owner.
