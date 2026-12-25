@@ -716,6 +716,7 @@ fn classify_with_owner(
                 index,
                 None,
                 context.owner_file_changed_lines.as_deref(),
+                None,
             )?;
             Some(returned)
         })
