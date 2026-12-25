@@ -34,8 +34,8 @@ mod verify_command_tests;
 
 mod dunder_entries;
 mod dunder_protocol;
-mod keyword_binds;
 pub(super) mod import_time_calls;
+mod keyword_binds;
 mod project_names;
 mod repair_receiver;
 mod route_response;
