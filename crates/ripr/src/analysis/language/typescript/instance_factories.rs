@@ -156,10 +156,10 @@ pub(crate) fn assign_instance_factories(
                     hops: 0,
                     cross_module: None,
                     closure: false,
-                    product: false,
                     commonjs_whole: false,
                     object_property: None,
                     exported_class: None,
+                    product: false,
                 });
             }
         }
@@ -180,10 +180,10 @@ pub(crate) fn assign_instance_factories(
                 hops: 0,
                 cross_module: None,
                 closure: false,
-                product: false,
                 commonjs_whole: false,
                 object_property: None,
                 exported_class: None,
+                product: false,
             });
         }
         statics.sort();

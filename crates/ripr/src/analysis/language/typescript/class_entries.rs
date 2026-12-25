@@ -200,10 +200,10 @@ fn class_entries_for(
                 hops: 0,
                 cross_module: None,
                 closure: false,
-                product: false,
                 commonjs_whole: false,
                 object_property: None,
                 exported_class: None,
+                product: false,
             })
             .collect();
         entries.sort();

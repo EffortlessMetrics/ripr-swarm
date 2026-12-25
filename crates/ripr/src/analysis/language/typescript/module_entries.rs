@@ -108,11 +108,6 @@ pub(crate) struct TypeScriptModuleEntry {
     /// modeled, so such reach is never more than unknown.
     #[serde(default)]
     pub(crate) closure: bool,
-    /// `true` for a closure entry whose every path to the owner starts in a
-    /// function the entry returns (#21371): calling the entry alone runs none
-    /// of it, so a test that only builds the function does not reach the owner.
-    #[serde(default)]
-    pub(crate) product: bool,
     /// `true` when the entry is the module's CommonJS whole export
     /// (`module.exports = other`, `export = other`, #16369): a test binds it
     /// with `const other = require(...)`, so its stand-in is a CommonJS whole
@@ -134,6 +129,11 @@ pub(crate) struct TypeScriptModuleEntry {
     /// through a receiver it constructs, like any member of that class.
     #[serde(default)]
     pub(crate) exported_class: Option<TypeScriptExportedClassMember>,
+    /// `true` for a closure entry whose every path to the owner starts in a
+    /// function the entry returns (#21371): calling the entry alone runs none
+    /// of it, so a test that only builds the function does not reach the owner.
+    #[serde(default)]
+    pub(crate) product: bool,
 }
 
 impl TypeScriptModuleEntry {
@@ -375,9 +375,9 @@ pub(crate) fn module_entries_and_outbound<'a>(
         );
     }
     // `export const persist = persistImpl as unknown as Persist` exports the
-    // function `persistImpl` (#17395, #21371). The entry keeps the function's
-    // own name: the re-export index resolves every import of `persist`,
-    // through a barrel too, to `persistImpl`.
+    // function `persistImpl` (#17395, #21371) under two names: a test that
+    // imports this module calls `persist`, and the re-export index resolves
+    // an import of `persist` through a barrel to `persistImpl`.
     let mut stable = super::export_value_alias::StableBindings::default();
     for statement in statements {
         let Statement::ExportNamedDeclaration(export) = statement else {
@@ -387,13 +387,14 @@ pub(crate) fn module_entries_and_outbound<'a>(
             continue;
         };
         for declarator in &declaration.declarations {
-            if let Some((_, local)) = super::export_value_alias::exported_const_value_alias(
+            if let Some((exported, local)) = super::export_value_alias::exported_const_value_alias(
                 statements,
                 &mut stable,
                 declaration.kind,
                 declarator,
             ) && nodes.contains_key(local)
             {
+                record_export(&mut exports, local, exported);
                 record_export(&mut exports, local, local);
             }
         }
@@ -798,16 +799,7 @@ pub(crate) fn module_entries_and_outbound<'a>(
     // an entry of their own, marked so it reads unknown and never chains
     // like a call (#13592).
     for (local, exported) in &exports {
-        let through = |own: &dyn Fn(&str) -> bool| {
-            reachable_through_closures(local, &callees, &closure_callees, own)
-        };
-        let reached_through_closures = through(&|_| true);
-        // What the export reaches without the functions it returns directly.
-        let without_product = nodes
-            .get(local.as_str())
-            .filter(|node| !node.returned_references.is_empty())
-            .map(|node| through(&|target| node.references.contains(&target)));
-        for (reached, hops) in reached_through_closures {
+        for (reached, hops) in reachable_through_closures(local, &callees, &closure_callees) {
             if reached == local.as_str() {
                 continue;
             }
@@ -815,16 +807,38 @@ pub(crate) fn module_entries_and_outbound<'a>(
             // export already reaches by calls, and each export is visited
             // once, so no entry here duplicates another.
             let owner_entries = entries.entry(reached.to_string()).or_default();
-            owner_entries.extend(exported.iter().map(|entry| {
-                TypeScriptModuleEntry {
-                    hops: u8::try_from(hops).unwrap_or(u8::MAX),
-                    closure: true,
-                    product: without_product
-                        .as_ref()
-                        .is_some_and(|others| !others.contains_key(reached)),
-                    ..entry.clone()
-                }
+            owner_entries.extend(exported.iter().map(|entry| TypeScriptModuleEntry {
+                hops: u8::try_from(hops).unwrap_or(u8::MAX),
+                closure: true,
+                ..entry.clone()
             }));
+        }
+    }
+    // Of those, the ones an export reaches only through a function it returns
+    // directly (#21371).
+    for (local, exported) in &exports {
+        let Some(node) = nodes
+            .get(local.as_str())
+            .filter(|node| !node.returned_references.is_empty())
+        else {
+            continue;
+        };
+        let mut own_closures = closure_callees.clone();
+        if let Some(own) = own_closures.get_mut(local.as_str()) {
+            own.retain(|target| node.references.contains(target));
+        }
+        let without_product = reachable_through_closures(local, &callees, &own_closures);
+        for reached in reachable_through_closures(local, &callees, &closure_callees).keys() {
+            if without_product.contains_key(reached) {
+                continue;
+            }
+            let owner_entries = entries.get_mut(*reached).into_iter().flatten();
+            for entry in owner_entries.filter(|entry| entry.closure) {
+                entry.product |= exported.iter().any(|export| {
+                    (&export.name, export.exported_as_default)
+                        == (&entry.name, entry.exported_as_default)
+                });
+            }
         }
     }
     // Owners a function-valued property of an exported object reaches by
@@ -1125,10 +1139,10 @@ pub(super) fn export_entry(exported: &str) -> TypeScriptModuleEntry {
         hops: 0,
         cross_module: None,
         closure: false,
-        product: false,
         commonjs_whole: false,
         object_property: None,
         exported_class: None,
+        product: false,
     }
 }
 
@@ -2133,13 +2147,11 @@ pub(super) fn every_mention_is_a_bare_call(scope: &str, name: &str) -> bool {
 /// such distance. A path may begin with bare calls (at most
 /// [`MODULE_ENTRY_MAX_HOPS`] of them before its first closure edge) and mix
 /// both kinds after it. Names the bare-call graph alone reaches within its
-/// own bound are left out: their call entry already stands. `own` picks which
-/// of the closure edges of `start` itself are followed.
+/// own bound are left out: their call entry already stands.
 fn reachable_through_closures<'n>(
     start: &'n str,
     callees: &BTreeMap<&'n str, BTreeSet<&'n str>>,
     closure_callees: &BTreeMap<&'n str, BTreeSet<&'n str>>,
-    own: &dyn Fn(&str) -> bool,
 ) -> BTreeMap<&'n str, usize> {
     let by_call = reachable_within_hops(start, callees);
     // States are (name, took a closure edge yet).
@@ -2165,7 +2177,6 @@ fn reachable_through_closures<'n>(
             .get(name)
             .into_iter()
             .flatten()
-            .filter(|callee| name != start || own(callee))
             .map(|callee| (*callee, true));
         for state in next_calls.chain(next_closures).collect::<Vec<_>>() {
             if seen.insert(state) {

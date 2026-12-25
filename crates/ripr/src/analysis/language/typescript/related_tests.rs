@@ -677,10 +677,10 @@ impl ReExportIndex {
                             chain_names: names.iter().cloned().collect(),
                         }),
                         closure: frame.closure,
-                        product: false,
                         commonjs_whole: false,
                         object_property: None,
                         exported_class: exported.exported_class.clone(),
+                        product: false,
                     };
                     best.insert(key, entry.clone());
                     if best.len() > MAX_CROSS_MODULE_ENTRIES {
@@ -863,10 +863,10 @@ impl ReExportIndex {
                             chain_names: Vec::new(),
                         }),
                         closure: false,
-                        product: false,
                         commonjs_whole: false,
                         object_property: None,
                         exported_class: None,
+                        product: false,
                     });
                 }
                 frontier.push_back(SubclassFrame {
@@ -4249,6 +4249,10 @@ fn reaching_module_entry_positions(
                     return None;
                 }
             }
+            // Building a function does not run it (#21371).
+            if entry.product && super::returned_product::test_only_builds(test, &entry.name) {
+                return None;
+            }
             // A test that mocks or fabricates a module or binding on the
             // cross-module chain runs the replacement, not the changed code.
             if let Some(link) = entry.cross_module.as_ref()
@@ -4303,10 +4307,6 @@ fn reaching_module_entry_positions(
                     workspace_root,
                 )
                 .map(|_| position);
-            }
-            // Building a function does not run it (#21371).
-            if entry.product && super::returned_product::test_only_builds(test, &entry.name) {
-                return None;
             }
             owner_call_relation(test, stand_in, reexport_index, alias_map, workspace_root)
                 .is_some_and(TypeScriptRelationKind::uses_oracle)
