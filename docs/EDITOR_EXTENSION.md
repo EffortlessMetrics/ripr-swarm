@@ -549,7 +549,9 @@ not parse prose to decide what is safe.
 Gap cockpit actions remain conditional:
 
 - `Write targeted test: open best related test` appears only for a
-  workspace-local related test in the current language.
+  workspace-local related test in the current language. With the TypeScript
+  preview enabled, VS Code can open related tests in `.ts`, `.tsx`, `.mts`,
+  `.cts`, `.js`, `.jsx`, `.mjs`, and `.cjs` files.
 - `ripr: Start Current Repair` only dispatches to the repair actions already
   produced for the current or nearest gap diagnostic.
 - `Inspect Test Gap - Copy Context` and repair-packet actions appear only when
