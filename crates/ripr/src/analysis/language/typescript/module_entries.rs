@@ -332,9 +332,9 @@ pub(crate) fn module_entries_and_outbound<'a>(
             &mut exported_values,
         );
     }
-    // CommonJS export writes are entries too (#16369). They never become
-    // outbound edges: cross-module reach stays with ES exports.
-    let commonjs_locals = record_commonjs_exports(
+    // CommonJS export writes are entries too (#16369), and their code's calls
+    // of an imported binding are outbound edges like an ES export's (#20609).
+    record_commonjs_exports(
         statements,
         source,
         &mut nodes,
@@ -448,13 +448,14 @@ pub(crate) fn module_entries_and_outbound<'a>(
         })
     };
     // Imported bindings a node may bare-call: named, value, bound once, and
-    // not also a top-level declaration of this module.
-    let bindings: BTreeMap<&str, &TypeScriptImport> = imports
+    // not also a top-level declaration of this module. A whole `require()`
+    // value (`imported` is `default` on a namespace binding) is callable when
+    // it is a function; an `import * as x` object never is.
+    let bound_once: BTreeMap<&str, &TypeScriptImport> = imports
         .iter()
         .filter(|import| {
-            !import.namespace
-                && import.imported.is_some()
-                && !nodes.contains_key(import.local.as_str())
+            import.imported.is_some()
+                && (!import.namespace || import.imported.as_deref() == Some("default"))
                 && imports
                     .iter()
                     .filter(|other| other.local == import.local)
@@ -463,11 +464,48 @@ pub(crate) fn module_entries_and_outbound<'a>(
         })
         .map(|import| (import.local.as_str(), import))
         .collect();
+    // `const parse = require('./parse')` and `const f = require('./m').f` are
+    // declarations of this module too: the first is a node built by a call of
+    // `require`, the second a value. Each keeps that role, and its bare calls
+    // are read apart as calls of the import (#20609).
+    let required: BTreeMap<&str, &TypeScriptImport> = bound_once
+        .iter()
+        .filter(|(local, _)| {
+            nodes.get(*local).map_or_else(
+                || decl_starts.contains_key(*local),
+                |node| node.call_texts.is_empty() && node.factory == Some("require"),
+            )
+        })
+        .map(|(local, import)| (*local, *import))
+        .collect();
+    let required_names: std::collections::HashSet<&str> = required.keys().copied().collect();
+    let bindings: BTreeMap<&str, &TypeScriptImport> = bound_once
+        .into_iter()
+        .filter(|(local, _)| !nodes.contains_key(local))
+        .chain(required.iter().map(|(local, import)| (*local, *import)))
+        .collect();
     let names: std::collections::HashSet<&str> = nodes
         .keys()
         .copied()
         .chain(bindings.keys().copied())
         .collect();
+    // The `require()` declarations a node bare-calls.
+    let no_values: BTreeSet<&str> = BTreeSet::new();
+    let required_calls = |node: &ModuleNode<'a>| {
+        if required_names.is_empty() {
+            return BTreeSet::new();
+        }
+        node_callees(
+            node,
+            &nodes,
+            &required_names,
+            &no_values,
+            // As for any import, only a bare call is an edge: a name counted
+            // as reassigned is not followed when passed by reference.
+            &required_names,
+            &no_values,
+        )
+    };
     // A name the module ever reassigns (`reassigned`, above) may hold some
     // other value: a reference to it (`keys.sort(compare)`) is no call edge,
     // and no closure edge targets it.
@@ -475,11 +513,12 @@ pub(crate) fn module_entries_and_outbound<'a>(
     let mut callees: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     let mut import_callees: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     for (name, node) in &nodes {
-        let (top_level, imported): (BTreeSet<&str>, BTreeSet<&str>) =
+        let (top_level, mut imported): (BTreeSet<&str>, BTreeSet<&str>) =
             node_callees(node, &nodes, &names, &values, &reassigned, &built_names)
                 .into_iter()
                 .partition(|callee| nodes.contains_key(callee) || values.contains(callee));
         callees.insert(*name, top_level);
+        imported.extend(required_calls(node));
         if !imported.is_empty() {
             // A local function declaration can look like a bare call in the
             // text scan, for instance `function* decode()`. Require a free
@@ -626,7 +665,8 @@ pub(crate) fn module_entries_and_outbound<'a>(
         .collect();
     let mut entries: BTreeMap<String, Vec<TypeScriptModuleEntry>> = BTreeMap::new();
     // (import local) -> exports of this module that reach a call of it.
-    let mut outbound: BTreeMap<&str, BTreeMap<String, TypeScriptModuleEntry>> = BTreeMap::new();
+    let mut outbound: BTreeMap<&str, BTreeMap<(String, bool), TypeScriptModuleEntry>> =
+        BTreeMap::new();
     for (local, exported) in &exports {
         for (reached, hops) in reachable_within_hops(local, &callees) {
             if reached != local.as_str() {
@@ -642,7 +682,7 @@ pub(crate) fn module_entries_and_outbound<'a>(
                 }
             }
             // The import edge itself is one more hop.
-            if hops >= MODULE_ENTRY_MAX_HOPS || commonjs_locals.contains(local.as_str()) {
+            if hops >= MODULE_ENTRY_MAX_HOPS {
                 continue;
             }
             for &binding in import_callees.get(reached).into_iter().flatten() {
@@ -653,7 +693,7 @@ pub(crate) fn module_entries_and_outbound<'a>(
                         ..entry.clone()
                     };
                     by_name
-                        .entry(entry.display_name())
+                        .entry((entry.display_name(), entry.commonjs_whole))
                         .and_modify(|seen| {
                             if entry.hops < seen.hops {
                                 *seen = entry.clone();
@@ -852,14 +892,14 @@ fn collect_statement<'a>(
 }
 
 /// Record the file's CommonJS exports as entries (#16369), adding the node
-/// of an inline whole-export function. Returns the exported locals.
+/// of an inline whole-export function.
 fn record_commonjs_exports<'a>(
     statements: &'a [Statement<'a>],
     source: &'a str,
     nodes: &mut BTreeMap<&'a str, ModuleNode<'a>>,
     exports: &mut BTreeMap<String, BTreeSet<TypeScriptModuleEntry>>,
     exported_values: &mut BTreeSet<&'a str>,
-) -> BTreeSet<&'a str> {
+) {
     use super::commonjs_entries::{InlineWhole, commonjs_exports};
     let (commonjs, inline, inline_named) = commonjs_exports(statements, source);
     // An inline function whose key a declaration already holds is not a node
@@ -876,7 +916,6 @@ fn record_commonjs_exports<'a>(
     };
     // A local the file rebinds may hold another value when it is exported.
     let reassigned = reassigned_names(statements);
-    let mut locals = BTreeSet::new();
     for export in commonjs {
         if reassigned.contains(export.local) {
             continue;
@@ -892,7 +931,6 @@ fn record_commonjs_exports<'a>(
         }
         // Another module may write an exported value through `require`.
         exported_values.insert(export.local);
-        locals.insert(export.local);
         let name = export.property.unwrap_or_else(|| export.local.to_string());
         exports
             .entry(export.local.to_string())
@@ -923,7 +961,6 @@ fn record_commonjs_exports<'a>(
             continue;
         }
         exported_values.insert(key);
-        locals.insert(key);
         exports
             .entry(key.to_string())
             .or_default()
@@ -932,7 +969,6 @@ fn record_commonjs_exports<'a>(
                 ..export_entry("")
             });
     }
-    locals
 }
 
 fn record_export(

@@ -58,6 +58,7 @@ Linked issues:
 - #17783 (an inline CommonJS function export is an entry; `let`/`var` values; rule 19)
 - #17992 (an export name bound to another value is no relation to the same-named declaration; rule 19)
 - #20649 (a `const`-bound function as the CommonJS whole export; rule 19)
+- #20609 (a CommonJS `require` binding carries the cross-module caller chain; rule 2)
 - #16370 (runner loaded with TypeScript `import x = require()`)
 - #16431 (a `tape`, `ava` or `node:test` default bound under another name)
 - #16436 (the same default bound under a suite spelling)
@@ -1856,6 +1857,25 @@ Candidates come from the first non-empty tier:
    it reaches once, so per-line classification does not rescan them. The importer's calls ride in the per-file export facts
    (file-fact schema 8), so resolution never re-parses an importer, and run
    only for owners of changed files.
+   **CommonJS bindings on the chain (#20609).** A `require()` binding carries
+   the chain like an import: `const parse = require('./parse')`, `const {
+   parse } = require('./parse')` (also renamed) and `const parse =
+   require('./parse').parse`, called bare from a CommonJS or ES export of the
+   importing module. A whole `require()` value, or a default import of a
+   CommonJS module, reaches the owner only when rule 19 proved the function is
+   that module's whole export; a named binding reaches it only when the module
+   writes that export name exactly once and binds it to the same-named
+   function. A CommonJS barrel (`module.exports = require('./parse')`,
+   `module.exports = { parse: require('./parse') }`) is followed through the
+   same bounded re-export edges. The importing module's own whole export is an
+   entry only when rule 19 proved it. No edge comes from a binding the file
+   writes again, a parameter or local of the same name, the binding passed as
+   a value, a file that binds its own `require`, a whole `require()` of an ES
+   module or of a module that writes `exports.default`, a module whose
+   whole-export gate refuses, or a module path two files share. An export
+   under another name than the function's (`module.exports = { run: parse }`)
+   is not followed. The three-edge bound, the fan-in cap, the mock and spy
+   refusals and the `static_unknown` ceiling are unchanged.
    **Unmentioned collection member (#18940).** When the owner reached only
    through callers is a module-level `const` array or `Set` literal opened
    on its first row (`const reserved = new Set([`) and only closed on its
@@ -3573,9 +3593,9 @@ the top-level statements do not account for, a computed `exports[key]` write,
 a spread or computed key in the object export, or the export object passed to
 a call (`Object.assign(exports, ...)`) has no CommonJS entries; a property
 written more than once (`exports.run = a; exports.run = b;`) and a local the
-file rebinds are no entry. A CommonJS export's own calls of imported bindings
-are never outbound edges of the cross-module graph, while a barrel that
-re-exports the module continues its entries as it does an ES module's. A
+file rebinds are no entry. A barrel that re-exports the module continues
+its entries as it does an ES module's; since #20609 the export's own calls of
+imported bindings are cross-module edges too (rule 2). A
 method of a whole-export class is not an entry, as for an exported ES class.
 Amended 2026-12-09 (#17783): an inline `exports.NAME = function () {}` or
 arrow (also `module.exports.NAME =`) is a named entry under `NAME` too,
@@ -5980,6 +6000,12 @@ keys); do not take the next number.
   `javascript_chain_identity_shared_boolean` pins the production `check`
   output and is a RIPR-SPEC-0108 honesty-corpus case.
 
+- #20609 (rule 2, CommonJS bindings on the chain):
+  `crates/ripr/src/analysis/language/typescript/tests/cross_module_entry_tests/commonjs.rs`
+  runs `analyze_diff` on the micromatch/picomatch package shape: every export
+  form of the owner and both barrel forms read `static_unknown`, a direct
+  `require` of the owner keeps its own verdict, and each binding that may not
+  hold the owner, or a fourth edge, reads `no_static_path`.
 - #13592 (rule 2, cross-module continuation): `crates/ripr/src/analysis/language/typescript/tests/cross_module_entry_tests.rs`
   pins the credited chains (a direct, barrel-imported, renamed, default and
   private-helper-via-export import; a three-module chain; the exact three-edge

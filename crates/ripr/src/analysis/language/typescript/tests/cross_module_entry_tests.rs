@@ -13,6 +13,8 @@ use super::*;
 use crate::analysis::language::typescript::related_tests::ReExportIndex;
 use std::collections::HashMap;
 
+mod commonjs;
+
 #[path = "namespace_function_entries.rs"]
 mod namespace_function_entries;
 

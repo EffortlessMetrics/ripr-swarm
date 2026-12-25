@@ -159,6 +159,12 @@ pub(crate) fn owners_from_program(
         })
         .map(|owner| owner.name.clone())
         .collect();
+    // The same holds for the entries of its calls into other modules (#20609).
+    for call in &mut outbound {
+        call.entries
+            .retain(|entry| !entry.commonjs_whole || whole_exports.contains(&entry.name));
+    }
+    outbound.retain(|call| !call.entries.is_empty());
     let entries: std::collections::BTreeMap<String, Vec<TypeScriptModuleEntry>> = entries
         .into_iter()
         .map(|(name, owner_entries)| {
