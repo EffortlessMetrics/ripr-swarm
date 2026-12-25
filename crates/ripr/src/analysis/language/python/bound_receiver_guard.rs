@@ -1116,7 +1116,7 @@ fn compound_suites(statement: &Stmt) -> Option<Vec<&[Stmt]>> {
 
 /// The non-compound statements of a suite, in source order, without entering
 /// nested function or class bodies.
-fn leaf_statements(body: &[Stmt]) -> Vec<&Stmt> {
+pub(super) fn leaf_statements(body: &[Stmt]) -> Vec<&Stmt> {
     let mut out = Vec::new();
     let mut stack: Vec<&Stmt> = body.iter().rev().collect();
     while let Some(statement) = stack.pop() {

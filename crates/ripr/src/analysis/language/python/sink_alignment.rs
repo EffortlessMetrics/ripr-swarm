@@ -1109,6 +1109,9 @@ pub(in crate::analysis::language::python) struct ChangedLineFacts {
 pub(super) struct AlignmentSite<'a> {
     pub(super) literal_pair: Option<&'a (String, String)>,
     pub(super) result_selectors: Option<&'a [String]>,
+    /// The one member of the returned object the changed line stores, when it
+    /// decides nothing else the result carries (#17865 part B).
+    pub(super) other_member: Option<&'a super::result_other_member::MemberStore>,
     /// Names the owner declares `global`: an assignment to one writes module
     /// state a test reads as `<module>.<name>`, not a local (#17644).
     pub(super) module_globals: &'a [String],
@@ -1555,6 +1558,7 @@ pub(super) fn sink_alignment_and_rows(
     let AlignmentSite {
         literal_pair,
         result_selectors,
+        other_member,
         module_globals,
         feeds_return,
         unreturned_field_store,
@@ -2133,8 +2137,23 @@ pub(super) fn sink_alignment_and_rows(
         }
         names
     };
+    // An assertion whose every read of the owner's result goes to a member
+    // the changed line does not store passes on both versions, whichever
+    // branch below its text would satisfy (#17865 part B).
+    let reads_only_other_members = |unit: &AlignmentUnit<'_>| {
+        let (Some(store), Some(test)) = (other_member, unit.test) else {
+            return false;
+        };
+        let callees = coarse_owner_names(unit);
+        let locals = match (owner_class_token.as_ref(), method_name_token.as_ref()) {
+            (Some(class), Some(method)) => owner_method_result_locals(test, owner, class, method),
+            _ => owner_result_locals(test, &callees, owner_is_coroutine),
+        };
+        store.unread_by(&unit.text, test, &callees, &locals)
+    };
     let gates_ok = |unit: &AlignmentUnit<'_>| {
-        helper_owner_supported(unit)
+        !reads_only_other_members(unit)
+            && helper_owner_supported(unit)
             && field_construction_credit_ok(unit)
             && fstring_credit_ok(unit)
             && !expected_computed_through_owner(&unit.text, &owner_reference_tokens)

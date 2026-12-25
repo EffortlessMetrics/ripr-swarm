@@ -1,0 +1,2 @@
+crates/ripr/tests/python_result_other_member_credit.rs|Command::new|1|cli-tests|#17865: runs the built ripr binary (`check --base HEAD~1 --format json`) against an isolated temp fixture repo to prove a changed store into one member of a returned object is not credited through an assertion on another; git runs through the shared fixture_git helper. No shell, network, or user-repository mutation.
+crates/ripr/tests/python_result_other_member_credit.rs|use std::process::Command|1|cli-tests|Import for the exact-binary spawn site described above.

@@ -1031,6 +1031,7 @@ fn build_behavior_item(
         super::super::sink_alignment::AlignmentSite {
             literal_pair: None,
             result_selectors: result_selectors.as_deref(),
+            other_member: None,
             module_globals: module_globals.as_slice(),
             feeds_return,
             unreturned_field_store: false,

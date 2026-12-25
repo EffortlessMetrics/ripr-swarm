@@ -1162,6 +1162,11 @@ fn classify_change_for_owner_inner<'a>(
         line_text,
         old_line_text,
     );
+    // A changed store of one member of the returned object, which an assertion
+    // on another member cannot observe (#17865 part B).
+    let other_member = owner_source.and_then(|source| {
+        super::result_other_member::MemberStore::of(source, owner, line, line_text, old_line_text)
+    });
     // A changed `self.<field>` store whose field no `return`/`yield` that can
     // follow it reads cannot reach the returned value, so a bound-receiver
     // assertion on the result observes nothing of it (#19409).
@@ -1198,6 +1203,7 @@ fn classify_change_for_owner_inner<'a>(
         AlignmentSite {
             literal_pair: literal_pair.as_ref(),
             result_selectors: result_selectors.as_deref(),
+            other_member: other_member.as_ref(),
             module_globals: &module_globals,
             feeds_return,
             unreturned_field_store,
@@ -3067,6 +3073,11 @@ fn classify_change_for_owner_inner<'a>(
                     "A strong Python oracle reaches `{}`, but the changed value is replaced before `{}` reads it, so no assertion on its output can tell the two versions apart. Check whether the changed line still does anything, and remove it if not.",
                     owner.name, owner.name
                 )
+            } else if let Some(member) = &other_member {
+                format!(
+                    "A strong Python oracle reaches `{}`, but its assertion does not read `{}`, the part of the result the changed line stores. Add an assertion on `{}` of the result.",
+                    owner.name, member.spelled, member.spelled
+                )
             } else {
                 format!(
                     "A strong Python oracle reaches `{}`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output.",
@@ -3164,6 +3175,7 @@ fn classify_change_for_owner_inner<'a>(
             AlignmentSite {
                 literal_pair: literal_pair.as_ref(),
                 result_selectors: result_selectors.as_deref(),
+                other_member: other_member.as_ref(),
                 module_globals: &module_globals,
                 feeds_return,
                 unreturned_field_store,
@@ -4024,6 +4036,7 @@ fn classify_change_for_owner_inner<'a>(
             literal_pair: literal_pair.as_ref(),
             module_globals: &module_globals,
             result_selectors: result_selectors.as_deref(),
+            other_member: other_member.as_ref(),
             unreturned_field_store,
             self_returned_fields,
             focus: &focus,
