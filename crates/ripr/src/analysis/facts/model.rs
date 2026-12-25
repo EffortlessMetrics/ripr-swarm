@@ -1233,6 +1233,23 @@ pub struct LetBindingFact {
     /// (#20180): callers fall back to `line`-only shadow rules.
     #[serde(default)]
     pub shadow_after_offset: u32,
+    /// Where a scoped pattern binding stops shadowing: a closure or function
+    /// parameter, a `for` pattern, a match arm, or `if let` / `while let`.
+    /// Such a fact starts at its scope (`line`, `shadow_after_offset`) and is
+    /// recorded only when the scope calls the name. `None` is a `let`
+    /// statement or renaming `use`, which holds through the rest of the body.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope_end: Option<BindingScopeEnd>,
+}
+
+/// The exclusive end of a scoped [`LetBindingFact`], on the same line and
+/// offset basis as the fact's start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct BindingScopeEnd {
+    /// Last body-relative line the scope reaches.
+    pub line: usize,
+    /// Byte offset in the stored function body where the scope ends.
+    pub offset: u32,
 }
 
 /// The item container a function is declared in, read from the parser

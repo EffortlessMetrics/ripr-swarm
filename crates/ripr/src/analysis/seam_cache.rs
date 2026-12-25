@@ -1429,7 +1429,11 @@ pub(crate) const COUNT_CACHE_SCHEMA_VERSION: &str = "0.2";
 /// `block_level` set and the inline modules around the block recorded
 /// (#19920, #19984, #19985); `1.73` facts lack such declarations, so a warm
 /// hit would keep crediting tests libtest never runs.
-pub(crate) const FILE_FACT_CACHE_SCHEMA_VERSION: &str = "1.74";
+/// `1.75`: `let_bindings` carries the scoped pattern bindings (closure and
+/// function parameters, `for`, match arms, `if let` / `while let`) whose name
+/// their scope calls (#3727); `1.74` facts lack them, so a warm hit would keep
+/// crediting a call of a test-local binding to the changed function.
+pub(crate) const FILE_FACT_CACHE_SCHEMA_VERSION: &str = "1.75";
 
 /// Keep the best-effort classified-seam cache from turning a successful live
 /// analysis into an unbounded post-analysis stall on large repos. Larger live

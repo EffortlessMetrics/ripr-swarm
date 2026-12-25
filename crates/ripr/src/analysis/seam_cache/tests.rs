@@ -413,7 +413,8 @@ fn schema_versions_pin_the_role_composition_generation() {
     // 1.71 -> 1.72: `Err(..)` payload error-path shape for any type name (#18664).
     // 1.72 -> 1.73: method `.expect` in macro args not an `expect!` binding (#7901).
     // 1.73 -> 1.74: block-level `#[path] mod` declarations (#19984).
-    assert_eq!(FILE_FACT_CACHE_SCHEMA_VERSION, "1.74");
+    // 1.74 -> 1.75: scoped pattern bindings in `let_bindings` (#3727).
+    assert_eq!(FILE_FACT_CACHE_SCHEMA_VERSION, "1.75");
     // 1.4 -> 1.5: metadata-sourced harness validation (#3634) flips
     // verdicts for workspaces the manifest emulation approximated.
     // 1.5 -> 1.6: the #3636 reachability authority excludes

@@ -83,9 +83,11 @@ impl ShadowAuthority<'_> {
                     .is_some_and(|shadow_after| {
                         let_end_line(masked_body, shadow_after) <= body_line
                     }),
-                Self::ParserBodyFacts { let_bindings, .. } => let_bindings
-                    .iter()
-                    .any(|binding| binding.name == callee && binding.line <= body_line),
+                Self::ParserBodyFacts { let_bindings, .. } => let_bindings.iter().any(|binding| {
+                    binding.name == callee
+                        && binding.line <= body_line
+                        && binding.scope_end.is_none_or(|end| body_line <= end.line)
+                }),
             }
     }
 
@@ -158,10 +160,18 @@ pub(crate) fn fact_body_shadows_call_site(
     if fact_body_defines_callee_fn(nested_fn_names, callee) {
         return true;
     }
-    let matching: Vec<_> = let_bindings
-        .iter()
-        .filter(|binding| binding.name == callee)
-        .collect();
+    let mut matching = Vec::new();
+    for binding in let_bindings.iter().filter(|binding| binding.name == callee) {
+        match binding.scope_end {
+            Some(end) => {
+                let after = binding.shadow_after_offset as usize;
+                if (after..end.offset as usize).contains(&call_offset) {
+                    return true;
+                }
+            }
+            None => matching.push(binding),
+        }
+    }
     let offset_shadows = matching
         .iter()
         .filter_map(|binding| {
@@ -178,7 +188,9 @@ pub(crate) fn fact_body_shadows_call_site(
         .is_some_and(|line| call_body_line >= line)
 }
 
-/// Parser-fact twin of [`body_shadows_callee_at_line`] (#3727 Slice A).
+/// Parser-fact twin of [`body_shadows_callee_at_line`] (#3727 Slice A). A
+/// scoped pattern binding covers its scope's lines, first line included: the
+/// call may share it (`for f in fs { f(1) }`).
 pub(crate) fn fact_body_shadows_callee_at_line(
     nested_fn_names: &[String],
     let_bindings: &[LetBindingFact],
@@ -188,10 +200,17 @@ pub(crate) fn fact_body_shadows_callee_at_line(
     if fact_body_defines_callee_fn(nested_fn_names, callee) {
         return true;
     }
-    let bindings: Vec<_> = let_bindings
-        .iter()
-        .filter(|binding| binding.name == callee)
-        .collect();
+    let mut bindings = Vec::new();
+    for binding in let_bindings.iter().filter(|binding| binding.name == callee) {
+        match binding.scope_end {
+            Some(end) => {
+                if (binding.line..=end.line).contains(&body_line) {
+                    return true;
+                }
+            }
+            None => bindings.push(binding),
+        }
+    }
     let Some(line) = bindings.iter().map(|binding| binding.line).min() else {
         return false;
     };

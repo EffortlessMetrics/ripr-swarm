@@ -7,6 +7,7 @@ fn binding(line: usize, name: &str) -> LetBindingFact {
         line,
         name: name.to_string(),
         shadow_after_offset: 0,
+        scope_end: None,
     }
 }
 
@@ -41,6 +42,7 @@ fn fact_let_shadow_is_first_matching_offset_and_positional() {
             line,
             name: name.to_string(),
             shadow_after_offset,
+            scope_end: None,
         }
     }
     let bindings = vec![
@@ -409,6 +411,7 @@ fn a_let_that_ends_on_the_call_line_defeats_a_call_known_only_by_line() {
         line: 1,
         name: "score".to_string(),
         shadow_after_offset: u32::try_from(after).unwrap_or(0),
+        scope_end: None,
     }];
     let parsed = ShadowAuthority::ParserBodyFacts {
         nested_fn_names: &[],

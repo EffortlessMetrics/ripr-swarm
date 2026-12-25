@@ -128,6 +128,9 @@ fn pin_to_invocation(test: &mut TestFact, path: &std::path::Path, start: usize, 
     // conservative reading, which drops a call rather than keeps one.
     for binding in &mut test.let_bindings {
         binding.line = 0;
+        if let Some(end) = &mut binding.scope_end {
+            end.line = 0;
+        }
     }
 }
 

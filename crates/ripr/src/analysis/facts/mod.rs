@@ -643,13 +643,14 @@ pub(crate) use local_test_alias::imported_test_alias_crate;
 #[cfg(test)]
 pub(crate) use model::OwnedRustIndex;
 pub use model::{
-    CallFact, CallText, FileFacts, FunctionContainer, FunctionFact, FunctionImplContext,
-    FunctionItemFact, FunctionSourceRole, FunctionSummary, HarnessLimitationFact,
-    HarnessSelectorCapability, HarnessSubjectClaim, HarnessSubjectFact, LetBindingFact,
-    LiteralFact, MacroGeneratedOrigin, ModuleDeclarationFact, ModulePathTarget, OracleFact,
-    ProbeShapeFact, ProbeShapeKind, ResolvedIncludeParent, ReturnFact, RustIncludeLimitation,
-    RustIndex, SharedFactSlice, SourceRoleProvenance, SourceRoleProvenanceEdge,
-    SourceRoleProvenanceEdgeKind, SourceText, TestFact, TestSummary, UnresolvedPropertyMacroFact,
+    BindingScopeEnd, CallFact, CallText, FileFacts, FunctionContainer, FunctionFact,
+    FunctionImplContext, FunctionItemFact, FunctionSourceRole, FunctionSummary,
+    HarnessLimitationFact, HarnessSelectorCapability, HarnessSubjectClaim, HarnessSubjectFact,
+    LetBindingFact, LiteralFact, MacroGeneratedOrigin, ModuleDeclarationFact, ModulePathTarget,
+    OracleFact, ProbeShapeFact, ProbeShapeKind, ResolvedIncludeParent, ReturnFact,
+    RustIncludeLimitation, RustIndex, SharedFactSlice, SourceRoleProvenance,
+    SourceRoleProvenanceEdge, SourceRoleProvenanceEdgeKind, SourceText, TestFact, TestSummary,
+    UnresolvedPropertyMacroFact,
 };
 // Hot evidence loops hash each indexed file once and validate by digest.
 pub(crate) use model::EvidencePassFilesystemCurrentness;
