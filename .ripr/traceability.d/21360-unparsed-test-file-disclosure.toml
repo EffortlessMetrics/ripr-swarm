@@ -1,0 +1,12 @@
+# Unchanged unparsed test files that call a finding's owner are disclosed (#21360) under RIPR-SPEC-0082.
+[[extend]]
+id = "RIPR-SPEC-0082"
+tests = [
+  "crates/ripr/src/analysis/language/unparsed_test_files/tests.rs::python_runs::an_unparsed_test_file_that_calls_the_owner_is_disclosed",
+  "crates/ripr/src/analysis/language/unparsed_test_files/tests.rs::python_runs::unrelated_or_parsing_files_are_not_disclosed",
+  "crates/ripr/src/analysis/language/unparsed_test_files/tests.rs::typescript_runs::an_unparsed_javascript_test_file_that_calls_the_owner_is_disclosed",
+  "crates/ripr/src/analysis/language/unparsed_test_files/tests.rs::typescript_runs::an_unrelated_unparsed_javascript_test_file_is_not_disclosed",
+]
+code = [
+  "crates/ripr/src/analysis/language/unparsed_test_files.rs",
+]
