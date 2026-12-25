@@ -376,6 +376,9 @@ where
     if let Some(estimated) = nesting_over_budget(source, source_may_contain_jsx(file)) {
         return Err(nesting_budget_refusal_reason(estimated));
     }
+    crate::analysis::work_counts::record_typescript_parse_job();
+    #[cfg(test)]
+    let job_sink = parse_job_sink::record();
     #[cfg(test)]
     let injection_owner = std::thread::current().id();
     // #13908: a parse requested from inside a parse worker (a literal mask or
@@ -396,6 +399,8 @@ where
     let owned_source = source.to_string();
     let (reply, outcome) = std::sync::mpsc::channel();
     let job: WorkerJob = Box::new(move |retired: &std::sync::Mutex<bool>| {
+        #[cfg(test)]
+        let _sink = parse_job_sink::enter(job_sink);
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             #[cfg(test)]
             injected_worker_panic::fire(injection_owner, &owned_file);
@@ -483,6 +488,7 @@ impl ParseWorkerSlot {
                 parse_worker_loop(&inbox, &worker_retired);
             })
             .map_err(|error| error.to_string())?;
+        crate::analysis::work_counts::record_typescript_parse_worker_started();
         self.0 = Some(WorkerLink { jobs, retired });
         Ok(())
     }
@@ -539,6 +545,16 @@ fn retire(retired: &std::sync::Mutex<bool>) {
 #[cfg(test)]
 #[path = "parse/injected_worker_panic_tests.rs"]
 pub(crate) mod injected_worker_panic;
+
+/// Test-only count of the parse jobs one test thread caused, including the
+/// parses its worker runs inline. The production counter
+/// (`work_counts::record_typescript_parse_job`) is process-wide, so under
+/// `cargo test` parallel test threads inflate any delta read from it
+/// (#19665). A sink installed by [`parse_job_sink::count`] is bumped at the
+/// same site and carried onto the worker for the job's duration.
+#[cfg(test)]
+#[path = "parse/parse_job_sink_tests.rs"]
+pub(crate) mod parse_job_sink;
 
 /// Typed `expression_nesting_budget` static-limit reason for a source whose
 /// estimated nesting depth is over [`PARSE_NESTING_BUDGET`].

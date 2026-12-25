@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::*;
 use crate::analysis_outcome::{
     AnalysisIdentity, AnalysisLimitation, AnalysisLimitationKind, AnalysisOutcome,
@@ -335,7 +336,14 @@ fn diff_report_preserves_diff_complete_full_repo_limited_status() -> Result<(), 
     let human = render_diff_report_human(&report);
     assert!(human.contains("RIPR diff status: diff_complete_full_repo_limited"));
     assert!(human.contains("full repo context: full_repo_limited"));
-    assert!(human.contains("receipt path: target/ripr/receipts/"));
+    assert!(human.contains(
+        "only the changed files were analyzed. For whole-repository context run `ripr check --format repo-exposure-summary-json`."
+    ));
+    assert!(human.contains("receipt: not written (`ripr diff` writes no receipt file)"));
+    assert!(
+        !human.contains("target/ripr/receipts/"),
+        "human diff output must not name a receipt file it never writes: {human}"
+    );
     Ok(())
 }
 
@@ -596,6 +604,7 @@ fn diff_report_includes_preview_languages_when_ts_files_in_scope() -> Result<(),
                 language: "typescript".to_string(),
                 file_count: 2,
                 sample_paths: vec!["src/discount.ts".to_string()],
+                changed_paths: Vec::new(),
                 javascript_file_count: 0,
                 enabled: true,
                 nested_packages: Vec::new(),

@@ -35,7 +35,10 @@ mod scenarios;
 mod trial;
 
 use crate::normalize_path;
-use crate::run::{ByteCaptureBudget, capture_bytes_in_dir_with_input_env_budget};
+use crate::run::{
+    ByteCaptureBudget, capture_bytes_in_dir_with_input_env_budget,
+    capture_bytes_in_dir_with_input_env_budget_until_responses,
+};
 use scenarios::{GapKey, Language, SCENARIOS, Scenario};
 use serde_json::{Value, json};
 use std::fs;
@@ -204,6 +207,21 @@ fn capture(
     input: Option<&[u8]>,
     envs: &[(&str, &str)],
 ) -> Result<Captured, String> {
+    capture_holding_stdin(program, args, cwd, input, envs, None)
+}
+
+/// `capture`, but with `responses` set, stdin stays open until the child has
+/// written that many JSON-RPC responses (an MCP stdio session: `ripr mcp`
+/// cancels a running refresh on stdin EOF, so a batch closed at once would
+/// measure a cancelled refresh).
+fn capture_holding_stdin(
+    program: &Path,
+    args: &[String],
+    cwd: &Path,
+    input: Option<&[u8]>,
+    envs: &[(&str, &str)],
+    responses: Option<usize>,
+) -> Result<Captured, String> {
     let budget = ByteCaptureBudget {
         timeout: STEP_TIMEOUT,
         stdout_bytes: 16 * 1024 * 1024,
@@ -232,14 +250,25 @@ fn capture(
         ("GIT_CONFIG_NOSYSTEM", "1"),
     ]);
     // An empty input closes stdin instead of inheriting the caller's.
-    let output = capture_bytes_in_dir_with_input_env_budget(
-        program,
-        args,
-        (cwd, Some(input.unwrap_or_default())),
-        (&isolated_envs, &ambient),
-        budget,
-        &context,
-    )?;
+    let output = match responses {
+        Some(responses) => capture_bytes_in_dir_with_input_env_budget_until_responses(
+            program,
+            args,
+            (cwd, input.unwrap_or_default()),
+            (&isolated_envs, &ambient),
+            budget,
+            responses,
+            &context,
+        )?,
+        None => capture_bytes_in_dir_with_input_env_budget(
+            program,
+            args,
+            (cwd, Some(input.unwrap_or_default())),
+            (&isolated_envs, &ambient),
+            budget,
+            &context,
+        )?,
+    };
     if output.timed_out {
         return Err(format!("{context}: timed out after {STEP_TIMEOUT:?}"));
     }
@@ -288,7 +317,9 @@ fn materialize(scratch: &Path, scenario: &Scenario, label: &str) -> Result<Works
     for (path, text) in scenario.support_files {
         write_file(&root.join(path), text)?;
     }
-    write_file(&root.join(scenario.source_path), scenario.base_lib)?;
+    for file in scenario.changed_files() {
+        write_file(&root.join(file.path), file.base)?;
+    }
     write_file(
         &root.join(scenario.language.test_path("existing")),
         scenario.existing_tests,
@@ -297,7 +328,9 @@ fn materialize(scratch: &Path, scenario: &Scenario, label: &str) -> Result<Works
     git(&root, &["add", "-A"])?;
     git(&root, &["commit", "-q", "-m", "base"])?;
     git(&root, &["checkout", "-q", "-b", "change"])?;
-    write_file(&root.join(scenario.source_path), scenario.head_lib)?;
+    for file in scenario.changed_files() {
+        write_file(&root.join(file.path), file.head)?;
+    }
     git(&root, &["commit", "-q", "-am", "change"])?;
     let mut spellings = vec![root.display().to_string(), normalize_path(&root)];
     if let Ok(canonical) = fs::canonicalize(&root) {
@@ -404,7 +437,7 @@ fn validate_baseline(baseline: &Value) -> Result<(), String> {
                 None => value.is_boolean() || value.is_null(),
             })
         };
-        let control = known.map(|scenario| scenario.gaps.is_empty());
+        let control = known.map(|scenario| scenario.keyed_gaps().is_empty());
         let weak = known.map(|scenario| scenario.weak_test.is_some());
         let reference = known.map(|scenario| scenario.reference_test.is_some());
         row["id"].is_string()
@@ -501,11 +534,21 @@ fn route_cli_agent_loop(ripr: &Path, workspace: &Workspace) -> Result<Vec<Step>,
         let output = capture(ripr, &args, &workspace.root, None, &[])?;
         let name = args.first().cloned().unwrap_or_default();
         steps.push(raw_step(&format!("{label}:{name}"), &output, workspace));
-        for next in printed_next_commands(&output.stdout) {
-            queue.push(("detail".to_string(), next));
+        if follows_printed_next(&name, &output.stdout) {
+            for next in printed_next_commands(&output.stdout) {
+                queue.push(("detail".to_string(), next));
+            }
         }
     }
     Ok(steps)
+}
+
+/// Whether the loop reads on from a DETAIL step. The `init --agents` block
+/// follows an explain's `next=ripr context ...` only under an `open=`
+/// terminal: after `done=` or `stop=` ripr offers no test-side work, so the
+/// packet is not fetched. Any other step's `next=` is followed as printed.
+fn follows_printed_next(step: &str, stdout: &str) -> bool {
+    step != "explain" || stdout.lines().any(|line| line.starts_with("open="))
 }
 
 /// The DETAIL commands the `init --agents` loop follows after `find`: every
@@ -619,12 +662,13 @@ fn mcp_session(
     if let Some(mode) = text_content {
         env.push(("RIPR_MCP_TEXT_CONTENT", mode));
     }
-    let output = capture(
+    let output = capture_holding_stdin(
         ripr,
         &strings(&["mcp", "--stdio"]),
         &workspace.root,
         Some(input.as_bytes()),
         &env,
+        Some(unanswered_ids(input, &[]).len()),
     )?;
     let mut responses = Vec::new();
     for line in output.stdout.lines().filter(|line| !line.trim().is_empty()) {
@@ -760,6 +804,7 @@ fn has_line(text: &str, file: &str, line: u32) -> bool {
         .any(|prefix| has_number_after(text, prefix, line))
 }
 
+/// `file` is the name of the changed file that holds `gap`.
 fn gap_visible(text: &str, file: &str, gap: &GapKey) -> bool {
     text.contains(gap.owner)
         && has_line(text, file, gap.line)
@@ -775,7 +820,8 @@ fn gap_visible(text: &str, file: &str, gap: &GapKey) -> bool {
 const DISCOVERY_STEPS: [&str; 4] = ["find", "check", "brief", "ripr_list_gaps"];
 
 /// Cumulative tokens at the first step after which the answer is visible.
-fn tokens_to_answer(steps: &[Step], file: &str, gaps: &[GapKey]) -> Option<u64> {
+/// Each gap comes with the name of the changed file that holds it.
+fn tokens_to_answer(steps: &[Step], gaps: &[(&str, &GapKey)]) -> Option<u64> {
     let mut seen = String::new();
     let mut tokens = 0;
     for step in steps {
@@ -791,18 +837,19 @@ fn tokens_to_answer(steps: &[Step], file: &str, gaps: &[GapKey]) -> Option<u64> 
         seen.push_str(&step.text);
         seen.push('\n');
         tokens += step.tokens;
-        if gaps.iter().all(|gap| gap_visible(&seen, file, gap)) {
+        if gaps.iter().all(|(file, gap)| gap_visible(&seen, file, gap)) {
             return Some(tokens);
         }
     }
     None
 }
 
-/// Changed lines of every gap row the agent report lists
+/// The `path:line` of every gap row the agent report lists
 /// (`class|src/lib.rs:N|...`), one entry per row, so two rows on one line
-/// count twice.
-fn reported_gap_lines(agent_report: &str) -> Vec<u32> {
-    let mut lines: Vec<u32> = agent_report
+/// count twice. Keys carry the path so equal line numbers in two changed
+/// files stay apart.
+fn reported_gap_lines(agent_report: &str) -> Vec<String> {
+    let mut lines: Vec<String> = agent_report
         .lines()
         .filter_map(|line| {
             let mut fields = line.split('|');
@@ -812,7 +859,10 @@ fn reported_gap_lines(agent_report: &str) -> Vec<u32> {
             if class.contains('=') || class.starts_with('#') {
                 return None;
             }
-            fields.next()?.rsplit_once(':')?.1.parse().ok()
+            let location = fields.next()?;
+            let (path, line) = location.rsplit_once(':')?;
+            let line: u32 = line.parse().ok()?;
+            Some(format!("{path}:{line}"))
         })
         .collect();
     lines.sort_unstable();
@@ -820,7 +870,7 @@ fn reported_gap_lines(agent_report: &str) -> Vec<u32> {
 }
 
 /// Keyed lines with no gap row, and gap rows beyond one per keyed line.
-fn missed_and_extra(expected: &[u32], reported: &[u32]) -> (usize, usize) {
+fn missed_and_extra(expected: &[String], reported: &[String]) -> (usize, usize) {
     let mut unmatched = reported.to_vec();
     let mut missed = 0;
     for line in expected {
@@ -1014,19 +1064,23 @@ fn key_test(
     }
 }
 
-/// A key check: pass at head, then at base (with the source file put back
-/// to head afterwards whatever happened).
+/// A key check: pass at head, then at base (with every changed file put
+/// back to head afterwards whatever happened).
 fn test_key(
     root: &Path,
     target_dir: &Path,
     scenario: &Scenario,
     test: &str,
 ) -> Result<(bool, bool), String> {
-    let source = root.join(scenario.source_path);
     let at_head = key_test(scenario, root, target_dir, test);
-    write_file(&source, scenario.base_lib)?;
+    let files = scenario.changed_files();
+    for file in &files {
+        write_file(&root.join(file.path), file.base)?;
+    }
     let at_base = key_test(scenario, root, target_dir, test);
-    write_file(&source, scenario.head_lib)?;
+    for file in &files {
+        write_file(&root.join(file.path), file.head)?;
+    }
     Ok((at_head?, at_base?))
 }
 
@@ -1058,7 +1112,11 @@ fn usefulness(
     skip_cargo: bool,
 ) -> Result<Value, String> {
     let workspace = materialize(scratch, scenario, "loop")?;
-    let expected: Vec<u32> = scenario.gaps.iter().map(|gap| gap.line).collect();
+    let expected: Vec<String> = scenario
+        .keyed_gaps()
+        .iter()
+        .map(|(file, gap)| format!("{}:{}", file.path, gap.line))
+        .collect();
     let find = capture(ripr, &find_args(), &workspace.root, None, &[])?;
     let reported = reported_gap_lines(&find.stdout);
     let (missed, extra) = missed_and_extra(&expected, &reported);
@@ -1071,7 +1129,7 @@ fn usefulness(
         "extra_gaps": extra,
         "gaps_header": header,
         // Silence counts only from a report that ran and said `gaps=0`.
-        "silent_on_control": if scenario.gaps.is_empty() {
+        "silent_on_control": if expected.is_empty() {
             Some(
                 find.exit == Some(0)
                     && header == Some(0)
@@ -1130,17 +1188,13 @@ fn usefulness(
     Ok(result)
 }
 
-/// The changed file's name, as rows spell it before `:line`.
-fn source_file_name(scenario: &Scenario) -> &'static str {
-    scenario
-        .source_path
-        .rsplit('/')
-        .next()
-        .unwrap_or(scenario.source_path)
-}
-
 fn route_json(route: &str, steps: &[Step], scenario: &Scenario) -> Value {
-    let to_answer = tokens_to_answer(steps, source_file_name(scenario), scenario.gaps);
+    let gaps: Vec<(&str, &GapKey)> = scenario
+        .keyed_gaps()
+        .into_iter()
+        .map(|(file, gap)| (file.name(), gap))
+        .collect();
+    let to_answer = tokens_to_answer(steps, &gaps);
     json!({
         "route": route,
         "steps": steps.iter().map(Step::to_json).collect::<Vec<_>>(),
@@ -1177,7 +1231,7 @@ fn build_report(options: &Options, ripr: &Path) -> Result<Value, String> {
             "id": scenario.id,
             "summary": scenario.summary,
             "language": scenario.language.name(),
-            "keyed_gaps": scenario.gaps.len(),
+            "keyed_gaps": scenario.keyed_gaps().len(),
             "routes": routes,
             "loop": loop_checks,
         }));
@@ -1688,6 +1742,27 @@ mod tests {
     }
 
     #[test]
+    fn the_loop_reads_past_an_explain_only_under_an_open_terminal() {
+        let open =
+            "#ripr explain agent x\nopen=a test-side gap remains\nnext=ripr context --at probe:a\n";
+        assert!(follows_printed_next("explain", open));
+        for closed in [
+            "stop=no test-side gap is offered",
+            "done=a related test appears to notice",
+        ] {
+            let report =
+                format!("#ripr explain agent x\n{closed}\nnext=ripr context --at probe:a\n");
+            assert!(!follows_printed_next("explain", &report), "{closed}");
+        }
+        // `open=` counts only as a line start, and other steps are unaffected.
+        assert!(!follows_printed_next(
+            "explain",
+            "stop=x|note open=y\nnext=ripr context\n"
+        ));
+        assert!(follows_printed_next("agent", "stop=x\nnext=ripr context\n"));
+    }
+
+    #[test]
     fn the_loop_follows_detail_only_for_rows_that_need_it() {
         let find = "weakly_exposed|src/lib.rs:2|t >= 100|missing=t == 100|test=t1|id=probe:a\n\
 reachable_unrevealed|src/lib.rs:9|x|missing=-|test=-|id=probe:c\n\
@@ -1765,10 +1840,21 @@ reachable_unrevealed|src/lib.rs:12|x|id=q\n\
 weakly_exposed|src/lib.rs:12|x|id=r\n\
 verify=refused|outcome=complete_with_findings\n";
         // Two rows on line 12 count twice.
-        assert_eq!(reported_gap_lines(report), vec![5, 12, 12]);
-        assert_eq!(missed_and_extra(&[5, 12], &[5, 12, 12]), (0, 1));
-        assert_eq!(missed_and_extra(&[5, 7], &[5]), (1, 0));
-        assert_eq!(missed_and_extra(&[], &[3]), (0, 1));
+        let keys = |keys: &[&str]| keys.iter().map(|key| key.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            reported_gap_lines(report),
+            keys(&["src/lib.rs:12", "src/lib.rs:12", "src/lib.rs:5"])
+        );
+        let (five, twelve) = (keys(&["src/lib.rs:5"]), keys(&["src/lib.rs:12"]));
+        let both = [five.clone(), twelve.clone()].concat();
+        assert_eq!(missed_and_extra(&both, &reported_gap_lines(report)), (0, 1));
+        assert_eq!(
+            missed_and_extra(&keys(&["src/lib.rs:5", "src/lib.rs:7"]), &five),
+            (1, 0)
+        );
+        assert_eq!(missed_and_extra(&[], &keys(&["src/lib.rs:3"])), (0, 1));
+        // The same line number in another changed file is another gap.
+        assert_eq!(missed_and_extra(&five, &keys(&["src/other.rs:5"])), (1, 1));
         assert_eq!(gaps_header_count(report), Some(2));
     }
 
@@ -1816,33 +1902,51 @@ verify=refused|outcome=complete_with_findings\n";
             tokens: 10,
             text: text.to_string(),
         };
-        let one = std::slice::from_ref(&gap);
         let partial = [step("shipping_cents src/lib.rs:5 5000")];
-        assert_eq!(tokens_to_answer(&partial, "lib.rs", one), None);
+        assert_eq!(tokens_to_answer(&partial, &[("lib.rs", &gap)]), None);
         let later = [step("shipping_cents src/lib.rs:5 5000"), step("equal")];
-        assert_eq!(tokens_to_answer(&later, "lib.rs", one), Some(20));
+        assert_eq!(tokens_to_answer(&later, &[("lib.rs", &gap)]), Some(20));
         let json_line = [step(
             "{\"owner\":\"shipping_cents\",\"line\": 5,\"x\":\"FREE equal\"}",
         )];
-        assert_eq!(tokens_to_answer(&json_line, "lib.rs", one), Some(10));
+        assert_eq!(tokens_to_answer(&json_line, &[("lib.rs", &gap)]), Some(10));
         // `lib.rs:5` must not match `lib.rs:50` or `"line":50`.
         let wrong_line = [step("shipping_cents src/lib.rs:50 \"line\":50 5000 equal")];
-        assert_eq!(tokens_to_answer(&wrong_line, "lib.rs", one), None);
+        assert_eq!(tokens_to_answer(&wrong_line, &[("lib.rs", &gap)]), None);
         // `format.ts:5` must not match a longer name that ends the same way.
         let other_file = [step("shipping_cents src/reformat.ts:5 5000 equal")];
-        assert_eq!(tokens_to_answer(&other_file, "format.ts", one), None);
+        assert_eq!(tokens_to_answer(&other_file, &[("format.ts", &gap)]), None);
         let this_file = [step("shipping_cents src/format.ts:5 5000 equal")];
-        assert_eq!(tokens_to_answer(&this_file, "format.ts", one), Some(10));
+        assert_eq!(
+            tokens_to_answer(&this_file, &[("format.ts", &gap)]),
+            Some(10)
+        );
+        // A two-file change is answered only once each gap shows in its own file.
+        let second = GapKey {
+            owner: "zone_for",
+            line: 3,
+            facts: &[&["EU"]],
+        };
+        let two = [("lib.rs", &gap), ("zones.rs", &second)];
+        let one_file = [step(
+            "shipping_cents src/lib.rs:5 5000 equal zone_for src/lib.rs:3 EU",
+        )];
+        assert_eq!(tokens_to_answer(&one_file, &two), None);
+        let both_files = [
+            step("shipping_cents src/lib.rs:5 5000 equal"),
+            step("zone_for src/zones.rs:3 EU"),
+        ];
+        assert_eq!(tokens_to_answer(&both_files, &two), Some(20));
         // A control answer is known once the discovery step is read, and
         // only when that step succeeded with output.
         let mut mcp = [step("init"), step("[]")];
         mcp[1].label = "ripr_list_gaps".to_string();
-        assert_eq!(tokens_to_answer(&mcp, "lib.rs", &[]), Some(20));
+        assert_eq!(tokens_to_answer(&mcp, &[]), Some(20));
         mcp[1].exit = Some(1);
-        assert_eq!(tokens_to_answer(&mcp, "lib.rs", &[]), None);
+        assert_eq!(tokens_to_answer(&mcp, &[]), None);
         mcp[1].exit = Some(0);
         mcp[1].text = String::new();
-        assert_eq!(tokens_to_answer(&mcp, "lib.rs", &[]), None);
+        assert_eq!(tokens_to_answer(&mcp, &[]), None);
     }
 
     fn report(tokens: u64, reached: bool, closes: bool) -> Value {
@@ -1995,28 +2099,35 @@ verify=refused|outcome=complete_with_findings\n";
     #[test]
     fn scenario_keys_name_lines_that_changed_and_owners_present_at_head() {
         for scenario in SCENARIOS {
-            let base: Vec<&str> = scenario.base_lib.lines().collect();
-            let head: Vec<&str> = scenario.head_lib.lines().collect();
-            for gap in scenario.gaps {
+            for (file, gap) in scenario.keyed_gaps() {
+                let base: Vec<&str> = file.base.lines().collect();
+                let head: Vec<&str> = file.head.lines().collect();
                 let index = gap.line as usize - 1;
                 assert!(
                     head[index] != base[index],
-                    "{}: line {} did not change",
+                    "{} {}: line {} did not change",
                     scenario.id,
+                    file.path,
                     gap.line
                 );
                 assert!(
                     scenario
-                        .head_lib
-                        .contains(&scenario.language.defines(gap.owner)),
-                    "{}: owner {}",
+                        .language
+                        .defines(gap.owner)
+                        .iter()
+                        .any(|spelling| file.head.contains(spelling.as_str())),
+                    "{} {}: owner {}",
                     scenario.id,
+                    file.path,
                     gap.owner
                 );
             }
+            for file in scenario.changed_files() {
+                assert_ne!(file.base, file.head, "{} {}", scenario.id, file.path);
+            }
             assert_eq!(
                 scenario.reference_test.is_some(),
-                !scenario.gaps.is_empty(),
+                !scenario.keyed_gaps().is_empty(),
                 "{}",
                 scenario.id
             );

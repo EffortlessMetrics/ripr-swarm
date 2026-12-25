@@ -1,5 +1,37 @@
 # Golden Output Changes
 
+## Pending — corpus cache generation 1.254 for agent target-file name indexing (#19135)
+
+The #19135 seam-cache bump advances classified corpus generation from 1.253 to
+1.254. Refreshed the portable `first-useful-action/unchanged-after-attempt`
+`{before,after}.repo-exposure.json` snapshots and their dependent
+`agent-verify.json` / `agent-receipt.json` commitments. Weak grip, unchanged
+movement, historical currentness, incomplete receipt status and fail-closed
+first-action routing are unchanged.
+
+## Pending — corpus cache generation 1.253 for the inline-module wrapper import (#12886)
+
+An exported assertion wrapper named by `use crate::name;` inside the inline
+test module that calls it now names the macro-wrapped limit, which bumps the
+analyzer cache schema to 1.253 (1.249 to 1.252 are claimed in flight). The
+portable unchanged-attempt snapshots now carry generation 1.253. Their
+content commitments, verify bindings and receipt hashes were recomputed. The
+test evidence and unchanged movement are identical to the prior fixture.
+
+## Pending - malformed packet-index receipt (#18535)
+
+The new packet contains a JSON array in place of an agent receipt. The index
+keeps the artifact unavailable, reports its regeneration command and warns.
+
+## Pending — corpus cache generation 1.248 for tuple-element return evaluation (#17430)
+
+A changed `let` binding returned as one element of the owner's tuple tail is
+now evaluated against exact tuple pins, which bumps the analyzer cache schema
+to 1.248 (1.244 to 1.247 are claimed in flight). The portable unchanged-attempt
+snapshots now carry generation 1.248. Their content commitments, verify
+bindings and receipt hashes were recomputed. The test evidence and unchanged
+movement are identical to the prior fixture.
+
 ## Pending — corpus cache generation 1.243 for the variant-arm repair start (#11111)
 
 A test whose one owner call the shared arm reading reads as selecting an

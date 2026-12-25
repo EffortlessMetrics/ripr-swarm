@@ -88,7 +88,7 @@ every ambiguity:
   the import produces, and a missing directory counts as absent only when no
   component on the way exists in another letter case. The answer is then the
   same on a case-sensitive and a case-insensitive checkout (#16385). An earlier
-  candidate that is ambiguous, unsafe (`..`/absolute), multi-`*`, non-relative
+  candidate that is ambiguous, unsafe (above the workspace root/absolute), multi-`*`, non-relative
   without a `baseUrl`, or present in a form this reader does not model ends
   the walk unresolved.
 - A candidate listed only in another letter case is a file a case-insensitive
@@ -224,7 +224,7 @@ config and owns `compilerOptions.paths` resolves through THAT config's own map,
 never the root map. A config owns `paths` when it declares them, inherits them
 through a relative in-root `extends` chain, or cannot be read or parsed. The
 package map follows the same rules as the root map (single-`*`, one candidate,
-unique file, no `..`/absolute), anchors `baseUrl` at the directory of the config that declares it (#11204),
+unique file, never above the workspace root or absolute), anchors `baseUrl` at the directory of the config that declares it (#11204),
 and shares the workspace-package table. It fails closed (unresolved, with the
 existing `typescript_path_alias_unresolved` disclosure, whose cause names the package config) when the config uses a `references` or `extends`
 form the loader cannot follow, is unreadable or invalid, or when `tsconfig.json` and
@@ -250,7 +250,13 @@ import plausibly targets the owner but could not be resolved.
 Amendment (#4550): when the finding has no related test, the disclosure also
 replaces the generic "No test references `owner(`" missing summary and next
 step. Both name the importing test, the specifier, and the limitation's own
-typed cause and recovery hint. The class stays `no_static_path`.
+typed cause and recovery hint.
+
+Amendment (#16971): when the finding has no related test **and** the disclosure
+names a name-matched owner import (`typescript_path_alias_unresolved`), the
+finding reads `static_unknown` rather than `no_static_path`. Third-party
+imports that do not name-match the owner (for example `lodash` vs owner
+`applyDiscount`) keep `no_static_path` with no disclosure.
 
 Scope: name-matched non-relative imports only. Third-party imports (e.g.
 `lodash`, `react`) whose imported symbol name does NOT match the owner's
@@ -276,7 +282,7 @@ NO `typescript_path_alias_unresolved` limitation in evidence.
 
 Identical setup, `resolve_tsconfig_paths = false` (explicit opt-out; originally the omitted default):
 
-Then: `finding.class == NoStaticPath`, `related_tests.is_empty()`,
+Then: `finding.class == StaticUnknown`, `related_tests.is_empty()`,
 AND `typescript_limitation: typescript_path_alias_unresolved` IS present
 in `finding.evidence`.
 
@@ -289,7 +295,7 @@ Given:
 - `resolve_tsconfig_paths = true`.
 
 Then: the fallback walk stops at the first target it cannot rule out; the key stays a blocker â†’ resolution returns `None` â†’
-`finding.class == NoStaticPath`, AND
+`finding.class == StaticUnknown`, AND
 `typescript_limitation: typescript_path_alias_unresolved` IS emitted.
 
 ### AC-4 (NON-MATCH NEGATIVE)
@@ -408,7 +414,15 @@ override any extended value, so they are read even when `extends` is
 present. Both must be the root file's own: without an own `rootDir`, `tsc`
 infers the common directory of its inputs or inherits one, which this reader
 does not model, so no mapping is made. A built tree (a real emitted file at
-the import) also disables the mapping for that import. An absent,
+the import) also disables the mapping for that import, unless every entry at
+the join is a regular file the repository both ignores and does not track
+(#17559): that is build output nobody committed, so it reads as absent. The
+ignore state is read once per run from one `git status --ignored=matching`
+and one `ls-files` call; a force-added file inside an ignored directory is
+tracked and still wins, and when the repository cannot answer (no
+repository, the tool unavailable) the emitted file still wins. The package
+build-entry relation applies the same rule to an emitted `main` under a
+build directory the workspace walk indexes (`lib/`, `out/`). An absent,
 unreadable or unparseable config, an absent `outDir` or `rootDir`, an
 absolute, root-escaping or root-identical `outDir`, an absolute or
 root-escaping `rootDir`, a real emitted file, or a missing or ambiguous
@@ -435,13 +449,13 @@ Unit tests in `crates/ripr/src/analysis/language/typescript/tests.rs`:
    (AC-1): tsconfig with single-`*` alias, unique file on disk, flag ON â†’
    `class: exposed`, 1 related test, NO alias limitation.
 
-2. `tsconfig_alias_resolution_flag_off_stays_no_static_path_with_disclosure`
+2. `tsconfig_alias_resolution_flag_off_reads_static_unknown_with_disclosure`
    â€” EXPLICIT-FALSE CONTROL (AC-2): identical setup, no alias map â†’ `class:
-   no_static_path`, `typescript_path_alias_unresolved` present in evidence.
+   static_unknown`, `typescript_path_alias_unresolved` present in evidence.
 
 3. `tsconfig_alias_resolution_multi_entry_value_fails_closed` â€” AMBIGUOUS
    FAIL-CLOSED (AC-3): fallback list whose first target cannot be ruled out, flag ON â†’ alias blocked
-   without falling back to a broader key â†’ `class: no_static_path`, disclosure present.
+   without falling back to a broader key â†’ `class: static_unknown`, disclosure present.
 
 4. `tsconfig_alias_non_owner_import_emits_no_limitation` â€” NON-MATCH
    NEGATIVE (AC-4): third-party import `lodash/cloneDeep`, name mismatch â†’
@@ -504,7 +518,7 @@ result:    class: exposed
 
 ```
 resolve_tsconfig_paths = false  (explicit opt-out)
-result:    class: no_static_path  (unchanged)
+result:    class: static_unknown
            evidence includes: typescript_limitation: typescript_path_alias_unresolved
 ```
 
@@ -518,7 +532,7 @@ result:    NO typescript_path_alias_unresolved limitation emitted
 ## Test Mapping
 
 - `crates/ripr/src/analysis/language/typescript/tests.rs::tests::tsconfig_alias_resolution_flag_on_credits_test_as_exposed`
-- `crates/ripr/src/analysis/language/typescript/tests.rs::tests::tsconfig_alias_resolution_flag_off_stays_no_static_path_with_disclosure`
+- `crates/ripr/src/analysis/language/typescript/tests.rs::tests::tsconfig_alias_resolution_flag_off_reads_static_unknown_with_disclosure`
 - `crates/ripr/src/analysis/language/typescript/tests.rs::tests::tsconfig_alias_resolution_multi_entry_value_fails_closed`
 - `crates/ripr/src/analysis/language/typescript/tests.rs::tests::tsconfig_alias_non_owner_import_emits_no_limitation`
 
@@ -531,15 +545,34 @@ result:    NO typescript_path_alias_unresolved limitation emitted
 - `crates/ripr/src/analysis/language/typescript/tsconfig/precedence_tests.rs::suffix_must_match_before_prefix_precedence_applies`
 - `crates/ripr/src/analysis/language/typescript/tsconfig/precedence_tests.rs::direct_and_barrel_relations_do_not_borrow_a_same_named_fallback_owner`
 
-- `crates/ripr/src/analysis/language/typescript/tsconfig.rs::tests::jsonc_tsconfig_with_comments_and_trailing_commas_resolves`
-- `crates/ripr/src/analysis/language/typescript/tsconfig.rs::tests::jsonc_line_comment_endings_preserve_alias_resolution`
+- `crates/ripr/src/analysis/language/typescript/tsconfig/tests.rs::jsonc_tsconfig_with_comments_and_trailing_commas_resolves`
+- `crates/ripr/src/analysis/language/typescript/tsconfig/tests.rs::jsonc_line_comment_endings_preserve_alias_resolution`
 - `crates/ripr/src/analysis/language/typescript/tsconfig/out_dir_tests.rs::jsonc_line_comment_endings_preserve_out_dir_resolution`
-- `crates/ripr/src/analysis/language/typescript/tsconfig.rs::tests::unterminated_block_comment_fails_closed_as_unparseable`
+- `crates/ripr/src/analysis/language/typescript/tsconfig/tests.rs::unterminated_block_comment_fails_closed_as_unparseable`
+- `crates/ripr/src/analysis/language/typescript/tsconfig/tests.rs::nested_config_template_climbing_to_a_sibling_directory_resolves`
+- `crates/ripr/tests/typescript_tsconfig_alias_default.rs::nested_config_template_with_parent_segment_relates_the_test`
+
+Amendment (#18080): a `#` subpath import resolves through the `imports`
+field of the importer's NEAREST `package.json`, as Node and `tsc`
+(`node16`/`nodenext`/`bundler`) do. An exact `#` key wins, else the
+single-`*` pattern key Node's `patternKeyCompare` ranks first (longest
+prefix, then longest key; the capture must be non-empty), the same order
+workspace `exports` keys now use; every string target under any condition
+is a candidate, a `null` under any condition leaves the key unresolved, a `.js`/`.mjs`/`.cjs` target also names its
+`.ts`/`.tsx`/`.mts`/`.cts` source, and the candidates must name exactly one
+indexed workspace source (build output mirrors to `src/` as for `exports`).
+A target that is not `./`-relative (another package), a `null` target, an
+ambiguous candidate set, and a nearer manifest without `imports` (Node
+never consults an outer one) leave the specifier unresolved. A `paths` key
+of the importer's governing config that claims the specifier keeps
+precedence. Tests: `crates/ripr/tests/typescript_subpath_imports.rs`.
+The capture fills every `*` of a target, as Node does (#19042).
 
 ## Implementation Mapping
 
 - `crates/ripr/src/analysis/language/typescript/tsconfig.rs` â€” `TsAliasMap`, `load_alias_map`, `parse_alias_map`, `GlobEntry`, `TsAliasMap::resolve`, `TsAliasMap::unique_file_for`
 - `crates/ripr/src/analysis/language/typescript/related_tests.rs` â€” `normalized_relative_import_module` (non-relative arm), all downstream callers threaded with `alias_map`
+- `crates/ripr/src/analysis/language/typescript/workspace_packages.rs` (`WorkspacePackages::resolve_subpath_import`, `package.json` `imports`) and the `#` subpath branch of `normalized_relative_import_module`
 - `crates/ripr/src/analysis/language/typescript/static_limit.rs` â€” `alias_gap_for_unresolved_import`
 - `crates/ripr/src/analysis/language/typescript/classifier.rs` â€” `classify_change` alias limitation collection; `#[allow(clippy::too_many_arguments)]`
 - `crates/ripr/src/analysis/language/typescript/mod.rs` â€” alias map construction in `analyze_diff`
@@ -555,9 +588,18 @@ manifest to exactly one indexed workspace source, after `paths` and
 whether or not `resolve_tsconfig_paths` is on. A shared or unresolved
 name fails closed.
 
+Nested-template parent amendment (#18068): a `paths` template's own `..`
+segments are applied lexically after the template is joined onto its anchor
+(the declaring config's directory and `baseUrl`), as `tsc` does, so a nested
+`tests/tsconfig.json` mapping `"pkg": ["../src/mod.ts"]` names `src/mod.ts`.
+The candidate fails closed before any filesystem probe when the joined path
+climbs above the workspace root or carries a rooted or prefix component, and
+a `..` segment captured from the importer's specifier by a `*` is never
+applied.
+
 ## Metrics
 
 - `tsconfig_alias_flag_on_exposed` â€” flag ON + unique resolution â†’ `exposed` (AC-1)
-- `tsconfig_alias_flag_off_disclosure` â€” flag OFF â†’ `no_static_path` + disclosure limitation (AC-2)
-- `tsconfig_alias_multi_entry_fail_closed` â€” multi-entry value â†’ fail-closed + disclosure (AC-3)
+- `tsconfig_alias_flag_off_disclosure` â€” flag OFF â†’ `static_unknown` + disclosure limitation (AC-2)
+- `tsconfig_alias_multi_entry_fail_closed` â€” multi-entry value â†’ fail-closed + `static_unknown` + disclosure (AC-3)
 - `tsconfig_alias_non_owner_no_disclosure` â€” third-party import â†’ no disclosure (AC-4)

@@ -44,12 +44,18 @@ pub(crate) use crate::analysis::language::adapter::render_fact_cache_line;
 /// `commonjs_whole` (#16369). `17`: complete CommonJS export keys and
 /// uniquely bound plain require destructures (#16493). `18`: assertions
 /// retain the original byte offset of their observed argument for repair
-/// binding (#16708). `20`: closure entries identify a factory that receives
-/// the changed owner as a bare argument (#18334). `22`: include the local
-/// decorating wrapper when a test receives a nested callback product.
-/// `23`: exported symbol identities guard a decorated matcher’s computed key.
-/// `24`: discard decorated callback products whose function-property write throws.
-pub(crate) const TYPESCRIPT_FILE_FACT_SCHEMA_VERSION: &str = "24";
+/// binding (#16708). `19`: default-object reach records the exported property names (#17493).
+/// `20`: tests carry `require_rebound_in_file` (#6940 review). `21`: tests
+/// carry `testing_module_receivers` (#18085 body form). `22`: module entries
+/// carry `exported_class`, and members of exported classes reach the helpers
+/// they call (#17560). `23`: test-file mocks carry declaring call sites
+/// (`file`, line) for `mocked_module` limitation samples (#17574). `24`:
+/// owners carry rebound export slot names separately from
+/// `commonjs_whole_function` (#19408). `25` and `26` are reserved by #18370
+/// and #18729. `27`: closure entries identify a factory that receives the
+/// changed owner as a bare argument (#18334). `28`: that entry also names
+/// the decorating wrapper and the source of a decorated matcher's symbol key.
+pub(crate) const TYPESCRIPT_FILE_FACT_SCHEMA_VERSION: &str = "28";
 
 /// Approximate per-run ceiling on newly persisted fact bytes. Parsing the
 /// file already happened by store time, so exhausting the budget only skips
@@ -339,6 +345,8 @@ impl TypeScriptFileFactStore {
             .get_or_init(|| {
                 seam_cache::cache_dir_not_a_directory_reason(&self.base)
                     .or_else(|| seam_cache::cache_base_untrusted_reason(&self.base))
+                    // #17514: a layer directory linked outside the base.
+                    .or_else(|| seam_cache::cache_store_dir_escape_reason(&self.base, &self.dir))
             })
             .as_deref()
     }

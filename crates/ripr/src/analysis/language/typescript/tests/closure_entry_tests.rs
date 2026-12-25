@@ -410,6 +410,33 @@ fn an_imported_predicate_passed_to_a_call_reaches_its_private_callback() -> Resu
             match_body,
         ),
         (
+            "callback-product-replaced-argument",
+            SOURCE.replace(
+                "return fn;",
+                "return { test: value => { fn = () => true; return fn(value); } };",
+            ),
+            match_imports,
+            match_body,
+        ),
+        (
+            "callback-product-assigned-group",
+            SOURCE.replace(
+                "return fn;",
+                "return { test: value => { (fn) = () => true; return fn(value); } };",
+            ),
+            match_imports,
+            match_body,
+        ),
+        (
+            "callback-product-destructured-argument",
+            SOURCE.replace(
+                "return fn;",
+                "return { test: value => { ({fn} = {fn: () => true}); return fn(value); } };",
+            ),
+            match_imports,
+            match_body,
+        ),
+        (
             "callback-product-shadowed-argument",
             SOURCE.replace("return fn;", "return { test: (fn) => fn(null) };"),
             match_imports,
@@ -621,7 +648,13 @@ fn persisted_closure_entries_require_callback_product_metadata() -> Result<(), S
         .ok_or("expected an entry object")?
         .remove("callback_factory")
         .ok_or("missing callback_factory")?;
-    assert!(serde_json::from_value::<TypeScriptModuleEntry>(json).is_err());
+    let Err(error) = serde_json::from_value::<TypeScriptModuleEntry>(json) else {
+        return Err("an entry without callback_factory deserialized".into());
+    };
+    assert!(
+        error.to_string().contains("callback_factory"),
+        "unexpected error: {error}"
+    );
     Ok(())
 }
 
@@ -965,4 +998,64 @@ fn a_reassigned_factory_lends_no_returned_references() {
     );
     assert!(reassigned.contains("build = () => (text: string) => text;"));
     assert!(entries(&reassigned, "helper").is_empty());
+}
+
+#[test]
+fn computed_year_constant_has_only_indirect_reach() -> Result<(), String> {
+    let source = "const d = 86400000;\nconst y = d * 365;\nconst mo = y / 12;\nexport function parse(unit: string) {\n  switch (unit) { case 'y': return 1 * y; default: return 0; }\n}\n";
+    let test = "import { parse } from '../src/parse';\nit('year', () => { expect(parse('y')).toBe(31557600000); });\n";
+    assert_eq!(closure_entry_names(source, "y"), ["parse"]);
+    let check = |label: &str, text: &str| {
+        finding_at(
+            label,
+            &reviver_files(text, test),
+            "src/parse.ts",
+            "const y = d * 365;",
+            "y",
+        )
+    };
+    let related = check("year-constant", source)?;
+    assert!(relates_through_entry(&related));
+    assert_eq!(related.class, ExposureClass::StaticUnknown);
+    let unlinked = check("year-only-in-string", &source.replace("1 * y", "1 * d"))?;
+    assert_eq!(unlinked.class, ExposureClass::NoStaticPath);
+    Ok(())
+}
+
+#[test]
+fn arithmetic_constant_entries_respect_binding_and_module_guards() {
+    for op in ["*", "/", "-", "%", "**"] {
+        let code =
+            format!("const y = 3 {op} 2;\nexport function parse(n: number) {{ return n * y; }}\n");
+        assert_eq!(closure_entry_names(&code, "y"), ["parse"], "{op}");
+        for (label, source) in [
+            (
+                "parameter",
+                code.replace("n: number", "n: number, y: number"),
+            ),
+            ("local", code.replace("return", "const y = 2; return")),
+            ("property", code.replace("n * y", "n * other.y")),
+            ("type", code.replace("n * y", "n as typeof y")),
+            ("assigned", code.replace("const y", "let y") + "y = 1;\n"),
+            ("alias", format!("{code}export {{ y as years }};\n")),
+            ("default", format!("{code}export default y;\n")),
+            ("dynamic", format!("{code}eval(data);\n")),
+        ] {
+            assert!(entries(&source, "y").is_empty(), "{label}: {op}");
+        }
+        // An exported value is no arithmetic node, but its same-module
+        // reader is a closure-only entry (#18431).
+        let exported = format!("export {code}");
+        assert_eq!(
+            closure_entry_names(&exported, "y"),
+            ["parse"],
+            "export: {op}"
+        );
+        assert!(
+            entries(&exported, "y")
+                .iter()
+                .all(|(_, closure, _)| *closure),
+            "export: {op}"
+        );
+    }
 }

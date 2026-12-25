@@ -142,6 +142,8 @@ fn run_with_policy(args: Vec<String>, interrupt_handling: bool) -> Result<(), Co
     // nothing unless the existing opt-in trace family is enabled, so the
     // default stdout JSON and default stderr stay byte-identical.
     crate::analysis::resource_cost::emit_run_resource_cost();
+    // #17484: real-parse counts for the per-change parse budget, same gate.
+    crate::analysis::work_counts::emit_run_work_counts();
     outcome
 }
 
@@ -224,6 +226,7 @@ fn run_command(mut args: Vec<String>, interrupt_handling: bool) -> Result<(), Co
     } else {
         match (parse::parse_args(args)?, interrupt_handling) {
             (command::CliCommand::Check(args), true) => interrupt::check(&args)?,
+            (command::CliCommand::Doctor(args), true) => interrupt::doctor(&args)?,
             (command, _) => execute::execute(command)?,
         }
     }
@@ -347,7 +350,7 @@ fn drive_before_phase_inner(
     // and `--seam-id gap:...` keeps its translating behaviour untouched.
     // #15249: a missing or non-directory `--root` is the shared root refusal,
     // not a git failure from the seam translation or the workflow lock below.
-    commands_context::ensure_command_root(&options.root, "agent repair --phase before")?;
+    commands_context::ensure_command_root_noted(&options.root, "agent repair --phase before")?;
     if let Some(gap_id) = options.gap_id.clone() {
         options.seam_id = Some(gap_id);
     } else if let Some(seam_id) = options.seam_id.clone() {
@@ -652,12 +655,13 @@ fn persist_before_repair_attempt(
     } else {
         root.join(WORKFLOW_AGENT_PACKET_ARTIFACT)
     };
-    let packet_bytes = crate::bounded_input::read(&agent_packet).map_err(|error| {
-        format!(
-            "read {} failed: {error}; rerun the before phase to regenerate the packet",
-            agent_packet.display()
-        )
-    })?;
+    let packet_bytes =
+        crate::bounded_input::read_regular_bytes(&agent_packet).map_err(|error| {
+            format!(
+                "read {} failed: {error}; rerun the before phase to regenerate the packet",
+                agent_packet.display()
+            )
+        })?;
     let packet_text = String::from_utf8(packet_bytes.clone()).map_err(|error| {
         format!(
             "agent packet is not UTF-8: {error}; rerun the before phase to regenerate the packet"

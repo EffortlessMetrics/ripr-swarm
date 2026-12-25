@@ -364,6 +364,7 @@ fn mock_payload_through_a_module_entry_is_not_credited() -> Result<(), String> {
         closure: false,
         callback_factory: None,
         commonjs_whole: false,
+        exported_class: None,
     }];
     let tests = extract_tests(
         Path::new("tests/lib.test.ts"),
