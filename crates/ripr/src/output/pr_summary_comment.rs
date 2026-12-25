@@ -280,8 +280,8 @@ fn clean(raw: &str) -> String {
 #[derive(Clone, Copy)]
 enum Angles {
     Parenthesize,
-    /// Keep only those that read as a comparison (#17926): the text is plain
-    /// Markdown, so one before a tag name, `/` or `!` must not survive.
+    /// Keep only those that read as an operator (#17926): the text is plain
+    /// Markdown, so a `<` before a tag name, `/`, `!` or `?` must not survive.
     KeepComparisons,
     Keep,
 }
@@ -298,19 +298,24 @@ fn clean_for(raw: &str, angles: Angles) -> String {
         match ch {
             '`' => out.push('\''),
             '|' => out.push('/'),
-            '<' | '>' if matches!(angles, Angles::Keep) => out.push(ch),
-            // A missing check can quote the changed expression. Keep
-            // comparisons without accepting '<' before an HTML tag name.
-            '<' | '>'
-                if matches!(angles, Angles::KeepComparisons)
-                    && (chars.peek() == Some(&'=')
-                        || (out.ends_with(' ') && chars.peek() == Some(&' '))
-                        || starts_numeric_operand(chars.clone())) =>
-            {
-                out.push(ch)
+            '<' | '>' => {
+                // One decision for the whole run, so a shift such as `>>`
+                // is never half replaced.
+                let mut run = String::from(ch);
+                while let Some(next) = chars.next_if(|next| matches!(next, '<' | '>')) {
+                    run.push(next);
+                }
+                let keep = match angles {
+                    Angles::Keep => true,
+                    Angles::Parenthesize => false,
+                    Angles::KeepComparisons => reads_as_operator(&out, &run, chars.clone()),
+                };
+                if keep {
+                    out.push_str(&run);
+                } else {
+                    out.extend(run.chars().map(|c| if c == '<' { '(' } else { ')' }));
+                }
             }
-            '<' => out.push('('),
-            '>' => out.push(')'),
             '@' => out.push_str("@\u{200b}"),
             '\r' | '\n' | '\t' => out.push(' '),
             // Controls and bidi/format marks that reorder or hide text.
@@ -321,6 +326,20 @@ fn clean_for(raw: &str, angles: Angles) -> String {
         }
     }
     out
+}
+
+/// Whether a run of `<`/`>` in a quoted expression is a comparison, shift or
+/// arrow. A run holding `<` is kept only before `=`, whitespace or a number,
+/// so a kept `<` can never start a tag, comment or autolink.
+fn reads_as_operator(before: &str, run: &str, after: impl Iterator<Item = char> + Clone) -> bool {
+    let next = after.clone().next();
+    next == Some('=')
+        // Not form feed: it is dropped from the output, which would join the
+        // `<` to whatever follows it.
+        || (before.ends_with(' ') && matches!(next, Some(' ' | '\t' | '\r' | '\n')))
+        // `=>`: a closing angle alone opens nothing.
+        || (before.ends_with('=') && run.chars().all(|c| c == '>'))
+        || starts_numeric_operand(after)
 }
 
 // Look only within the cell's length limit. A sign or decimal point
@@ -348,8 +367,8 @@ fn expression_code(raw: &str) -> String {
 }
 
 /// Cleaned plain text for a table cell outside a code span: the emphasis,
-/// link and entity markup `clean` leaves alone is escaped as well. Numeric
-/// comparisons keep their `<` and `>` (#17926).
+/// link and entity markup `clean` leaves alone is escaped as well. Comparison,
+/// shift and arrow operators keep their `<` and `>` (#17926).
 fn prose(raw: &str) -> String {
     let mut out = String::new();
     for ch in clean_for(raw, Angles::KeepComparisons).chars() {

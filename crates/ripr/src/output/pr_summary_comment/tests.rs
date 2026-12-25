@@ -746,6 +746,15 @@ fn missing_check_preserves_comparisons_inside_a_script_finding() -> Result<(), S
         "total<-.5",
         "total> - .5",
         "total<+1",
+        "total > limit",
+        "total < limit",
+        "x >> 2",
+        "x >>> 0",
+        "x << 2",
+        "x >>= 2",
+        "(a >> 8) === 1",
+        "x => x > 10",
+        "x=>x",
     ] {
         let expression = format!("return {comparison} ? 10 : 0;");
         card["missing_discriminator"] = json!(format!(
@@ -766,6 +775,16 @@ fn missing_check_preserves_comparisons_inside_a_script_finding() -> Result<(), S
         body.contains("| (-tag) (.tag) (+tag) (b)text(/b) (\\!-- x |"),
         "{body}"
     );
+    for (raw, shown) in [
+        ("total >\n limit", "total >  limit"),
+        ("total <\tlimit", "total < limit"),
+        ("<<b> <<!-- x <<?y <</z>", "((b) ((\\!-- x ((?y ((/z)"),
+        ("x <<script>", "x ((script)"),
+        ("a <\u{c}b", "a (b"),
+        ("a =><b>", "a =)(b)"),
+    ] {
+        assert_eq!(prose(raw), shown, "{raw:?}");
+    }
     assert_eq!(code("total>-1"), "`total)-1`");
     Ok(())
 }
