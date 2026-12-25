@@ -8,24 +8,29 @@ an existing binary or changing wheel metadata after the fact.
 
 ## Qualification
 
-`python-wheel-qualification.yml` builds the exact source candidate with Rust
-1.95 and locked dependencies. Maturin selects the existing binary and retains
-its native version. Auditwheel repairs and checks its actual ELF dependency
+Dispatch `python-wheel-qualification.yml` on `EffortlessMetrics/ripr` main
+with the private candidate override empty and the MCP evidence option off.
+The manual workflow calls `source-wheel-qualification.yml` at the same commit.
+It builds that exact source with Rust 1.100.0 and locked dependencies.
+Maturin selects the existing binary and retains its native version.
+Auditwheel repairs and checks its actual ELF dependency
 closure for `manylinux_2_34_x86_64`. The package claims only Linux x86-64 with
 glibc 2.34 or newer; the observed native consumer host is Ubuntu 22.04.
 No macOS, Windows, ARM64, musl or full-matrix qualification is implied.
 
 The wheel metadata, licenses, file inventory, RECORD hashes, executable
-permissions and payload digest are inspected. Independent missing-executable
-and stale-RECORD controls must fail. Separate pip and uv jobs install the exact
+permissions and payload digest are inspected. Controls reject a missing
+executable, a stale RECORD and a test file even if RECORD lists it. Separate pip and uv jobs install the exact
 wheel without Rust or a source checkout, reject a planted PATH replacement,
 run useful no-config Python preview analysis and a fresh-shell explanation, exercise
 explicit disablement, reinstall, and uninstall without removing the project.
 
 A build artifact alone is not qualification. The complete run, including both
 consumer jobs, must pass. The attempt-specific artifact retains the exact wheel
-and `qualification.json` for five days. PR qualification is rehearsal; publication
-admission consumes a successful main-branch manual qualification run.
+and `qualification.json` for five days. Both installed commands must report the
+exact native version and full source commit. Publication admission consumes a
+successful main-branch manual qualification run. Swarm's callable and manual
+checks remain separate and cannot produce this evidence.
 
 Retries must use **Re-run all jobs**, never **Re-run failed jobs**. Both consumers
 require the build's attempt number to equal the current run attempt before
@@ -89,9 +94,9 @@ must never be renamed into a stable release.
 
 ## Reuse by npm qualification
 
-The Python qualifier also exposes a read-only reusable workflow for npm's
-same-source native input. The caller gets build/pip/uv proof and a bounded
-wheel evidence artifact; it receives no registry credentials or OIDC access.
+The npm qualifier calls the same read-only `source-wheel-qualification.yml`
+producer. It receives build, pip and uv results and a bounded wheel artifact
+without registry credentials or OIDC access.
 The PyPI publisher continues to require a standalone manual-main run of
 `python-wheel-qualification.yml`. An npm caller run is not PyPI publication
 authority, even when it contains the same qualified wheel bytes.

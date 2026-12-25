@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import select
 import time
@@ -33,6 +34,12 @@ def command(args, cwd, env, *, success=True, data=None):
     if success:
         require(result.returncode == 0, f"command failed ({result.returncode}): {args}\n{result.stdout}\n{result.stderr}")
     return result
+
+
+def verify_native_version(output, pin):
+    source = pin["product_source_sha"]
+    require(re.fullmatch(r"[0-9a-f]{40}", source), "invalid product source")
+    require(output.strip() == f"ripr {pin['native_version']} ({source})", "native version mismatch")
 
 
 def useful_journey(prefix, project, env, output, route):
@@ -118,7 +125,7 @@ def main():
         require(sha(local_binary) == pin["payload_sha256"], "local native bytes mismatch")
         require((local / "node_modules/.bin/ripr").resolve() == local_binary, "npm did not link native executable directly")
         local_prefix = [local / "node_modules/.bin/ripr"]
-        require(command([*local_prefix, "--version"], root, env).stdout.strip() == "ripr " + receipt["version"], "native version mismatch")
+        verify_native_version(command([*local_prefix, "--version"], root, env).stdout, pin)
         proof["routes"].append(useful_journey(local_prefix, project, env, output, "local"))
         global_root = root / "global"
         command([*npm_command, "install", "--global", "--prefix", global_root, "--ignore-scripts", "--offline", "--no-audit", "--no-fund", tarball], root, env)
@@ -208,7 +215,7 @@ def main():
             require(attempt.returncode != 0 and "EBADPLATFORM" in attempt.stderr, "wrong platform was accepted: " + key)
             proof["negative_controls"].append("npm rejects contradictory " + key + " metadata")
         reinstall_global(npm_command, global_root, tarball, root, env, pin["payload_sha256"])
-        require(command([global_binary, "--version"], root, env).stdout.strip() == "ripr " + receipt["version"], "reinstalled native version mismatch")
+        verify_native_version(command([global_binary, "--version"], root, env).stdout, pin)
         (project / "ripr.toml").unlink()
         proof["reinstall_journey"] = useful_journey([global_binary], project, env, output, "fresh-reinstall")
         command([*npm_command, "uninstall", "--global", "--prefix", global_root, "--ignore-scripts", PACKAGE_NAME], root, env)

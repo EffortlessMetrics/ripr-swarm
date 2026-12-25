@@ -53,13 +53,14 @@ def setUpModule():
 
 
 class NpmSourceContractTests(unittest.TestCase):
-    def test_native_job_uses_public_immutable_wheel_controller_and_same_event_guard(self):
+    def test_native_job_uses_same_commit_wheel_controller_and_same_event_guard(self):
         workflow = (PACKAGE.ROOT / ".github/workflows/npm-package-qualification.yml").read_text()
         triggers = workflow.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
         self.assertEqual(triggers.strip(), "workflow_dispatch:")
         native = workflow.split("\n  native:\n", 1)[1].split("\n  package:\n", 1)[0]
         package = workflow.split("\n  package:\n", 1)[1].split("\n  consumer:\n", 1)[0]
-        self.assertRegex(native, r"(?m)^    uses: EffortlessMetrics/ripr/\.github/workflows/python-wheel-qualification\.yml@[0-9a-f]{40}$")
+        self.assertIn("    uses: ./.github/workflows/source-wheel-qualification.yml\n", native)
+        self.assertIn("    needs: native\n", package)
         guard = (
             "    if: >-\n"
             "      github.repository == 'EffortlessMetrics/ripr' &&\n"
@@ -67,6 +68,16 @@ class NpmSourceContractTests(unittest.TestCase):
         )
         for job in (native, package):
             self.assertIn(guard, job)
+
+    def test_consumer_requires_native_version_and_exact_product_source(self):
+        pin = {"native_version": "0.11.0-alpha.2", "product_source_sha": "a" * 40}
+        version = "ripr " + pin["native_version"]
+        exact = f"{version} ({pin['product_source_sha']})"
+        CONSUMER.verify_native_version(exact + "\n", pin)
+        for wrong in (version, exact + "-dirty", exact.replace("alpha.2", "alpha.1"),
+                      exact.replace("a" * 40, "b" * 40), exact.replace("a" * 40, "a" * 8)):
+            with self.subTest(wrong=wrong), self.assertRaisesRegex(ValueError, "native version mismatch"):
+                CONSUMER.verify_native_version(wrong, pin)
 
     def test_only_prerelease_workspace_versions_can_supply_native_bytes(self):
         with tempfile.TemporaryDirectory() as temporary:

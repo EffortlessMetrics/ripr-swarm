@@ -502,6 +502,7 @@ const REGISTERED_PER_FILE_COUNTS: &[(&str, [usize; 3])] = &[
     ("size-scaling.yml", [2, 0, 0]),
     ("source-of-truth.yml", [2, 0, 0]),
     ("source-promotion-contract.yml", [2, 0, 0]),
+    ("source-wheel-qualification.yml", [1, 0, 0]),
     ("test-analytics.yml", [1, 0, 0]),
     ("vscode-e2e.yml", [1, 0, 0]),
     ("windows-advisory-shards.yml", [4, 0, 0]),
@@ -660,8 +661,8 @@ fn compiler_setups_use_the_build_pin_or_a_named_exception() -> Result<(), String
         )
         .collect();
     assert!(
-        totals == [72, 1, 2] && changed.is_empty(),
-        "owned-build setup totals changed: expected [72, 1, 2] (72 owned-build setups, one is the #17352 source promotion control job, one source MSRV, two intentional stable controls), got {totals:?}; workflow file(s) whose setup count changed: {changed:?}; update REGISTERED_PER_FILE_COUNTS and the totals literal in this test in the same commit as the workflow change"
+        totals == [73, 1, 2] && changed.is_empty(),
+        "owned-build setup totals changed: expected [73, 1, 2] (73 owned-build setups, one is the #17352 source promotion control job, one source MSRV, two intentional stable controls), got {totals:?}; workflow file(s) whose setup count changed: {changed:?}; update REGISTERED_PER_FILE_COUNTS and the totals literal in this test in the same commit as the workflow change"
     );
     Ok(())
 }

@@ -15,6 +15,19 @@ import zipfile
 import pypi_admission as admission
 
 
+WORKFLOWS = Path(__file__).resolve().parents[1] / "workflows"
+
+
+def source_step(name):
+    """Extract only the named production shell, including its failure paths."""
+    workflow = (WORKFLOWS / "source-wheel-qualification.yml").read_text()
+    header = f"      - name: {name}\n"
+    if workflow.count(header) != 1:
+        raise AssertionError(f"expected one {name} step")
+    step = workflow.split(header, 1)[1].split("      - ", 1)[0]
+    return step, textwrap.dedent(step.split("        run: |\n", 1)[1])
+
+
 class AdmissionTests(unittest.TestCase):
     def setUp(self):
         self.identity = dict(run_id="123", source_sha="a" * 40, source_tree="b" * 40,
@@ -99,9 +112,8 @@ class AdmissionTests(unittest.TestCase):
                 with patch.object(admission, "api", side_effect=[self.main_ref, self.run, self.commit, result]):
                     admission.authorize(self.identity, "a" * 40)
 
-    def test_actual_consumer_rerun_guard_and_attempt_wiring(self):
-        workflow = (Path(__file__).resolve().parents[1] / "workflows" /
-                    "python-wheel-qualification.yml").read_text()
+    def test_private_controller_keeps_its_own_subject_guard(self):
+        workflow = (WORKFLOWS / "python-wheel-qualification.yml").read_text()
         # A reusable controller inherits the caller's repository. In a local
         # checkout, recognize only the canonical public or private GitHub origin.
         owner = os.environ.get("GITHUB_REPOSITORY")
@@ -116,24 +128,77 @@ class AdmissionTests(unittest.TestCase):
             )
             self.assertTrue(remote.returncode == 0 and match, "unknown checkout origin; set GITHUB_REPOSITORY to the controller owner")
             owner = match.group(1)
-        if owner == "EffortlessMetrics/ripr-swarm":
-            self.assertNotIn("name: pypi-qualified-wheel-", workflow)
-            self.assertIn('test "${GITHUB_REPOSITORY}" = EffortlessMetrics/ripr-swarm', workflow)
-            self.assertIn('test "${ADMITTED_REQUEST}" = "${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"', workflow)
-            self.assertIn('test "${GITHUB_WORKFLOW_SHA}" = "${ADMITTED_GENERATION}"', workflow)
-            # The Linux repo-policy callable_guard integration test executes
-            # this private subject guard over a real two-parent Git history.
-            return
-        self.assertEqual(owner, admission.REPOSITORY, "unknown wheel controller owner")
-        self.assertIn("      - name: Require full qualification rerun\n", workflow)
-        # Exercise the checked-in shell, rather than a second implementation of
-        # its intended behavior. Match only this named step's literal run block.
-        step = workflow.split("      - name: Require full qualification rerun\n", 1)[1].split("      - ", 1)[0]
+        self.assertIn(owner, ("EffortlessMetrics/ripr-swarm", admission.REPOSITORY), "unknown wheel controller owner")
+        self.assertNotIn("name: pypi-qualified-wheel-", workflow)
+        # The Linux repo-policy callable_guard integration test executes
+        # this private subject guard over a real two-parent Git history.
+        self.assertIn('test "${GITHUB_REPOSITORY}" = EffortlessMetrics/ripr-swarm', workflow)
+        self.assertIn('test "${ADMITTED_REQUEST}" = "${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"', workflow)
+        self.assertIn('test "${GITHUB_WORKFLOW_SHA}" = "${ADMITTED_GENERATION}"', workflow)
+
+    def test_source_dispatch_is_separate_from_swarm_and_pinned_to_the_caller_commit(self):
+        controller = (WORKFLOWS / "python-wheel-qualification.yml").read_text()
+        source = controller.split("\n  source-wheel:\n", 1)[1].split("\n  applicability:\n", 1)[0]
+        guard = (
+            "    if: >-\n"
+            "      github.repository == 'EffortlessMetrics/ripr' &&\n"
+            "      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'"
+        )
+        self.assertIn(guard + " &&\n"
+                      "      !contains(toJSON(inputs), '\"subject_sha\"') &&\n"
+                      "      inputs.candidate_sha == '' && !inputs.mcp_evidence_pair\n", source)
+        self.assertIn("    uses: ./.github/workflows/source-wheel-qualification.yml\n", source)
+        for job in ("applicability", "source-contract", "build-wheel", "consume", "mcp-evidence-pair"):
+            block = controller.split(f"\n  {job}:\n", 1)[1].split("\n    name:", 1)[0]
+            self.assertIn("    if: ${{ github.repository == 'EffortlessMetrics/ripr-swarm' && ", block)
+        producer = (WORKFLOWS / "source-wheel-qualification.yml").read_text()
+        triggers = producer.split("\non:\n", 1)[1].split("\n\n", 1)[0]
+        self.assertEqual(triggers.strip(), "workflow_call:")
+        self.assertIn(guard + "\n", producer)
+        self.assertIn("  CANDIDATE_SHA: ${{ github.sha }}\n", producer)
+        self.assertIn("          ref: ${{ env.CANDIDATE_SHA }}\n", producer)
+        self.assertIn("          toolchain: 1.100.0\n", producer)
+        self.assertIn('              "rustc": os.environ["RUSTC_VERBOSE_VERSION"]', producer)
+        self.assertIn('            "ripr ${RIPR_NATIVE_VERSION} (${CANDIDATE_SHA,,})"', producer)
+        self.assertIn("name: npm-native-wheel-${{ github.run_id }}-${{ github.run_attempt }}", producer)
+        self.assertIn("permissions:\n  contents: read\n", producer)
+        self.assertNotIn(": write", producer)
+        self.assertNotIn("secrets:", producer)
+
+    def test_source_identity_refuses_ambiguous_head_before_reading_metadata(self):
+        _, script = source_step("Bind exact source candidate and native version")
+        sha = "a" * 40
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for command, body in {
+                "git": 'echo "$HEAD_VALUE"\nexit "$HEAD_STATUS"',
+                "cargo": """touch metadata-read
+echo '{"packages":[{"name":"ripr","version":"0.11.0-alpha.3"}]}'""",
+            }.items():
+                path = root / command
+                path.write_text("#!/bin/sh\n" + body + "\n")
+                path.chmod(0o755)
+            env = dict(os.environ, PATH=directory + os.pathsep + os.environ["PATH"],
+                       GITHUB_REPOSITORY=admission.REPOSITORY, CANDIDATE_SHA=sha, GITHUB_SHA=sha,
+                       HEAD_VALUE=sha, HEAD_STATUS="0", GITHUB_ENV=str(root / "env"),
+                       GITHUB_OUTPUT=str(root / "output"))
+            for changes in ({"GITHUB_REPOSITORY": "EffortlessMetrics/ripr-swarm"},
+                            {"GITHUB_SHA": "b" * 40}, {"HEAD_VALUE": "b" * 40},
+                            {"HEAD_STATUS": "9"}, {"CANDIDATE_SHA": ""}, {}):
+                with self.subTest(changes=changes):
+                    result = subprocess.run(["bash", "-euo", "pipefail", "-c", script],
+                                            cwd=root, env={**env, **changes}, capture_output=True, text=True)
+                    self.assertEqual(result.returncode == 0, not changes, result.stderr)
+                    self.assertEqual((root / "metadata-read").exists(), not changes)
+            self.assertEqual((root / "output").read_text(), "native_version=0.11.0-alpha.3\n")
+
+    def test_actual_consumer_rerun_guard_and_attempt_wiring(self):
+        workflow = (WORKFLOWS / "source-wheel-qualification.yml").read_text()
+        step, script = source_step("Require full qualification rerun")
         self.assertIn("qualification_attempt: ${{ github.run_attempt }}", workflow)
         self.assertIn("BUILT_ATTEMPT: ${{ needs.build-wheel.outputs.qualification_attempt }}", step)
         self.assertIn("CURRENT_ATTEMPT: ${{ github.run_attempt }}", step)
         self.assertIn("name: pypi-qualified-wheel-${{ github.run_id }}-${{ github.run_attempt }}", workflow)
-        script = textwrap.dedent(step.split("        run: |\n", 1)[1])
         self.assertTrue(script.strip(), "guard must have executable statements")
         for built, current, allowed in [("1", "1", True), ("2", "2", True),
                                         ("1", "2", False), ("", "2", False),

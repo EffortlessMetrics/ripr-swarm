@@ -549,6 +549,7 @@ fn runnable_with_status(
         .replace("contains(toJSON(inputs), '\"subject_sha\"')", "1 == 0")
         .replace("always()", "1 == 1")
         .replace("!cancelled()", if cancelled { "1 == 0" } else { "1 == 1" })
+        .replace("github.repository", "'EffortlessMetrics/ripr-swarm'")
         .replace("github.event_name", &format!("'{event}'"))
         .replace(
             "inputs.mcp_evidence_pair",
@@ -903,7 +904,7 @@ fn consumers_survive_failed_ancestor_but_require_successful_build() -> TestResul
             "app={app}, build={build}, cancelled={cancelled}"
         );
     }
-    let guard = "    if: ${{ always() && !cancelled() && needs.build-wheel.result == 'success' && needs.source-contract.result == 'success' }}\n";
+    let guard = "    if: ${{ github.repository == 'EffortlessMetrics/ripr-swarm' && always() && !cancelled() && needs.build-wheel.result == 'success' && needs.source-contract.result == 'success' }}\n";
     let removed = WORKFLOW.replace(guard, "");
     assert_ne!(removed, WORKFLOW);
     assert!(!consumer_runnable(

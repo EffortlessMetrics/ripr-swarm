@@ -55,8 +55,20 @@ env:
   PACKAGING_VERSION: "26.3"
 
 jobs:
+  # Keep the source publisher's manual workflow identity. Private subject and
+  # advisory inputs never select bytes for the public wheel.
+  source-wheel:
+    if: >-
+      github.repository == 'EffortlessMetrics/ripr' &&
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+      !contains(toJSON(inputs), '"subject_sha"') &&
+      inputs.candidate_sha == '' && !inputs.mcp_evidence_pair
+    uses: ./.github/workflows/source-wheel-qualification.yml
+    permissions:
+      contents: read
+
   applicability:
-    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.mcp_evidence_pair) }}
+    if: ${{ github.repository == 'EffortlessMetrics/ripr-swarm' && !(github.event_name == 'workflow_dispatch' && inputs.mcp_evidence_pair) }}
     name: workflow policy and wheel applicability
     runs-on: ubuntu-22.04
     timeout-minutes: ${{ contains(toJSON(inputs), '"subject_sha"') && 3 || 10 }}
@@ -154,7 +166,7 @@ jobs:
   # Both producers remain mandatory; consumption waits for both to succeed.
   source-contract:
     needs: applicability
-    if: ${{ always() && !cancelled() && !(github.event_name == 'workflow_dispatch' && inputs.mcp_evidence_pair) && (!contains(toJSON(inputs), '"subject_sha"') || needs.applicability.result == 'success') && (needs.applicability.result != 'success' || needs.applicability.outputs.qualify != 'false') }}
+    if: ${{ github.repository == 'EffortlessMetrics/ripr-swarm' && always() && !cancelled() && !(github.event_name == 'workflow_dispatch' && inputs.mcp_evidence_pair) && (!contains(toJSON(inputs), '"subject_sha"') || needs.applicability.result == 'success') && (needs.applicability.result != 'success' || needs.applicability.outputs.qualify != 'false') }}
     name: Python package source contract
     timeout-minutes: ${{ contains(toJSON(inputs), '"subject_sha"') && 8 || 20 }}
     runs-on: ubuntu-22.04
@@ -255,7 +267,7 @@ jobs:
   build-wheel:
     needs: applicability
     # Only an explicit successful skip proof can avoid qualification.
-    if: ${{ always() && !cancelled() && !(github.event_name == 'workflow_dispatch' && inputs.mcp_evidence_pair) && (!contains(toJSON(inputs), '"subject_sha"') || needs.applicability.result == 'success') && (needs.applicability.result != 'success' || needs.applicability.outputs.qualify != 'false') }}
+    if: ${{ github.repository == 'EffortlessMetrics/ripr-swarm' && always() && !cancelled() && !(github.event_name == 'workflow_dispatch' && inputs.mcp_evidence_pair) && (!contains(toJSON(inputs), '"subject_sha"') || needs.applicability.result == 'success') && (needs.applicability.result != 'success' || needs.applicability.outputs.qualify != 'false') }}
     name: build and inspect Linux x64 wheel
     timeout-minutes: ${{ contains(toJSON(inputs), '"subject_sha"') && 12 || 20 }}
     runs-on: ubuntu-22.04
@@ -665,7 +677,7 @@ jobs:
 
   consume:
     # A successful fallback build is consumable even after failed applicability.
-    if: ${{ always() && !cancelled() && needs.build-wheel.result == 'success' && needs.source-contract.result == 'success' }}
+    if: ${{ github.repository == 'EffortlessMetrics/ripr-swarm' && always() && !cancelled() && needs.build-wheel.result == 'success' && needs.source-contract.result == 'success' }}
     name: clean ${{ matrix.client }} install and useful Python journey
     timeout-minutes: ${{ contains(toJSON(inputs), '"subject_sha"') && 5 || 20 }}
     needs: [build-wheel, source-contract]
@@ -1053,7 +1065,7 @@ jobs:
   # Both release subjects are built sequentially on this existing hosted runner.
   # Runtime data describes this runner; it is never 5700X or release qualification.
   mcp-evidence-pair:
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.mcp_evidence_pair }}
+    if: ${{ github.repository == 'EffortlessMetrics/ripr-swarm' && github.event_name == 'workflow_dispatch' && inputs.mcp_evidence_pair }}
     name: pinned MCP evidence before and after (advisory)
     runs-on: ubuntu-22.04
     timeout-minutes: 60
