@@ -14,8 +14,11 @@
 //! - every other exit of the owner is written out as `Ok(..)` or as an `Err`
 //!   of another variant (or another message), with no `?` and no macro; or
 //! - the variant belongs to an enum of this workspace, the guard is the only
-//!   place that constructs it for the owner, and nothing the owner may call
-//!   leads back to the owner.
+//!   place that constructs it for the owner, and no name the owner's code
+//!   uses leads back to the owner. That search follows names, so it does not
+//!   see an import rename (`use self::check as again`), a function held in a
+//!   `const` or `static` table, or an operator or `Iterator` impl that calls
+//!   the owner.
 //!
 //! The asserted call must also be the owner's: a method of the same name on
 //! another type is another function.

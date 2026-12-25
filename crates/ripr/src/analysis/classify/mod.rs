@@ -138,14 +138,15 @@ pub(in crate::analysis) use builder_override::{
     getter_plainly_reads_key, method_cannot_store, owner_touches_field_only_at, parameter_rebound,
     setter_plainly_writes,
 };
+pub(in crate::analysis) use call_identity::path_qualified_call_types;
 pub(in crate::analysis) use call_identity::{
     CallIdentityMemos, CallTarget, OwnerCallIdentity, SpelledPathIdentities, TestFileRootBinding,
     bare_owner_call_settles_on_owner, bound_free_owner_calls, calls_only_a_module_function,
-    integration_test_root, owner_or_solo_call_identity, path_qualified_call_types,
-    prime_call_identity_shapes, qualified_owner_calls_resolve, shared_owner_call_identity,
-    test_call_settles_on_owner, test_calls_only_a_local_binding,
-    test_calls_only_a_local_value_item, test_calls_only_a_renamed_other_function,
-    test_calls_only_through_local_rival_module, text_calls_owner,
+    integration_test_root, owner_or_solo_call_identity, prime_call_identity_shapes,
+    qualified_owner_calls_resolve, shared_owner_call_identity, test_call_settles_on_owner,
+    test_calls_only_a_local_binding, test_calls_only_a_local_value_item,
+    test_calls_only_a_renamed_other_function, test_calls_only_through_local_rival_module,
+    text_calls_owner,
 };
 pub(in crate::analysis) use caller_loop_selector::withhold_caller_loop_selector_gap;
 pub(in crate::analysis) use compile_time_guard::constrained_by_compile_time_assertion;
