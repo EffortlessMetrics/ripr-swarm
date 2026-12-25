@@ -19309,15 +19309,18 @@ fn check_count_policy(
     // Whitespace-stripped matching (network only) pre-strips each needle
     // once: oddly-spaced imports in a file collapse onto their import
     // needle, while punctuation still separates tokens (the concat!-split
-    // self-exclusion in the pattern tables keeps working).
-    let stripped_patterns: Vec<String> = if strip_whitespace {
-        patterns
-            .iter()
-            .map(|pattern| strip_ascii_whitespace(pattern))
-            .collect()
-    } else {
-        Vec::new()
-    };
+    // self-exclusion in the pattern tables keeps working). A one-word needle
+    // has no valid spaced spelling, so it reads the text as written: stripped
+    // prose such as "each owner now gets one" would otherwise spell a command.
+    let stripped_patterns: Vec<Option<String>> = patterns
+        .iter()
+        .map(|pattern| {
+            let one_word = pattern
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'));
+            (strip_whitespace && !one_word).then(|| strip_ascii_whitespace(pattern))
+        })
+        .collect();
 
     // Two-tier file set: violations are computed over tracked files plus
     // untracked-but-not-ignored files (a new exfiltration surface must not
@@ -19340,20 +19343,16 @@ fn check_count_policy(
             continue;
         }
         let text = read_text_lossy(Path::new(&normalized))?;
-        let stripped_text;
-        let haystack: &str = if strip_whitespace {
-            stripped_text = strip_ascii_whitespace(&text);
-            &stripped_text
+        let stripped_text = if strip_whitespace {
+            strip_ascii_whitespace(&text)
         } else {
-            &text
+            String::new()
         };
-        for (index, pattern) in patterns.iter().enumerate() {
-            let needle: &str = if strip_whitespace {
-                &stripped_patterns[index]
-            } else {
-                pattern
+        for (pattern, stripped) in patterns.iter().zip(&stripped_patterns) {
+            let count = match stripped {
+                Some(needle) => stripped_text.matches(needle.as_str()).count(),
+                None => text.matches(pattern.as_str()).count(),
             };
-            let count = haystack.matches(needle).count();
             if count > 0 {
                 counts.insert((normalized.clone(), pattern.clone()), count);
             }

@@ -30936,6 +30936,40 @@ fn network_policy_rejects_untracked_candidates_but_ignores_gitignored() -> Resul
     })
 }
 
+/// Prose that spells a command only once its spaces are removed is not a
+/// network surface; the command itself still is.
+#[test]
+fn network_policy_reads_one_word_needles_as_written() -> Result<(), String> {
+    with_temp_cwd("network-policy-one-word", |root| {
+        write(&root.join("policy/network_allowlist.txt"), "");
+        write(
+            &root.join("src/prose.rs"),
+            "// Each owner now gets one pick; the arm below gets none.\n",
+        );
+        for args in [
+            &["init", "--quiet"][..],
+            &["add", "policy/network_allowlist.txt", "src/prose.rs"][..],
+        ] {
+            let status = run("git", args)?;
+            if !status.success() {
+                return Err(format!("temporary git {args:?} failed with {status}"));
+            }
+        }
+        check_network_policy()?;
+
+        write(
+            &root.join("src/fetch.sh"),
+            concat!("w", "get https://example.invalid\n"),
+        );
+        let failure = check_network_policy()
+            .err()
+            .ok_or("a real download command must fail the gate")?;
+        assert!(failure.contains("src/fetch.sh"), "{failure}");
+        assert!(!failure.contains("src/prose.rs"), "{failure}");
+        Ok(())
+    })
+}
+
 #[test]
 fn network_policy_counts_whitespace_split_spellings() -> Result<(), String> {
     with_temp_cwd("network-policy-spaced", |root| {
