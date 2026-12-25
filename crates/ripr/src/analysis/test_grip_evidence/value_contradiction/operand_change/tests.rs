@@ -43,7 +43,11 @@ fn hides(forwarders: &[&str], test_body: &str) -> Result<bool, String> {
         &assertion.text,
         OperandFiles {
             helper_ignores_argument: &|name| name == "konst",
-            rebind_a_read_name: &|| rebinds_a_read_name(&source),
+            rebind_a_read_name: &|returned| rebinds_a_read_name(&source, returned),
+            returned_value_change: false,
+            old_owner: None,
+            owner_source: None,
+            owner_file_changed_lines: None,
         },
     ))
 }
@@ -211,14 +215,33 @@ fn a_file_that_gives_a_read_name_another_meaning_is_not_read() {
         "trait Show { fn to_string(self) -> String; }",
         "fn broken(",
     ] {
-        assert!(rebinds_a_read_name(item), "{item}");
+        assert!(rebinds_a_read_name(item, false), "{item}");
         assert!(
-            rebinds_a_read_name(&format!("#[test]\nfn t() {{ {item} }}\n")),
+            rebinds_a_read_name(&format!("#[test]\nfn t() {{ {item} }}\n"), false),
             "{item}"
         );
     }
     assert!(!rebinds_a_read_name(
-        "use std::cmp::min;\nuse core::fmt;\ntype Price = u32;\nstruct Spread { std: f64 }\nimpl Spread { fn std(&self) -> f64 { let std = self.std; std } }\nimpl Clone for Spread { fn clone(&self) -> Self { todo() } }\nfn low(v: Option<u32>) -> u32 { match v { Some(n) => n, None => 0u32 } }\n"
+        "use std::cmp::min;\nuse core::fmt;\ntype Price = u32;\nstruct Spread { std: f64 }\nimpl Spread { fn std(&self) -> f64 { let std = self.std; std } }\nimpl Clone for Spread { fn clone(&self) -> Self { todo() } }\nfn low(v: Option<u32>) -> u32 { match v { Some(n) => n, None => 0u32 } }\n",
+        false
+    ));
+}
+
+#[test]
+fn a_returned_value_also_reads_the_names_it_is_spelled_with() {
+    for item in [
+        "enum Mode { None, Fast }",
+        "use crate::fake::Vec;",
+        "struct String;",
+        "macro_rules! vec { () => {} }",
+        "trait Own { fn to_owned(self) -> u32; }",
+    ] {
+        assert!(rebinds_a_read_name(item, true), "{item}");
+        assert!(!rebinds_a_read_name(item, false), "{item}");
+    }
+    assert!(!rebinds_a_read_name(
+        "use std::{vec::Vec, string::String};\nextern crate alloc;\nuse alloc::vec;\n",
+        true
     ));
 }
 
@@ -248,10 +271,60 @@ fn methods_hold_their_results_to_the_receivers_type() {
     assert_eq!(one("div_euclid", int(-128, "i8"), -1), None);
     // The width of a pointer-sized type is not known here.
     assert_eq!(one("wrapping_sub", int(5, "usize"), 9), None);
+    // It does not matter where every width gives one result.
+    let usize = |value| int(value, "usize");
+    assert_eq!(one("saturating_mul", usize(5), 9), Some(usize(45)));
+    assert_eq!(
+        one("wrapping_add", int(5, "isize"), 9),
+        Some(int(14, "isize"))
+    );
+    assert_eq!(one("saturating_sub", usize(5), 9), Some(usize(0)));
+    assert_eq!(one("checked_sub", usize(5), 9), Some(Operand::Maybe(None)));
+    assert_eq!(one("saturating_mul", usize(4_000_000_000), 9), None);
+    assert_eq!(
+        one(
+            "saturating_sub",
+            int(-2_000_000_000, "isize"),
+            2_000_000_000
+        ),
+        None
+    );
     assert_eq!(method_value("signum", int(5, "u8"), &[]), None);
     assert_eq!(
         method_value("signum", int(-5, "i8"), &[]),
         Some(int(-1, "i8"))
     );
     assert_eq!(integer(5_000_000_000, Some("usize")), None);
+}
+
+/// A file of 2,000 tests asks for the receiver at every assertion, so one owner
+/// in one source is read once, and another owner or source is read anew.
+#[test]
+fn a_receiver_is_read_once_for_an_owner_and_its_source() -> Result<(), String> {
+    use super::receiver::Receiver;
+    use std::rc::Rc;
+    let source = "pub struct Cart { items: u32 }\nimpl Cart {\n    pub fn total(&self) -> u32 { self.items * 2 }\n    pub fn half(&self) -> u32 { self.items / 2 }\n}\npub fn plain(items: u32) -> u32 { items }\n";
+    let facts = crate::analysis::syntax::ra::summarize_file_with_parser(
+        &PathBuf::from("src/lib.rs"),
+        source,
+    )?;
+    let function = |name: &str| {
+        facts
+            .functions
+            .iter()
+            .find(|function| function.name == name)
+            .ok_or_else(|| format!("{name} is indexed"))
+    };
+    let read = |name: &str, source: &str| -> Result<_, String> {
+        Receiver::of(function(name)?, source).ok_or_else(|| format!("{name} has a receiver"))
+    };
+    let first = read("total", source)?;
+    assert!(Rc::ptr_eq(&first, &read("total", source)?));
+    assert!(!Rc::ptr_eq(&first, &read("half", source)?));
+    let longer = format!("{source}\n");
+    let moved = read("half", &longer)?;
+    assert!(Rc::ptr_eq(&moved, &read("half", &longer)?));
+    assert!(Receiver::of(function("plain")?, source).is_none());
+    assert!(!Rc::ptr_eq(&first, &read("total", source)?));
+    Ok(())
 }

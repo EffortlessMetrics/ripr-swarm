@@ -1,0 +1,85 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/old_expression_separating/input
+
+Summary: 2 changed behavior(s) checked: 1 exposed, 1 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 2 of 2 finding(s) unsuppressed (1 base-side evidence, not candidate edit targets)
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 2 changed behavior(s) checked, 2 finding(s)
+
+NOTE ./src/lib.rs:6
+  id: probe:src_lib.rs:call_deletion:92760e30
+
+Changed
+  before: helper(n)
+  expr:   helper(n)
+  source:  base_deleted — base-side evidence, not a candidate edit target (old line 6)
+
+Change type
+  a line that makes a call changed
+  family: call_deletion
+  delta:  effect (changes a side effect)
+  owner:  src/lib.rs::total
+  gap id (for scripts): gap:rust:src/lib.rs:total:call_deletion:call_deletion:helper_n
+
+Static exposure
+  weakly_exposed (note, confidence 0.92)
+
+Evidence
+  - reach yes: Related tests appear to reach total: four
+  - infection yes: Reachable tests can plausibly activate this changed behavior
+  - propagation yes: Changed behavior appears to influence call effect: helper(n)
+  - observation yes: A related test observes a value or effect near the changed behavior
+  - discriminator weak: Discriminator unconfirmed: no assertion text references the changed expression
+  - local flow reaches call effect: helper(n) (line 6)
+  - related test src/lib.rs:14 four uses strong exact value oracle: assert_eq!(total(4), 12); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
+  - source assertion argument value 12 at line 15
+  - source function argument value n = 4 at line 15
+
+Weakness
+  - No strong discriminator was detected
+
+Next step
+  Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/old_expression_separating/input --diff <cwd>/fixtures/old_expression_separating/diff.patch --mode fast probe:src_lib.rs:call_deletion:92760e30
+  ripr context --root <cwd>/fixtures/old_expression_separating/input --diff <cwd>/fixtures/old_expression_separating/diff.patch --mode fast --at probe:src_lib.rs:call_deletion:92760e30
+
+INFO ./src/lib.rs:6
+  id: probe:src_lib.rs:return_value:874b62a0
+
+Changed
+  before: helper(n)
+  after:  n * 3
+
+Change type
+  a returned value changed
+  family: return_value
+  delta:  value (changes a computed value)
+  owner:  src/lib.rs::total
+  gap id (for scripts): gap:rust:src/lib.rs:total:return_value:return_value:n*3
+
+Static exposure
+  exposed (info, confidence 1.00)
+
+Evidence
+  - reach yes: Related tests appear to reach total: four
+  - infection yes: Reachable tests can plausibly activate this changed behavior
+  - propagation yes: Complete propagation witness reaches returned value: n * 3
+  - observation yes: A related test observes a value or effect near the changed behavior
+  - discriminator yes: Strong oracle found: exact value or pattern assertion
+  - local flow reaches returned value: n * 3 (line 6)
+  - related test src/lib.rs:14 four uses strong exact value oracle: assert_eq!(total(4), 12);
+  - source assertion argument value 12 at line 15
+  - source function argument value n = 4 at line 15
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/old_expression_separating/input --diff <cwd>/fixtures/old_expression_separating/diff.patch --mode fast probe:src_lib.rs:return_value:874b62a0
+  ripr context --root <cwd>/fixtures/old_expression_separating/input --diff <cwd>/fixtures/old_expression_separating/diff.patch --mode fast --at probe:src_lib.rs:return_value:874b62a0

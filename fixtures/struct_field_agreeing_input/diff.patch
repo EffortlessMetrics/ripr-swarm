@@ -1,0 +1,12 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -8,7 +8,7 @@ pub struct Version {
+ pub fn bump(major: u64, minor: u64, patch: u64) -> Version {
+     Version {
+         major,
+-        minor: minor * 2,
++        minor: minor + 2,
+         patch,
+     }
+ }

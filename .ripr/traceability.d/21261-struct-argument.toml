@@ -1,0 +1,17 @@
+# A function that takes a struct is run on it (#21261).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/struct_argument_same_value_21261.rs::a_struct_argument_both_versions_agree_on_is_not_credited",
+]
+fixtures = [
+  "fixtures/struct_argument_agreeing",
+  "fixtures/struct_argument_separating",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/struct_argument_agreeing",
+  "fixtures/struct_argument_separating",
+]

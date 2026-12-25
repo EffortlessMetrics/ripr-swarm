@@ -1,0 +1,25 @@
+{
+  "id": "20831-rust-text-exit-shared-by-another-input",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/text_exit_shared_by_another_input",
+  "vector": "asserted_text_equals_the_changed_return_but_the_call_takes_another_exit",
+  "control": "must_stay_weakly_exposed",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -4,7 +4,7 @@ pub struct Counter {
+ 
+ impl Counter {
+     pub fn grow(&mut self) {
+-        self.steps *= 2;
++        self.steps += 2;
+     }
+ }
+ 

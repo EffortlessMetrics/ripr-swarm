@@ -1,0 +1,25 @@
+{
+  "id": "21474-rust-check-cases-agreeing",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/check_cases_agreeing",
+  "vector": "every_call_of_a_check_agrees_with_both_versions",
+  "control": "must_stay_weakly_exposed",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

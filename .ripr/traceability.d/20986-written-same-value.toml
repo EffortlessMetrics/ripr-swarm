@@ -1,0 +1,17 @@
+# A write after which both versions agree (#20986).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/written_same_value_20986.rs::a_write_both_versions_agree_on_is_not_credited",
+]
+fixtures = [
+  "fixtures/write_agreeing_input",
+  "fixtures/write_separating_input",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/write_agreeing_input",
+  "fixtures/write_separating_input",
+]

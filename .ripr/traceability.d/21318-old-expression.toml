@@ -1,0 +1,17 @@
+# An old returned expression that names another function (#21318).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/old_expression_same_value_21318.rs::an_old_expression_with_the_tested_value_is_not_credited",
+]
+fixtures = [
+  "fixtures/old_expression_agreeing",
+  "fixtures/old_expression_separating",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/old_expression_agreeing",
+  "fixtures/old_expression_separating",
+]

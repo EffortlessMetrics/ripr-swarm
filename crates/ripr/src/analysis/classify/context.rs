@@ -132,6 +132,16 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// #19572: no diff line after the probe's field line changed inside the
     /// owner, so the rebuilt old owner's suffix matches the new one.
     pub owner_suffix_unchanged: bool,
+    /// #20831: the related tests have one value on both versions, though
+    /// another input tells the versions apart
+    /// (`test_grip_evidence::tests_agree_on_the_change`). Set for the second
+    /// reading of a finding the first one credits.
+    pub tests_agree: bool,
+    /// #21263, #21272: the change only moves a limit that a condition reads or
+    /// the capacity of a collection, and no related test is shown to notice
+    /// it, so no assertion confirms it (`classify::limit_binding`). Set for
+    /// the second reading of a finding the first one credits.
+    pub change_unseen: bool,
     pub byte_peek_change: Option<super::byte_peek::BytePeekChange>,
     /// #13037: the probe's return sink comes from the bare-name tail rule
     /// ([`super::returns_bare_name_tail`]), and the diff removes lines inside
@@ -203,6 +213,8 @@ impl<'a> ProbeContext<'a> {
             owner_file_changed_lines: None,
             owner_old_body: None,
             owner_suffix_unchanged: false,
+            tests_agree: false,
+            change_unseen: false,
             byte_peek_change: None,
             bare_name_tail_unpaired: false,
             owner_removes_unpaired: false,

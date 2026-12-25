@@ -31,7 +31,8 @@
 //! `Reaches` reading says the syntax carries the value, not that the test
 //! would fail.
 
-use super::super::rust_index::{OracleFact, RustIndex, TestSummary};
+use super::super::rust_index::{FunctionSummary, OracleFact, RustIndex, TestSummary};
+use super::call_identity::test_file_answer;
 use super::reveal::contains_as_whole_word;
 use crate::analysis::extract::{assertion_oracle_text, mask_comments_and_strings};
 use crate::analysis::syntax::parse_clean_source_file_memoized;
@@ -581,6 +582,24 @@ pub(in crate::analysis) fn bool_field_assertion(
     reader.inner(read.expr(), 0) == Sink::Record
 }
 
+/// [`source_may_rebind_owner`] for the indexed file `test_file`.
+pub(in crate::analysis) fn use_may_rebind_owner(
+    test_file: &std::path::Path,
+    owner: &FunctionSummary,
+    index: &RustIndex,
+) -> bool {
+    let question = format!("use may rebind {}", owner.id.0);
+    test_file_answer(index, test_file, &question, |source| {
+        source_may_rebind_owner(
+            source,
+            &owner.name,
+            &owner.file,
+            owner.start_line,
+            test_file,
+        )
+    })
+}
+
 /// #14701: whether a `use` in `source` (the file `test_file`) may bind the
 /// bare name `owner` to a function other than the owner in `owner_file`.
 ///
@@ -595,7 +614,7 @@ pub(in crate::analysis) fn bool_field_assertion(
 /// `src/main.rs`); a rename to the name, an import from a deeper module, and
 /// a glob below the crate root (`use crate::rival::*`) may bind another
 /// function. Source that does not parse refuses.
-pub(in crate::analysis) fn use_may_rebind_owner(
+fn source_may_rebind_owner(
     source: &str,
     owner: &str,
     owner_file: &std::path::Path,
