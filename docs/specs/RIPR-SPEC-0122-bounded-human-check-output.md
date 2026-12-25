@@ -624,7 +624,13 @@ finding. Two equally near seams of that kind whose source spans do not nest
 Concrete match arms use their parser ranges, so a long pattern cannot make
 its sibling arm on the same line appear nested. The stub then follows the
 selected classified entry's inline or integration-file placement. The block is
-printed only when the resolver produces a stub. When it refuses, the block is replaced by one line,
+printed only when the resolver produces a stub. When the repair route for the
+same selected finding refuses because its bound seam is gripped whole
+(`ripr repair` has no gap to start from; #19534 item 1, #10702), no stub
+command is printed for that finding on any check surface, human or JSON: the
+conflicting-evidence advisory and its Next step are the whole follow-up, and
+a stub beside them would offer a test for a gap repair already counts as
+noticed. Hidden rows keep their own stub routes. When it refuses, the block is replaced by one line,
 `No test stub here: <reason>`, naming the producer's refusal. When that
 finding also prints no repair start, one further line follows (#10710):
 `Write this test by hand: <what to call and assert>. ripr has no repair
