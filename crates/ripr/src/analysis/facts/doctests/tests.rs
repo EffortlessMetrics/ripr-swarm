@@ -1272,3 +1272,37 @@ fn a_gate_on_a_declaring_file_or_a_chained_declaration_gates_the_example()
     }
     Ok(())
 }
+
+#[test]
+fn a_cfg_attr_on_a_positive_wasm_gate_applies_nothing_on_a_native_host() {
+    use super::cfg_attr_is_off_on_native_host;
+    for attribute in [
+        "#[cfg_attr(target_family = \"wasm\", wasm_bindgen_test)]",
+        "#[cfg_attr(target_arch = \"wasm32\", wasm_bindgen_test::wasm_bindgen_test)]",
+        "#[cfg_attr(all(target_family = \"wasm\", not(target_os = \"wasi\")), wasm_bindgen_test)]",
+        "#[cfg_attr(any(target_arch = \"wasm32\", target_arch = \"wasm64\"), ignore)]",
+        "#[cfg_attr(target_family = \"wasm\", ignore, should_panic(expected = \"a, b\"))]",
+        "#[ cfg_attr ( target_family = \"wasm\" , wasm_bindgen_test ) ]",
+    ] {
+        assert!(cfg_attr_is_off_on_native_host(attribute), "{attribute}");
+    }
+    for attribute in [
+        // The predicate may hold on a host.
+        "#[cfg_attr(unix, wasm_bindgen_test)]",
+        "#[cfg_attr(test, wasm_bindgen_test)]",
+        "#[cfg_attr(feature = \"wasm\", wasm_bindgen_test)]",
+        "#[cfg_attr(not(target_family = \"wasm\"), should_panic)]",
+        "#[cfg_attr(any(target_family = \"wasm\", unix), ignore)]",
+        "#[cfg_attr(target_os = \"wasi\", ignore)]",
+        "#[cfg_attr(target_family = \"wasmx\", ignore)]",
+        // Not an outer `cfg_attr` with a predicate and an attribute.
+        "#![cfg_attr(target_family = \"wasm\", no_main)]",
+        "#[cfg(target_family = \"wasm\")]",
+        "#[cfg_attr(target_family = \"wasm\")]",
+        "#[cfg_attr]",
+        "#[cfg_attr(target_family = \"wasm\", wasm_bindgen_test",
+        "#[wasm_bindgen_test]",
+    ] {
+        assert!(!cfg_attr_is_off_on_native_host(attribute), "{attribute}");
+    }
+}

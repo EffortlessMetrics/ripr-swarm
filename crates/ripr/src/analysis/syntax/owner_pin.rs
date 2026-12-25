@@ -5195,6 +5195,7 @@ fn owner_pin_assertions_with_matches(
             } else if let Some(attr) = function.attrs().find(|attr| {
                 !(runs_body_unchanged(attr, function.syntax())
                     || default_enabled_gate(attr, default_features)
+                    || applies_nothing_on_native_host(attr, default_features)
                     || matches_context && matches_preserves_assertion_execution(attr, &function))
             }) {
                 // #14028: name the rebinding import, not the attribute itself.
@@ -8614,6 +8615,20 @@ fn default_enabled_gate(attr: &ast::Attr, default_features: Option<&BTreeSet<Str
         &attr.syntax().text().to_string(),
         default_features,
     )
+}
+
+/// An outer `#[cfg_attr(PREDICATE, ..)]` whose predicate is false on every
+/// native host (`#[cfg_attr(target_family = "wasm", wasm_bindgen_test)]`),
+/// in a file whose test target a plain `cargo test` builds for the host
+/// (#17399): rustc drops the attribute there, so the test runs as if it were
+/// not written. Without that build proof, and for any other predicate, the
+/// attribute keeps its refusal.
+fn applies_nothing_on_native_host(
+    attr: &ast::Attr,
+    default_features: Option<&BTreeSet<String>>,
+) -> bool {
+    super::native_host_items::is_native_host_test_build(default_features)
+        && crate::analysis::facts::cfg_attr_is_off_on_native_host(&attr.syntax().text().to_string())
 }
 
 /// Why `item` is not a plain item reachable from the file root under test

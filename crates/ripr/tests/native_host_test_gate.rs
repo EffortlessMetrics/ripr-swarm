@@ -139,3 +139,59 @@ fn a_target_gate_a_native_host_does_not_settle_keeps_the_assertion_uncredited() 
     }
     Ok(())
 }
+
+/// fixedbitset's shape: every test carries
+/// `#[cfg_attr(target_family = "wasm", wasm_bindgen_test)]`. rustc drops the
+/// attribute in a host build, so the test is a plain `#[test]` there.
+#[test]
+fn a_cfg_attr_that_only_a_wasm_build_applies_leaves_the_test_plain() -> Result<(), String> {
+    for attribute in [
+        "#[cfg_attr(target_family = \"wasm\", wasm_bindgen_test)]\n",
+        "#[cfg_attr(target_arch = \"wasm32\", wasm_bindgen_test::wasm_bindgen_test)]\n",
+        "#[cfg_attr(all(target_family = \"wasm\", not(target_os = \"wasi\")), wasm_bindgen_test)]\n",
+        // Whatever the attribute would do, a host build never applies it.
+        "#[cfg_attr(target_family = \"wasm\", ignore)]\n",
+        "#[cfg(target_family = \"wasm\")]\nuse wasm_bindgen_test::*;\n#[cfg_attr(target_family = \"wasm\", wasm_bindgen_test)]\n",
+    ] {
+        assert_eq!(
+            class_with(attribute, None)?,
+            ExposureClass::Exposed,
+            "a native host `cargo test` drops this attribute: {attribute:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_cfg_attr_a_native_host_may_apply_keeps_the_assertion_uncredited() -> Result<(), String> {
+    for attribute in [
+        "#[cfg_attr(unix, wasm_bindgen_test)]\n",
+        "#[cfg_attr(not(target_family = \"wasm\"), should_panic)]\n",
+        "#[cfg_attr(not(target_family = \"wasm\"), ignore)]\n",
+        "#[cfg_attr(any(target_family = \"wasm\", unix), ignore)]\n",
+        "#[cfg_attr(feature = \"browser\", wasm_bindgen_test)]\n",
+        "#[wasm_bindgen_test]\n",
+    ] {
+        assert_ne!(
+            class_with(attribute, None)?,
+            ExposureClass::Exposed,
+            "a native host may apply this attribute: {attribute:?}"
+        );
+    }
+    // A configured build target may be WebAssembly, where the attribute
+    // applies.
+    for config in [
+        "[build]\ntarget = \"wasm32-unknown-unknown\"\n",
+        "include = [\"wasm.toml\"]\n",
+    ] {
+        assert_ne!(
+            class_with(
+                "#[cfg_attr(target_family = \"wasm\", should_panic)]\n",
+                Some(config)
+            )?,
+            ExposureClass::Exposed,
+            "the configured build may not be the host's: {config:?}"
+        );
+    }
+    Ok(())
+}

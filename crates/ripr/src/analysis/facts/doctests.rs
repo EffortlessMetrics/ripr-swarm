@@ -541,6 +541,30 @@ pub(crate) fn cfg_gate_is_off_on_native_host(attribute: &str) -> bool {
             .is_some_and(gate_is_false_on_native_host)
 }
 
+/// Whether the outer `#[cfg_attr(PREDICATE, ..)]` attribute `attribute`
+/// applies nothing on every native host: its predicate is one
+/// [`gate_is_false_on_native_host`] accepts, such as
+/// `#[cfg_attr(target_family = "wasm", wasm_bindgen_test)]`. rustc drops the
+/// whole attribute in a plain `cargo test` that builds for the host, so the
+/// item reads as if it were not written. The caller establishes that build
+/// ([`NATIVE_HOST_TEST_BUILD`]). An inner `#![cfg_attr(..)]`, a plain `cfg`,
+/// a predicate that is not provably false there and unparsable text answer
+/// false.
+pub(crate) fn cfg_attr_is_off_on_native_host(attribute: &str) -> bool {
+    let attribute = attribute.trim();
+    !attribute.starts_with("#!")
+        && attribute_path_and_optional_args(attribute)
+            .filter(|(path, _)| *path == "cfg_attr")
+            .and_then(|(_, args)| args)
+            .and_then(split_top_level_operands)
+            .is_some_and(|operands| {
+                operands.len() >= 2
+                    && operands
+                        .first()
+                        .is_some_and(|predicate| gate_is_false_on_native_host(predicate))
+            })
+}
+
 /// [`gate_is_provably_true`] for a build whose own flag is `ambient`
 /// (`doctest` for a doc example, `test` for a test target). A test target's
 /// `not(..)` of a predicate false on every native host is true when the
