@@ -2613,3 +2613,19 @@ fn a_bool_owner_row_that_separates_the_versions_keeps_the_credit() -> Result<(),
     assert!(!same_value(finding), "{finding:?}");
     Ok(())
 }
+
+#[test]
+fn a_bool_method_reading_a_narrower_field_is_not_read_at_the_parameters_width() -> Result<(), String>
+{
+    // `limit` is a `u8`: `100 + 200` overflows, so the old version panics and
+    // the test notices the edit. At the width of `n` both versions are true.
+    let reads_field = findings_at(
+        "pub struct Meter {\n    pub limit: u8,\n}\n\nimpl Meter {\n    pub fn over(&self, n: i32) -> bool {\n        self.limit > 5 && n > 0\n    }\n}\n",
+        7,
+        "        self.limit + 200 > 5 && n > 0",
+        "use invisible::Meter;\n\n#[test]\nfn holds() {\n    assert_eq!(Meter { limit: 100 }.over(1), true);\n}\n",
+    )?;
+    let finding = return_value(&reads_field)?;
+    assert!(!same_value(finding), "{finding:?}");
+    Ok(())
+}
