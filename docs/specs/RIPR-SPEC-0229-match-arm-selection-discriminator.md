@@ -506,6 +506,9 @@ implies but does not spell out:
   cannot, so it does not). An
   unread proc-macro attribute or custom derive may declare a local `Kind`
   whose associated constant a pattern compares by value (#7692).
+  A `#[test]` function without parameters is a test even when it is named
+  like the owner (`fn sign()` for `Cmp::sign`), so its body's macros and
+  attributes are not the owner's (#20458).
   Alternatively, the owner's file
   may bind that name through exactly one import, a top-level `use` without
   a rename, whose module path (`kinds::Kind` after `mod kinds;`,

@@ -2501,7 +2501,8 @@ impl ArmSelector {
     /// the test's file imports the owner under (`use m::flip as f;`) is a
     /// mention, and so is anything in a file whose imports were not read.
     pub(in crate::analysis) fn mentioned_by(&self, test: &TestSummary) -> bool {
-        if !whole_word_offsets(&mask_comments_and_strings(&test.body), &self.owner).is_empty() {
+        let body = body_without_own_name(test, &self.owner);
+        if !whole_word_offsets(&mask_comments_and_strings(&body), &self.owner).is_empty() {
             return true;
         }
         let Some(test_imports) = &self.test_imports else {
@@ -2534,18 +2535,24 @@ impl ArmSelector {
         if self.tuple_namespace_unverified(test) {
             return None;
         }
-        let masked = mask_comments_and_strings(&test.body);
+        let body = body_without_own_name(test, &self.owner);
+        let masked = mask_comments_and_strings(&body);
         let mentions = whole_word_offsets(&masked, &self.owner);
-        if mentions.is_empty() {
+        // A nested `fn` of the owner's name is what a bare call runs.
+        if mentions.is_empty()
+            || mentions
+                .iter()
+                .any(|offset| masked[..*offset].trim_end().ends_with("fn"))
+        {
             return None;
         }
         let mut inputs = Vec::new();
         let mut selection = ArmSelection::SelectsOther;
-        for line_start in line_starts_of(&test.body, &mentions) {
-            let line_end = test.body[line_start..]
+        for line_start in line_starts_of(&body, &mentions) {
+            let line_end = body[line_start..]
                 .find('\n')
-                .map_or(test.body.len(), |offset| line_start + offset);
-            let line = &test.body[line_start..line_end];
+                .map_or(body.len(), |offset| line_start + offset);
+            let line = &body[line_start..line_end];
             let calls = owner_calls_in(
                 line,
                 &self.owner,
@@ -2583,7 +2590,8 @@ impl ArmSelector {
         if self.tuple_namespace_unverified(test) {
             return false;
         }
-        let masked = mask_comments_and_strings(&test.body);
+        let body = body_without_own_name(test, &self.owner);
+        let masked = mask_comments_and_strings(&body);
         let mentions = whole_word_offsets(&masked, &self.owner);
         if !mentions
             .iter()
@@ -2591,13 +2599,13 @@ impl ArmSelector {
         {
             return false;
         }
-        line_starts_of(&test.body, &mentions)
+        line_starts_of(&body, &mentions)
             .into_iter()
             .any(|line_start| {
-                let line_end = test.body[line_start..]
+                let line_end = body[line_start..]
                     .find('\n')
-                    .map_or(test.body.len(), |offset| line_start + offset);
-                let line = &test.body[line_start..line_end];
+                    .map_or(body.len(), |offset| line_start + offset);
+                let line = &body[line_start..line_end];
                 let calls = owner_calls_in(
                     line,
                     &self.owner,
@@ -3416,14 +3424,8 @@ pub(in crate::analysis) fn may_declare_items_in_owner_scope(source: &str, owner:
 /// owner's match, so they are not read. A macro in expression position
 /// expands to an expression.
 fn may_shadow_in_owner_scope(node: &ra_ap_syntax::SyntaxNode, owner: &str) -> bool {
-    use ra_ap_syntax::{AstNode, ast, ast::HasName};
-    let owner = owner.strip_prefix("r#").unwrap_or(owner);
-    let named_owner = |function: &ast::Fn| {
-        function.name().is_some_and(|name| {
-            let text = name.text();
-            text.strip_prefix("r#").unwrap_or(text) == owner
-        })
-    };
+    use ra_ap_syntax::{AstNode, ast};
+    let named_owner = |function: &ast::Fn| may_be_owner(function, owner);
     if let Some(function) = ast::Fn::cast(node.clone()) {
         return named_owner(&function)
             && function
@@ -3792,20 +3794,36 @@ fn attribute_may_emit_items(attr: &ra_ap_syntax::ast::Attr) -> bool {
 /// match, so they are not read. An import that shadows a builtin makes
 /// every such attribute unread.
 fn owner_attr_may_emit_items(node: &ra_ap_syntax::SyntaxNode, owner: &str, source: &str) -> bool {
-    use ra_ap_syntax::{AstNode, ast, ast::HasName};
+    use ra_ap_syntax::{AstNode, ast};
     let Some(attr) = ast::Attr::cast(node.clone()) else {
         return false;
     };
     if !attribute_may_emit_items(&attr) && !imports_may_shadow_builtins(source, true) {
         return false;
     }
+    node.ancestors()
+        .filter_map(ast::Fn::cast)
+        .any(|function| may_be_owner(&function, owner))
+}
+
+/// Whether `function` is spelled like the production function `owner` and may
+/// be it. A `#[test]` function without parameters is a test of that name
+/// (`fn sign()` for `Cmp::sign`): what its body expands to stays in the test
+/// (#20458).
+fn may_be_owner(function: &ra_ap_syntax::ast::Fn, owner: &str) -> bool {
+    use ra_ap_syntax::{ast::HasAttrs, ast::HasName};
     let owner = owner.strip_prefix("r#").unwrap_or(owner);
-    node.ancestors().filter_map(ast::Fn::cast).any(|function| {
-        function.name().is_some_and(|name| {
-            let text = name.text();
-            text.strip_prefix("r#").unwrap_or(text) == owner
-        })
-    })
+    let named = function.name().is_some_and(|name| {
+        let text = name.text();
+        text.strip_prefix("r#").unwrap_or(text) == owner
+    });
+    named
+        && !(function
+            .attrs()
+            .any(|attr| attr.simple_name().as_deref() == Some("test"))
+            && function
+                .param_list()
+                .is_some_and(|list| list.self_param().is_none() && list.params().next().is_none()))
 }
 
 /// Whether a file may hold items the index never reads: an item-level
@@ -5213,6 +5231,36 @@ fn receiver_may_change(owner: &FunctionSummary) -> bool {
         let suffix = body[offset + "self".len()..].trim_start();
         !(prefix.ends_with("match") && suffix.starts_with('{'))
     })
+}
+
+/// The test's text with its own name blanked in its signature when it is
+/// named like `owner` (#20458): `fn sign()` declares the test and is no use of
+/// `Cmp::sign`, nor does it shadow a method or a `super::` path. A bare call of
+/// that name would run the test itself, which returns nothing to compare.
+/// Offsets are kept. A mention in the body stays a mention.
+pub(super) fn body_without_own_name<'t>(
+    test: &'t TestSummary,
+    owner: &str,
+) -> std::borrow::Cow<'t, str> {
+    let body = test.body.as_str();
+    let borrowed = std::borrow::Cow::Borrowed(body);
+    if test.name != owner {
+        return borrowed;
+    }
+    let masked = mask_comments_and_strings(body);
+    let signature = masked.find('{').map_or("", |open| &masked[..open]);
+    let Some(name) = whole_word_offsets(signature, owner)
+        .into_iter()
+        .find(|offset| signature[..*offset].trim_end().ends_with("fn"))
+    else {
+        return borrowed;
+    };
+    std::borrow::Cow::Owned(format!(
+        "{}{}{}",
+        &body[..name],
+        "_".repeat(owner.len()),
+        &body[name + owner.len()..]
+    ))
 }
 
 /// One direct owner call: `owner(..)`, `Path::owner(..)` or

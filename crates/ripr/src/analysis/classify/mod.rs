@@ -208,6 +208,7 @@ pub(in crate::analysis) use helper_transfer::{
     resolve_chain_without_private_rule, returned_ledger, returned_ledger_caller_is_observed,
     selected_inherent_calls, single_tuple_field_type,
 };
+pub(in crate::analysis) use helper_transfer::owner_is_unique_beside_tests;
 pub(in crate::analysis) use hop_polling::{PolledHops, related_through_polled_hops};
 pub(in crate::analysis) use implicit_call::{
     pre_cap_syntax_only, withhold_destructor_credit, withhold_implicit_call_gap,
