@@ -141,3 +141,32 @@ fn a_new_build_stores_and_hits_beside_an_older_builds_entry() -> Result<(), Stri
     assert_eq!(old_bytes, bytes, "the older entry is left as it was");
     Ok(())
 }
+
+/// #17514: a link at the layer folder must not carry entries outside the cache.
+#[cfg(unix)]
+#[test]
+fn a_layer_linked_outside_the_base_stores_nothing() -> Result<(), String> {
+    let top = std::env::temp_dir().join(format!("ripr-macro-layer-link-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&top);
+    let base = top.join("cache");
+    let outside = top.join("outside");
+    for dir in [&base, &outside] {
+        std::fs::create_dir_all(dir).map_err(|err| err.to_string())?;
+    }
+    std::os::unix::fs::symlink(&outside, base.join(CacheLayer::MacroSiteScans.name()))
+        .map_err(|err| err.to_string())?;
+    let linked = RepoMacroSiteScanCache::at_base(&base).store_new("key", &scan());
+    let escaped = std::fs::read_dir(&outside)
+        .map_err(|err| err.to_string())?
+        .count();
+    let real = RepoMacroSiteScanCache::at_base(&top.join("real")).store_new("key", &scan());
+    std::fs::remove_dir_all(&top).map_err(|err| err.to_string())?;
+    assert!(
+        linked
+            .as_ref()
+            .is_err_and(|err| err.contains("resolves outside")),
+        "{linked:?}"
+    );
+    assert_eq!(escaped, 0);
+    real
+}

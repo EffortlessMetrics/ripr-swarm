@@ -175,6 +175,8 @@ impl RepoMacroSiteScanCache {
             .get_or_init(|| {
                 cache_dir_not_a_directory_reason(&self.base)
                     .or_else(|| cache_base_untrusted_reason(&self.base))
+                    // #17514: a layer directory linked outside the base.
+                    .or_else(|| super::cache_store_dir_escape_reason(&self.base, &self.dir))
             })
             .as_deref()
     }
