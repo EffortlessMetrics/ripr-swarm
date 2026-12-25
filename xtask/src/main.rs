@@ -611,6 +611,15 @@ fn main() {
     // the job too. On Windows a force-terminated xtask then ends its whole tree
     // (cargo test, drivers); best effort and a no-op elsewhere.
     let _ = ripr::process_owner::bind_process_lifetime();
+    if std::env::var_os("RIPR_NATIVE_COMPILER_PROBE").is_some() {
+        if let Err(error) =
+            policy::native_compiler_probe(&std::env::args().skip(1).collect::<Vec<_>>())
+        {
+            eprintln!("xtask: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     driver::bootstrap();
     let command = XtaskCommand::parse(std::env::args().skip(1));
     let result = dispatch::execute(command);
@@ -3282,6 +3291,14 @@ fn workflow_run_xtask_invocation(line: &str) -> Option<WorkflowXtaskInvocation> 
     if line == "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy" {
         return Some(("ci-policy".to_string(), String::new()));
     }
+    if line
+        == "cargo run -p xtask --message-format=json-render-diagnostics -- ci-policy-native gate"
+    {
+        return Some(("ci-policy-native".to_string(), "gate".to_string()));
+    }
+    if line == "target/debug/xtask ci-policy-native ripr" {
+        return Some(("ci-policy-native".to_string(), "ripr".to_string()));
+    }
     if line.contains("|| true") {
         return None;
     }
@@ -3293,7 +3310,7 @@ fn workflow_run_xtask_invocation(line: &str) -> Option<WorkflowXtaskInvocation> 
         .or_else(|| line.strip_prefix("\"$xtask\" "))?;
     let mut tokens = rest.split_whitespace();
     let root = tokens.next()?.trim_matches('"');
-    if root.is_empty() || root.starts_with('$') {
+    if root.is_empty() || root.starts_with('$') || root == "ci-policy-native" {
         return None;
     }
     let subcommand = tokens
@@ -3364,9 +3381,13 @@ fn command_catalog_ci_drift_violations_for_repo(
 /// through precommit still count as CI-enforced. Advisory precommit
 /// invocations never reach the enforced set, so they expand nothing.
 fn expand_precommit_ci_invocations(enforced: &mut BTreeSet<WorkflowXtaskInvocation>) {
-    if !["precommit", "ci-policy"]
+    let native_pair = ["gate", "ripr"]
         .iter()
-        .any(|command| enforced.contains(&(command.to_string(), String::new())))
+        .all(|side| enforced.contains(&("ci-policy-native".to_string(), side.to_string())));
+    if !native_pair
+        && !["precommit", "ci-policy"]
+            .iter()
+            .any(|command| enforced.contains(&(command.to_string(), String::new())))
     {
         return;
     }
@@ -11835,13 +11856,7 @@ pub(crate) fn repo_exposure_latency_report_impl() -> Result<(), String> {
     // `RIPR_REPO_EXPOSURE_LATENCY_BINARY` names an already built `ripr` (for
     // example to run the report against a small fixture root); otherwise the
     // workspace debug binary is built and used.
-    let binary = match std::env::var_os("RIPR_REPO_EXPOSURE_LATENCY_BINARY") {
-        Some(path) => PathBuf::from(path),
-        None => {
-            run("cargo", &["build", "-p", "ripr"])?;
-            ripr_debug_binary()
-        }
-    };
+    let binary = prepare_report_binary(std::env::var_os("RIPR_REPO_EXPOSURE_LATENCY_BINARY"))?;
     write_repo_exposure_latency_report(
         &binary,
         timeout_ms,
@@ -11935,6 +11950,32 @@ fn repo_exposure_latency_timeout_ms() -> u64 {
         .and_then(|value| value.parse::<u64>().ok())
         .filter(|value| *value > 0)
         .unwrap_or(REPO_EXPOSURE_LATENCY_DEFAULT_TIMEOUT_MS)
+}
+
+fn prepare_report_binary(selected: Option<std::ffi::OsString>) -> Result<PathBuf, String> {
+    #[cfg(test)]
+    if let Some(binary) = test_binary::packed_ripr_binary()? {
+        return Ok(binary.into());
+    }
+    if let Some(path) = selected {
+        return Ok(path.into());
+    }
+    run("cargo", &["build", "-p", "ripr"])?;
+    Ok(ripr_debug_binary())
+}
+
+fn run_report_ripr(args: &[String]) -> Result<String, String> {
+    #[cfg(test)]
+    if let Some(binary) = test_binary::packed_ripr_binary()? {
+        let (cargo, cli) = args.split_at_checked(5).ok_or("missing report command")?;
+        if cargo != ["run", "-p", "ripr", "--quiet", "--"]
+            && cargo != ["run", "--quiet", "-p", "ripr", "--"]
+        {
+            return Err("unexpected report command".into());
+        }
+        return run_output_owned(&binary, cli);
+    }
+    run_output_owned("cargo", args)
 }
 
 fn ripr_debug_binary() -> PathBuf {
@@ -13054,7 +13095,7 @@ fn latency_markdown_cell(value: &str) -> String {
 pub(crate) fn agent_seam_packets_report_impl(root: Option<&String>) -> Result<(), String> {
     let root = root.map_or(".", String::as_str);
     let json_args = repo_seam_inventory_command_args_for_root("agent-seam-packets-json", root);
-    let json_output = run_output_owned("cargo", &json_args)?;
+    let json_output = run_report_ripr(&json_args)?;
     write_report("agent-seam-packets.json", &json_output)
 }
 
