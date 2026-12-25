@@ -1915,7 +1915,17 @@ fn macro_binding_sites_in_tree(
                 // are the standard ones the prelude already supplies, so it
                 // cannot rebind a trusted name. Like the standard alias
                 // (#14390), this holds only while the manifest proves the
-                // root is the standard crate; `alloc` has no such proof.
+                // root is the standard crate.
+                //
+                // `#[macro_use] extern crate alloc;` (the `no_std` crate's
+                // `alloc` gate) imports only the macros the `alloc` crate
+                // root exports, which are the standard `vec!` and `format!`.
+                // It asks for the same declaration proof as a plain
+                // `use alloc::vec;` (#15263): no manifest, patch or package
+                // takes the `alloc` name. A renamed `extern crate alloc as
+                // other;` imports the same macros, so the rename does not
+                // matter here; an alias that takes a standard name keeps its
+                // own refusal in `macro_binding_ambiguities`.
                 let standard_extern_crate = attr
                     .syntax()
                     .parent()
@@ -1923,8 +1933,13 @@ fn macro_binding_sites_in_tree(
                     .and_then(|krate| krate.name_ref())
                     .is_some_and(|name| {
                         let name = name.text();
-                        let name = name.trim_start_matches("r#");
-                        matches!(name, "std" | "core") && drop_in_verified(name)
+                        match name.trim_start_matches("r#") {
+                            name @ ("std" | "core") => drop_in_verified(name),
+                            "alloc" => drop_in_verified(
+                                crate::analysis::facts::drop_in::ALLOC_MACRO_IMPORT_ROOT,
+                            ),
+                            _ => false,
+                        }
                     });
                 if standard_extern_crate {
                     continue;

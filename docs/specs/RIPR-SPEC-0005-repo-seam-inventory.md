@@ -506,9 +506,12 @@ crate (`extern crate other as std;`) still refuse.
 
 `#[macro_use] extern crate std;` or `#[macro_use] extern crate core;` (the
 `no_std` crate's `std` feature gate) is not a macro-binding site either: the
-macros it imports are the standard ones the prelude supplies (#17106). The
-same manifest proof applies, so `alloc`, a Cargo-renamed `core` and any other
-crate keep the refusal. A binding site in an integration test, bench or
+macros it imports are the standard ones the prelude supplies (#17106).
+`#[macro_use] extern crate alloc;` (the `no_std` crate's `alloc` gate) is not
+one either: the `alloc` crate root exports only the standard `vec!` and
+`format!`, under the declaration proof a plain `use alloc::vec;` already uses.
+The manifest proof applies to each, so a Cargo-renamed `core` or `alloc`, an
+`alloc` alias that takes a standard name and any other crate keep the refusal. A binding site in an integration test, bench or
 example root that Cargo's automatic discovery makes a crate stays in that
 crate, as a binary root's does: no crate can depend on such a target, so a
 wrapper macro there cannot rebind an assertion macro in the library's tests.

@@ -14867,6 +14867,12 @@ fn a_standard_crate_glob_does_not_rebind_the_standard_assertion_macros() -> Resu
         "#[macro_use]\nextern crate core;\n",
         "#[macro_use(assert_eq)]\nextern crate std;\n",
         "#[macro_use]\nextern crate core as std;\n",
+        // A no_std crate's `alloc` gate (percent-encoding's `src/lib.rs`):
+        // the `alloc` crate root exports only the standard `vec!` and
+        // `format!`, so it cannot rebind an assertion macro either.
+        "#[macro_use]\nextern crate alloc;\n",
+        "#[cfg(feature = \"alloc\")]\n#[macro_use]\nextern crate alloc;\n",
+        "#[macro_use(vec)]\nextern crate alloc;\n",
     ] {
         assert_eq!(refusal_beside(sibling), None, "{sibling}");
     }
@@ -14904,11 +14910,13 @@ fn a_standard_crate_glob_does_not_rebind_the_standard_assertion_macros() -> Resu
         "extern crate other as std;\n",
         // `alloc` has no manifest proof, so its alias stays foreign too.
         "extern crate alloc as std;\n",
-        // `#[macro_use]` on any crate but `std` or `core` keeps its own
-        // refusal whatever the alias names; `alloc` has no manifest proof.
+        // `#[macro_use]` on any crate but `std`, `core` or `alloc` keeps
+        // its own refusal whatever the alias names, and an `alloc` that
+        // takes a standard name is still an alias with no proof.
         "#[macro_use]\nextern crate other as std;\n",
-        "#[macro_use]\nextern crate alloc;\n",
+        "#[macro_use]\nextern crate alloc as std;\n",
         "#[macro_use]\nextern crate stdx;\n",
+        "#[macro_use]\nextern crate alloc_extras;\n",
     ] {
         assert!(rebound(refusal_beside(sibling)), "{sibling}");
     }
@@ -14928,6 +14936,18 @@ fn a_standard_crate_glob_does_not_rebind_the_standard_assertion_macros() -> Resu
     assert!(rebound(refusal_under(
         &renamed,
         "#[macro_use]\nextern crate core;\n"
+    )));
+    // The same for a dependency that takes the `alloc` name.
+    let renamed_alloc = crate::analysis::facts::drop_in::temp_workspace(
+        "owner-pin-std-glob-renamed-alloc",
+        &[(
+            "Cargo.toml",
+            &manifest("alloc = { package = \"fake-alloc\", version = \"1\" }\n"),
+        )],
+    )?;
+    assert!(rebound(refusal_under(
+        &renamed_alloc,
+        "#[macro_use]\nextern crate alloc;\n"
     )));
     let aliased_elsewhere = index(&[
         (LIB, &format!("extern crate other as std;\n{WEIGHT_LIB}")),
