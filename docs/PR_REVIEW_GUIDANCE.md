@@ -34,7 +34,7 @@ target/ripr/review/comments.md
 
 To feed `ripr pr-comments summary`, first write `ripr check --base <base-ref>
 --json` to a file and pass it here as `--check-output`. Without it the summary
-comment says the analysis did not complete, even when it did.
+comment cannot say whether the analysis completed.
 
 The command reads the pull request diff and existing RIPR evidence, then writes
 bounded JSON and Markdown. In the default diff path, review analysis is scoped

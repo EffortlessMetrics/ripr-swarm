@@ -252,12 +252,14 @@ TypeScript (preview analysis) was reported by `ripr check` but gave the gate
 nothing to evaluate: `advisory` in `visible-only` and `pass` in the other three
 modes.
 
-Two Rust cases stayed out of the blocking set in enforcing modes: no test
-reaching the changed function at all (`advisory`, `missing repair_target`,
-because ripr does not propose a target for a first test), and a test that only
-calls it and asserts nothing (`suppressed`, `static_limitation`). Open `gate-decision.md` for the
-exact reason on each candidate. The same applies when a test changed in the pull
-request next to the gap: that candidate stays advisory with the reason stated.
+Two Rust cases stayed out of the blocking set in enforcing modes: a crate with
+no tests at all (`advisory`, `missing repair_target`, because ripr does not
+propose a target for a first test), and a test that only calls the changed
+function and asserts nothing (`suppressed`, `static_limitation`). Once the crate
+has any test module or test file, a gap in a function no test reaches blocks like
+the rest. A gap also stays advisory, with the reason stated, when a test changed
+next to it in the pull request. Open `gate-decision.md` for the exact reason on
+each candidate.
 
 ## When the summary says `blocked`
 
