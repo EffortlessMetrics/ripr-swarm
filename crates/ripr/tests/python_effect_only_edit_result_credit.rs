@@ -1,7 +1,8 @@
 //! #17962: an edit that changes only what a function writes (a `print`, a
 //! stream write, a file write, a call on a passed-in collaborator) cannot
 //! change what it returns, so an exact assertion on the call's result does
-//! not notice it. Each such edit reads `weakly_exposed`, while a test that
+//! not notice it. Nor does a store into a parameter's item or attribute, a
+//! module object or an unused local. Each such edit reads `weakly_exposed`, while a test that
 //! may read the written channel (a capture, a collaborator or path it reads
 //! after the call), or an owner that returns what it wrote, keeps `exposed`. Every case below was checked against real pytest runs on the
 //! old and new source: the weak cases pass on both, the exposed ones fail on
@@ -479,4 +480,316 @@ fn a_builder_that_returns_self_keeps_exposed() -> Result<(), String> {
         "exposed",
     )
     .map(drop)
+}
+
+/// Each `(case, module, old text, new text, test)` row, whose changed line is
+/// the one holding `new text`, reads `classification`.
+fn rows_read_as(
+    rows: &[(&str, &str, &str, &str, &str)],
+    classification: &str,
+) -> Result<(), String> {
+    for (case, old, from, to, test) in rows {
+        if old.matches(from).count() != 1 {
+            return Err(format!("{case}: the edit must name one place"));
+        }
+        let new = old.replacen(from, to, 1);
+        let line = new
+            .lines()
+            .position(|text| text.contains(to))
+            .and_then(|index| u64::try_from(index + 1).ok())
+            .ok_or_else(|| format!("{case}: the edit must be on one line"))?;
+        reads_as(old, &new, test, line, classification)
+            .map_err(|error| format!("{case}: {error}"))?;
+    }
+    Ok(())
+}
+
+const PUT: &str = "def put(d, n):\n    d[\"a\"] = n\n    return n\n";
+const PUT_TEST: &str = "from m import put\n\n\ndef test_p():\n    assert put({}, 3) == 3\n";
+
+#[test]
+fn a_changed_store_into_a_parameter_is_not_credited_through_the_result() -> Result<(), String> {
+    let attribute = "def put(d, n):\n    d.a = n\n    return n\n";
+    rows_read_as(
+        &[
+            ("item", PUT, "] = n", "] = n + 1", PUT_TEST),
+            ("another key", PUT, "[\"a\"]", "[\"b\"]", PUT_TEST),
+            (
+                "constant result",
+                "def put(d, n):\n    d[\"a\"] = n\n    return True\n",
+                "] = n",
+                "] = n + 1",
+                "from m import put\n\n\ndef test_p():\n    assert put({}, 3) is True\n",
+            ),
+            (
+                "length of the container",
+                "def put(d, n):\n    d[\"a\"] = n\n    return len(d)\n",
+                "] = n",
+                "] = n + 1",
+                "from m import put\n\n\ndef test_p():\n    assert put({}, 3) == 1\n",
+            ),
+            (
+                "augmented",
+                "def put(d, n):\n    d[\"a\"] += n\n    return n\n",
+                "+= n",
+                "+= n + 1",
+                "from m import put\n\n\ndef test_p():\n    assert put({\"a\": 0}, 3) == 3\n",
+            ),
+            (
+                "slice",
+                "def put(d, n):\n    d[0:1] = [n]\n    return n\n",
+                "[n]",
+                "[n + 1]",
+                "from m import put\n\n\ndef test_p():\n    assert put([0], 3) == 3\n",
+            ),
+            (
+                "nested item",
+                "def put(d, n):\n    d[\"a\"][\"b\"] = n\n    return n\n",
+                "] = n",
+                "] = n + 1",
+                "from m import put\n\n\ndef test_p():\n    assert put({\"a\": {}}, 3) == 3\n",
+            ),
+            (
+                "attribute",
+                attribute,
+                "= n",
+                "= n + 1",
+                "from m import put\n\n\nclass Obj:\n    pass\n\n\ndef test_p():\n    assert put(Obj(), 3) == 3\n",
+            ),
+            (
+                "a local the test never reads again",
+                PUT,
+                "] = n",
+                "] = n + 1",
+                "from m import put\n\n\ndef test_p():\n    d = {}\n    assert put(d, 3) == 3\n",
+            ),
+            (
+                "the test reads another key",
+                PUT,
+                "] = n",
+                "] = n + 1",
+                "from m import put\n\n\ndef test_p():\n    d = {\"b\": 1}\n    assert put(d, 3) == 3\n    assert d[\"b\"] == 1\n",
+            ),
+            (
+                "the old item is returned",
+                "def put(d, n):\n    seen = d.get(\"a\", 0)\n    d[\"a\"] = seen + 1\n    return seen\n",
+                "seen + 1",
+                "seen + 2",
+                "from m import put\n\n\ndef test_p():\n    assert put({}, 3) == 0\n",
+            ),
+            (
+                "method",
+                "class Store:\n    def put(self, d, n):\n        d[\"a\"] = n\n        return n\n",
+                "] = n",
+                "] = n + 1",
+                "from m import Store\n\n\ndef test_p():\n    store = Store()\n    assert store.put({}, 3) == 3\n",
+            ),
+            (
+                "augmented through a local of the test",
+                "def put(d, n):\n    d[\"a\"] += n\n    return n\n",
+                "+= n",
+                "+= n + 1",
+                "from m import put\n\n\ndef test_p():\n    d = {\"a\": 0}\n    assert put(d, 3) == 3\n",
+            ),
+            (
+                "a plain test class under a star import",
+                "def put(d, n):\n    d.a = n\n    return n\n",
+                "= n",
+                "= n + 1",
+                "from m import *\nfrom m import put\n\n\nclass Obj:\n    pass\n\n\ndef test_p():\n    assert put(Obj(), 3) == 3\n",
+            ),
+        ],
+        "weakly_exposed",
+    )
+}
+
+#[test]
+fn a_changed_store_the_test_can_still_see_keeps_exposed() -> Result<(), String> {
+    rows_read_as(
+        &[
+            (
+                "the test reads the item",
+                PUT,
+                "] = n",
+                "] = n + 1",
+                "from m import put\n\n\ndef test_p():\n    d = {}\n    assert put(d, 3) == 3\n    assert d[\"a\"] == 3\n",
+            ),
+            (
+                "the test reads it under another name",
+                PUT,
+                "] = n",
+                "] = n + 1",
+                "from m import put\n\n\ndef test_p():\n    d = {}\n    view = d\n    assert put(d, 3) == 3\n    assert view[\"a\"] == 3\n",
+            ),
+            (
+                "the owner returns the container",
+                "def put(d, n):\n    d[\"a\"] = n\n    return d\n",
+                "] = n",
+                "] = n + 1",
+                "from m import put\n\n\ndef test_p():\n    assert put({}, 3) == {\"a\": 3}\n",
+            ),
+            (
+                "a second call returns the stored value",
+                "def put(d, n):\n    seen = d.get(\"a\", 0)\n    d[\"a\"] = seen + 1\n    return seen\n",
+                "seen + 1",
+                "seen + 2",
+                "from m import put\n\n\ndef test_p():\n    d = {}\n    assert put(d, 3) == 0\n    assert put(d, 3) == 1\n",
+            ),
+            (
+                "one object under two parameters",
+                "def put(d, n, e):\n    d[\"a\"] = n\n    return e[\"a\"]\n",
+                "] = n",
+                "] = n + 1",
+                "from m import put\n\n\ndef test_p():\n    d = {}\n    assert put(d, 3, d) == 3\n",
+            ),
+            (
+                "only the new value raises",
+                PUT,
+                "] = n",
+                "] = n + 1",
+                "from m import put\n\n\ndef test_p():\n    assert put({}, \"x\") == \"x\"\n",
+            ),
+            (
+                "a setter rejects the new value",
+                "def put(d, n):\n    d.a = n\n    return n\n",
+                "= n",
+                "= n + 1",
+                "from m import put\n\n\nclass Obj:\n    @property\n    def a(self):\n        return 1\n\n    @a.setter\n    def a(self, value):\n        if value > 3:\n            raise ValueError(value)\n\n\ndef test_p():\n    assert put(Obj(), 3) == 3\n",
+            ),
+            (
+                "an in-place addition through a local alias",
+                "def put(d, n):\n    x = d\n    x += n\n    return d\n",
+                "+= n",
+                "+= n + 1",
+                "from m import put\n\n\nclass Tally:\n    def __init__(self):\n        self.seen = []\n\n    def __iadd__(self, other):\n        self.seen.append(other)\n        return self\n\n\ndef test_p():\n    tally = Tally()\n    assert put(tally, 3).seen == [3]\n",
+            ),
+            (
+                "an in-place addition to the parameter",
+                "def put(d, n):\n    d += n\n    return n\n",
+                "+= n",
+                "+= n + 1",
+                "from m import put\n\n\nclass Tally:\n    def __init__(self):\n        self.seen = []\n\n    def __iadd__(self, other):\n        self.seen.append(other)\n        return self\n\n\ndef test_p():\n    tally = Tally()\n    assert put(tally, 3) == 3\n    assert tally.seen == [3]\n",
+            ),
+            (
+                "an in-place addition to a held object",
+                "def put(d, n):\n    d[\"a\"] += n\n    return n\n",
+                "+= n",
+                "+= n + 1",
+                "from m import put\n\n\nclass Tally:\n    def __init__(self):\n        self.seen = []\n\n    def __iadd__(self, other):\n        self.seen.append(other)\n        return self\n\n\ndef test_p():\n    tally = Tally()\n    assert put({\"a\": tally}, 3) == 3\n    assert tally.seen == [3]\n",
+            ),
+            (
+                "an in-place addition to a list item",
+                "def put(d, n):\n    d[0] += n\n    return n\n",
+                "+= n",
+                "+= n + 1",
+                "from m import put\n\n\nclass Tally:\n    def __init__(self):\n        self.seen = []\n\n    def __iadd__(self, other):\n        self.seen.append(other)\n        return self\n\n\ndef test_p():\n    tally = Tally()\n    assert put([tally], 3) == 3\n    assert tally.seen == [3]\n",
+            ),
+            (
+                "a same-file helper reads the item",
+                PUT,
+                "] = n",
+                "] = n + 1",
+                "from m import put\n\n\ndef check(n):\n    d = {}\n    assert put(d, n) == n\n    assert d[\"a\"] == n\n\n\ndef test_p():\n    check(3)\n    assert put({}, 3) == 3\n",
+            ),
+            (
+                "an inherited setter under a star import",
+                "def put(d, n):\n    d.a = n\n    return n\n",
+                "= n",
+                "= n + 1",
+                "from m import *\nfrom m import put\n\n\nclass Base:\n    @property\n    def a(self):\n        return 1\n\n    @a.setter\n    def a(self, value):\n        if value > 3:\n            raise ValueError(value)\n\n\nclass Obj(Base):\n    pass\n\n\ndef test_p():\n    assert put(Obj(), 3) == 3\n",
+            ),
+            (
+                "a builtin that rejects the new value",
+                "def put(d, n):\n    d[0] = n\n    return n\n",
+                "= n",
+                "= n + 1",
+                "from m import *\nfrom m import put\n\n\ndef test_p():\n    assert put(bytearray(3), 255) == 255\n",
+            ),
+        ],
+        "exposed",
+    )
+}
+
+const LOGGED: &str = "LOG = {}\n\n\ndef put(n):\n    LOG[\"a\"] = n\n    return n\n";
+
+#[test]
+fn a_changed_module_store_or_unused_local_is_not_credited_through_the_result() -> Result<(), String>
+{
+    let test = "from m import put\n\n\ndef test_p():\n    assert put(3) == 3\n";
+    rows_read_as(
+        &[
+            ("module dict", LOGGED, "] = n", "] = n + 1", test),
+            (
+                "global name",
+                "LAST = None\n\n\ndef put(n):\n    global LAST\n    LAST = n * 3\n    return n\n",
+                "n * 3",
+                "n * 4",
+                test,
+            ),
+            (
+                "unused local",
+                "def put(n):\n    debug = n\n    return n\n",
+                "debug = n",
+                "debug = n + 1",
+                test,
+            ),
+        ],
+        "weakly_exposed",
+    )
+}
+
+#[test]
+fn a_changed_module_store_or_local_that_is_read_keeps_exposed() -> Result<(), String> {
+    rows_read_as(
+        &[
+            (
+                "the test reads the module dict",
+                LOGGED,
+                "] = n",
+                "] = n + 1",
+                "import m\nfrom m import put\n\n\ndef test_p():\n    assert put(3) == 3\n    assert m.LOG[\"a\"] == 3\n",
+            ),
+            (
+                "a fixture reads the module dict",
+                LOGGED,
+                "] = n",
+                "] = n + 1",
+                "import pytest\n\nimport m\nfrom m import put\n\n\n@pytest.fixture(autouse=True)\ndef logged():\n    yield\n    assert m.LOG[\"a\"] == 3\n\n\ndef test_p():\n    assert put(3) == 3\n",
+            ),
+            (
+                "a helper reads the module dict",
+                "LOG = {}\n\n\ndef last():\n    return LOG[\"a\"]\n\n\ndef put(n):\n    LOG[\"a\"] = n\n    return n\n",
+                "] = n",
+                "] = n + 1",
+                "from m import last, put\n\n\ndef test_p():\n    assert put(3) == 3\n    assert last() == 3\n",
+            ),
+            (
+                "the local is returned",
+                "def put(n):\n    debug = n\n    return debug\n",
+                "debug = n",
+                "debug = n + 1",
+                "from m import put\n\n\ndef test_p():\n    assert put(3) == 3\n",
+            ),
+        ],
+        "exposed",
+    )
+}
+
+#[test]
+fn the_missing_check_names_the_stored_slot() -> Result<(), String> {
+    let finding = reads_as(
+        PUT,
+        &PUT.replace("] = n", "] = n + 1"),
+        PUT_TEST,
+        2,
+        "weakly_exposed",
+    )?;
+    let missing = finding
+        .get("missing")
+        .map(ToString::to_string)
+        .unwrap_or_default();
+    if !missing.contains("Add an assertion that reads `d[\\\"a\\\"]` after the call") {
+        return Err(format!("the missing check names the slot: {finding}"));
+    }
+    Ok(())
 }
