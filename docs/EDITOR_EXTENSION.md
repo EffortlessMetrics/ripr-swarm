@@ -444,7 +444,8 @@ authority.
 When a current repair is available, the command offers the same actions exposed
 on the diagnostic: copy the first repair packet, copy the gap repair packet,
 open the best related test, copy the verify command, copy the receipt command,
-or copy a static-limit note. When the server lists the start (or the repair
+or copy a static-limit note. For an enabled repair start it runs the before
+phase instead of only copying the command. When the server lists the start (or the repair
 packet) disabled, the command shows the server's reason instead. For example,
 while the production change is uncommitted it names the commit step to run
 first (#13636). With `ripr.diagnosticProfile` set to `full` and spot
@@ -503,7 +504,7 @@ actions:
 - `Write targeted test: copy brief`: copies a plain-language work order for
   adding one focused test from the same seam packet guidance.
 - `Start repair: copy repair command`: copies
-  `ripr agent repair --root <workspace> --seam-id <id> --phase before` through
+  `ripr agent repair --root <workspace-root> --seam-id <id> --phase before` through
   `ripr.copyAgentRepairCommand`, the start of a retained repair attempt for
   the selected seam. It leads the agent-loop actions.
 - `Agent handoff: copy packet command`: copies the `ripr agent packet` command
@@ -545,24 +546,26 @@ a concrete assertion suggestion, and `Write targeted test: open best related
 test` is shown only when the current analysis snapshot can resolve a related
 test location. Refresh remains available even when no diagnostic is selected.
 
-The agent-loop copy commands bind `--root`, and any `>` target, to the open
-workspace's absolute path, shell-quoted when needed, so they work from any
-directory. The `--before`, `--after`, `--verify-json` and `--out` artifact
-arguments stay relative to that root and use the `target/ripr/pilot` and
-`target/ripr/agent` paths. Create those directories before running a command
-that redirects into them.
+The agent-loop copy commands name the selected workspace root. They use
+`--root <workspace-root>` (the absolute path, shell-quoted when it needs it)
+instead of the portable `--root .`, and a stdout redirect is anchored under
+that root, so a pasted command reads and writes the open workspace from any
+terminal directory. The server process directory is never used as the root.
+Relative `--before`, `--after` and `--verify-json` paths are resolved
+under `--root`; they are the same `target/ripr/pilot` and `target/ripr/agent`
+artifact paths the operator cockpit and generated CI workflow use. If
+a diagnostic is stale and its `seam_id` no longer maps to the current analysis
+snapshot, the LSP does not emit agent-loop copy actions; refresh analysis first.
 
-To run the copied chain by hand, you also need a before snapshot. Before editing
-the test, run the copied after-snapshot command with the output file changed to
-`target/ripr/pilot/repo-exposure.json`. Both snapshots must be taken with the
-same `--base`; `agent verify` rejects snapshots with different bases as
-incomparable, including a `ripr pilot` snapshot compared with a `--base`
-snapshot. The repair start (`ripr agent repair ... --phase before`, then
-`ripr continue`) takes both snapshots itself.
-
-If a diagnostic is stale and its `seam_id` no longer maps to the current
-analysis snapshot, the LSP does not emit agent-loop copy actions; refresh
-analysis first.
+Create `target/ripr/pilot` and `target/ripr/agent` before running a command that
+redirects into them. To run the copied chain by hand, you also need a before
+snapshot. Before editing the test, run the copied after-snapshot command with
+the output file changed to `target/ripr/pilot/repo-exposure.json` under the
+workspace root. Both snapshots must be taken with the same `--base`; `agent
+verify` rejects snapshots with different bases as incomparable, including a
+`ripr pilot` snapshot compared with a `--base` snapshot. The repair start
+(`ripr agent repair ... --phase before`, then `ripr continue`) takes both
+snapshots itself.
 
 ### Gap Cockpit Actions
 
@@ -576,9 +579,8 @@ Gap cockpit actions remain conditional:
 
 - `Write targeted test: open best related test` appears only for a
   workspace-local related test in the current language.
-- `ripr: Start Current Repair` works only from the actions already produced for
-  the current or nearest gap diagnostic; for an enabled repair start it runs the
-  before phase instead of only copying the command.
+- `ripr: Start Current Repair` only dispatches to the repair actions already
+  produced for the current or nearest gap diagnostic.
 - `Inspect Test Gap - Copy Context` and repair-packet actions appear only when
   gap identity and repair route exist.
 - `Write targeted test: copy brief` appears only when there is enough evidence
@@ -846,13 +848,20 @@ Recommended next move: Add an exact-value assertion for the equality boundary.
 - assertion shape: assert_eq!(discounted_total(/* boundary input where subtotal >= DISCOUNT_THRESHOLD */), /* expected */)
   (replace each /* ... */ comment with a real value from your test before using it; the expected value is what the changed code produces now)
 
+## First useful action
+- status: `actionable`
+- action: `write_focused_test`
+- title: Add equality-boundary discriminator test
+- target: `tests/pricing.rs`
+- verify: `ripr agent verify --root <root> --json`
+- receipt: `ripr agent receipt --root <root> --json`
+
 ## Handoff, verify, and receipt commands
-- repair (start here): `ripr agent repair --root /path/to/repo --seam-id <seam-id> --phase before`
-- packet: `ripr agent packet --root /path/to/repo --seam-id <seam-id> --json > /path/to/repo/target/ripr/agent/agent-packet.json`
-- brief: `ripr agent brief --root /path/to/repo --seam-id <seam-id> --json > /path/to/repo/target/ripr/agent/agent-brief.json`
-- after snapshot: `ripr check --root /path/to/repo --base <base-ref> --mode <mode> --format repo-exposure-json > /path/to/repo/target/ripr/pilot/after.repo-exposure.json`
-- verify: `ripr agent verify --root /path/to/repo --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json --json > /path/to/repo/target/ripr/agent/agent-verify.json`
-- receipt: `ripr agent receipt --root /path/to/repo --verify-json target/ripr/agent/agent-verify.json --seam-id <seam-id> --json --out target/ripr/agent/agent-receipt.json`
+- packet: `ripr agent packet --root <root> --seam-id <seam-id> --json > <root>/target/ripr/agent/agent-packet.json`
+- brief: `ripr agent brief --root <root> --seam-id <seam-id> --json > <root>/target/ripr/agent/agent-brief.json`
+- after snapshot: `ripr check --root <root> --base <base-ref> --mode <mode> --format repo-exposure-json > <root>/target/ripr/pilot/after.repo-exposure.json`
+- verify: `ripr agent verify --root <root> --before target/ripr/pilot/repo-exposure.json --after target/ripr/pilot/after.repo-exposure.json --json > <root>/target/ripr/agent/agent-verify.json`
+- receipt: `ripr agent receipt --root <root> --verify-json target/ripr/agent/agent-verify.json --seam-id <seam-id> --json --out target/ripr/agent/agent-receipt.json`
 
 ## Limits
 - Static evidence only; this hover does not run mutation testing or prove runtime adequacy.
@@ -864,8 +873,10 @@ Add an exact-value assertion for the equality boundary.
 
 The block above is abridged: the hover also has `changed behavior`, `How well
 tests check this`, `Evidence`, `Observed values`, `Missing value or check`,
-`Related tests` and `Repair card` sections, and some evidence lines. While source files are
-uncommitted, the repair line is replaced by the commit command to run first.
+`Related tests` and `Repair card` sections, and some evidence lines. The command
+list starts with a `repair (start here)` line that runs `ripr agent repair ...
+--phase before`; while source files are uncommitted, it is replaced by the
+commit command to run first.
 
 The first-useful-action block appears only when
 `target/ripr/reports/first-useful-action.json` exists, matches the current
