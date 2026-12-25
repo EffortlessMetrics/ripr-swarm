@@ -107,9 +107,9 @@ The default contract is:
   the order `python`, then `typescript`. A root that is a recognized Python
   project gains nothing from it. Hidden, `docs`/`doc`, dependency (including
   `fixtures`), virtualenv, cache and build-output directories do not count, nor
-  do generated files, `.d.ts` declarations, JavaScript/TypeScript tool config
-  files and root `scripts/`, the root `setup.py` and `noxfile.py`, or
-  `typing_tests`. Perl is never added, and the walk stops after 50,000
+  do generated files, `.d.ts` declarations, Python files under `typing_tests`,
+  or (JavaScript/TypeScript only) tool config files and files under the root
+  `scripts/`. Perl is never added, and the walk stops after 50,000
   directory entries. A repository with Rust is unaffected, and `["rust"]`
   stays when nothing is detected or found. No-config detection is unchanged.
 - `ripr init --agents` writes language-appropriate agent instructions. The

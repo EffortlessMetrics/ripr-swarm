@@ -159,6 +159,24 @@ fn init_enables_both_languages_in_a_mixed_rust_free_layout() -> Result<(), Strin
     Ok(())
 }
 
+// Deliberate: doctor's looser scan already lists Python here and `ripr check` then reports edits to that script.
+#[cfg(all(feature = "lang-python", feature = "lang-typescript"))]
+#[test]
+fn init_deliberately_enables_python_for_a_stray_script_beside_javascript() -> Result<(), String> {
+    let dir = committed_repo(
+        "js-with-script",
+        &[
+            ("web/a.js", "export const a = (x) => x;\n"),
+            ("tools/gen.py", "print(1)\n"),
+        ],
+    )?;
+    assert_eq!(
+        init_enabled_line(&dir.0)?,
+        "enabled = [\"python\", \"typescript\"]"
+    );
+    Ok(())
+}
+
 #[cfg(feature = "lang-typescript")]
 #[test]
 fn init_enables_typescript_for_a_manifest_less_javascript_repository() -> Result<(), String> {
@@ -216,6 +234,8 @@ fn init_keeps_rust_when_no_rust_free_preview_source_is_present() -> Result<(), S
             "docs-and-dependencies-only",
             &[
                 ("docs/conf.py", "project = 'x'\n"),
+                ("doc/gen.py", "print(1)\n"),
+                ("typing_tests/x.py", "x = 1\n"),
                 (".tools/gen.py", "print(1)\n"),
                 ("lib/env/dep.py", "x = 1\n"),
                 ("third/vendor/dep.py", "x = 1\n"),

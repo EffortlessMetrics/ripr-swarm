@@ -104,7 +104,8 @@ impl AgentLanguages {
     /// The marker scan is shallow. When it finds no Rust and `enabled` does
     /// not name `rust`, the enabled preview languages count as found too, so a
     /// repository `ripr init` enabled from its deeper source (#20301) is not
-    /// given the Rust instructions.
+    /// given the Rust instructions. This trusts the written config: every
+    /// enabled preview language is added, with no check that its source exists.
     pub(super) fn detect(root: &Path, enabled: &[LanguageId]) -> Self {
         let outcome = crate::config::language_detection::detect_languages_with_outcome(root);
         let mut found = outcome.languages;

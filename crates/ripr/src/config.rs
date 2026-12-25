@@ -929,10 +929,9 @@ const INIT_CENSUS_ENTRY_CAP: usize = 50_000;
 ///
 /// These do not count: hidden, `docs`/`doc`, dependency (including
 /// `fixtures`), virtualenv, cache and build-output directories; generated
-/// files; TypeScript declarations (`.d.ts`); JavaScript and TypeScript tool
-/// config files and files under the root `scripts/` directory; the
-/// repository-root Python build scripts (`setup.py`, `noxfile.py`) and files
-/// under `typing_tests`.
+/// files; TypeScript declarations (`.d.ts`); Python files under
+/// `typing_tests`; and, for JavaScript and TypeScript only, tool config files
+/// and files under the root `scripts/` directory.
 fn init_census_preview_languages(root: &Path) -> Vec<LanguageId> {
     // A recognized Python project keeps the marker reading, so a build without
     // `lang-python` does not enable TypeScript for its static assets.

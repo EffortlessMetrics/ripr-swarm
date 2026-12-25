@@ -5,6 +5,7 @@ tests = [
   "crates/ripr/tests/init_preview_only_languages.rs::init_enables_python_in_a_marker_less_layout_and_check_analyzes_it",
   "crates/ripr/tests/init_preview_only_languages.rs::init_agents_writes_python_instructions_for_two_deep_python",
   "crates/ripr/tests/init_preview_only_languages.rs::init_enables_both_languages_in_a_mixed_rust_free_layout",
+  "crates/ripr/tests/init_preview_only_languages.rs::init_deliberately_enables_python_for_a_stray_script_beside_javascript",
   "crates/ripr/tests/init_preview_only_languages.rs::init_enables_typescript_for_a_manifest_less_javascript_repository",
   "crates/ripr/tests/init_preview_only_languages.rs::init_keeps_rust_when_no_rust_free_preview_source_is_present",
 ]

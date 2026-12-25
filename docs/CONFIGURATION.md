@@ -250,8 +250,8 @@ the project markers miss (for example `mypkg/price.py` with no
 `pyproject.toml`); a root with Python project markers gains nothing this way.
 Hidden, `docs`/`doc`, dependency (including `fixtures`), virtualenv, cache and
 build-output directories do not count, nor do generated files, `.d.ts`
-declarations, JavaScript/TypeScript tool config files and root `scripts/`, the
-root `setup.py` and `noxfile.py`, or `typing_tests`. `ripr doctor` uses a looser
+declarations, Python files under `typing_tests`, or (JavaScript/TypeScript only)
+tool config files and files under the root `scripts/`. `ripr doctor` uses a looser
 check (a bare `package.json`, `.d.ts` files, or JavaScript also count), so it
 can still suggest TypeScript after `init`; enable it by hand if that fits.
 Review the list before committing. With `--ci github`, `ripr init` also writes
