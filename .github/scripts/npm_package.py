@@ -298,15 +298,15 @@ def select_artifacts(listing, wanted, run_info):
 
 
 def prepare_native_input(source, run_id, attempt):
-    """Qualification may run on a PR; release admission still requires main."""
+    """Accept the native wheel only from a qualification dispatched on main."""
     require(all(isinstance(v, str) and re.fullmatch(r"[1-9][0-9]*", v) for v in (run_id, attempt)), "qualification run/attempt required")
     run_info = github_api(f"actions/runs/{run_id}")
     require(type(run_info.get("id")) is int and run_info["id"] == int(run_id) and
             type(run_info.get("run_attempt")) is int and run_info["run_attempt"] == int(attempt), "native preparation attempt mismatch")
     require(run_info.get("head_sha") == source["sha"] and run_info.get("path") == QUALIFIER,
             "native preparation source/workflow mismatch")
-    require(run_info.get("event") == "pull_request" or
-            (run_info.get("event") == "workflow_dispatch" and run_info.get("head_branch") == "main"), "unsupported qualification event")
+    require(run_info.get("event") == "workflow_dispatch" and run_info.get("head_branch") == "main",
+            "unsupported qualification event")
     for key in ("repository", "head_repository"):
         value = run_info.get(key)
         require(isinstance(value, dict) and value.get("full_name") == REPOSITORY and

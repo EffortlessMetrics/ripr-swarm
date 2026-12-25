@@ -202,19 +202,33 @@ class NpmNativeEvidenceTests(unittest.TestCase):
                 self.assertRaisesRegex(ValueError, "oversized artifact entry"):
             PACKAGE.read_qualification_zip(data, "sha256:" + PACKAGE.digest(data), package_member=wheel)
 
+    def test_qualification_zip_bounds_total_even_when_each_entry_fits(self):
+        wheel = "wheelhouse/" + PACKAGE.source_contract()["wheel_filename"]
+        out = io.BytesIO()
+        # Both members fit their own limits. Together they exceed 60 MB by one byte.
+        with zipfile.ZipFile(out, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as archive:
+            archive.writestr(wheel, bytes(30_000_001))
+            archive.writestr("receipt.json", bytes(30_000_000))
+        data = out.getvalue()
+        self.assertLess(len(data), PACKAGE.MAX_ARTIFACT_BYTES)
+        with self.assertRaisesRegex(ValueError, "oversized artifact content"):
+            PACKAGE.read_qualification_zip(data, "sha256:" + PACKAGE.digest(data), package_member=wheel)
+
     def test_native_preparation_requires_same_run_completed_python_consumers_and_exact_zip(self):
         source, files, artifact = native_evidence_fixture()
         data = zip_bytes(files)
         authority = NpmReleaseAdmissionTests()
         authority.setUp()
-        run_info = dict(authority.run, event="pull_request", head_branch="rehearsal", status="in_progress", conclusion=None)
+        run_info = dict(authority.run, status="in_progress", conclusion=None)
         row = dict(artifact, expired=False, workflow_run=dict(id=123, head_sha=source["sha"], repository_id=88, head_repository_id=88))
         listing = {"total_count": 1, "artifacts": [row]}
-        for control in ("valid", "stale-attempt", "wrong-source", "foreign-repo", "missing-pip",
+        for control in ("valid", "pull-request", "other-branch", "stale-attempt", "wrong-source", "foreign-repo", "missing-pip",
                         "skipped-uv", "duplicate-build", "wrong-zip", "wrong-size",
                         "missing-jobs", "null-jobs", "invalid-job", "missing-artifacts", "null-artifacts", "invalid-artifact"):
             run = copy.deepcopy(run_info); jobs = copy.deepcopy(authority.jobs); selected = copy.deepcopy(listing)
             archive = data
+            if control == "pull-request": run["event"] = "pull_request"
+            if control == "other-branch": run["head_branch"] = "rehearsal"
             if control == "stale-attempt": run["run_attempt"] = 1
             if control == "wrong-source": run["head_sha"] = "e" * 40
             if control == "foreign-repo": run["head_repository"]["full_name"] = "foreign/ripr"
