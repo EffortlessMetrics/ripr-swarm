@@ -1,0 +1,2 @@
+crates/ripr/tests/suppression_warning_pointer.rs|Command::new|1|cli-tests|Runs the built ripr binary (CARGO_BIN_EXE_ripr) as `check` on a checked-in fixture with a scratch suppression policy file, once per output format, to pin the stderr warning pointer. No shell, network, or repository mutation; bounded by `.output()`.
+crates/ripr/tests/suppression_warning_pointer.rs|use std::process::Command|1|cli-tests|Import for the exact-binary spawn site described above.
