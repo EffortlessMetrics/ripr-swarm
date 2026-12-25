@@ -2975,6 +2975,11 @@ fn triage_rank<'a>(
     } else {
         class_rank
     };
+    // #20297: inside one class, a finding with a next step comes first.
+    // `LIMIT = 5` above a changed function led it by line number alone,
+    // although no test can call the constant and ripr had nothing to suggest
+    // for it. The repair tier above keeps the plain class rank.
+    let class_rank = 2 * class_rank + u8::from(finding.recommended_next_step.is_none());
     let role_rank = file_role_rank(finding, root, context);
     // #9346 (same-behavior): an unknown production probe shadowed by a
     // decisive production verdict covering the same changed behavior
