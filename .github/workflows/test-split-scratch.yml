@@ -1,11 +1,11 @@
 name: Scratch test split 20418
 on:
   push:
-    branches: [claude/scratch-test-split-20418]
+    branches: [claude/scratch-test-split-21451]
 permissions:
   contents: read
 concurrency:
-  group: scratch-test-split-20418
+  group: scratch-test-split-21451
   cancel-in-progress: true
 jobs:
   part:
@@ -21,10 +21,10 @@ jobs:
           - name: lib
             select: --workspace --exclude xtask --lib
           - name: suites-1
-            select: --workspace --exclude xtask --bins --examples --test *
+            select: SUITES
             partition: --partition hash:1/2
           - name: suites-2
-            select: --workspace --exclude xtask --bins --examples --test *
+            select: SUITES
             partition: --partition hash:2/2
           - name: xtask
             select: -p xtask
@@ -93,11 +93,21 @@ jobs:
           fi
           free -m
 
+      # `--test *` also selects the `test = false` members of the grouped
+      # suites, so each of their tests ran twice. Name the targets instead.
+      - name: Select
+        if: matrix.perl != 'yes'
+        env:
+          SELECT: ${{ matrix.select }}
+        run: |
+          if [ "$SELECT" = SUITES ]; then
+            SELECT="--workspace --exclude xtask --bins $(cargo metadata --locked --no-deps --format-version 1 | jq -r '[.packages[] | select(.name != "xtask") | .targets[] | select(.test and (.kind | index("test"))) | "--test " + .name] | unique | join(" ")')"
+          fi
+          echo "SELECT=$SELECT" >> "$GITHUB_ENV"; echo "$SELECT" | wc -w
       - name: Build
         if: matrix.perl != 'yes'
         env:
           CARGO_BUILD_JOBS: "3"
-          SELECT: ${{ matrix.select }}
           FIRST: ${{ matrix.first }}
         run: |
           set -f
@@ -107,16 +117,13 @@ jobs:
           free -m; df -h /
       - name: List
         if: matrix.perl != 'yes'
-        env:
-          SELECT: ${{ matrix.select }}
         run: |
           set -f; mkdir -p "$RUNNER_TEMP/out"
           cargo nextest list $SELECT --profile ci --color never --message-format oneline | sort > "$RUNNER_TEMP/out/list-${{ matrix.name }}.txt"
-          wc -l "$RUNNER_TEMP"/out/*
+          wc -l "$RUNNER_TEMP/out/list-${{ matrix.name }}.txt"
       - name: Test
         if: matrix.perl != 'yes' && matrix.list-only != 'yes'
         env:
-          SELECT: ${{ matrix.select }}
           PARTITION: ${{ matrix.partition }}
         run: |
           set -f
