@@ -376,6 +376,8 @@ where
     if let Some(estimated) = nesting_over_budget(source, source_may_contain_jsx(file)) {
         return Err(nesting_budget_refusal_reason(estimated));
     }
+    let source = super::vitest_reexport::with_vitest_imports(source);
+    let source = source.as_ref();
     crate::analysis::work_counts::record_typescript_parse_job();
     #[cfg(test)]
     let job_sink = parse_job_sink::record();

@@ -2612,7 +2612,8 @@ fn test_runner_arguments<'a>(words: &'a [&'a str]) -> Option<&'a [&'a str]> {
             // coverage off so a global threshold cannot fail it (#17346).
             ["jest", "--coverage=false", arguments @ ..]
             | ["jest" | "ava" | "mocha", arguments @ ..]
-            | ["vitest", "run", arguments @ ..] => Some(arguments),
+            | ["vitest", "run", arguments @ ..]
+            | ["vp", "test", "run", arguments @ ..] => Some(arguments),
             _ => None,
         },
         _ => None,

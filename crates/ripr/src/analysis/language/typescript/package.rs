@@ -115,6 +115,10 @@ pub(crate) enum TsFramework {
     NodeTest,
     /// Ava test runner (<https://github.com/avajs/ava>).
     Ava,
+    /// Vitest behind the `vp test` command of Vite+
+    /// (<https://github.com/voidzero-dev/vite-plus>). A package that also
+    /// installs `vitest` itself reads as [`Self::Vitest`].
+    VitePlus,
 }
 
 impl TsFramework {
@@ -126,6 +130,7 @@ impl TsFramework {
             Self::Mocha => "mocha",
             Self::NodeTest => "node_test",
             Self::Ava => "ava",
+            Self::VitePlus => "vite-plus",
         }
     }
 }
@@ -396,6 +401,8 @@ fn own_framework_from_dependencies(dep_names: &[String]) -> Option<TsFramework> 
         Some(TsFramework::Mocha)
     } else if has("ava") {
         Some(TsFramework::Ava)
+    } else if has("vite-plus") {
+        Some(TsFramework::VitePlus)
     } else {
         None
     }
@@ -1222,7 +1229,7 @@ fn parse_manifest_facts(pkg_json: &str) -> Option<ManifestFacts> {
 
 /// Detect the test framework from `package.json` content.
 ///
-/// Priority (first match wins): jest > vitest > bun-types > ava > mocha > @types/node.
+/// Priority (first match wins): jest > vitest > bun-types > ava > mocha > vite-plus > @types/node.
 ///
 /// Two complementary signals are checked:
 /// 1. `devDependencies` / `dependencies` keys — evidence-backed dep names.
@@ -1272,6 +1279,10 @@ fn detect_framework_signals(pkg_json: &str) -> Vec<TsFramework> {
     }
     if has_dep("mocha") || has_dep("@types/mocha") {
         push_framework_signal(&mut signals, TsFramework::Mocha);
+    }
+    // Vite+ builds as well as tests, so another runner in the manifest wins.
+    if signals.is_empty() && has_dep("vite-plus") {
+        push_framework_signal(&mut signals, TsFramework::VitePlus);
     }
     // `@types/node` is typings, not a runner: nearly every jest/vitest/mocha
     // project carries it, so it counts only when no runner dependency does.
@@ -1629,6 +1640,7 @@ fn path_is_inside(file: &Path, package_root: &Path, root: &Path) -> bool {
 /// ```text
 /// framework Bun      -> bun test <file>
 /// framework Vitest   -> <launch> vitest run <file>
+/// framework VitePlus -> <launch> vp test run <file>
 /// framework Jest     -> <launch> jest --coverage=false <file>
 /// framework Ava      -> <launch> ava <file>
 /// framework Mocha    -> <launch> mocha <file>
@@ -1673,6 +1685,10 @@ pub(crate) fn verify_command_for_discovery(
         Some(TsFramework::Vitest) => {
             let launch = local_binary_launcher(discovery.runner_hint);
             format!("{launch} vitest run {file_str}")
+        }
+        Some(TsFramework::VitePlus) => {
+            let launch = local_binary_launcher(discovery.runner_hint);
+            format!("{launch} vp test run {file_str}")
         }
         Some(TsFramework::Jest) => {
             // A single-file run cannot meet a global `coverageThreshold`, so

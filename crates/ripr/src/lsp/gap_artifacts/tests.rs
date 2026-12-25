@@ -2046,6 +2046,7 @@ fn command_payload_accepts_typescript_local_runner_verify_commands() {
         "npx --no-install ava tests/math.test.ts",
         "pnpm exec jest tests/token.test.ts",
         "pnpm exec vitest run src/util.test.ts",
+        "pnpm exec vp test run src/util.test.ts",
         "yarn jest tests/math.test.ts",
         "yarn ava tests/math.test.ts",
         "npx --no-install mocha test/age.spec.js",
