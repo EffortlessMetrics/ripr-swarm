@@ -131,10 +131,17 @@ pub(in crate::analysis) fn evaluate_arm_value_flow(
     let declared = declared_return_type(&owner.body)?;
     let reader = Reader::returning(&declared);
     let new = reader.match_body(&owner.body)?;
-    let olds = [
-        reader.match_body(&base)?,
-        reader.match_body(&before_the_diff(owner, changed)?)?,
-    ];
+    let before = before_the_diff(owner, changed)?;
+    // The reader knows the width of one return type.
+    if declared_return_type(&before)? != declared
+        || changed
+            .removed_lines
+            .iter()
+            .any(|removed| may_have_bound_the_call(&removed.text, &owner.name))
+    {
+        return None;
+    }
+    let olds = [reader.match_body(&base)?, reader.match_body(&before)?];
     if olds.iter().any(|old| {
         (new.position, new.parameters, &new.scrutinee)
             != (old.position, old.parameters, &old.scrutinee)
@@ -241,28 +248,35 @@ fn is_boundary(character: char) -> bool {
     !is_word(character)
 }
 
+/// Whether a removed line may have made the test's call of `owner` reach
+/// another function: it holds a `cfg`, a `mod`, a glob, another `fn <owner>`,
+/// or the name anywhere but in a call.
+fn may_have_bound_the_call(removed: &str, owner: &str) -> bool {
+    let text = mask_comments_and_strings(removed);
+    if ["cfg(", "cfg_attr(", "cfg!", "cfg_if!", "cfg_select!", "::*"]
+        .iter()
+        .any(|mark| text.contains(mark))
+    {
+        return true;
+    }
+    let mut before = "";
+    text.split_inclusive(is_boundary).any(|piece| {
+        let word = piece.trim_end_matches(is_boundary);
+        if word.is_empty() {
+            return false;
+        }
+        let is_call = piece.ends_with('(') && before != "fn";
+        before = word;
+        word == "mod" || (word == owner && !is_call)
+    })
+}
+
 /// The owner's text before the whole diff, from its signature on. The line
 /// that names the function must be one the diff keeps: the old lines after it
 /// are then this function's, and the caller refuses text that is not one whole
 /// function. When the diff writes the signature too, the lines it removes here
-/// may be another function's, and this function may have stood elsewhere. A
-/// removed line that holds `cfg(..)`, `mod`, another `fn <owner>` or
-/// `as <owner>` may have made another function the one compiled or named.
+/// may be another function's, and this function may have stood elsewhere.
 fn before_the_diff(owner: &FunctionSummary, changed: &ChangedFile) -> Option<String> {
-    let renames_scope = changed.removed_lines.iter().any(|removed| {
-        let text = mask_comments_and_strings(&removed.text);
-        let words: Vec<&str> = text
-            .split(is_boundary)
-            .filter(|word| !word.is_empty())
-            .collect();
-        words.contains(&"mod")
-            || words
-                .windows(2)
-                .any(|pair| matches!(pair, ["as" | "fn", name] if *name == owner.name))
-            || ["cfg(", "cfg_attr(", "cfg!", "cfg_if!", "cfg_select!"]
-                .iter()
-                .any(|gate| text.contains(gate))
-    });
     let signature = format!("fn {}", owner.name);
     let named = owner.start_line
         + mask_comments_and_strings(&owner.body)
@@ -277,7 +291,7 @@ fn before_the_diff(owner: &FunctionSummary, changed: &ChangedFile) -> Option<Str
         .map(|added| added.new_side_line)
         .filter(|line| (owner.start_line..=owner.end_line).contains(line))
         .collect();
-    if renames_scope || added.contains(&named) {
+    if added.contains(&named) {
         return None;
     }
     let removed_at = |line: usize| {

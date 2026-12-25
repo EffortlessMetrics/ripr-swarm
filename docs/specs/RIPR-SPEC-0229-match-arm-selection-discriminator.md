@@ -1122,10 +1122,12 @@ The function as it was before the whole diff must also be in the closed form
 and be known to return something else for that input. With two arms swapped,
 putting one line back drops an arm that was there all along. ripr reads that
 old function from the diff, so the line that names the function must be one the
-diff keeps, and the diff must not remove from its file a line that holds
-`cfg(..)`, `mod`, another `fn` of the same name, or `as` with that name.
-Otherwise the removed lines may be another function's, or the test may have
-called another function. A function the diff adds or moves gives no answer.
+diff keeps, and the return type must be the same. Otherwise the removed lines
+may be another function's. A function the diff adds or moves gives no answer.
+Nor does a diff that removes from the function's file a line that holds a `cfg`
+test (`cfg(..)`, `cfg_attr(..)`, `cfg!`, `cfg_if!`, `cfg_select!`), `mod`, a
+glob import, or the function's name anywhere but in a call: the test may have
+called another function before.
 
 Closed form. Outside it the value keeps its ordinary reading:
 

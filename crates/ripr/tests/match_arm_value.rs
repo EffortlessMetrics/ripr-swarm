@@ -390,6 +390,56 @@ fn a_function_the_diff_adds_or_moves_is_not_read() -> Result<(), String> {
     Ok(())
 }
 
+/// The removed line may have made the test call another function, or have
+/// given the value another type.
+#[test]
+fn a_removed_line_that_may_bind_the_call_leaves_the_value_weak() -> Result<(), String> {
+    let arms = "     match unit {\n+        \"m\" => Some(2),\n         _ => None,\n     }\n }\n";
+    let function = format!(" pub fn factor(unit: &str) -> Option<u64> {{\n{arms}");
+    let check = |hunk: &str| {
+        let mut lib: String = hunk
+            .lines()
+            .filter(|line| !line.starts_with('-'))
+            .map(|line| format!("{}\n", &line[1..]))
+            .collect();
+        lib.push_str(&tests_module("assert_eq!(factor(\"m\"), Some(2));"));
+        classes_of(&lib, hunk)
+    };
+    for removed in [
+        "use legacy::other as factor;",
+        "use legacy::factor;",
+        "    factor,",
+        "use legacy::*;",
+        "define!(factor);",
+        "const factor: fn(&str) -> Option<u64> = other;",
+        "#[cfg(unix)]",
+        "#[cfg_attr(unix, path = \"unix.rs\")]",
+        "cfg_if! {",
+        "mod old {",
+    ] {
+        let classes = check(&format!("{function}-{removed}\n"))?;
+        assert!(
+            !classes.is_empty() && classes.iter().all(|class| *class != ExposureClass::Exposed),
+            "{removed}: {classes:?}"
+        );
+    }
+    for removed in ["let cfg = factor(\"k\");", "// use legacy::factor;"] {
+        let classes = check(&format!("{function}-{removed}\n"))?;
+        assert!(
+            !classes.is_empty() && classes.iter().all(|class| *class == ExposureClass::Exposed),
+            "{removed}: {classes:?}"
+        );
+    }
+    let classes = check(&format!(
+        " pub fn factor(\n     unit: &str,\n-) -> Option<u8> {{\n+) -> Option<u64> {{\n{arms}"
+    ))?;
+    assert!(
+        !classes.is_empty() && classes.iter().all(|class| *class != ExposureClass::Exposed),
+        "return type: {classes:?}"
+    );
+    Ok(())
+}
+
 /// Lines removed beside the function are not the function's.
 #[test]
 fn a_removal_outside_the_function_does_not_hide_the_value() -> Result<(), String> {
