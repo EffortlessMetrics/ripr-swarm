@@ -12950,9 +12950,8 @@ with the regular RIPR artifact packet. When `gate-decision.json` and
 `RIPR_GATE_BASELINE` are available, generated CI also runs
 `ripr baseline diff` as a non-blocking movement report and uploads
 `baseline-debt-delta.{json,md}` with the same artifact packet. The job summary
-renders an at-a-glance projection of mode, status, decision counts, labels,
-waiver, baseline, calibration, blocking reason, debt movement counts, and
-artifact paths before appending the full Markdown decision report.
+shows the gate mode and status, plus the first blocking reason when blocked; the
+full Markdown decision report is in the `ripr-reports` artifact.
 `visible-only` remains advisory; blocking modes are opt-in.
 
 The CLI also prints a stderr warning when a completed `ripr gate evaluate`
@@ -14378,7 +14377,7 @@ Command:
 ripr policy history \
   --current target/ripr/reports/policy-operations.json \
   --history .ripr/policy-history.jsonl \
-  --commit HEAD \
+  --commit "$(git rev-parse HEAD)" \
   --pr-number 123 \
   --out target/ripr/reports/policy-history.json \
   --out-md target/ripr/reports/policy-history.md \
@@ -15180,7 +15179,8 @@ exists, adds optional gate, baseline delta, RIPR Zero, recommendation
 calibration, agent receipt, coverage, label, and history inputs when present,
 and may add a gap decision ledger input when an explicit ledger artifact exists.
 It uploads `pr-evidence-ledger.{json,md}` with the normal report packet and
-appends a PR movement card to the job summary. The report itself must not fail
+names the ledger report in the job summary (the movement card appears in
+`ripr reports ci-summary --full`). The report itself must not fail
 CI, rewrite baselines, post comments, edit source, generate tests, rerun
 analysis, call an LLM, or run mutation testing.
 
@@ -16331,7 +16331,8 @@ acting on the panel.
 
 Generated CI runs the producer only when configured input artifacts exist,
 uploads `pr-review-front-panel.{json,md}` with the normal report packet, and
-appends the Markdown plus compact at-a-glance fields to the job summary. The
+names the panel report in the job summary (the at-a-glance fields appear in
+`ripr reports ci-summary --full`). The
 projection is advisory: `ripr gate evaluate` remains the only configured
 pass/fail authority. See
 [PR review front panel workflow](PR_REVIEW_FRONT_PANEL_WORKFLOW.md) for the
