@@ -11282,7 +11282,7 @@ pub(crate) fn classify_resolved_owner(
             super::one_line_guard_throw::braced_guard_throw(owner, line, line_text, old_line_text)
         })
         .flatten();
-    super::mock_scope::classify_with_file_scoped_mocks(context, |context| {
+    let finding = super::mock_scope::classify_with_file_scoped_mocks(context, |context| {
         classify_resolved_owner_once(
             file,
             line,
@@ -11305,6 +11305,19 @@ pub(crate) fn classify_resolved_owner(
             // own text names its shape.
             braced.as_ref().map_or_else(|| ast_shape.clone(), |_| None),
         )
+    });
+    // #11034: the condition shares the changed line and does run, so an
+    // unentered one-line guard is reported for its `throw`, not its line.
+    finding.map(|mut finding| {
+        if braced.is_some() {
+            for note in &mut finding.missing {
+                *note = note.replace(
+                    "The changed line never runs",
+                    "The changed throw never runs",
+                );
+            }
+        }
+        finding
     })
 }
 

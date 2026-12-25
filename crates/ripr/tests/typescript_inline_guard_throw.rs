@@ -161,6 +161,18 @@ fn inline_guarded_throw_gives_no_credit_the_braced_throw_does_not() -> Result<()
         assert_ne!(one.0, "exposed", "{assertion}");
         assert_eq!(one, block, "{assertion}");
     }
+    // The condition of the one-line guard still runs, so the note names the
+    // `throw` as what never runs.
+    let row = single(
+        FUNCTION,
+        &inline(CONDITION, OLD),
+        &inline(CONDITION, NEW),
+        r#"assert.throws(() => guard("x"), { message: "no" });"#,
+    )?;
+    assert_eq!(row["classification"], "reachable_unrevealed");
+    let missing = row["missing"].to_string();
+    assert!(missing.contains("changed throw never runs"), "{missing}");
+    assert!(!missing.contains("line never runs"), "{missing}");
     // Another throw site can produce the pinned message.
     let second = "export function guard(id: string): string {\n  @G\n  if (id === \"b\") throw new Error(\"no\");\n  return id;\n}\n";
     let [one, block] = both(
