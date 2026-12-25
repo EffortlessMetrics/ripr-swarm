@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: a file symlink such as a per-crate `LICENSE-MIT -> ../LICENSE-MIT` no longer lets one package's bench, test, example or fuzz target refuse every assertion in the workspace through its `#[macro_use] extern crate`. A file link whose own name and target name are neither `Cargo.toml` nor a `.rs` file keeps the manifest inventory closed, as an inert directory link already did. A link named like a manifest or Rust source, a link to Rust source and a link that leaves the root still open it (#20685).
