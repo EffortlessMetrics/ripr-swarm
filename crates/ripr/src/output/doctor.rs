@@ -38,6 +38,28 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+/// A multi-line message as one doctor line: each further non-empty line
+/// follows a single space, after a full stop when the text before it ends
+/// without punctuation. A doctor row is one line, and its renderer escapes a
+/// raw line feed as `\u{0a}` (#20301).
+fn joined_onto_one_line(message: &str) -> String {
+    let mut joined = String::with_capacity(message.len());
+    for line in message
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+    {
+        if !joined.is_empty() {
+            if !joined.ends_with(['.', ':', ';', ',', '!', '?']) {
+                joined.push('.');
+            }
+            joined.push(' ');
+        }
+        joined.push_str(line);
+    }
+    joined
+}
+
 /// The shared first-commit route (#16959) bound to the doctor's checked
 /// command root: the same physical-root rule as the recommendation lines, so
 /// a root that cannot be spelled exactly gets no runnable command, only the
@@ -2543,7 +2565,10 @@ fn evaluate_doctor_core_with_probe_for_detection(
                         match crate::analysis::resolve_effective_base(root, None, timeout) {
                             Err(message) => report.add_advisory_check(
                                 "git_default_base",
-                                format!("`ripr check` has no default base here: {message}"),
+                                format!(
+                                    "`ripr check` has no default base here: {}",
+                                    joined_onto_one_line(&message)
+                                ),
                             ),
                             Ok(base) => {
                                 // `analysis.base_ref` (#17771) governs the base; origin/HEAD no longer

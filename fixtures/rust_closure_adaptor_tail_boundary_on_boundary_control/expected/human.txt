@@ -29,7 +29,7 @@ Start here:
   Related test: tests/check.rs:4 counts_the_boundary_element
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion yes
     - reach yes: Related tests appear to reach n_big: counts_the_boundary_element
-    - infection yes: Detected related test input at the changed boundary
+    - infection yes: `**x > 18` and `**x >= 18` give different answers at `n_big(&[18, 7])`, which a related test calls
     - 9 more detail line(s) in --format human-full
 
 Next: drill into the top finding:

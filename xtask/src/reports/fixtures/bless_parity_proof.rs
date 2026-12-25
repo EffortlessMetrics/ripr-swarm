@@ -41,6 +41,12 @@ fn setup(windows_output: bool) -> Result<(PathBuf, PathBuf, FixtureRun), String>
 }
 
 fn hashes(dir: &Path) -> Result<BTreeMap<String, String>, String> {
+    // A bless records a change under `bless-log/` (#20594). Every bless this
+    // proof runs is a no-op or a refusal, so an entry here is a write that
+    // must not have happened.
+    if dir.join(BLESS_LOG_DIR).exists() {
+        return Err("a no-op or refused bless wrote a bless-log entry".to_string());
+    }
     SURFACES
         .iter()
         .map(|name| {
