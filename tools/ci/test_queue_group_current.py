@@ -308,6 +308,15 @@ class QueueGroupCurrent(unittest.TestCase):
         f.respond([f.row()])
         self.assert_withheld(f, f.run(), "stale_descendant:" + ahead)
 
+    def test_stale_queue_ref_on_a_74_group_chain(self):
+        f = Fixture()
+        for _ in range(72):
+            ahead = f.commit("pending")
+        f.sha = f.commit("last")
+        f.respond([f.row()])
+        result = f.run(updates={"QUEUE_BASE_SHA": ahead, "QUEUE_HEAD_SHA": f.sha, "QUEUE_NATIVE_SHA": f.sha})
+        self.assert_withheld(f, result, "stale_descendant:" + ahead)
+
     def test_duplicate_main_json_keys_are_unknown_before_stale_descendant_proof(self):
         for duplicate in ("nested_sha_first", "nested_sha_last", "root_ref_before_object", "root_ref_after_object"):
             with self.subTest(duplicate=duplicate):
@@ -1116,7 +1125,7 @@ class QueuePredecessorResult(unittest.TestCase):
 
     def test_main_further_back_than_the_bound_is_not_judged(self):
         f = AheadFixture()
-        for _ in range(63):
+        for _ in range(255):
             f.git("-c", "core.hooksPath=/dev/null", "commit", "--allow-empty", "-qm", "group")
         head = f.git("rev-parse", "HEAD").strip()
         updates = {"QUEUE_HEAD_SHA": head, "QUEUE_BASE_SHA": f.git("rev-parse", "HEAD^").strip()}
@@ -1125,6 +1134,9 @@ class QueuePredecessorResult(unittest.TestCase):
         self.assert_continues(f, f.run_ahead(updates), "unknown", "main_not_in_chain")
         f.set_main(f.groups[0])
         self.assert_continues(f, f.run_ahead(updates), "clear", "no_finished_failure_ahead")
+        f.set_runs([f.run_row(f.groups[1], conclusion="cancelled")])
+        f.set_checks([f.check_row(f.groups[1])])
+        self.assert_withheld(f, f.run_ahead(updates), f.groups[1])
 
     def test_groups_that_main_already_holds_are_not_ahead(self):
         f = AheadFixture()
@@ -1279,6 +1291,43 @@ class QueuePredecessorResult(unittest.TestCase):
             for step in steps:
                 if "          predecessors: 'true'\n" in step:
                     self.assertNotRegex(step, r"(?m)^        (?:if|continue-on-error):")
+
+    def test_failed_prefix_withholds_qualification_before_product_allocation(self):
+        route = ".github/workflows/routed-rust.yml"
+        admission = (ROOT / route).read_text().split("  admission:\n", 1)[1].split("\n  admission-refusal-hygiene:", 1)[0]
+        step = named_step(route, "Check native queue group before qualification")
+        early = named_step(route, "Check native queue ref before history fetch")
+        self.assertIn(early + "      - name: Resolve queued PR\n", admission)
+        self.assertNotIn("predecessors:", early)
+        for guard in (early, step):
+            self.assertIn("        if: github.event_name == 'merge_group'\n", guard)
+            self.assertIn("        uses: ./.admission-trusted/.github/actions/queue-group-current\n", guard)
+            self.assertNotIn("continue-on-error:", guard)
+        self.assertIn("          predecessors: 'true'\n", step)
+        checkout = named_step(route, "Check out trusted admission bundle")
+        self.assertIn("ref: ${{ steps.trusted.outputs.sha }}", checkout)
+        self.assertIn("path: .admission-trusted\n", checkout)
+        self.assertIn("sparse-checkout: .github/actions\n", checkout)
+        self.assertIn("persist-credentials: false", checkout)
+        self.assertLess(admission.index(checkout), admission.index(early))
+        self.assertLess(admission.index("Select native proof phase"), admission.index(step))
+        self.assertLess(admission.index("git fetch --no-tags --unshallow"), admission.index(step))
+        self.assertLess(admission.index(step), admission.index("Isolate formatting toolchain"))
+        for permission in ("checks", "actions"):
+            self.assertIn(f"      {permission}: read\n", admission)
+
+    def test_admission_failure_keeps_all_qualification_jobs_unallocated(self):
+        route = (ROOT / ".github/workflows/routed-rust.yml").read_text()
+
+        def job(name):
+            return re.split(r"(?m)^  [a-z0-9-]+:\s*$", route.split(f"\n  {name}:\n", 1)[1], maxsplit=1)[0]
+
+        for name in ("rust-github", "rust-github-tests", "docs-gate", "vscode-select"):
+            with self.subTest(name=name):
+                policy = job(name).split("    steps:", 1)[0].split("    uses:", 1)[0]
+                self.assertIn("needs.admission.result == 'success'", policy)
+        self.assertIn("needs.vscode-select.result == 'success'", job("vscode-e2e"))
+        self.assertIn("github.event_name == 'pull_request'", job("admission-refusal-hygiene").split("    runs-on:", 1)[0])
 
     def test_predecessor_guard_has_no_write_or_cancel_authority(self):
         source = predecessor_guard()

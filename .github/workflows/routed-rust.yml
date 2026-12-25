@@ -150,6 +150,8 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+      actions: read
+      checks: read
       # The history-sync route reads who last applied its label (#12437).
       issues: read
       pull-requests: read
@@ -265,7 +267,7 @@ jobs:
         with:
           ref: ${{ steps.trusted.outputs.sha }}
           path: .admission-trusted
-          sparse-checkout: .github/actions/pr-candidate-admission
+          sparse-checkout: .github/actions
           persist-credentials: false
       - name: Verify trusted admission bundle
         shell: bash
@@ -296,6 +298,9 @@ jobs:
           mode: self-test
           max-changed-files: '160'
           max-changed-lines: '3700'
+      - name: Check native queue ref before history fetch
+        if: github.event_name == 'merge_group'
+        uses: ./.admission-trusted/.github/actions/queue-group-current
       - name: Resolve queued PR
         id: entry
         env:
@@ -337,7 +342,14 @@ jobs:
             [[ "$GROUP_HEAD_REF" =~ /pr-([0-9]+)-([0-9a-f]{40})$ ]] || { echo "::error::merge group ref names no queued PR: $GROUP_HEAD_REF"; exit 1; }
             ref_pr="${BASH_REMATCH[1]}" ref_sha="${BASH_REMATCH[2]}"
             [[ "$GROUP_BASE_SHA" =~ ^[0-9a-f]{40}$ ]] && [[ "$GROUP_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::merge group base or head sha is invalid"; exit 1; }
-            { [ "$(git rev-parse --is-shallow-repository)" = false ] || git fetch --no-tags --unshallow origin "$GROUP_HEAD_SHA"; } || { echo "::error::cannot complete history to bind the queued commit to PR #${ref_pr}"; exit 1; }
+            if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
+              for attempt in 1 2; do
+                GIT_HTTP_LOW_SPEED_LIMIT=1024 GIT_HTTP_LOW_SPEED_TIME=90 git fetch --no-tags --unshallow origin "$GROUP_HEAD_SHA" && break
+                [ "$attempt" = 1 ] || { echo "::error::cannot complete history for PR #${ref_pr}"; exit 1; }
+                echo "::warning::retrying interrupted history fetch for $GROUP_HEAD_SHA once"
+              done
+            fi
+            [ "$(git rev-parse --is-shallow-repository)" = false ] || { echo "::error::cannot complete history for PR #${ref_pr}"; exit 1; }
             git cat-file -e "${GROUP_BASE_SHA}^{commit}" 2>/dev/null || git fetch --no-tags origin "$GROUP_BASE_SHA"
             git cat-file -e "${GROUP_HEAD_SHA}^{commit}" 2>/dev/null || git fetch --no-tags origin "$GROUP_HEAD_SHA"
             git merge-base --is-ancestor "$GROUP_BASE_SHA" "$GROUP_HEAD_SHA" || { echo "::error::group base $GROUP_BASE_SHA is not an ancestor of group head $GROUP_HEAD_SHA"; exit 1; }
@@ -671,6 +683,12 @@ jobs:
             *) echo "::error::unknown native proof event: $EVENT_NAME"; exit 1 ;;
           esac
           echo "proof_phase=$proof_phase" >> "$GITHUB_OUTPUT"
+
+      - name: Check native queue group before qualification
+        if: github.event_name == 'merge_group'
+        uses: ./.admission-trusted/.github/actions/queue-group-current
+        with:
+          predecessors: 'true'
 
       # #8198: reject formatting before any product job can be allocated.
       # H checks its preview separately. Only G/full qualification emits this receipt.

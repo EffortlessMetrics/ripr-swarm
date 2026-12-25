@@ -139,6 +139,13 @@ formatting and product-independent workflow and agent-skill checks, #17709). Wit
 that capability it retains full PR qualification. G always retains full selected
 qualification. See the [phase contract, rollout and rollback](MERGE_FLOW.md#native-h-admission-and-g-qualification).
 
+On a merge group, admission runs the protected queue check before fetching
+history and again after choosing the proof phase (#8198). The second check
+also reads required results from earlier groups. A confirmed stale ref or
+failed predecessor stops admission before formatting or allocating Rust,
+documentation or extension jobs. An interrupted history transfer gets one
+retry. The checkout must have complete history before admission can succeed.
+
 Hosted gate and shard jobs recheck their own exact native queue ref before
 their next expensive phase (#16731). The shared `queue-group-current` action
 binds `merge_group/checks_requested`, repository, `main` base, queue ref, event
@@ -186,13 +193,13 @@ jobs within about a minute instead of at their next guard boundary (3 to 20
 minutes later). The main-health observer accepts the job as optional
 housekeeping, never as proof.
 
-The checks precede gate setup, repository policy, Clippy, verdict corpora and
+Later checks precede gate setup, repository policy, Clippy, verdict corpora and
 PR evidence, each shard's build and tests, and shard 2's post-test Rust-only
 Clippy. Ordinary test failure still reaches that lint; an earlier guard's
 supersession cannot be cleared by a later unknown read. Each invocation makes
 at most two GETs, each limited to five seconds plus one second of termination
 grace, with no retries. A full two-shard qualification therefore adds at most
-twenty reads and 120 raw runner-seconds of API wait; local validation is
+24 reads and 144 raw runner-seconds of API wait including admission. Local validation is
 additional. Logs and step summaries report the decision, reason, call count
 and measured API seconds. This is a phase-boundary cost limit; savings require
 native measurement after deployment and are not implied by a passing fixture.
@@ -208,9 +215,9 @@ same narrow evidence to skip artifact download/cover verification only when
 both shards never started after guard failure. A malformed or incomplete jobs
 frame leaves the existing proof in place.
 
-Five of those checkpoints also read the groups ahead (#17438): repository
-policy, goldens and Clippy in the gates job, and the build and the tests in each
-shard. Under the ALLGREEN queue a group that contains a failed entry cannot
+After admission, five kinds of checkpoints also read the groups ahead
+(#17438). These cover repository policy, goldens and Clippy in the gates job
+and the build and the tests in each shard. Under the ALLGREEN queue a group that contains a failed entry cannot
 land, yet it used to run for 20 to 40 more minutes: on December 10, 2026, 17
 runs behind an entry refused at admission at 17:46Z ran until 18:06Z to 18:15Z.
 The second step of `queue-group-current`, enabled with `predecessors: 'true'`,
@@ -226,12 +233,12 @@ when the one `Ripr Rust Small Result` check run of that exact commit, produced
 by that exact run, completed with `failure`. A failed or cancelled run whose
 required result is green, cancelled, absent, still running, duplicated or from
 another run does not count, because such a group can still land. A base
-that is not the parent, a `main` that is not among the 65 commits behind the
+that is not the parent, a `main` that is not among the 257 commits behind the
 head, a failed or partial read and malformed metadata report
 `unknown` and retain the existing proof. The step adds at most two GETs per
 enabled checkpoint and up to two more when a candidate exists, each limited to
 eight seconds plus one second of termination grace, so a two-shard
-qualification adds up to 28 reads; the first group of a window adds one per
+qualification adds up to 32 reads including admission. The first group adds one per
 checkpoint and a run whose ref check already failed adds none. It reads only, and like the ref check it
 fails its own job and cancels nothing. The stop rests on two facts about the
 queue. The ruleset groups ALLGREEN; if it moves to a strategy that lands a
