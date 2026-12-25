@@ -171,7 +171,7 @@ const REWRITE: Edit = Edit {
 const DEFAULT: Edit = Edit {
     source: r#"export function price(n: number, opts: { vip?: boolean } = {}) {
   const vip = opts.vip ?? @@;
-  return vip && n > 100 ? n - 10 : n;
+  return vip ? (n > 100 ? 100 : n) : n;
 }
 "#,
     old: "false",
@@ -275,7 +275,7 @@ fn an_omitted_default_earns_credit_only_where_it_decides() -> Result<(), String>
         ))
     };
     assert_class(&[("below", &DEFAULT, test("50", "50"))], "weakly_exposed")?;
-    assert_class(&[("above", &DEFAULT, test("200", "190"))], "exposed")
+    assert_class(&[("above", &DEFAULT, test("200", "100"))], "exposed")
 }
 
 /// #18936: no tested input makes the edit matter.

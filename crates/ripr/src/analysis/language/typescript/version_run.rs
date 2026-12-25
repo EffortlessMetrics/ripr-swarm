@@ -7,8 +7,8 @@
 //! owner still returns the same value on both versions, so the assertion
 //! passes on both. Rule 18 (`literal_eval`) decides this for a changed
 //! `return <expression>;` alone. This reader takes a whole small function:
-//! defaults, destructuring, locals, branches, and the functions and constants
-//! of the same file.
+//! defaults, locals, branches, and the functions and constants of the same
+//! file.
 //!
 //! It only shows that no assertion can tell the two versions apart. Every
 //! assertion handed in must read, agree on both versions, and one of
