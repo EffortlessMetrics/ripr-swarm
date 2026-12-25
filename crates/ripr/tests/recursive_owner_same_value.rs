@@ -307,6 +307,20 @@ fn each_size_limit_stops_the_reading() -> Result<(), String> {
     Ok(())
 }
 
+/// The owner doubles its whole value, so its calls of itself are doubled too:
+/// 16 on the old version and 12 on the new. Run without the wrapper, both
+/// versions would give the same value.
+#[test]
+fn a_wrapped_result_keeps_its_verdict() -> Result<(), String> {
+    let owner = Owner {
+        before: "mod m {\n    pub fn double(x: u32) -> u32 {\n        x * 2\n    }\n}\nuse m::double;\npub fn cut(n: u32) -> u32 {\n",
+        old: "    double(if n <= 1 { 2 } else { n * cut(n - 1) })",
+        new: "    double(if n <= 1 { 2 } else { n + cut(n - 1) })",
+        after: "}\n",
+    };
+    expect_class(&[(&owner, "assert_eq!(cut(2), 16);")], "exposed")
+}
+
 /// The bare call in an associated function runs the free function of that
 /// name: 300 on the old version and 103 on the new, where a self call would
 /// give 6 on both.

@@ -901,6 +901,12 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
                 .zip(recursive_owner::fold_form(owner, &baseline))
         })
         .flatten()
+        // A payload peeled out of a wrapper is not the owner's value, so the
+        // owner's calls of itself cannot be read through it.
+        .filter(|(current_form, baseline_form)| {
+            shared_constructor_payloads(current, &baseline).is_none()
+                && shared_constructor_payloads(current_form, baseline_form).is_none()
+        })
         .map(|forms| (forms, FoldHelpers::for_self_calls(&owner.name)));
     let (current, baseline, helpers) = match &recursive {
         Some(((current, baseline), own)) => (current.as_str(), baseline.clone(), Some(own)),
