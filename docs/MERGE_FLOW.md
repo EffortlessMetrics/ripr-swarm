@@ -269,7 +269,7 @@ merge base with `main` and selects from them (`cargo policy focused-selection`):
 | `crates/ripr/tests/<name>.rs` or `crates/ripr/tests/<name>/**`, where `<name>.rs` or `<name>/main.rs` is a test target | that integration test binary only |
 | `xtask/**` | every `xtask` test (and every `repo-policy` test for `xtask/src/policy/**`, which that package also compiles) |
 | `tools/repo-policy/**` | every `repo-policy` test |
-| `.github/**` or `policy/**` | every `xtask` and `repo-policy` test |
+| `.github/**`, `policy/**`, `.config/**` or other `tools/**` | every `xtask` and `repo-policy` test |
 | root `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `clippy.toml`, `.cargo/**` | every library, `xtask` and `repo-policy` test (no integration test binary) |
 
 With `touched`, the `Focused checks` job also runs `cargo fmt --check`, the

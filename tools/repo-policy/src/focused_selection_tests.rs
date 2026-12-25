@@ -76,6 +76,9 @@ fn automation_and_workflow_changes_select_the_packages_that_pin_them() {
     for path in [
         ".github/workflows/focused-tests.yml",
         "policy/workflow_allowlist.txt",
+        ".config/nextest.toml",
+        "tools/ci/dependency-seed.py",
+        "tools/provision-dev.cjs",
     ] {
         let both = select(&paths(&[path]), &known);
         assert_eq!(

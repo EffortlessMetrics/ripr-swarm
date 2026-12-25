@@ -94,9 +94,14 @@ pub fn select(paths: &[String], integration_target: &dyn Fn(&str) -> bool) -> Se
             repo_policy |= path.starts_with("xtask/src/policy/");
         } else if path.starts_with("tools/repo-policy/") {
             repo_policy = true;
-        } else if path.starts_with(".github/") || path.starts_with("policy/") {
-            // Workflow and policy files are pinned by tests in both packages;
-            // the library tests embed the published composite action.
+        } else if path.starts_with(".github/")
+            || path.starts_with("policy/")
+            || path.starts_with(".config/")
+            || path.starts_with("tools/")
+        {
+            // Workflow, policy, runner configuration and CI tool files are
+            // pinned or executed by tests in both packages; the library
+            // tests embed the published composite action.
             xtask = true;
             repo_policy = true;
             ripr_lib |= path.starts_with(".github/actions/");
