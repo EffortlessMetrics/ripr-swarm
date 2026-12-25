@@ -174,7 +174,7 @@ still refused (#14307).
 ## Test Mapping
 
 - `crates/ripr/src/analysis/diff_scope_filter.rs` tests (pattern semantics).
-- `crates/ripr/src/analysis/pipeline.rs` tests:
+- `crates/ripr/src/analysis/pipeline/tests.rs` tests:
   `scope_narrows_the_diff_before_the_size_guard_and_notes_what_it_left_out`,
   `configured_generated_pattern_is_a_scope_note_not_a_limitation`,
   `built_in_generated_name_skip_stays_a_scope_limitation`,
@@ -193,19 +193,19 @@ still refused (#14307).
   `built_in_generated_skip_stays_incomplete`,
   `requested_exclusion_does_not_hide_an_unanalyzed_kept_file`,
   `every_changed_file_matching_a_configured_pattern_is_complete_and_quiet`.
-- `crates/ripr/src/analysis/pipeline.rs` tests:
+- `crates/ripr/src/analysis/pipeline/tests.rs` tests:
   `diff_whose_every_rust_file_matches_a_configured_pattern_is_complete_with_note`,
   `file_matching_built_in_and_configured_rules_is_a_note_only`,
   `preview_excluded_file_pattern_is_a_scope_note_on_a_complete_outcome`.
 - `crates/ripr/src/output/human/agent_tests.rs::agent_scope_note_line_is_single_and_not_counted_as_a_limitation`.
-- `crates/ripr/src/output/review_comments/mod.rs::tests::review_comments_keeps_complete_outcome_with_requested_scope_note_advisory`.
+- `crates/ripr/src/output/review_comments/tests.rs::review_comments_keeps_complete_outcome_with_requested_scope_note_advisory`.
 - `crates/ripr/src/output/gate/tests.rs::given_real_review_comments_with_requested_scope_note_when_gate_evaluated_then_not_config_error`.
 - `crates/ripr/src/cli/commands/check_argv_refusal_tests.rs::a_bare_argument_is_read_as_a_path_scope`.
-- `crates/ripr/src/app/navigation.rs::tests::finding_navigation_appends_path_and_exclude_from_the_run_scope`.
-- `crates/ripr/src/cli/commands.rs::tests::explain_accepts_path_and_exclude_and_rejects_a_dotdot_pattern`.
-- `crates/ripr/src/cli/commands/context.rs::tests::context_accepts_path_and_exclude_and_rejects_a_dotdot_pattern`.
+- `crates/ripr/src/app/navigation/tests.rs::finding_navigation_appends_path_and_exclude_from_the_run_scope`.
+- `crates/ripr/src/cli/commands/tests.rs::explain_accepts_path_and_exclude_and_rejects_a_dotdot_pattern`.
+- `crates/ripr/src/cli/commands/context_tests.rs::context_accepts_path_and_exclude_and_rejects_a_dotdot_pattern`.
 - `crates/ripr/tests/scoped_drill_in.rs::scoped_check_prints_path_exclude_drill_ins_that_replay`.
-- `crates/ripr/src/analysis/language/rust/mod.rs` tests:
+- `crates/ripr/src/analysis/language/rust/tests.rs` tests:
   `committed_root_target_is_build_output_but_a_nested_target_module_is_not`.
 
 ## Implementation Mapping
