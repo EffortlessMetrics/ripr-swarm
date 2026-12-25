@@ -204,8 +204,16 @@ debug = "line-tables-only"
 # local target dir). Dropping test debuginfo shrinks every test artifact
 # and speeds up linking and cache save/restore. Step-debugging a failing
 # test remains available via `CARGO_PROFILE_TEST_DEBUG=line-tables-only`.
+#
+# Symbol names go too. Each of about 380 integration test programs links the
+# whole library, and names are half of such a program (258 MB against 130 MB
+# on Linux). A hosted shard has 110 GB free and builds all of them, so with
+# names the build ran out of disk. A panic still prints its message, file and
+# line. To name backtrace frames, set `CARGO_PROFILE_TEST_STRIP=none`; the
+# coverage run sets its own value because it needs the symbols.
 [profile.test]
 debug = 0
+strip = "symbols"
 
 # Optimize retained JSON parsing without changing repository code settings or
 # debug assertions in the normal dev and inherited test profiles.
