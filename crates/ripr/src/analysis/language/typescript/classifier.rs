@@ -12401,7 +12401,7 @@ fn classify_resolved_owner_once(
                     key_change: key_change.as_ref(),
                 },
             ));
-    // #18936, #20427, #20428, #20429: the last question before credit. Both
+    // #18936, #20427, #20428, #20429: the last question for a credited finding. Both
     // versions of a small function are run on the inputs the strong
     // assertions write; the same value everywhere is a change none sees.
     let unseen_by_tested_inputs = || {
@@ -12420,10 +12420,6 @@ fn classify_resolved_owner_once(
             })
             .flatten()
     };
-    let change_unseen = observation_confirmed
-        .then(unseen_by_tested_inputs)
-        .flatten();
-    let observation_confirmed = observation_confirmed && change_unseen.is_none();
 
     let spread_limitation = if !boundary_witnessed
         && let TsPredicateBoundary::Parsed { left, right, .. } = &predicate_boundary
@@ -12749,8 +12745,6 @@ fn classify_resolved_owner_once(
                 "The changed field is part of an argument passed to a call outside the project, not part of what `{}` returns; an exact assertion on its result passes on both versions when that call is stubbed. Assert the argument the call receives, for example with `toHaveBeenCalledWith`.",
                 owner.name
             )
-        } else if let Some(unseen) = &change_unseen {
-            unseen.clone()
         } else if projected_read_hides_change {
             format!(
                 "Every related assertion reads the result of `{}` through a part read, a rounding or a clamp that gives the same value for the old and the changed code on its literal inputs, so it passes on both versions. Assert the whole returned value, or use an input on which the read part differs.",
@@ -12933,6 +12927,15 @@ fn classify_resolved_owner_once(
             change,
         )];
     }
+    // After every rule that names a shape of its own.
+    if matches!(verdict.class, ExposureClass::Exposed)
+        && let Some(unseen) = unseen_by_tested_inputs()
+    {
+        verdict.class = ExposureClass::WeaklyExposed;
+        verdict.observe_state = StageState::Weak;
+        verdict.discriminate_state = StageState::Weak;
+        verdict.missing = vec![unseen];
+    }
     // The rules above judge the tests that call the owner. A test of one of
     // its callers can notice the edit all the same (`g` returns `f(n) + 1`),
     // and that reach reads unknown, as it does when it is the only one.
@@ -12943,8 +12946,7 @@ fn classify_resolved_owner_once(
         && (ladder_exposed
             || returned_expression_unexercised
             || literal_already_expected
-            || projected_read_hides_change
-            || change_unseen.is_some())
+            || projected_read_hides_change)
         && callers_may_notice;
     if tested_caller_unknown {
         ts_leave_to_tested_callers(&mut verdict, &owner.name, &context.tested_callers);
@@ -13809,8 +13811,6 @@ fn classify_resolved_owner_once(
         "TypeScript preview adapter: strong oracle found but its literal inputs give the old and the changed code the same value; the assertion does not discriminate the change.".to_string()
     } else if call_argument_field_unobserved {
         "TypeScript preview adapter: strong oracle found but the changed field is passed to a call outside the project; no assertion observes that argument.".to_string()
-    } else if change_unseen.is_some() {
-        "TypeScript preview adapter: strong oracle found but its inputs give the old and the changed code the same value; the assertion does not discriminate the change.".to_string()
     } else if projected_read_hides_change {
         "TypeScript preview adapter: strong oracle found but what it reads of the result is the same for the old and the changed code; the assertion does not discriminate the change.".to_string()
     } else if strongest_strength >= OracleStrength::Strong.rank() {
