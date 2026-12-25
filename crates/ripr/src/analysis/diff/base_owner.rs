@@ -1406,7 +1406,7 @@ impl ModuleDeclarations {
     /// some module is named like each directory above it. A file reached
     /// only through `include!` (or a macro) has no such declaration. Names
     /// approximate the chain, as in [`ModuleDeclarations::chain_gated`].
-    fn declares(&self, file: &Path) -> bool {
+    pub(crate) fn declares(&self, file: &Path) -> bool {
         let Some(mut path) = module_path(file) else {
             return false;
         };

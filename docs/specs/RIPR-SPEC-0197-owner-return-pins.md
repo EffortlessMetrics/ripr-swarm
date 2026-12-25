@@ -6220,7 +6220,10 @@ nothing is credited.
 
 A whole body that is `true` or `false` is the returned value, so
 `assert!(owner(..))` against `false` and `assert!(!owner(..))` against `true`
-are credited by the same rule, and by the pin rules for a returned `bool`.
+are credited by the same rule, and by the pin rules for a returned `bool`. When
+no plain `mod` declaration leads to the owner's file, or a macro may declare a
+module in its place, the test may run another function and propagation stays
+unknown.
 
 The tests are `crates/ripr/tests/constant_side_check.rs`.
 
