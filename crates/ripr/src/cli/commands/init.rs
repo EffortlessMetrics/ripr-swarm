@@ -603,7 +603,19 @@ fn existing_target_error(path: &Path, root: &Path, ci: Option<&InitCi>) -> Strin
     let workflow = format!("ripr init --ci {provider} --force --root {root_arg}");
     let overwrite = format!("ripr init --force --root {root_arg}");
     let preview = format!("ripr init --force --dry-run --root {root_arg}");
-    let (mut message, commands) = if ci.is_some() {
+    let job_preview = format!("ripr init --ci {provider} --force --dry-run --root {root_arg}");
+    let (mut message, commands) = if ci == Some(&InitCi::Gitlab)
+        && !super::init_workflow::is_generated_gitlab_ci(path)
+    {
+        // GitLab reads one pipeline file, so this one holds the repository's
+        // own jobs. Name the route that keeps them first (#20386).
+        (
+            format!(
+                "{path_display} already exists and ripr did not generate it; nothing was written. To keep it, print the ripr job with `{job_preview}` (it writes nothing), save the lines after its `.gitlab-ci.yml` heading, without the closing `Rerun without --dry-run` line, as `.gitlab/ripr.yml`, and add `- local: .gitlab/ripr.yml` to the `include:` list of your pipeline. If your pipeline sets `stages:` without `test`, give the job one of your stages. `{workflow}` replaces the whole file, including your jobs"
+            ),
+            vec![&job_preview, &workflow],
+        )
+    } else if ci.is_some() {
         (
             format!("{path_display} already exists; rerun `{workflow}` to overwrite it"),
             vec![&workflow],
