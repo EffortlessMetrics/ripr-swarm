@@ -233,7 +233,7 @@ pub(super) fn function(name: &str, arguments: &[Value]) -> Option<Value> {
             Number::Int(value) => Some(Value::Int(value)),
             Number::Float(value) => {
                 // A tie goes to the even neighbor; leave it unread.
-                (value.abs() < 1e15 && value.fract().abs() != 0.5)
+                (value.abs() < 1e15 && (value.fract().abs() - 0.5).abs() > f64::EPSILON)
                     .then_some(Value::Int(value.round() as i128))
             }
         },
