@@ -59,7 +59,13 @@ fn relation(
     let mut tests = test_facts.tests;
     fixtures::attach_fixture_defs(&mut tests, &fixture_defs);
     // Every conftest the workspace holds is in `files`; none is unreadable.
-    fixtures::mark_isolated_fixture_defs(&mut tests, &fixture_defs, &side_by_file, |_| false);
+    fixtures::mark_isolated_fixture_defs(
+        &mut tests,
+        &fixture_defs,
+        &side_by_file,
+        |_| false,
+        |_| None,
+    );
     let owner = owners
         .iter()
         .find(|candidate| candidate.name == owner)

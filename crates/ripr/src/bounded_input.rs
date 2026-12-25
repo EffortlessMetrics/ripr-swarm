@@ -285,6 +285,52 @@ pub(crate) fn read_repository_file_bytes(path: impl AsRef<Path>) -> std::io::Res
     read_reader_with_size_hint(file, MAX_CLI_INPUT_BYTES, metadata.len())
 }
 
+/// Refuse a cache entry or derived report under ripr's own output directory
+/// that is a FIFO, device or socket, before a caller opens it (#20526).
+///
+/// These files are written by ripr, but the directory is ordinary working-tree
+/// state: a FIFO planted at an entry's path would block the open until a
+/// writer appears, so the command would wait without an answer. Refused here,
+/// the entry reads as unusable and the caller recomputes it. A missing path
+/// keeps its `NotFound` and a directory is left for the caller's own read to
+/// report, so every existing miss and corrupt-entry branch behaves as before.
+pub(crate) fn refuse_special_cache_file(path: impl AsRef<Path>) -> std::io::Result<()> {
+    let metadata = std::fs::metadata(path.as_ref())?;
+    if metadata.is_file() || metadata.is_dir() {
+        return Ok(());
+    }
+    Err(std::io::Error::new(
+        std::io::ErrorKind::InvalidInput,
+        "is not a regular file (FIFO, device or socket)",
+    ))
+}
+
+/// `std::fs::read` for a cache entry or derived report, after
+/// [`refuse_special_cache_file`].
+pub(crate) fn read_cache_file(path: impl AsRef<Path>) -> std::io::Result<Vec<u8>> {
+    let path = path.as_ref();
+    refuse_special_cache_file(path)?;
+    std::fs::read(path)
+}
+
+/// [`read_with_limit`] for a cache entry, after [`refuse_special_cache_file`].
+pub(crate) fn read_cache_file_with_limit(
+    path: impl AsRef<Path>,
+    limit: u64,
+) -> std::io::Result<Vec<u8>> {
+    let path = path.as_ref();
+    refuse_special_cache_file(path)?;
+    read_with_limit(path, limit)
+}
+
+/// `std::fs::File::open` for a cache entry whose caller reads only a prefix,
+/// after [`refuse_special_cache_file`].
+pub(crate) fn open_cache_file(path: impl AsRef<Path>) -> std::io::Result<std::fs::File> {
+    let path = path.as_ref();
+    refuse_special_cache_file(path)?;
+    std::fs::File::open(path)
+}
+
 /// Whether `path` names a regular file without following symlinks. A symlink,
 /// FIFO or other non-regular path in an artifact index tree is not credited as
 /// present the way a receipts-directory scan treats directory entries.
