@@ -27,7 +27,6 @@ Change type
   family: predicate
   delta:  control (changes which code path runs)
   owner:  typescript:src/pricing.ts::applyDiscount
-  gap id (for scripts): gap:typescript:typescript_preview:129143e0
 
 Language
   language: typescript
@@ -73,7 +72,7 @@ TypeScript preview card (advisory)
   repair route: keep the finding advisory preview and verify the existing assertion still targets the changed behavior
   limits:
     - Syntax-first TypeScript/JavaScript preview evidence only.
-    - No tsc, tsserver, package graph, test runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
+    - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
     - This card is advisory and is not a repair packet.
 
 TypeScript repair packet (advisory)
@@ -99,7 +98,6 @@ Change type
   family: predicate
   delta:  control (changes which code path runs)
   owner:  typescript:src/pricing.ts::freeShipping
-  gap id (for scripts): gap:typescript:typescript_preview:1c8a3e62
 
 Language
   language: typescript
@@ -145,7 +143,7 @@ TypeScript preview card (advisory)
   repair route: keep the finding advisory preview and verify the existing assertion still targets the changed behavior
   limits:
     - Syntax-first TypeScript/JavaScript preview evidence only.
-    - No tsc, tsserver, package graph, test runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
+    - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
     - This card is advisory and is not a repair packet.
 
 TypeScript repair packet (advisory)
@@ -160,4 +158,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/ts_boundary_named_constant_test/input --diff <cwd>/fixtures/ts_boundary_named_constant_test/diff.patch --mode fast probe:src_pricing.ts:typescript_preview:1c8a3e62
   ripr context --root <cwd>/fixtures/ts_boundary_named_constant_test/input --diff <cwd>/fixtures/ts_boundary_named_constant_test/diff.patch --mode fast --at probe:src_pricing.ts:typescript_preview:1c8a3e62
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

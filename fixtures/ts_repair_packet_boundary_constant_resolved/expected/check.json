@@ -108,7 +108,7 @@
         "language_status": "preview",
         "limits": [
           "Syntax-first TypeScript/JavaScript preview evidence only.",
-          "No tsc, tsserver, package graph, test runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
+          "No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
           "This card is an advisory summary; the complete repair packet is projected separately and is also advisory."
         ],
         "missing_discriminator": "amount == DISCOUNT_THRESHOLD",

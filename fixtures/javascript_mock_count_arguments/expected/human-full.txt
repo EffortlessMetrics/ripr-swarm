@@ -27,7 +27,6 @@ Change type
   family: side_effect
   delta:  effect (changes a side effect)
   owner:  javascript:src/notify.js::notify
-  gap id (for scripts): gap:typescript:typescript_preview:2c80c239
 
 Language
   language: javascript
@@ -75,7 +74,7 @@ JavaScript preview card (advisory)
   repair route: keep the finding advisory preview and verify the existing assertion still targets the changed behavior
   limits:
     - Syntax-first TypeScript/JavaScript preview evidence only.
-    - No tsc, tsserver, package graph, test runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
+    - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
     - This card is advisory and is not a repair packet.
 
 JavaScript repair packet (advisory)
@@ -90,4 +89,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/javascript_mock_count_arguments/input --diff <cwd>/fixtures/javascript_mock_count_arguments/diff.patch --mode fast probe:src_notify.js:typescript_preview:2c80c239
   ripr context --root <cwd>/fixtures/javascript_mock_count_arguments/input --diff <cwd>/fixtures/javascript_mock_count_arguments/diff.patch --mode fast --at probe:src_notify.js:typescript_preview:2c80c239
 
-Note: 1 JavaScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
+Note: 1 JavaScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

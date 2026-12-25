@@ -36,7 +36,7 @@ Start here:
     collection control `pytest.collection(python_functions)` applies to `test_truthiness`. Run
     `python -m pytest --collect-only -q` from the project root. If the test is missing, check the
     collection settings or add a test that pytest collects
-  ripr found no test that checks this change: no related test is seen observing the changed behavior (1 matched).
+  No discriminating test identified: the retained rows do not identify an observer (1 matched before the display limit).
   Evidence: reach weak · infection unknown · propagation unknown · observation weak · assertion unknown
     - reach weak: 1 heuristic Python test link(s) found for owner `__bool__`; relation is uncertain
     - infection unknown: Analysis limit (a skip mark or collection setting on the test) prevents a safe Python infection claim
@@ -58,4 +58,4 @@ Note: ripr could not classify any of the 1 changed expression(s) in this diff we
   through macros, helper-call chains, or integration tests that ripr's static model does not yet
   trace; if none does, add co-located tests that observe the changed behavior.
 
-Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

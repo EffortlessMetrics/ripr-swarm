@@ -66,7 +66,7 @@ Updated:
 ## Pending — javascript_assert_throws_payload_other_function (6)
 
 Reason:
-RIPR-SPEC-0088: one combined re-bless of five reviewed wording changes, so each fixture changes once: the no-related-test headline in plain words (#12907), sentence-separated annotations and static guard wording (#17342), the TypeScript gap id on every surface (#17796), the preview limits line that names no runner (#19729), JavaScript named in the withheld repair-start reason (#17731)
+RIPR-SPEC-0243: the observation says the exact assertion checks a callback that does not call the edited function, and confidence reads the observation as unconfirmed (#6594)
 
 Command:
 `cargo xtask goldens bless javascript_assert_throws_payload_other_function --reason "..."`

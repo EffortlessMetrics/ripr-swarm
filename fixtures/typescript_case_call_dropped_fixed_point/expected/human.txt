@@ -31,7 +31,6 @@ Start here:
   Static exposure: weak (severity: warning, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
   Why weak: a related test reaches this change but does not observe the exact changed value
-  Gap ID (for scripts): gap:typescript:typescript_preview:9dbecd74
   Changed behavior: return s;
   Missing check (1 of 2): Every related assertion calls `norm` with literal inputs on which the old
     and the changed returned expression evaluate to the same value; the changed arm or bound is not
@@ -56,4 +55,4 @@ More:
   Full evidence: rerun with --format human-full
   Machine data: rerun with --format json
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

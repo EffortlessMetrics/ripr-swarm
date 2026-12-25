@@ -30,7 +30,6 @@ Start here:
   Language status: preview
   Static exposure: exposed (severity: info, confidence 0.60)
   Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution. Preview score, not on the same scale as Rust confidence.
-  Gap ID (for scripts): gap:typescript:typescript_preview:597afea6
   Changed behavior: return "№" + n;
   Check (observed, advisory): Related test reaches `fmt` with an `exact_value` oracle. Static
     evidence suggests the changed behavior is observed under an exact-value or exact-error-variant
@@ -52,4 +51,4 @@ More:
   Full evidence: rerun with --format human-full
   Machine data: rerun with --format json
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

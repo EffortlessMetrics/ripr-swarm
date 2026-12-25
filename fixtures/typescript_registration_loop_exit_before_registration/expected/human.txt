@@ -32,7 +32,6 @@ Start here:
   Static exposure: unknown (severity: note, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; whether a test checks this behavior is not established. Preview score, not on the same scale as Rust confidence.
   Why unknown: the analysis could not determine a static exposure state
-  Gap ID (for scripts): gap:typescript:typescript_preview:ddf833dc
   Changed behavior: return a + 2;
   Analyzer limit: Related tests reach `f` only through a registration under a condition static
     analysis cannot evaluate (a platform or environment guard); whether they run, and what they
@@ -56,4 +55,4 @@ More:
   Full evidence: rerun with --format human-full
   Machine data: rerun with --format json
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

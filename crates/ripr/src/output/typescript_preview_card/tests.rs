@@ -246,30 +246,10 @@ fn typescript_preview_card_strong_check_untied_gate() -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(feature = "lang-typescript")]
 #[test]
 fn typescript_preview_card_projects_bun_cross_language_grip() -> Result<(), String> {
-    let mut finding = sample_finding(OracleKind::ExactValue, OracleStrength::Strong);
-    finding.evidence = vec![
-        "owner: Blob::from_js_without_defer_gc".to_string(),
-        "gap_state: static_limitation".to_string(),
-        "actionability_category: cross_language_oracle_visibility_unresolved".to_string(),
-        "why_not_actionable: configured Bun Blob TypeScript preview evidence is missing external discriminator(s): resizable_array_buffer; placement can name the existing TypeScript Blob test file, but RIPR cannot emit a public repair packet without verification, receipt, and edit-surface evidence".to_string(),
-        "repair_route: analysis/cross-language-oracle-visibility".to_string(),
-        "missing_actionability_fields: verify_command, receipt_command, must_not_change, allowed_edit_surface".to_string(),
-        "missing_graph_legs: boundary_discriminator:resizable_array_buffer".to_string(),
-        "unlock_condition: add or inspect the missing external TypeScript discriminator(s) in test/js/web/fetch/blob.test.ts and keep repair-packet projection blocked until verify, receipt, and edit-surface evidence exists".to_string(),
-        "evidence_needed_to_promote: the missing TypeScript discriminator in the configured Blob test file plus verify command, receipt command, and edit constraints before repair-packet projection".to_string(),
-        "raw_evidence_ref: leg=rust_seam;file=src/jsc/Blob.rs;line=42;kind=rust_boundary;source_id=probe:src_jsc_Blob_rs:42:typescript_bun_ub_cross_language_preview;owner=Blob::from_js_without_defer_gc;sample=array_buffer.shared || array_buffer.resizable".to_string(),
-        "raw_evidence_ref: leg=binding_edge;file=src/jsc/Blob.rs;line=42;kind=configured_bridge;source_id=probe:src_jsc_Blob_rs:42:typescript_bun_ub_cross_language_preview;owner=Blob::from_js_without_defer_gc;sample=configured Bun Blob bridge to test/js/web/fetch/blob.test.ts".to_string(),
-        "raw_evidence_ref: leg=boundary_discriminator;file=test/js/web/fetch/blob.test.ts;line=12;kind=shared_array_buffer;source_id=probe:src_jsc_Blob_rs:42:typescript_bun_ub_cross_language_preview;owner=Blob::from_js_without_defer_gc;sample=const shared = new SharedArrayBuffer(4)".to_string(),
-        "raw_evidence_ref: leg=external_callsite;file=test/js/web/fetch/blob.test.ts;line=13;kind=view_backed_blob_input;source_id=probe:src_jsc_Blob_rs:42:typescript_bun_ub_cross_language_preview;owner=Blob::from_js_without_defer_gc;sample=const blob = new Blob([new Uint8Array(shared)])".to_string(),
-        "raw_evidence_ref: leg=external_oracle;file=test/js/web/fetch/blob.test.ts;line=15;kind=stable_byte_copy_oracle;source_id=probe:src_jsc_Blob_rs:42:typescript_bun_ub_cross_language_preview;owner=Blob::from_js_without_defer_gc;sample=expect([...copied]).toEqual([0, 0, 0, 0])".to_string(),
-        "typescript_bun_ub_bridge_hint: confidence=configured_hint rust_file=src/jsc/Blob.rs rust_owner=Blob::from_js_without_defer_gc rust_boundary=\"array_buffer.shared || array_buffer.resizable\" ts_test_file=test/js/web/fetch/blob.test.ts".to_string(),
-        "typescript_bun_ub_bridge_verdict: ts_missing_resizable missing_discriminators=resizable_array_buffer action=route_cross_language_oracle_visibility_limitation suggested_test_file=test/js/web/fetch/blob.test.ts repair_packet_ready=false".to_string(),
-        "typescript_bun_ub_cross_language_grip: state=rust_ungripped_ts_missing_discriminator rust_grip=ungripped ts_verdict=ts_missing_resizable action=route_cross_language_oracle_visibility_limitation authority=preview_advisory_only suggested_test_file=test/js/web/fetch/blob.test.ts repair_packet_ready=false".to_string(),
-        "typescript_bun_ub_test_placement: rank=1 suggested_test_file=test/js/web/fetch/blob.test.ts reason=\"existing Blob + ArrayBuffer integration tests live there; missing discriminator is resizable ArrayBuffer\" basis=configured_bridge_suggested_test_file,same_js_surface,same_boundary_vocabulary authority=preview_advisory_only repair_packet_ready=false".to_string(),
-        "typescript_bun_ub_bridge_boundary: preview_advisory_only no_source_edits no_generated_tests no_runtime_bun_execution no_mutation_execution no_default_gates no_badge_baseline_zero_or_support_tier_authority".to_string(),
-    ];
+    let finding = sample_bun_missing_resizable_finding()?;
 
     let card = typescript_preview_card(&finding)
         .ok_or_else(|| "expected TypeScript preview card".to_string())?;
@@ -388,15 +368,11 @@ fn typescript_preview_card_projects_bun_cross_language_grip() -> Result<(), Stri
     Ok(())
 }
 
+#[cfg(feature = "lang-typescript")]
 #[test]
 fn typescript_preview_card_retains_copy_bridge_group_when_multiple_profiles_exist()
 -> Result<(), String> {
-    let mut finding = sample_bun_missing_resizable_finding();
-    finding.evidence.extend([
-        "typescript_bun_ub_bridge_hint: confidence=configured_hint rust_file=src/jsc/array_buffer.rs rust_owner=copy_to_unshared rust_boundary=\"SharedArrayBuffer and resizable ArrayBuffer copy semantics\" ts_test_file=test/js/web/fetch/blob.test.ts".to_string(),
-        "typescript_bun_ub_bridge_verdict: ts_discriminated missing_discriminators=none action=no_missing_bridge_discriminator suggested_test_file=not_applicable repair_packet_ready=false".to_string(),
-        "typescript_bun_ub_cross_language_grip: state=rust_ungripped_ts_discriminated rust_grip=ungripped ts_verdict=ts_discriminated action=no_missing_bridge_discriminator authority=preview_advisory_only suggested_test_file=not_applicable repair_packet_ready=false".to_string(),
-    ]);
+    let finding = sample_bun_multiple_profile_finding()?;
 
     let card = typescript_preview_card(&finding)
         .ok_or_else(|| "expected TypeScript preview card".to_string())?;
@@ -434,9 +410,10 @@ fn typescript_preview_card_retains_copy_bridge_group_when_multiple_profiles_exis
     Ok(())
 }
 
+#[cfg(feature = "lang-typescript")]
 #[test]
 fn typescript_preview_card_keeps_blob_group_without_copy_profile() -> Result<(), String> {
-    let card = typescript_preview_card(&sample_bun_missing_resizable_finding())
+    let card = typescript_preview_card(&sample_bun_missing_resizable_finding()?)
         .ok_or_else(|| "expected TypeScript preview card".to_string())?;
     let grip = card
         .bun_cross_language_grip
@@ -449,9 +426,10 @@ fn typescript_preview_card_keeps_blob_group_without_copy_profile() -> Result<(),
     Ok(())
 }
 
+#[cfg(feature = "lang-typescript")]
 #[test]
 fn bun_cross_language_agent_packet_projects_missing_discriminator() -> Result<(), String> {
-    let card = typescript_preview_card(&sample_bun_missing_resizable_finding())
+    let card = typescript_preview_card(&sample_bun_missing_resizable_finding()?)
         .ok_or_else(|| "expected TypeScript preview card".to_string())?;
     let json = typescript_preview_card_json_value(&card);
     let packet = &json["bun_cross_language_grip"]["advisory_packet"];
@@ -526,9 +504,10 @@ fn bun_cross_language_agent_packet_projects_missing_discriminator() -> Result<()
     Ok(())
 }
 
+#[cfg(feature = "lang-typescript")]
 #[test]
 fn typescript_preview_card_retains_multiple_bun_profiles() -> Result<(), String> {
-    let finding = sample_bun_multiple_profile_finding();
+    let finding = sample_bun_multiple_profile_finding()?;
     let card = typescript_preview_card(&finding)
         .ok_or_else(|| "expected TypeScript preview card".to_string())?;
 
@@ -687,9 +666,10 @@ fn typescript_preview_card_projects_bridge_unknown_without_binding_ref() -> Resu
     Ok(())
 }
 
+#[cfg(feature = "lang-typescript")]
 #[test]
 fn bun_cross_language_agent_packet_projects_bridge_unknown_stop_condition() -> Result<(), String> {
-    let card = typescript_preview_card(&sample_bun_bridge_unknown_finding())
+    let card = typescript_preview_card(&sample_bun_bridge_unknown_finding()?)
         .ok_or_else(|| "expected TypeScript preview card".to_string())?;
     let json = typescript_preview_card_json_value(&card);
     let packet = &json["bun_cross_language_grip"]["advisory_packet"];
@@ -1022,7 +1002,12 @@ fn typescript_preview_card_names_static_limit() -> Result<(), String> {
     Ok(())
 }
 
-fn sample_bun_missing_resizable_finding() -> Finding {
+#[cfg(feature = "lang-typescript")]
+fn sample_bun_missing_resizable_finding() -> Result<Finding, String> {
+    use crate::analysis::language::{
+        BUN_BLOB_ARRAY_BUFFER_BRIDGE_PROFILE, TypeScriptBunBridgeHint,
+        build_registered_edge_evidence_line_for_profile,
+    };
     let mut finding = sample_finding(OracleKind::ExactValue, OracleStrength::Strong);
     finding.evidence = vec![
         "owner: Blob::from_js_without_defer_gc".to_string(),
@@ -1039,26 +1024,62 @@ fn sample_bun_missing_resizable_finding() -> Finding {
         "raw_evidence_ref: leg=boundary_discriminator;file=test/js/web/fetch/blob.test.ts;line=12;kind=shared_array_buffer;source_id=probe:src_jsc_Blob_rs:42:typescript_bun_ub_cross_language_preview;owner=Blob::from_js_without_defer_gc;sample=const shared = new SharedArrayBuffer(4)".to_string(),
         "raw_evidence_ref: leg=external_callsite;file=test/js/web/fetch/blob.test.ts;line=13;kind=view_backed_blob_input;source_id=probe:src_jsc_Blob_rs:42:typescript_bun_ub_cross_language_preview;owner=Blob::from_js_without_defer_gc;sample=const blob = new Blob([new Uint8Array(shared)])".to_string(),
         "raw_evidence_ref: leg=external_oracle;file=test/js/web/fetch/blob.test.ts;line=15;kind=stable_byte_copy_oracle;source_id=probe:src_jsc_Blob_rs:42:typescript_bun_ub_cross_language_preview;owner=Blob::from_js_without_defer_gc;sample=expect([...copied]).toEqual([0, 0, 0, 0])".to_string(),
-        "typescript_bun_ub_bridge_hint: confidence=configured_hint rust_file=src/jsc/Blob.rs rust_owner=Blob::from_js_without_defer_gc rust_boundary=\"array_buffer.shared || array_buffer.resizable\" ts_test_file=test/js/web/fetch/blob.test.ts".to_string(),
-        "typescript_bun_ub_bridge_verdict: ts_missing_resizable missing_discriminators=resizable_array_buffer action=route_cross_language_oracle_visibility_limitation suggested_test_file=test/js/web/fetch/blob.test.ts repair_packet_ready=false".to_string(),
-        "typescript_bun_ub_cross_language_grip: state=rust_ungripped_ts_missing_discriminator rust_grip=ungripped ts_verdict=ts_missing_resizable action=route_cross_language_oracle_visibility_limitation authority=preview_advisory_only suggested_test_file=test/js/web/fetch/blob.test.ts repair_packet_ready=false".to_string(),
+        build_registered_edge_evidence_line_for_profile(
+            BUN_BLOB_ARRAY_BUFFER_BRIDGE_PROFILE,
+            r#"
+test("blob copies shared buffers", async () => {
+  const shared = new SharedArrayBuffer(4);
+  const blob = new Blob([new Uint8Array(shared)]);
+  const copied = new Uint8Array(await blob.arrayBuffer());
+  expect([...copied]).toEqual([0, 0, 0, 0]);
+});
+"#,
+            42,
+            "array_buffer.shared || array_buffer.resizable",
+            None,
+        )?,
         "typescript_bun_ub_test_placement: rank=1 suggested_test_file=test/js/web/fetch/blob.test.ts reason=\"existing Blob + ArrayBuffer integration tests live there; missing discriminator is resizable ArrayBuffer\" basis=configured_bridge_suggested_test_file,same_js_surface,same_boundary_vocabulary authority=preview_advisory_only repair_packet_ready=false".to_string(),
-        "typescript_bun_ub_bridge_boundary: preview_advisory_only no_source_edits no_generated_tests no_runtime_bun_execution no_mutation_execution no_default_gates no_badge_baseline_zero_or_support_tier_authority".to_string(),
+        TypeScriptBunBridgeHint::bridge_boundary_evidence_line().to_string(),
     ];
-    finding
+    Ok(finding)
 }
 
-fn sample_bun_multiple_profile_finding() -> Finding {
-    let mut finding = sample_bun_missing_resizable_finding();
-    finding.evidence.extend([
-        "typescript_bun_ub_bridge_hint: confidence=configured_hint rust_file=src/jsc/array_buffer.rs rust_owner=copy_to_unshared rust_boundary=\"array_buffer.shared || array_buffer.resizable\" ts_test_file=test/js/web/fetch/blob.test.ts".to_string(),
-        "typescript_bun_ub_bridge_verdict: ts_missing_shared missing_discriminators=shared_array_buffer action=route_cross_language_oracle_visibility_limitation suggested_test_file=test/js/web/fetch/blob.test.ts repair_packet_ready=false".to_string(),
-        "typescript_bun_ub_cross_language_grip: state=rust_ungripped_ts_missing_discriminator rust_grip=ungripped ts_verdict=ts_missing_shared action=route_cross_language_oracle_visibility_limitation authority=preview_advisory_only suggested_test_file=test/js/web/fetch/blob.test.ts repair_packet_ready=false".to_string(),
-    ]);
+#[cfg(feature = "lang-typescript")]
+fn sample_bun_multiple_profile_finding() -> Result<Finding, String> {
+    use crate::analysis::language::{
+        BUN_ARRAY_BUFFER_COPY_TO_UNSHARED_BRIDGE_PROFILE,
+        build_registered_edge_evidence_line_for_profile,
+    };
+
+    let mut finding = sample_bun_missing_resizable_finding()?;
+    let copy_source = r#"
+test("blob copies shared and resizable buffers through copy path", async () => {
+  const shared = new SharedArrayBuffer(4);
+  const growable = new ArrayBuffer(4, { maxByteLength: 8 });
+  const blob = new Blob([new Uint8Array(shared), new Uint8Array(growable)]);
+  const copied = new Uint8Array(await blob.arrayBuffer());
+  expect([...copied]).toEqual([0, 0, 0, 0]);
+});
+"#;
     finding
+        .evidence
+        .push(build_registered_edge_evidence_line_for_profile(
+            BUN_ARRAY_BUFFER_COPY_TO_UNSHARED_BRIDGE_PROFILE,
+            copy_source,
+            341,
+            "pub fn copy_to_unshared(buffer: JSValue) -> JSValue {",
+            None,
+        )?);
+    Ok(finding)
 }
 
-fn sample_bun_bridge_unknown_finding() -> Finding {
+#[cfg(feature = "lang-typescript")]
+fn sample_bun_bridge_unknown_finding() -> Result<Finding, String> {
+    use crate::analysis::language::{
+        BUN_BLOB_ARRAY_BUFFER_BRIDGE_PROFILE, TypeScriptBunBridgeConfidence,
+        build_registered_edge_evidence_line_for_profile,
+    };
+
     let mut finding = sample_finding(OracleKind::ExactValue, OracleStrength::Strong);
     finding.evidence = vec![
         "owner: Blob::from_js_without_defer_gc".to_string(),
@@ -1075,11 +1096,23 @@ fn sample_bun_bridge_unknown_finding() -> Finding {
         "raw_evidence_ref: leg=boundary_discriminator;file=test/js/web/fetch/blob.test.ts;line=13;kind=resizable_array_buffer;source_id=probe:src_jsc_Blob_rs:42:typescript_bun_ub_cross_language_preview;owner=Blob::from_js_without_defer_gc;sample=const growable = new ArrayBuffer(4, { maxByteLength: 8 })".to_string(),
         "raw_evidence_ref: leg=external_callsite;file=test/js/web/fetch/blob.test.ts;line=14;kind=view_backed_blob_input;source_id=probe:src_jsc_Blob_rs:42:typescript_bun_ub_cross_language_preview;owner=Blob::from_js_without_defer_gc;sample=const blob = new Blob([new Uint8Array(shared), new Uint8Array(growable)])".to_string(),
         "raw_evidence_ref: leg=external_oracle;file=test/js/web/fetch/blob.test.ts;line=16;kind=stable_byte_copy_oracle;source_id=probe:src_jsc_Blob_rs:42:typescript_bun_ub_cross_language_preview;owner=Blob::from_js_without_defer_gc;sample=expect([...copied]).toEqual([0, 0, 0, 0])".to_string(),
-        "typescript_bun_ub_bridge_hint: confidence=unknown rust_file=src/jsc/Blob.rs rust_owner=Blob::from_js_without_defer_gc rust_boundary=\"array_buffer.shared || array_buffer.resizable\" ts_test_file=test/js/web/fetch/blob.test.ts".to_string(),
-        "typescript_bun_ub_bridge_verdict: bridge_unknown missing_discriminators=none action=report_bridge_unknown_not_no_static_path suggested_test_file=not_applicable repair_packet_ready=false".to_string(),
-        "typescript_bun_ub_cross_language_grip: state=bridge_unknown rust_grip=ungripped ts_verdict=bridge_unknown action=report_bridge_unknown_not_no_static_path authority=preview_advisory_only suggested_test_file=not_applicable repair_packet_ready=false".to_string(),
+        build_registered_edge_evidence_line_for_profile(
+            BUN_BLOB_ARRAY_BUFFER_BRIDGE_PROFILE,
+            r#"
+test("blob copies shared and resizable buffers", async () => {
+  const shared = new SharedArrayBuffer(4);
+  const growable = new ArrayBuffer(4, { maxByteLength: 8 });
+  const blob = new Blob([new Uint8Array(shared), new Uint8Array(growable)]);
+  const copied = new Uint8Array(await blob.arrayBuffer());
+  expect([...copied]).toEqual([0, 0, 0, 0]);
+});
+"#,
+            42,
+            "array_buffer.shared || array_buffer.resizable",
+            Some(TypeScriptBunBridgeConfidence::Unknown),
+        )?,
     ];
-    finding
+    Ok(finding)
 }
 
 fn packet_grip(
@@ -1282,6 +1315,130 @@ fn typescript_preview_gap_id_is_named_on_json_human_github_and_sarif() -> Result
     assert_eq!(
         sarif["runs"][0]["results"][0]["properties"]["canonical_gap_id"], expected,
         "{sarif}"
+    );
+    Ok(())
+}
+
+/// One registered-edge row exactly as the Bun bridge producer wrote it for
+/// `sample_bun_missing_resizable_finding`. It is frozen so that a build
+/// without the TypeScript adapter, which cannot run the producer, still reads
+/// a real row: a finding can reach the card from JSON in any build.
+const FROZEN_REGISTERED_EDGE_ROW: &str = r#"cross_language_registered_edge_v1: {"edge_id":"bun:36:typescript.bun.configured_preview.v1|17:configured_bridge|sha256:ee03a7553aa91956fb5f8b008d32ece927a245b41e790c9c483656d78e6a83ec:36:typescript.bun.configured_preview.v1|17:configured_bridge|sha256:ee03a7553aa91956fb5f8b008d32ece927a245b41e790c9c483656d78e6a83ec:src/jsc/Blob.rs:Blob::from_js_without_defer_gc:42","source":{"language":"rust","subject_id":"src/jsc/Blob.rs:42:Blob::from_js_without_defer_gc:array_buffer.shared || array_buffer.resizable","subject_body_digest":"sha256:a5a2b531142fbf63208de941c4efb5b347a0ca0cfeca14570df99193a541aa7b","display_name":"src/jsc/Blob.rs","project":{"project_id":"typescript.bun.configured_preview.v1","package_id":"configured_bridge","config_digest":"sha256:ee03a7553aa91956fb5f8b008d32ece927a245b41e790c9c483656d78e6a83ec"}},"target":{"language":"typescript","subject_id":"test/js/web/fetch/blob.test.ts#sha256:acea7441b7aba38239cc17cf510468bd0125c4c38d16df444c5c4f806befe17e","subject_body_digest":"sha256:1fa9628d7d6e2e753244b2474d65e71b7be1e3d50eff9c6bb87d5fceee884696","display_name":"test/js/web/fetch/blob.test.ts","project":{"project_id":"typescript.bun.configured_preview.v1","package_id":"configured_bridge","config_digest":"sha256:ee03a7553aa91956fb5f8b008d32ece927a245b41e790c9c483656d78e6a83ec"}},"direction":"source_to_target","boundary_family":"manual_registered_bridge","producer_id":"typescript.bun.configured_bridge","producer_basis":"registered_producer_fact","exactness":"partial","declared_strength":"unsupported","effective_strength":"unsupported","propagation_ceiling":"unsupported","generated_artifacts":[],"obligations":[],"first_unresolved_leg":"partial_facts","currentness":"partial_facts","disposition":"unresolved_leg","limitations":[{"limitation_id":"preview_advisory_only","category":"ts_missing_resizable","message":"route_cross_language_oracle_visibility_limitation"},{"limitation_id":"partial_facts","category":"missing_graph_leg","message":"rust_ungripped_ts_missing_discriminator"},{"limitation_id":"boundary_discriminator:resizable_array_buffer","category":"missing_graph_leg","message":"rust_ungripped_ts_missing_discriminator"}],"non_claims":[{"claim":"runtime_execution","reason":"preview_advisory_only"},{"claim":"repair_packet_ready","reason":"preview_advisory_only"},{"claim":"support_promotion","reason":"preview_advisory_only"}]}"#;
+
+const LEGACY_SHARED_BRIDGE_ROWS: [&str; 3] = [
+    "typescript_bun_ub_bridge_hint: confidence=configured_hint rust_file=src/jsc/array_buffer.rs rust_owner=copy_to_unshared rust_boundary=\"array_buffer.shared || array_buffer.resizable\" ts_test_file=test/js/web/fetch/blob.test.ts",
+    "typescript_bun_ub_bridge_verdict: ts_missing_shared missing_discriminators=shared_array_buffer action=route_cross_language_oracle_visibility_limitation suggested_test_file=test/js/web/fetch/blob.test.ts repair_packet_ready=false",
+    "typescript_bun_ub_cross_language_grip: state=rust_ungripped_ts_missing_discriminator rust_grip=ungripped ts_verdict=ts_missing_shared action=route_cross_language_oracle_visibility_limitation authority=preview_advisory_only suggested_test_file=test/js/web/fetch/blob.test.ts repair_packet_ready=false",
+];
+
+fn finding_with_bridge_rows(rows: &[&str]) -> Finding {
+    let mut finding = sample_finding(OracleKind::ExactValue, OracleStrength::Strong);
+    // The rows `sample_bun_missing_resizable_finding` carries around its
+    // bridge rows, so the card is built the same way.
+    finding.evidence = vec![
+        "owner: Blob::from_js_without_defer_gc".to_string(),
+        "gap_state: static_limitation".to_string(),
+        "actionability_category: cross_language_oracle_visibility_unresolved".to_string(),
+        "why_not_actionable: configured Bun Blob TypeScript preview evidence is missing external discriminator(s): resizable_array_buffer; placement can name the existing TypeScript Blob test file, but RIPR cannot emit a public repair packet without verification, receipt, and edit-surface evidence".to_string(),
+        "repair_route: analysis/cross-language-oracle-visibility".to_string(),
+        "missing_actionability_fields: verify_command, receipt_command, must_not_change, allowed_edit_surface".to_string(),
+        "missing_graph_legs: boundary_discriminator:resizable_array_buffer".to_string(),
+        "unlock_condition: add or inspect the missing external TypeScript discriminator(s) in test/js/web/fetch/blob.test.ts and keep repair-packet projection blocked until verify, receipt, and edit-surface evidence exists".to_string(),
+        "evidence_needed_to_promote: the missing TypeScript discriminator in the configured Blob test file plus verify command, receipt command, and edit constraints before repair-packet projection".to_string(),
+        "raw_evidence_ref: leg=rust_seam;file=src/jsc/Blob.rs;line=42;kind=rust_boundary;source_id=probe:src_jsc_Blob_rs:42:typescript_bun_ub_cross_language_preview;owner=Blob::from_js_without_defer_gc;sample=array_buffer.shared || array_buffer.resizable".to_string(),
+        "raw_evidence_ref: leg=binding_edge;file=src/jsc/Blob.rs;line=42;kind=configured_bridge;source_id=probe:src_jsc_Blob_rs:42:typescript_bun_ub_cross_language_preview;owner=Blob::from_js_without_defer_gc;sample=configured Bun Blob bridge to test/js/web/fetch/blob.test.ts".to_string(),
+        "raw_evidence_ref: leg=boundary_discriminator;file=test/js/web/fetch/blob.test.ts;line=12;kind=shared_array_buffer;source_id=probe:src_jsc_Blob_rs:42:typescript_bun_ub_cross_language_preview;owner=Blob::from_js_without_defer_gc;sample=const shared = new SharedArrayBuffer(4)".to_string(),
+        "raw_evidence_ref: leg=external_callsite;file=test/js/web/fetch/blob.test.ts;line=13;kind=view_backed_blob_input;source_id=probe:src_jsc_Blob_rs:42:typescript_bun_ub_cross_language_preview;owner=Blob::from_js_without_defer_gc;sample=const blob = new Blob([new Uint8Array(shared)])".to_string(),
+        "raw_evidence_ref: leg=external_oracle;file=test/js/web/fetch/blob.test.ts;line=15;kind=stable_byte_copy_oracle;source_id=probe:src_jsc_Blob_rs:42:typescript_bun_ub_cross_language_preview;owner=Blob::from_js_without_defer_gc;sample=expect([...copied]).toEqual([0, 0, 0, 0])".to_string(),
+        "typescript_bun_ub_test_placement: rank=1 suggested_test_file=test/js/web/fetch/blob.test.ts reason=\"existing Blob + ArrayBuffer integration tests live there; missing discriminator is resizable ArrayBuffer\" basis=configured_bridge_suggested_test_file,same_js_surface,same_boundary_vocabulary authority=preview_advisory_only repair_packet_ready=false".to_string(),
+        "typescript_bun_ub_bridge_boundary: preview_advisory_only no_source_edits no_generated_tests no_runtime_bun_execution no_mutation_execution no_default_gates no_badge_baseline_zero_or_support_tier_authority".to_string(),
+    ];
+    finding
+        .evidence
+        .extend(rows.iter().map(|row| (*row).to_string()));
+    finding
+}
+
+fn bridge_grip(rows: &[&str]) -> Option<TypeScriptBunCrossLanguageGrip> {
+    typescript_preview_card(&finding_with_bridge_rows(rows))
+        .and_then(|card| card.bun_cross_language_grip)
+}
+
+/// Runs in every build, the Rust-only one included: a finding that carries
+/// only a registered-edge row, as one read back from JSON can, still gets
+/// its grip.
+#[test]
+fn registered_edge_row_alone_gives_the_grip_in_every_build() -> Result<(), String> {
+    let grip = bridge_grip(&[FROZEN_REGISTERED_EDGE_ROW])
+        .ok_or_else(|| "a registered-edge row alone gave no grip".to_string())?;
+    assert_eq!(grip.state, "rust_ungripped_ts_missing_discriminator");
+    assert_eq!(grip.rust_file, "src/jsc/Blob.rs");
+    assert_eq!(grip.rust_owner, "Blob::from_js_without_defer_gc");
+    assert_eq!(
+        grip.rust_boundary,
+        "array_buffer.shared || array_buffer.resizable"
+    );
+    assert_eq!(grip.ts_test_file, "test/js/web/fetch/blob.test.ts");
+    assert_eq!(grip.ts_verdict, "ts_missing_resizable");
+    assert_eq!(grip.bridge_confidence, "configured_hint");
+    assert_eq!(grip.missing_discriminators, vec!["resizable_array_buffer"]);
+    assert!(!grip.repair_packet_ready);
+    Ok(())
+}
+
+/// The registered row wins over legacy rows beside it, and the legacy rows
+/// alone still give their own grip.
+#[test]
+fn registered_edge_row_is_read_before_legacy_rows() -> Result<(), String> {
+    let mut rows = LEGACY_SHARED_BRIDGE_ROWS.to_vec();
+    let legacy = bridge_grip(&rows).ok_or_else(|| "legacy rows gave no grip".to_string())?;
+    assert_eq!(legacy.ts_verdict, "ts_missing_shared");
+    assert_eq!(legacy.rust_file, "src/jsc/array_buffer.rs");
+
+    rows.push(FROZEN_REGISTERED_EDGE_ROW);
+    let registered =
+        bridge_grip(&rows).ok_or_else(|| "registered and legacy rows gave no grip".to_string())?;
+    assert_eq!(registered.ts_verdict, "ts_missing_resizable");
+    assert_eq!(registered.rust_file, "src/jsc/Blob.rs");
+    Ok(())
+}
+
+/// A registered-edge row that does not parse is not a registered edge: alone
+/// it gives no grip, and beside legacy rows the legacy grip stands.
+#[test]
+fn malformed_registered_edge_row_gives_no_grip_of_its_own() -> Result<(), String> {
+    let cut = FROZEN_REGISTERED_EDGE_ROW
+        .get(..FROZEN_REGISTERED_EDGE_ROW.len() / 2)
+        .ok_or_else(|| "the frozen row could not be cut in half".to_string())?;
+    let unknown_family = FROZEN_REGISTERED_EDGE_ROW.replace(
+        "\"boundary_family\":\"manual_registered_bridge\"",
+        "\"boundary_family\":\"not_a_family\"",
+    );
+    assert_ne!(unknown_family, FROZEN_REGISTERED_EDGE_ROW);
+    for malformed in [cut, unknown_family.as_str()] {
+        assert_eq!(bridge_grip(&[malformed]), None, "{malformed}");
+        let mut rows = LEGACY_SHARED_BRIDGE_ROWS.to_vec();
+        rows.push(malformed);
+        let legacy = bridge_grip(&rows)
+            .ok_or_else(|| "legacy rows beside a malformed row gave no grip".to_string())?;
+        assert_eq!(legacy.ts_verdict, "ts_missing_shared");
+    }
+    Ok(())
+}
+
+/// The frozen row is the producer's current output, so the every-build tests
+/// above read what the adapter really writes.
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn frozen_registered_edge_row_is_what_the_producer_writes() -> Result<(), String> {
+    let finding = sample_bun_missing_resizable_finding()?;
+    assert!(
+        finding
+            .evidence
+            .iter()
+            .any(|row| row == FROZEN_REGISTERED_EDGE_ROW),
+        "{:#?}",
+        finding.evidence
     );
     Ok(())
 }

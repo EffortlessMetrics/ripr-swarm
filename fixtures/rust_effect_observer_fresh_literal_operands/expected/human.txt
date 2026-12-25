@@ -28,7 +28,7 @@ Start here:
   Gap ID (for scripts): gap:rust:src/lib.rs:impl Bag::add:call_deletion:call_deletion:self.items.push_x
   Changed behavior: self.items.push(x)
   Missing check: No assertion was tied to the changed value
-  ripr found no test that checks this change: no related test is seen observing the changed behavior (3 matched).
+  No discriminating test identified: the retained rows do not identify an observer (3 matched before the display limit).
   Next step: The related test `compares_formatted_fields_of_a_fresh_literal` already asserts an
     exact value; the gap is not the assertion shape. Check whether the value that test asserts
     depends on the changed call. If it does, the assertion may already notice this change, which

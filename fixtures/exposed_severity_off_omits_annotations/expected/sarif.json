@@ -58,7 +58,6 @@
             "riprFingerprintV1": "ripr.finding.infection_unknown|probe:src_load.ts:typescript_preview:2209cfc8|probe:src_load.ts:typescript_preview:2209cfc8|fixtures/exposed_severity_off_omits_annotations/input/src/load.ts"
           },
           "properties": {
-            "canonical_gap_id": "gap:typescript:typescript_preview:2209cfc8",
             "changed_expression": "  return \"ready\";",
             "classification": "infection_unknown",
             "confidence": 0.4,
@@ -165,7 +164,7 @@
               "language_status": "preview",
               "limits": [
                 "Syntax-first TypeScript/JavaScript preview evidence only.",
-                "No tsc, tsserver, package graph, test runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
+                "No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
                 "This card is advisory and is not a repair packet."
               ],
               "missing_discriminator": null,

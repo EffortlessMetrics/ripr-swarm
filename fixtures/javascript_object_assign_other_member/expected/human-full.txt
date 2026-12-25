@@ -27,7 +27,6 @@ Change type
   family: return_value
   delta:  value (changes a computed value)
   owner:  javascript:lib/calc.js::price
-  gap id (for scripts): gap:typescript:typescript_preview:d05993a4
 
 Language
   language: javascript
@@ -75,7 +74,7 @@ JavaScript preview card (advisory)
   repair route: keep the finding advisory preview and verify the existing assertion still targets the changed behavior
   limits:
     - Syntax-first TypeScript/JavaScript preview evidence only.
-    - No tsc, tsserver, package graph, test runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
+    - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
     - This card is advisory and is not a repair packet.
 
 JavaScript repair packet (advisory)
@@ -90,4 +89,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/javascript_object_assign_other_member/input --diff <cwd>/fixtures/javascript_object_assign_other_member/diff.patch --mode fast probe:lib_calc.js:typescript_preview:d05993a4
   ripr context --root <cwd>/fixtures/javascript_object_assign_other_member/input --diff <cwd>/fixtures/javascript_object_assign_other_member/diff.patch --mode fast --at probe:lib_calc.js:typescript_preview:d05993a4
 
-Note: 1 JavaScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
+Note: 1 JavaScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

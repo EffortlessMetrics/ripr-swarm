@@ -27,7 +27,6 @@ Change type
   family: side_effect
   delta:  effect (changes a side effect)
   owner:  typescript:src/day.ts::day
-  gap id (for scripts): gap:typescript:typescript_preview:8549ffbd
 
 Language
   language: typescript
@@ -78,7 +77,7 @@ TypeScript preview card (advisory)
   repair route: project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available
   limits:
     - Syntax-first TypeScript/JavaScript preview evidence only.
-    - No tsc, tsserver, package graph, test runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
+    - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
     - This card is advisory and is not a repair packet.
 
 TypeScript repair packet (advisory)
@@ -93,4 +92,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/typescript_effect_owner_result_local_alias/input --diff <cwd>/fixtures/typescript_effect_owner_result_local_alias/diff.patch --mode fast probe:src_day.ts:typescript_preview:8549ffbd
   ripr context --root <cwd>/fixtures/typescript_effect_owner_result_local_alias/input --diff <cwd>/fixtures/typescript_effect_owner_result_local_alias/diff.patch --mode fast --at probe:src_day.ts:typescript_preview:8549ffbd
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

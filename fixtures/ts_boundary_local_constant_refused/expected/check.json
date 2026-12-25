@@ -96,7 +96,7 @@
         "language_status": "preview",
         "limits": [
           "Syntax-first TypeScript/JavaScript preview evidence only.",
-          "No tsc, tsserver, package graph, test runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
+          "No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
           "This card is advisory and is not a repair packet."
         ],
         "missing_discriminator": "score == 50",
@@ -250,7 +250,7 @@
         "language_status": "preview",
         "limits": [
           "Syntax-first TypeScript/JavaScript preview evidence only.",
-          "No tsc, tsserver, package graph, test runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
+          "No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
           "This card is advisory and is not a repair packet."
         ],
         "missing_discriminator": "score == 50",
@@ -404,7 +404,7 @@
         "language_status": "preview",
         "limits": [
           "Syntax-first TypeScript/JavaScript preview evidence only.",
-          "No tsc, tsserver, package graph, test runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
+          "No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
           "This card is advisory and is not a repair packet."
         ],
         "missing_discriminator": "score == 50",
@@ -558,7 +558,7 @@
         "language_status": "preview",
         "limits": [
           "Syntax-first TypeScript/JavaScript preview evidence only.",
-          "No tsc, tsserver, package graph, test runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
+          "No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
           "This card is advisory and is not a repair packet."
         ],
         "missing_discriminator": "score == 50",
@@ -712,7 +712,7 @@
         "language_status": "preview",
         "limits": [
           "Syntax-first TypeScript/JavaScript preview evidence only.",
-          "No tsc, tsserver, package graph, test runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
+          "No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
           "This card is advisory and is not a repair packet."
         ],
         "missing_discriminator": "score == 50",
@@ -866,7 +866,7 @@
         "language_status": "preview",
         "limits": [
           "Syntax-first TypeScript/JavaScript preview evidence only.",
-          "No tsc, tsserver, package graph, test runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
+          "No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
           "This card is advisory and is not a repair packet."
         ],
         "missing_discriminator": "score == 50",
@@ -1020,7 +1020,7 @@
         "language_status": "preview",
         "limits": [
           "Syntax-first TypeScript/JavaScript preview evidence only.",
-          "No tsc, tsserver, package graph, test runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
+          "No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
           "This card is advisory and is not a repair packet."
         ],
         "missing_discriminator": "score == 50",
@@ -1174,7 +1174,7 @@
         "language_status": "preview",
         "limits": [
           "Syntax-first TypeScript/JavaScript preview evidence only.",
-          "No tsc, tsserver, package graph, test runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
+          "No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
           "This card is advisory and is not a repair packet."
         ],
         "missing_discriminator": "score == 50",
@@ -1328,7 +1328,7 @@
         "language_status": "preview",
         "limits": [
           "Syntax-first TypeScript/JavaScript preview evidence only.",
-          "No tsc, tsserver, package graph, test runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
+          "No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
           "This card is advisory and is not a repair packet."
         ],
         "missing_discriminator": "score == 50",
@@ -1482,7 +1482,7 @@
         "language_status": "preview",
         "limits": [
           "Syntax-first TypeScript/JavaScript preview evidence only.",
-          "No tsc, tsserver, package graph, test runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
+          "No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
           "This card is advisory and is not a repair packet."
         ],
         "missing_discriminator": "score == 50",

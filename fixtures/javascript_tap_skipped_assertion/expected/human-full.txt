@@ -27,7 +27,6 @@ Change type
   family: predicate
   delta:  control (changes which code path runs)
   owner:  javascript:src/lib.js::stringify
-  gap id (for scripts): gap:typescript:typescript_preview:61159b02
 
 Language
   language: javascript
@@ -76,7 +75,7 @@ JavaScript preview card (advisory)
   repair route: project canonical JavaScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available
   limits:
     - Syntax-first TypeScript/JavaScript preview evidence only.
-    - No tsc, tsserver, package graph, test runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
+    - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
     - This card is advisory and is not a repair packet.
 
 JavaScript repair packet (advisory)
@@ -91,4 +90,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/javascript_tap_skipped_assertion/input --diff <cwd>/fixtures/javascript_tap_skipped_assertion/diff.patch --mode fast probe:src_lib.js:typescript_preview:61159b02
   ripr context --root <cwd>/fixtures/javascript_tap_skipped_assertion/input --diff <cwd>/fixtures/javascript_tap_skipped_assertion/diff.patch --mode fast --at probe:src_lib.js:typescript_preview:61159b02
 
-Note: 1 JavaScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
+Note: 1 JavaScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

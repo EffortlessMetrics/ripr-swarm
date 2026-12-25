@@ -38,7 +38,7 @@ Start here:
     through that chain (unsupported shape), so no related test is named as an observer of the
     changed value; add a direct pytest or unittest call to `parse_escape` with an exact-value
     assertion
-  ripr found no test that checks this change: no related test is seen observing the changed behavior (1 matched).
+  No discriminating test identified: the retained rows do not identify an observer (1 matched before the display limit).
   Evidence: reach weak · infection yes · propagation yes · observation weak · assertion weak
     - reach weak: 1 heuristic Python test link(s) found for owner `parse_escape`; relation is uncertain
     - infection yes: Changed Python return expression can alter the owner return value: `return pos + 2, "\n"`
@@ -54,4 +54,4 @@ More:
   Full evidence: rerun with --format human-full
   Machine data: rerun with --format json
 
-Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

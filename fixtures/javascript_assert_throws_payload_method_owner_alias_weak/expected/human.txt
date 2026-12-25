@@ -29,9 +29,8 @@ Start here:
   Language: javascript
   Language status: preview
   Static exposure: weak (severity: warning, confidence 0.40)
-  Why capped: preview adapter: infection/propagation not modeled (JavaScript); syntax-first, no type or import resolution; related tests hold no exact-value oracle (weak or smoke assertion). Preview score, not on the same scale as Rust confidence.
+  Why capped: preview adapter: infection/propagation not modeled (JavaScript); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
   Why weak: a related test reaches this change but does not observe the exact changed value
-  Gap ID (for scripts): gap:typescript:typescript_preview:53cdf43e
   Changed behavior: throw new TypeError('invalid media-type')
   Missing check (1 of 2): Related test reaches `parse` but the error assertion's callback does not
     call the edited function; keep it weak until the thrown callback exercises `parse`
@@ -50,10 +49,10 @@ Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/javascript_assert_throws_payload_method_owner_alias_weak/input --diff <cwd>/fixtures/javascript_assert_throws_payload_method_owner_alias_weak/diff.patch --mode fast probe:index.js:typescript_preview:53cdf43e
   ripr context --root <cwd>/fixtures/javascript_assert_throws_payload_method_owner_alias_weak/input --diff <cwd>/fixtures/javascript_assert_throws_payload_method_owner_alias_weak/diff.patch --mode fast --at probe:index.js:typescript_preview:53cdf43e
-  no repair start offered: ripr has no complete repair packet for this JavaScript finding (JavaScript preview has owner, related-test, oracle, and changed-behavior evidence but lacks a complete repair packet contract); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`
+  no repair start offered: ripr has no complete repair packet for this JavaScript finding (TypeScript preview has owner, related-test, oracle, and changed-behavior evidence but lacks a complete repair packet contract); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`
 
 More:
   Full evidence: rerun with --format human-full
   Machine data: rerun with --format json
 
-Note: 1 JavaScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
+Note: 1 JavaScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

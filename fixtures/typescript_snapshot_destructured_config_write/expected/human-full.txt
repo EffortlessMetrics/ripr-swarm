@@ -27,7 +27,6 @@ Change type
   family: return_value
   delta:  value (changes a computed value)
   owner:  typescript:src/lib.ts::price
-  gap id (for scripts): gap:typescript:typescript_preview:c712a282
 
 Language
   language: typescript
@@ -77,7 +76,7 @@ TypeScript preview card (advisory)
   repair route: project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available
   limits:
     - Syntax-first TypeScript/JavaScript preview evidence only.
-    - No tsc, tsserver, package graph, test runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
+    - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
     - This card is advisory and is not a repair packet.
 
 TypeScript repair packet (advisory)
@@ -92,4 +91,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/typescript_snapshot_destructured_config_write/input --diff <cwd>/fixtures/typescript_snapshot_destructured_config_write/diff.patch --mode fast probe:src_lib.ts:typescript_preview:c712a282
   ripr context --root <cwd>/fixtures/typescript_snapshot_destructured_config_write/input --diff <cwd>/fixtures/typescript_snapshot_destructured_config_write/diff.patch --mode fast --at probe:src_lib.ts:typescript_preview:c712a282
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

@@ -31,7 +31,6 @@ Start here:
   Static exposure: weak (severity: warning, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (JavaScript); syntax-first, no type or import resolution; no observed call supplies the changed boundary input. Preview score, not on the same scale as Rust confidence.
   Why weak: a related test reaches this change but does not observe the exact changed value
-  Gap ID (for scripts): gap:typescript:typescript_preview:f5d44d56
   Changed behavior: if (x >= 10) {
   Missing check (1 of 2): Related tests reach `clamp` with a strong oracle, but no strong assertion
     observes a `clamp(...)` call at the changed predicate boundary `x == 10`; inputs on one side of
@@ -55,4 +54,4 @@ More:
   Full evidence: rerun with --format human-full
   Machine data: rerun with --format json
 
-Note: 1 JavaScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
+Note: 1 JavaScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

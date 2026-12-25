@@ -9,6 +9,35 @@ Changed file(s) by language: typescript = 1
 
 Analysis outcome: findings below (analysis complete)
   Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
+
+Start here:
+  State: preview language, advisory only
+  Safe next action: ripr cannot tell whether the test at `tests/lib.test.ts:5` covers this change: its `.toBe(...)` compares against a variable or computed value, not a literal; replace that expected value with a literal, or check by hand that the test covers this change, then rerun `ripr check`. No repair is started for this finding: `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it
+  File: src/lib.ts:3
+  Language: typescript
+  Language status: preview
+  Static exposure: weak (severity: warning, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; related tests hold no exact-value oracle (weak or smoke assertion). Preview score, not on the same scale as Rust confidence.
+  Why weak: a related test reaches this change but does not observe the exact changed value
+  Changed behavior: return amount - 20;
+  Missing check (1 of 2): Related test reaches `price` but the strongest extracted oracle is
+    `relational_check`; upgrade by adding an exact-value (`toBe` / `toEqual` / `toStrictEqual`)
+    assertion or a `toThrow` form with an exact payload (string, object, or class reference)
+  Related test: tests/lib.test.ts:3 price (assertion too weak to tell the old behavior from the new)
+  Next step — TypeScript preview advisory: add or strengthen a focused assertion for the missing
+    check `return value == amount - 20`; no actionable repair packet is emitted until verify,
+    receipt, and edit-boundary fields are available
+  Evidence: reach yes · infection unknown · propagation unknown · observation weak · assertion weak
+    Terms: rerun with `--legend` for the stage, state and summary definitions
+    - reach yes: 1 related test(s) found for owner `price`
+    - infection unknown: TypeScript preview adapter does not yet model infection
+    - 5 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/typescript_self_comparing_one_hop_local/input --diff <cwd>/fixtures/typescript_self_comparing_one_hop_local/diff.patch --mode fast probe:src_lib.ts:typescript_preview:c712a282
+  ripr context --root <cwd>/fixtures/typescript_self_comparing_one_hop_local/input --diff <cwd>/fixtures/typescript_self_comparing_one_hop_local/diff.patch --mode fast --at probe:src_lib.ts:typescript_preview:c712a282
+  no repair start offered: ripr has no complete repair packet for this TypeScript finding (ripr cannot tell whether the test at `tests/lib.test.ts:5` covers this change: its `.toBe(...)` compares against a variable or computed value, not a literal); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
@@ -22,37 +51,8 @@ Analysis outcome: findings below (analysis complete)
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
 
-Start here:
-  State: preview language, advisory only
-  Safe next action: ripr cannot tell whether the test at `tests/lib.test.ts:5` covers this change: its `.toBe(...)` compares against a variable or computed value, not a literal; replace that expected value with a literal, or check by hand that the test covers this change, then rerun `ripr check`. No repair is started for this finding: `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it
-  File: src/lib.ts:3
-  Language: typescript
-  Language status: preview
-  Static exposure: weak (severity: warning, confidence 0.40)
-  Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; related tests hold no exact-value oracle (weak or smoke assertion). Preview score, not on the same scale as Rust confidence.
-  Why weak: a related test reaches this change but does not observe the exact changed value
-  Gap ID (for scripts): gap:typescript:typescript_preview:c712a282
-  Changed behavior: return amount - 20;
-  Missing check (1 of 2): Related test reaches `price` but the strongest extracted oracle is
-    `relational_check`; upgrade by adding an exact-value (`toBe` / `toEqual` / `toStrictEqual`)
-    assertion or a `toThrow` form with an exact payload (string, object, or class reference)
-  Related test: tests/lib.test.ts:3 price (assertion too weak to tell the old behavior from the new)
-  Next step — TypeScript preview advisory: add or strengthen a focused assertion for the missing
-    check `return value == amount - 20`; no actionable repair packet is emitted until verify,
-    receipt, and edit-boundary fields are available
-  Evidence: reach yes · infection unknown · propagation unknown · observation weak · assertion weak
-    - reach yes: 1 related test(s) found for owner `price`
-    - infection unknown: TypeScript preview adapter does not yet model infection
-    - 5 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/typescript_self_comparing_one_hop_local/input --diff <cwd>/fixtures/typescript_self_comparing_one_hop_local/diff.patch --mode fast probe:src_lib.ts:typescript_preview:c712a282
-  ripr context --root <cwd>/fixtures/typescript_self_comparing_one_hop_local/input --diff <cwd>/fixtures/typescript_self_comparing_one_hop_local/diff.patch --mode fast --at probe:src_lib.ts:typescript_preview:c712a282
-  no repair start offered: ripr has no complete repair packet for this TypeScript finding (ripr cannot tell whether the test at `tests/lib.test.ts:5` covers this change: its `.toBe(...)` compares against a variable or computed value, not a literal); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`
-
 More:
   Full evidence: rerun with --format human-full
   Machine data: rerun with --format json
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

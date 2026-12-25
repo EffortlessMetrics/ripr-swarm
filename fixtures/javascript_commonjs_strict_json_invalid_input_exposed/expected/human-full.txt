@@ -27,7 +27,6 @@ Change type
   family: field_construction
   delta:  value (changes a computed value)
   owner:  javascript:src/safe.js::safeParse
-  gap id (for scripts): gap:typescript:typescript_preview:5e30c851
 
 Language
   language: javascript
@@ -76,7 +75,7 @@ JavaScript preview card (advisory)
   repair route: keep the finding advisory preview and verify the existing assertion still targets the changed behavior
   limits:
     - Syntax-first TypeScript/JavaScript preview evidence only.
-    - No tsc, tsserver, package graph, test runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
+    - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
     - This card is advisory and is not a repair packet.
 
 JavaScript repair packet (advisory)
@@ -91,4 +90,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/javascript_commonjs_strict_json_invalid_input_exposed/input --diff <cwd>/fixtures/javascript_commonjs_strict_json_invalid_input_exposed/diff.patch --mode fast probe:src_safe.js:typescript_preview:5e30c851
   ripr context --root <cwd>/fixtures/javascript_commonjs_strict_json_invalid_input_exposed/input --diff <cwd>/fixtures/javascript_commonjs_strict_json_invalid_input_exposed/diff.patch --mode fast --at probe:src_safe.js:typescript_preview:5e30c851
 
-Note: 1 JavaScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
+Note: 1 JavaScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

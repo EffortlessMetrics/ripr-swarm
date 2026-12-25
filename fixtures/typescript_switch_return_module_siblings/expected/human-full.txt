@@ -27,7 +27,6 @@ Change type
   family: return_value
   delta:  value (changes a computed value)
   owner:  typescript:src/price.ts::price
-  gap id (for scripts): gap:typescript:typescript_preview:1f395108
 
 Language
   language: typescript
@@ -76,7 +75,7 @@ TypeScript preview card (advisory)
   repair action: add a focused assertion for the missing check `return value == 7` in the related test, shaped like `expect(result).toBe(expected)`
   limits:
     - Syntax-first TypeScript/JavaScript preview evidence only.
-    - No tsc, tsserver, package graph, test runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
+    - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
     - This card is an advisory summary; the complete repair packet is projected separately and is also advisory.
 
 TypeScript repair packet (advisory)
@@ -103,4 +102,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/typescript_switch_return_module_siblings/input --diff <cwd>/fixtures/typescript_switch_return_module_siblings/diff.patch --mode fast probe:src_price.ts:typescript_preview:1f395108
   ripr context --root <cwd>/fixtures/typescript_switch_return_module_siblings/input --diff <cwd>/fixtures/typescript_switch_return_module_siblings/diff.patch --mode fast --at probe:src_price.ts:typescript_preview:1f395108
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

@@ -58,7 +58,6 @@
             "riprFingerprintV1": "ripr.finding.weakly_exposed|probe:src_discount.ts:typescript_preview:2396aec1|probe:src_discount.ts:typescript_preview:2396aec1|fixtures/ts_repair_packet_complete/input/src/discount.ts"
           },
           "properties": {
-            "canonical_gap_id": "gap:typescript:typescript_preview:2396aec1",
             "changed_expression": "    if (amount >= threshold) {",
             "classification": "weakly_exposed",
             "confidence": 0.4,
@@ -155,7 +154,7 @@
               "language_status": "preview",
               "limits": [
                 "Syntax-first TypeScript/JavaScript preview evidence only.",
-                "No tsc, tsserver, package graph, test runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
+                "No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
                 "This card is an advisory summary; the complete repair packet is projected separately and is also advisory."
               ],
               "missing_discriminator": "amount == threshold",

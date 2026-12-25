@@ -588,7 +588,13 @@ implies but does not spell out:
   inline module's own items are read, not the declaring file's root. A
   declaration inside an inline module records no provenance edge; then the
   parent is established only when exactly one indexed inline declaration's
-  default (or `#[path]`) file layout names the test file. That layout reads
+  default (or `#[path]`) file layout names the test file. A declaration
+  that no test build contains does not count while another one does: its
+  `#[cfg]`, or the one on an inline module around it, is false whatever the
+  platform and features are, as `#[cfg(any())]` and `#[cfg(not(test))]` are.
+  A gate that `test` alone does not decide, such as `unix` or a feature,
+  leaves the declaration counted, so parents that disagree stay ambiguous
+  (#20074). That layout reads
   the `#[path]` literal and the module name from the parsed declaration
   (#20074): a doc comment mentioning `#[path = ".."]` is not a path
   attribute, `#[path = "tz.rs"] mod tests;` names `tz.rs` under the name
@@ -907,6 +913,12 @@ observation or a strong oracle. Assertions inside a skipped branch or an uncalle
 closure are also refused. Direct standard assertions and supported eagerly called
 local check helpers retain their credit. Admission filters assertion facts while
 preserving the original test summary and assertion cardinality.
+
+For a changed arm, an equality assertion contributes discriminator evidence
+only when its bare macro name has no confirmed rebinding at that invocation
+(#18471). A module-local replacement can discard the expected value and run a
+different arm. Diff and repository analysis share the binding-site lookup.
+An unaffected equality in the same test can still discriminate the changed arm.
 
 The public API controls in `crates/ripr/tests/match_arm_assert_admission.rs` bind a
 changed unknown-option parser arm to out-of-line tests. The adversarial fixture

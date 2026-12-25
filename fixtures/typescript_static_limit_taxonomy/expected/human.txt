@@ -9,6 +9,35 @@ Changed file(s) by language: javascript = 2, typescript = 2
 
 Analysis outcome: findings below (analysis complete)
   Counts: 4 changed file(s), 8 changed line(s), 4 candidate line(s), 4 changed behavior(s) checked, 4 finding(s)
+
+Start here:
+  State: preview language, advisory only
+  Safe next action: preview-language evidence is advisory; the repair packet is blocked by a named static limitation that comes from the changed production code, so a test change will not clear it; check the changed behavior by hand
+  File: src/dispatch.ts:2
+  Language: typescript
+  Language status: preview
+  Static exposure: weak (severity: note, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; the related-test link is heuristic only. Preview score, not on the same scale as Rust confidence.
+  Why weak: test reach to this change is not established
+  Changed behavior: actions[key]();
+  Missing check (1 of 2): Only heuristic TypeScript test links were found for `dispatch`; verify the
+    suggested test location or add a direct Jest/Vitest owner call with an exact-value assertion
+  No discriminating test identified: only name or file matches were retained, with no established test path (1 matched before the display limit).
+  Next step — TypeScript preview advisory: static limit `dynamic_dispatch`; Check by hand that a
+    test pins the dispatched result for the key this change selects, or confirm it with real
+    mutation testing; a test cannot clear this limit, because it comes from the changed line's
+    computed call; no actionable repair packet is emitted
+  Evidence: reach weak · infection unknown · propagation unknown · observation weak · assertion weak
+    Terms: rerun with `--legend` for the stage, state and summary definitions
+    - reach weak: 1 related test(s) found for owner `dispatch`
+    - infection unknown: TypeScript preview adapter does not yet model infection
+    - 4 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/typescript_static_limit_taxonomy/input --diff <cwd>/fixtures/typescript_static_limit_taxonomy/diff.patch --mode fast probe:src_dispatch.ts:typescript_preview:dd0f8848
+  ripr context --root <cwd>/fixtures/typescript_static_limit_taxonomy/input --diff <cwd>/fixtures/typescript_static_limit_taxonomy/diff.patch --mode fast --at probe:src_dispatch.ts:typescript_preview:dd0f8848
+  no repair start offered: ripr has no complete repair packet for this TypeScript finding (static limit `dynamic_dispatch` prevents bounded TypeScript repair guidance); a test change cannot clear that limit, so check the changed code by hand instead of adding a test (`ripr check --format human-full` prints the Static limitation guidance)
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
@@ -22,35 +51,6 @@ Analysis outcome: findings below (analysis complete)
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
 
-Start here:
-  State: preview language, advisory only
-  Safe next action: preview-language evidence is advisory; the repair packet is blocked by a named static limitation that comes from the changed production code, so a test change will not clear it; check the changed behavior by hand
-  File: src/dispatch.ts:2
-  Language: typescript
-  Language status: preview
-  Static exposure: weak (severity: note, confidence 0.40)
-  Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; the related-test link is heuristic only. Preview score, not on the same scale as Rust confidence.
-  Why weak: test reach to this change is not established
-  Gap ID (for scripts): gap:typescript:typescript_preview:dd0f8848
-  Changed behavior: actions[key]();
-  Missing check (1 of 2): Only heuristic TypeScript test links were found for `dispatch`; verify the
-    suggested test location or add a direct Jest/Vitest owner call with an exact-value assertion
-  ripr found no test that checks this change: related tests match it only by name or file, with no established call path (1 matched).
-  Next step — TypeScript preview advisory: static limit `dynamic_dispatch`; Check by hand that a
-    test pins the dispatched result for the key this change selects, or confirm it with real
-    mutation testing; a test cannot clear this limit, because it comes from the changed line's
-    computed call; no actionable repair packet is emitted
-  Evidence: reach weak · infection unknown · propagation unknown · observation weak · assertion weak
-    - reach weak: 1 related test(s) found for owner `dispatch`
-    - infection unknown: TypeScript preview adapter does not yet model infection
-    - 4 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/typescript_static_limit_taxonomy/input --diff <cwd>/fixtures/typescript_static_limit_taxonomy/diff.patch --mode fast probe:src_dispatch.ts:typescript_preview:dd0f8848
-  ripr context --root <cwd>/fixtures/typescript_static_limit_taxonomy/input --diff <cwd>/fixtures/typescript_static_limit_taxonomy/diff.patch --mode fast --at probe:src_dispatch.ts:typescript_preview:dd0f8848
-  no repair start offered: ripr has no complete repair packet for this TypeScript finding (static limit `dynamic_dispatch` prevents bounded TypeScript repair guidance); a test change cannot clear that limit, so check the changed code by hand instead of adding a test (`ripr check --format human-full` prints the Static limitation guidance)
-
 Hidden:
   3 lower-priority finding(s) omitted from default human output (TypeScript preview: 1, JavaScript preview: 2).
     - src/decorated.tsx:7 (no path); kind: return_value; reason: A decorator wraps the changed owner, so ripr cannot statically confirm a test exercises the underlying behavior.
@@ -62,4 +62,4 @@ Hidden:
   Full evidence: rerun with --format human-full
   Machine data: rerun with --format json
 
-Note: 4 TypeScript/JavaScript files analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
+Note: 4 TypeScript/JavaScript files analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

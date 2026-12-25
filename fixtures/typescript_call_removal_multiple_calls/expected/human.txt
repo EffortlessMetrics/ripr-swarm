@@ -9,6 +9,35 @@ Changed file(s) by language: typescript = 1
 
 Analysis outcome: findings below (analysis complete)
   Counts: 1 changed file(s), 4 changed line(s), 2 candidate line(s), 2 changed behavior(s) checked, 2 finding(s)
+
+Start here:
+  State: preview language, advisory only
+  Safe next action: this TypeScript preview finding's repair packet is not ready (TypeScript preview found related test evidence but cannot name a safe target check or observer shape); `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; add or strengthen a test by hand, then rerun `ripr check`
+  File: src/audit.ts:2
+  Language: typescript
+  Language status: preview
+  Static exposure: weak (severity: note, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; no observed call supplies the changed boundary input. Preview score, not on the same scale as Rust confidence.
+  Why weak: a related test reaches this change but does not observe the exact changed value
+  Changed behavior: void event;
+  Missing check: Related tests reach `emit` with a strong oracle, but the TypeScript preview adapter
+    does not recognise the shape of the changed line, so static evidence cannot tie an assertion to
+    it
+  Related test: test/audit.test.ts:4 writes once (the preview adapter could not confirm that this assertion observes the changed behavior)
+  Next step — TypeScript preview advisory: add a test that exercises the changed behavior with an
+    exact-value assertion (`toBe` / `toEqual` / `toStrictEqual`); no actionable repair packet is
+    emitted until the target shape is explicit
+  Evidence: reach yes · infection unknown · propagation unknown · observation weak · assertion weak
+    Terms: rerun with `--legend` for the stage, state and summary definitions
+    - reach yes: 1 related test(s) found for owner `emit`
+    - infection unknown: TypeScript preview adapter does not yet model infection
+    - 4 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/typescript_call_removal_multiple_calls/input --diff <cwd>/fixtures/typescript_call_removal_multiple_calls/diff.patch --mode fast probe:src_audit.ts:typescript_preview:a853f862
+  ripr context --root <cwd>/fixtures/typescript_call_removal_multiple_calls/input --diff <cwd>/fixtures/typescript_call_removal_multiple_calls/diff.patch --mode fast --at probe:src_audit.ts:typescript_preview:a853f862
+  no repair start offered: ripr has no complete repair packet for this TypeScript finding (TypeScript preview found related test evidence but cannot name a safe target check or observer shape); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
@@ -22,35 +51,6 @@ Analysis outcome: findings below (analysis complete)
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
 
-Start here:
-  State: preview language, advisory only
-  Safe next action: this TypeScript preview finding's repair packet is not ready (TypeScript preview found related test evidence but cannot name a safe target check or observer shape); `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; add or strengthen a test by hand, then rerun `ripr check`
-  File: src/audit.ts:2
-  Language: typescript
-  Language status: preview
-  Static exposure: weak (severity: note, confidence 0.40)
-  Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; no observed call supplies the changed boundary input. Preview score, not on the same scale as Rust confidence.
-  Why weak: a related test reaches this change but does not observe the exact changed value
-  Gap ID (for scripts): gap:typescript:typescript_preview:a853f862
-  Changed behavior: void event;
-  Missing check: Related tests reach `emit` with a strong oracle, but the TypeScript preview adapter
-    does not recognise the shape of the changed line, so static evidence cannot tie an assertion to
-    it
-  Related test: test/audit.test.ts:4 writes once (the preview adapter could not confirm that this assertion observes the changed behavior)
-  Next step — TypeScript preview advisory: add a test that exercises the changed behavior with an
-    exact-value assertion (`toBe` / `toEqual` / `toStrictEqual`); no actionable repair packet is
-    emitted until the target shape is explicit
-  Evidence: reach yes · infection unknown · propagation unknown · observation weak · assertion weak
-    - reach yes: 1 related test(s) found for owner `emit`
-    - infection unknown: TypeScript preview adapter does not yet model infection
-    - 4 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/typescript_call_removal_multiple_calls/input --diff <cwd>/fixtures/typescript_call_removal_multiple_calls/diff.patch --mode fast probe:src_audit.ts:typescript_preview:a853f862
-  ripr context --root <cwd>/fixtures/typescript_call_removal_multiple_calls/input --diff <cwd>/fixtures/typescript_call_removal_multiple_calls/diff.patch --mode fast --at probe:src_audit.ts:typescript_preview:a853f862
-  no repair start offered: ripr has no complete repair packet for this TypeScript finding (TypeScript preview found related test evidence but cannot name a safe target check or observer shape); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`
-
 Hidden:
   1 lower-priority finding(s) omitted from default human output (TypeScript preview: 1).
     - src/audit.ts:3 (weak); kind: predicate; reason: Related tests reach `emit` with a strong oracle, but the TypeScript preview adapter does not recognise the shape of the changed line, so static evidence cannot tie an assertion to…
@@ -59,4 +59,4 @@ Hidden:
   Full evidence: rerun with --format human-full
   Machine data: rerun with --format json
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

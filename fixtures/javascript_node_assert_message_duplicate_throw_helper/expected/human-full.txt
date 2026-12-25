@@ -27,7 +27,6 @@ Change type
   family: error_path
   delta:  control (changes which code path runs)
   owner:  javascript:index.js::parse
-  gap id (for scripts): gap:typescript:typescript_preview:53cdf43e
 
 Language
   language: javascript
@@ -47,13 +46,13 @@ Preview actionability
 
 Static exposure
   weakly_exposed (warning, confidence 0.40)
-  Why capped: preview adapter: infection/propagation not modeled (JavaScript); syntax-first, no type or import resolution; related tests hold no exact-value oracle (weak or smoke assertion). Preview score, not on the same scale as Rust confidence.
+  Why capped: preview adapter: infection/propagation not modeled (JavaScript); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
 
 Evidence
   - reach yes: 1 related test(s) found for owner `parse`
   - infection unknown: JavaScript preview adapter does not yet model infection
   - propagation unknown: JavaScript preview adapter does not yet model propagation
-  - observation weak: Strongest extracted oracle kind: `broad_error` (rank 3)
+  - observation weak: The extracted `exact_error_variant` assertion does not establish a difference between the two messages. Effective oracle kind: `broad_error` (rank 3)
   - discriminator weak: JavaScript preview adapter found no strong discriminator; missing proof: `throws TypeError matching 'invalid media-type'`
   - local flow reaches error variant: throw new TypeError('invalid media-type') (line 8)
   - related test test/index.test.js:6 parse rejects an empty header uses strong exact error variant oracle: assert.throws(..., { message: 'invalid media type' })
@@ -78,7 +77,7 @@ JavaScript preview card (advisory)
   repair route: project canonical JavaScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available
   limits:
     - Syntax-first TypeScript/JavaScript preview evidence only.
-    - No tsc, tsserver, package graph, test runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
+    - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
     - This card is advisory and is not a repair packet.
 
 JavaScript repair packet (advisory)
@@ -93,4 +92,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/javascript_node_assert_message_duplicate_throw_helper/input --diff <cwd>/fixtures/javascript_node_assert_message_duplicate_throw_helper/diff.patch --mode fast probe:index.js:typescript_preview:53cdf43e
   ripr context --root <cwd>/fixtures/javascript_node_assert_message_duplicate_throw_helper/input --diff <cwd>/fixtures/javascript_node_assert_message_duplicate_throw_helper/diff.patch --mode fast --at probe:index.js:typescript_preview:53cdf43e
 
-Note: 1 JavaScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
+Note: 1 JavaScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

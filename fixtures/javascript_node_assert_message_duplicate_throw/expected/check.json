@@ -50,7 +50,7 @@
         {"kind":"error_variant","text":"throw new TypeError('invalid media-type')","line":8}
       ],
       "evidence": ["owner: parse", "typescript_infection: no (branch_not_entered)", "typescript_oracle_observed: () => parse('')", "typescript_oracle_confidence: medium", "typescript_oracle_evidence_ref: test/index.test.js:7", "typescript_repair_owner_identity: unresolved", "gap_state: unknown", "actionability_category: missing_target_shape", "why_not_actionable: TypeScript preview found related test evidence but cannot name a safe target check or observer shape", "repair_route: add probe-specific discriminator extraction for this expression before repair packet projection", "missing_actionability_fields: repair_kind, target_test_shape, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs", "evidence_needed_to_promote: safe probe discriminator, repair kind, target shape, verify command, receipt command, and edit boundaries", "raw_evidence_ref: file=index.js;line=8;kind=typescript_preview_probe;source_id=probe:index.js:typescript_preview:53cdf43e;owner=parse", "typescript_package_root: .", "typescript_workspace_root: .", "typescript_framework_hint: node_test", "typescript_test_runner: node_test", "typescript_package_confidence: medium", "typescript_package_limitation: typescript_package_manager_unresolved", "typescript_verify_command: node --test test/index.test.js"],
-      "missing": ["The change to `parse` runs only when `!(header.length === 0) && !header.includes('/')` holds, and every related test call takes an early `return` or `throw` before it: observed `parse` calls: `('')`. No related test input is statically seen to get past the early exit, so no assertion is seen to observe the changed line. Add a test input that gets past the early exit.", "TypeScript preview actionability `unknown` / `missing_target_shape`: TypeScript preview found related test evidence but cannot name a safe target check or observer shape. Repair route: add probe-specific discriminator extraction for this expression before repair packet projection"],
+      "missing": ["The change to `parse` runs only when `!(header.length === 0) && !header.includes('/')` holds, and every related test call takes an early `return` or `throw` before it: observed `parse` calls: `('')`. The changed line never runs under the tests, so no assertion can observe it. Add a test input that gets past the early exit.", "TypeScript preview actionability `unknown` / `missing_target_shape`: TypeScript preview found related test evidence but cannot name a safe target check or observer shape. Repair route: add probe-specific discriminator extraction for this expression before repair packet projection"],
       "assertion_texts": {
       },
       "activation": {
@@ -85,7 +85,7 @@
         "language_status": "preview",
         "limits": [
           "Syntax-first TypeScript/JavaScript preview evidence only.",
-          "No tsc, tsserver, package graph, test runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
+          "No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
           "This card is advisory and is not a repair packet."
         ],
         "missing_discriminator": null,

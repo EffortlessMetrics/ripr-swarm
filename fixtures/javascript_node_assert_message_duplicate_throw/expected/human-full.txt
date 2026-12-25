@@ -27,7 +27,6 @@ Change type
   family: error_path
   delta:  control (changes which code path runs)
   owner:  javascript:index.js::parse
-  gap id (for scripts): gap:typescript:typescript_preview:53cdf43e
 
 Language
   language: javascript
@@ -59,7 +58,7 @@ Evidence
   - related test test/index.test.js:6 parse rejects an empty header uses strong exact error variant oracle: assert.throws(..., { message: 'invalid media type' })
 
 Weakness
-  - The change to `parse` runs only when `!(header.length === 0) && !header.includes('/')` holds, and every related test call takes an early `return` or `throw` before it: observed `parse` calls: `('')`. No related test input is statically seen to get past the early exit, so no assertion is seen to observe the changed line. Add a test input that gets past the early exit
+  - The change to `parse` runs only when `!(header.length === 0) && !header.includes('/')` holds, and every related test call takes an early `return` or `throw` before it: observed `parse` calls: `('')`. The changed line never runs under the tests, so no assertion can observe it. Add a test input that gets past the early exit
 
 JavaScript preview card (advisory)
   card version: typescript_preview_card.v1
@@ -76,7 +75,7 @@ JavaScript preview card (advisory)
   repair route: add probe-specific discriminator extraction for this expression before repair packet projection
   limits:
     - Syntax-first TypeScript/JavaScript preview evidence only.
-    - No tsc, tsserver, package graph, test runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
+    - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
     - This card is advisory and is not a repair packet.
 
 JavaScript repair packet (advisory)
@@ -91,4 +90,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/javascript_node_assert_message_duplicate_throw/input --diff <cwd>/fixtures/javascript_node_assert_message_duplicate_throw/diff.patch --mode fast probe:index.js:typescript_preview:53cdf43e
   ripr context --root <cwd>/fixtures/javascript_node_assert_message_duplicate_throw/input --diff <cwd>/fixtures/javascript_node_assert_message_duplicate_throw/diff.patch --mode fast --at probe:index.js:typescript_preview:53cdf43e
 
-Note: 1 JavaScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
+Note: 1 JavaScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

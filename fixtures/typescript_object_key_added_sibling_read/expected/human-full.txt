@@ -27,7 +27,6 @@ Change type
   family: field_construction
   delta:  value (changes a computed value)
   owner:  typescript:src/settings.ts::settings
-  gap id (for scripts): gap:typescript:typescript_preview:bc094d18
 
 Language
   language: typescript
@@ -78,7 +77,7 @@ TypeScript preview card (advisory)
   repair route: project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available
   limits:
     - Syntax-first TypeScript/JavaScript preview evidence only.
-    - No tsc, tsserver, package graph, test runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
+    - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
     - This card is advisory and is not a repair packet.
 
 TypeScript repair packet (advisory)
@@ -94,4 +93,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/typescript_object_key_added_sibling_read/input --diff <cwd>/fixtures/typescript_object_key_added_sibling_read/diff.patch --mode fast probe:src_settings.ts:typescript_preview:bc094d18
   ripr context --root <cwd>/fixtures/typescript_object_key_added_sibling_read/input --diff <cwd>/fixtures/typescript_object_key_added_sibling_read/diff.patch --mode fast --at probe:src_settings.ts:typescript_preview:bc094d18
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

@@ -27,7 +27,6 @@ Change type
   family: return_value
   delta:  value (changes a computed value)
   owner:  typescript:src/m.ts::sum
-  gap id (for scripts): gap:typescript:typescript_preview:f58fbf34
 
 Language
   language: typescript
@@ -59,7 +58,7 @@ Evidence
   - related test test/m.test.ts:4 t uses strong exact value oracle: expect(...).toBe(...)
 
 Weakness
-  - The change to `sum` sits inside `for (const x of xs)`, and no related test call enters it: observed `sum` calls: `([])`. No related test input is statically seen to enter the guard, so no assertion is seen to observe the changed line. Add a test input that enters the guard
+  - The change to `sum` sits inside `for (const x of xs)`, and no related test call enters it: observed `sum` calls: `([])`. The changed line never runs under the tests, so no assertion can observe it. Add a test input that enters the guard
 
 TypeScript preview card (advisory)
   card version: typescript_preview_card.v1
@@ -76,7 +75,7 @@ TypeScript preview card (advisory)
   repair route: add probe-specific discriminator extraction for this expression before repair packet projection
   limits:
     - Syntax-first TypeScript/JavaScript preview evidence only.
-    - No tsc, tsserver, package graph, test runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
+    - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
     - This card is advisory and is not a repair packet.
 
 TypeScript repair packet (advisory)
@@ -91,4 +90,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/typescript_for_of_empty_array_argument/input --diff <cwd>/fixtures/typescript_for_of_empty_array_argument/diff.patch --mode fast probe:src_m.ts:typescript_preview:f58fbf34
   ripr context --root <cwd>/fixtures/typescript_for_of_empty_array_argument/input --diff <cwd>/fixtures/typescript_for_of_empty_array_argument/diff.patch --mode fast --at probe:src_m.ts:typescript_preview:f58fbf34
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

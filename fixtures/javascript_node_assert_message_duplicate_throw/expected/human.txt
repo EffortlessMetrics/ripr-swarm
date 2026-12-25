@@ -31,13 +31,11 @@ Start here:
   Static exposure: unrevealed (severity: warning, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (JavaScript); syntax-first, no type or import resolution; related tests hold no exact-value oracle (weak or smoke assertion). Preview score, not on the same scale as Rust confidence.
   Why unrevealed: No related test call gets past the early exit to the changed line, which needs `!(header.length === 0) && !header.includes('/')`: observed `parse` calls: `('')`
-  Gap ID (for scripts): gap:typescript:typescript_preview:53cdf43e
   Changed behavior: throw new TypeError('invalid media-type')
   Missing check: The change to `parse` runs only when `!(header.length === 0) &&
     !header.includes('/')` holds, and every related test call takes an early `return` or `throw`
-    before it: observed `parse` calls: `('')`. No related test input is statically seen to get past
-    the early exit, so no assertion is seen to observe the changed line. Add a test input that gets
-    past the early exit
+    before it: observed `parse` calls: `('')`. The changed line never runs under the tests, so no
+    assertion can observe it. Add a test input that gets past the early exit
   Related test: test/index.test.js:6 parse rejects an empty header
   Next step — JavaScript preview advisory: no related test call enters the changed branch; add a
     test input that enters it before strengthening any assertion. No repair packet is emitted
@@ -50,10 +48,10 @@ Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/javascript_node_assert_message_duplicate_throw/input --diff <cwd>/fixtures/javascript_node_assert_message_duplicate_throw/diff.patch --mode fast probe:index.js:typescript_preview:53cdf43e
   ripr context --root <cwd>/fixtures/javascript_node_assert_message_duplicate_throw/input --diff <cwd>/fixtures/javascript_node_assert_message_duplicate_throw/diff.patch --mode fast --at probe:index.js:typescript_preview:53cdf43e
-  no repair start offered: ripr has no complete repair packet for this JavaScript finding (JavaScript preview found related test evidence but cannot name a safe target check or observer shape); add the missing input described in the Next step above, then rerun `ripr check`
+  no repair start offered: ripr has no complete repair packet for this JavaScript finding (TypeScript preview found related test evidence but cannot name a safe target check or observer shape); add the missing input described in the Next step above, then rerun `ripr check`
 
 More:
   Full evidence: rerun with --format human-full
   Machine data: rerun with --format json
 
-Note: 1 JavaScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
+Note: 1 JavaScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

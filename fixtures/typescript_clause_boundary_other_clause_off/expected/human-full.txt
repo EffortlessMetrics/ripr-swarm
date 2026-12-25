@@ -27,7 +27,6 @@ Change type
   family: predicate
   delta:  control (changes which code path runs)
   owner:  typescript:src/pick.ts::pick
-  gap id (for scripts): gap:typescript:typescript_preview:2091610d
 
 Language
   language: typescript
@@ -76,7 +75,7 @@ TypeScript preview card (advisory)
   repair route: project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available
   limits:
     - Syntax-first TypeScript/JavaScript preview evidence only.
-    - No tsc, tsserver, package graph, test runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
+    - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
     - This card is advisory and is not a repair packet.
 
 TypeScript repair packet (advisory)
@@ -91,4 +90,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/typescript_clause_boundary_other_clause_off/input --diff <cwd>/fixtures/typescript_clause_boundary_other_clause_off/diff.patch --mode fast probe:src_pick.ts:typescript_preview:2091610d
   ripr context --root <cwd>/fixtures/typescript_clause_boundary_other_clause_off/input --diff <cwd>/fixtures/typescript_clause_boundary_other_clause_off/diff.patch --mode fast --at probe:src_pick.ts:typescript_preview:2091610d
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
