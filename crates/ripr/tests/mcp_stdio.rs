@@ -48,6 +48,8 @@ mod process_observation;
 #[path = "support/mcp_scope_contract.rs"]
 mod scope_contract;
 
+#[path = "support/mcp_renamed_tool_call.rs"]
+mod renamed_tool_call;
 #[cfg(feature = "lang-rust")]
 #[path = "support/mcp_worktree_recovery.rs"]
 mod worktree_recovery;
