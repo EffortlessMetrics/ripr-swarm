@@ -615,6 +615,15 @@ says "comparison" where the ternary form says "condition". An owner with a neste
 function still fails open (the rule 3 stability check), so a comparison
 inside a callback (`xs.filter((x) => x >= a)`) keeps the ladder result.
 
+Amended 2026-12-25 (#21365): the rule 3 stability check reads a `for` header
+by its form. `for (a of xs)` and `for ([a] in o)` assign `a` on each round. A
+counted loop that only compares with `a` (`for (let i = 0; i < a; i++)`), and
+the side after `of` or `in`, only read it, so a call far from the boundary no
+longer keeps `exposed` because such a loop stands above the comparison. An
+assignment inside the header (`i++, a = i`) still counts as one.
+`for (const x of a)` declares `x` and only reads `a`, so a loop over an empty
+argument is known not to run.
+
 Amended 2026-12-12 (#19444): a bare operand may open the changed line when
 the lines around it show it is still a whole operand. The line above, read
 from the owner's source with a trailing `//` comment removed, must end in
@@ -634,15 +643,6 @@ names itself, or whose own file calls it from other code (a helper it may
 call back through). `canReach(4)` also runs `canReach(2)` and `canReach(0)`,
 so the tested arguments are not every value the changed comparison sees. A
 cycle through another file is not read.
-
-Amended 2026-12-25 (#21365): the rule 3 stability check reads a `for` header
-by its form. `for (a of xs)` and `for ([a] in o)` assign `a` on each round. A
-counted loop that only compares with `a` (`for (let i = 0; i < a; i++)`), and
-the side after `of` or `in`, only read it, so a call far from the boundary no
-longer keeps `exposed` because such a loop stands above the comparison. An
-assignment inside the header (`i++, a = i`) still counts as one.
-`for (const x of a)` declares `x` and only reads `a`, so a loop over an empty
-argument is known not to run.
 
 **Rule 12. A closure the owner only hands to another call needs a test in
 which that call runs it.** (Added 2026-12-09, #18457.) When the innermost
