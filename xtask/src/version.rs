@@ -673,6 +673,35 @@ fn unquote(value: &str) -> Option<&str> {
     None
 }
 
+/// Build an explicit release scenario without relying on the checkout's
+/// version, tag, whitespace, or the code that performs the bump.
+#[cfg(test)]
+pub(crate) fn npm_launcher_fixture(
+    version: &str,
+    tag: Option<&str>,
+) -> Result<serde_json::Value, String> {
+    let mut launcher: serde_json::Value =
+        serde_json::from_str(include_str!("../../packaging/npm/launcher/package.json"))
+            .map_err(|error| format!("launcher fixture is not valid JSON: {error}"))?;
+    launcher["version"] = version.into();
+    let pins = launcher["optionalDependencies"]
+        .as_object_mut()
+        .ok_or_else(|| "launcher fixture lacks optionalDependencies".to_string())?;
+    assert_eq!(pins.len(), 5);
+    for pin in pins.values_mut() {
+        *pin = version.into();
+    }
+    let publish = launcher["publishConfig"]
+        .as_object_mut()
+        .ok_or_else(|| "launcher fixture lacks publishConfig".to_string())?;
+    if let Some(tag) = tag {
+        publish.insert("tag".into(), tag.into());
+    } else {
+        publish.remove("tag");
+    }
+    Ok(launcher)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -861,8 +890,7 @@ mod tests {
             }
             fs::write(
                 &launcher_path,
-                include_str!("../../packaging/npm/launcher/package.json")
-                    .replace("\"0.11.0\"", "\"0.10.0\""),
+                super::npm_launcher_fixture("0.10.0", None)?.to_string(),
             )
             .map_err(|error| error.to_string())?;
 
@@ -1257,10 +1285,12 @@ mod tests {
 
 #[cfg(test)]
 mod npm_launcher_version_tests {
-    use super::{NPM_LAUNCHER_MANIFEST, prepare_release_update, replace_npm_launcher_versions};
+    use super::{
+        NPM_LAUNCHER_MANIFEST, npm_launcher_fixture, prepare_release_update,
+        replace_npm_launcher_versions,
+    };
 
     const CONTRACT: &str = include_str!("../../policy/distribution.toml");
-    const LAUNCHER: &str = include_str!("../../packaging/npm/launcher/package.json");
 
     fn contract() -> Result<crate::policy::distribution::DistributionContract, String> {
         crate::policy::distribution::parse_distribution_contract(
@@ -1269,14 +1299,15 @@ mod npm_launcher_version_tests {
         )
     }
 
-    fn launcher(version: &str) -> String {
-        LAUNCHER.replace("\"0.11.0\"", &format!("\"{version}\""))
+    fn launcher(version: &str) -> Result<String, String> {
+        serde_json::to_string_pretty(&npm_launcher_fixture(version, None)?)
+            .map_err(|error| error.to_string())
     }
 
     #[test]
     fn updates_launcher_root_and_all_exact_payload_versions() -> Result<(), String> {
         let contract = contract()?;
-        let original = launcher("0.10.0");
+        let original = launcher("0.10.0")?;
         let updated = replace_npm_launcher_versions(&original, "0.10.0", "0.11.0", &contract)?;
         if updated.matches("\"0.11.0\"").count() != 6
             || updated.contains("\"0.10.0\"")
@@ -1293,18 +1324,9 @@ mod npm_launcher_version_tests {
         )
     }
 
-    fn bump(launcher: &str, to: &str) -> Result<String, String> {
+    fn bump(launcher: &str, from: &str, to: &str) -> Result<String, String> {
         let contract = contract()?;
-        let updated = replace_npm_launcher_versions(
-            launcher,
-            if launcher.contains("0.12.0-rc.1") {
-                "0.12.0-rc.1"
-            } else {
-                "0.11.0"
-            },
-            to,
-            &contract,
-        )?;
+        let updated = replace_npm_launcher_versions(launcher, from, to, &contract)?;
         crate::policy::distribution::validate_npm_launcher_manifest(
             NPM_LAUNCHER_MANIFEST,
             &updated,
@@ -1316,11 +1338,11 @@ mod npm_launcher_version_tests {
 
     #[test]
     fn stable_to_prerelease_adds_next_tag_and_back_removes_it() -> Result<(), String> {
-        let prerelease = bump(LAUNCHER, "0.12.0-rc.1")?;
+        let prerelease = bump(&launcher("0.11.0")?, "0.11.0", "0.12.0-rc.1")?;
         if !prerelease.contains("\"tag\": \"next\"") {
             return Err(format!("prerelease bump lacks tag: {prerelease}"));
         }
-        let stable = bump(&prerelease, "0.12.0")?;
+        let stable = bump(&prerelease, "0.12.0-rc.1", "0.12.0")?;
         if stable.contains("\"tag\"") || !stable.contains("\"access\": \"public\"\n  }") {
             return Err(format!("stable bump kept the tag: {stable}"));
         }
@@ -1329,14 +1351,12 @@ mod npm_launcher_version_tests {
 
     #[test]
     fn compact_manifest_prerelease_bump_round_trips() -> Result<(), String> {
-        let value: serde_json::Value = serde_json::from_str(LAUNCHER)
-            .map_err(|error| format!("launcher fixture is not valid JSON: {error}"))?;
-        let compact = serde_json::to_string(&value).map_err(|error| error.to_string())?;
-        let prerelease = bump(&compact, "0.12.0-rc.1")?;
+        let compact = npm_launcher_fixture("0.11.0", None)?.to_string();
+        let prerelease = bump(&compact, "0.11.0", "0.12.0-rc.1")?;
         if !prerelease.contains("\"tag\":\"next\"") {
             return Err(format!("compact prerelease bump lacks tag: {prerelease}"));
         }
-        let stable = bump(&prerelease, "0.12.0")?;
+        let stable = bump(&prerelease, "0.12.0-rc.1", "0.12.0")?;
         if stable.contains("\"tag\"") {
             return Err(format!("compact stable bump kept the tag: {stable}"));
         }
@@ -1346,11 +1366,7 @@ mod npm_launcher_version_tests {
     #[test]
     fn bumps_compact_launcher_manifest_the_validator_accepts() -> Result<(), String> {
         let contract = contract()?;
-        let value: serde_json::Value = serde_json::from_str(LAUNCHER)
-            .map_err(|error| format!("launcher fixture is not valid JSON: {error}"))?;
-        let compact = serde_json::to_string(&value)
-            .map_err(|error| format!("failed to compact the launcher fixture: {error}"))?;
-        let original = compact.replace("\"0.11.0\"", "\"0.10.0\"");
+        let original = npm_launcher_fixture("0.10.0", None)?.to_string();
         let updated = replace_npm_launcher_versions(&original, "0.10.0", "0.11.0", &contract)?;
         if updated.matches("\"0.11.0\"").count() != 6
             || updated.contains("\"0.10.0\"")
@@ -1370,16 +1386,21 @@ mod npm_launcher_version_tests {
     #[test]
     fn rejects_launcher_version_range_before_writing() -> Result<(), String> {
         let contract = contract()?;
-        let launcher = launcher("0.10.0").replacen(
-            "\"@effortlessmetrics/ripr-darwin-arm64\": \"0.10.0\"",
-            "\"@effortlessmetrics/ripr-darwin-arm64\": \"^0.10.0\"",
-            1,
-        );
+        let mut launcher = npm_launcher_fixture("0.10.0", None)?;
+        crate::policy::distribution::validate_npm_launcher_manifest(
+            NPM_LAUNCHER_MANIFEST,
+            &launcher.to_string(),
+            "0.10.0",
+            &contract,
+        )?;
+        let pin = &mut launcher["optionalDependencies"]["@effortlessmetrics/ripr-darwin-arm64"];
+        assert_eq!(pin.as_str(), Some("0.10.0"));
+        *pin = "^0.10.0".into();
         let error = prepare_release_update(
             "[workspace.package]\nversion = \"0.10.0\"\n",
             "{\"version\":\"0.10.0\"}",
             "{\"version\":\"0.10.0\",\"packages\":{\"\":{\"version\":\"0.10.0\"}}}",
-            &launcher,
+            &launcher.to_string(),
             "0.11.0",
             &contract,
         )

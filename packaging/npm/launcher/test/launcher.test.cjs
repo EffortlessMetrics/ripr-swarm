@@ -11,6 +11,9 @@ const { createRequire } = require("node:module");
 
 const launcher = require("../lib/launcher.cjs");
 const manifest = require("../package.json");
+const OTHER_VERSION = manifest.version === "0.0.0" ? "0.0.1" : "0.0.0";
+const CPU_HINT = process.platform === "win32" && process.arch === "arm64" ? "--cpu=x64 and " : "";
+const REINSTALL = `reinstall ${manifest.name}@${manifest.version} with ${CPU_HINT}optional dependencies enabled`;
 
 function fixtureRoot(name) {
   return fs.mkdtempSync(path.join(os.tmpdir(), `ripr-npm-${name}-`));
@@ -185,14 +188,16 @@ function hostPlatformOrSkip(t) {
 
 test("validates the exact five-target contract", () => {
   const contract = launcher.validateLauncherManifest(manifest);
-  assert.equal(contract.version, "0.11.0");
+  // check-release-targets owns workspace alignment. These checks follow the
+  // launcher version selected by bump-version, including prereleases.
+  assert.equal(contract.version, manifest.version);
   assert.deepEqual(
     contract.platforms.map((entry) => launcher.platformKey(entry.nodePlatform, entry.nodeArch, entry.libc)),
     ["darwin/arm64/none", "darwin/x64/none", "linux/arm64/glibc", "linux/x64/glibc", "win32/x64/none"],
   );
   assert.deepEqual(
-    Object.keys(manifest.optionalDependencies).sort(),
-    contract.platforms.map((entry) => entry.package).sort(),
+    manifest.optionalDependencies,
+    Object.fromEntries(contract.platforms.map((entry) => [entry.package, manifest.version])),
   );
 });
 
@@ -213,10 +218,12 @@ test("rejects lifecycle scripts, version ranges, and dependency drift", () => {
     });
   }
 
-  const ranged = launcherManifest({
-    optionalDependencies: { ...manifest.optionalDependencies, [platformRow().package]: "^0.11.0" },
-  });
-  assert.throws(() => launcher.validateLauncherManifest(ranged), { code: "native_dependency_version_mismatch" });
+  for (const pin of [`^${manifest.version}`, OTHER_VERSION]) {
+    const drift = launcherManifest({
+      optionalDependencies: { ...manifest.optionalDependencies, [platformRow().package]: pin },
+    });
+    assert.throws(() => launcher.validateLauncherManifest(drift), { code: "native_dependency_version_mismatch" });
+  }
 
   const extra = launcherManifest({
     optionalDependencies: { ...manifest.optionalDependencies, "@effortlessmetrics/ripr-extra": manifest.version },
@@ -349,7 +356,7 @@ test("public bin retains missing-manifest and missing-exports reasons without cl
       if (variant === "missing exported target") {
         assert.ok(result.stderr.includes("missing-manifest.json"));
       }
-      assert.ok(result.stderr.includes(`reinstall ${manifest.name}@${manifest.version} with optional dependencies enabled`), variant);
+      assert.ok(result.stderr.includes(REINSTALL), variant);
       assert.doesNotMatch(result.stderr, /is missing;|PATH-FALLBACK/, variant);
     }
   } finally {
@@ -424,7 +431,7 @@ test("rejects missing, wrong-version, wrong-target, traversal, symlink, director
   }
 
   for (const [name, options, code] of [
-    ["version", { version: "0.11.1" }, "native_package_version_mismatch"],
+    ["version", { version: OTHER_VERSION }, "native_package_version_mismatch"],
     ["target", { target: "aarch64-unknown-linux-gnu" }, "native_target_mismatch"],
     ["traversal", { executable: "../ripr" }, "native_executable_mismatch"],
     ["symlink", { executableKind: "symlink" }, "native_executable_symlink"],
@@ -786,7 +793,8 @@ test("runs a real synthetic executable and preserves argv, cwd, env, stdout, std
 });
 
 test("source bin missing-package failure never falls back to PATH or writes stdout", (t) => {
-  if (!hostPlatformOrSkip(t)) {
+  const selected = hostPlatformOrSkip(t);
+  if (!selected) {
     return;
   }
   const fakePath = fixtureRoot("path-fallback");
@@ -804,8 +812,8 @@ test("source bin missing-package failure never falls back to PATH or writes stdo
     assert.equal(result.status, 1);
     assert.equal(result.stdout, "");
     assert.doesNotMatch(result.stdout + result.stderr, /PATH-FALLBACK/);
-    assert.match(result.stderr, /cannot resolve required native package .*@0\.11\.0: Cannot find module/);
-    assert.match(result.stderr, /reinstall .*@0\.11\.0 with optional dependencies enabled/);
+    assert.ok(result.stderr.includes(`cannot resolve required native package ${selected.package}@${manifest.version}: Cannot find module`), result.stderr);
+    assert.ok(result.stderr.includes(REINSTALL), result.stderr);
   } finally {
     cleanup(fakePath);
     cleanup(foreignCwd);
@@ -844,14 +852,14 @@ test("public bin missing-library failure gives exact recovery after a directory 
       assert.match(result.stderr, /^ripr npm launcher: cannot resolve packaged launcher library lib\/launcher\.cjs:/);
       assert.match(result.stderr, /Cannot find module '\.\.\/lib\/launcher\.cjs'/);
       assert.match(result.stderr, /restore lib\/launcher\.cjs from the matching package tarball/);
-      assert.match(result.stderr, /reinstall @effortlessmetrics\/ripr@0\.11\.0 in its owning npm environment/);
+      assert.ok(result.stderr.includes(`reinstall ${manifest.name}@${manifest.version} in its owning npm environment`), result.stderr);
       assert.doesNotMatch(result.stderr, /node:internal|PATH-FALLBACK|foreign-package|9\.9\.9/);
       fs.writeFileSync(library, libraryBytes);
       assert.deepEqual(fs.readFileSync(library), libraryBytes);
       const restored = spawnSync(process.execPath, [bin, "--version"], options);
       assert.equal(restored.status, 1);
       assert.equal(restored.stdout, "");
-      assert.match(restored.stderr, /^ripr npm launcher: native package .*@0\.11\.0 does not contain bin\/ripr/);
+      assert.ok(restored.stderr.startsWith(`ripr npm launcher: native package ${selected.package}@${manifest.version} does not contain ${selected.executable};`), restored.stderr);
       assert.doesNotMatch(restored.stderr, /packaged launcher library|PATH-FALLBACK/);
     }
   } finally {
