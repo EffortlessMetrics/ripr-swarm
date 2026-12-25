@@ -60,10 +60,9 @@ pub(in crate::analysis) struct OperandFiles<'a> {
     /// this one is). Asked only when the operand would otherwise hide the
     /// change.
     pub(in crate::analysis) rebind_a_read_name: &'a dyn Fn(bool) -> bool,
-    /// Whether [`tests_agree_on_the_change`] holds for a change to a value the
-    /// owner returns or writes (#20986), so an assertion whose every operand is
-    /// one value on both versions observes none of it (#20831). A changed condition asks for the
-    /// input that separates it, and the infection reading says so.
+    /// Whether [`tests_agree_on_the_change`] holds, so an assertion whose every
+    /// operand is one value on both versions observes none of the change
+    /// (#20831).
     pub(in crate::analysis) returned_value_change: bool,
     /// The owner's whole text before the diff. A changed text the body spells
     /// more than once (`return "0sec"` beside a tail `"0sec"`) does not say

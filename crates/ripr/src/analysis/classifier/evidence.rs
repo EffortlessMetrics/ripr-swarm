@@ -79,6 +79,9 @@ fn probe_change<'a>(
 
 /// #20831: whether the related tests have one value on both versions of a
 /// change that another input tells apart, so that none of them observes it.
+/// #21006: a changed condition is asked about too. Its finding is credited only
+/// where a test reaches the input that separates it, and without one the
+/// infection reading already says what is missing.
 pub(in crate::analysis) fn related_tests_agree(context: &ProbeContext<'_>) -> bool {
     let Some(owner) = context.owner_fn.filter(|_| {
         matches!(
@@ -88,6 +91,7 @@ pub(in crate::analysis) fn related_tests_agree(context: &ProbeContext<'_>) -> bo
                 | ProbeFamily::MatchArm
                 | ProbeFamily::SideEffect
                 | ProbeFamily::CallDeletion
+                | ProbeFamily::Predicate
         )
     }) else {
         return false;

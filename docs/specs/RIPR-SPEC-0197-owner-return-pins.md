@@ -6436,6 +6436,19 @@ is not read.
 
 The tests are `crates/ripr/tests/written_same_value_20986.rs`.
 
+### A comparison both versions return one value after (#21006)
+
+`if n > 5 || self.k > 0` changed to `if n >= 5 || self.k > 0` returns the same
+value at 5 on `C { k: 1 }`, since `self.k > 0` decides there. An assertion on
+that call reads `weakly_exposed`.
+
+The evaluation above is asked about a changed condition only when a related test
+is established at the input that separates the old condition from the new one.
+Without such a test the finding already asks for that input, and its reading
+does not change.
+
+The tests are `crates/ripr/tests/condition_same_result_21006.rs`.
+
 ### An asserted operand that reads the owner's value through other code (#17872)
 
 For a changed comparison, an equality whose operand holds the owner call
