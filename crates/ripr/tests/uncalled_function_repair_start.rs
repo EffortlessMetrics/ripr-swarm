@@ -237,6 +237,62 @@ fn plain_integration_test_keeps_the_start() -> Result<(), String> {
     Ok(())
 }
 
+/// #20863: discovery skips some paths that a `mod` still mounts. A caller
+/// there is compiled code, so the function is not unreferenced. The skipped
+/// files are read from disk as text, whatever mounts them.
+#[test]
+fn caller_in_a_mounted_file_discovery_skips_keeps_the_refusal() -> Result<(), String> {
+    const OTHER: &str = "pub fn label(v: &crate::V) -> &'static str {\n    if v.is_prerelease() { \"pre\" } else { \"rel\" }\n}\n";
+    for (module, file) in [
+        ("pub mod generated;", "src/generated.rs"),
+        ("pub mod fixtures;", "src/fixtures/mod.rs"),
+        (
+            "pub mod outer {\n    pub mod generated;\n}",
+            "src/outer/generated.rs",
+        ),
+        (
+            "#[path = \"generated.rs\"]\npub mod made;",
+            "src/generated.rs",
+        ),
+    ] {
+        let repo = Repo::create_with(ADDED, &format!("\n{module}\n{TESTS}"), &[(file, OTHER)])?;
+        let check = repo.check()?;
+        assert!(check.contains("Static exposure:"), "{module}: {check}");
+        assert!(
+            !check.contains("unreferenced in workspace"),
+            "{module}: {check}"
+        );
+        assert!(!offers_repair_start(&check), "{module}: {check}");
+    }
+    Ok(())
+}
+
+/// Modules with no caller in them do not withhold the start: a plain one,
+/// one inside an inline module, and one in a file discovery skips.
+#[test]
+fn modules_without_a_caller_keep_the_start() -> Result<(), String> {
+    const PLAIN: &str = "pub fn unrelated() -> u8 {\n    7\n}\n";
+    for (module, file, text) in [
+        ("pub mod other;", "src/other.rs", PLAIN),
+        (
+            "pub mod outer {\n    pub mod inner;\n}",
+            "src/outer/inner.rs",
+            PLAIN,
+        ),
+        // A skipped file that does not name the function withholds nothing.
+        ("pub mod generated;", "src/generated.rs", PLAIN),
+    ] {
+        let repo = Repo::create_with(ADDED, &format!("\n{module}\n{TESTS}"), &[(file, text)])?;
+        let check = repo.check()?;
+        assert!(
+            check.contains("unreferenced in workspace"),
+            "{module}: {check}"
+        );
+        assert!(offers_repair_start(&check), "{module}: {check}");
+    }
+    Ok(())
+}
+
 /// A tail with no value to pin gets no start from any command.
 #[test]
 fn unpinnable_returns_get_no_start() -> Result<(), String> {

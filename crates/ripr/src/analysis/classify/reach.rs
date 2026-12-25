@@ -321,7 +321,34 @@ pub(in crate::analysis) fn owner_unreferenced_in_workspace(
             }
         }
     }
-    own_file_seen
+    own_file_seen && !skipped_source_names(index, name)
+}
+
+/// Whether a Rust file on disk that the index does not hold names `name`
+/// (#20863). Discovery skips some paths a `mod` still mounts
+/// (`src/generated.rs`, `src/fixtures/mod.rs`, a `// @generated` file, a
+/// linked source file), and the code there is compiled. The files are read as
+/// text, so one that names the function counts whether or not it is mounted,
+/// and an unreadable or oversized tree counts as naming it. An index with no
+/// recorded root (hand-built) has no disk to read, and a few-file view
+/// defers to its `uncalled_owner_vouch`.
+fn skipped_source_names(index: &RustIndex, name: &str) -> bool {
+    if index.uncalled_owner_vouch.is_some() {
+        return false;
+    }
+    let Some(root) = index.workspace_root.as_deref() else {
+        return false;
+    };
+    let skipped = index.skipped_rust_sources.get_or_init(|| {
+        crate::analysis::facts::skipped_sources::skipped_rust_sources(index, root)
+            .map(std::sync::Arc::from)
+    });
+    match skipped {
+        Some(sources) => sources.iter().any(|source| {
+            source.contains(name) && source.lines().any(|line| contains_word(line, name))
+        }),
+        None => true,
+    }
 }
 
 fn contains_word(line: &str, word: &str) -> bool {

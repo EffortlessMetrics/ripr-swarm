@@ -63,6 +63,7 @@ mod proptest;
 #[cfg(test)]
 mod proptest_tests;
 mod role_composition;
+pub(crate) mod skipped_sources;
 mod stray_files;
 
 #[cfg(test)]
