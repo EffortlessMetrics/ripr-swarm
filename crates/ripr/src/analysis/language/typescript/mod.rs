@@ -250,6 +250,7 @@ mod prototype_methods_tests;
 #[cfg(test)]
 mod reexport_boundary_witness_tests;
 mod value_hiding_guard;
+mod vitest_config_selection;
 pub(crate) use package::detect_framework_for_root;
 #[cfg(test)]
 mod ambient_declaration_tests;
@@ -877,6 +878,7 @@ impl TypeScriptAdapter {
         // reach, never credited; one gap per test file.
         let mut conditional_registration_gaps: Vec<TypeScriptConditionalCreditGap> = Vec::new();
         let mut node_test_selection = node_test_selection::NodeTestSelection::default();
+        let mut vitest_config_selection = vitest_config_selection::VitestConfigSelection::default();
         // Owner shapes the extractor does not index, detected on CHANGED
         // production files only (#4104-A): their changed lines produce no
         // finding today, so the disclosure is the only honest signal.
@@ -1311,10 +1313,21 @@ impl TypeScriptAdapter {
                         .iter()
                         .any(|import| import.source == "node:test")
                 });
-                if loads_node_test
-                    && let Some(condition) =
-                        node_test_selection.unselected(&options.root, relative, &source_cache)
-                {
+                // #17986: the same for a Vitest file the project's Vitest
+                // config leaves out.
+                let loads_vitest = tests.iter().any(|test| {
+                    test.imports_in_file
+                        .iter()
+                        .any(|import| import.source == "vitest")
+                });
+                let unselected = if loads_node_test {
+                    node_test_selection.unselected(&options.root, relative, &source_cache)
+                } else if loads_vitest {
+                    vitest_config_selection.unselected(&options.root, relative, &source_cache)
+                } else {
+                    None
+                };
+                if let Some(condition) = unselected {
                     for test in &mut tests {
                         if test.conditional_registration.is_none() {
                             test.conditional_registration = Some(condition.to_string());
