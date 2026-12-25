@@ -1,0 +1,11 @@
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/single_exit_unwrap_pin.rs::an_unwrapped_pin_beside_a_one_exit_owner_reads_exposed",
+  "crates/ripr/tests/single_exit_unwrap_pin.rs::an_unwrapped_pin_earns_what_its_wrapped_twin_earns",
+  "crates/ripr/tests/single_exit_unwrap_pin.rs::a_constant_body_is_noticed_by_an_unwrapped_pin",
+  "crates/ripr/tests/single_exit_unwrap_pin.rs::an_unwrap_that_is_not_the_standard_one_keeps_the_refusal",
+]
+code = [
+  "crates/ripr/src/analysis/classify/owner_pin/single_exit_unwrap.rs",
+]

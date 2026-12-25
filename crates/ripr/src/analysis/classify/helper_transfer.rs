@@ -5189,7 +5189,7 @@ fn callee_returns_std_result_or_option(callee_name: &str, index: &RustIndex) -> 
 /// external one in (`use dep::*;`, `use dep::prelude::*;`). `use super::*;`
 /// and `use self::*;` add nothing the parent module's own imports do not
 /// already bring, and those are checked as part of the same file.
-fn file_rebinds_prelude_name(source: &str, name: &str) -> bool {
+pub(super) fn file_rebinds_prelude_name(source: &str, name: &str) -> bool {
     let std_path = |path: &str| {
         let path = path.trim_start_matches("::");
         let module = if name == "Result" { "result" } else { "option" };
