@@ -1188,54 +1188,50 @@ fn prepare_keeps_the_manual_route_for_an_unbound_rust_gap() -> Result<(), String
     Ok(())
 }
 
-/// Argv words of a projected command line: whitespace-separated, with the
-/// quotes the shared renderer puts around a word removed.
-fn command_argv(command: &str) -> Vec<String> {
-    let mut words = Vec::new();
-    let mut word = String::new();
-    let mut quote = None;
-    for character in command.chars() {
-        match quote {
-            Some(open) if character == open => quote = None,
-            Some(_) => word.push(character),
-            None if character == '\'' || character == '"' => quote = Some(character),
-            None if character.is_whitespace() => {
-                if !word.is_empty() {
-                    words.push(std::mem::take(&mut word));
-                }
-            }
-            None => word.push(character),
-        }
-    }
-    if !word.is_empty() {
-        words.push(word);
-    }
-    words
-}
-
 const WEAK_TESTS: &str = "#[test]\nfn below() { assert_eq!(discounted_total(50,100),50); }\n#[test]\nfn above() { assert_eq!(discounted_total(10000,100),9990); }\n";
+
+/// Run a projected command string through the shell, exactly as printed, with
+/// the built binary first on `PATH`.
+#[cfg(unix)]
+fn run_as_printed(root: &Path, command: &str) -> Result<std::process::Output, String> {
+    let binary_dir = Path::new(env!("CARGO_BIN_EXE_ripr"))
+        .parent()
+        .ok_or("the ripr binary has no parent directory")?;
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let path = std::env::join_paths(
+        std::iter::once(binary_dir.to_path_buf()).chain(std::env::split_paths(&path)),
+    )
+    .map_err(|e| e.to_string())?;
+    Command::new("sh")
+        .args(["-c", command])
+        .env("PATH", path)
+        .current_dir(root)
+        .output()
+        .map_err(|e| e.to_string())
+}
 
 /// #20435: an agent that follows only the prepare packet reaches a durable
 /// receipt. The projected command carries the gap id and the analyzed base
-/// (the resolved default, or the caller's explicit one), runs as printed from
-/// the repository root, starts the attempt for the same item, and that
-/// attempt's receipt reads `improved` after the focused test edit.
+/// (the resolved default, or the caller's explicit one, including a ref name
+/// that needs shell quoting), runs as printed from the repository root, starts
+/// the attempt for the same item, and that attempt's receipt reads `improved`
+/// after the focused test edit.
+#[cfg(unix)]
 #[test]
 fn ready_prepare_packet_command_reaches_a_durable_receipt() -> Result<(), String> {
-    for (refresh_arguments, base) in [(json!({}), "main"), (json!({ "base": "HEAD~1" }), "HEAD~1")]
-    {
+    const HOSTILE_REF: &str = "it's$(x)";
+    for (refresh_arguments, base) in [
+        (json!({}), "main"),
+        (json!({ "base": "HEAD~1" }), "HEAD~1"),
+        (json!({ "base": HOSTILE_REF }), HOSTILE_REF),
+    ] {
         let fixture = Fixture::rust("durable-route", Some(WEAK_TESTS))?;
+        fixture.git(&["branch", HOSTILE_REF, "main"])?;
         let mut mcp = Mcp::spawn(&fixture.0)?;
-        let refresh = mcp.tool("ripr_refresh", refresh_arguments.clone())?;
-        assert_eq!(refresh["attempt"]["state"], "completed", "{refresh}");
-        let gaps = mcp.tool("ripr_list_gaps", json!({}))?;
-        let id = gaps["items"][0]["canonical_id"]
-            .as_str()
-            .ok_or_else(|| format!("missing canonical gap: {gaps}"))?;
-        let prepare = mcp.tool("ripr_prepare_repair", json!({ "canonical_id": id }))?;
+        let (id, prepare) = refresh_and_prepare(&mut mcp, refresh_arguments.clone())?;
         assert_eq!(prepare["repair_packet_ready"], true, "{prepare}");
         let route = &prepare["next"]["cli_repair_route"];
-        assert_eq!(route["gap_id"], id, "{prepare}");
+        assert_eq!(route["gap_id"], id.as_str(), "{prepare}");
         assert_eq!(route["base"], base, "{prepare}");
         assert_eq!(route["phase"], "before", "{prepare}");
         assert_eq!(route["run_from"], "the repository root", "{prepare}");
@@ -1248,26 +1244,15 @@ fn ready_prepare_packet_command_reaches_a_durable_receipt() -> Result<(), String
         );
 
         let command = route["command"].as_str().ok_or("missing command")?;
-        let argv = command_argv(command);
-        assert_eq!(
-            argv,
-            [
-                "ripr", "agent", "repair", "--gap-id", id, "--base", base, "--root", ".",
-                "--phase", "before"
-            ],
+        assert!(
+            command.starts_with("ripr agent repair --gap-id ")
+                && command.ends_with(" --root . --phase before"),
             "{command}"
         );
-        let run = |args: &[String]| {
-            ripr()
-                .current_dir(&fixture.0)
-                .args(args)
-                .output()
-                .map_err(|e| e.to_string())
-        };
-        let started = run(&argv[1..])?;
+        let started = run_as_printed(&fixture.0, command)?;
         assert!(
             started.status.success(),
-            "projected command did not start:\n{}",
+            "projected command did not start: {command}\n{}",
             String::from_utf8_lossy(&started.stderr)
         );
         let held = mcp.tool("ripr_prepare_repair", json!({ "canonical_id": id }))?;
@@ -1286,7 +1271,11 @@ fn ready_prepare_packet_command_reaches_a_durable_receipt() -> Result<(), String
                 "use fx::discounted_total;\n{WEAK_TESTS}#[test]\nfn boundary() {{ assert_eq!(discounted_total(100, 100), 100); }}\n"
             ),
         )])?;
-        let finished = run(&["continue", "--root", ".", "--attempt", attempt].map(str::to_string))?;
+        let finished = ripr()
+            .current_dir(&fixture.0)
+            .args(["continue", "--root", ".", "--attempt", attempt])
+            .output()
+            .map_err(|e| e.to_string())?;
         assert!(
             finished.status.success(),
             "{}",
@@ -1302,56 +1291,169 @@ fn ready_prepare_packet_command_reaches_a_durable_receipt() -> Result<(), String
     Ok(())
 }
 
-/// #20435 controls: the command follows a saved-worktree snapshot only while
-/// the CLI could start from it, and is withheld once HEAD has left the
-/// analyzed commit or an uncommitted production edit would refuse the start.
-#[test]
-fn prepare_withholds_the_durable_command_when_it_cannot_vouch_for_it() -> Result<(), String> {
-    let fixture = Fixture::rust("durable-route-withheld", Some(WEAK_TESTS))?;
-    let mut mcp = Mcp::spawn(&fixture.0)?;
-    let prepare = |mcp: &mut Mcp, arguments: Value| -> Result<Value, String> {
-        let refresh = mcp.tool("ripr_refresh", arguments)?;
-        assert_eq!(refresh["attempt"]["state"], "completed", "{refresh}");
-        let gaps = mcp.tool("ripr_list_gaps", json!({}))?;
-        let id = gaps["items"][0]["canonical_id"]
-            .as_str()
-            .ok_or_else(|| format!("missing canonical gap: {gaps}"))?;
-        mcp.tool("ripr_prepare_repair", json!({ "canonical_id": id }))
-    };
-    let withheld = |packet: &Value, reason: &str| {
-        assert!(packet["next"].get("cli_repair_route").is_none(), "{packet}");
-        let limitation = packet["command_route_limitation"]
-            .as_str()
-            .unwrap_or_default();
-        assert!(limitation.contains(reason), "{reason}: {packet}");
-    };
-
-    let saved = prepare(&mut mcp, json!({ "source": "worktree" }))?;
-    assert_eq!(saved["repair_packet_ready"], true, "{saved}");
-    assert_eq!(saved["next"]["cli_repair_route"]["base"], "main", "{saved}");
-
-    // A production edit saved but not committed: the CLI start refuses it.
-    fixture.write_all(&[(
-        "src/lib.rs",
-        format!("{}// saved, uncommitted\n", rust_source(">")),
-    )])?;
-    let dirty = prepare(&mut mcp, json!({ "source": "worktree" }))?;
-    assert_eq!(dirty["repair_packet_ready"], true, "{dirty}");
-    withheld(&dirty, "uncommitted src/lib.rs");
-    fixture.write_all(&[("src/lib.rs", rust_source(">"))])?;
-
-    let refresh = mcp.tool("ripr_refresh", json!({}))?;
+fn refresh_and_prepare(mcp: &mut Mcp, arguments: Value) -> Result<(String, Value), String> {
+    let refresh = mcp.tool("ripr_refresh", arguments)?;
     assert_eq!(refresh["attempt"]["state"], "completed", "{refresh}");
     let gaps = mcp.tool("ripr_list_gaps", json!({}))?;
     let id = gaps["items"][0]["canonical_id"]
         .as_str()
-        .ok_or_else(|| format!("missing canonical gap: {gaps}"))?;
-    fixture.write_all(&[("NOTES.md", "later commit\n".to_string())])?;
+        .ok_or_else(|| format!("missing canonical gap: {gaps}"))?
+        .to_string();
+    let packet = mcp.tool("ripr_prepare_repair", json!({ "canonical_id": id }))?;
+    Ok((id, packet))
+}
+
+fn assert_offered(packet: &Value) {
+    assert_eq!(packet["repair_packet_ready"], true, "{packet}");
+    assert!(
+        packet["next"]["cli_repair_route"]["command"].is_string(),
+        "{packet}"
+    );
+}
+
+fn assert_withheld(packet: &Value, reason: &str) {
+    assert_eq!(packet["repair_packet_ready"], true, "{packet}");
+    assert!(packet["next"].get("cli_repair_route").is_none(), "{packet}");
+    let limitation = packet["command_route_limitation"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(limitation.contains(reason), "{reason}: {packet}");
+}
+
+/// #20435 controls: a replayed prepare answers for the workspace as it is now.
+/// The command is withdrawn when the tree turns dirty, `HEAD` moves or the
+/// base moves, and offered again once that is undone or re-analyzed, while the
+/// session transaction stays the same one.
+#[test]
+fn replayed_prepare_reads_the_durable_command_again() -> Result<(), String> {
+    let fixture = Fixture::rust("durable-route-replay", Some(WEAK_TESTS))?;
+    fixture.write_all(&[("README.md", "fixture\n".to_string())])?;
     fixture.git(&["add", "-A"])?;
-    fixture.git(&["commit", "-qm", "later"])?;
-    let moved = mcp.tool("ripr_prepare_repair", json!({ "canonical_id": id }))?;
-    assert_eq!(moved["repair_packet_ready"], true, "{moved}");
-    withheld(&moved, "HEAD is not the commit this snapshot analyzed");
+    fixture.git(&["commit", "-qm", "readme"])?;
+    let mut mcp = Mcp::spawn(&fixture.0)?;
+
+    // Withheld when the transaction is created, offered after the restore.
+    fixture.write_all(&[("README.md", "edited\n".to_string())])?;
+    let committed = json!({ "source": "committed" });
+    let (id, dirty) = refresh_and_prepare(&mut mcp, committed.clone())?;
+    assert_withheld(&dirty, "uncommitted README.md");
+    fixture.write_all(&[("README.md", "fixture\n".to_string())])?;
+    let (_, restored) = refresh_and_prepare(&mut mcp, committed.clone())?;
+    assert_offered(&restored);
+    assert_eq!(dirty["attempt"], restored["attempt"], "same transaction");
+
+    let prepare = |mcp: &mut Mcp| mcp.tool("ripr_prepare_repair", json!({ "canonical_id": id }));
+    fixture.write_all(&[("README.md", "edited again\n".to_string())])?;
+    assert_withheld(&prepare(&mut mcp)?, "uncommitted README.md");
+    fixture.write_all(&[("README.md", "fixture\n".to_string())])?;
+    assert_offered(&prepare(&mut mcp)?);
+
+    fixture.git(&["commit", "-qm", "empty", "--allow-empty"])?;
+    assert_withheld(
+        &prepare(&mut mcp)?,
+        "HEAD is not the commit this snapshot analyzed",
+    );
+    let (_, refreshed) = refresh_and_prepare(&mut mcp, committed)?;
+    assert_offered(&refreshed);
+
+    fixture.git(&["branch", "-f", "main", "HEAD"])?;
+    assert_withheld(&prepare(&mut mcp)?, "the base no longer names the commit");
+
+    // The stored transaction carries no route to go stale.
+    let attempt = restored["attempt"]["attempt_id"]
+        .as_str()
+        .ok_or("missing attempt id")?;
+    let stored = mcp.tool("ripr_get_repair_attempt", json!({ "attempt_id": attempt }));
+    if let Ok(stored) = stored {
+        assert!(
+            stored["packet"]["next"].get("cli_repair_route").is_none(),
+            "{stored}"
+        );
+    }
+    Ok(())
+}
+
+/// #20435: the CLI refuses a Rust repair whose build directory Git does not
+/// ignore, so the packet withholds the command with that precondition's text.
+#[test]
+fn prepare_withholds_the_command_until_the_build_directory_is_ignored() -> Result<(), String> {
+    let fixture = Fixture::rust("durable-route-noignore", Some(WEAK_TESTS))?;
+    fixture.git(&["rm", "-q", ".gitignore"])?;
+    fixture.git(&["commit", "-qm", "no ignore rules"])?;
+    let mut mcp = Mcp::spawn(&fixture.0)?;
+    let (id, refused) = refresh_and_prepare(&mut mcp, json!({}))?;
+    assert_withheld(&refused, "Add `/target/` to the repository's .gitignore");
+    let cli = ripr()
+        .current_dir(&fixture.0)
+        .args([
+            "agent", "repair", "--gap-id", &id, "--base", "main", "--root", ".", "--phase",
+            "before",
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
+    let stderr = String::from_utf8_lossy(&cli.stderr);
+    assert!(
+        !cli.status.success() && stderr.contains("to be Git-ignored"),
+        "the CLI gate must be the one the packet quotes: {stderr}"
+    );
+    fixture.write_all(&[(".git/info/exclude", "/target/\n".to_string())])?;
+    assert_offered(&mcp.tool("ripr_prepare_repair", json!({ "canonical_id": id }))?);
+    Ok(())
+}
+
+/// #20435: a staged edit to the inline target refuses the start even when the
+/// working copy is back at `HEAD`; the packet reads the same hold.
+#[test]
+fn prepare_withholds_the_command_over_a_staged_inline_target() -> Result<(), String> {
+    let lib = |op: &str| {
+        format!(
+            "fn discounted_total(amount: i32, limit: i32) -> i32 {{\n    if amount {op} limit {{\n        amount - 10\n    }} else {{\n        amount\n    }}\n}}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n}}\n"
+        )
+    };
+    let fixture = Fixture::create(
+        "inline-staged",
+        &[
+            ("Cargo.toml", CARGO_TOML.to_string()),
+            ("src/lib.rs", lib(">=")),
+            (".gitignore", "target/\n.ripr/\n".to_string()),
+        ],
+        &[("src/lib.rs", lib(">"))],
+    )?;
+    let mut mcp = Mcp::spawn(&fixture.0)?;
+    let (id, offered) = refresh_and_prepare(&mut mcp, json!({}))?;
+    assert_offered(&offered);
+    fixture.write_all(&[("src/lib.rs", format!("{}// staged\n", lib(">")))])?;
+    fixture.git(&["add", "src/lib.rs"])?;
+    fixture.write_all(&[("src/lib.rs", lib(">"))])?;
+    let held = mcp.tool("ripr_prepare_repair", json!({ "canonical_id": id }))?;
+    assert_withheld(&held, "uncommitted src/lib.rs");
+    Ok(())
+}
+
+/// #20435: below the Git top-level no attempt can start, and the packet says
+/// which restart fixes that.
+#[test]
+fn prepare_below_the_git_top_level_names_the_server_restart() -> Result<(), String> {
+    let base = [
+        ("crate/Cargo.toml", CARGO_TOML.to_string()),
+        ("crate/src/lib.rs", rust_source(">=")),
+        (
+            "crate/tests/p.rs",
+            format!("use fx::discounted_total;\n{WEAK_TESTS}"),
+        ),
+        (".gitignore", "target/\n.ripr/\n".to_string()),
+    ];
+    let fixture = Fixture::create(
+        "durable-route-subdirectory",
+        &base,
+        &[("crate/src/lib.rs", rust_source(">"))],
+    )?;
+    let mut mcp = Mcp::spawn(&fixture.0.join("crate"))?;
+    let (_, packet) = refresh_and_prepare(&mut mcp, json!({}))?;
+    assert_withheld(
+        &packet,
+        "restart the server with `ripr mcp --stdio --root <Git top-level>`",
+    );
     Ok(())
 }
 

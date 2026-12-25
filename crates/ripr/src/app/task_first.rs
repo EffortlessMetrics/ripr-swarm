@@ -2830,20 +2830,109 @@ pub(crate) fn changed_seam_no_path_start_refusal(
     let entry = classified
         .iter()
         .find(|entry| entry.seam.id().as_str() == seam_id)?;
-    if entry.evidence.reach.state != crate::domain::StageState::No
-        || repair_packet_eligibility(entry)
-            .readiness
-            .canonical_gap_id
-            .is_none()
-    {
+    if !seam_start_may_lack_a_test_path(entry) {
         return None;
     }
     // Check scopes the evidence to the live change. Its producer can place
     // the finding at an unchanged consumer, so bind the exact occurrence
     // from that one run instead of filtering on the literal diff span.
     let check = super::gap_bound_repair::default_check_output(root, base, config).ok()?;
-    super::repair_card_handoff::bound_no_path_start_refusal(&check.findings, entry, classified)
+    changed_seam_no_path_refusal_among(&check.findings, entry, classified)
+}
+
+fn seam_start_may_lack_a_test_path(entry: &crate::analysis::ClassifiedSeam) -> bool {
+    entry.evidence.reach.state == crate::domain::StageState::No
+        && repair_packet_eligibility(entry)
+            .readiness
+            .canonical_gap_id
+            .is_some()
+}
+
+/// [`changed_seam_no_path_start_refusal`] over findings the caller already
+/// holds, for a surface that must not run a second check.
+fn changed_seam_no_path_refusal_among(
+    findings: &[crate::domain::Finding],
+    entry: &crate::analysis::ClassifiedSeam,
+    classified: &[crate::analysis::ClassifiedSeam],
+) -> Option<&'static str> {
+    if !seam_start_may_lack_a_test_path(entry) {
+        return None;
+    }
+    super::repair_card_handoff::bound_no_path_start_refusal(findings, entry, classified)
         .map(check_limited_reason)
+}
+
+/// Why `ripr agent repair --phase before` would refuse to start a seam, as far
+/// as it can be read without running or writing anything.
+pub(crate) enum SeamStartHold {
+    /// The root is not the exact Git top-level (#15363).
+    BelowGitTopLevel,
+    /// Check reads the changed seam as having no test path.
+    NoTestPath(&'static str),
+    /// No test file the edit can be confined to.
+    NoTestFileRoute,
+    /// Uncommitted tracked files the before phase refuses to start over.
+    Uncommitted(Vec<String>),
+    /// The tracked working-tree changes could not be read.
+    UnreadableWorktree,
+    /// Cargo's build directory is not Git-ignored, or could not be inspected.
+    BuildOutput(crate::edit_cage::BuildOutputPreconditionError),
+    /// Cargo's build directory does not exist, so no ignore rule can be judged.
+    BuildOutputMissing(String),
+}
+
+/// The before phase's start preconditions for `entry` (#20435), for a surface
+/// that offers the command without running it (the MCP repair packet). Every
+/// check is the predicate the CLI before phase itself calls, so the two cannot
+/// disagree about one of them.
+///
+/// Not answered here, because only the start itself can: the seam-id
+/// resolution (the caller's own, through [`resolve_repair_subject_in`]), the
+/// workflow and before-phase locks, writability and containment of
+/// `target/ripr`, capture of the edit-cage baseline, and any change to the
+/// workspace after this read.
+pub(crate) fn seam_start_hold(
+    root: &Path,
+    findings: &[crate::domain::Finding],
+    entry: &crate::analysis::ClassifiedSeam,
+    classified: &[crate::analysis::ClassifiedSeam],
+) -> Option<SeamStartHold> {
+    let seam_id = entry.seam.id().as_str();
+    if crate::edit_cage::subdirectory_attempt_root_refusal(root).is_some() {
+        return Some(SeamStartHold::BelowGitTopLevel);
+    }
+    if let Some(reason) = changed_seam_no_path_refusal_among(findings, entry, classified) {
+        return Some(SeamStartHold::NoTestPath(reason));
+    }
+    let Ok(policy) = crate::app::repair_attempt::seam_start_edit_cage_policy(root, entry) else {
+        return Some(SeamStartHold::NoTestFileRoute);
+    };
+    // The inline-target hold reads the index too (#16499), which the
+    // worktree-against-HEAD inventory does not.
+    let held = held_inline_start_file(root, seam_id, std::slice::from_ref(entry));
+    let Ok(mut files) = crate::app::repair_attempt::seam_start_refused_files(root, None, entry)
+    else {
+        return Some(SeamStartHold::UnreadableWorktree);
+    };
+    if let Some(held) = held
+        && !files.contains(&held)
+    {
+        files.push(held);
+    }
+    if !files.is_empty() {
+        return Some(SeamStartHold::Uncommitted(files));
+    }
+    if let Some(output) = policy
+        .ignored_build_output
+        .as_ref()
+        .map(|output| output.path())
+        && !root.join(output).is_dir()
+    {
+        return Some(SeamStartHold::BuildOutputMissing(output.to_string()));
+    }
+    crate::edit_cage::check_build_output_precondition(root, &policy)
+        .err()
+        .map(SeamStartHold::BuildOutput)
 }
 
 /// The reading of [`check_reading_of_gripped_seam`] from check's findings,

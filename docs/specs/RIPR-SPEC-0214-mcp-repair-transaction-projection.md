@@ -181,14 +181,17 @@ read-only and without execution authority (ADR 0022):
   canonical id, and root identity), an `awaiting_edit` state, the fix-site
   bounded packet (allowed edit surface limited to the test file,
   `must_not_change` edit-cage statements, stop conditions, before-evidence
-  identity, an empty `command_routes` list with the typed limitation that
-  concrete `CommandSpec` routes are published only by the durable CLI
-  before phase), the shared non-claims, and resource links. Repeating the
-  call for the same current snapshot, item, and root returns the identical
-  document and never creates a second transaction, except that a live
-  durable attempt that appeared since (below) turns the replay into the
-  durable-attempt refusal, and a replay re-runs the consumed-source custody
-  check, so an edit to a checked file made since the snapshot and before
+  identity, an empty `command_routes` list with
+  `command_route_limitation`), the shared non-claims, and resource links.
+  Repeating the call for the same current snapshot, item, and root returns
+  the same transaction and never creates a second one. Two fields are live
+  and read again on each call, so they can differ between replays:
+  `next.cli_repair_route` and `command_route_limitation` (below). They are
+  not part of the stored transaction, whose `packet` on
+  `ripr_get_repair_attempt` carries no route. The response byte bound applies
+  to the served document. A live durable attempt that appeared since (below)
+  turns the replay into the durable-attempt refusal, and a replay re-runs the
+  consumed-source custody check, so an edit to a checked file made since the snapshot and before
   that check turns it into `stale_snapshot`. The check is point-in-time:
   the server does not lock workspace files, so an edit landing after the
   check is caught only by a later call. The transaction is
@@ -199,12 +202,19 @@ read-only and without execution authority (ADR 0022):
   <base> --root . --phase before`), spelled by the shared gap-bound start
   owner, with `run_from`, `gap_id`, `base`, `phase` and an ordering `note`.
   `base` is the refresh's explicit base, or else the default base the analysis
-  resolved. The route is projected only when the CLI's own resolution of the
-  gap id reaches the seam the packet is bound to, `HEAD` and the base still
-  name the analyzed commits, the root is not below the Git top-level, and no
-  uncommitted tracked file would make the before phase refuse the start;
-  otherwise it is omitted and `command_route_limitation` names why. MCP runs
-  nothing.
+  resolved. The route is projected on a call only when, at that call, the
+  CLI's own resolution of the gap id reaches the seam the packet is bound to,
+  `HEAD` and the base still name the analyzed commits, and none of the shared
+  before-phase preconditions holds the start: the root is the Git top-level;
+  check does not read the changed seam as having no test path; the seam's
+  packet names a test file the edit can be confined to; no uncommitted tracked
+  file, including a staged change to the inline target, refuses it; and
+  Cargo's build directory exists and is Git-ignored. Otherwise the route is
+  omitted and `command_route_limitation` names why and the next step. The
+  projection cannot answer for the CLI's workflow locks, writability and
+  containment of `target/ripr`, edit-cage baseline capture, or changes made
+  after the call; the start rechecks the live workspace and can still refuse.
+  MCP runs nothing.
 - Single attempt per seam (#15244): when the shared CLI rule
   (`reusable_awaiting_attempt`: an ordinary durable attempt for the item's
   seam, awaiting its edit at the current HEAD) finds a live durable attempt,

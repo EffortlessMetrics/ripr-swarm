@@ -902,11 +902,17 @@ with `run_from`, `gap_id`, `base`, `phase` and a `note` giving the order: run it
 before editing the test, edit, run the `ripr continue` command it prints, then
 read `ripr_get_receipt_status` with that attempt id. `base` is the refresh's
 explicit `base`, or else the default base the analysis resolved. MCP runs
-nothing. The route is omitted, and `command_route_limitation` says why, when
-the gap id does not resolve to the packet's one repair seam, `HEAD` or the base
-no longer names the analyzed commit, the root is below the Git top-level, or an
-uncommitted tracked file would make the before phase refuse the start. The
-CLI still rechecks the live workspace when it starts. A
+nothing. The route and `command_route_limitation` are read again on every
+prepare call, replays included; the stored packet on `ripr_get_repair_attempt`
+carries no route. The route is omitted, and `command_route_limitation` says why,
+when the gap id does not resolve to the packet's one repair seam, `HEAD` or the
+base no longer names the analyzed commit, the root is below the Git top-level,
+the changed seam has no test path or no test file to confine the edit to, an
+uncommitted tracked file would make the before phase refuse the start, or
+Cargo's `target/` directory is missing or not Git-ignored. The CLI still
+rechecks the live workspace when it starts and can refuse for reasons the
+server does not read, such as another repair phase holding its lock or an
+unwritable `target/ripr`. A
 ready packet's `next` (`kind: edit_focused_test`) names the route that closes
 the item: `test_goal` carries `missing_discriminator` and
 `suggested_assertion`, the same goal `ripr_get_repair_card` projects as
