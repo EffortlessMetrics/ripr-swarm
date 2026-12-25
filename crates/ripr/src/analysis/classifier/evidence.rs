@@ -2112,6 +2112,9 @@ impl ClassifiedProbeEvidence {
                 )
             })
         };
+        // Only from here on: the chain entry's own pin above still counts for an
+        // owned text return, as it does for a literal one.
+        let map_callback_pin_required = map_callback_pin_required || owned_text_pin_required;
         let reveal = reveal_outcome(
             context.probe,
             reveal_expression,
@@ -2138,7 +2141,7 @@ impl ClassifiedProbeEvidence {
                 owner_return_pin: &owner_return_pin_admits,
                 tolerance_pins: &tolerance_pins,
                 fixture_receiver_pin: &fixture_receiver_pin_admits,
-                owner_return_pin_required: map_callback_pin_required || owned_text_pin_required,
+                owner_return_pin_required: map_callback_pin_required,
                 wrapper_return_pin: &|test, assertion| {
                     wrapper_boundary_probe.is_some()
                         && context.related_tests.iter().any(|(related, reason)| {
