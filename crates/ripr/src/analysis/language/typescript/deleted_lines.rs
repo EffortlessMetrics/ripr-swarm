@@ -9,6 +9,11 @@
 //! candidate edit target, so every counted, gated, annotated and diagnostic
 //! surface skips it (#3281).
 
+mod effect_witness;
+mod removed_branch;
+
+pub(super) use effect_witness::strong_assertion_reads_the_effect;
+
 use super::paths::normalized_path;
 use super::probe_shape::should_ignore_typescript_changed_line;
 use super::types::TypeScriptOwner;
@@ -22,15 +27,16 @@ use std::collections::{BTreeMap, BTreeSet};
 /// (`ChangedFile::aligned_counterparts`); `new_source` is the candidate file
 /// when it was read; `findings` holds the findings so far so a repeated
 /// probe id gets an ordinal suffix. `classify` classifies a line at a
-/// resolved owner. The work is linear in the diff: each removed run is read
-/// once, in old-file order.
+/// resolved owner; its last argument says that the line went with a branch
+/// whose own row is not credited (see [`removed_branch`]). The work is linear
+/// in the diff: each removed run is read once, in old-file order.
 pub(super) fn deleted_line_findings(
     changed: &ChangedFile,
     counterparts: &BTreeMap<usize, &ChangedLine>,
     new_source: Option<&str>,
     owners: &[TypeScriptOwner],
     findings: &[Finding],
-    mut classify: impl FnMut(usize, &str, &TypeScriptOwner) -> Option<Finding>,
+    mut classify: impl FnMut(usize, &str, &TypeScriptOwner, bool) -> Option<Finding>,
 ) -> Vec<Finding> {
     let paired: BTreeSet<usize> = counterparts.values().map(|removed| removed.line).collect();
     let runs = removed_runs(changed, new_source);
@@ -60,6 +66,7 @@ pub(super) fn deleted_line_findings(
         })
         .collect();
     let enclosures = enclosures(&runs, &headers, &re_headed);
+    let branches = removed_branch::branch_openers(&runs);
     let added_texts: BTreeSet<&str> = changed
         .added_lines
         .iter()
@@ -117,7 +124,19 @@ pub(super) fn deleted_line_findings(
                 format!("{indent}{operator} {body}")
             });
         let classified_text = continued.as_deref().unwrap_or(&removed.text);
-        let Some(mut finding) = classify(removed.new_side_line, classified_text, owner) else {
+        // #20891: a statement runs only when its branch does, so it cannot be
+        // credited beyond the branch opener the edit also removed.
+        let branch_undecided = branches.get(&removed.line).is_some_and(|openers| {
+            openers.iter().any(|opener| {
+                !removed_branch::opener_is_credited(*opener, &file, counterparts, findings, &out)
+            })
+        });
+        let Some(mut finding) = classify(
+            removed.new_side_line,
+            classified_text,
+            owner,
+            branch_undecided,
+        ) else {
             continue;
         };
         // Same-text evidence is the only movement evidence; without it the
@@ -922,6 +941,9 @@ fn strip_leading_modifiers(text: &str) -> &str {
 
 #[cfg(test)]
 mod code_only_regex_tests;
+
+#[cfg(test)]
+mod effect_witness_tests;
 
 #[cfg(test)]
 mod operand_continuation_tests;
