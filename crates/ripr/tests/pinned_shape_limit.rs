@@ -657,12 +657,11 @@ pub fn render(line: &str) -> String {{
     )?;
     assert_eq!(written.class, ExposureClass::StaticUnknown);
     assert_eq!(limit(&written), Some("rust_pinned_shape_unresolved"));
-    let branch = "if line.len() > 9 { write!(out, \"{}\", line).unwrap(); }";
     keeps_gap(
-        &render(branch),
-        4,
-        "    if line.len() > 9 { write!(out, \"{}\", line.trim()).unwrap(); }",
-        &format!("    {branch}"),
+        &render("if line.len() > 9 {\n    write!(out, \"{}\", line).unwrap();\n    }"),
+        5,
+        before,
+        "    write!(out, \"{}\", line).unwrap();",
         ProbeFamily::CallDeletion,
     )?;
     keeps_gap(
