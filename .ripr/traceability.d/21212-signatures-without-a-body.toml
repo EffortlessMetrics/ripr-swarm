@@ -2,15 +2,10 @@
 [[extend]]
 id = "RIPR-SPEC-0028"
 tests = [
-  "crates/ripr/src/analysis/language/python/overload_stubs/tests.rs::stubs_before_their_implementation_are_read_whole",
-  "crates/ripr/src/analysis/language/python/overload_stubs/tests.rs::every_import_form_of_overload_counts",
-  "crates/ripr/src/analysis/language/python/overload_stubs/tests.rs::a_stub_that_can_run_keeps_its_finding",
   "crates/ripr/src/analysis/language/python/asv_benchmarks/tests.rs::the_configuration_names_the_directory_or_leaves_the_default",
   "crates/ripr/src/analysis/language/python/asv_benchmarks/tests.rs::only_files_below_a_declared_directory_are_benchmarks",
-  "crates/ripr/src/analysis/language/python/header_annotations/tests.rs::overload_stubs_do_not_hide_the_implementation_header",
 ]
 code = [
-  "crates/ripr/src/analysis/language/python/overload_stubs.rs",
   "crates/ripr/src/analysis/language/python/asv_benchmarks.rs",
 ]
 
@@ -20,6 +15,10 @@ tests = [
   "crates/ripr/src/analysis/language/typescript/bodiless_signatures/tests.rs::overloads_abstract_members_and_declare_fields_have_no_body",
   "crates/ripr/src/analysis/language/typescript/bodiless_signatures/tests.rs::a_line_that_runs_keeps_its_finding",
   "crates/ripr/src/analysis/language/typescript/bodiless_signatures/tests.rs::a_file_that_does_not_parse_or_holds_no_types_is_not_read",
+  "crates/ripr/src/analysis/language/typescript/bodiless_signatures/tests.rs::a_signature_that_replaced_code_that_ran_keeps_its_finding",
+  "crates/ripr/src/analysis/language/typescript/new_declaration_tests.rs::wrapped_signature_with_a_default_value_keeps_the_probe_of_that_line",
+  "crates/ripr/src/analysis/language/typescript/new_declaration_tests.rs::wrapped_signature_with_a_wrapped_default_value_keeps_probes",
+  "crates/ripr/src/analysis/language/typescript/new_declaration_tests.rs::a_comment_line_in_a_wrapped_signature_does_not_keep_probes",
 ]
 code = [
   "crates/ripr/src/analysis/language/typescript/bodiless_signatures.rs",

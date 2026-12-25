@@ -402,7 +402,6 @@ mod module_parse;
 mod nested_result;
 mod no_behavior;
 mod oracles;
-mod overload_stubs;
 mod owner_exact;
 mod owner_method_result;
 mod owner_reentry;
@@ -2714,18 +2713,6 @@ impl PythonAdapter {
                 );
             new_export_ranges.extend(new_header_ranges);
             old_export_ranges.extend(old_header_ranges);
-            // And so is an `@overload` stub, which never runs (#21212).
-            new_export_ranges.extend(overload_stubs::overload_stub_lines(
-                &changed.path,
-                workspace_read
-                    .sources
-                    .get(&changed.path)
-                    .map(String::as_str),
-            ));
-            old_export_ranges.extend(overload_stubs::overload_stub_lines(
-                &changed.path,
-                old_source.as_deref(),
-            ));
             let (new_export_ranges, old_export_ranges) = (new_export_ranges, old_export_ranges);
             let new_docstring_ranges = [new_docstring_ranges, &new_export_ranges].concat();
             let new_docstring_ranges = new_docstring_ranges.as_slice();

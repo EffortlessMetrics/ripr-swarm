@@ -107,16 +107,3 @@ fn a_comment_below_the_header_is_not_a_header_edit() {
     let new = "def f(x):\n    # one clamp\n    return max(min(x, CAP), 0)\n";
     assert_eq!(lines(old, new), (vec![], vec![]));
 }
-
-#[test]
-fn overload_stubs_do_not_hide_the_implementation_header() {
-    let source = |annotation: &str| {
-        format!(
-            "from typing import overload\n@overload\ndef f(a: int) -> int: ...\n@overload\ndef f(a: str) -> str: ...\ndef f(\n    a: {annotation}\n):\n    return a\n"
-        )
-    };
-    assert_eq!(
-        lines(&source("object"), &source("int | str")),
-        (vec![(6, 8)], vec![(6, 8)])
-    );
-}
