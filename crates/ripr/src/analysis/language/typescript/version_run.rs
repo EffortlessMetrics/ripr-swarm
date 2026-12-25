@@ -132,6 +132,9 @@ pub(super) fn change_is_unseen(
             allocator,
         )?;
         let (mut old, mut new) = (old, new);
+        let is_class = matches!(new.owner, Value::Class(_));
+        let mut on_an_object = None;
+        let mut makes_an_object = false;
         for file in &files {
             let test = test_scope::TestFile::read(file, &owner.name, allocator)?;
             for observed in &file.observed {
@@ -140,14 +143,26 @@ pub(super) fn change_is_unseen(
                 if !before.same(&after) || (before.has_identity() && !observed.by_content) {
                     return None;
                 }
+                if is_class {
+                    makes_an_object |= new.run.made > 0;
+                    on_an_object = on_an_object.or_else(|| {
+                        separating_input(observed, &test, &mut old, &mut new, allocator)
+                    });
+                }
             }
             test.leaves_alone(&new.run.test_shared)?;
         }
-        if new.run.owner_calls.is_empty() || !new.keeps_shared() || !old.keeps_shared() {
+        let runs = makes_an_object || !new.run.owner_calls.is_empty();
+        if !runs || !new.keeps_shared() || !old.keeps_shared() {
             return None;
         }
         let equal = equal_is_enough && budget::is_left();
-        let example = separating_call(&mut old, &mut new).filter(|_| budget::is_left());
+        let example = if is_class {
+            on_an_object.map(Some)
+        } else {
+            separating_call(&mut old, &mut new)
+        };
+        let example = example.filter(|_| budget::is_left());
         if example.is_none() && !equal {
             return None;
         }
@@ -339,6 +354,55 @@ fn separating_call<'a>(old: &mut Version<'a>, new: &mut Version<'a>) -> Option<O
         }
     }
     unwritten.then_some(None)
+}
+
+/// The observed text of a class's test with one of its literals changed, so
+/// that the two versions give different values.
+fn separating_input<'a>(
+    observed: &Observed,
+    test: &test_scope::TestFile<'a>,
+    old: &mut Version<'a>,
+    new: &mut Version<'a>,
+    allocator: &'a Allocator,
+) -> Option<Example> {
+    let text = observed.text.trim();
+    let mut words = old.literals.words.clone();
+    words.extend(new.literals.words.iter().cloned());
+    let mut numbers = old.literals.numbers.clone();
+    numbers.extend(&new.literals.numbers);
+    for (span, literal) in facts::literals_of(parsed(&test.path, text, allocator)?) {
+        for near in near(&literal, &words, &numbers) {
+            let call = format!(
+                "{}{}{}",
+                text.get(..span.start as usize)?,
+                near.written()?,
+                text.get(span.end as usize..)?
+            );
+            let moved = Observed {
+                text: call.clone(),
+                ..observed.clone()
+            };
+            let (Some(before), Some(after)) = (
+                test.value(&moved, old, allocator),
+                test.value(&moved, new, allocator),
+            ) else {
+                continue;
+            };
+            if before.same(&after) {
+                continue;
+            }
+            if let (Some(before), Some(after)) = (before.written(), after.written())
+                && before != after
+            {
+                return Some(Example {
+                    call,
+                    before,
+                    after,
+                });
+            }
+        }
+    }
+    None
 }
 
 /// `call` with one value left out, for a changed line that reads a missing

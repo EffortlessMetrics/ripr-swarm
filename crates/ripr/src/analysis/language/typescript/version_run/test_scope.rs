@@ -4,7 +4,7 @@ use super::*;
 
 pub(super) struct TestFile<'a> {
     program: &'a Program<'a>,
-    path: PathBuf,
+    pub(super) path: PathBuf,
     source: String,
     facts: facts::FileFacts,
     /// Names bound to the owner, and names bound to its whole module.

@@ -545,3 +545,24 @@ pub(super) fn exports_under_its_name(program: &Program<'_>, name: &str) -> bool 
     }
     own
 }
+
+/// The number, text and boolean literals of `program`, with their places.
+pub(super) fn literals_of<'a>(program: &Program<'a>) -> Vec<(oxc_span::Span, Value<'a>)> {
+    #[derive(Default)]
+    struct Literals<'a>(Vec<(oxc_span::Span, Value<'a>)>);
+    impl<'a> Visit<'a> for Literals<'a> {
+        fn visit_numeric_literal(&mut self, number: &NumericLiteral<'a>) {
+            self.0.push((number.span, Value::Num(number.value)));
+        }
+        fn visit_boolean_literal(&mut self, flag: &BooleanLiteral) {
+            self.0.push((flag.span, Value::Bool(flag.value)));
+        }
+        fn visit_string_literal(&mut self, string: &StringLiteral<'a>) {
+            self.0
+                .extend(text(string.value.to_string()).map(|value| (string.span, value)));
+        }
+    }
+    let mut literals = Literals::default();
+    literals.visit_program(program);
+    literals.0
+}

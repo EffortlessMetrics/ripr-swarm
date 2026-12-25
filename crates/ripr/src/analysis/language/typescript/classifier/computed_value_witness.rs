@@ -49,7 +49,13 @@ pub(super) fn ts_computed_value_witness(
     if let (OwnerKind::Method, Some(class)) = (owner.owner_kind, owner.class_name.as_deref()) {
         let own = candidates.iter().filter(|candidate| {
             candidate.relation.uses_oracle()
-                && imports_only_from_the_owner(candidate.test, class, owner, names)
+                && imports_only_from_the_owner(
+                    candidate.test,
+                    class,
+                    owner,
+                    names.alias_map,
+                    names.workspace_root,
+                )
         });
         return witness_among(edit, owner, None, own, names, root);
     }
@@ -301,17 +307,20 @@ fn called_entries<'o>(
             && !entry.instance_factory
     })
     .map(|entry| entry.name.as_str())
-    .filter(|entry| imports_only_from_the_owner(test, entry, owner, names))
+    .filter(|entry| {
+        imports_only_from_the_owner(test, entry, owner, names.alias_map, names.workspace_root)
+    })
     .collect()
 }
 
 /// Whether every import of `name` is the one of the owner's file. A default
 /// import under the name is something else.
-fn imports_only_from_the_owner(
+pub(super) fn imports_only_from_the_owner(
     test: &TypeScriptTest,
     name: &str,
     owner: &TypeScriptOwner,
-    names: Names<'_>,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
 ) -> bool {
     test.imports_in_file.iter().all(|import| {
         let named = import.imported.as_deref();
@@ -319,13 +328,7 @@ fn imports_only_from_the_owner(
             return false;
         }
         named != Some(name)
-            || import_source_matches_owner(
-                import,
-                &test.file,
-                owner,
-                names.alias_map,
-                names.workspace_root,
-            )
+            || import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
     })
 }
 

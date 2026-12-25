@@ -4282,7 +4282,10 @@ An assertion that a call throws settles which version throws (#21437):
 `throw new Class(..)`, or `Error` for a built-in class; a text has to stand in
 the message of a built-in error. A `throw` that is caught, or that rejects the
 promise of an `async` function, an error the engine raises itself (a member of
-`null`), `.not` and a call whose two versions both throw grant nothing.
+`null`), `.not` and a call whose two versions both throw grant nothing. The
+other way round, an exact value settles the change when one version returns it
+and the other throws on the call: `expect(half(4)).toBe(2)` for
+`if (n > 4) throw ..` made `n >= 4`.
 
 A change inside a class is settled by a test that makes an object of it
 (#21435, #21436): `expect(new Account(100).canWithdraw(100)).toBe(true)` for
@@ -4297,7 +4300,13 @@ or a static block. An object that a constant of the file or a suite holds, a
 `let` that no `beforeEach` of the test assigns, a spied or replaced method, a
 write through a setter, tests that run concurrently, a hook that is registered
 inside a condition or a helper, and a class of the test file that extends the
-owner grant nothing. Owners: `typescript/version_run/classes.rs` and
+owner grant nothing. The same run takes credit away: when every assertion of
+the related tests gives one value on both versions, as
+`expect(new Order(0).fee()).toBe(0)` does for `this.quantity * 2` made `* 3`,
+the finding reads `weakly_exposed` and names an input that tells the versions
+apart (`new Order(1).fee()`). For that the test files may name the class only
+inside observed expressions, and the class's file only where it declares it.
+Owners: `typescript/version_run/classes.rs` and
 `typescript/version_run/replay.rs`.
 
 **Rule 25. A read of an unchanged child of a changed field is not witnessed

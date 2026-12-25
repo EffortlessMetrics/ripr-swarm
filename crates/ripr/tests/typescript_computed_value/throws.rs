@@ -235,6 +235,70 @@ test("case", () => {
 });
 "#,
     },
+    Row {
+        name: "returned or thrown",
+        source: r#"export function f(x: number): number {
+  if (x @@ 5) throw new Error("big");
+  return x;
+}
+"#,
+        old: r#">"#,
+        new: r#">="#,
+        test: r#"import { beforeEach, describe, expect, it, test, vi } from "vitest";
+import { f } from "./m";
+test("case", () => {
+  expect(f(5)).toBe(5);
+});
+"#,
+    },
+    Row {
+        name: "awaited",
+        source: r#"export async function f(x: number): Promise<number> {
+  if (x @@ 5) throw new Error("big");
+  return x;
+}
+"#,
+        old: r#">"#,
+        new: r#">="#,
+        test: r#"import { beforeEach, describe, expect, it, test, vi } from "vitest";
+import { f } from "./m";
+test("case", async () => {
+  expect(await f(5)).toBe(5);
+});
+"#,
+    },
+    Row {
+        name: "resolves",
+        source: r#"export async function f(x: number): Promise<number> {
+  if (x @@ 5) throw new Error("big");
+  return x;
+}
+"#,
+        old: r#">"#,
+        new: r#">="#,
+        test: r#"import { beforeEach, describe, expect, it, test, vi } from "vitest";
+import { f } from "./m";
+test("case", async () => {
+  await expect(f(5)).resolves.toBe(5);
+});
+"#,
+    },
+    Row {
+        name: "new throws no more",
+        source: r#"export function f(x: number): number {
+  if (x @@ 5) throw new Error("big");
+  return x;
+}
+"#,
+        old: r#">="#,
+        new: r#">"#,
+        test: r#"import { beforeEach, describe, expect, it, test, vi } from "vitest";
+import { f } from "./m";
+test("case", () => {
+  expect(f(5)).toBe(5);
+});
+"#,
+    },
 ];
 pub(super) const KEPT: &[Row] = &[
     Row {
@@ -562,6 +626,114 @@ import { f } from "./m";
 test("case", () => {
   expect(f(-1)).toBe(0);
   expect(() => { f(-1); throw 1; }).toThrow();
+});
+"#,
+    },
+    Row {
+        name: "away",
+        source: r#"export function f(x: number): number {
+  if (x @@ 5) throw new Error("big");
+  return x;
+}
+"#,
+        old: r#">"#,
+        new: r#">="#,
+        test: r#"import { beforeEach, describe, expect, it, test, vi } from "vitest";
+import { f } from "./m";
+test("case", () => {
+  expect(f(4)).toBe(4);
+});
+"#,
+    },
+    Row {
+        name: "caught outside",
+        source: r#"export function f(x: number): number {
+  if (x @@ 5) throw new Error("big");
+  return x;
+}
+"#,
+        old: r#">"#,
+        new: r#">="#,
+        test: r#"import { beforeEach, describe, expect, it, test, vi } from "vitest";
+import { f } from "./m";
+test("case", () => {
+  try {
+    expect(f(5)).toBe(5);
+  } catch {
+    expect(f(1)).toBe(1);
+  }
+});
+"#,
+    },
+    Row {
+        name: "never awaited",
+        source: r#"export async function f(x: number): Promise<number> {
+  if (x @@ 5) throw new Error("big");
+  return x;
+}
+"#,
+        old: r#">"#,
+        new: r#">="#,
+        test: r#"import { beforeEach, describe, expect, it, test, vi } from "vitest";
+import { f } from "./m";
+test("case", () => {
+  void f(5).catch(() => {});
+  expect(typeof f(4)).toBe("object");
+});
+"#,
+    },
+    Row {
+        name: "fallback in the test",
+        source: r#"export function f(x: number): number {
+  if (x @@ 5) throw new Error("big");
+  return x;
+}
+"#,
+        old: r#">"#,
+        new: r#">="#,
+        test: r#"import { beforeEach, describe, expect, it, test, vi } from "vitest";
+import { f } from "./m";
+test("case", () => {
+  const safe = (n: number) => {
+    try {
+      return f(n);
+    } catch {
+      return n;
+    }
+  };
+  expect(safe(5)).toBe(5);
+});
+"#,
+    },
+    Row {
+        name: "both throw",
+        source: r#"export function f(x: number): number {
+  if (x @@ 5) throw new Error("big");
+  return x;
+}
+"#,
+        old: r#">"#,
+        new: r#">="#,
+        test: r#"import { beforeEach, describe, expect, it, test, vi } from "vitest";
+import { f } from "./m";
+test("case", () => {
+  expect(() => f(6)).toThrow();
+});
+"#,
+    },
+    Row {
+        name: "text",
+        source: r#"export function f(x: number): number {
+  if (x @@ 5) throw new Error("big");
+  return x;
+}
+"#,
+        old: r#">"#,
+        new: r#">="#,
+        test: r#"import { beforeEach, describe, expect, it, test, vi } from "vitest";
+import { f } from "./m";
+test("case", () => {
+  expect(() => f(5)).toBeDefined();
 });
 "#,
     },

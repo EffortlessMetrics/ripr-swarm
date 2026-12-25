@@ -143,19 +143,50 @@ fn separated<'a>(
     if pin.expected.is_none() {
         return separated_by_throwing(pin, asserting, test, old, new, loops, allocator);
     }
+    // `Err` for an error that leaves the call, which fails the assertion.
     let value = |version: &mut Version<'a>| {
         version.run.looped = false;
-        let value = test.value(&pin.observed, version, allocator)?;
-        (loops || !version.run.looped).then_some(value)
+        version.run.thrown = None;
+        let value = test.value(&pin.observed, version, allocator);
+        let thrown = version.run.thrown.take();
+        if !budget::is_left() || version.run.looped && !loops {
+            return None;
+        }
+        value.map(Ok).or(thrown.map(|_| Err(())))
     };
-    let before = value(old)?;
-    let after = value(new)?;
+    let (before, after) = match (value(old)?, value(new)?) {
+        (Ok(before), Ok(after)) => (before, after),
+        (Ok(value), Err(())) | (Err(()), Ok(value)) if value.has_identity() => return None,
+        (Ok(before), Err(())) => return returned_or_thrown(pin, before, false, allocator),
+        (Err(()), Ok(after)) => return returned_or_thrown(pin, after, true, allocator),
+        (Err(()), Err(())) => return None,
+    };
     if before.has_identity() && !pin.observed.by_content || !differs(&before, &after) {
         return None;
     }
     let stated = stated(pin, allocator)?;
     let shown = |value: Value<'a>| value.written().map(|value| format!("`{value}`"));
     (stated.same(&before) || stated.same(&after)).then(|| (shown(before), shown(after)))
+}
+
+/// Both results when one version returns what `pin` states and the other
+/// throws.
+fn returned_or_thrown<'a>(
+    pin: &Pin,
+    value: Value<'a>,
+    throws_before: bool,
+    allocator: &'a Allocator,
+) -> Option<Shown> {
+    if !stated(pin, allocator)?.same(&value) {
+        return None;
+    }
+    let shown = value.written().map(|value| format!("`{value}`"));
+    let error = Some("an error".to_string());
+    Some(if throws_before {
+        (error, shown)
+    } else {
+        (shown, error)
+    })
 }
 
 /// The same for `expect(() => f(-1)).toThrow()`: one version throws what the
