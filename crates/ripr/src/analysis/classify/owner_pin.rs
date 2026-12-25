@@ -19274,7 +19274,10 @@ pub(in crate::analysis::classify) fn receiver_parameter_is_type(
 /// The text after the name in every `let [mut] receiver [: T] = ..;` of the
 /// test body (the optional annotation and the initializer), or `None` when
 /// the name may be bound some other way ripr does not read.
-fn receiver_let_bindings<'a>(test: &'a TestSummary, receiver: &str) -> Option<Vec<&'a str>> {
+pub(in crate::analysis::classify) fn receiver_let_bindings<'a>(
+    test: &'a TestSummary,
+    receiver: &str,
+) -> Option<Vec<&'a str>> {
     use crate::analysis::syntax::run_memo::{Product, memoize_with};
     // A pure function of the body text and the receiver name, asked again for
     // every seam and every expected operand of a naming test, so the run scope
@@ -20264,7 +20267,7 @@ fn declares_static_with(index: &RustIndex, file: &Path, name: &str, require_mut:
 
 /// The initializer of the one in-scope workspace constant named `name`.
 /// An item read from text (`: T = init`) yields the text after its `=`.
-fn single_constant_value(
+pub(in crate::analysis::classify) fn single_constant_value(
     index: &RustIndex,
     name: &str,
     in_scope: &dyn Fn(&Path) -> bool,
@@ -20338,7 +20341,7 @@ fn assigned_value_offset(text: &str) -> Option<usize> {
 /// A constant from a package the test neither belongs to, tests, nor names
 /// (`test_kit::EXPECTED` from `crates/test-kit/`) cannot be the one the
 /// test reads; unscopable paths keep every match.
-fn constant_scope(
+pub(in crate::analysis::classify) fn constant_scope(
     index: &RustIndex,
     test: &TestSummary,
     owner_file: &Path,
