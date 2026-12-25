@@ -13,6 +13,8 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[path = "typescript_computed_value/classes.rs"]
+mod classes;
 #[path = "typescript_computed_value/tables.rs"]
 mod tables;
 #[path = "typescript_computed_value/throws.rs"]
@@ -72,7 +74,7 @@ fn finding(row: &Row) -> Result<Value, String> {
     write_file(
         root,
         "src/other.ts",
-        "export const f = (s: string) => (s ? \"short\" : \"\");\n",
+        "export const f = (s: string) => (s ? \"short\" : \"\");\nexport class A {\n  constructor(public n: number) {}\n  can(k: number): boolean {\n    return this.n >= k;\n  }\n}\n",
     )?;
     write_file(
         root,
@@ -1630,7 +1632,8 @@ fn a_throw_assertion_that_both_versions_meet_is_left_alone() {
 fn the_finding_says_which_version_throws() -> Result<(), String> {
     let row = throws::CREDITED.first().ok_or("no row")?;
     let finding = finding(row)?.to_string().replace('\\', "");
-    let wanted = "tells the two versions of `f` apart: an error with the old line and `0` with the new one.";
+    let wanted =
+        "tells the two versions of `f` apart: an error with the old line and `0` with the new one.";
     if finding.contains(wanted) {
         Ok(())
     } else {
@@ -1646,4 +1649,14 @@ fn a_test_of_the_changed_table_entry_is_credited() {
 #[test]
 fn a_test_that_reads_past_the_changed_constant_is_left_alone() {
     assert_eq!(misread(tables::KEPT, false), Vec::<String>::new());
+}
+
+#[test]
+fn a_test_of_an_object_that_only_one_version_passes_is_credited() {
+    assert_eq!(misread(classes::CREDITED, true), Vec::<String>::new());
+}
+
+#[test]
+fn a_test_of_an_object_that_both_versions_pass_is_left_alone() {
+    assert_eq!(misread(classes::KEPT, false), Vec::<String>::new());
 }
