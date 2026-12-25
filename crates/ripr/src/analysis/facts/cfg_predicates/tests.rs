@@ -873,7 +873,7 @@ fn conditional_path_literals_name_every_file_a_build_may_load() {
             None,
         ),
         (r#"#[cfg_attr(unix, path)]"#, None),
-        (r#"#[cfg_attr(\u{e9}, path = "a.rs")]"#, None),
+        (r#"#[cfg_attr(feature = 'a', path = "a.rs")]"#, None),
     ] {
         assert_eq!(
             super::conditional_path_literals(attribute),
