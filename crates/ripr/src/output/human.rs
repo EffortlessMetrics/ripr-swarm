@@ -512,6 +512,7 @@ pub(crate) fn render_bounded_with_config_and_navigation(
     }
 
     triage::render_human_triage(&mut out, &triage, output, config, drill_in, provenance);
+    boundary_cases::push_block(&mut out, output, &triage, config);
     let mut tail = String::new();
     render_all_no_path_disclosure(&mut tail, output);
     render_working_tree_disclosure(&mut tail, output, true);
@@ -2182,6 +2183,7 @@ pub(crate) fn push_labeled_commands(
 mod agent;
 #[cfg(test)]
 mod agent_tests;
+mod boundary_cases;
 mod evidence_lines;
 /// The glossary rewrite of internal reason phrases, for app-built refusals
 /// that quote a classifier reason in default human text.

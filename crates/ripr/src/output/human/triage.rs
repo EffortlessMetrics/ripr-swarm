@@ -2693,7 +2693,7 @@ fn python_preview_safe_action(finding: &Finding, recommend_repair_start: bool) -
 /// crate roots stay unrecorded here; the opt-in is the one configured
 /// authority the producer and this surface share, and it must win over
 /// the `tests/` layout exactly as `classify_with` orders it.
-fn triage_role_context(config: &RiprConfig) -> SourceRoleContext {
+pub(super) fn triage_role_context(config: &RiprConfig) -> SourceRoleContext {
     let mut context = SourceRoleContext::empty();
     context.production_like_targets = config.analysis().production_like_targets().clone();
     context
@@ -2712,7 +2712,11 @@ fn triage_role_context(config: &RiprConfig) -> SourceRoleContext {
 /// 2. evidence-role files (integration tests, benches, examples,
 ///    fixtures), so an unknown probe seeded by a test-file edit cannot
 ///    lead Start here over the production change it accompanies.
-fn file_role_rank(finding: &Finding, root: &std::path::Path, context: &SourceRoleContext) -> u8 {
+pub(super) fn file_role_rank(
+    finding: &Finding,
+    root: &std::path::Path,
+    context: &SourceRoleContext,
+) -> u8 {
     let file = &finding.probe.location.file;
     let relative = file.strip_prefix(root).unwrap_or(file);
     if classify_with(relative, context).seeds_production_findings() {

@@ -943,6 +943,28 @@ with type or const generics, impls local to a block, owners behind a cfg in
 their own file that a plain `cargo test` build may not enable, and fields of a
 literal the owner does not return are refused by name.
 
+### Boundary cases
+
+`Boundary cases to test, if no test has them yet:` is the last block of the
+default screen, above the closing notes (#20297). It lists the input on which a
+changed `<`, `<=`, `>` or `>=` comparison differs from its neighbour:
+``src/lib.rs:12 `self.minor == 0` `` for `self.minor > 0`.
+
+- A row needs a plain comparison in the condition of an `if`, `elif`, `while` or
+  `a ? b : c`, or in a returned value. Each side of an `and` or `or` is read on
+  its own. A side with a second comparison, text or two numbers prints none.
+- A noticed finding, old code, changed test or bench code, a comparison an
+  existing test already sits on, and a case the selected finding names as its
+  Missing check print none.
+- The selected finding comes first, then the possible gaps, then what ripr could
+  not judge, each in file and line order. Five rows print, then `and N more`.
+- The last lines say how to settle a row without ripr, because a sufficient test
+  may not change ripr's answer: swap the two spellings of the comparison and
+  the test should fail, unless the code gives the same result either way.
+
+The block states which input to try and no verdict on the tests. `human-full`,
+JSON, SARIF and agent output do not carry it.
+
 ### Triage states
 
 | State | Meaning |

@@ -1,0 +1,10 @@
+# The default screen names the boundary cases ripr cannot judge (#20297).
+[[extend]]
+id = "RIPR-SPEC-0122"
+tests = [
+  "crates/ripr/src/output/human/boundary_cases/tests.rs::one_plain_comparison_names_its_boundary",
+  "crates/ripr/src/output/human/boundary_cases/tests.rs::a_condition_without_one_plain_boundary_names_none",
+  "crates/ripr/src/output/human/boundary_cases/tests.rs::the_block_lists_the_top_and_the_hidden_cases_once",
+  "crates/ripr/src/output/human/boundary_cases/tests.rs::a_long_list_is_counted",
+  "crates/ripr/src/output/human/boundary_cases/tests.rs::the_top_finding_and_the_possible_gaps_come_first",
+]

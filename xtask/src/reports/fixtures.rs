@@ -22,6 +22,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+mod boundary_block;
 mod observation_tail_return;
 mod preparation;
 mod shared_lines;
@@ -2069,11 +2070,16 @@ fn compare_golden_with(
         matches: aliased
             || normalized_expected == normalized_actual
             || (allow_wording_migrations
-                && wording_migrations::matches_after_migration(
-                    surface,
-                    &normalized_expected,
-                    &normalized_actual,
-                )),
+                && boundary_block::readings(surface, &normalized_expected, &normalized_actual)
+                    .iter()
+                    .any(|actual| {
+                        *actual == normalized_expected
+                            || wording_migrations::matches_after_migration(
+                                surface,
+                                &normalized_expected,
+                                actual,
+                            )
+                    })),
         first_difference: first_line_difference(&normalized_expected, &normalized_actual),
     })
 }
