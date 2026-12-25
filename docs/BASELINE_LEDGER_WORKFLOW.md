@@ -260,8 +260,12 @@ without blocking, then `ripr baseline create --from
 target/ripr/reports/gate-decision.json`, commit the result, and pass it with
 `--baseline` (`RIPR_GATE_BASELINE`). Likewise, a `--gap-ledger` input that is
 not a gap decision ledger (for example a repo-exposure report) is a
-`config_error` that points at `ripr reports gap-ledger --check-output` and
-`--pr-guidance`.
+`config_error` that points at `ripr gate check` and `--pr-guidance`. A ledger
+built from a repo-exposure report serves baseline comparison: its records cover
+the whole repository rather than the pull request, so they never block. A ledger from
+`ripr reports gap-ledger --check-output` that recorded none of its report's
+findings is also a `config_error`: that route records no ordinary Rust finding,
+so an empty ledger is not a clean result (#20554).
 
 Use `baseline-check` only after reviewers understand the job summary and can
 find the repair path: missing discriminator, suggested test shape, related test

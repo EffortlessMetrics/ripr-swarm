@@ -1399,8 +1399,17 @@ fn parse_gap_decision_source(
     }
 }
 
+/// A finding about code the change removed or moved. It never becomes a record,
+/// whatever its language.
+fn is_base_side_finding(finding: &Value) -> bool {
+    matches!(
+        finding.get("source_currentness").and_then(Value::as_str),
+        Some("base_deleted" | "moved_or_renamed")
+    )
+}
+
 /// Input size the `--check-output` route was asked to project (#5264): the
-/// `findings` array when present, else the `finding_alignment.items` array.
+/// current-side `findings` when present, else the `finding_alignment.items` array.
 /// Used only to disclose why zero records were derived from a valid document;
 /// the projection itself stays owned by [`gap_records_from_check_output_json`].
 fn input_findings_total_from_source_value(source_value: Option<&Value>) -> usize {
@@ -1410,7 +1419,12 @@ fn input_findings_total_from_source_value(source_value: Option<&Value>) -> usize
     let findings = value
         .get("findings")
         .and_then(Value::as_array)
-        .map(|findings| findings.iter().filter(|f| f.is_object()).count());
+        .map(|findings| {
+            findings
+                .iter()
+                .filter(|finding| finding.is_object() && !is_base_side_finding(finding))
+                .count()
+        });
     let alignment_items = value
         .pointer("/finding_alignment/items")
         .and_then(Value::as_array)
@@ -1507,10 +1521,7 @@ fn gap_records_from_check_output_json(contents: &str) -> Result<Vec<GapRecord>, 
             // pinned reports) and the explicit unknown keep forming
             // bounded records; their authority projections stay off via
             // `projection_eligible`.
-            if matches!(
-                finding.get("source_currentness").and_then(Value::as_str),
-                Some("base_deleted") | Some("moved_or_renamed")
-            ) {
+            if is_base_side_finding(finding) {
                 continue;
             }
             let Some(mut record) = gap_record_from_python_repair_finding(finding, index)

@@ -534,9 +534,26 @@ fn gate_gap_ledger_that_is_not_a_ledger_names_accepted_sources() -> Result<(), S
     assert!(error.contains("repo-exposure report"), "{error}");
     assert!(error.contains("--pr-guidance"), "{error}");
     assert!(
-        error.contains("ripr reports gap-ledger --check-output"),
+        error.contains("ripr reports gap-ledger --repo-exposure"),
         "{error}"
     );
+    assert!(!error.contains("--check-output"), "{error}");
+
+    // #20554: a live report stamps its own schema version, so it stops at the
+    // schema check and needs the same way out.
+    input.gap_ledger = Some(write_temp_json(
+        &dir,
+        "stamped-exposure.json",
+        r#"{"schema_version": "0.5", "seams": []}"#,
+    )?);
+    let report = build_gate_decision_report(&input)?;
+    let error = report
+        .config_errors
+        .first()
+        .ok_or("stamped repo-exposure ledger must be a config error")?;
+    assert!(error.contains("[unsupported_schema]"), "{error}");
+    assert!(error.contains("repo-exposure report"), "{error}");
+    assert!(error.contains("ripr gate check --base"), "{error}");
 
     input.gap_ledger = Some(other);
     let report = build_gate_decision_report(&input)?;
@@ -546,6 +563,47 @@ fn gate_gap_ledger_that_is_not_a_ledger_names_accepted_sources() -> Result<(), S
         .ok_or("unknown ledger must be a config error")?;
     assert!(error.contains("not a gap decision ledger"), "{error}");
     assert!(!error.contains("repo-exposure report"), "{error}");
+    ignore_remove_dir_all(dir);
+    Ok(())
+}
+
+/// #20554: a check-output ledger that dropped every finding is not a clean
+/// result. One whose report had nothing to record still is.
+#[test]
+fn gate_refuses_a_check_output_ledger_that_dropped_its_findings() -> Result<(), String> {
+    use crate::output::gap_decision_ledger::{
+        GapDecisionLedgerInput, GapDecisionLedgerSourceKind, build_gap_decision_ledger_report,
+        render_gap_decision_ledger_json,
+    };
+    let dir = temp_dir("gate-gap-ledger-unprojected")?;
+    let (_fixture_input, mut input) = fixture_input(GateMode::Acknowledgeable)?;
+    input.pr_guidance = None;
+    let finding = serde_json::json!({"id": "f1", "language": "rust"});
+    let deleted = serde_json::json!({
+        "id": "f2", "language": "rust", "source_currentness": "base_deleted"
+    });
+    for (findings, status) in [
+        (vec![finding], "config_error"),
+        (vec![deleted], "pass"),
+        (Vec::new(), "pass"),
+    ] {
+        let report = build_gap_decision_ledger_report(GapDecisionLedgerInput {
+            root: ".".to_string(),
+            generated_at: "0".to_string(),
+            records_path: "check.json".to_string(),
+            records_json: Ok(serde_json::json!({ "findings": findings }).to_string()),
+            source_kind: GapDecisionLedgerSourceKind::CheckOutput,
+        });
+        let ledger = render_gap_decision_ledger_json(&report)?;
+        input.gap_ledger = Some(write_temp_json(&dir, "ledger.json", &ledger)?);
+        let report = build_gate_decision_report(&input)?;
+        assert_eq!(report.status, status, "{:?}", report.config_errors);
+        if status == "config_error" {
+            let error = report.config_errors.first().ok_or("missing error")?;
+            assert!(error.contains("contained 1 finding"), "{error}");
+            assert!(error.contains("ripr gate check --base"), "{error}");
+        }
+    }
     ignore_remove_dir_all(dir);
     Ok(())
 }
