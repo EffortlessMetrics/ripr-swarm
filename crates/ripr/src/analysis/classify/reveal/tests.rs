@@ -9694,12 +9694,13 @@ fn identically_wrapped_operands_are_judged_unwrapped() -> Result<(), String> {
             "assert_eq!(c.items.as_slice(), vec![21].as_slice());",
             false,
         ),
-        // Only one side wrapped, or wrapped differently: not read.
+        // #20422: a view of the whole collection comes off one side alone.
         (
             "",
             "assert_eq!(c.items.as_slice(), make_bag(20).items);",
-            false,
+            true,
         ),
+        // Wrapped differently: not read.
         (
             "",
             r#"assert_eq!(format!("{:?}", c.items), format!("{:#?}", make_bag(20).items));"#,
