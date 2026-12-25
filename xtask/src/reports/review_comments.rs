@@ -992,7 +992,7 @@ fn review_comments_receipt(
         .ok()
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())
         .filter(|receipt| {
-            receipt.get("schema_version").and_then(Value::as_str) == Some("0.1")
+            receipt.get("schema_version").and_then(Value::as_str) == Some("0.2")
                 && receipt.get("root_identity").and_then(Value::as_str)
                     == Some(root_identity.as_str())
                 && receipt.get("base_sha").and_then(Value::as_str) == Some(base_sha.as_str())
