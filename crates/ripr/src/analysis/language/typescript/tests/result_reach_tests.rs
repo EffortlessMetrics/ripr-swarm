@@ -552,3 +552,103 @@ fn a_condition_turned_off_is_credited_by_the_text_of_its_arm() -> Result<(), Str
     );
     Ok(())
 }
+
+/// Each test passes on both versions in Vitest: the text is a position, a
+/// length, a flag, a list, or what a function gives when it ends.
+#[test]
+fn text_no_literal_spells_is_not_credited() -> Result<(), String> {
+    let help = "function help(x: any) {\n  if (x) {\n    return \"x\";\n  }\n}\n";
+    let bare =
+        "const help = (x: any): any => {\n  if (x) {\n    return \"x\";\n  }\n  return;\n};\n";
+    let whole = "const whole = () => \"a path\";\n";
+    let later = "async function later() {\n  return \"x\";\n}\n";
+    for (case, module, literal, other, call) in [
+        ("array-position", "", "0", "Object.keys(v)[0]", "f([\"a\"])"),
+        ("text-position", "", "1", "Object.keys(v)[1]", "f(\"ab\")"),
+        (
+            "entries",
+            "",
+            "0,a",
+            "Object.entries(v).join(\"\")",
+            "f([\"a\"])",
+        ),
+        ("spread", "", "0", "Object.keys({ ...v })[0]", "f([\"a\"])"),
+        (
+            "for-in",
+            "",
+            "0",
+            "out; for (const i in v) { out = i; }",
+            "f([\"a\"])",
+        ),
+        (
+            "exec-index",
+            "",
+            "1",
+            "String(/b/.exec(v)!.index)",
+            "f(\"ab\")",
+        ),
+        (
+            "match-index",
+            "",
+            "1",
+            "`${v.match(/b/).index}`",
+            "f(\"ab\")",
+        ),
+        ("last-index", "", "0", "String(/a/g.lastIndex)", "f(1)"),
+        ("flag", "", "true", "String(/a/g.global)", "f(1)"),
+        (
+            "computed-length",
+            "",
+            "2",
+            "String(v[\"length\"])",
+            "f(\"ab\")",
+        ),
+        (
+            "destructured-length",
+            "",
+            "2",
+            "out; const { length } = v; out = String(length)",
+            "f(\"ab\")",
+        ),
+        ("json-null", "", "null", "JSON.stringify(v / 0)", "f(1)"),
+        ("list", "", "a,b", "String(v.split(\"\"))", "f(\"ab\")"),
+        ("key-list", "", "0,1", "String(Object.keys(v))", "f(\"ab\")"),
+        ("end", help, "undefined", "String(help(w))", "f(1)"),
+        ("bare-return", bare, "undefined!", "`${help(w)}!`", "f(1)"),
+        ("cut-helper", whole, "path", "whole().slice(2)", "f(1)"),
+        (
+            "promise",
+            later,
+            "[object Promise]",
+            "String(later())",
+            "f(1)",
+        ),
+        (
+            "constructor",
+            "",
+            "String",
+            "v[\"constructor\"].name",
+            "f(\"ab\")",
+        ),
+        (
+            "destructured-constructor",
+            "",
+            "String",
+            "out; const { constructor: made } = v; out = made.name",
+            "f(\"ab\")",
+        ),
+    ] {
+        assert_ne!(
+            first_value(
+                &format!("reach-{case}"),
+                module,
+                (literal, other),
+                "",
+                &format!("expect({call}).toBe(\"{literal}\");"),
+            )?,
+            ExposureClass::Exposed,
+            "{case}"
+        );
+    }
+    Ok(())
+}

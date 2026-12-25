@@ -2906,9 +2906,12 @@ prove its condition costs an abstention or a gap, never a credit.
    functions of the same module, whatever the conditions and the order. A text
    that may be cut or recased on the way (`slice`, `replace`, an index)
    counts as its characters in any letter case. So do the texts of the
-   arguments, property names where they are listed or serialised, patterns, and
-   the digits of numbers. `undefined`, `null`, `true`, `NaN` and the `typeof`
-   words count where such a value can appear. Code under a literal `if (false)`
+   arguments, property names where they are listed or serialised (the
+   positions of a text or an array are such names), patterns, and the digits of
+   numbers. Any member read may be a `length` or an `index`, and so gives
+   digits. `undefined`, `null`, `true`, `NaN` and the `typeof` words count
+   where such a value can appear: `JSON.stringify` writes `null` for `NaN`, and
+   a function with a block may end without a value. Code under a literal `if (false)`
    does not run.
    The reading is refused, and nothing is credited, when a value that reaches
    the result comes from an import, a class instance, or a function, method or

@@ -95,6 +95,8 @@ pub(super) enum Source<'a> {
     /// The argument at this position, or a property of it.
     Parameter(usize),
     Number,
+    /// What reading a member can give that is no part of the object.
+    Member,
     Unknown,
 }
 
@@ -119,11 +121,19 @@ pub(super) struct Scope<'a> {
     /// A generator, `arguments`, a destructuring assignment, or another form
     /// this reader does not follow.
     pub(super) unreadable: bool,
+    /// The function has a block, so it may end without a value.
+    pub(super) has_block: bool,
+    pub(super) asynchronous: bool,
     /// An imported or unknown function gets a value it may change.
     pub(super) hands_out_values: bool,
     /// Names whose value code outside the module may hold: exported, or used
     /// other than to read a member.
     pub(super) shared: BTreeSet<&'a str>,
+}
+
+/// Members through which any value reaches functions and other objects.
+pub(super) fn leaves_the_value(name: &str) -> bool {
+    matches!(name, "constructor" | "prototype" | "__proto__")
 }
 
 /// The one function of this name at the top of the module.
@@ -186,8 +196,16 @@ pub(super) fn scope_of<'a>(function: Function<'a>, outer: Option<Rc<Scope<'a>>>)
     let mut reader = Names::default();
     reader.scope.id = function.id();
     reader.scope.outer = outer;
-    if let Function::Function(function) = function {
-        reader.scope.unreadable |= function.generator;
+    match function {
+        Function::Function(function) => {
+            reader.scope.unreadable |= function.generator;
+            reader.scope.asynchronous = function.r#async;
+            reader.scope.has_block = true;
+        }
+        Function::Arrow(arrow) => {
+            reader.scope.asynchronous = arrow.r#async;
+            reader.scope.has_block = !arrow.expression;
+        }
     }
     let params = function.params();
     reader.scope.unreadable |= params.rest.is_some();
@@ -255,7 +273,18 @@ impl<'a> Names<'a> {
             BindingPattern::BindingIdentifier(name) => self.add(name.name.as_str(), source),
             BindingPattern::ObjectPattern(object) => {
                 for property in &object.properties {
+                    if property
+                        .key
+                        .static_name()
+                        .is_some_and(|name| leaves_the_value(&name))
+                    {
+                        self.bind(&property.value, Some(Source::Unknown));
+                        continue;
+                    }
                     self.bind(&property.value, source);
+                    if source.is_some() {
+                        self.bind(&property.value, Some(Source::Member));
+                    }
                 }
                 if let Some(rest) = &object.rest {
                     self.bind(&rest.argument, source);

@@ -86,7 +86,7 @@ pub(super) fn can_give(
             reader.result = Pieces::default();
             reader.seen.clear();
             reader.containers = false;
-            reader.returns(&owner)?;
+            reader.returns(&owner, WHOLE)?;
             Some(reader.result.can_spell(&expected.value))
         };
         Some(asserted.iter().map(read).collect())
@@ -164,12 +164,16 @@ struct Reader<'r, 'a> {
 }
 
 impl<'a> Reader<'_, 'a> {
-    fn returns(&mut self, scope: &Rc<Scope<'a>>) -> Option<()> {
+    fn returns(&mut self, scope: &Rc<Scope<'a>>, how: Use) -> Option<()> {
         if scope.unreadable {
             return None;
         }
+        if scope.has_block {
+            // The end of the block, or a bare `return`.
+            self.words(&["undefined"], how);
+        }
         for returned in &scope.returns {
-            self.value(returned, scope, WHOLE)?;
+            self.value(returned, scope, how)?;
         }
         Some(())
     }
@@ -202,6 +206,18 @@ impl<'a> Reader<'_, 'a> {
         self.text("0123456789.-+e", CUT);
     }
 
+    /// A position, a length or a count.
+    fn position(&mut self) {
+        self.text("0123456789", CUT);
+    }
+
+    /// What reading a member gives besides a part of the object: nothing, a
+    /// `length` or `index`, or a flag of a pattern.
+    fn member(&mut self, how: Use) {
+        self.words(&["undefined", "true", "false"], how);
+        self.position();
+    }
+
     fn truth(&mut self, how: Use) {
         self.words(&["true", "false"], how);
     }
@@ -221,6 +237,10 @@ impl<'a> Reader<'_, 'a> {
         let span = expression.span();
         if !self.seen.insert((span.start, span.end, scope.id, how)) {
             return Some(());
+        }
+        if how.keys {
+            // The positions of a text or an array are its property names.
+            self.position();
         }
         match expression {
             Expression::StringLiteral(literal) => self.text(&literal.value, how),
@@ -322,7 +342,7 @@ impl<'a> Reader<'_, 'a> {
                 }
             }
             Expression::StaticMemberExpression(member) => match member.property.name.as_str() {
-                "constructor" | "prototype" | "__proto__" => return None,
+                name if names::leaves_the_value(name) => return None,
                 "length" => {
                     // An object may hold anything under this name.
                     if self.known(&member.object, scope)? {
@@ -331,26 +351,31 @@ impl<'a> Reader<'_, 'a> {
                     self.number(how);
                 }
                 _ => {
-                    self.words(&["undefined"], how);
+                    self.member(how);
                     self.value(&member.object, scope, how)?;
                 }
             },
             Expression::ComputedMemberExpression(member) => {
-                self.words(&["undefined"], how);
+                if member
+                    .static_property_name()
+                    .is_some_and(|name| names::leaves_the_value(&name))
+                {
+                    return None;
+                }
+                self.member(how);
                 self.value(&member.object, scope, Use { cut: true, ..how })?;
             }
             Expression::ChainExpression(chain) => match &chain.expression {
                 oxc_ast::ast::ChainElement::CallExpression(call) => self.call(call, scope, how)?,
                 chain => {
                     let member = chain.as_member_expression()?;
-                    if matches!(
-                        member.static_property_name(),
-                        Some("constructor" | "prototype" | "__proto__")
-                    ) {
+                    if member
+                        .static_property_name()
+                        .is_some_and(names::leaves_the_value)
+                    {
                         return None;
                     }
-                    self.words(&["undefined"], how);
-                    self.number(how);
+                    self.member(how);
                     let cut = how.cut || member.is_computed();
                     self.value(member.object(), scope, Use { cut, ..how })?;
                 }
@@ -479,12 +504,19 @@ impl<'a> Reader<'_, 'a> {
                     None => Some(()),
                 }
             }
+            Source::Member => {
+                self.member(how);
+                Some(())
+            }
             Source::Unknown => None,
         }
     }
 
     /// One literal argument of the asserted call.
     fn argument(&mut self, argument: &Expression<'a>, how: Use) -> Option<()> {
+        if how.keys {
+            self.position();
+        }
         match argument.get_inner_expression() {
             Expression::StringLiteral(literal) if literal.value.is_ascii() => {
                 self.text(&literal.value, how);
@@ -583,14 +615,18 @@ impl<'a> Reader<'_, 'a> {
                     match function {
                         Callee::Here(function, outer) => {
                             let inner = Rc::new(scope_of(function, outer));
-                            self.returns(&inner)?;
+                            // Its text is `[object Promise]`.
+                            if inner.asynchronous {
+                                return None;
+                            }
+                            self.returns(&inner, how)?;
                         }
                         Callee::Encodes => self.text("%0123456789abcdef", CUT),
                         Callee::Stringifies => {
                             for argument in &call.arguments {
                                 self.value(argument.as_expression()?, scope, KEYS)?;
                             }
-                            self.text("{}[]\":,\\ ntrbfu0123456789", CUT);
+                            self.written_as_json();
                         }
                         Callee::Text => {}
                     }
@@ -608,14 +644,16 @@ impl<'a> Reader<'_, 'a> {
                             self.truth(how);
                         }
                         ("Object", "keys" | "entries" | "values") => {
+                            self.text(",", CUT);
                             self.arguments(call, scope, KEYS)?;
                         }
                         ("Array", "from") if call.arguments.len() == 1 => {
+                            self.text(",", CUT);
                             self.arguments(call, scope, cut)?;
                         }
                         ("JSON", "stringify") if call.arguments.len() == 1 => {
                             self.arguments(call, scope, KEYS)?;
-                            self.text("{}[]\":,\\ ntrbfu0123456789", CUT);
+                            self.written_as_json();
                         }
                         _ => return None,
                     }
@@ -653,6 +691,10 @@ impl<'a> Reader<'_, 'a> {
                     | "shift" | "find" | "replace" | "replaceAll" | "padStart" | "padEnd"
                     | "match" | "exec" => {
                         self.words(&["undefined", "null"], how);
+                        if matches!(method, "split" | "match" | "exec") {
+                            // A list as text.
+                            self.text(",", CUT);
+                        }
                         self.value(&member.object, scope, cut)?;
                         // The separator, index or predicate does not reach
                         // the text; the other arguments may.
@@ -674,6 +716,12 @@ impl<'a> Reader<'_, 'a> {
             _ => return None,
         }
         Some(())
+    }
+
+    /// `NaN` and `Infinity` are written as `null`.
+    fn written_as_json(&mut self) {
+        self.words(&["null"], CUT);
+        self.text("{}[]\":,\\ ntrbfu0123456789", CUT);
     }
 
     fn arguments(
@@ -732,6 +780,7 @@ impl<'a> Reader<'_, 'a> {
                             }
                             // No literal argument is a function.
                             Source::Parameter(_) if scope.id == self.owner.id => {}
+                            Source::Member => {}
                             _ => return None,
                         }
                     }
@@ -802,7 +851,7 @@ impl<'a> Reader<'_, 'a> {
             Expression::Identifier(name) => {
                 scope.names.get(name.name.as_str()).is_some_and(|sources| {
                     sources.iter().all(|source| match source {
-                        Source::Parameter(_) => true,
+                        Source::Parameter(_) | Source::Member => true,
                         Source::Value { value, .. } => self.only_arguments(value, scope, depth + 1),
                         _ => false,
                     })
