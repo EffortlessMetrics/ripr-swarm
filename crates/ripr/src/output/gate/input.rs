@@ -92,8 +92,13 @@ pub(super) fn read_labels_impl(
         match consumed.read_json_and_record(&resolved, path) {
             Ok((value, digest)) => {
                 consumed.labels_json = Some(digest);
-                for label in labels_from_value(&value) {
-                    labels.insert(label);
+                let (read, unread) = labels_from_value(&value);
+                labels.extend(read);
+                if let Some(unread) = unread {
+                    warnings.push(format!(
+                        "optional labels_json {} {unread}",
+                        display_path(path)
+                    ));
                 }
             }
             Err(error) => warnings.push(format!(
@@ -563,29 +568,44 @@ pub(super) fn read_baseline_impl(
     }
 }
 
-fn labels_from_value(value: &Value) -> Vec<String> {
-    value
+/// Labels a `--labels-json` document names, plus a warning when part of it
+/// was not read (#21198).
+///
+/// The document is an array of labels, or an object with a `labels` array.
+/// Each label is a string, or an object with a string `name`: the shape
+/// `gh pr view --json labels` and the GitHub REST pull request object use.
+/// Before, only strings were read, so `[{"name":"ripr-waive"}]` loaded as no
+/// labels with no warning and the gate blocked a waived pull request for a
+/// "missing" label the file contained.
+fn labels_from_value(value: &Value) -> (Vec<String>, Option<&'static str>) {
+    let Some(entries) = value
         .as_array()
-        .map(|values| {
-            values
-                .iter()
-                .filter_map(Value::as_str)
-                .map(ToOwned::to_owned)
-                .collect()
-        })
-        .unwrap_or_else(|| {
-            value
-                .get("labels")
-                .and_then(Value::as_array)
-                .map(|values| {
-                    values
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .map(ToOwned::to_owned)
-                        .collect()
-                })
-                .unwrap_or_default()
-        })
+        .or_else(|| value.get("labels").and_then(Value::as_array))
+    else {
+        return (
+            Vec::new(),
+            Some(
+                "is neither a JSON array of labels nor an object with a `labels` array, so no label was read from it",
+            ),
+        );
+    };
+    let mut labels = Vec::new();
+    let mut unread = false;
+    for entry in entries {
+        match entry
+            .as_str()
+            .or_else(|| entry.get("name").and_then(Value::as_str))
+        {
+            Some(label) => labels.push(label.to_owned()),
+            None => unread = true,
+        }
+    }
+    (
+        labels,
+        unread.then_some(
+            "has a label entry that is neither a string nor an object with a string `name`; that entry was ignored",
+        ),
+    )
 }
 fn recommendation_confidence_effect(outcome: Option<&str>) -> &'static str {
     match outcome {
