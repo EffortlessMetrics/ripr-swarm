@@ -46,7 +46,7 @@ Evidence
   - related test tests/test_platforms.py:4 test_skips_unreleased_versions uses exact value oracle, not graded against this probe: assert list(ios_platforms([17, 18, 19, 25, 26])) == ["ios_17", "ios_18", "ios_26"]; unconfirmed: ripr could not confirm that this assertion observes the changed behavior
 
 Weakness
-  - Analysis limit (python transitive reach unresolved): related tests reach `is_skipped` only through `ios_platforms`, and ripr does not evaluate what a caller does with the changed value, so it cannot tell whether a test would notice this edit. Check the assertions of those tests, or call `is_skipped` directly in a test with an exact-value assertion
+  - Analysis limit (python transitive reach unresolved): No test calls `is_skipped` directly, but `tests/test_platforms.py` uses `ios_platforms`, whose code leads to it. ripr cannot tell whether that test would notice this change. Check its assertions, or call `is_skipped` directly in a test with an exact-value assertion
 
 Stop reasons:
   - ripr could not establish whether a test reaches this change through internal calls (transitive_reach_unresolved)

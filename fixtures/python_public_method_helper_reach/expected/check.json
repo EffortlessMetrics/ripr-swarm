@@ -48,7 +48,7 @@
       "flow_sinks": [
       ],
       "evidence": ["owner: Gauge._clamp", "owner_kind: method", "static_limit python_transitive_reach_unresolved: related tests reach `_clamp` only through its callers (`Gauge.show`)", "test_framework: pytest (test_show_with_limit)", "test_verify_command: python -m pytest tests/test_gauge.py::test_show_with_limit (test_show_with_limit)", "related_test_relation: helper_owner_call (test_show_with_limit)", "related_test_uncertain: helper_owner_call (test_show_with_limit)", "helper_owner_call: Gauge.show calls _clamp (test_show_with_limit)", "test_framework: pytest (test_show_small)", "test_verify_command: python -m pytest tests/test_gauge.py::test_show_small (test_show_small)", "related_test_relation: helper_owner_call (test_show_small)", "related_test_uncertain: helper_owner_call (test_show_small)", "helper_owner_call: Gauge.show calls _clamp (test_show_small)"],
-      "missing": ["Static limit `python_transitive_reach_unresolved`: related tests reach `_clamp` only through `Gauge.show`, and ripr does not evaluate what a caller does with the changed value, so it cannot tell whether a test would notice this edit. Check the assertions of those tests, or call `_clamp` directly in a test with an exact-value assertion."],
+      "missing": ["Static limit `python_transitive_reach_unresolved`: No test calls `_clamp` directly, but `tests/test_gauge.py` uses `Gauge.show`, whose code leads to it. ripr cannot tell whether that test would notice this change. Check its assertions, or call `_clamp` directly in a test with an exact-value assertion."],
       "assertion_texts": {
       },
       "activation": {

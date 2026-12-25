@@ -48,7 +48,7 @@
       "flow_sinks": [
       ],
       "evidence": ["owner: Version._increment_prerelease", "owner_kind: class_method", "owner_decorators: staticmethod", "static_limit python_transitive_reach_unresolved: related tests reach `_increment_prerelease` only through its callers (`Version.bump_prerelease`)", "test_framework: pytest (test_bump_prerelease)", "test_verify_command: python -m pytest tests/test_version.py::test_bump_prerelease (test_bump_prerelease)", "related_test_relation: helper_owner_call (test_bump_prerelease)", "related_test_uncertain: helper_owner_call (test_bump_prerelease)", "helper_owner_call: Version.bump_prerelease calls _increment_prerelease (test_bump_prerelease)"],
-      "missing": ["Static limit `python_transitive_reach_unresolved`: related tests reach `_increment_prerelease` only through `Version.bump_prerelease`, and ripr does not evaluate what a caller does with the changed value, so it cannot tell whether a test would notice this edit. Check the assertions of those tests, or call `_increment_prerelease` directly in a test with an exact-value assertion."],
+      "missing": ["Static limit `python_transitive_reach_unresolved`: No test calls `_increment_prerelease` directly, but `tests/test_version.py` uses `Version.bump_prerelease`, whose code leads to it. ripr cannot tell whether that test would notice this change. Check its assertions, or call `_increment_prerelease` directly in a test with an exact-value assertion."],
       "assertion_texts": {
       },
       "activation": {

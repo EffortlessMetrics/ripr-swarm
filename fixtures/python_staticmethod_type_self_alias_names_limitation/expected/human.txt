@@ -32,10 +32,10 @@ Start here:
   Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; whether a test checks this behavior is not established. Preview score, not on the same scale as Rust confidence.
   Why unknown: the analysis could not determine a static exposure state
   Changed behavior: return token + ".2"
-  Analyzer limit: python transitive reach unresolved; related tests reach `_increment_prerelease`
-    only through `Version.bump_prerelease`, and ripr does not evaluate what a caller does with the
-    changed value, so it cannot tell whether a test would notice this edit. Check the assertions of
-    those tests, or call `_increment_prerelease` directly in a test with an exact-value assertion
+  Analyzer limit: python transitive reach unresolved; No test calls `_increment_prerelease`
+    directly, but `tests/test_version.py` uses `Version.bump_prerelease`, whose code leads to it.
+    ripr cannot tell whether that test would notice this change. Check its assertions, or call
+    `_increment_prerelease` directly in a test with an exact-value assertion
   No discriminating test identified: the retained rows do not identify an observer (1 matched before the display limit).
   Evidence: reach weak · infection unknown · propagation unknown · observation weak · assertion unknown
     - reach weak: 1 heuristic Python test link(s) found for owner `_increment_prerelease`; relation is uncertain

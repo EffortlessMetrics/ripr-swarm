@@ -68,3 +68,15 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — python_import_time_helper_reach (7)
+
+Reason:
+RIPR-SPEC-0028: reach only through a caller is no gap (#21313)
+
+Command:
+`cargo xtask goldens bless python_import_time_helper_reach --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

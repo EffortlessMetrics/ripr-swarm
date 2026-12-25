@@ -48,7 +48,7 @@
       "flow_sinks": [
       ],
       "evidence": ["owner: Option._parse_decls", "owner_kind: method", "static_limit python_transitive_reach_unresolved: related tests reach `_parse_decls` only through its callers (`Option.__init__`)", "test_framework: pytest (test_long_name)", "test_verify_command: python -m pytest tests/test_params.py::test_long_name (test_long_name)", "related_test_relation: helper_owner_call (test_long_name)", "related_test_uncertain: helper_owner_call (test_long_name)", "helper_owner_call: Option.__init__ calls _parse_decls (test_long_name)"],
-      "missing": ["Static limit `python_transitive_reach_unresolved`: related tests reach `_parse_decls` only through `Option.__init__`, and ripr does not evaluate what a caller does with the changed value, so it cannot tell whether a test would notice this edit. Check the assertions of those tests, or call `_parse_decls` directly in a test with an exact-value assertion."],
+      "missing": ["Static limit `python_transitive_reach_unresolved`: No test calls `_parse_decls` directly, but `tests/test_params.py` uses `Option.__init__`, whose code leads to it. ripr cannot tell whether that test would notice this change. Check its assertions, or call `_parse_decls` directly in a test with an exact-value assertion."],
       "assertion_texts": {
       },
       "activation": {

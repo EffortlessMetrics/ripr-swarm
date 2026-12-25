@@ -48,7 +48,7 @@
       "flow_sinks": [
       ],
       "evidence": ["owner: Client._init_target", "owner_kind: method", "static_limit python_transitive_reach_unresolved: related tests reach `_init_target` only through its callers (`Client.__init__`)", "test_framework: pytest (test_connects_directly_by_default)", "test_verify_command: python -m pytest tests/test_client.py::test_connects_directly_by_default (test_connects_directly_by_default)", "related_test_relation: helper_owner_call (test_connects_directly_by_default)", "related_test_uncertain: helper_owner_call (test_connects_directly_by_default)", "helper_owner_call: Client.__init__ calls _init_target (test_connects_directly_by_default)"],
-      "missing": ["Static limit `python_transitive_reach_unresolved`: related tests reach `_init_target` only through `Client.__init__`, and ripr does not evaluate what a caller does with the changed value, so it cannot tell whether a test would notice this edit. Check the assertions of those tests, or call `_init_target` directly in a test with an exact-value assertion."],
+      "missing": ["Static limit `python_transitive_reach_unresolved`: No test calls `_init_target` directly, but `tests/test_client.py` uses `Client.__init__`, whose code leads to it. ripr cannot tell whether that test would notice this change. Check its assertions, or call `_init_target` directly in a test with an exact-value assertion."],
       "assertion_texts": {
       },
       "activation": {

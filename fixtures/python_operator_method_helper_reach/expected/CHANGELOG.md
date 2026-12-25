@@ -72,3 +72,16 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human-full.txt`
+
+## Pending — python_operator_method_helper_reach (6)
+
+Reason:
+RIPR-SPEC-0028: reach only through a caller is no gap (#21313)
+
+Command:
+`cargo xtask goldens bless python_operator_method_helper_reach --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

@@ -46,7 +46,7 @@ Evidence
   - related test tests/test_names.py:6 test_reserved_name uses no oracle
 
 Weakness
-  - Analysis limit (python transitive reach unresolved): related tests reach `invalid_reason` only through `check`, and ripr does not evaluate what a caller does with the changed value, so it cannot tell whether a test would notice this edit. Check the assertions of those tests, or call `invalid_reason` directly in a test with an exact-value assertion
+  - Analysis limit (python transitive reach unresolved): No test calls `invalid_reason` directly, but `tests/test_names.py` uses `check`, whose code leads to it. ripr cannot tell whether that test would notice this change. Check its assertions, or call `invalid_reason` directly in a test with an exact-value assertion
 
 Stop reasons:
   - ripr could not establish whether a test reaches this change through internal calls (transitive_reach_unresolved)

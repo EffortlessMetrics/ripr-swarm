@@ -32,10 +32,10 @@ Start here:
   Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; whether a test checks this behavior is not established. Preview score, not on the same scale as Rust confidence.
   Why unknown: the analysis could not determine a static exposure state
   Changed behavior: if mod >= high:
-  Analyzer limit: python transitive reach unresolved; related tests reach `fquotmod` only through
-    `Duration.__add__`, and ripr does not evaluate what a caller does with the changed value, so it
-    cannot tell whether a test would notice this edit. Check the assertions of those tests, or call
-    `fquotmod` directly in a test with an exact-value assertion
+  Analyzer limit: python transitive reach unresolved; No test calls `fquotmod` directly, but
+    `tests/test_duration.py` uses `Duration.__add__`, whose code leads to it. ripr cannot tell
+    whether that test would notice this change. Check its assertions, or call `fquotmod` directly in
+    a test with an exact-value assertion
   No discriminating test identified: the retained rows do not identify an observer (1 matched before the display limit).
   Evidence: reach weak · infection unknown · propagation unknown · observation weak · assertion unknown
     - reach weak: 1 heuristic Python test link(s) found for owner `fquotmod`; relation is uncertain

@@ -187,8 +187,8 @@ fn helper_chain_only_reach_states_the_unsupported_shape() -> Result<(), String> 
     let found = finding(&root)?;
     let joined = found.missing.join("\n");
     assert!(
-        joined.contains("related tests reach `_ref` only through `")
-            && joined.contains("cannot tell whether a test would notice this edit"),
+        joined.contains("No test calls `_ref` directly, but `tests/")
+            && joined.contains("ripr cannot tell whether that test would notice this change"),
         "the helper-chain limitation must be stated: {:?}",
         found.missing
     );
@@ -226,7 +226,7 @@ fn a_chain_test_beside_a_name_proximity_link_still_names_the_caller() -> Result<
     let found = finding(&root)?;
     let joined = found.missing.join("\n");
     assert!(
-        joined.contains("related tests reach `_ref` only through `"),
+        joined.contains("No test calls `_ref` directly, but `tests/"),
         "a name-proximity link beside the chain says nothing about its reach: {:?}",
         found.missing
     );

@@ -48,7 +48,7 @@
       "flow_sinks": [
       ],
       "evidence": ["owner: _irregular", "owner_kind: function", "static_limit python_transitive_reach_unresolved: related tests reach `_irregular` only through its callers (`pluralize`)", "test_framework: pytest (test_pluralize_irregular)", "test_verify_command: python -m pytest tests/test_mini.py::test_pluralize_irregular (test_pluralize_irregular)", "related_test_relation: helper_owner_call (test_pluralize_irregular)", "related_test_uncertain: helper_owner_call (test_pluralize_irregular)", "helper_owner_call: module-level code calls _irregular at import time; the test imports its module through pluralize (test_pluralize_irregular)"],
-      "missing": ["Static limit `python_transitive_reach_unresolved`: related tests reach `_irregular` only through `pluralize`, and ripr does not evaluate what a caller does with the changed value, so it cannot tell whether a test would notice this edit. Check the assertions of those tests, or call `_irregular` directly in a test with an exact-value assertion."],
+      "missing": ["Static limit `python_transitive_reach_unresolved`: No test calls `_irregular` directly, but `tests/test_mini.py` uses `pluralize`, whose code leads to it. ripr cannot tell whether that test would notice this change. Check its assertions, or call `_irregular` directly in a test with an exact-value assertion."],
       "assertion_texts": {
       },
       "activation": {

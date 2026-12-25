@@ -46,7 +46,7 @@ Evidence
   - related test tests/test_parser.py:4 test_loads_newline uses exact value oracle, not graded against this probe: assert loads("n") == "\n"; unconfirmed: ripr could not confirm that this assertion observes the changed behavior
 
 Weakness
-  - Analysis limit (python transitive reach unresolved): related tests reach `parse_escape` only through `loads`, and ripr does not evaluate what a caller does with the changed value, so it cannot tell whether a test would notice this edit. Check the assertions of those tests, or call `parse_escape` directly in a test with an exact-value assertion
+  - Analysis limit (python transitive reach unresolved): No test calls `parse_escape` directly, but `tests/test_parser.py` uses `loads`, whose code leads to it. ripr cannot tell whether that test would notice this change. Check its assertions, or call `parse_escape` directly in a test with an exact-value assertion
 
 Stop reasons:
   - ripr could not establish whether a test reaches this change through internal calls (transitive_reach_unresolved)

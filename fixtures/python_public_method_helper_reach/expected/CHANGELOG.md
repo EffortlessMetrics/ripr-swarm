@@ -90,3 +90,15 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — python_public_method_helper_reach (9)
+
+Reason:
+RIPR-SPEC-0028: reach only through a caller is no gap (#21313)
+
+Command:
+`cargo xtask goldens bless python_public_method_helper_reach --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

@@ -32,10 +32,10 @@ Start here:
   Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; whether a test checks this behavior is not established. Preview score, not on the same scale as Rust confidence.
   Why unknown: the analysis could not determine a static exposure state
   Changed behavior: return last_before_26 < major < 26
-  Analyzer limit: python transitive reach unresolved; related tests reach `is_skipped` only through
-    `ios_platforms`, and ripr does not evaluate what a caller does with the changed value, so it
-    cannot tell whether a test would notice this edit. Check the assertions of those tests, or call
-    `is_skipped` directly in a test with an exact-value assertion
+  Analyzer limit: python transitive reach unresolved; No test calls `is_skipped` directly, but
+    `tests/test_platforms.py` uses `ios_platforms`, whose code leads to it. ripr cannot tell whether
+    that test would notice this change. Check its assertions, or call `is_skipped` directly in a
+    test with an exact-value assertion
   No discriminating test identified: the retained rows do not identify an observer (1 matched before the display limit).
   Evidence: reach weak · infection unknown · propagation unknown · observation weak · assertion unknown
     - reach weak: 1 heuristic Python test link(s) found for owner `is_skipped`; relation is uncertain

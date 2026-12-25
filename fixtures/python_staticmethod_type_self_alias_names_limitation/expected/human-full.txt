@@ -46,7 +46,7 @@ Evidence
   - related test tests/test_version.py:4 test_bump_prerelease uses exact value oracle, not graded against this probe: assert Version().bump_prerelease().prerelease == "rc.1"; unconfirmed: ripr could not confirm that this assertion observes the changed behavior
 
 Weakness
-  - Analysis limit (python transitive reach unresolved): related tests reach `_increment_prerelease` only through `Version.bump_prerelease`, and ripr does not evaluate what a caller does with the changed value, so it cannot tell whether a test would notice this edit. Check the assertions of those tests, or call `_increment_prerelease` directly in a test with an exact-value assertion
+  - Analysis limit (python transitive reach unresolved): No test calls `_increment_prerelease` directly, but `tests/test_version.py` uses `Version.bump_prerelease`, whose code leads to it. ripr cannot tell whether that test would notice this change. Check its assertions, or call `_increment_prerelease` directly in a test with an exact-value assertion
 
 Stop reasons:
   - ripr could not establish whether a test reaches this change through internal calls (transitive_reach_unresolved)

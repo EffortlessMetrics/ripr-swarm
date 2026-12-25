@@ -2347,10 +2347,10 @@ pub(super) fn cross_module_reach_limit(
 }
 
 /// A related test reaches `owner` only by calling one of its callers, none
-/// calls it, and ripr does not evaluate what that caller does with the result (#21313). On
-/// real pull requests such lines were mostly caught by the project's tests, so
-/// the edit is not graded as a gap: the finding names the caller and says
-/// ripr cannot tell.
+/// calls it, and ripr does not evaluate what that caller does with the result
+/// (#21313). On real pull requests such lines were mostly caught by the
+/// project's tests, so the edit is not graded as a gap: the finding names the
+/// caller and says ripr cannot tell, in the words the other languages use.
 ///
 /// A test beside it that relates by name only says nothing about the reach.
 /// Tests that never run, or that all replace the owner with a stand-in, keep
@@ -2362,13 +2362,10 @@ pub(super) fn reached_through_caller_limit(
     helper_callers: &[HelperOwnerCallCandidate<'_>],
 ) -> Option<PythonStaticLimit> {
     let shown = named_callers(helper_callers)?;
-    let some_caller_test_runs = related_candidates.iter().any(|candidate| {
-        candidate.relation == PythonRelationKind::HelperOwnerCall
-            && super::test_activation::never_runs(candidate.test).is_none()
-    });
-    if !some_caller_test_runs
-        || super::callee_patch::owner_patched_by_every_test(owner, related_candidates)
-    {
+    let running = helper_callers
+        .iter()
+        .find(|helper| super::test_activation::never_runs(helper.candidate.test).is_none())?;
+    if super::callee_patch::owner_patched_by_every_test(owner, related_candidates) {
         return None;
     }
     Some(PythonStaticLimit {
@@ -2378,8 +2375,17 @@ pub(super) fn reached_through_caller_limit(
             owner.name
         ),
         missing: format!(
-            "Static limit `python_transitive_reach_unresolved`: related tests reach `{}` only through {shown}, and ripr does not evaluate what a caller does with the changed value, so it cannot tell whether a test would notice this edit. Check the assertions of those tests, or call `{}` directly in a test with an exact-value assertion.",
-            owner.name, owner.name
+            "Static limit `python_transitive_reach_unresolved`: No test calls `{}` directly, but `{}` uses `{}`, whose code leads to it. ripr cannot tell whether that test would notice this change. Check its assertions, or call `{}` directly in a test with an exact-value assertion.",
+            owner.name,
+            running
+                .candidate
+                .test
+                .file
+                .display()
+                .to_string()
+                .replace('\\', "/"),
+            running.caller,
+            owner.name
         ),
     })
 }

@@ -47,7 +47,7 @@ Evidence
   - related test tests/test_geo.py:11 test_out_of_range uses broad error oracle, not graded against this probe: pytest.raises(ValueError); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
 
 Weakness
-  - Analysis limit (python transitive reach unresolved): related tests reach `_check_lat` only through `distance`, and ripr does not evaluate what a caller does with the changed value, so it cannot tell whether a test would notice this edit. Check the assertions of those tests, or call `_check_lat` directly in a test with an exact-value assertion
+  - Analysis limit (python transitive reach unresolved): No test calls `_check_lat` directly, but `tests/test_geo.py` uses `distance`, whose code leads to it. ripr cannot tell whether that test would notice this change. Check its assertions, or call `_check_lat` directly in a test with an exact-value assertion
 
 Stop reasons:
   - ripr could not establish whether a test reaches this change through internal calls (transitive_reach_unresolved)

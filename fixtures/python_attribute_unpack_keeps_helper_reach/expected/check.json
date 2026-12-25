@@ -48,7 +48,7 @@
       "flow_sinks": [
       ],
       "evidence": ["owner: _check_lat", "owner_kind: function", "static_limit python_transitive_reach_unresolved: related tests reach `_check_lat` only through its callers (`distance`)", "test_framework: pytest (test_boundary_ok)", "test_fixtures: lat (test_boundary_ok)", "test_parametrized: pytest (test_boundary_ok)", "test_verify_command: python -m pytest tests/test_geo.py::test_boundary_ok (test_boundary_ok)", "related_test_relation: helper_owner_call (test_boundary_ok)", "related_test_uncertain: helper_owner_call (test_boundary_ok)", "helper_owner_call: distance calls _check_lat (test_boundary_ok)", "test_framework: pytest (test_out_of_range)", "test_verify_command: python -m pytest tests/test_geo.py::test_out_of_range (test_out_of_range)", "related_test_relation: helper_owner_call (test_out_of_range)", "related_test_uncertain: helper_owner_call (test_out_of_range)", "helper_owner_call: distance calls _check_lat (test_out_of_range)"],
-      "missing": ["Static limit `python_transitive_reach_unresolved`: related tests reach `_check_lat` only through `distance`, and ripr does not evaluate what a caller does with the changed value, so it cannot tell whether a test would notice this edit. Check the assertions of those tests, or call `_check_lat` directly in a test with an exact-value assertion."],
+      "missing": ["Static limit `python_transitive_reach_unresolved`: No test calls `_check_lat` directly, but `tests/test_geo.py` uses `distance`, whose code leads to it. ripr cannot tell whether that test would notice this change. Check its assertions, or call `_check_lat` directly in a test with an exact-value assertion."],
       "assertion_texts": {
       },
       "activation": {

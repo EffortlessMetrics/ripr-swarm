@@ -48,7 +48,7 @@
       "flow_sinks": [
       ],
       "evidence": ["owner: parse_escape", "owner_kind: function", "static_limit python_transitive_reach_unresolved: related tests reach `parse_escape` only through its callers (`loads`)", "test_framework: pytest (test_loads_newline)", "test_verify_command: python -m pytest tests/test_parser.py::test_loads_newline (test_loads_newline)", "related_test_relation: helper_owner_call (test_loads_newline)", "related_test_uncertain: helper_owner_call (test_loads_newline)", "helper_owner_call: loads calls parse_escape through parse_str (test_loads_newline)"],
-      "missing": ["Static limit `python_transitive_reach_unresolved`: related tests reach `parse_escape` only through `loads`, and ripr does not evaluate what a caller does with the changed value, so it cannot tell whether a test would notice this edit. Check the assertions of those tests, or call `parse_escape` directly in a test with an exact-value assertion."],
+      "missing": ["Static limit `python_transitive_reach_unresolved`: No test calls `parse_escape` directly, but `tests/test_parser.py` uses `loads`, whose code leads to it. ripr cannot tell whether that test would notice this change. Check its assertions, or call `parse_escape` directly in a test with an exact-value assertion."],
       "assertion_texts": {
       },
       "activation": {

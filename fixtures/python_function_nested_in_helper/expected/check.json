@@ -48,7 +48,7 @@
       "flow_sinks": [
       ],
       "evidence": ["owner: _platforms.is_skipped", "owner_kind: function", "static_limit python_transitive_reach_unresolved: related tests reach `is_skipped` only through its callers (`ios_platforms`)", "test_framework: pytest (test_skips_unreleased_versions)", "test_verify_command: python -m pytest tests/test_platforms.py::test_skips_unreleased_versions (test_skips_unreleased_versions)", "related_test_relation: helper_owner_call (test_skips_unreleased_versions)", "related_test_uncertain: helper_owner_call (test_skips_unreleased_versions)", "helper_owner_call: ios_platforms calls is_skipped through _platforms (test_skips_unreleased_versions)"],
-      "missing": ["Static limit `python_transitive_reach_unresolved`: related tests reach `is_skipped` only through `ios_platforms`, and ripr does not evaluate what a caller does with the changed value, so it cannot tell whether a test would notice this edit. Check the assertions of those tests, or call `is_skipped` directly in a test with an exact-value assertion."],
+      "missing": ["Static limit `python_transitive_reach_unresolved`: No test calls `is_skipped` directly, but `tests/test_platforms.py` uses `ios_platforms`, whose code leads to it. ripr cannot tell whether that test would notice this change. Check its assertions, or call `is_skipped` directly in a test with an exact-value assertion."],
       "assertion_texts": {
       },
       "activation": {
