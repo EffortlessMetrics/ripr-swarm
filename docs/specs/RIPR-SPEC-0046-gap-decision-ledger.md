@@ -260,9 +260,9 @@ A check-output record for a Python, TypeScript or JavaScript finding carries
 tests may miss (the missing check when there is one, otherwise the first
 sentence of the reported reason), each bounded. It is display text only and
 changes no eligibility, route or gate decision. An `exposed` finding carries
-none. In the job summary, PR summary comment and annotation, a record that
+its classification alone. In the job summary, PR summary comment and annotation, a record that
 renders no card is counted for manual review and worded from its summary; an
-already-observed (`exposed`) record is neither counted nor annotated (#20330,
+already-observed or `exposed` record is neither counted nor annotated (#20330,
 #20331).
 
 ### Badge Targets

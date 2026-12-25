@@ -279,7 +279,7 @@
           }
         },
         "finding_summary": {
-          "description": "Display-only reading of the source preview finding, absent for `exposed` findings (#20331). It carries no eligibility, route or gate authority.",
+          "description": "Display-only reading of the source preview finding, the classification alone for `exposed` findings (#20331). It carries no eligibility, route or gate authority.",
           "type": "object",
           "additionalProperties": false,
           "required": ["classification"],

@@ -20,8 +20,9 @@ pub(crate) struct GapFindingSummary {
     pub(crate) may_miss: Option<String>,
 }
 
-/// `None` for a non-preview finding and for an `exposed` one, which has
-/// nothing left to name.
+/// `None` for a non-preview finding. An `exposed` one carries its class
+/// alone: it has nothing left to name, and the digest reads the class to keep
+/// it out of the manual-review count whatever kind of record it became.
 pub(super) fn from_preview_finding(finding: &Value) -> Option<GapFindingSummary> {
     if !matches!(
         string_at(finding, &["language"]),
@@ -31,7 +32,10 @@ pub(super) fn from_preview_finding(finding: &Value) -> Option<GapFindingSummary>
     }
     let classification = string_at(finding, &["classification"])?;
     if classification == "exposed" {
-        return None;
+        return Some(GapFindingSummary {
+            classification: classification.to_string(),
+            ..GapFindingSummary::default()
+        });
     }
     let owner = string_at(finding, &["typescript_preview_card", "owner"])
         .or_else(|| string_at(finding, &["canonical_gap", "owner"]))
