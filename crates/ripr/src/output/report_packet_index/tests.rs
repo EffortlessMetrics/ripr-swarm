@@ -1895,6 +1895,7 @@ fn receipt_entry_ids_stay_distinct_for_punctuation_collisions() -> Result<(), St
     Ok(())
 }
 
+#[cfg(unix)]
 fn index_entry<'a>(report: &'a ReportPacketIndexReport, id: &str) -> Option<&'a IndexEntry> {
     report
         .groups

@@ -1,6 +1,7 @@
 #![cfg(not(ripr_lib_test_skip = "output"))]
 use super::*;
 use serde_json::json;
+#[cfg(unix)]
 use std::path::PathBuf;
 
 fn parsed(text: &str) -> Doc {

@@ -4274,7 +4274,7 @@ fn linker_temp_redirect_advisory(root: &Path) -> Option<String> {
 
 /// Recursively sum file sizes under `dir`. Returns 0 when the directory
 /// does not exist or cannot be read — cache absence is not a problem.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 fn dir_size_bytes(dir: &Path) -> u64 {
     dir_size_bytes_bounded(dir, usize::MAX).0
 }
