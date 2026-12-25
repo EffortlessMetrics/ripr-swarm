@@ -1609,9 +1609,33 @@ impl ClassifiedProbeEvidence {
         // own values; every other family already refuses it, and its next step
         // reads the assertion's own strength.
         let reads_a_condition = context.probe.family == ProbeFamily::Predicate;
+        // Whether such an assertion was refused, so the same-test pairing
+        // below can still name the missing pairing as the reason.
+        let own_values_refused = std::cell::Cell::new(false);
         let cleaned_argument = crate::analysis::classify::CleanedArgument::of(context);
         let changed_factor = crate::analysis::classify::ChangedFactor::of(context);
         let choice_outcomes = crate::analysis::classify::ChoiceOutcomes::of(context);
+        // #21241, #20444, #21251, #20854: whether the assertion reads the
+        // same on both versions.
+        let reads_the_same = |test: &TestSummary, assertion: &str| {
+            cleaned_argument
+                .as_ref()
+                .is_some_and(|cleaned| cleaned.leaves(test, assertion))
+                || changed_factor
+                    .as_ref()
+                    .is_some_and(|factor| factor.expects_zero(test, assertion))
+                || crate::analysis::classify::expects_the_tests_own_fallback(
+                    test,
+                    assertion,
+                    choice_outcomes.as_ref(),
+                )
+                || context
+                    .moved_expectations
+                    .zip(context.owner_fn)
+                    .is_some_and(|(moved, owner)| {
+                        moved.expected_side_moves(context.index, test, assertion, owner)
+                    })
+        };
         let expected_reaches_owner = |ty: Option<&str>, name: &str| {
             context.owner_fn.is_some_and(|owner| {
                 if let Some(memo) = context.owner_caller_names {
@@ -2417,31 +2441,23 @@ impl ClassifiedProbeEvidence {
                     if infect.state != StageState::Yes {
                         return false;
                     }
-                    (reads_a_condition
+                    let own_values = reads_a_condition
                         && crate::analysis::classify::compares_only_the_tests_own_values(
                             test,
                             &assertion.text,
-                        ))
-                        || cleaned_argument
-                            .as_ref()
-                            .is_some_and(|cleaned| cleaned.leaves(test, &assertion.text))
-                        || changed_factor
-                            .as_ref()
-                            .is_some_and(|factor| factor.expects_zero(test, &assertion.text))
-                        || crate::analysis::classify::expects_the_tests_own_fallback(
-                            test,
-                            &assertion.text,
-                            choice_outcomes.as_ref(),
-                        )
-                        || context
-                            .moved_expectations
-                            .zip(context.owner_fn)
-                            .is_some_and(|(moved, owner)| {
-                                moved.expected_side_moves(
-                                    context.index,
+                        );
+                    if own_values {
+                        own_values_refused.set(true);
+                    }
+                    own_values
+                        || reads_the_same(test, &assertion.text)
+                            && context.owner_fn.is_some_and(|owner| {
+                                // The same test may check the owner elsewhere.
+                                crate::analysis::classify::every_use_is_judged(
                                     test,
-                                    &assertion.text,
                                     owner,
+                                    &assertion.text,
+                                    &|text| reads_the_same(test, text),
                                 )
                             })
                 },
@@ -2899,7 +2915,8 @@ impl ClassifiedProbeEvidence {
             || returned_comparison_pairing.is_some()
             || adaptor_return_pairing.is_some())
             && infect.state == StageState::Yes
-            && discriminate.state == StageState::Yes
+            && (discriminate.state == StageState::Yes
+                || discriminate.state == StageState::Weak && own_values_refused.get())
             && !guard_side_flip_paired
             && !byte_peek_asserted
             && !gathered

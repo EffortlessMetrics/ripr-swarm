@@ -1,0 +1,15 @@
+# An assertion that holds on both versions is refused only when it is all the
+# test does with the changed function (#21241, #20444, #21251, #20854).
+[[extend]]
+id = "RIPR-SPEC-0035"
+tests = [
+  "crates/ripr/tests/judged_uses_21404.rs::a_check_beside_the_blind_assertion_keeps_the_credit",
+  "crates/ripr/tests/judged_uses_21404.rs::the_blind_assertion_alone_adds_none",
+  "crates/ripr/src/analysis/classify/judged_uses/tests.rs::a_use_inside_a_judged_assertion_is_judged",
+  "crates/ripr/src/analysis/classify/judged_uses/tests.rs::what_the_assertion_compares_with_is_followed_too",
+  "crates/ripr/src/analysis/classify/judged_uses/tests.rs::any_other_use_is_not",
+  "crates/ripr/src/analysis/classify/judged_uses/tests.rs::a_function_that_returns_nothing_may_be_called_alone",
+]
+code = [
+  "crates/ripr/src/analysis/classify/judged_uses.rs",
+]

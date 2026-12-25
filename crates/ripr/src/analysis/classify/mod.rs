@@ -17,7 +17,6 @@ pub(in crate::analysis) use constant_tail_change::{
     is_equal_constant_respelling, whole_body_unit_variant_tail,
 };
 #[cfg(feature = "lang-rust")]
-mod sealed_assertion;
 mod tier_flow;
 #[cfg(feature = "lang-rust")]
 pub(in crate::analysis) use tier_flow::{TierFlow, evaluate_tier_flow};
@@ -52,6 +51,8 @@ pub(in crate::analysis) use implicit_effect::{
 mod facade_reach;
 mod implicit_call;
 mod indirect_owner;
+mod judged_uses;
+mod sealed_assertion;
 mod test_fallback;
 mod unmoved_argument;
 mod unowned_literal;
@@ -60,6 +61,7 @@ pub(in crate::analysis) use unowned_literal::withhold_unowned_literal_gap;
 
 // Equalities the diff itself lets hold on both versions (#21140, #20444, #21241,
 // #21251).
+pub(in crate::analysis) use judged_uses::every_use_is_judged;
 pub(in crate::analysis) use sealed_assertion::compares_only_the_tests_own_values;
 pub(in crate::analysis) use test_fallback::{ChoiceOutcomes, expects_the_tests_own_fallback};
 pub(in crate::analysis) use unmoved_argument::CleanedArgument;

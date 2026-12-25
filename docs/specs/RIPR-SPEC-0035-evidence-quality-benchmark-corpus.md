@@ -470,6 +470,14 @@ Both sides must be read in full for that: literals, unit variants, or a plain
 parameter the test fills with a literal, and no `?`, loop, closure or statement
 macro in the function.
 
+The caps of #20854, #20444, #21241 and #21251 apply only when every use of the
+owner in the test, and of each other free function or local the assertion
+compares, is inside an assertion they cap. A result bound to a local that
+only such assertions read counts as inside, and so does a statement call of an
+owner that returns nothing. Any other use, such as a helper call, an `if`, a loop,
+a discarded call that may overflow or a printed value, keeps today's reading,
+because the test may notice the change there.
+
 The scalar self-computed cap maps Strong and Medium to Weak and preserves
 Weak, Smoke, None and Unknown exactly. An independent assertion keeps its
 original strength. The exact-variant contract and its bounded proof are in
