@@ -2271,6 +2271,17 @@ impl ClassifiedProbeEvidence {
                             .assertion_pins_other_function(owner, test, assertion, &text)
                     })
                 },
+                parse_result_unobserved: &|test, assertion| {
+                    context.owner_fn.is_some_and(|owner| {
+                        crate::analysis::classify::assertion_misses_parse_result(
+                            context.index,
+                            owner,
+                            test,
+                            assertion.line,
+                            &assertion.text,
+                        )
+                    })
+                },
                 assertion_reads_other_receiver_method: &|test, assertion| {
                     context.owner_fn.is_some_and(|owner| {
                         let text = assertion_text_with_local_initializers(

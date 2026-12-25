@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: a test that parses a `&str` variable or parameter with `.parse::<T>()`, in the test or in a same-file assertion helper, now relates to `impl FromStr for T`, including from an integration test that imports `T` by name. An assertion that does not compare the parse result no longer confirms the change through the shared type name, which had read some untested changes as `exposed` (#5334).

@@ -125,6 +125,11 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// a value of another workspace type with its own method of that name
     /// (`OwnerReach::assertion_reads_other_receiver_method`). The assertion
     /// then reads that method's result, not the owner's.
+    /// #5334: whether the assertion's test reaches the owner only by
+    /// `.parse::<T>()` and the assertion does not compare that result. No
+    /// owner call is spelled for the name-based readings to bind, so such an
+    /// assertion neither confirms the change nor counts above weak.
+    pub(in crate::analysis) parse_result_unobserved: &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
     pub(in crate::analysis) assertion_reads_other_receiver_method:
         &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
     /// #15476: whether the spelled function path, called in this assertion, is
@@ -310,6 +315,7 @@ fn reveal_evidence_closed_constant(
             proximity_calls_owner_reaching: &|_| false,
             assertion_pins_other_function: &|_, _| false,
             assertion_reads_other_receiver_method: &|_, _| false,
+            parse_result_unobserved: &|_, _| false,
             closed_constant_call,
             arm_float_change: None,
             owner_parameters: &[],
@@ -374,6 +380,7 @@ fn reveal_evidence_with_exit(
             proximity_calls_owner_reaching: &|_| false,
             assertion_pins_other_function: &|_, _| false,
             assertion_reads_other_receiver_method: &|_, _| false,
+            parse_result_unobserved: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
             arm_float_change: None,
             owner_parameters: &[],
@@ -458,6 +465,7 @@ fn reveal_evidence_proximity_reach_pinning(
             proximity_calls_owner_reaching: &|_| false,
             assertion_pins_other_function,
             assertion_reads_other_receiver_method: &|_, _| false,
+            parse_result_unobserved: &|_, _| false,
             closed_constant_call: &|_, _, _| false,
             arm_float_change: None,
             owner_parameters: &[],
@@ -6062,8 +6070,9 @@ fn analyze_related_assertions(
                 // #14562: a predicate that sets one field of the owner's
                 // returned record (`big: n >= 10,`) is observed only through
                 // that field or the whole record.
-                let owner_value_masked = predicate_family
-                    && match_context.owner_callee.is_some_and(|owner| {
+                let owner_value_masked = (return_admission.parse_result_unobserved)(test, assertion)
+                    || predicate_family
+                        && match_context.owner_callee.is_some_and(|owner| {
                         owner_field_value_flow(
                             test,
                             assertion,

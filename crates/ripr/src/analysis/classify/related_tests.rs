@@ -7901,6 +7901,24 @@ pub(in crate::analysis::classify) fn sole_std_from_str_impl_type<'a>(
     parse_dispatch::sole_std_impl_type(owner, index)
 }
 
+/// #5334: whether `assertion` of a test that reaches `owner` only by
+/// `.parse::<T>()` compares something other than the parse result.
+pub(in crate::analysis) fn assertion_misses_parse_result(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test: &TestSummary,
+    assertion_line: usize,
+    assertion_text: &str,
+) -> bool {
+    parse_dispatch::assertion_misses_parse_result(
+        index,
+        owner,
+        test,
+        assertion_line,
+        assertion_text,
+    )
+}
+
 /// #5334: whether `test` calls the associated-function `entry` as the spelled
 /// path `Type::name(..)`. The call is read by the shared owner-call identity
 /// ([`super::call_identity::text_calls_only_owner`]: a method site, a bare

@@ -295,6 +295,7 @@ pub(in crate::analysis) use refusal_miss::{
     RefusalMemo, assertion_refusal_counts_as_analyzer_limit, name_forwarded_callback_limits,
     split_assertion_not_credited_misses,
 };
+pub(in crate::analysis) use related_tests::assertion_misses_parse_result;
 pub(in crate::analysis) use related_tests::{
     DependencyEdgeContext, RelatedTestCandidateIndex, assertion_pins_display_string,
     body_contains_owner_call, call_text_may_call_free_function, changes_only_string_literals,

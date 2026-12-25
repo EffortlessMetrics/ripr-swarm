@@ -5,8 +5,10 @@
 //! without naming it. A same-file test that parses a string literal into the
 //! impl's type reaches the changed method exactly as `Version::from_str("")`
 //! does, so the two spellings of one test read the same. A receiver ripr
-//! cannot type, a byte string, another target type, a redeclared type, a local `FromStr` trait
-//! or a file that may generate impls relates nothing.
+//! cannot type, a byte string, another target type, a redeclared type, a local
+//! `FromStr` trait or a file that may generate impls relates nothing. An
+//! integration test is related when it imports the type by name, and only an
+//! assertion on the parse result credits it.
 
 use ripr::domain::{ExposureClass, RelationReason};
 use ripr::{CheckInput, Finding, Mode, OutputFormat, check_workspace};
@@ -216,6 +218,10 @@ fn a_string_literal_parsed_into_the_type_reads_as_the_named_from_str_call() -> R
             "assert_eq!(r#\"\"#.parse::<Version>(), Err(Error::Empty));",
         ),
         with_body(
+            "literal_bound_receiver",
+            "let text = \"\";\n        assert_eq!(text.parse::<Version>(), Err(Error::Empty));",
+        ),
+        with_body(
             "let_bound_result",
             "let parsed = \"\".parse::<Version>();\n        assert_eq!(parsed, Err(Error::Empty));",
         ),
@@ -249,7 +255,7 @@ fn a_parse_ripr_cannot_tie_to_the_impl_stays_unrelated() -> Result<(), String> {
     let cases = [
         with_body(
             "untyped_receiver",
-            "let text = \"\";\n        assert_eq!(text.parse::<Version>(), Err(Error::Empty));",
+            "let text = String::new();\n        assert_eq!(text.parse::<Version>(), Err(Error::Empty));",
         ),
         with_body(
             "annotated_binding",
@@ -293,6 +299,291 @@ fn a_parse_ripr_cannot_tie_to_the_impl_stays_unrelated() -> Result<(), String> {
     for case in &cases {
         if relates_directly(&findings_of(case)?) {
             failures.push(format!("{}: related by a direct owner call", case.label));
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n"))
+    }
+}
+
+// --- Integration tests of the owner's package --------------------------------
+
+const LIB: &str = "use std::str::FromStr;
+
+#[derive(Debug, PartialEq)]
+pub struct Size(pub u64);
+
+#[derive(Debug, PartialEq)]
+pub struct Other(pub u64);
+
+impl FromStr for Size {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let n: u64 = value.parse().map_err(|_| \"bad\".to_string())?;
+        Ok(Size(n * 2))
+    }
+}
+
+impl FromStr for Other {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        let n: u64 = value.parse().map_err(|_| \"bad\".to_string())?;
+        Ok(Other(n))
+    }
+}
+";
+const CHANGED: &str = "        Ok(Size(n * 2))";
+
+/// The return-value finding for the changed line of [`LIB`], with `test` as
+/// `tests/sizes.rs`.
+fn integration_finding(label: &str, test: &str) -> Result<Finding, String> {
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let root = std::env::temp_dir().join(format!(
+        "ripr-parse-integration-{}-{}",
+        std::process::id(),
+        SEQUENCE.fetch_add(1, Ordering::Relaxed)
+    ));
+    let result = run_integration(test, &root);
+    let _ = std::fs::remove_dir_all(&root);
+    result.map_err(|message| format!("{label}: {message}"))
+}
+
+fn run_integration(test: &str, root: &Path) -> Result<Finding, String> {
+    let write = |path: &str, text: &str| {
+        std::fs::write(root.join(path), text).map_err(|e| format!("write {path}: {e}"))
+    };
+    for directory in ["src", "tests"] {
+        std::fs::create_dir_all(root.join(directory)).map_err(|e| format!("create dir: {e}"))?;
+    }
+    write(
+        "Cargo.toml",
+        "[package]\nname = \"app\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n",
+    )?;
+    write("src/lib.rs", LIB)?;
+    write("tests/sizes.rs", test)?;
+    let line = LIB
+        .lines()
+        .position(|line| line == CHANGED)
+        .map(|at| at + 1)
+        .ok_or("premise: the changed line is in the source")?;
+    write(
+        "diff.patch",
+        &format!(
+            "diff --git a/src/lib.rs b/src/lib.rs
+index 1111111..2222222 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -{line},1 +{line},1 @@
+-        Ok(Size(n))
++{CHANGED}
+"
+        ),
+    )?;
+    let output = check_workspace(CheckInput {
+        root: root.to_path_buf(),
+        base: None,
+        diff_file: Some(root.join("diff.patch")),
+        mode: Mode::Ready,
+        format: OutputFormat::Json,
+        include_unchanged_tests: true,
+        ..CheckInput::default()
+    })?;
+    output
+        .findings
+        .into_iter()
+        .find(|finding| {
+            finding.probe.location.line == line
+                && finding.probe.family == ripr::domain::ProbeFamily::ReturnValue
+        })
+        .ok_or_else(|| "premise: the changed line yields a return-value finding".to_string())
+}
+
+fn related_directly(finding: &Finding) -> bool {
+    relates_directly(std::slice::from_ref(finding))
+}
+
+/// A `#[test]` named like [`relates_directly`] expects, after `items`.
+fn integration_test(items: &str, body: &str) -> String {
+    format!("use app::Size;\n\n{items}#[test]\nfn syntax_under_test() {{\n{body}\n}}\n")
+}
+
+/// The trial shape: a same-file helper parses its `&str` parameter.
+fn helper(body: &str, call: &str) -> String {
+    integration_test(
+        &format!("#[track_caller]\nfn check(input: &str, expected: u64) {{\n{body}\n}}\n\n"),
+        call,
+    )
+}
+
+const PIN: &str = "    assert_eq!(input.parse::<Size>(), Ok(Size(expected)), \"{input:?}\");";
+
+#[test]
+fn an_integration_test_parsing_a_known_str_reads_as_the_named_from_str_call() -> Result<(), String>
+{
+    let named = integration_finding(
+        "named",
+        &integration_test(
+            "use std::str::FromStr;\n\n",
+            "    assert_eq!(Size::from_str(\"75\"), Ok(Size(150)));",
+        ),
+    )?;
+    if named.class != ExposureClass::Exposed {
+        return Err(format!(
+            "premise: the named call reads exposed, got {:?}",
+            named.class
+        ));
+    }
+    let cases = [
+        ("helper", helper(PIN, "    check(\"75\", 150);")),
+        (
+            "literal",
+            integration_test("", "    assert_eq!(\"75\".parse::<Size>(), Ok(Size(150)));"),
+        ),
+        (
+            "bound_literal",
+            integration_test(
+                "",
+                "    let text = \"75\";\n    assert_eq!(text.parse::<Size>().unwrap(), Size(150));",
+            ),
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (label, test) in &cases {
+        let finding = integration_finding(label, test)?;
+        if !related_directly(&finding) || finding.class != named.class {
+            failures.push(format!("{label}: {:?}", finding.class));
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n"))
+    }
+}
+
+#[test]
+fn a_parse_whose_result_the_assertion_does_not_compare_is_never_exposed() -> Result<(), String> {
+    let discard = "    let _ = input.parse::<Size>();\n";
+    let cases = [
+        (
+            "unrelated_value",
+            helper(
+                &format!("{discard}    assert_eq!(Size(expected), Size(expected));"),
+                "    check(\"75\", 150);",
+            ),
+        ),
+        (
+            "other_type_parse",
+            helper(
+                &format!("{discard}    assert_eq!(input.parse::<u64>(), Ok(expected));"),
+                "    check(\"75\", 75);",
+            ),
+        ),
+        (
+            "both_sides_parsed",
+            helper(
+                "    assert_eq!(input.parse::<Size>(), input.parse::<Size>());",
+                "    check(\"75\", 150);",
+            ),
+        ),
+        (
+            "expected_from_a_parse",
+            helper(
+                "    let want = input.parse::<Size>().unwrap();\n    assert_eq!(input.parse::<Size>().unwrap(), want);",
+                "    check(\"75\", 150);",
+            ),
+        ),
+        (
+            "only_is_ok",
+            helper(
+                "    assert_eq!(input.parse::<Size>().is_ok(), true);",
+                "    check(\"75\", 150);",
+            ),
+        ),
+        (
+            "argument_the_test_computes",
+            helper(
+                PIN,
+                "    let n = std::hint::black_box(0u64);\n    check(&n.to_string(), n * 2);",
+            ),
+        ),
+        (
+            "unrelated_beside_a_literal_parse",
+            integration_test(
+                "",
+                "    let _v = \"75\".parse::<Size>();\n    let other = Size(3);\n    assert_eq!(other, Size(3));",
+            ),
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (label, test) in &cases {
+        let finding = integration_finding(label, test)?;
+        if !related_directly(&finding) {
+            failures.push(format!("{label}: premise: the parse relates the test"));
+        }
+        if finding.class == ExposureClass::Exposed {
+            failures.push(format!("{label}: exposed"));
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n"))
+    }
+}
+
+#[test]
+fn an_integration_parse_that_may_not_run_the_owner_stays_unrelated() -> Result<(), String> {
+    let raw = "struct Raw;\nimpl Raw {\n    fn parse<T>(&self) -> Result<Size, String> {\n        Ok(Size(7))\n    }\n}\n\n";
+    let call = "    check(\"75\", 150);";
+    let cases = [
+        (
+            "receiver_with_its_own_parse",
+            integration_test(
+                raw,
+                "    let text = Raw;\n    assert_eq!(text.parse::<Size>(), Ok(Size(7)));",
+            ),
+        ),
+        (
+            "string_receiver",
+            integration_test(
+                "",
+                "    let text = String::from(\"75\");\n    assert_eq!(text.parse::<Size>(), Ok(Size(150)));",
+            ),
+        ),
+        (
+            "glob_import",
+            helper(PIN, call).replace("use app::Size;", "use app::*;"),
+        ),
+        (
+            "another_crates_type",
+            helper(PIN, call).replace("use app::Size;", "use other::Size;"),
+        ),
+        (
+            "local_type",
+            helper(PIN, call).replace("use app::Size;", "#[derive(Debug, PartialEq)]\nstruct Size(u64);"),
+        ),
+        (
+            "aliased_type",
+            helper(PIN, call).replace("use app::Size;", "type Size = app::Other;"),
+        ),
+        (
+            "inferred_target",
+            helper(&PIN.replace("parse::<Size>", "parse::<_>"), call),
+        ),
+        (
+            "file_defines_a_macro",
+            format!("macro_rules! noop {{\n    () => {{}};\n}}\n{}", helper(PIN, call)),
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (label, test) in &cases {
+        if related_directly(&integration_finding(label, test)?) {
+            failures.push(format!("{label}: related by a direct owner call"));
         }
     }
     if failures.is_empty() {

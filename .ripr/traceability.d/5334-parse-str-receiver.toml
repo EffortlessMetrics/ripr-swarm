@@ -1,0 +1,16 @@
+[[behavior]]
+id = "RIPR-SPEC-0240"
+name = "str::parse on a typed &str reaches FromStr::from_str"
+spec = "docs/specs/RIPR-SPEC-0240-unknown-not-a-gap.md"
+tests = [
+  "crates/ripr/tests/parse_call_credit.rs::an_integration_test_parsing_a_known_str_reads_as_the_named_from_str_call",
+  "crates/ripr/tests/parse_call_credit.rs::a_parse_whose_result_the_assertion_does_not_compare_is_never_exposed",
+  "crates/ripr/tests/parse_call_credit.rs::an_integration_parse_that_may_not_run_the_owner_stays_unrelated",
+  "crates/ripr/src/analysis/classify/related_tests/parse_dispatch/tests.rs::an_identifier_bound_once_to_a_str_is_a_site",
+  "crates/ripr/src/analysis/classify/related_tests/parse_dispatch/tests.rs::an_identifier_that_may_not_be_a_str_is_not_a_site",
+]
+code = [
+  "crates/ripr/src/analysis/classify/related_tests/parse_dispatch.rs",
+  "crates/ripr/src/analysis/classifier/evidence.rs",
+  "crates/ripr/src/analysis/classify/reveal.rs",
+]
