@@ -1,0 +1,18 @@
+# An asserted operand that collapses the owner's old and new values (#17872).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/collapsed_owner_operand.rs::an_operand_that_keeps_old_and_new_apart_is_credited",
+  "crates/ripr/tests/collapsed_owner_operand.rs::an_operand_that_collapses_old_and_new_is_not_credited",
+]
+fixtures = [
+  "fixtures/owner_value_collapsed_by_asserted_method",
+  "fixtures/owner_value_kept_apart_by_asserted_method",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/owner_value_collapsed_by_asserted_method",
+  "fixtures/owner_value_kept_apart_by_asserted_method",
+]

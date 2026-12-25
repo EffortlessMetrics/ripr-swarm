@@ -8,6 +8,8 @@ use super::text::{
 };
 use crate::domain::*;
 
+mod deferred_body;
+
 pub(in crate::analysis) fn propagation_evidence(
     probe: &Probe,
     flow_sinks: &[FlowSinkFact],
@@ -135,6 +137,23 @@ fn integrated_direct_family(family: &ProbeFamily) -> bool {
     )
 }
 
+/// A paired whole-function arm already carries the parser's return location.
+pub(in crate::analysis) fn diff_flow_sinks(
+    probe: &Probe,
+    owner: Option<&FunctionSummary>,
+    paired_whole_function_arm: bool,
+) -> Vec<FlowSinkFact> {
+    if paired_whole_function_arm && !constructs_result_error(&probe.expression) {
+        return vec![flow_sink(
+            FlowSinkKind::ReturnValue,
+            return_sink_text(&probe.expression),
+            probe.location.line,
+            owner.map(|function| function.id.clone()),
+        )];
+    }
+    local_flow_sinks(probe, owner)
+}
+
 pub(in crate::analysis) fn local_flow_sinks(
     probe: &Probe,
     owner_fn: Option<&FunctionSummary>,
@@ -147,6 +166,19 @@ pub(in crate::analysis) fn local_flow_sinks(
             probe.location.line,
             owner.clone(),
         )],
+        // #18694: an error built inside a closure or `async` block is that
+        // body's value; the owner may never run it, so the owner's exit pins
+        // cannot witness it.
+        ProbeFamily::ErrorPath
+            if deferred_body::error_built_in_closure_or_async_block(probe, owner_fn) =>
+        {
+            vec![flow_sink(
+                FlowSinkKind::Unknown,
+                "error value is built in a closure or async block, not returned by the owner; propagation unknown",
+                probe.location.line,
+                owner.clone(),
+            )]
+        }
         ProbeFamily::ErrorPath => vec![flow_sink(
             FlowSinkKind::ErrorVariant,
             error_path_sink_text(probe, owner_fn),
@@ -270,6 +302,14 @@ fn predicate_flow_sinks(
             owner,
         )];
     }
+    if let Some(tail) = predicate_in_returned_tuple_tail(probe, owner_fn) {
+        return vec![flow_sink(
+            FlowSinkKind::ReturnValue,
+            return_sink_text(&tail.text),
+            tail.line,
+            owner,
+        )];
+    }
     if let Some(branch) = tail_if_branch_value(probe, owner_fn) {
         return vec![flow_sink(
             FlowSinkKind::ReturnValue,
@@ -289,7 +329,14 @@ fn predicate_flow_sinks(
     if predicate_branch_side_effect_only(owner_fn, probe.location.line) {
         return Vec::new();
     }
-    if let Some(return_fact) = nearest_return(owner_fn, probe.location.line) {
+    if let Some(return_fact) = nearest_return(owner_fn, probe.location.line)
+        && let Some(owner_fn) = owner_fn
+        && deferred_body::predicate_return_matches_probe_enclosure(
+            probe,
+            owner_fn,
+            return_fact.line,
+        )
+    {
         return vec![flow_sink(
             FlowSinkKind::ReturnValue,
             return_sink_text(&return_fact.text),
@@ -306,7 +353,10 @@ fn predicate_flow_sinks(
             owner,
         )];
     }
-    if let Some(branch) = next_branch_value(owner_fn, probe.location.line, &operands) {
+    if let Some(branch) = next_branch_value(owner_fn, probe.location.line, &operands)
+        && let Some(owner_fn) = owner_fn
+        && deferred_body::predicate_return_matches_probe_enclosure(probe, owner_fn, branch.line)
+    {
         return vec![flow_sink(
             FlowSinkKind::ReturnValue,
             branch.text,
@@ -368,6 +418,52 @@ fn dead_let_bound_comparison(probe: &Probe, owner_fn: Option<&FunctionSummary>) 
     while let ast::Expr::ParenExpr(parenthesized) = initializer.clone() {
         initializer = parenthesized.expr()?;
     }
+    if let ast::Expr::TupleExpr(tuple) = &initializer {
+        let line = owner.body.lines().nth(offset)?;
+        let matching_field = tuple.fields().find(|field| {
+            predicate_comparison_matches_probe(
+                probe,
+                field,
+                owner,
+                probe.location.line,
+                &expression,
+                &code,
+            )
+        })?;
+        if !comparison_expression_effect_free(&matching_field)
+            || code(line).matches(expression.as_str()).count() != 1
+        {
+            return None;
+        }
+        return match statement.pat()? {
+            ast::Pat::WildcardPat(_) => Some("_".to_string()),
+            ast::Pat::IdentPat(ident)
+                if ident.ref_token().is_none() && ident.at_token().is_none() =>
+            {
+                let name = ident.name()?.text().to_string();
+                if name.starts_with("r#") {
+                    return None;
+                }
+                let bytes = owner.body.as_bytes();
+                let uses = owner
+                    .body
+                    .match_indices(name.as_str())
+                    .filter(|(start, text)| {
+                        let before_ok = *start == 0
+                            || !bytes
+                                .get(start - 1)
+                                .is_some_and(|byte| is_ident_byte(*byte));
+                        let after_ok = !bytes
+                            .get(start + text.len())
+                            .is_some_and(|byte| is_ident_byte(*byte));
+                        before_ok && after_ok
+                    })
+                    .count();
+                (uses == 1).then_some(name)
+            }
+            _ => None,
+        };
+    }
     let ast::Expr::BinExpr(binary) = &initializer else {
         return None;
     };
@@ -384,6 +480,9 @@ fn dead_let_bound_comparison(probe: &Probe, owner_fn: Option<&FunctionSummary>) 
         || (probe_text != comparison.trim_end_matches(';').trim_end()
             && probe_text != statement_text.trim_end_matches(';').trim_end())
     {
+        return None;
+    }
+    if !comparison_expression_effect_free(&initializer) {
         return None;
     }
     // The same comparison text elsewhere on the line (an `if` condition ahead
@@ -574,11 +673,33 @@ fn return_value_reading(
             false,
         );
     }
+    // #7100: the payload line of a multi-line `return Err(..)` holds only the
+    // payload, so the line alone does not read as an error construction and
+    // the nearest later return (an unrelated `Ok(..)` tail) was named instead.
+    // The sink text is the payload, as the error-path probe on the same line
+    // reads it, so both probes share one error identity.
+    if is_multi_line_err_payload(probe, owner_fn) {
+        return (
+            flow_sink(
+                FlowSinkKind::ErrorVariant,
+                result_error_text(&probe.expression),
+                probe.location.line,
+                owner,
+            ),
+            false,
+        );
+    }
     if let Some(return_fact) = nearest_return(owner_fn, probe.location.line) {
         // #15274: an arm value of a one-line tail `if` (`if c { None } else
         // { None }`) is itself the returned value, as it is when rustfmt puts
         // the arm on a line of its own; the whole `if` on the line is not.
+        // A whole function on the line is read here only as a standalone
+        // `if`: its paired arm edit already carries the arm's sink
+        // (`diff_flow_sinks`), and an unpaired probe spelled like an arm (a
+        // guard operand `Some(3)` beside a `{ Some(3) }` arm) must not borrow
+        // that arm's sink (#15529).
         if return_fact.line == probe.location.line
+            && return_fact.text.trim_start().starts_with("if ")
             && inline_tail_if_has_arm(&return_fact.text, &probe.expression)
         {
             return (
@@ -596,6 +717,23 @@ fn return_value_reading(
                 FlowSinkKind::ReturnValue,
                 return_sink_text(&return_fact.text),
                 return_fact.line,
+                owner,
+            ),
+            false,
+        );
+    }
+    // RIPR-SPEC-0370: a changed `for` range bound reaches the returned
+    // accumulator local.
+    if let Some(function) = owner_fn
+        && let Some(offset) = probe.location.line.checked_sub(function.start_line)
+        && let Some(bound) =
+            crate::analysis::syntax::loop_accumulator::loop_range_bound_at(&function.body, offset)
+    {
+        return (
+            flow_sink(
+                FlowSinkKind::ReturnValue,
+                return_sink_text(&bound.local),
+                probe.location.line,
                 owner,
             ),
             false,
@@ -1050,41 +1188,319 @@ fn predicate_as_owner_tail(
     while let ast::Expr::ParenExpr(parenthesized) = comparison.clone() {
         comparison = parenthesized.expr()?;
     }
-    let ast::Expr::BinExpr(binary) = &comparison else {
-        return None;
-    };
-    // #15027: an `||` chain carries the predicate's value to the return only
-    // when the edit appends one equality arm on the same parameter
-    // (`n == 1` to `n == 1 || n == 2`). Any input equal to the new literal
-    // then flips the whole chain, so the chain's change is the returned
-    // change. Every other connective tail keeps no sink: a changed operand
-    // of `x > 1 || y` may be masked by `y`.
-    let op = binary.op_kind();
-    let appended_arm = matches!(op, Some(ast::BinaryOp::LogicOp(ast::LogicOp::Or)))
-        && super::infection::appended_equality_arm(probe, owner).is_some();
-    if !matches!(op, Some(ast::BinaryOp::CmpOp(_))) && !appended_arm {
-        return None;
-    }
-    let actual = comparison.syntax().text().to_string();
-    // Raw expression bytes retain literal identity; only trailing trivia may
-    // be absent from the parser node. Masking alone could equate two strings.
-    let matches_actual = |text: &str| {
-        text.trim()
-            .strip_prefix(actual.trim())
-            .is_some_and(|rest| code(rest).is_empty())
-    };
-    if !matches_actual(&probe.expression) || !matches_actual(probe.after.as_deref()?) {
-        return None;
-    }
-    let offset = line.checked_sub(owner.start_line)?;
-    let masked = crate::analysis::language::mask_rust_comments_and_strings(&owner.body);
-    if masked.lines().nth(offset)?.matches(&expression).count() != 1 {
+    if !predicate_comparison_matches_probe(probe, &comparison, owner, line, &expression, &code) {
         return None;
     }
     Some(LocalTextFact {
         line,
         text: expression,
     })
+}
+
+/// The returned tuple one of whose components is the changed comparison.
+pub(in crate::analysis) struct ReturnedTuplePredicate {
+    /// The whole tuple, which is the sink a related test observes.
+    pub(in crate::analysis) text: String,
+    line: usize,
+    /// 0-based position of the changed comparison in the tuple.
+    pub(in crate::analysis) component_index: usize,
+    /// Whether a call may leave the owner without returning this tuple: an
+    /// earlier owner-body `return`, on the same line included, or a tuple
+    /// `return` that is itself nested in a branch, loop or block.
+    pub(in crate::analysis) may_be_bypassed: bool,
+}
+
+/// A comparison that is one component of the owner's returned tuple tail, or
+/// of a same-line `return (.., ..)` tuple. The sink is the whole tuple, which
+/// is what a related `assert_eq!(owner(..), (..))` observes (#16006 item 1).
+pub(in crate::analysis) fn returned_tuple_holding_predicate(
+    probe: &Probe,
+    owner_fn: Option<&FunctionSummary>,
+) -> Option<ReturnedTuplePredicate> {
+    use crate::analysis::syntax::parse_clean_source_file;
+    use ra_ap_syntax::{
+        AstNode,
+        ast::{self, HasName},
+    };
+
+    let owner = owner_fn?;
+    if probe.owner.as_ref() != Some(&owner.id) || !probe.location.file.ends_with(&owner.file) {
+        return None;
+    }
+    if deferred_body::comparison_in_nested_enclosure(probe, owner_fn) {
+        return None;
+    }
+    let code = |text: &str| {
+        crate::analysis::language::mask_rust_comments_and_strings(text)
+            .trim()
+            .to_string()
+    };
+    let expression = code(&probe.expression);
+    if expression.is_empty()
+        || probe.after.as_deref().map(code).as_deref() != Some(expression.as_str())
+    {
+        return None;
+    }
+    let parse = parse_clean_source_file(&owner.body)?;
+    let tree = parse.tree();
+    let mut items = tree.syntax().children().filter_map(ast::Item::cast);
+    let Some(ast::Item::Fn(function)) = items.next() else {
+        return None;
+    };
+    let ret_type = function.ret_type()?.ty()?;
+    if items.next().is_some()
+        || function.name()?.text() != owner.name
+        || code(&ret_type.syntax().text().to_string()) == "()"
+    {
+        return None;
+    }
+    let ast::Type::TupleType(declared) = ret_type else {
+        return None;
+    };
+    let declared_fields: Vec<ast::Type> = declared.fields().collect();
+    let (tuple, line, component_index) =
+        returned_tuple_component_on_probe_line(&function, owner, probe, &expression, &code)?;
+    if tuple.fields().count() < 2 || tuple.fields().count() != declared_fields.len() {
+        return None;
+    }
+    let tuple_text = tuple.syntax().text().to_string();
+    if tuple_text.contains('\n') {
+        return None;
+    }
+    let body = function.body()?;
+    let tuple_start = tuple.syntax().text_range().start();
+    let follows_return = body
+        .syntax()
+        .descendants()
+        .filter_map(ast::ReturnExpr::cast)
+        .any(|return_expr| {
+            return_expr.syntax().text_range().end() <= tuple_start
+                && return_expr_reaches_owner_body(&return_expr, &body)
+        });
+    // The body's own tail and a `return` statement directly in the body are
+    // evaluated by every call that gets there; anything deeper is conditional.
+    let in_nested_block = tuple
+        .syntax()
+        .ancestors()
+        .skip(1)
+        .take_while(|node| node != body.syntax())
+        .any(|node| ast::BlockExpr::can_cast(node.kind()) || ast::MatchArm::can_cast(node.kind()));
+    Some(ReturnedTuplePredicate {
+        text: tuple_text,
+        line,
+        component_index,
+        may_be_bypassed: follows_return || in_nested_block,
+    })
+}
+
+fn predicate_in_returned_tuple_tail(
+    probe: &Probe,
+    owner_fn: Option<&FunctionSummary>,
+) -> Option<LocalTextFact> {
+    returned_tuple_holding_predicate(probe, owner_fn).map(|returned| LocalTextFact {
+        line: returned.line,
+        text: returned.text,
+    })
+}
+
+fn returned_tuple_component_on_probe_line(
+    function: &ra_ap_syntax::ast::Fn,
+    owner: &FunctionSummary,
+    probe: &Probe,
+    expression: &str,
+    code: &dyn Fn(&str) -> String,
+) -> Option<(ra_ap_syntax::ast::TupleExpr, usize, usize)> {
+    returned_tuples_on_probe_line(function, owner, probe.location.line).find_map(|(tuple, line)| {
+        let matched = tuple.fields().enumerate().find_map(|(index, field)| {
+            predicate_comparison_matches_probe(probe, &field, owner, line, expression, code)
+                .then_some(index)
+        })?;
+        Some((tuple, line, matched))
+    })
+}
+
+/// Whether evaluating `expr` for its value is statically effect-free: no call,
+/// assignment, index assignment, `await`, or control-flow expression.
+fn comparison_expression_effect_free(expr: &ra_ap_syntax::ast::Expr) -> bool {
+    use ra_ap_syntax::ast;
+
+    let mut expr = expr.clone();
+    while let ast::Expr::ParenExpr(parenthesized) = expr.clone() {
+        expr = match parenthesized.expr() {
+            Some(inner) => inner,
+            None => return false,
+        };
+    }
+    match expr {
+        ast::Expr::PathExpr(_) | ast::Expr::Literal(_) => true,
+        ast::Expr::FieldExpr(field) => field
+            .expr()
+            .is_some_and(|base| comparison_expression_effect_free(&base)),
+        ast::Expr::BinExpr(binary) if matches!(binary.op_kind(), Some(ast::BinaryOp::CmpOp(_))) => {
+            binary
+                .lhs()
+                .is_some_and(|lhs| comparison_expression_effect_free(&lhs))
+                && binary
+                    .rhs()
+                    .is_some_and(|rhs| comparison_expression_effect_free(&rhs))
+        }
+        _ => false,
+    }
+}
+
+fn returned_tuple_line(owner: &FunctionSummary, node: &ra_ap_syntax::SyntaxNode) -> Option<usize> {
+    let start = usize::from(node.text_range().start());
+    Some(
+        owner.start_line
+            + owner
+                .body
+                .get(..start)?
+                .bytes()
+                .filter(|byte| *byte == b'\n')
+                .count(),
+    )
+}
+
+fn peel_expr_to_tuple(expr: ra_ap_syntax::ast::Expr) -> Option<ra_ap_syntax::ast::TupleExpr> {
+    use ra_ap_syntax::ast;
+
+    let mut current = expr;
+    while let ast::Expr::ParenExpr(parenthesized) = current.clone() {
+        current = parenthesized.expr()?;
+    }
+    match current {
+        ast::Expr::TupleExpr(tuple) => Some(tuple),
+        _ => None,
+    }
+}
+
+/// Every returned tuple on `probe_line`: the body's tail expression first,
+/// then each owner-body `return` on that line. Callers pick the tuple whose
+/// component matches the probe (#16006: do not stop at `(0, true)` when the
+/// comparison lives in a same-line conditional `return (a, a >= 0)`).
+fn returned_tuples_on_probe_line(
+    function: &ra_ap_syntax::ast::Fn,
+    owner: &FunctionSummary,
+    probe_line: usize,
+) -> impl Iterator<Item = (ra_ap_syntax::ast::TupleExpr, usize)> {
+    use ra_ap_syntax::{AstNode, ast};
+
+    let mut candidates = Vec::new();
+    let Some(body) = function.body() else {
+        return candidates.into_iter();
+    };
+    if let Some(tail) = body.tail_expr()
+        && let Some(line) = returned_tuple_line(owner, tail.syntax())
+        && line == probe_line
+        && let Some(tuple) = peel_expr_to_tuple(tail)
+    {
+        candidates.push((tuple, line));
+    }
+    for return_expr in body
+        .syntax()
+        .descendants()
+        .filter_map(ast::ReturnExpr::cast)
+    {
+        if !return_expr_reaches_owner_body(&return_expr, &body) {
+            continue;
+        }
+        let Some(line) = returned_tuple_line(owner, return_expr.syntax()) else {
+            continue;
+        };
+        if line != probe_line {
+            continue;
+        }
+        let Some(value) = return_expr.expr() else {
+            continue;
+        };
+        let Some(tuple) = peel_expr_to_tuple(value) else {
+            continue;
+        };
+        candidates.push((tuple, line));
+    }
+    candidates.into_iter()
+}
+
+/// The `return` leaves the owner's body itself, not a nested closure, `async`
+/// block or inner `fn` item (#16006 review).
+fn return_expr_reaches_owner_body(
+    return_expr: &ra_ap_syntax::ast::ReturnExpr,
+    body: &ra_ap_syntax::ast::BlockExpr,
+) -> bool {
+    use ra_ap_syntax::{AstNode, ast};
+
+    let body_node = body.syntax();
+    let Some(mut node) = return_expr.syntax().parent() else {
+        return false;
+    };
+    while node != *body_node {
+        if ast::ClosureExpr::can_cast(node.kind()) || ast::Fn::can_cast(node.kind()) {
+            return false;
+        }
+        if let Some(block) = ast::BlockExpr::cast(node.clone())
+            && block.async_token().is_some()
+        {
+            return false;
+        }
+        let Some(parent) = node.parent() else {
+            return false;
+        };
+        node = parent;
+    }
+    true
+}
+
+/// Whether `comparison` is the probe's changed comparison on `line`.
+fn predicate_comparison_matches_probe(
+    probe: &Probe,
+    comparison: &ra_ap_syntax::ast::Expr,
+    owner: &FunctionSummary,
+    line: usize,
+    expression: &str,
+    code: &dyn Fn(&str) -> String,
+) -> bool {
+    use ra_ap_syntax::{
+        AstNode,
+        ast::{self, BinaryOp, LogicOp},
+    };
+
+    let mut comparison = comparison.clone();
+    while let ast::Expr::ParenExpr(parenthesized) = comparison.clone() {
+        let Some(inner) = parenthesized.expr() else {
+            return false;
+        };
+        comparison = inner;
+    }
+    let ast::Expr::BinExpr(binary) = &comparison else {
+        return false;
+    };
+    let op = binary.op_kind();
+    let appended_arm = matches!(op, Some(BinaryOp::LogicOp(LogicOp::Or)))
+        && super::infection::appended_equality_arm(probe, owner).is_some();
+    if !matches!(op, Some(BinaryOp::CmpOp(_))) && !appended_arm {
+        return false;
+    }
+    let actual = binary.syntax().text().to_string();
+    let matches_actual = |text: &str| {
+        text.trim()
+            .strip_prefix(actual.trim())
+            .is_some_and(|rest| code(rest).is_empty())
+    };
+    let Some(after) = probe.after.as_deref() else {
+        return false;
+    };
+    if !matches_actual(&probe.expression) || !matches_actual(after) {
+        return false;
+    }
+    let offset = match line.checked_sub(owner.start_line) {
+        Some(offset) => offset,
+        None => return false,
+    };
+    let masked = crate::analysis::language::mask_rust_comments_and_strings(&owner.body);
+    masked
+        .lines()
+        .nth(offset)
+        .is_some_and(|owner_line| owner_line.matches(expression).count() == 1)
 }
 
 /// #13037: the probe as a bare name in a position whose value the owner
@@ -1702,6 +2118,136 @@ fn is_plain_identifier(text: &str) -> bool {
 /// `::` and a qualified `<T as Trait>::X` path are not read.
 fn is_plain_path(text: &str) -> bool {
     text.split("::").all(is_plain_identifier)
+}
+
+/// #7100: whether the probe is the payload line of a multi-line `return`
+/// statement constructing `Err(..)` or `Err::<T, E>(..)` (rustfmt splits the
+/// payload onto its own line). The innermost `return` that covers the start
+/// of the probe line and began on an earlier line decides, and only a call
+/// whose error variant reads exactly ([`exact_error_variant`]) and is the
+/// variant the probe line itself begins with counts. The returned call's own
+/// callee must be `Err`, its single argument must be the bare variant
+/// construction (a path, tuple-variant call or struct literal), and the
+/// `return` must belong to the owner itself rather than a nested closure,
+/// `async` block or item. A payload computed by a `match`, block or
+/// conversion (`.into()`), or a later line inside a struct-like payload,
+/// keeps the existing return reading (fail-closed).
+///
+/// Cost stays linear in the owner body per probe: the probe line's byte
+/// offset is found once, a line that opens its own `return` is rejected
+/// before parsing, and the covering `return` is found by walking the
+/// ancestors of the token at that offset rather than every `return` in the
+/// body.
+fn is_multi_line_err_payload(probe: &Probe, owner_fn: Option<&FunctionSummary>) -> bool {
+    use crate::analysis::syntax::parse_clean_source_file;
+    use ra_ap_syntax::ast::HasArgList;
+    use ra_ap_syntax::{AstNode, TextSize, ast};
+
+    let Some(owner) = owner_fn else {
+        return false;
+    };
+    // A probe line that opens a statement of its own (an ordinary one-line
+    // `return Ok(..)` among many) cannot be a split payload line.
+    if probe
+        .expression
+        .trim_start()
+        .strip_prefix("return")
+        .is_some_and(|rest| !rest.starts_with(|ch: char| ch.is_alphanumeric() || ch == '_'))
+    {
+        return false;
+    }
+    let Some(offset) = probe.location.line.checked_sub(owner.start_line) else {
+        return false;
+    };
+    // Byte offset of the first character of the probe line in the body.
+    let Some(line_start) = offset
+        .checked_sub(1)
+        .and_then(|newline| owner.body.match_indices('\n').nth(newline))
+        .map(|(position, _)| position + 1)
+    else {
+        return false;
+    };
+    let Ok(line_start) = u32::try_from(line_start).map(TextSize::from) else {
+        return false;
+    };
+    let Some(parse) = parse_clean_source_file(&owner.body) else {
+        return false;
+    };
+    let Some(statement) = parse
+        .tree()
+        .syntax()
+        .token_at_offset(line_start)
+        .right_biased()
+        .into_iter()
+        .flat_map(|token| token.parent_ancestors())
+        .filter_map(ast::ReturnExpr::cast)
+        .find(|statement| statement.syntax().text_range().start() < line_start)
+    else {
+        return false;
+    };
+    // The `return` must leave the owner itself: the nearest function-like
+    // scope is the owner's `fn`, not a closure, `async` block or nested item.
+    let scope = statement.syntax().ancestors().skip(1).find(|node| {
+        ast::Fn::can_cast(node.kind())
+            || ast::ClosureExpr::can_cast(node.kind())
+            || ast::BlockExpr::cast(node.clone()).is_some_and(|block| block.async_token().is_some())
+    });
+    let Some(scope) = scope.filter(|scope| ast::Fn::can_cast(scope.kind())) else {
+        return false;
+    };
+    if scope
+        .ancestors()
+        .skip(1)
+        .any(|node| ast::Fn::can_cast(node.kind()))
+    {
+        return false;
+    }
+    let Some(ast::Expr::CallExpr(call)) = statement.expr() else {
+        return false;
+    };
+    // The returned call itself is `Err(..)` / `Err::<T, E>(..)`, not a call
+    // that merely wraps one (`Ok(Err(..))`).
+    let callee_is_err = match call.expr() {
+        Some(ast::Expr::PathExpr(callee)) => callee
+            .path()
+            .and_then(|path| path.segment())
+            .and_then(|segment| segment.name_ref())
+            .is_some_and(|name| name.text() == "Err"),
+        _ => false,
+    };
+    if !callee_is_err {
+        return false;
+    }
+    // Its single argument is the variant construction itself; a conversion
+    // or other trailing operation may map variants together.
+    let mut arguments = call.arg_list().into_iter().flat_map(|list| list.args());
+    let (Some(argument), None) = (arguments.next(), arguments.next()) else {
+        return false;
+    };
+    let constructor = match &argument {
+        ast::Expr::PathExpr(path) => Some(path.syntax().text().to_string()),
+        ast::Expr::CallExpr(inner) => match inner.expr() {
+            Some(ast::Expr::PathExpr(path)) => Some(path.syntax().text().to_string()),
+            _ => None,
+        },
+        ast::Expr::RecordExpr(record) => record.path().map(|path| path.syntax().text().to_string()),
+        _ => None,
+    };
+    let Some(constructor) = constructor else {
+        return false;
+    };
+    let text = call.syntax().text().to_string();
+    spells_result_err(&text)
+        && exact_error_variant(&text).is_some_and(|variant| {
+            variant == constructor.split_whitespace().collect::<String>()
+                && probe
+                    .expression
+                    .trim()
+                    .strip_prefix(variant.as_str())
+                    .is_some_and(|rest| {
+                        !rest.starts_with(|ch: char| ch.is_alphanumeric() || ch == '_')
+                    })
+        })
 }
 
 fn nearest_return(owner_fn: Option<&FunctionSummary>, probe_line: usize) -> Option<LocalTextFact> {
@@ -2382,23 +2928,70 @@ enum FlowEffectKind {
 }
 
 impl FlowEffectKind {
-    /// Classify the normalized expression once. The order is intentional:
-    /// logging wins over configuration, persistence, event, and state-write
-    /// signals, matching the former `FlowSinkKind` selection precedence.
+    /// First matching group wins when an expression names several effects.
+    const RULES: &[(Self, &[&str])] = &[
+        (
+            Self::Log,
+            &[
+                "log::",
+                "tracing::",
+                "println!(",
+                "eprintln!(",
+                "trace!(",
+                "debug!(",
+                "info!(",
+                "warn!(",
+                "error!(",
+            ],
+        ),
+        (
+            Self::Config,
+            &[
+                "config.",
+                "settings.",
+                ".set_config(",
+                ".configure(",
+                ".set_option(",
+                ".set_default(",
+                ".set_var(",
+            ],
+        ),
+        (
+            Self::Persistence,
+            &[".save(", ".persist(", ".store(", ".commit(", ".upsert("],
+        ),
+        (
+            Self::Event,
+            &[
+                ".publish(",
+                ".emit(",
+                ".send(",
+                ".dispatch(",
+                ".notify(",
+                ".enqueue(",
+            ],
+        ),
+        (
+            Self::StateWrite,
+            &[
+                ".write(",
+                ".insert(",
+                ".push(",
+                ".remove(",
+                ".delete(",
+                ".increment(",
+                ".replace(",
+                ".clear(",
+                ".extend(",
+            ],
+        ),
+    ];
+
     fn from_text(text: &str) -> Option<Self> {
-        if looks_like_log_effect(text) {
-            Some(Self::Log)
-        } else if looks_like_config_effect(text) {
-            Some(Self::Config)
-        } else if looks_like_persistence_effect(text) {
-            Some(Self::Persistence)
-        } else if looks_like_event_call_effect(text) {
-            Some(Self::Event)
-        } else if looks_like_state_write_effect(text) {
-            Some(Self::StateWrite)
-        } else {
-            None
-        }
+        Self::RULES
+            .iter()
+            .find(|(_, needles)| needles.iter().any(|needle| text.contains(needle)))
+            .map(|(kind, _)| *kind)
     }
 
     fn sink_kind(self) -> FlowSinkKind {
@@ -2417,71 +3010,6 @@ fn effect_sink_kind(text: &str) -> FlowSinkKind {
     FlowEffectKind::from_text(&normalized)
         .map(FlowEffectKind::sink_kind)
         .unwrap_or(FlowSinkKind::CallEffect)
-}
-
-fn looks_like_event_call_effect(text: &str) -> bool {
-    [
-        ".publish(",
-        ".emit(",
-        ".send(",
-        ".dispatch(",
-        ".notify(",
-        ".enqueue(",
-    ]
-    .iter()
-    .any(|needle| text.contains(needle))
-}
-
-fn looks_like_state_write_effect(text: &str) -> bool {
-    [
-        ".write(",
-        ".insert(",
-        ".push(",
-        ".remove(",
-        ".delete(",
-        ".increment(",
-        ".replace(",
-        ".clear(",
-        ".extend(",
-    ]
-    .iter()
-    .any(|needle| text.contains(needle))
-}
-
-fn looks_like_persistence_effect(text: &str) -> bool {
-    [".save(", ".persist(", ".store(", ".commit(", ".upsert("]
-        .iter()
-        .any(|needle| text.contains(needle))
-}
-
-fn looks_like_log_effect(text: &str) -> bool {
-    text.contains("log::")
-        || text.contains("tracing::")
-        || [
-            "println!(",
-            "eprintln!(",
-            "trace!(",
-            "debug!(",
-            "info!(",
-            "warn!(",
-            "error!(",
-        ]
-        .iter()
-        .any(|needle| text.contains(needle))
-}
-
-fn looks_like_config_effect(text: &str) -> bool {
-    text.contains("config.")
-        || text.contains("settings.")
-        || [
-            ".set_config(",
-            ".configure(",
-            ".set_option(",
-            ".set_default(",
-            ".set_var(",
-        ]
-        .iter()
-        .any(|needle| text.contains(needle))
 }
 
 /// The error-variant sink of an ErrorPath probe. A statement-level

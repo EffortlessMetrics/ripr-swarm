@@ -1898,6 +1898,25 @@ impl HiddenImpls {
     ///
     /// Every other source answers as in [`Self::may_define`].
     fn may_define_method(&self, self_type: &str, name: &str, owner_trait: &str) -> bool {
+        self.may_define_method_sources(self_type, name, owner_trait, true)
+    }
+
+    /// The unindexed part of [`Self::may_define_method`]. Written methods in
+    /// blanket impls and trait defaults are omitted: a caller resolving one
+    /// indexed method already reads those rows itself and fails closed on the
+    /// receiver evidence they carry. Derives, macro expansions, macro-written
+    /// blanket items and unreadable source remain invisible to that read.
+    fn may_define_unindexed_method(&self, self_type: &str, name: &str, owner_trait: &str) -> bool {
+        self.may_define_method_sources(self_type, name, owner_trait, false)
+    }
+
+    fn may_define_method_sources(
+        &self,
+        self_type: &str,
+        name: &str,
+        owner_trait: &str,
+        include_indexed_blanket_sources: bool,
+    ) -> bool {
         // A trait name stands for the owner's trait only when no other
         // workspace trait shares it: `other::Measure` records `Measure` too.
         // A raw identifier (`r#Measure`) names the same trait as the plain one.
@@ -1907,7 +1926,7 @@ impl HiddenImpls {
                 && self.trait_declarations.get(&owner_trait).copied() == Some(1)
         };
         self.unreadable_source
-            || self.blanket_methods.contains(name)
+            || (include_indexed_blanket_sources && self.blanket_methods.contains(name))
             || self
                 .blanket_macro_calls
                 .iter()
@@ -1924,7 +1943,7 @@ impl HiddenImpls {
                 .derives
                 .get(self_type)
                 .is_some_and(|d| d.unreadable || d.methods.contains(name))
-            || self.blanket_default_defines(name)
+            || (include_indexed_blanket_sources && self.blanket_default_defines(name))
             || self.unresolved_macro_may_write_impl(self_type)
             || self.macro_naming_type_may_write_fn(self_type, name)
             || self
@@ -2160,6 +2179,21 @@ pub(super) fn unindexed_impl_may_take_method_call(
             owner.name.strip_prefix("r#").unwrap_or(&owner.name),
             owner_trait,
         )
+}
+
+/// Whether an unindexed source may define `name` on `self_type` when no
+/// owner-trait exemption applies. Method-resolution evidence for an indexed
+/// method uses this broader form: even a macro-written override in the same
+/// trait impl would make the indexed row the wrong method to trust.
+pub(super) fn unindexed_method_may_take_call(
+    self_type: &str,
+    name: &str,
+    index: &RustIndex,
+) -> bool {
+    index
+        .call_identity_memos
+        .hidden_impls(index)
+        .may_define_unindexed_method(self_type, name.strip_prefix("r#").unwrap_or(name), "")
 }
 
 /// Whether the workspace declares a `struct`, `enum` or `union` of this name

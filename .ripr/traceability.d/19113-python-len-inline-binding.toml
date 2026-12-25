@@ -1,0 +1,7 @@
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = ["crates/ripr/src/analysis/language/python/tests.rs::a_len_local_checks_inline_suite_bindings_behind_a_lambda"]
+code = [
+    "crates/ripr/src/analysis/language/python/boundary.rs",
+    "crates/ripr/src/analysis/language/python/term_activation.rs",
+]

@@ -26,6 +26,9 @@ mod literal_json_output;
 #[path = "owner_pin_execution/operand_callee_identity.rs"]
 mod operand_callee_identity;
 
+#[path = "owner_pin_execution/always_failing_statement.rs"]
+mod always_failing_statement;
+
 #[path = "owner_pin_execution/boundary_call_identity.rs"]
 mod boundary_call_identity;
 
@@ -46,6 +49,8 @@ mod propagated_helper_try;
 mod matches_panic;
 #[path = "owner_pin_execution/polling_helper.rs"]
 mod polling_helper;
+#[path = "owner_pin_execution/shadowed_owner_macro.rs"]
+mod shadowed_owner_macro;
 
 struct Scratch(PathBuf);
 
@@ -462,7 +467,16 @@ fn owner_pin_matched_static_and_runtime_controls() -> Result<(), String> {
                         && test["oracle_strength"] == "none"),
                 "{case}"
             );
-            if case != "no_assertion" {
+            if case == "out_of_line_cfg" {
+                // rustc strips `#[cfg(any())] #[path = ".."] mod dormant;`
+                // before it loads the file, so the asserting `dormant` test is
+                // not related and `smoke` has no assertion to disclose.
+                assert_eq!(
+                    tests.iter().map(|test| &test["name"]).collect::<Vec<_>>(),
+                    ["smoke"],
+                    "{case}: the compiled-out `dormant` test must not be related"
+                );
+            } else if case != "no_assertion" {
                 assert!(
                     finding["ripr"]["observe"]["summary"]
                         .as_str()
@@ -1345,6 +1359,12 @@ fn equality_execution_uses_statement_prefix_and_closure_invocation() -> Result<(
                 findings[0]["classification"],
                 if exposed {
                     "exposed"
+                } else if family == "predicate"
+                    && matches!(case, "earlier_return" | "async_return_then_outer_return")
+                {
+                    // #19595: a root `return` ends the run before the only
+                    // owner call, so no input is fed and infection is unknown.
+                    "infection_unknown"
                 } else {
                     "reachable_unrevealed"
                 },
@@ -1621,15 +1641,71 @@ fn drop_in_crate_admission_matches_cargo_resolution() -> Result<(), String> {
         .map_err(|error| error.to_string())?;
     let manifest = std::fs::read_to_string(fixture.join("input/Cargo.toml"))
         .map_err(|error| error.to_string())?;
-    let source = format!(
+    let imported = format!(
         "{production}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n    use pretty_assertions::assert_eq;\n    #[test]\n    fn checks() {{\n        assert_eq!(weight(4), 12);\n    }}\n}}\n"
     );
-    for (case, dependency, exposed) in [
-        ("registry", "pretty_assertions = \"1\"", true),
+    // #19683: the path-qualified spelling passes the same manifest authority.
+    // A glob import could bind the root from another file (#7641), so the
+    // owner is imported by name.
+    let qualified = format!(
+        "{production}\n#[cfg(test)]\nmod tests {{\n    use super::weight;\n    #[test]\n    fn checks() {{\n        pretty_assertions::assert_eq!(weight(4), 12);\n    }}\n}}\n"
+    );
+    let sibling = format!(
+        "{production}\n#[cfg(test)]\nmod tests {{\n    use super::weight;\n    #[test]\n    fn checks() {{\n        pretty_assertions::assert_eq!(1, 1);\n        assert_eq!(weight(4), 12);\n    }}\n}}\n"
+    );
+    // A macro body is tokens: no call list the manifest proof reads holds
+    // its qualified path, so neither a test it writes nor an assertion it
+    // expands to is admitted, whatever the manifest says.
+    let generated = format!(
+        "{production}\n#[cfg(test)]\nmod tests {{\n    use super::weight;\n    macro_rules! case {{\n        ($name:ident) => {{\n            #[test]\n            fn $name() {{\n                pretty_assertions::assert_eq!(weight(4), 12);\n            }}\n        }};\n    }}\n    case!(checks);\n}}\n"
+    );
+    let wrapped = format!(
+        "{production}\n#[cfg(test)]\nmod tests {{\n    use super::weight;\n    macro_rules! check {{\n        ($left:expr, $right:expr) => {{\n            pretty_assertions::assert_eq!($left, $right);\n        }};\n    }}\n    #[test]\n    fn checks() {{\n        check!(weight(4), 12);\n    }}\n}}\n"
+    );
+    // Another test's unverified qualified call cannot skip this test's
+    // standard assertion, so it keeps its credit.
+    let other_test = format!(
+        "{production}\n#[cfg(test)]\nmod tests {{\n    use super::weight;\n    #[test]\n    fn checks() {{\n        assert_eq!(weight(4), 12);\n    }}\n    #[test]\n    fn other() {{\n        pretty_assertions::assert_eq!(1, 1);\n    }}\n}}\n"
+    );
+    // A glob import could bring another item under the root's name, and an
+    // alias does bind it, so the registry manifest does not vouch for either.
+    let globbed = qualified.replace("use super::weight;", "use super::*;");
+    let aliased = qualified.replace(
+        "use super::weight;",
+        "use super::weight;\n    use std as pretty_assertions;",
+    );
+    // A check helper is not the test's own body: the std or imported spelling
+    // of this helper lends its pin to the test, the path spelling does not.
+    let helper_calling = |macro_path: &str| {
+        format!(
+            "{production}\n#[cfg(test)]\nmod tests {{\n    use super::weight;\n    fn check(input: i32, want: i32) {{\n        {macro_path}!(weight(input), want);\n    }}\n    #[test]\n    fn checks() {{\n        check(4, 12);\n    }}\n}}\n"
+        )
+    };
+    let helper = helper_calling("pretty_assertions::assert_eq");
+    let std_helper = helper_calling("assert_eq");
+    let registry = "pretty_assertions = \"1\"";
+    let renamed = "pretty_assertions = { package = \"fake-assertions\", path = \"../fake\" }";
+    for (case, source, dependency, exposed) in [
+        ("registry", &imported, registry, true),
+        ("renamed_package", &imported, renamed, false),
+        ("qualified_registry", &qualified, registry, true),
+        ("qualified_renamed_package", &qualified, renamed, false),
+        // An unverified qualified call anywhere in the test may expand to an
+        // early return, so the later standard assertion earns no credit.
+        ("qualified_unverified_sibling", &sibling, renamed, false),
+        ("generated_renamed_package", &generated, renamed, false),
+        ("generated_registry", &generated, registry, false),
+        ("wrapped_renamed_package", &wrapped, renamed, false),
+        ("wrapped_registry", &wrapped, registry, false),
+        ("qualified_glob_import", &globbed, registry, false),
+        ("qualified_aliased_root", &aliased, registry, false),
+        ("std_check_helper", &std_helper, registry, true),
+        ("qualified_check_helper", &helper, registry, false),
         (
-            "renamed_package",
-            "pretty_assertions = { package = \"fake-assertions\", path = \"../fake\" }",
-            false,
+            "unverified_call_in_another_test",
+            &other_test,
+            renamed,
+            true,
         ),
     ] {
         // The fake package sits outside the analyzed root, as a registry or
@@ -1648,7 +1724,7 @@ fn drop_in_crate_admission_matches_cargo_resolution() -> Result<(), String> {
             // `[workspace]` keeps an enclosing checkout from claiming it.
             &format!("{manifest}\n[workspace]\n\n[dev-dependencies]\n{dependency}\n"),
         )?;
-        write(root.join("src/lib.rs"), &source)?;
+        write(root.join("src/lib.rs"), source)?;
         write(
             fake.join("Cargo.toml"),
             "[package]\nname = \"fake-assertions\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
@@ -1676,9 +1752,10 @@ fn drop_in_crate_admission_matches_cargo_resolution() -> Result<(), String> {
             "{case}: {}",
             findings[0]["classification"]
         );
-        if exposed {
+        if exposed || dependency == registry || case == "qualified_unverified_sibling" {
             // Running the registry case needs the network; the shipped crate
-            // panics exactly when the standard macro does.
+            // panics exactly when the standard macro does. The sibling case
+            // is unproven, not wrong: this fake macro does not return early.
             continue;
         }
         // Offline: the renamed package resolves from its path.

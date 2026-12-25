@@ -129,9 +129,17 @@ never from the file that holds the comment, where no such function exists.
 On top of the workspace's and the holding file's possible macro rebindings
 (kept, conservatively), every binding site in the example itself (a
 `macro_rules!`, an import, a glob, a drop-in crate) makes the names it may
-bind ambiguous; no module of the example resolves and no drop-in crate is
-verified for it. A `std::`/`core::`-rooted `assert_eq!` anywhere in the
-example refuses.
+bind ambiguous. A bare claims payload macro can use the example's own
+`use claims::assert_ok;` or `use claims::assert_some;`, including a grouped
+import. The holding package must declare an unconditional normal or dev
+dependency on the registry package. A plain Cargo version requirement,
+version-only table, or workspace inheritance of either can establish that
+dependency. The holding package's edition determines whether Cargo accepts
+legacy underscored dependency tables. A hyphenated dev table takes precedence
+when both spellings appear. A malformed requirement, renamed/path dependency, shadowed
+crate or macro, and an import confined to the holding file supply no such
+proof. Other drop-in imports retain their binding refusal. A
+`std::`/`core::`-rooted `assert_eq!` anywhere in the example refuses.
 
 ### Rule 3: the example reaches the owner through the crate name
 
@@ -166,6 +174,26 @@ package (`[lib] name`, else the package name with `-` read as `_`):
 The same binding is required to credit a direct call in the related-test set
 (#14935). A matching function name in an unresolved path supplies no reach
 evidence, even when the example documents that function directly.
+A top-level, unattributed `let` whose initializer is a verified claims
+payload macro on the bare owner call supplies direct reach (#17673).
+A separate exact comparison of the payload may then pin the return under
+RIPR-SPEC-0197. Merely extracting the payload does not discriminate it.
+An earlier return or diverging root statement keeps a later macro from
+supplying reach. An operand that can exit the example, an invocation in
+an uncalled closure, an inert token argument, and a different macro with
+the same final name supply no reach through this rule.
+
+The same resolution supplies input rows (#19478). A call that reaches the
+owner under this rule, `halver::half(4)` or a bare `half(4)` bound by `use
+halver::half;`, is an owner call row for the activation and boundary
+readings, as the same call in an integration test is. The example's name
+scopes come from its own source, and `crate::`, a bare call with no `use`,
+another crate's name and a `mod` of the library's name in the example supply
+no row. The library's import names come from the manifest snapshot that
+admitted the example, so a committed-history run reads the committed
+`[lib] name`, not the checkout's. An argument is folded only from the
+example's own source: a same-named constant in the file that holds the comment
+is never read, and an argument the example does not settle stays unresolved.
 
 ### Decisions
 
@@ -318,6 +346,7 @@ still register.
 
 - `crates/ripr/src/analysis/facts/doctests/tests.rs`: rule 1 and the enclosing cfg gates (#12453).
 - `crates/ripr/tests/doctest_owner_pins.rs`: rules 2 and 3, examples 1 to 6.
+- `crates/ripr/tests/doctest_owner_rows.rs`: rule 3 input rows (#19478).
 - `crates/ripr/src/analysis/classify/related_tests/doctest_method/tests.rs`
   and `fixtures/rust_method_own_doctest`,
   `fixtures/rust_method_doctest_local_type`: the inherent-method reach
