@@ -26,6 +26,7 @@
 
 use super::*;
 use crate::analysis::syntax::node_has_macro_escape;
+use crate::analysis::syntax::run_memo::{Product, memoize};
 use ra_ap_syntax::ast::HasArgList;
 
 /// A helper parameter the helper body invokes directly (`f()`).
@@ -358,53 +359,101 @@ fn shared_borrow_type_forbidden(path: &ast::PathType) -> bool {
         })
 }
 
-/// `static` item names visible to the free function on `fn_line` named
-/// `fn_name`. `None` when the source does not parse or holds no such function.
-pub(crate) fn visible_module_static_names(
-    source: &str,
-    fn_line: usize,
-    fn_name: &str,
-) -> Option<std::collections::BTreeSet<String>> {
+/// One function of a file and the module-level `static` names it can see.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FnVisibleStatics {
+    name: String,
+    start_line: usize,
+    end_line: usize,
+    /// Shared by every function of one module.
+    statics: Arc<BTreeSet<String>>,
+}
+
+/// The module-level `static` names each function of one file can see, read
+/// from one parse. A file's tests ask about its helpers one test at a time,
+/// and each question used to parse the whole file again (#19968).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ModuleStaticsByFn {
+    functions: Arc<Vec<FnVisibleStatics>>,
+}
+
+impl ModuleStaticsByFn {
+    /// `static` item names visible to the free function on `fn_line` named
+    /// `fn_name`. `None` when the file holds no such function, or more than
+    /// one.
+    pub(crate) fn visible_to(&self, fn_line: usize, fn_name: &str) -> Option<&BTreeSet<String>> {
+        let mut functions = self.functions.iter().filter(|function| {
+            function.name == fn_name
+                && function.start_line <= fn_line
+                && fn_line <= function.end_line
+        });
+        let function = functions.next()?;
+        functions
+            .next()
+            .is_none()
+            .then_some(function.statics.as_ref())
+    }
+}
+
+/// [`ModuleStaticsByFn`] of `source`. `None` when it does not parse.
+pub(crate) fn module_statics_by_fn(source: &str) -> Option<ModuleStaticsByFn> {
+    memoize(Product::ModuleStaticsByFn, 0, source, || {
+        module_statics_by_fn_uncached(source)
+    })
+}
+
+fn module_statics_by_fn_uncached(source: &str) -> Option<ModuleStaticsByFn> {
     let parse = parse_clean_source_file(source)?;
     let tree = parse.tree();
     let line_index = LineIndex::new(source);
-    let mut functions = tree.syntax().descendants().filter_map(|node| {
-        let function = ast::Fn::cast(node)?;
-        let named = function.name().is_some_and(|ident| ident.text() == fn_name);
-        if !named {
-            return None;
-        }
-        let range = function.syntax().text_range();
-        let start_line = line_index.line(range.start());
-        let end_line = line_index.line(range.end());
-        (start_line <= fn_line && fn_line <= end_line).then_some(function)
-    });
-    let function = functions.next()?;
-    if functions.next().is_some() {
-        return None;
-    }
-    let mut statics = std::collections::BTreeSet::new();
-    let mut record_static = |item: ast::Item| {
-        if let ast::Item::Static(item) = item
-            && let Some(name) = item.name()
-        {
-            statics.insert(name.text().trim_start_matches("r#").to_string());
-        }
+    let module_items = |node: &ra_ap_syntax::SyntaxNode| {
+        ast::Module::cast(node.clone()).and_then(|module| module.item_list())
     };
-    for ancestor in function.syntax().ancestors() {
-        if let Some(module) = ast::Module::cast(ancestor.clone())
-            && let Some(list) = module.item_list()
-        {
-            for item in list.items() {
-                record_static(item);
+    let mut functions = Vec::new();
+    // The statics in scope at the walk's position: the file's own, then those
+    // of each inline module around it, outer to inner.
+    let mut visible = vec![Arc::new(
+        static_names(tree.items()).collect::<BTreeSet<_>>(),
+    )];
+    for event in tree.syntax().preorder() {
+        match event {
+            ra_ap_syntax::WalkEvent::Enter(node) => {
+                if let Some(list) = module_items(&node) {
+                    let mut names = visible.last().map(|names| (**names).clone())?;
+                    names.extend(static_names(list.items()));
+                    visible.push(Arc::new(names));
+                } else if let Some(function) = ast::Fn::cast(node)
+                    && let Some(name) = function.name()
+                {
+                    let range = function.syntax().text_range();
+                    functions.push(FnVisibleStatics {
+                        name: name.text().to_string(),
+                        start_line: line_index.line(range.start()),
+                        end_line: line_index.line(range.end()),
+                        statics: Arc::clone(visible.last()?),
+                    });
+                }
             }
-        } else if let Some(file) = ast::SourceFile::cast(ancestor) {
-            for item in file.items() {
-                record_static(item);
+            ra_ap_syntax::WalkEvent::Leave(node) => {
+                if module_items(&node).is_some() {
+                    visible.pop();
+                }
             }
         }
     }
-    Some(statics)
+    Some(ModuleStaticsByFn {
+        functions: Arc::new(functions),
+    })
+}
+
+/// The names the `static` items among `items` declare.
+fn static_names(items: impl Iterator<Item = ast::Item>) -> impl Iterator<Item = String> {
+    items.filter_map(|item| match item {
+        ast::Item::Static(item) => item
+            .name()
+            .map(|name| name.text().trim_start_matches("r#").to_string()),
+        _ => None,
+    })
 }
 
 /// Whether the free function in `function_text` never names its parameter at
