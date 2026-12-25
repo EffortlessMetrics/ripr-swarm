@@ -11996,6 +11996,7 @@ fn classify_resolved_owner_once(
         &probe_shape.family,
         line_text,
         old_line_text,
+        context.single_owner_replacement,
         owner,
         related_candidates,
     ));

@@ -9,58 +9,15 @@
 //! JSX, the query fails on one side of the diff, so the assertion pins the
 //! changed text exactly.
 //!
-//! The credit is deliberately narrow and fail-closed:
-//!
-//! - the change is a returned value of a component owner (`OwnerKind::Component`), and the test
-//!   renders the owner as a JSX element (`<Owner .../>`, no alias);
-//! - the query is a single-element throwing query (`getBy*`, or an awaited `findBy*`) on
-//!   Testing Library's `screen`, or one destructured from `render(...)`;
-//!   `queryBy*` returns `null` and its meaning depends on a negation the
-//!   assertion record does not carry, and `getAllBy*` counts, so neither is
-//!   credited;
-//! - the query text is a plain string literal: `ByText` with no options, or
-//!   `ByRole` with exactly `{ name: <literal> }`. A regex, a function
-//!   matcher or `{ exact: false }` matches more than one text;
-//! - the literal is rendered text of the changed line (a quoted literal that
-//!   is not an attribute value, or a JSX text child) whose count differs
-//!   between the old and the new line (absent on one side), and it appears nowhere else in the
-//!   owner source; the test body names it on no JSX line and quotes it exactly only inside
-//!   `expect(` lines. A literal for
-//!   another arm (`"3"` while the edit moves the
-//!   `"9+"` arm) is not credited;
-//! - the edit changes rendered text only: both lines are readable, they are
-//!   the same once every rendered text is blanked, and every occurrence of the
-//!   literal on each line is rendered text, never an attribute value such as
-//!   `aria-label="Save"`, which names a `ByRole` element without rendering
-//!   text;
-//! - nothing but the owner can render text into the queried document: every
-//!   `render(`/`rerender(` call in the test body renders one JSX tree made of
-//!   the owner element (props only string, number, boolean or `null`
-//!   literals, never decoded) and attribute-free lowercase DOM wrappers with no
-//!   text or expression children; any other render-like call in the body
-//!   (`renderWithProviders(`, a `wrapper` option) and any render outside the
-//!   file's test bodies (a setup hook, a helper) withholds the credit;
-//! - nothing in the test can rewrite the page: every statement up to the
-//!   assertion only renders, reads or declares (`rtl_screen_query_page.rs`);
-//! - every rendered owner element's literal props decide the conditional
-//!   on the changed line: the literal's arm is selected on the side that
-//!   renders it, and a plain literal is selected on the other side (see
-//!   `rtl_screen_query_arm.rs`). Another arm that is a constant, arithmetic
-//!   or a helper call can render the same text while the props skip the
-//!   changed arm;
-//! - the owner source opens no JSX element of another component (`<Legend />`,
-//!   `<motion.div>`): a child can render the literal while the test's props
-//!   skip the changed arm;
-//! - the assertion runs unconditionally, the changed line is the owner's
-//!   only `return`, no owner element joins text from several pieces
-//!   (`<span>9{"+"}</span>`), and no `aria-labelledby` names a `ByRole`
-//!   element (CodeRabbit on #18729; RIPR-SPEC-0243 rule 7a).
-//!
-//! `toHaveTextContent` alone, a regex query and every other shape keep their
+//! The credit is fail-closed. RIPR-SPEC-0243 rule 7a lists its conditions:
+//! one literal query, a render of nothing but the owner, literal props that
+//! select the changed arm (`rtl_screen_query_arm.rs`), nothing in the test
+//! that can rewrite the page (`rtl_screen_query_page.rs`), and no other
+//! source for the text or accessible name. Every other shape keeps its
 //! existing reading.
 
 use super::*;
-use oxc_ast::ast::{JSXChild, Program};
+use oxc_ast::ast::{Expression, JSXAttributeItem, JSXAttributeName, JSXChild, JSXElement, Program};
 use oxc_ast_visit::Visit;
 
 /// Single-element queries that throw (`getBy*`) or reject (`findBy*`) when no
@@ -73,10 +30,16 @@ pub(crate) fn ts_rtl_screen_query_facts(
     probe_family: &ProbeFamily,
     line_text: &str,
     old_line_text: Option<&str>,
+    lone_replacement: bool,
     owner: &TypeScriptOwner,
     candidates: &[TypeScriptRelatedCandidate<'_>],
 ) -> PinFacts {
     let mut facts = PinFacts::default();
+    // Arm selection reads the new owner source for both sides. An edit that
+    // also drops `n = 9` rendered another arm before (Devin on #18729).
+    if !lone_replacement {
+        return facts;
+    }
     let Some(old_line_text) = old_line_text else {
         return facts;
     };
@@ -102,17 +65,13 @@ pub(crate) fn ts_rtl_screen_query_facts(
     }
     // Testing Library joins an element's own text nodes, so text split
     // across pieces (`<span>9{"+"}</span>`) renders the literal without
-    // spelling it (CodeRabbit on #18729).
-    if owner_text_is_fragmented(owner_source) {
+    // spelling it (CodeRabbit on #18729). Another `return`
+    // (`if (FLAG) return <b>{"9" + "+"}</b>;`) can render the literal while
+    // the changed line never runs (sweep on #18729).
+    if owner_text_is_fragmented(owner_source) || !returns_once(owner_source) {
         return facts;
     }
-    // Another `return` (`if (FLAG) return <b>{"9" + "+"}</b>;`) can render
-    // the literal while the changed line never runs (sweep on #18729).
-    if !returns_once(owner_source) {
-        return facts;
-    }
-    // An unreadable literal on either line leaves its texts unknown, and an
-    // edit that changes more than rendered text (an added attribute or
+    // An edit that changes more than rendered text (an added attribute or
     // expression) can supply the literal some other way.
     let (Some(old_scan), Some(new_scan)) = (scan_line(old_line_text), scan_line(line_text)) else {
         return facts;
@@ -120,7 +79,7 @@ pub(crate) fn ts_rtl_screen_query_facts(
     if old_scan.skeleton != new_scan.skeleton {
         return facts;
     }
-    let (old_texts, new_texts) = (old_scan.texts, new_scan.texts);
+    let (old_texts, new_texts) = (&old_scan.texts, &new_scan.texts);
     for candidate in candidates
         .iter()
         .filter(|candidate| candidate.relation.uses_oracle())
@@ -135,23 +94,21 @@ pub(crate) fn ts_rtl_screen_query_facts(
         let Some(owner_props) = owner_render_props(&test.body_text, &owner.name) else {
             continue;
         };
-        let screen_imported = test.imports_in_file.iter().any(|import| {
-            is_testing_library_source(&import.source)
-                && !import.namespace
-                && import.local == "screen"
-                && import.imported.as_deref() == Some("screen")
-        });
+        let imported = |name: &str| {
+            test.imports_in_file.iter().any(|import| {
+                is_testing_library_source(&import.source)
+                    && !import.namespace
+                    && import.local == name
+                    && import.imported.as_deref() == Some(name)
+            })
+        };
         // Every render in the body must be Testing Library's own: a
         // project `render` (`../test-utils`) can wrap the tree in providers
         // that put the queried text on screen (Graphite on #18729).
-        let render_imported = test.imports_in_file.iter().any(|import| {
-            is_testing_library_source(&import.source)
-                && !import.namespace
-                && import.local == "render"
-                && import.imported.as_deref() == Some("render")
-        }) && (!test.body_text.contains("rerender(")
-            || destructured_from_render(&test.body_text, "rerender"));
-        if !render_imported {
+        if !imported("render")
+            || test.body_text.contains("rerender(")
+                && !destructured_from_render(&test.body_text, "rerender")
+        {
             continue;
         }
         for assertion in &test.assertions {
@@ -165,7 +122,7 @@ pub(crate) fn ts_rtl_screen_query_facts(
                 // A rebinding of `screen` or `render` anywhere in the file
                 // (comments and strings aside) already set
                 // `screen_query_unsafe_in_file`.
-                QueryReceiver::Screen => screen_imported,
+                QueryReceiver::Screen => imported("screen"),
                 // `only_renders_before` refuses a reassigned query.
                 QueryReceiver::Bare => destructured_from_render(&test.body_text, query.name),
             };
@@ -186,8 +143,8 @@ pub(crate) fn ts_rtl_screen_query_facts(
             if !page::only_renders_before(test, assertion.line) {
                 continue;
             }
-            let old_count = count_of(&old_texts, &query.text);
-            let new_count = count_of(&new_texts, &query.text);
+            let old_count = count_of(old_texts, &query.text);
+            let new_count = count_of(new_texts, &query.text);
             // The literal must be wholly added or wholly removed: a line that
             // still renders it after the edit (two arms losing one copy) can
             // render it on both sides for the props the test passes.
@@ -223,11 +180,20 @@ pub(crate) fn ts_rtl_screen_query_facts(
             // helper call) can render the literal while the test's props
             // skip the changed arm: every rendered owner must select the
             // literal's arm on one side and a plain literal on the other.
-            let (present, absent) = if old_count == 1 {
-                (old_line_text, line_text)
+            let (present, absent, scan) = if old_count == 1 {
+                (old_line_text, line_text, &old_scan)
             } else {
-                (line_text, old_line_text)
+                (line_text, old_line_text, &new_scan)
             };
+            // Unless the changed text is the whole name of an element with the
+            // queried role, other elements can supply the name on both sides
+            // (`<span>Save</span><span>now</span>`; Devin on #18729).
+            if let Some(role) = &query.role
+                && !std::iter::zip(&scan.texts, &scan.roles)
+                    .any(|(text, named)| *text == query.text && *named == Some(role))
+            {
+                continue;
+            }
             if old_count.max(new_count) != 1
                 || !arm::literal_arm_selected(
                     present,
@@ -261,8 +227,9 @@ pub(crate) fn ts_component_text_recommendation(
     if !returned.starts_with('<') {
         return None;
     }
-    let new_texts = rendered_texts(line_text).unwrap_or_default();
-    let old_texts = old_line_text.and_then(rendered_texts).unwrap_or_default();
+    let texts = |line: &str| scan_line(line).unwrap_or_default().texts;
+    let new_texts = texts(line_text);
+    let old_texts = old_line_text.map(texts).unwrap_or_default();
     // Name a text the edit adds and renders once: a removed text is not on
     // screen after the edit, and `getByText` throws on two matches
     // (CodeRabbit on #18729). Anything else gets the generic advice.
@@ -304,7 +271,6 @@ fn test_supplies_text(body: &str, text: &str) -> bool {
 /// `use_char` (`screen.getBy..`, `render(`); a declaration, parameter or
 /// destructuring of the name shadows the import.
 fn rebound_in_body(body: &str, name: &str, use_char: char) -> bool {
-    let is_ident = |ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$';
     body.match_indices(name).any(|(idx, _)| {
         let before = body[..idx].chars().next_back();
         let after = body[idx + name.len()..].chars().next();
@@ -367,7 +333,6 @@ impl<'a> Visit<'a> for InertSpans {
 
 /// How often `text` holds `name` as a whole identifier.
 fn word_count(text: &str, name: &str) -> usize {
-    let is_ident = |ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$';
     text.match_indices(name)
         .filter(|(idx, _)| {
             !text[..*idx].chars().next_back().is_some_and(is_ident)
@@ -457,7 +422,6 @@ fn mocks_rendering_module(source: &str) -> bool {
 /// `screen.getByText ||= f`): every read still goes through `name.`, but
 /// the query no longer is Testing Library's.
 fn member_written(code: &str, name: &str) -> bool {
-    let is_ident = |ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$';
     let pattern = format!("{name}.");
     code.match_indices(pattern.as_str()).any(|(idx, _)| {
         if code[..idx]
@@ -504,6 +468,8 @@ enum QueryReceiver {
 struct ScreenQuery<'a> {
     receiver: QueryReceiver,
     name: &'a str,
+    /// The role a `ByRole` query names.
+    role: Option<String>,
     text: String,
 }
 
@@ -523,9 +489,7 @@ fn parse_screen_query(observed: &str) -> Option<ScreenQuery<'_>> {
         Some(after) => (QueryReceiver::Screen, after),
         None => (QueryReceiver::Bare, rest),
     };
-    let name_end = rest
-        .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_' || ch == '$'))
-        .unwrap_or(rest.len());
+    let name_end = rest.find(|ch: char| !is_ident(ch)).unwrap_or(rest.len());
     let name = &rest[..name_end];
     let is_text = THROWING_TEXT_QUERIES.contains(&name);
     let is_role = THROWING_ROLE_QUERIES.contains(&name);
@@ -540,8 +504,8 @@ fn parse_screen_query(observed: &str) -> Option<ScreenQuery<'_>> {
     let args_and_tail = rest[name_end..].strip_prefix('(')?;
     let (first, after_first) = string_literal_prefix(args_and_tail.trim_start())?;
     let after_first = after_first.trim_start();
-    let (text, tail) = if is_text {
-        (first, after_first.strip_prefix(')')?)
+    let (role, text, tail) = if is_text {
+        (None, first, after_first.strip_prefix(')')?)
     } else {
         // `getByRole(<role>, { name: <literal> })`, nothing else.
         let options = after_first.strip_prefix(',')?.trim_start();
@@ -553,7 +517,8 @@ fn parse_screen_query(observed: &str) -> Option<ScreenQuery<'_>> {
         let after_name = after_name.strip_prefix(',').unwrap_or(after_name);
         let after_name = after_name.trim_start().strip_prefix('}')?.trim_start();
         let after_name = after_name.strip_prefix(',').unwrap_or(after_name);
-        (name_text, after_name.trim_start().strip_prefix(')')?)
+        let tail = after_name.trim_start().strip_prefix(')')?;
+        (Some(first), name_text, tail)
     };
     if text.trim().is_empty() || text != collapse_whitespace(&text) {
         return None;
@@ -562,15 +527,13 @@ fn parse_screen_query(observed: &str) -> Option<ScreenQuery<'_>> {
     // element (`.closest(...)`) observes something else.
     let tail = tail.trim();
     let tail_ok = tail.is_empty()
-        || tail.strip_prefix('.').is_some_and(|member| {
-            !member.is_empty()
-                && member
-                    .chars()
-                    .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$')
-        });
+        || tail
+            .strip_prefix('.')
+            .is_some_and(|member| !member.is_empty() && member.chars().all(is_ident));
     tail_ok.then_some(ScreenQuery {
         receiver,
         name,
+        role,
         text,
     })
 }
@@ -589,6 +552,10 @@ fn string_literal_prefix(text: &str) -> Option<(String, &str)> {
         return None;
     }
     Some((value.to_string(), &body[end + 1..]))
+}
+
+fn is_ident(ch: char) -> bool {
+    ch.is_ascii_alphanumeric() || ch == '_' || ch == '$'
 }
 
 fn collapse_whitespace(text: &str) -> String {
@@ -610,92 +577,153 @@ fn destructured_from_render(body: &str, query: &str) -> bool {
     })
 }
 
-/// The texts a JSX line can render: quoted string literals that are not an
-/// attribute value (`className="x"`), and JSX text children (`>9+<`), each
-/// trimmed and whitespace-collapsed as Testing Library's default normalizer
-/// does. `None` when a literal on the line is unreadable (an escape, a
-/// template substitution, an unpaired quote such as `Don't` in JSX text):
-/// the line's texts are then unknown, not empty.
-fn rendered_texts(line: &str) -> Option<Vec<String>> {
-    scan_line(line).map(|scan| scan.texts)
-}
-
 /// A JSX line's rendered texts and its skeleton: the line with each
 /// rendered text replaced by a placeholder, so two lines that differ only in
 /// the text they render have equal skeletons.
+#[derive(Default)]
 struct LineScan {
     texts: Vec<String>,
+    /// For each text, the role of the element whose whole name it is.
+    roles: Vec<Option<&'static str>>,
     skeleton: String,
 }
 
+/// Reads a self-contained statement line: JSX text children and the string
+/// literals a child container can render, never a condition's operand or an
+/// attribute value. Each text is whitespace-collapsed as Testing Library's
+/// default normalizer does. `None` when the line does not parse alone or
+/// holds a text that is not its spelling (an escape, a template
+/// substitution, a quote such as `Don't` in JSX text): the texts are then
+/// unknown, not empty.
 fn scan_line(line: &str) -> Option<LineScan> {
-    const PLACEHOLDER: char = '\u{1}';
-    let mut texts = Vec::new();
-    let mut skeleton = String::with_capacity(line.len());
-    let bytes = line.as_bytes();
-    let mut idx = 0;
-    // Inside an opening or closing tag (`<span data-x={"9+"}>`), with the
-    // brace depth of attribute expressions: no literal there is rendered.
-    let mut in_tag = false;
-    let mut tag_braces = 0usize;
-    while idx < bytes.len() {
-        let ch = bytes[idx];
-        if !in_tag
-            && ch == b'<'
-            && bytes
-                .get(idx + 1)
-                .is_some_and(|next| next.is_ascii_alphabetic() || *next == b'/')
-        {
-            in_tag = true;
-            tag_braces = 0;
-        } else if in_tag {
-            match ch {
-                b'{' => tag_braces += 1,
-                b'}' => tag_braces = tag_braces.saturating_sub(1),
-                b'>' if tag_braces == 0 => in_tag = false,
-                _ => {}
-            }
-        }
-        if matches!(ch, b'"' | b'\'' | b'`') {
-            let (value, rest) = string_literal_prefix(&line[idx..])?;
-            let end = line.len() - rest.len();
-            let attribute = in_tag || line[..idx].trim_end().ends_with('=');
-            let value = collapse_whitespace(&value);
-            if attribute || value.is_empty() {
-                skeleton.push_str(&line[idx..end]);
-            } else {
-                texts.push(value);
-                skeleton.push(PLACEHOLDER);
-            }
-            idx = end;
+    const PREFIX: &str = "()=>{";
+    let allocator = Allocator::default();
+    let source = format!("{PREFIX}{line}\n}}");
+    let parsed = Parser::new(&allocator, &source, SourceType::tsx()).parse();
+    let mut found = RenderedTexts::default();
+    found.visit_program(&parsed.program);
+    if !parsed.errors.is_empty() || found.unreadable {
+        return None;
+    }
+    let mut scan = LineScan::default();
+    let mut from = PREFIX.len();
+    for (span, role) in found.spans {
+        let (start, end) = (span.start as usize, span.end as usize);
+        let text = collapse_whitespace(source[start..end].trim_matches(['"', '\'', '`']));
+        if text.is_empty() {
             continue;
         }
-        if ch == b'>'
-            && let Some(close) = line[idx + 1..].find(['<', '{'])
-        {
-            let segment = collapse_whitespace(&line[idx + 1..idx + 1 + close]);
-            if !segment.is_empty()
-                && !segment.contains(['"', '\'', '`', '}', ';', '(', ')', '?', ':', '='])
-            {
-                texts.push(segment);
-                skeleton.push('>');
-                skeleton.push(PLACEHOLDER);
-                idx += 1 + close;
-                continue;
+        if text.contains(['\\', '"', '\'', '`']) {
+            return None;
+        }
+        scan.skeleton.push_str(&source[from..start]);
+        scan.skeleton.push('\u{1}');
+        from = end;
+        scan.texts.push(text);
+        scan.roles.push(role);
+    }
+    scan.skeleton.push_str(&source[from..]);
+    Some(scan)
+}
+
+#[derive(Default)]
+struct RenderedTexts {
+    spans: Vec<(oxc_span::Span, Option<&'static str>)>,
+    /// The enclosing element's role, and whether any enclosing element can
+    /// hide or rename its content.
+    role: Option<&'static str>,
+    opaque: bool,
+    unreadable: bool,
+}
+
+impl RenderedTexts {
+    fn push(&mut self, span: oxc_span::Span) {
+        self.spans.push((span, self.role.filter(|_| !self.opaque)));
+    }
+
+    /// The literals `value` can evaluate to as a JSX child.
+    fn leaves(&mut self, value: &Expression<'_>) {
+        match value {
+            Expression::ParenthesizedExpression(inner) => self.leaves(&inner.expression),
+            Expression::ConditionalExpression(arms) => {
+                self.leaves(&arms.consequent);
+                self.leaves(&arms.alternate);
+            }
+            Expression::LogicalExpression(and) if and.operator.is_and() => self.leaves(&and.right),
+            Expression::StringLiteral(text) => self.push(text.span),
+            Expression::TemplateLiteral(text) if text.expressions.is_empty() => {
+                self.push(text.span);
+            }
+            Expression::TemplateLiteral(_) => self.unreadable = true,
+            Expression::JSXElement(element) => self.visit_jsx_element(element),
+            Expression::JSXFragment(fragment) => self.visit_jsx_fragment(fragment),
+            _ => {}
+        }
+    }
+}
+
+impl<'a> Visit<'a> for RenderedTexts {
+    fn visit_jsx_element(&mut self, element: &JSXElement<'a>) {
+        let (role, opaque) = (self.role, self.opaque);
+        let opening = &element.opening_element;
+        let has = |name: &str| opening.attributes.iter().any(|item| named(item, &[name]));
+        let tag = opening.name.to_string();
+        self.role = match tag.as_str() {
+            "button" => Some("button"),
+            "a" if has("href") => Some("link"),
+            "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => Some("heading"),
+            _ => role,
+        };
+        const PLAIN: [&str; 6] = ["className", "type", "href", "key", "disabled", "onClick"];
+        const CONTAINERS: [&str; 15] = [
+            "div", "span", "p", "section", "article", "main", "header", "footer", "nav", "form",
+            "ul", "ol", "li", "strong", "em",
+        ];
+        self.opaque |= self.role == role && !CONTAINERS.contains(&tag.as_str())
+            || !opening.attributes.iter().all(|item| named(item, &PLAIN));
+        self.visit_jsx_children(&element.children);
+        (self.role, self.opaque) = (role, opaque);
+    }
+
+    fn visit_jsx_children(&mut self, children: &oxc_allocator::Vec<'a, JSXChild<'a>>) {
+        // An element that holds nothing (an icon) adds nothing to the name.
+        let names = |child: &&JSXChild<'a>| match child {
+            JSXChild::Text(text) => !text.value.trim().is_empty(),
+            JSXChild::Element(element) => {
+                !element.children.is_empty()
+                    || !(element.opening_element.attributes.iter())
+                        .all(|item| named(item, &["aria-hidden", "className"]))
+            }
+            _ => true,
+        };
+        if children.iter().filter(names).count() > 1 {
+            self.role = None;
+        }
+        for child in children {
+            match child {
+                JSXChild::Text(text) => self.push(text.span),
+                JSXChild::Element(element) => self.visit_jsx_element(element),
+                JSXChild::Fragment(fragment) => self.visit_jsx_fragment(fragment),
+                JSXChild::ExpressionContainer(held) => {
+                    if let Some(value) = held.expression.as_expression() {
+                        self.leaves(value);
+                    }
+                }
+                JSXChild::Spread(_) => self.unreadable = true,
             }
         }
-        // Copy one whole character so a multi-byte character never splits.
-        let width = line[idx..].chars().next().map_or(1, char::len_utf8);
-        skeleton.push_str(&line[idx..idx + width]);
-        idx += width;
     }
-    Some(LineScan { texts, skeleton })
+}
+
+/// Whether `item` is a plain attribute with one of `names`.
+fn named(item: &JSXAttributeItem<'_>, names: &[&str]) -> bool {
+    matches!(item, JSXAttributeItem::Attribute(attribute)
+        if matches!(&attribute.name, JSXAttributeName::Identifier(name) if names.contains(&name.name.as_str())))
 }
 
 /// Each call of a render-like function in `text`: an identifier containing
 /// `render` (any case) followed by `(`, with the index of that `(`.
 fn render_like_calls(text: &str) -> Vec<(&str, usize)> {
-    let is_ident = |ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$';
     let mut calls = Vec::new();
     let mut idx = 0;
     while idx < text.len() {

@@ -12,14 +12,10 @@
 //!   string literal, or JSX with no expression or call) or nothing, so no
 //!   identifier, arithmetic or call can render the literal instead.
 //!
-//! A condition is decided only when it compares a shorthand-destructured
-//! prop the owner never reassigns, or a literal, with `===`, `!==`, `==`,
-//! `!=`, `<`, `<=`, `>`, `>=`, `!` or plain truthiness. `&&`/`||`/`??`
-//! inside a condition, a missing prop, a default value, a renamed or
-//! reassigned binding, and any other expression leave it undecided, and an
-//! undecided condition withholds the credit.
+//! RIPR-SPEC-0243 rule 7a lists the conditions this can decide. Any other
+//! condition is undecided and withholds the credit.
 
-use super::string_literal_prefix;
+use super::{is_ident, string_literal_prefix};
 use std::collections::BTreeMap;
 
 /// The literal props of one rendered owner element.
@@ -82,12 +78,10 @@ pub(super) fn literal_arm_selected(
     let Some(pos) = present.find(text) else {
         return false;
     };
-    let Some(params) = destructured_params(owner_source) else {
-        return false;
-    };
     let owner = Owner {
         source: owner_source,
-        params,
+        // Without a destructured parameter no name resolves to a prop.
+        params: destructured_params(owner_source).unwrap_or_default(),
     };
     !props.is_empty()
         && props.iter().all(|props| {
@@ -312,9 +306,7 @@ fn operand(text: &str, props: &Props, owner: &Owner<'_>) -> Option<JsValue> {
         return Some(value);
     }
     let is_ident = text.starts_with(|ch: char| ch.is_ascii_alphabetic() || ch == '_' || ch == '$')
-        && text
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$');
+        && text.chars().all(is_ident);
     if !is_ident || !owner.params.contains(&text) || reassigned(owner.source, text) {
         return None;
     }
@@ -358,12 +350,7 @@ fn destructured_params(source: &str) -> Option<Vec<&str>> {
         pattern[..close]
             .split(',')
             .map(str::trim)
-            .filter(|entry| {
-                !entry.is_empty()
-                    && entry
-                        .chars()
-                        .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$')
-            })
+            .filter(|entry| !entry.is_empty() && entry.chars().all(is_ident))
             .collect(),
     )
 }
@@ -374,7 +361,6 @@ fn destructured_params(source: &str) -> Option<Vec<&str>> {
 /// and the returned JSX line counts, since a destructuring assignment
 /// (`[n] = ..`) or a statement before the return can rebind it.
 fn reassigned(source: &str, name: &str) -> bool {
-    let is_ident = |ch: char| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$';
     source.match_indices(name).any(|(idx, _)| {
         let before = source[..idx].chars().next_back();
         let after = source[idx + name.len()..].chars().next();

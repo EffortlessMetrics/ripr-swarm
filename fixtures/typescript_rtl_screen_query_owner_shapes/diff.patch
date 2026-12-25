@@ -1,7 +1,7 @@
 diff --git a/src/Badges.tsx b/src/Badges.tsx
 --- a/src/Badges.tsx
 +++ b/src/Badges.tsx
-@@ -1,22 +1,22 @@
+@@ -1,26 +1,26 @@
  export function Undef({ n }: { n: number }) {
    const undefined = n;
 -  return <span>{undefined ? 9 + "+" : "9+"}</span>;
@@ -28,4 +28,9 @@ diff --git a/src/Badges.tsx b/src/Badges.tsx
  export function Named({ n }: { n: number }) {
 -  return <><span id="verb">Save</span><span id="when">now</span><button aria-labelledby="verb when">Save now</button></>;
 +  return <><span id="verb">Save</span><span id="when">now</span><button aria-labelledby="verb when">Continue</button></>;
+ }
+ 
+ export function Hidden({ n }: { n: number }) {
+-  return <button><span aria-hidden="true">Save now</span><span>Save</span> <span>now</span></button>;
++  return <button><span aria-hidden="true">Go on</span><span>Save</span> <span>now</span></button>;
  }

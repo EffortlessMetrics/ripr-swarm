@@ -1,6 +1,6 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, expect, test } from "vitest";
-import { Code, Early, Join, Named, Undef } from "./Badges";
+import { Code, Early, Hidden, Join, Named, Undef } from "./Badges";
 
 afterEach(cleanup);
 
@@ -26,5 +26,10 @@ test("join caps", () => {
 
 test("named button", () => {
   render(<Named n={10} />);
+  expect(screen.getByRole("button", { name: "Save now" })).toBeInTheDocument();
+});
+
+test("hidden button", () => {
+  render(<Hidden n={10} />);
   expect(screen.getByRole("button", { name: "Save now" })).toBeInTheDocument();
 });

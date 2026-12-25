@@ -20,3 +20,7 @@ export function Join({ n }: { n: number }) {
 export function Named({ n }: { n: number }) {
   return <><span id="verb">Save</span><span id="when">now</span><button aria-labelledby="verb when">Continue</button></>;
 }
+
+export function Hidden({ n }: { n: number }) {
+  return <button><span aria-hidden="true">Go on</span><span>Save</span> <span>now</span></button>;
+}

@@ -7,7 +7,7 @@
   "probe_family": "return_value",
   "assertions": [
     { "type": "must_not_report_clean" },
-    { "type": "expected_finding_count", "count": 5 },
+    { "type": "expected_finding_count", "count": 6 },
     { "type": "must_not_promote" },
     { "type": "expected_class", "class": "weakly_exposed" }
   ]

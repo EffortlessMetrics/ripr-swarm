@@ -2826,7 +2826,7 @@ name: <literal> })` (`findBy*` only when awaited, optionally followed by one mem
 `.textContent`, or the same query destructured from `render(...)`) reads `exact_value` / strong and
 observes the changed sink when: the test renders the owner as a JSX element; `screen` or `render` is
 imported from `@testing-library/*`; the literal is rendered text of the changed line (a quoted
-literal that is not an attribute value, or a JSX text child) that one of the old and new lines
+literal that a child container can evaluate to, or a JSX text child) that one of the old and new lines
 renders and the other does not; and the literal appears nowhere else in the owner source; the test
 body names it on no JSX line and quotes it exactly only on `expect(` lines. The query throws unless
 one element's whole text is the literal, so it fails on one side of the diff.
@@ -2876,8 +2876,14 @@ vitest run that passes on the old source, the new source and a mutant of the cha
   decodes it in text and attribute strings.
 - no owner element joins text from several pieces: Testing Library matches an element's own text
   nodes joined, so `<span>9{"+"}</span>` renders `9+` unspelled; a text run or `{...}` container
-  counts only as the sole child of its element. The changed line is the owner's only `return`, a
-  `ByRole` name never comes from `aria-labelledby`.
+  counts only as the sole child of its element. The changed line is the owner's only `return` and
+  the owner's only edit: the old component is read through the new source, which does not show a
+  dropped `n = 9;`.
+- a `ByRole` name never comes from `aria-labelledby`, and the changed text is the whole name of a
+  `<button>`, `<a href>` or heading of the queried role. Nothing around it can hide or rename it:
+  its enclosing elements are plain containers with only `className`, `type`, `href`, `key`,
+  `disabled` or `onClick`, and nothing beside it in the button holds text. Otherwise visible
+  siblings of an `aria-hidden` copy supply the name on both sides (Devin on #18729).
 - nothing in the test can rewrite the rendered page before the query (comment 8008253719 of
   #18729; `document.querySelector("span")!.textContent = "9" + "+"` passes on both sides of the
   edit). The assertion is a top-level `expect(` statement of an inline test callback, and every
