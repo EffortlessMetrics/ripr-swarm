@@ -12915,10 +12915,11 @@ fn classify_resolved_owner_once(
     }
     match &render_reading {
         Some(TsRenderReading::Unseen(missing))
-            if matches!(
-                verdict.class,
-                ExposureClass::Exposed | ExposureClass::WeaklyExposed
-            ) =>
+            // A gap already found in a plain function names the value to
+            // check, which is the better advice.
+            if matches!(verdict.class, ExposureClass::Exposed)
+                || (matches!(verdict.class, ExposureClass::WeaklyExposed)
+                    && owner.owner_kind == OwnerKind::Component) =>
         {
             verdict.class = ExposureClass::WeaklyExposed;
             verdict.discriminate_state = StageState::Weak;
