@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_projected_read.rs|Command::new|1|typescript-preview|#20317: integration test runs the worktree-built ripr binary against isolated temporary TypeScript workspaces to compare exact assertions whose read of the owner result is the same on both versions with reads that differ; no shell, network, or user-repository mutation.
