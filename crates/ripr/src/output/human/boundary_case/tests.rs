@@ -1,3 +1,5 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
+
 use super::super::agent_tests::finding;
 use super::{comparisons, line};
 use crate::domain::{
@@ -24,6 +26,10 @@ fn one_plain_comparison_names_its_boundary() {
         ("return hours >= 24 ? `1d` : `${hours}h`;", "hours == 24"),
         ("const sign = ms < 0 ? '-' : '';", "ms == 0"),
         ("18 <= age", "age == 18"),
+        ("if (x > 3) return 1", "x == 3"),
+        ("if (x > y) { return f(1) }", "x == y"),
+        ("if (at < 0 || at > len) throw e", "at == 0, at == len"),
+        ("if (a) > b or c < d:", "(a) == b, c == d"),
         ("return self.cents > 0", "self.cents == 0"),
         (
             "if position < 0 or position > length:",

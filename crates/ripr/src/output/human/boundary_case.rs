@@ -60,12 +60,37 @@ fn comparisons(line: &str) -> Vec<Comparison<'_>> {
     for keyword in ["else ", "if ", "elif ", "while ", "return ", "assert "] {
         text = text.strip_prefix(keyword).unwrap_or(text).trim_start();
     }
-    text = text.trim_end_matches(['{', ':', ';', ' ']);
+    text = parenthesized_head(text).trim_end_matches(['{', ':', ';', ' ']);
     sides(without_parentheses(text))
         .into_iter()
         .filter_map(comparison)
         .filter(|found| !(is_loop && found.names_a_length()))
         .collect()
+}
+
+/// The condition of `(x > 3) return 1`: a statement on the line of its `if` is
+/// no part of it. `(a) > b` keeps the whole text, as an operator follows.
+fn parenthesized_head(text: &str) -> &str {
+    let Some(close) = text
+        .match_indices(')')
+        .map(|(at, _)| at + 1)
+        .find(|end| text.get(..*end).is_some_and(is_balanced))
+        .filter(|_| text.starts_with('('))
+    else {
+        return text;
+    };
+    let (head, rest) = text.split_at(close);
+    let starts_statement = rest
+        .trim_start()
+        .starts_with(|next: char| next == '{' || next.is_alphabetic());
+    let continues = ["or ", "and ", "in ", "is ", "as ", "if "]
+        .iter()
+        .any(|word| rest.trim_start().starts_with(word));
+    if starts_statement && !continues {
+        head
+    } else {
+        text
+    }
 }
 
 /// Whether `operand` is the length of a collection. A loop bounded by one runs
