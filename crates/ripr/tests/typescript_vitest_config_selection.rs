@@ -532,3 +532,51 @@ fn a_globals_file_another_runner_may_run_keeps_the_reading() -> Result<(), Strin
     }
     Ok(())
 }
+
+/// The other runner may be named only by its own configuration file (it is
+/// installed further up), by a wrapper, or by the path a script runs.
+#[test]
+fn a_globals_file_a_runner_outside_the_manifest_names_may_run_keeps_the_reading()
+-> Result<(), String> {
+    let excluded = config(r#"{ globals: true, exclude: ["test/m.test.ts"] }"#);
+    let read_with = |manifest: &str, extra: Option<&str>| {
+        let mut files = vec![
+            ("package.json", manifest),
+            ("vitest.config.ts", excluded.as_str()),
+        ];
+        files.extend(extra.map(|name| (name, "")));
+        read(&files, "test/m.test.ts", "")
+    };
+    for name in [
+        "jest.config.js",
+        "jest.config.ts",
+        ".mocharc.json",
+        "karma.conf.js",
+        "bunfig.toml",
+        "deno.json",
+        "test/jest.config.js",
+    ] {
+        let reading = read_with(MANIFEST, Some(name))?;
+        assert_eq!(reading.class, "exposed", "{name}");
+        assert!(!reading.names_selection, "{name}");
+    }
+    for script in ["react-scripts test", "ng test", "node test/m.test.js"] {
+        let manifest = format!(
+            r#"{{"name":"probe","type":"module","scripts":{{"test":"vitest run","unit":"{script}"}}}}"#
+        );
+        let reading = read_with(&manifest, None)?;
+        assert_eq!(reading.class, "exposed", "{script}");
+        assert!(!reading.names_selection, "{script}");
+    }
+    // Controls: a file and a script that name no runner change nothing.
+    let manifest =
+        r#"{"name":"probe","type":"module","scripts":{"test":"vitest run","ci":"npm run test"}}"#;
+    for reading in [
+        read_with(MANIFEST, Some("eslint.config.js"))?,
+        read_with(manifest, None)?,
+    ] {
+        assert_ne!(reading.class, "exposed");
+        assert!(reading.names_selection);
+    }
+    Ok(())
+}

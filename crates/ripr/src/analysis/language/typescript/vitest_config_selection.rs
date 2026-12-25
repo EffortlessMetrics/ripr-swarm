@@ -12,9 +12,11 @@
 //! runner module at all is weighed only as a Vitest globals file: the
 //! config's `test.globals` is the literal `true`, and no `package.json`
 //! between the file and the analysis root names another test runner in
-//! its scripts, its dependency tables or a top-level config key (another
-//! runner may run a file Vitest leaves out). The file keeps its reading
-//! unless all of this holds:
+//! its scripts, its dependency tables or a top-level config key, starts one
+//! under a wrapper's name (`react-scripts test`, `ng test`) or names a test
+//! path in a script, and no directory there holds a runner's own
+//! configuration file (another runner may run a file Vitest leaves out). The
+//! file keeps its reading unless all of this holds:
 //!
 //! - the nearest directory at or above the file that holds a
 //!   `vitest.config.*` or `vite.config.*` holds exactly one config Vitest
@@ -110,7 +112,7 @@ pub(crate) struct VitestConfigSelection {
     /// `None` when the workspace's Vitest setup cannot be bounded.
     configs: Option<Vec<(String, Option<Selection>)>>,
     scripts: HashMap<PathBuf, Scripts>,
-    /// Whether the `package.json` of a directory names another test runner.
+    /// Whether a directory's `package.json` or files name another test runner.
     other_runners: HashMap<PathBuf, bool>,
 }
 
@@ -568,6 +570,35 @@ const OTHER_RUNNER_WORDS: [&str; 17] = [
     "deno",
     "lab",
 ];
+/// Script words that start Jest, Karma or a workspace's own test target under
+/// another name. Matched like [`OTHER_RUNNER_WORDS`], in scripts only.
+const RUNNER_WRAPPER_WORDS: [&str; 6] = [
+    "react-scripts",
+    "react-app-rewired",
+    "craco",
+    "vue-cli-service",
+    "ng test",
+    "nx test",
+];
+/// How a runner's own configuration file is named, lowercased. Matched as
+/// prefixes, so every extension and `jest.<suite>.config.js` form counts.
+const RUNNER_CONFIG_FILES: [&str; 15] = [
+    "jest.",
+    ".jest",
+    ".mocharc",
+    "karma.",
+    "ava.config.",
+    "jasmine.",
+    ".taprc",
+    "playwright.",
+    "cypress.",
+    "wdio.",
+    "web-test-runner.",
+    "angular.json",
+    "bunfig.toml",
+    "deno.json",
+    "project.json",
+];
 /// Manifest tables whose keys are package names.
 const DEPENDENCY_TABLES: [&str; 4] = [
     "dependencies",
@@ -588,11 +619,62 @@ pub(crate) fn names_runner_module(specifier: &str) -> bool {
 }
 
 fn names_other_runner(workspace_root: &Path, directory: &Path) -> bool {
+    if holds_runner_config(directory) {
+        return true;
+    }
     let manifest = directory.join("package.json");
     match read_config_capped(workspace_root, &manifest) {
         Ok(text) => manifest_names_other_runner(&text),
         Err(_) => config_regular_file_present(workspace_root, &manifest),
     }
+}
+
+/// Whether a directory holds another runner's own configuration file. The
+/// runner may be installed further up, so no manifest here has to name it. An
+/// unreadable directory counts as holding one.
+fn holds_runner_config(directory: &Path) -> bool {
+    let entries = match std::fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) => return error.kind() != std::io::ErrorKind::NotFound,
+    };
+    entries.into_iter().any(|entry| {
+        entry.map_or(true, |entry| {
+            is_runner_config_name(&entry.file_name().to_string_lossy())
+        })
+    })
+}
+
+pub(super) fn is_runner_config_name(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    RUNNER_CONFIG_FILES
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+}
+
+/// Whether a script starts another runner under a wrapper's name, or names a
+/// test path itself (`node test/m.test.js`), so it may run the file.
+fn script_may_run_tests(command: &str) -> bool {
+    let words: Vec<&str> = command.split_whitespace().collect();
+    let spaced = words.join(" ");
+    if RUNNER_WRAPPER_WORDS
+        .iter()
+        .any(|word| spaced.contains(word))
+    {
+        return true;
+    }
+    let is_test_directory =
+        |segment: &str| matches!(segment, "test" | "tests" | "__tests__" | "spec" | "specs");
+    let runs_files = |word: &str| matches!(word, "node" | "tsx" | "ts-node");
+    words.iter().enumerate().any(|(index, word)| {
+        let path = word.trim_matches(['"', '\'', ';', '(', ')']);
+        path.contains(".test.")
+            || path.contains(".spec.")
+            || path.contains(".{test,spec}")
+            || (path.contains('/') && path.split('/').any(is_test_directory))
+            // `node test` runs the directory's entry file; `npm run test`
+            // only names another script, which is read on its own.
+            || (is_test_directory(path) && words[..index].iter().any(|word| runs_files(word)))
+    })
 }
 
 /// Whether a `package.json` names a test runner other than Vitest. An
@@ -620,7 +702,7 @@ pub(super) fn manifest_names_other_runner(text: &str) -> bool {
         };
         for command in scripts.values() {
             match command.as_str() {
-                Some(command) if !names_runner(command) => {}
+                Some(command) if !names_runner(command) && !script_may_run_tests(command) => {}
                 _ => return true,
             }
         }

@@ -4,6 +4,7 @@ id = "RIPR-SPEC-0243"
 tests = [
   "crates/ripr/tests/typescript_vitest_config_selection.rs::a_globals_file_the_config_leaves_out_earns_no_credit",
   "crates/ripr/tests/typescript_vitest_config_selection.rs::a_globals_file_another_runner_may_run_keeps_the_reading",
+  "crates/ripr/tests/typescript_vitest_config_selection.rs::a_globals_file_a_runner_outside_the_manifest_names_may_run_keeps_the_reading",
 ]
 fixtures = [
   "fixtures/typescript_vitest_globals_excluded_file",

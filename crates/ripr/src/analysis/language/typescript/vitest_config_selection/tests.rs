@@ -419,6 +419,9 @@ fn a_manifest_names_another_runner_by_script_dependency_or_key() {
         r#"{"scripts":{"test":"vitest run","build":"tsc -p .","lint":"eslint ."}}"#,
         r#"{"devDependencies":{"vitest":"^3.0.0","@vitest/coverage-v8":"^3.0.0","typescript":"^5.0.0"}}"#,
         r#"{"scripts":{"test":"vitest"},"dependencies":{"react":"^19.0.0"}}"#,
+        // Naming another script is not naming a test path.
+        r#"{"scripts":{"test":"vitest run","ci":"npm run build && npm run test"}}"#,
+        r#"{"scripts":{"test":"vitest run","start":"node dist/server.js"}}"#,
     ] {
         assert!(!manifest_names_other_runner(only_vitest), "{only_vitest}");
     }
@@ -433,6 +436,14 @@ fn a_manifest_names_another_runner_by_script_dependency_or_key() {
         r#"{"peerDependencies":{"@playwright/test":"^1.0.0"}}"#,
         r#"{"jest":{"testMatch":["**/*.test.js"]}}"#,
         r#"{"mocha":{"spec":"test"}}"#,
+        // Jest or Karma under another name.
+        r#"{"scripts":{"test":"vitest run","unit":"react-scripts test"}}"#,
+        r#"{"scripts":{"test":"vitest run","unit":"ng  test"}}"#,
+        // A script that names a test path runs it itself.
+        r#"{"scripts":{"test":"vitest run","smoke":"node test/m.test.js"}}"#,
+        r#"{"scripts":{"test":"vitest run","smoke":"node 'src/m.spec.mjs'"}}"#,
+        r#"{"scripts":{"test":"vitest run && node ./test/smoke.js"}}"#,
+        r#"{"scripts":{"test":"vitest run","smoke":"node test"}}"#,
         r#"{"scripts":{"test":7}}"#,
         r#"{"scripts":[]}"#,
         r#"{"devDependencies":[]}"#,
@@ -440,6 +451,36 @@ fn a_manifest_names_another_runner_by_script_dependency_or_key() {
         "{",
     ] {
         assert!(manifest_names_other_runner(other), "{other}");
+    }
+}
+
+#[test]
+fn a_runner_config_file_is_recognized_by_name() {
+    for runner in [
+        "jest.config.js",
+        "jest.config.ts",
+        "jest.unit.config.js",
+        ".mocharc.json",
+        "karma.conf.js",
+        "ava.config.js",
+        "playwright.config.ts",
+        "bunfig.toml",
+        "deno.json",
+        "deno.jsonc",
+        "angular.json",
+    ] {
+        assert!(is_runner_config_name(runner), "{runner}");
+    }
+    for other in [
+        "vitest.config.ts",
+        "vite.config.js",
+        "package.json",
+        "tsconfig.json",
+        "m.test.ts",
+        "README.md",
+        "eslint.config.js",
+    ] {
+        assert!(!is_runner_config_name(other), "{other}");
     }
 }
 
