@@ -50,6 +50,9 @@
 //!   erased and do not count) also counts: it re-runs that file's tests,
 //!   as date-fns' `test.tp.ts` does under a module mock (#17404).
 //!
+//! An `errors.ts` that holds a `// THROWS` comment counts without a config: the
+//! `check-dts` type checker reads it and nothing runs it (#21412).
+//!
 //! A pattern only adds test files. It never removes a file the conventions
 //! already recognize.
 //!
@@ -155,10 +158,18 @@ pub(crate) fn runner_included_test_files_with<'s>(
             patterns.push((config_dir.clone(), pattern));
         }
     }
+    let mut out: BTreeSet<String> = workspace_files
+        .iter()
+        .filter(|file| {
+            is_check_dts_name(file)
+                && !is_convention_test(file)
+                && source(file).is_some_and(|source| expects_type_error(&source))
+        })
+        .map(|file| normalized_path(file))
+        .collect();
     if patterns.is_empty() {
-        return BTreeSet::new();
+        return out;
     }
-    let mut out = BTreeSet::new();
     let mut matched_without_registration: Vec<(String, String)> = Vec::new();
     for file in workspace_files {
         if is_convention_test(file) || is_runner_config_source(file) {
@@ -208,6 +219,21 @@ pub(crate) fn runner_included_test_files_with<'s>(
         }
     }
     out
+}
+
+/// Whether `file` has the name `check-dts` gives a file of expected type
+/// errors (#21412). Only such a file is read for its marker.
+fn is_check_dts_name(file: &Path) -> bool {
+    file.file_name()
+        .is_some_and(|name| name == "errors.ts" || name == "errors.tsx")
+}
+
+/// Whether `source` marks a line that must not compile, as `check-dts` reads
+/// it (`// THROWS Type 'string' is not assignable`). Such a file never runs.
+fn expects_type_error(source: &str) -> bool {
+    source
+        .lines()
+        .any(|line| line.trim_start().starts_with("// THROWS "))
 }
 
 /// Extensions tried, in order, for a relative import without one.
