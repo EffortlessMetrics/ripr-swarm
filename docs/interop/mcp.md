@@ -127,7 +127,7 @@ unchanged count pairs them in that order, so two that swap classes are two
 `class_changed` entries. A changed count pairs them only when the members of
 the larger side hold the same class, related-test count and limitation
 (removing one of two alike items lists the id in `removed` once); otherwise
-which one survived is not known, and every earlier one is listed in `removed`
+which one remains is not known, and every earlier one is listed in `removed`
 and every current one in `added`. An `added` member of a shared id is its
 `finding_id`, and `class_changed`, `related_tests_changed` and
 `unchanged_with_static_limitation` entries for a shared id also carry the

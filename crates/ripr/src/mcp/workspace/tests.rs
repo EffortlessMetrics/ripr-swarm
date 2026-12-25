@@ -4888,7 +4888,7 @@ fn since_previous_reports_a_class_swap_between_shared_members() {
     assert_eq!(since["unchanged"], 0, "{since}");
 }
 
-/// #20431: when the count changes and the members differ, which one survived
+/// #20431: when the count changes and the members differ, which one remains
 /// is not known, so a regressed survivor is never counted as unchanged, on
 /// either line.
 #[test]
