@@ -1225,3 +1225,33 @@ fn toolchain_files_are_cargo_authority_inputs() {
         assert!(!cargo_authority_input(path.as_bytes()), "{path}");
     }
 }
+
+/// #21358: a workspace walk asks about every directory, so one listing must
+/// answer all of them. The repository is gone when the second question comes;
+/// a process for each question could not answer it.
+#[test]
+fn one_head_listing_answers_every_presence_question() -> Result<(), String> {
+    let guard = fixture_root("head-listing")?;
+    let root = guard.0.join("pkg");
+    write(&root, "a/tsconfig.json", "{}")?;
+    write(&root, "b/tsconfig.json", "{}")?;
+    write(&root, "src/lib.ts", "export const a = 1;\n")?;
+    write(&guard.0, "tsconfig.json", "{}")?;
+    commit_all(&guard.0, "base")?;
+    // An uncommitted edit makes the run read its inputs from HEAD.
+    write(&root, "src/lib.ts", "export const a = 2;\n")?;
+    write(&root, "c/tsconfig.json", "{}")?;
+    std::fs::remove_file(root.join("b/tsconfig.json")).map_err(|error| error.to_string())?;
+    let overlay = probe(&root, DEADLINE)?.ok_or("fixture: the edit must install an overlay")?;
+    with_overlay(Some(Arc::new(overlay)), || {
+        let present = |path: &str| head_regular_file_present(&root, &root.join(path));
+        assert_eq!(present("a/tsconfig.json"), Some(true));
+        std::fs::remove_dir_all(guard.0.join(".git")).map_err(|error| error.to_string())?;
+        assert_eq!(present("a/tsconfig.json"), Some(true));
+        assert_eq!(present("b/tsconfig.json"), Some(true), "deleted on disk");
+        assert_eq!(present("c/tsconfig.json"), Some(false), "untracked");
+        assert_eq!(present("a"), Some(false), "a directory");
+        assert_eq!(present("tsconfig.json"), Some(false), "above the root");
+        Ok(())
+    })
+}

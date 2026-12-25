@@ -26,7 +26,7 @@ use crate::core_error::CoreError;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 /// Upper bound on the bytes kept from one probe or blob invocation. A larger
@@ -61,6 +61,9 @@ pub(crate) struct CommittedSourceOverlay {
     /// refuses for them instead of crediting a working-tree entry `HEAD` does
     /// not hold.
     snapshot_inputs: BTreeSet<String>,
+    /// The regular files at `HEAD`, listed by the first question that needs
+    /// them. `None` inside when the listing failed.
+    head_regular_files: OnceLock<Option<HashSet<String>>>,
     #[cfg(any(test, feature = "lang-typescript"))]
     /// A runner config in an ancestor shared by all tests under this root
     /// differs from HEAD. Its name is outside the overlay's source namespace.
@@ -204,6 +207,7 @@ impl CommittedSourceOverlay {
             ignored: IgnoredPaths::default(),
             untracked: BTreeSet::new(),
             snapshot_inputs: BTreeSet::new(),
+            head_regular_files: OnceLock::new(),
             parent_snapshot_config_changed: false,
             unsupported_head: BTreeSet::new(),
             entries: entries
@@ -555,7 +559,16 @@ pub(crate) fn head_regular_file_present(workspace_root: &Path, file: &Path) -> O
         if let Some(content) = overlay.entries.get(&key) {
             return Some(content.is_some());
         }
-        return regular_file_at_head_snapshot(workspace_root, relative);
+        // One listing answers every question of the run. Name-only walks ask
+        // about each directory of a workspace, and a process per question
+        // took minutes on a large one (#21358).
+        return match overlay
+            .head_regular_files
+            .get_or_init(|| regular_files_at_head(&overlay.root))
+        {
+            Some(files) => Some(files.contains(&key)),
+            None => regular_file_at_head_snapshot(workspace_root, relative),
+        };
     }
     match lookup(workspace_root, relative) {
         CommittedSourceRead::Committed(_) => Some(true),
@@ -571,6 +584,28 @@ fn worktree_regular_file_present(workspace_root: &Path, relative: &Path) -> Opti
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(false),
         Err(_) => None,
     }
+}
+
+/// Every regular file at `HEAD` below `root`, `/`-separated and relative to
+/// it. A name that is not UTF-8 is left out: no lookup key can equal it.
+fn regular_files_at_head(root: &Path) -> Option<HashSet<String>> {
+    let listing = git_bytes(root, &["ls-tree", "-r", "-z", "HEAD"], None).ok()?;
+    let mut files = HashSet::new();
+    for record in listing.split(|byte| *byte == 0) {
+        if record.is_empty() {
+            continue;
+        }
+        let tab = record.iter().position(|byte| *byte == b'\t')?;
+        let mode = record.split(|byte| *byte == b' ').next()?;
+        if let (Ok(mode), Ok(path)) = (
+            std::str::from_utf8(mode),
+            std::str::from_utf8(&record[tab + 1..]),
+        ) && is_regular_file_mode(mode)
+        {
+            files.insert(path.to_string());
+        }
+    }
+    Some(files)
 }
 
 fn regular_file_at_head_snapshot(workspace_root: &Path, relative: &Path) -> Option<bool> {
@@ -792,6 +827,7 @@ pub(crate) fn probe(
         ignored,
         untracked,
         snapshot_inputs,
+        head_regular_files: OnceLock::new(),
         #[cfg(any(test, feature = "lang-typescript"))]
         parent_snapshot_config_changed,
     }))
