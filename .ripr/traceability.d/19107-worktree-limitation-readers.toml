@@ -1,0 +1,7 @@
+# Readers of a run receipt whose working tree is not the head commit (#19107).
+[[extend]]
+id = "RIPR-SPEC-0012"
+tests = [
+  "crates/ripr/tests/worktree_limitation_readers.rs::every_reader_says_a_dirty_tree_is_not_the_head_commit",
+  "crates/ripr/tests/worktree_limitation_readers.rs::readers_are_unchanged_when_the_tree_is_the_head_commit",
+]
