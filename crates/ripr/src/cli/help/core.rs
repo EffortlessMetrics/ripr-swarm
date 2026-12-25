@@ -293,6 +293,9 @@ Options:
                            Use --diff - to read from stdin (e.g.
                            `git diff origin/main | ripr check --diff -`).
   --candidate-tree TREE    Analyze exactly this immutable Git tree object.
+                           TREE is a full object ID, or HEAD for the tree of
+                           the current commit, resolved when the check starts;
+                           outputs record the tree object ID.
                            Derives the diff from Git objects alone; the
                            worktree and index are never consulted. Mutually
                            exclusive with --diff and --base.
