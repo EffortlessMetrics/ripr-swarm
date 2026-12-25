@@ -381,3 +381,24 @@ it("f", () => {
         "",
     )
 }
+
+/// An assertion that a binding makes weak (#20322) hides the edit too.
+#[test]
+fn an_assertion_read_weak_steps_back_for_a_tested_caller() -> Result<(), String> {
+    assert_reads(
+        &[(
+            "a result compared with itself",
+            &DOUBLE,
+            r#"import { expect, it } from "vitest";
+import { f } from "./m";
+it("f", () => {
+  const first = f(5);
+  expect(f(5)).toBe(first);
+});
+"#,
+            &[("src/g.ts", CALLER), ("src/g.test.ts", CALLER_TEST)],
+        )],
+        "static_unknown",
+        "through its callers (`g`)",
+    )
+}

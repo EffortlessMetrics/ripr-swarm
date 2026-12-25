@@ -1234,7 +1234,9 @@ the assertion keeps its reading. So
 does an expected side written with literals, a comparison between two
 different calls (`expect(fee(2)).toBe(fee(1) + 1)`), and a nearest
 declaration that holds the owner's result. The finding names the assertion
-and the reason. Owner: `typescript/asserted_binding_guard.rs`.
+and the reason. Owner: `typescript/asserted_binding_guard.rs`. When a
+caller of the owner is tested, a finding this rule or rule 2 of
+RIPR-SPEC-0247 lowers reads `static_unknown` instead ("Tested callers").
 
 **Rule 9a. Partial-value equality is not exact (#11522).** A `toBe`,
 `toEqual` or `toStrictEqual` reads `relational_check` / weak, not
