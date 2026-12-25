@@ -9,35 +9,6 @@ Changed file(s) by language: typescript = 1
 
 Analysis outcome: findings below (analysis complete)
   Counts: 1 changed file(s), 6 changed line(s), 3 candidate line(s), 3 changed behavior(s) checked, 3 finding(s)
-
-Start here:
-  State: preview language, advisory only
-  Safe next action: this TypeScript preview finding's repair packet is not ready (TypeScript preview found related test evidence but cannot name a safe target check or observer shape); `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; check by hand whether a test observes this change, then rerun `ripr check`
-  File: src/serialize.ts:9
-  Language: typescript
-  Language status: preview
-  Static exposure: unknown (severity: note, confidence 0.40)
-  Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; whether a test checks this behavior is not established. Preview score, not on the same scale as Rust confidence.
-  Why unknown: the analysis could not determine a static exposure state
-  Changed behavior: return a < b ? -1 : 1;
-  Analyzer limit: Related tests reach `compareStrings` only through same-module callers
-    (`serialize`); static evidence cannot confirm whether the changed behavior reaches their
-    assertions, so whether a test checks the changed behavior is not established either way
-  Related test: tests/serialize.test.ts:5 serialize orders object keys
-  Next step — TypeScript preview advisory: the related test reaches the changed owner only through a
-    same-module caller, so that evidence cannot show whether a new assertion is needed; check that
-    path by hand. No repair packet is emitted
-  Evidence: reach yes · infection unknown · propagation unknown · observation unknown · assertion unknown
-    Terms: rerun with `--legend` for the stage, state and summary definitions
-    - reach yes: 1 related test(s) found for owner `compareStrings`
-    - infection unknown: TypeScript preview adapter does not yet model infection
-    - 4 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/typescript_built_class_entry_reach/input --diff <cwd>/fixtures/typescript_built_class_entry_reach/diff.patch --mode fast probe:src_serialize.ts:typescript_preview:beca786a
-  ripr context --root <cwd>/fixtures/typescript_built_class_entry_reach/input --diff <cwd>/fixtures/typescript_built_class_entry_reach/diff.patch --mode fast --at probe:src_serialize.ts:typescript_preview:beca786a
-  no repair start offered: ripr has no complete repair packet for this TypeScript finding (TypeScript preview found related test evidence but cannot name a safe target check or observer shape); whether a test notices this change is not established, so check it by hand as the Next step above says before adding or strengthening a test, then rerun `ripr check`
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
@@ -51,6 +22,35 @@ Next: drill into the top finding:
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
 
+Start here:
+  State: preview language, advisory only
+  Safe next action: this TypeScript preview finding's repair packet is not ready (TypeScript preview found related test evidence but cannot name a safe target check or observer shape); `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; check by hand whether a test observes this change, then rerun `ripr check`
+  File: src/serialize.ts:9
+  Language: typescript
+  Language status: preview
+  Static exposure: unknown (severity: note, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; whether a test checks this behavior is not established. Preview score, not on the same scale as Rust confidence.
+  Why unknown: the analysis could not determine a static exposure state
+  Gap ID (for scripts): gap:typescript:typescript_preview:beca786a
+  Changed behavior: return a < b ? -1 : 1;
+  Analyzer limit: Related tests reach `compareStrings` only through same-module callers
+    (`serialize`); static evidence cannot confirm whether the changed behavior reaches their
+    assertions, so whether a test checks the changed behavior is not established either way
+  Related test: tests/serialize.test.ts:5 serialize orders object keys
+  Next step — TypeScript preview advisory: the related test reaches the changed owner only through a
+    same-module caller, so that evidence cannot show whether a new assertion is needed; check that
+    path by hand. No repair packet is emitted
+  Evidence: reach yes · infection unknown · propagation unknown · observation unknown · assertion unknown
+    - reach yes: 1 related test(s) found for owner `compareStrings`
+    - infection unknown: TypeScript preview adapter does not yet model infection
+    - 4 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/typescript_built_class_entry_reach/input --diff <cwd>/fixtures/typescript_built_class_entry_reach/diff.patch --mode fast probe:src_serialize.ts:typescript_preview:beca786a
+  ripr context --root <cwd>/fixtures/typescript_built_class_entry_reach/input --diff <cwd>/fixtures/typescript_built_class_entry_reach/diff.patch --mode fast --at probe:src_serialize.ts:typescript_preview:beca786a
+  no repair start offered: ripr has no complete repair packet for this TypeScript finding (TypeScript preview found related test evidence but cannot name a safe target check or observer shape); whether a test notices this change is not established, so check it by hand as the Next step above says before adding or strengthening a test, then rerun `ripr check`
+
 Hidden:
   2 lower-priority finding(s) omitted from default human output (TypeScript preview: 2).
     - src/serialize.ts:19 (unknown: static analysis limited); kind: return_value; reason: Related tests reach `Serializer` only through same-module callers (`serialize`); static evidence cannot confirm whether the changed behavior reaches their assertions, so whether a…
@@ -60,4 +60,4 @@ Hidden:
   Full evidence: rerun with --format human-full
   Machine data: rerun with --format json
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

@@ -31,6 +31,7 @@ Start here:
   Static exposure: weak (severity: warning, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
   Why weak: a related test reaches this change but does not observe the exact changed value
+  Gap ID (for scripts): gap:typescript:typescript_preview:a9512d92
   Changed behavior: return [...xs];
   Missing check (1 of 2): Every related assertion calls `ordered` with literal inputs on which the
     old and the changed returned expression evaluate to the same value; the changed arm or bound is
@@ -49,10 +50,10 @@ Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/typescript_sort_dropped_sorted_input/input --diff <cwd>/fixtures/typescript_sort_dropped_sorted_input/diff.patch --mode fast probe:src_m.ts:typescript_preview:a9512d92
   ripr context --root <cwd>/fixtures/typescript_sort_dropped_sorted_input/input --diff <cwd>/fixtures/typescript_sort_dropped_sorted_input/diff.patch --mode fast --at probe:src_m.ts:typescript_preview:a9512d92
-  no repair start offered: ripr has no complete repair packet for this TypeScript finding (TypeScript preview has owner, related-test, oracle, and changed-behavior evidence but lacks a complete repair packet contract); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`
+  no repair start offered: this check read a patch (`--diff`) without a base, and the `ripr agent repair --gap-id` start for this TypeScript finding binds to the Git base the change was analyzed against; rerun `ripr check --base <base>` without `--diff` and use the start it prints
 
 More:
   Full evidence: rerun with --format human-full
   Machine data: rerun with --format json
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

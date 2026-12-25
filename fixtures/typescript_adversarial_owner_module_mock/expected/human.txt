@@ -31,11 +31,12 @@ Start here:
   Static exposure: weak (severity: note, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; the related-test link is heuristic only. Preview score, not on the same scale as Rust confidence.
   Why weak: test reach to this change is not established
+  Gap ID (for scripts): gap:typescript:typescript_preview:2396aec1
   Changed behavior: if (amount >= threshold) {
   Missing check (1 of 2): Only heuristic TypeScript test links were found for `applyDiscount`;
     verify the suggested test location or add a direct Jest/Vitest owner call with an exact-value
     assertion
-  No discriminating test identified: only name or file matches were retained, with no established test path (1 matched before the display limit).
+  ripr found no test that checks this change: related tests match it only by name or file, with no established call path (1 matched).
   Next step — TypeScript preview advisory: static limit `mocked_module`; Add a test that runs the
     real implementation, with no mock replacing the changed module, and assert on its result; no
     actionable repair packet is emitted
@@ -54,4 +55,4 @@ More:
   Full evidence: rerun with --format human-full
   Machine data: rerun with --format json
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

@@ -36,7 +36,7 @@ Start here:
   Missing check (1 of 2): A strong Python oracle reaches `bump`, but its assertion does not observe
     the changed owner's output; static evidence cannot confirm the changed behavior is
     discriminated. Add an assertion on the changed owner's output
-  No discriminating test identified: the retained rows do not identify an observer (2 matched before the display limit).
+  ripr found no test that checks this change: no related test is seen observing the changed behavior (2 matched).
   Next step — Python preview: ripr cannot tie the related test's call to the changed class; add a
     test that calls `Counter.bump` on its own class with an exact return-value assertion for the
     missing check `return value == <expected value>`
@@ -55,4 +55,4 @@ More:
   Full evidence: rerun with --format human-full
   Machine data: rerun with --format json
 
-Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

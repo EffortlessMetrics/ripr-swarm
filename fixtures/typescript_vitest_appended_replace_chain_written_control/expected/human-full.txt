@@ -27,6 +27,7 @@ Change type
   family: return_value
   delta:  value (changes a computed value)
   owner:  typescript:src/escape.ts::escapeText
+  gap id (for scripts): gap:typescript:typescript_preview:f3fe848d
 
 Language
   language: typescript
@@ -73,7 +74,7 @@ TypeScript preview card (advisory)
   repair route: keep the finding advisory preview and verify the existing assertion still targets the changed behavior
   limits:
     - Syntax-first TypeScript/JavaScript preview evidence only.
-    - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
+    - No tsc, tsserver, package graph, test runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
     - This card is advisory and is not a repair packet.
 
 TypeScript repair packet (advisory)
@@ -88,4 +89,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/typescript_vitest_appended_replace_chain_written_control/input --diff <cwd>/fixtures/typescript_vitest_appended_replace_chain_written_control/diff.patch --mode fast probe:src_escape.ts:typescript_preview:f3fe848d
   ripr context --root <cwd>/fixtures/typescript_vitest_appended_replace_chain_written_control/input --diff <cwd>/fixtures/typescript_vitest_appended_replace_chain_written_control/diff.patch --mode fast --at probe:src_escape.ts:typescript_preview:f3fe848d
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

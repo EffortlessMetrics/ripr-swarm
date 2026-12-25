@@ -31,6 +31,7 @@ Start here:
   Static exposure: unknown (severity: warning, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; whether the changed value alters behavior is not established. Preview score, not on the same scale as Rust confidence.
   Why unknown: ripr could not tell which inputs would trigger the change, and could not follow it to something a test can check
+  Gap ID (for scripts): gap:typescript:typescript_preview:015fb389
   Changed behavior: return hash === "" ? "Stryker was here!" : "#" + hash;
   Missing check: The change to `label` edits a condition an earlier guard already decides: `hash ===
     ""` is always false past the guard `if (!hash || hash === "#")`, so the arm it selects can never
@@ -55,4 +56,4 @@ More:
   Full evidence: rerun with --format human-full
   Machine data: rerun with --format json
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

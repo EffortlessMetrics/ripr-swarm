@@ -9,35 +9,6 @@ Changed file(s) by language: typescript = 1
 
 Analysis outcome: findings below (analysis complete)
   Counts: 1 changed file(s), 3 changed line(s), 2 candidate line(s), 2 changed behavior(s) checked, 2 finding(s)
-
-Start here:
-  State: preview language, advisory only
-  Safe next action: this TypeScript preview finding's repair packet is not ready (related test `parseLimit parses a numeric limit` asserts a different kind of behavior than this change, so ripr cannot safely choose which test to edit); `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; add or strengthen a test by hand, then rerun `ripr check`
-  File: src/limiter.ts:4
-  Language: typescript
-  Language status: preview
-  Static exposure: weak (severity: warning, confidence 0.40)
-  Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; related tests hold no exact-value oracle (weak or smoke assertion). Preview score, not on the same scale as Rust confidence.
-  Why weak: a related test reaches this change but does not observe the exact changed value
-  Changed behavior: throw new TypeError('invalid limit');
-  Missing check (1 of 2): Related test reaches `parseLimit` but the strongest extracted oracle is
-    `unknown`; upgrade by adding an exact-value (`toBe` / `toEqual` / `toStrictEqual`) assertion or
-    a `toThrow` form with an exact payload (string, object, or class reference)
-  Related test: tests/limiter.test.ts:3 parseLimit parses a numeric limit (the preview adapter could not confirm that this assertion observes the changed behavior)
-  Next step — TypeScript preview advisory: add or strengthen a focused assertion for the missing
-    check `throws TypeError matching 'invalid limit'`; no actionable repair packet is emitted until
-    verify, receipt, and edit-boundary fields are available
-  Evidence: reach yes · infection unknown · propagation unknown · observation weak · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
-    - reach yes: 1 related test(s) found for owner `parseLimit`
-    - infection unknown: TypeScript preview adapter does not yet model infection
-    - 5 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/ts_repair_packet_wrong_family_oracle/input --diff <cwd>/fixtures/ts_repair_packet_wrong_family_oracle/diff.patch --mode fast probe:src_limiter.ts:typescript_preview:ab3c5e25
-  ripr context --root <cwd>/fixtures/ts_repair_packet_wrong_family_oracle/input --diff <cwd>/fixtures/ts_repair_packet_wrong_family_oracle/diff.patch --mode fast --at probe:src_limiter.ts:typescript_preview:ab3c5e25
-  no repair start offered: ripr has no complete repair packet for this TypeScript finding (related test `parseLimit parses a numeric limit` asserts a different kind of behavior than this change, so ripr cannot safely choose which test to edit); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
@@ -51,6 +22,35 @@ Next: drill into the top finding:
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
 
+Start here:
+  State: preview language, advisory only
+  Safe next action: this TypeScript preview finding's repair packet is not ready (related test `parseLimit parses a numeric limit` asserts a different kind of behavior than this change, so ripr cannot safely choose which test to edit); `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; add or strengthen a test by hand, then rerun `ripr check`
+  File: src/limiter.ts:4
+  Language: typescript
+  Language status: preview
+  Static exposure: weak (severity: warning, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; related tests hold no exact-value oracle (weak or smoke assertion). Preview score, not on the same scale as Rust confidence.
+  Why weak: a related test reaches this change but does not observe the exact changed value
+  Gap ID (for scripts): gap:typescript:typescript_preview:ab3c5e25
+  Changed behavior: throw new TypeError('invalid limit');
+  Missing check (1 of 2): Related test reaches `parseLimit` but the strongest extracted oracle is
+    `unknown`; upgrade by adding an exact-value (`toBe` / `toEqual` / `toStrictEqual`) assertion or
+    a `toThrow` form with an exact payload (string, object, or class reference)
+  Related test: tests/limiter.test.ts:3 parseLimit parses a numeric limit (the preview adapter could not confirm that this assertion observes the changed behavior)
+  Next step — TypeScript preview advisory: add or strengthen a focused assertion for the missing
+    check `throws TypeError matching 'invalid limit'`; no actionable repair packet is emitted until
+    verify, receipt, and edit-boundary fields are available
+  Evidence: reach yes · infection unknown · propagation unknown · observation weak · assertion weak
+    - reach yes: 1 related test(s) found for owner `parseLimit`
+    - infection unknown: TypeScript preview adapter does not yet model infection
+    - 5 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/ts_repair_packet_wrong_family_oracle/input --diff <cwd>/fixtures/ts_repair_packet_wrong_family_oracle/diff.patch --mode fast probe:src_limiter.ts:typescript_preview:ab3c5e25
+  ripr context --root <cwd>/fixtures/ts_repair_packet_wrong_family_oracle/input --diff <cwd>/fixtures/ts_repair_packet_wrong_family_oracle/diff.patch --mode fast --at probe:src_limiter.ts:typescript_preview:ab3c5e25
+  no repair start offered: ripr has no complete repair packet for this TypeScript finding (related test `parseLimit parses a numeric limit` asserts a different kind of behavior than this change, so ripr cannot safely choose which test to edit); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`
+
 Hidden:
   1 lower-priority finding(s) omitted from default human output (TypeScript preview: 1).
     - src/limiter.ts:3 (weak); kind: predicate; reason: Related tests reach `parseLimit` with a strong oracle, but the changed line has no statically comparable predicate boundary; static evidence cannot tie an assertion to the changed…
@@ -59,4 +59,4 @@ Hidden:
   Full evidence: rerun with --format human-full
   Machine data: rerun with --format json
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

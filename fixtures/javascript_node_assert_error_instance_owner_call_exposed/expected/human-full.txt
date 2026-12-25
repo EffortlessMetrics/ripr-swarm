@@ -27,6 +27,7 @@ Change type
   family: error_path
   delta:  control (changes which code path runs)
   owner:  javascript:index.js::parse
+  gap id (for scripts): gap:typescript:typescript_preview:53cdf43e
 
 Language
   language: javascript
@@ -74,7 +75,7 @@ JavaScript preview card (advisory)
   repair route: keep the finding advisory preview and verify the existing assertion still targets the changed behavior
   limits:
     - Syntax-first TypeScript/JavaScript preview evidence only.
-    - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
+    - No tsc, tsserver, package graph, test runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
     - This card is advisory and is not a repair packet.
 
 JavaScript repair packet (advisory)
@@ -89,4 +90,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/javascript_node_assert_error_instance_owner_call_exposed/input --diff <cwd>/fixtures/javascript_node_assert_error_instance_owner_call_exposed/diff.patch --mode fast probe:index.js:typescript_preview:53cdf43e
   ripr context --root <cwd>/fixtures/javascript_node_assert_error_instance_owner_call_exposed/input --diff <cwd>/fixtures/javascript_node_assert_error_instance_owner_call_exposed/diff.patch --mode fast --at probe:index.js:typescript_preview:53cdf43e
 
-Note: 1 JavaScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 JavaScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

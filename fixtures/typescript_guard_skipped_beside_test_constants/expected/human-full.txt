@@ -27,6 +27,7 @@ Change type
   family: return_value
   delta:  value (changes a computed value)
   owner:  typescript:src/price.ts::price
+  gap id (for scripts): gap:typescript:typescript_preview:70bcb6a2
 
 Language
   language: typescript
@@ -58,7 +59,7 @@ Evidence
   - related test test/price.test.ts:6 price uses strong exact value oracle: assert.strictEqual(...)
 
 Weakness
-  - The change to `price` sits inside `coupon === 'HALF'`, and no related test call enters it: observed `price` calls: `(3, 'FULL')`. The changed line never runs under the tests, so no assertion can observe it. Add a test input that enters the guard
+  - The change to `price` sits inside `coupon === 'HALF'`, and no related test call enters it: observed `price` calls: `(3, 'FULL')`. No related test input is statically seen to enter the guard, so no assertion is seen to observe the changed line. Add a test input that enters the guard
 
 TypeScript preview card (advisory)
   card version: typescript_preview_card.v1
@@ -74,7 +75,7 @@ TypeScript preview card (advisory)
   repair route: add probe-specific discriminator extraction for this expression before repair packet projection
   limits:
     - Syntax-first TypeScript/JavaScript preview evidence only.
-    - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
+    - No tsc, tsserver, package graph, test runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
     - This card is advisory and is not a repair packet.
 
 TypeScript repair packet (advisory)
@@ -89,4 +90,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/typescript_guard_skipped_beside_test_constants/input --diff <cwd>/fixtures/typescript_guard_skipped_beside_test_constants/diff.patch --mode fast probe:src_price.ts:typescript_preview:70bcb6a2
   ripr context --root <cwd>/fixtures/typescript_guard_skipped_beside_test_constants/input --diff <cwd>/fixtures/typescript_guard_skipped_beside_test_constants/diff.patch --mode fast --at probe:src_price.ts:typescript_preview:70bcb6a2
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

@@ -10,35 +10,6 @@ Changed file(s) by language: typescript = 10
 Analysis outcome: limitations below (analysis incomplete)
   The 10 finding(s) below cover only the analyzed scope; behavior outside it has no finding.
   Limitation: a test or credited assertion sits under a condition static analysis cannot evaluate during language analysis; affected items: 3; 3 test file(s) register tests under conditions static analysis cannot evaluate; e.g. `for (... of cases.map((row) => row))` at tests/derivedTable.test.ts:11; `for (... of cases)` at tests/exportedTable.test.ts:11; `for (... of cases)` at tests/letTable.test.ts:11; recovery: check these changes another way — Static analysis cannot evaluate the branch condition; runtime coverage establishes whether the check executes.
-
-Start here:
-  State: preview language, advisory only
-  Safe next action: ripr cannot tell whether the test at `tests/aliasedKeys.test.ts:10` covers this change: its `.toBe(...)` compares against a variable or computed value, not a literal; if that test's input is at the changed boundary `point.points == 1000`, replace that expected value with a literal, or check by hand that the test covers this change; if it is not, add a test input at that boundary and assert the exact result, then rerun `ripr check`. No repair is started for this finding: `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it
-  File: src/aliasedKeys.ts:2
-  Language: typescript
-  Language status: preview
-  Static exposure: weak (severity: warning, confidence 0.40)
-  Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; no observed call supplies the changed boundary input. Preview score, not on the same scale as Rust confidence.
-  Why weak: a related test reaches this change but does not observe the exact changed value
-  Changed behavior: if (point.points >= 1000) {
-  Missing check (1 of 2): Related tests reach `aliasedKeys` with a strong oracle, but no strong
-    assertion observes a `aliasedKeys(...)` call at the changed predicate boundary `point.points ==
-    1000`; inputs on one side of the boundary do not discriminate the changed comparison
-  Related test: tests/aliasedKeys.test.ts:5 aliasedKeys tier by points (the preview adapter could not confirm that this assertion observes the changed behavior)
-  Next step — TypeScript preview advisory: add or strengthen a focused assertion for the missing
-    check `point.points == 1000`; no actionable repair packet is emitted until verify, receipt, and
-    edit-boundary fields are available
-  Evidence: reach yes · infection unknown · propagation unknown · observation weak · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
-    - reach yes: 1 related test(s) found for owner `aliasedKeys`
-    - infection unknown: TypeScript preview adapter does not yet model infection
-    - 4 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/ts_table_row_expected_refused/input --diff <cwd>/fixtures/ts_table_row_expected_refused/diff.patch --mode fast probe:src_aliasedKeys.ts:typescript_preview:8dec6447
-  ripr context --root <cwd>/fixtures/ts_table_row_expected_refused/input --diff <cwd>/fixtures/ts_table_row_expected_refused/diff.patch --mode fast --at probe:src_aliasedKeys.ts:typescript_preview:8dec6447
-  no repair start offered: ripr has no complete repair packet for this TypeScript finding (ripr cannot tell whether the test at `tests/aliasedKeys.test.ts:10` covers this change: its `.toBe(...)` compares against a variable or computed value, not a literal); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
@@ -51,6 +22,35 @@ Next: drill into the top finding:
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
+
+Start here:
+  State: preview language, advisory only
+  Safe next action: ripr cannot tell whether the test at `tests/aliasedKeys.test.ts:10` covers this change: its `.toBe(...)` compares against a variable or computed value, not a literal; if that test's input is at the changed boundary `point.points == 1000`, replace that expected value with a literal, or check by hand that the test covers this change; if it is not, add a test input at that boundary and assert the exact result, then rerun `ripr check`. No repair is started for this finding: `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it
+  File: src/aliasedKeys.ts:2
+  Language: typescript
+  Language status: preview
+  Static exposure: weak (severity: warning, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; no observed call supplies the changed boundary input. Preview score, not on the same scale as Rust confidence.
+  Why weak: a related test reaches this change but does not observe the exact changed value
+  Gap ID (for scripts): gap:typescript:typescript_preview:8dec6447
+  Changed behavior: if (point.points >= 1000) {
+  Missing check (1 of 2): Related tests reach `aliasedKeys` with a strong oracle, but no strong
+    assertion observes a `aliasedKeys(...)` call at the changed predicate boundary `point.points ==
+    1000`; inputs on one side of the boundary do not discriminate the changed comparison
+  Related test: tests/aliasedKeys.test.ts:5 aliasedKeys tier by points (the preview adapter could not confirm that this assertion observes the changed behavior)
+  Next step — TypeScript preview advisory: add or strengthen a focused assertion for the missing
+    check `point.points == 1000`; no actionable repair packet is emitted until verify, receipt, and
+    edit-boundary fields are available
+  Evidence: reach yes · infection unknown · propagation unknown · observation weak · assertion weak
+    - reach yes: 1 related test(s) found for owner `aliasedKeys`
+    - infection unknown: TypeScript preview adapter does not yet model infection
+    - 4 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/ts_table_row_expected_refused/input --diff <cwd>/fixtures/ts_table_row_expected_refused/diff.patch --mode fast probe:src_aliasedKeys.ts:typescript_preview:8dec6447
+  ripr context --root <cwd>/fixtures/ts_table_row_expected_refused/input --diff <cwd>/fixtures/ts_table_row_expected_refused/diff.patch --mode fast --at probe:src_aliasedKeys.ts:typescript_preview:8dec6447
+  no repair start offered: ripr has no complete repair packet for this TypeScript finding (ripr cannot tell whether the test at `tests/aliasedKeys.test.ts:10` covers this change: its `.toBe(...)` compares against a variable or computed value, not a literal); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`
 
 Hidden:
   9 lower-priority finding(s) omitted from default human output (TypeScript preview: 9).
@@ -69,4 +69,4 @@ Hidden:
   Full evidence: rerun with --format human-full
   Machine data: rerun with --format json
 
-Note: 10 TypeScript files analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 10 TypeScript files analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

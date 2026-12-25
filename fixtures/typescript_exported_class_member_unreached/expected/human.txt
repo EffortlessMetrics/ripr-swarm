@@ -9,6 +9,18 @@ Changed file(s) by language: typescript = 1
 
 Analysis outcome: findings below (analysis complete)
   Counts: 1 changed file(s), 6 changed line(s), 3 candidate line(s), 3 changed behavior(s) checked, 3 finding(s)
+  Evidence terms:
+    Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
+      propagation = changed effect reaches output; observation = related test/assertion evidence;
+      assertion = a test assertion tells intended from wrong behavior
+    States: yes = evidence found; weak = partial evidence; no = evidence not found; unknown/opaque = analysis limited;
+      missing = a needed test input or assertion is absent; not established = assertion unconfirmed; not applicable = stage unused
+    Summary terms: changed behavior = one change point ripr checked; appear noticed by tests = a test appears to notice the change;
+      partly noticed = tests appear to notice it only partly; reached but not noticed = linked to a test, but nothing appears to notice;
+      both can rest on a test link ripr could not confirm; the reach stage says which;
+      no test path = no test path found; unclear = analysis limited, not a verdict;
+      found = listed for review; suppressed by your settings = hidden by your suppression policy;
+      base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
 
 Start here:
   State: preview language, advisory only
@@ -19,6 +31,7 @@ Start here:
   Static exposure: no path (severity: warning, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; no related test reaches the changed owner. Preview score, not on the same scale as Rust confidence.
   Why no path: no related test was found that reaches this change
+  Gap ID (for scripts): gap:typescript:typescript_preview:9c02237f
   Changed behavior: return size >= 10 ? 10 : size;
   Missing check: No statically linked test call to `flushLimit(` was established; inspect existing test calls and their import/export paths
   Next step — TypeScript preview advisory: no statically linked test calls `flushLimit(` or the
@@ -35,19 +48,7 @@ Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/typescript_exported_class_member_unreached/input --diff <cwd>/fixtures/typescript_exported_class_member_unreached/diff.patch --mode fast probe:src_queue.ts:typescript_preview:9c02237f
   ripr context --root <cwd>/fixtures/typescript_exported_class_member_unreached/input --diff <cwd>/fixtures/typescript_exported_class_member_unreached/diff.patch --mode fast --at probe:src_queue.ts:typescript_preview:9c02237f
-  no repair start offered: ripr has no complete repair packet for this TypeScript finding (no trusted related test or observer is available for a bounded TypeScript repair route); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`
-  Evidence terms:
-    Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
-      propagation = changed effect reaches output; observation = related test/assertion evidence;
-      assertion = a test assertion tells intended from wrong behavior
-    States: yes = evidence found; weak = partial evidence; no = evidence not found; unknown/opaque = analysis limited;
-      missing = a needed test input or assertion is absent; not established = assertion unconfirmed; not applicable = stage unused
-    Summary terms: changed behavior = one change point ripr checked; appear noticed by tests = a test appears to notice the change;
-      partly noticed = tests appear to notice it only partly; reached but not noticed = linked to a test, but nothing appears to notice;
-      both can rest on a test link ripr could not confirm; the reach stage says which;
-      no test path = no test path found; unclear = analysis limited, not a verdict;
-      found = listed for review; suppressed by your settings = hidden by your suppression policy;
-      base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
+  no repair start offered: ripr has no complete repair packet for this TypeScript finding (no trusted related test or observer is available for a bounded TypeScript repair route); inspect existing test calls as the Next step above says; add a test only if none observes this change, then rerun `ripr check`
 
 Hidden:
   2 lower-priority finding(s) omitted from default human output (TypeScript preview: 2).
@@ -64,4 +65,4 @@ Note: ripr found no static test path for any of the 3 changed expression(s) in t
   integration tests that ripr's static model does not yet trace; if none does, add co-located tests
   that observe the changed behavior.
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

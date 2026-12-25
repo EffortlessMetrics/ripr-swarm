@@ -27,6 +27,7 @@ Change type
   family: return_value
   delta:  value (changes a computed value)
   owner:  typescript:src/filter.ts::isRemote
+  gap id (for scripts): gap:typescript:typescript_preview:f00a6287
 
 Language
   language: typescript
@@ -80,7 +81,7 @@ TypeScript preview card (advisory)
   repair route: add probe-specific discriminator extraction for this expression before repair packet projection
   limits:
     - Syntax-first TypeScript/JavaScript preview evidence only.
-    - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
+    - No tsc, tsserver, package graph, test runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
     - This card is advisory and is not a repair packet.
 
 TypeScript repair packet (advisory)
@@ -95,4 +96,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/typescript_offpath_vimock_keeps_reason/input --diff <cwd>/fixtures/typescript_offpath_vimock_keeps_reason/diff.patch --mode fast probe:src_filter.ts:typescript_preview:f00a6287
   ripr context --root <cwd>/fixtures/typescript_offpath_vimock_keeps_reason/input --diff <cwd>/fixtures/typescript_offpath_vimock_keeps_reason/diff.patch --mode fast --at probe:src_filter.ts:typescript_preview:f00a6287
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

@@ -9,35 +9,6 @@ Changed file(s) by language: typescript = 1
 
 Analysis outcome: findings below (analysis complete)
   Counts: 1 changed file(s), 4 changed line(s), 2 candidate line(s), 2 changed behavior(s) checked, 2 finding(s)
-
-Start here:
-  State: preview language, advisory only
-  Safe next action: this TypeScript preview finding's repair packet is not ready (TypeScript preview found related test evidence but cannot name a safe target check or observer shape); `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; check by hand whether a test observes this change, then rerun `ripr check`
-  File: src/load.ts:5
-  Language: typescript
-  Language status: preview
-  Static exposure: unknown (severity: warning, confidence 0.40)
-  Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; whether the changed value alters behavior is not established. Preview score, not on the same scale as Rust confidence.
-  Why unknown: ripr could not tell which inputs would trigger the change, and could not follow it to something a test can check
-  Changed behavior: return "ready";
-  Missing check: The change to `load` is a `literal_return` edit: the edit changes a literal return
-    value, and the adapter does not model whether any test input reaches this return. No assertion
-    is requested until a test input is shown to change the behavior
-  Related test: tests/load.test.ts:4 missing token rejects with the required literal
-  Next step — TypeScript preview advisory: infection is not established for this edit shape, so no
-    assertion is requested and no repair packet is emitted; show a test input that changes the
-    behavior first
-  Evidence: reach yes · infection unknown · propagation unknown · observation unknown · assertion unknown
-    Terms: rerun with `--legend` for the stage, state and summary definitions
-    - reach yes: 1 related test(s) found for owner `load`
-    - infection unknown: TypeScript preview adapter does not model infection for this `literal_return` edit: the edit changes a literal return value, and the adapter does not model…
-    - 5 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/exposed_severity_off_omits_annotations/input --diff <cwd>/fixtures/exposed_severity_off_omits_annotations/diff.patch --mode fast probe:src_load.ts:typescript_preview:2209cfc8
-  ripr context --root <cwd>/fixtures/exposed_severity_off_omits_annotations/input --diff <cwd>/fixtures/exposed_severity_off_omits_annotations/diff.patch --mode fast --at probe:src_load.ts:typescript_preview:2209cfc8
-  no repair start offered: ripr has no complete repair packet for this TypeScript finding (TypeScript preview found related test evidence but cannot name a safe target check or observer shape); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
@@ -51,6 +22,35 @@ Next: drill into the top finding:
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
 
+Start here:
+  State: preview language, advisory only
+  Safe next action: this TypeScript preview finding's repair packet is not ready (TypeScript preview found related test evidence but cannot name a safe target check or observer shape); `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; check by hand whether a test observes this change, then rerun `ripr check`
+  File: src/load.ts:5
+  Language: typescript
+  Language status: preview
+  Static exposure: unknown (severity: warning, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; whether the changed value alters behavior is not established. Preview score, not on the same scale as Rust confidence.
+  Why unknown: ripr could not tell which inputs would trigger the change, and could not follow it to something a test can check
+  Gap ID (for scripts): gap:typescript:typescript_preview:2209cfc8
+  Changed behavior: return "ready";
+  Missing check: The change to `load` is a `literal_return` edit: the edit changes a literal return
+    value, and the adapter does not model whether any test input reaches this return. No assertion
+    is requested until a test input is shown to change the behavior
+  Related test: tests/load.test.ts:4 missing token rejects with the required literal
+  Next step — TypeScript preview advisory: infection is not established for this edit shape, so no
+    assertion is requested and no repair packet is emitted; show a test input that changes the
+    behavior first
+  Evidence: reach yes · infection unknown · propagation unknown · observation unknown · assertion unknown
+    - reach yes: 1 related test(s) found for owner `load`
+    - infection unknown: TypeScript preview adapter does not model infection for this `literal_return` edit: the edit changes a literal return value, and the adapter does not model…
+    - 5 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/exposed_severity_off_omits_annotations/input --diff <cwd>/fixtures/exposed_severity_off_omits_annotations/diff.patch --mode fast probe:src_load.ts:typescript_preview:2209cfc8
+  ripr context --root <cwd>/fixtures/exposed_severity_off_omits_annotations/input --diff <cwd>/fixtures/exposed_severity_off_omits_annotations/diff.patch --mode fast --at probe:src_load.ts:typescript_preview:2209cfc8
+  no repair start offered: ripr has no complete repair packet for this TypeScript finding (TypeScript preview found related test evidence but cannot name a safe target check or observer shape); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`
+
 Hidden:
   1 lower-priority finding(s) omitted from default human output (TypeScript preview: 1).
     - src/load.ts:3 (exposed); kind: error_path; reason: Related test reaches `load` with an `exact_error_variant` oracle. Static evidence suggests the changed behavior is observed under an exact-value or exact-error-variant check.
@@ -59,4 +59,4 @@ Hidden:
   Full evidence: rerun with --format human-full
   Machine data: rerun with --format json
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

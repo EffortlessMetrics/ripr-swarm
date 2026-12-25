@@ -31,6 +31,7 @@ Start here:
   Static exposure: unknown (severity: note, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; whether a test checks this behavior is not established. Preview score, not on the same scale as Rust confidence.
   Why unknown: the analysis could not determine a static exposure state
+  Gap ID (for scripts): gap:typescript:typescript_preview:2a7482a0
   Changed behavior: const [username, password] = input.split(';');
   Analyzer limit: Related tests reach `parseAuth` only through cross-module callers
     (`Url.username`); static evidence cannot confirm whether the changed behavior reaches their
@@ -58,4 +59,4 @@ Hidden:
   Full evidence: rerun with --format human-full
   Machine data: rerun with --format json
 
-Note: 2 TypeScript files analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 2 TypeScript files analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

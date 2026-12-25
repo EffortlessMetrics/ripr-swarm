@@ -31,6 +31,7 @@ Start here:
   Static exposure: unknown (severity: note, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (JavaScript); syntax-first, no type or import resolution; whether a test checks this behavior is not established. Preview score, not on the same scale as Rust confidence.
   Why unknown: the analysis could not determine a static exposure state
+  Gap ID (for scripts): gap:typescript:typescript_preview:c1f4494e
   Changed behavior: true
   Analyzer limit: `watch` is a module-scope value that runs when its module loads, and test `does
     not watch with --updateSnapshot` loads that module with `require("../scripts/cli")`; ripr does
@@ -60,4 +61,4 @@ Note: ripr could not classify any of the 1 changed expression(s) in this diff we
   through macros, helper-call chains, or integration tests that ripr's static model does not yet
   trace; if none does, add co-located tests that observe the changed behavior.
 
-Note: 1 JavaScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 JavaScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

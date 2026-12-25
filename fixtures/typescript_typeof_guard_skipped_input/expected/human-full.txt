@@ -27,6 +27,7 @@ Change type
   family: return_value
   delta:  value (changes a computed value)
   owner:  typescript:src/size.ts::size
+  gap id (for scripts): gap:typescript:typescript_preview:bc05f97e
 
 Language
   language: typescript
@@ -58,7 +59,7 @@ Evidence
   - related test test/size.test.ts:3 size of a number uses strong exact value oracle: expect(...).toBe(...)
 
 Weakness
-  - The change to `size` sits inside `typeof x === 'object'`, and no related test call enters it: observed `size` calls: `(5)`. The changed line never runs under the tests, so no assertion can observe it. Add a test input that enters the guard
+  - The change to `size` sits inside `typeof x === 'object'`, and no related test call enters it: observed `size` calls: `(5)`. No related test input is statically seen to enter the guard, so no assertion is seen to observe the changed line. Add a test input that enters the guard
 
 TypeScript preview card (advisory)
   card version: typescript_preview_card.v1
@@ -75,7 +76,7 @@ TypeScript preview card (advisory)
   repair route: add probe-specific discriminator extraction for this expression before repair packet projection
   limits:
     - Syntax-first TypeScript/JavaScript preview evidence only.
-    - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
+    - No tsc, tsserver, package graph, test runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
     - This card is advisory and is not a repair packet.
 
 TypeScript repair packet (advisory)
@@ -90,4 +91,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/typescript_typeof_guard_skipped_input/input --diff <cwd>/fixtures/typescript_typeof_guard_skipped_input/diff.patch --mode fast probe:src_size.ts:typescript_preview:bc05f97e
   ripr context --root <cwd>/fixtures/typescript_typeof_guard_skipped_input/input --diff <cwd>/fixtures/typescript_typeof_guard_skipped_input/diff.patch --mode fast --at probe:src_size.ts:typescript_preview:bc05f97e
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

@@ -27,6 +27,7 @@ Change type
   family: return_value
   delta:  value (changes a computed value)
   owner:  typescript:src/m.ts::size
+  gap id (for scripts): gap:typescript:typescript_preview:a35f4582
 
 Language
   language: typescript
@@ -58,7 +59,7 @@ Evidence
   - related test test/m.test.ts:4 t uses strong exact value oracle: expect(...).toBe(...)
 
 Weakness
-  - The change to `size` sits inside `s.length === 0`, and no related test call enters it: observed `size` calls: `("abc")`. The changed line never runs under the tests, so no assertion can observe it. Add a test input that enters the guard
+  - The change to `size` sits inside `s.length === 0`, and no related test call enters it: observed `size` calls: `("abc")`. No related test input is statically seen to enter the guard, so no assertion is seen to observe the changed line. Add a test input that enters the guard
 
 TypeScript preview card (advisory)
   card version: typescript_preview_card.v1
@@ -75,7 +76,7 @@ TypeScript preview card (advisory)
   repair route: add probe-specific discriminator extraction for this expression before repair packet projection
   limits:
     - Syntax-first TypeScript/JavaScript preview evidence only.
-    - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
+    - No tsc, tsserver, package graph, test runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
     - This card is advisory and is not a repair packet.
 
 TypeScript repair packet (advisory)
@@ -90,4 +91,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/typescript_text_length_guard_skipped_input/input --diff <cwd>/fixtures/typescript_text_length_guard_skipped_input/diff.patch --mode fast probe:src_m.ts:typescript_preview:a35f4582
   ripr context --root <cwd>/fixtures/typescript_text_length_guard_skipped_input/input --diff <cwd>/fixtures/typescript_text_length_guard_skipped_input/diff.patch --mode fast --at probe:src_m.ts:typescript_preview:a35f4582
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

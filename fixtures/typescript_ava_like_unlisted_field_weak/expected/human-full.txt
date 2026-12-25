@@ -27,6 +27,7 @@ Change type
   family: field_construction
   delta:  value (changes a computed value)
   owner:  typescript:src/profile.ts::buildProfile
+  gap id (for scripts): gap:typescript:typescript_preview:e289b930
 
 Language
   language: typescript
@@ -75,7 +76,7 @@ TypeScript preview card (advisory)
   repair action: add a focused assertion for the missing check `adult == age >= 18` in the related test, shaped like `t.is(buildProfile("bo", 18), expected)`
   limits:
     - Syntax-first TypeScript/JavaScript preview evidence only.
-    - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
+    - No tsc, tsserver, package graph, test runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
     - This card is an advisory summary; the complete repair packet is projected separately and is also advisory.
 
 TypeScript repair packet (advisory)
@@ -102,4 +103,4 @@ Drill in:
   ripr explain --root <cwd>/fixtures/typescript_ava_like_unlisted_field_weak/input --diff <cwd>/fixtures/typescript_ava_like_unlisted_field_weak/diff.patch --mode fast probe:src_profile.ts:typescript_preview:e289b930
   ripr context --root <cwd>/fixtures/typescript_ava_like_unlisted_field_weak/input --diff <cwd>/fixtures/typescript_ava_like_unlisted_field_weak/diff.patch --mode fast --at probe:src_profile.ts:typescript_preview:e289b930
 
-Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.
+Note: 1 TypeScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.

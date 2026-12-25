@@ -6,31 +6,6 @@ Summary: 1 changed behavior checked: 0 appear noticed by tests, 0 partly noticed
 
 Analysis outcome: findings below (analysis complete)
   Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
-
-Start here:
-  State: a test gap to inspect or repair
-  Safe next action: follow the Next step below; this is static advisory evidence only
-  File: ./src/lib.rs:2
-  Static exposure: unrevealed (severity: warning, confidence 0.79)
-  Why unrevealed: a related test reaches this change, but no assertion observes the changed behavior
-  Gap ID (for scripts): gap:rust:src/lib.rs:analyze_diff:call_deletion:call_deletion:record_effect_rows
-  Changed behavior: record_effect(rows)
-  Missing check (1 of 3): No detected assertion observes the changed value, error, field, or effect
-  No discriminating test identified: the retained rows do not identify an observer (3 matched before the display limit).
-  Next step: Add a meaningful assertion that observes the changed value, branch, error, field, event, or side effect
-  Evidence: reach yes · infection yes · propagation yes · observation no · assertion no
-    Terms: rerun with `--legend` for the stage, state and summary definitions
-    - reach yes: Related tests appear to reach analyze_diff: calls_owner_without_observing_effect
-    - infection yes: Reachable tests can plausibly activate this changed behavior
-    - 8 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/oracle_confirmation_mixed/input --diff <cwd>/fixtures/oracle_confirmation_mixed/diff.patch --mode fast probe:src_lib.rs:call_deletion:ed1574df
-  ripr context --root <cwd>/fixtures/oracle_confirmation_mixed/input --diff <cwd>/fixtures/oracle_confirmation_mixed/diff.patch --mode fast --at probe:src_lib.rs:call_deletion:ed1574df
-  no repair start offered: ripr cannot build a repair packet for this finding yet because it is still missing: a way to follow the changed value to something a test can check; follow the Next step above, then rerun `ripr check`
-No test stub here: the change shows up as a side effect or call, which needs an observer or mock ripr cannot write
-Write this test by hand: call the function, then assert the visible change the changed call makes (a changed value, state, or output); then rerun `ripr check`.
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
@@ -43,6 +18,30 @@ Write this test by hand: call the function, then assert the visible change the c
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
+
+Start here:
+  State: a test gap to inspect or repair
+  Safe next action: follow the Next step below; this is static advisory evidence only
+  File: ./src/lib.rs:2
+  Static exposure: unrevealed (severity: warning, confidence 0.79)
+  Why unrevealed: a related test reaches this change, but no assertion observes the changed behavior
+  Gap ID (for scripts): gap:rust:src/lib.rs:analyze_diff:call_deletion:call_deletion:record_effect_rows
+  Changed behavior: record_effect(rows)
+  Missing check (1 of 3): No detected assertion observes the changed value, error, field, or effect
+  ripr found no test that checks this change: no related test is seen observing the changed behavior (3 matched).
+  Next step: Add a meaningful assertion that observes the changed value, branch, error, field, event, or side effect
+  Evidence: reach yes · infection yes · propagation yes · observation no · assertion no
+    - reach yes: Related tests appear to reach analyze_diff: calls_owner_without_observing_effect
+    - infection yes: Reachable tests can plausibly activate this changed behavior
+    - 8 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/oracle_confirmation_mixed/input --diff <cwd>/fixtures/oracle_confirmation_mixed/diff.patch --mode fast probe:src_lib.rs:call_deletion:ed1574df
+  ripr context --root <cwd>/fixtures/oracle_confirmation_mixed/input --diff <cwd>/fixtures/oracle_confirmation_mixed/diff.patch --mode fast --at probe:src_lib.rs:call_deletion:ed1574df
+  no repair start offered: ripr cannot build a repair packet for this finding yet because it is still missing: a way to follow the changed value to something a test can check; follow the Next step above, then rerun `ripr check`
+No test stub here: the change shows up as a side effect or call, which needs an observer or mock ripr cannot write
+Write this test by hand: call the function, then assert the visible change the changed call makes (a changed value, state, or output); then rerun `ripr check`.
 
 More:
   Full evidence: rerun with --format human-full
