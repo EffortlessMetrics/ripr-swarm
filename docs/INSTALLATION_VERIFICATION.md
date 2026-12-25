@@ -111,7 +111,8 @@ inputs changed on disk (#19433). After commits that change none of them it
 still names the earlier commit, whose inputs are the same. After an amend or a
 rebase that commit may no longer be on any branch. `touch crates/ripr/build.rs`
 re-stamps the build at the current commit.
-A build with neither prints the bare
+
+A build that is neither a packaged crate nor a Git checkout prints the bare
 `ripr <package version>`, so a candidate with no commit is visibly
 unidentified rather than guessed. `ripr doctor` reports the same line together
 with the running executable and the first `ripr` on PATH, and warns when that

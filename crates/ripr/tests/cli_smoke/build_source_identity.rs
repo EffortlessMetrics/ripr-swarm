@@ -208,11 +208,22 @@ fn only_release_and_dirty_builds_watch_head() -> Result<(), Box<dyn std::error::
         commit("notes")
     };
 
-    for packed_branch in [None, Some("topic/deep/x")] {
+    // Third round: the same packed branch with reflogs off, where only the
+    // nearest existing directory above the branch's loose ref changes.
+    for (packed_branch, reflog) in [
+        (None, true),
+        (Some("topic/deep/x"), true),
+        (Some("other/deep/y"), false),
+    ] {
+        if !reflog {
+            run_git(root, &["config", "core.logAllRefUpdates", "false"])?;
+            fs::remove_dir_all(git_dir.join("logs"))?;
+        }
         if let Some(branch) = packed_branch {
             run_git(root, &["checkout", "-b", branch])?;
             run_git(root, &["pack-refs", "--all"])?;
-            assert!(!git_dir.join("refs/heads/topic").exists());
+            let prefix = branch.split('/').next().ok_or("branch prefix")?;
+            assert!(!git_dir.join("refs/heads").join(prefix).exists());
         }
         // Clean dev build: nothing inside the Git directory is watched.
         let dev = run("debug")?;
@@ -238,6 +249,7 @@ fn only_release_and_dirty_builds_watch_head() -> Result<(), Box<dyn std::error::
         let before = state(&dirty);
         commit("input")?;
         assert_ne!(before, state(&dirty), "{dirty}");
+        assert_eq!(reflog, git_dir.join("logs/HEAD").exists());
         assert!(run("debug")?.contains("RIPR_BUILD_COMMIT_DIRTY=false"));
     }
     Ok(())

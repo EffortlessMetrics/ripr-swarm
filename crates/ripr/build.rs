@@ -244,8 +244,10 @@ fn checkout_identity(dir: &Path, is_release: bool) -> Option<(String, bool)> {
         // A detached commit rewrites HEAD; a branch commit rewrites that
         // branch's loose ref; pack-refs rewrites packed-refs; a reftable
         // repository rewrites its table directory; every update of HEAD,
-        // through a branch or not, appends to its reflog. Other branches are
-        // not watched, so creating or deleting them does not rebuild ripr.
+        // through a branch or not, appends to its reflog. Other branches'
+        // refs are not watched, except while this branch has no loose ref:
+        // then its nearest existing directory is, and branch changes under
+        // it re-run the script too.
         watched.extend(
             ["HEAD", "logs/HEAD", "packed-refs", "reftable"]
                 .into_iter()
