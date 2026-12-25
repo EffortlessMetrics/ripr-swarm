@@ -17,10 +17,13 @@
 //! definition only while its name has one binding that can run; otherwise the
 //! owner carries the reason and its findings abstain with it. A binding that
 //! may not run at all is credited only by a test that fails without the name
-//! (`missing_name.rs`). `with`, `for`,
+//! (`missing_name.rs`, `outside_skip.rs`). `with`, `for`,
 //! `while` and `match` blocks keep the `<module>` owner.
 
 mod missing_name;
+mod outside_skip;
+
+pub(super) use outside_skip::mark_tests_that_may_be_skipped;
 
 use super::module_constants::ModuleBindingFacts;
 use super::type_checking_block::Bindings;
@@ -362,7 +365,7 @@ pub(super) fn tests_that_need(
     Some(
         tests
             .iter()
-            .filter(|test| missing_name::fails_without(test, &name))
+            .filter(|test| !test.may_be_skipped && missing_name::fails_without(test, &name))
             .cloned()
             .collect(),
     )

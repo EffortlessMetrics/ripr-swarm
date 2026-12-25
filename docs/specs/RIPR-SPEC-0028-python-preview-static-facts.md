@@ -3827,7 +3827,19 @@ a single built-in exception other than `Exception`, `BaseException`,
 `if`, `try`, loop, `return`, other context manager or skip call refuses the
 test, as does reading the name only where it may be left out (`hasattr(m, "f")
 and m.f(3)`), through a parameter or a local of the same name, or when the name
-is a built-in's. Without such a test, an otherwise `exposed` finding reads
+is a built-in's.
+
+What runs outside the body can end such a test as well: `setUp`, a fixture, a
+`conftest.py`, a helper, or a skip at the top of the file. The rule is closed. A
+test does not count when its module, a `conftest.py` above it, or a workspace
+module those import, transitively, that names `pytest`, `unittest` or
+`testtools`, uses a name that contains `skip`, `xfail` or `require`, or
+`pytest_plugins`. Skip and `xfail` marks written as decorators, in `pytestmark`
+or in a module-level name used as a decorator are left to the activation reader.
+A test does not count either when it or its class has a decorator that is not a
+mark, or when a `conftest.py` above it was not read.
+
+Without such a test, an otherwise `exposed` finding reads
 `static_unknown` and says that the definition may be missing. The calls that
 leave such a definition relate no test to the functions it calls. A definition
 in a `finally`, or under a constant test that holds, is graded like a top-level

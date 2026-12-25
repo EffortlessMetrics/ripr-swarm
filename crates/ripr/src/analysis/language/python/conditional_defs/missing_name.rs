@@ -18,7 +18,7 @@
 //! or import, or a `with` whose only context expects one built-in exception
 //! that a missing name does not raise. The list is closed: an `if`, a `try`, a
 //! loop, a `return`, another context manager, a skip call or an unparsed body
-//! all refuse the test.
+//! all refuse the test. A skip outside the body is read in `outside_skip.rs`.
 
 use super::super::exception_variant::builtin_exception_parent;
 use super::super::module_constants::walk_expr;

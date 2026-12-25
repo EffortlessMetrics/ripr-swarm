@@ -1044,6 +1044,11 @@ struct PythonTest {
     /// and so never run (#19498). Named by the repair card and next step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     taken_exit: Option<oracles::taken_exit::TakenExit>,
+    /// Something outside the body may skip or wrap this test (#20409). Set by
+    /// the workspace pass, and only for a test that spells the name of a
+    /// changed definition that may not exist.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    may_be_skipped: bool,
 }
 
 impl PythonTest {
@@ -2492,6 +2497,14 @@ impl PythonAdapter {
                 &changed.path,
                 &foreign,
                 type_checking_block::workspace_may_shadow_typing(workspace_read.sources.keys()),
+            );
+            conditional_defs::mark_tests_that_may_be_skipped(
+                &mut all_tests,
+                &all_owners,
+                &changed.path,
+                &workspace_read.sources,
+                &fixture_side_by_file,
+                unreadable_conftest,
             );
             for owner in all_owners
                 .iter_mut()

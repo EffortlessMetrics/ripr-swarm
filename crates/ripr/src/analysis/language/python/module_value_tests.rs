@@ -3578,6 +3578,9 @@ fn a_definition_that_may_be_missing_is_credited_only_by_a_test_that_needs_it() -
             "from hostile import settings\n\ndef test_it():\n    try:\n        assert settings.scale(3) == 9\n    except AttributeError:\n        pass\n",
             // The test repeats the platform guard.
             "import sys\nfrom hostile import settings\n\ndef test_it():\n    if sys.platform == 'zz':\n        assert settings.scale(3) == 9\n",
+            // Something outside the test skips it on another platform.
+            "import sys, pytest\nfrom hostile import settings\n\ndef setup_module():\n    if sys.platform != 'zz':\n        pytest.skip('zz only')\n\ndef test_it():\n    assert settings.scale(3) == 9\n",
+            "import sys, pytest\nfrom hostile import settings\n\ndef on_zz():\n    if sys.platform != 'zz':\n        pytest.skip('zz only')\n\ndef test_it():\n    on_zz()\n    assert settings.scale(3) == 9\n",
         ] {
             let finding = read(source, test)?;
             assert_eq!(
