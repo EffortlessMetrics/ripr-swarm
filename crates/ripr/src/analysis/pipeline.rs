@@ -752,21 +752,47 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+/// The Git range behind the diff file of a run, when ripr itself wrote that
+/// file from Git (`ripr diff`, `ripr pr-evidence`). The caller never passed
+/// `--diff`, so disclosures must not name it (#20513).
+#[derive(Clone)]
+struct GitRangeInput {
+    base: String,
+    head: String,
+    /// The `--root` the caller typed, carried into suggested commands.
+    root: Option<String>,
+}
+
 thread_local! {
-    /// The `<base>...<head>` range behind the diff file of the current run, when
-    /// ripr itself wrote that file from Git (`ripr diff`, `ripr pr-evidence`).
-    /// The caller never passed `--diff`, so disclosures must not name it.
-    static GIT_RANGE_INPUT: std::cell::RefCell<Option<String>> =
+    static GIT_RANGE_INPUT: std::cell::RefCell<Option<GitRangeInput>> =
         const { std::cell::RefCell::new(None) };
 }
 
+/// Restores the previous range on drop, so an unwinding `work` cannot leave
+/// this thread describing later runs with a stale range.
+struct RestoreGitRangeInput(Option<GitRangeInput>);
+
+impl Drop for RestoreGitRangeInput {
+    fn drop(&mut self) {
+        GIT_RANGE_INPUT.with(|slot| *slot.borrow_mut() = self.0.take());
+    }
+}
+
 /// Run `work` with its diff file described as the Git range `base...head`.
-pub(crate) fn with_git_range_input<T>(base: &str, head: &str, work: impl FnOnce() -> T) -> T {
-    let range = format!("{base}...{head}");
-    let previous = GIT_RANGE_INPUT.with(|slot| slot.borrow_mut().replace(range));
-    let result = work();
-    GIT_RANGE_INPUT.with(|slot| *slot.borrow_mut() = previous);
-    result
+pub(crate) fn with_git_range_input<T>(
+    base: &str,
+    head: &str,
+    root: Option<&str>,
+    work: impl FnOnce() -> T,
+) -> T {
+    let input = GitRangeInput {
+        base: base.to_string(),
+        head: head.to_string(),
+        root: root.map(str::to_string),
+    };
+    let _restore =
+        RestoreGitRangeInput(GIT_RANGE_INPUT.with(|slot| slot.borrow_mut().replace(input)));
+    work()
 }
 
 /// Print one analysis disclosure on stderr, or buffer it under
@@ -2557,7 +2583,7 @@ fn run_pipeline_for_diff_text_with_language_config(
     {
         let from_stdin = diff_file == std::path::Path::new("-");
         match GIT_RANGE_INPUT.with(|slot| slot.borrow().clone()) {
-            Some(range) => disclose!("{}", empty_git_range_disclosure(&range)),
+            Some(input) => disclose!("{}", empty_git_range_disclosure(&input)),
             None => disclose!("{}", empty_diff_input_disclosure(from_stdin)),
         }
     }
@@ -4329,12 +4355,40 @@ fn empty_diff_input_disclosure(from_stdin: bool) -> &'static str {
 }
 
 /// Stderr note for an empty Git range that ripr loaded itself (#20513).
-fn empty_git_range_disclosure(range: &str) -> String {
+///
+/// The diff is scoped to the analyzed root, so the claim is too. The next step
+/// must be able to change the result: committing does not when the base moves
+/// with `HEAD`, or when `--head` names another ref.
+fn empty_git_range_disclosure(input: &GitRangeInput) -> String {
+    use crate::agent::loop_commands::shell_arg;
+    let GitRangeInput { base, head, root } = input;
+    let outside_root = if root.is_some() {
+        " If the changes are outside that root, pass `--root` naming their directory."
+    } else {
+        ""
+    };
+    let next_step = if head == "HEAD" {
+        let root_arg = root
+            .as_deref()
+            .map(|root| format!(" --root {}", shell_arg(root)))
+            .unwrap_or_default();
+        format!(
+            "this command does not read uncommitted edits, so run `ripr check{root_arg}`, \
+             which reads edits to tracked files, or pass `--base <rev>` naming an earlier \
+             commit (for example `--base HEAD~1`) to analyze committed changes."
+        )
+    } else {
+        let earlier = shell_arg(&format!("{head}~1"));
+        format!(
+            "this command analyzes only commits, so pass `--base <rev>` naming a commit \
+             before `{head}` (for example `--base {earlier}`), or `--head <rev>` naming the \
+             commits you meant."
+        )
+    };
     format!(
-        "ripr: the {range} range has no changes, so nothing was analyzed. \
-         This empty result says nothing about whether changed behavior is tested; \
-         this command does not read uncommitted edits, so commit them and rerun, \
-         or run `ripr check`, which reads edits to tracked files."
+        "ripr: the {base}...{head} range has no changes under the analyzed root, so nothing \
+         was analyzed.{outside_root} This empty result says nothing about whether changed \
+         behavior is tested; {next_step}"
     )
 }
 

@@ -616,8 +616,9 @@ fn a_git_lfs_pointer_source_is_named_unread_not_analyzed() -> TestResult {
 }
 
 /// An empty committed range is not an empty `--diff` file (#20513): `diff` and
-/// `pr-evidence` build their own diff, so they name the range and the working
-/// tree route. A caller-supplied empty `--diff` keeps naming `--diff`.
+/// `pr-evidence` build their own diff, so they name the range and a step that
+/// can change the result. A caller-supplied empty `--diff` keeps naming
+/// `--diff`.
 #[test]
 fn an_empty_git_range_names_the_range_not_a_diff_path() -> TestResult {
     let root = unique_external_workspace("diff-empty-range")?;
@@ -627,30 +628,122 @@ fn an_empty_git_range_names_the_range_not_a_diff_path() -> TestResult {
     let empty = root.join(".git").join("empty.diff");
     fs::write(&empty, "")?;
     let empty = empty.to_string_lossy().into_owned();
-    let run = |args: &[&str]| -> TestResult<String> {
-        let output = run_command(env!("CARGO_BIN_EXE_ripr"), Some(&root), args)?;
-        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-        assert_eq!(output.status.code(), Some(0), "{args:?}: {stderr}");
-        Ok(stderr)
-    };
     for command in ["diff", "pr-evidence"] {
-        let stderr = run(&[command, "--base", "HEAD"])?;
+        let stderr = empty_run_stderr(&root, &[command, "--base", "HEAD"])?;
         assert!(
-            stderr.contains("the HEAD...HEAD range has no changes, so nothing was analyzed"),
+            stderr.contains(
+                "the HEAD...HEAD range has no changes under the analyzed root, \
+                 so nothing was analyzed"
+            ),
             "{command}: {stderr}"
         );
         assert!(
             stderr.contains("does not read uncommitted edits"),
             "{command}: {stderr}"
         );
-        assert!(stderr.contains("run `ripr check`"), "{command}: {stderr}");
+        assert!(stderr.contains("run `ripr check`,"), "{command}: {stderr}");
         assert!(!stderr.contains("--diff"), "{command}: {stderr}");
+        assert!(!stderr.contains("outside that root"), "{command}: {stderr}");
     }
-    let stderr = run(&["check", "--diff", &empty])?;
+    let stderr = empty_run_stderr(&root, &["check", "--diff", &empty])?;
     assert!(
         stderr.contains("check that the --diff path points to the diff you meant"),
         "{stderr}"
     );
     assert!(!stderr.contains("range has no changes"), "{stderr}");
+    Ok(())
+}
+
+/// The diff is scoped to `--root`, so changes elsewhere leave it empty: the
+/// message claims only the analyzed root and keeps the typed root in the
+/// suggested command (#20513).
+#[test]
+fn an_empty_range_under_a_subdirectory_root_claims_only_that_root() -> TestResult {
+    let root = unique_external_workspace("diff-empty-range-member")?;
+    let _cleanup = DeclaredHunkScratch(root.clone());
+    fs::create_dir_all(root.join("member"))?;
+    super::init_git_fixture_repo(&root)?;
+    fs::write(root.join("member").join("kept.txt"), "kept\n")?;
+    commit_all(&root)?;
+    fs::write(root.join("marker.txt"), "changed outside the member\n")?;
+    commit_all(&root)?;
+    for command in ["diff", "pr-evidence"] {
+        // `pr-evidence` diffs the whole repository, so only an empty range is
+        // empty for it.
+        let base = if command == "diff" { "HEAD~1" } else { "HEAD" };
+        let stderr = empty_run_stderr(&root, &[command, "--root", "member", "--base", base])?;
+        assert!(
+            stderr.contains("range has no changes under the analyzed root"),
+            "{command}: {stderr}"
+        );
+        assert!(
+            stderr.contains("pass `--root` naming their directory"),
+            "{command}: {stderr}"
+        );
+        assert!(
+            stderr.contains("run `ripr check --root member`,"),
+            "{command}: {stderr}"
+        );
+    }
+    Ok(())
+}
+
+/// Committing does not move a range whose base follows `HEAD`, so the message
+/// must not ask for that; the step it does name has to leave the empty range.
+#[test]
+fn the_empty_range_next_step_can_change_the_result() -> TestResult {
+    let root = unique_external_workspace("diff-empty-range-step")?;
+    let _cleanup = DeclaredHunkScratch(root.clone());
+    fs::create_dir_all(&root)?;
+    super::init_git_fixture_repo(&root)?;
+    fs::write(root.join("marker.txt"), "edited\n")?;
+    commit_all(&root)?;
+    let stderr = empty_run_stderr(&root, &["diff", "--base", "HEAD"])?;
+    assert!(!stderr.contains("commit them"), "{stderr}");
+    assert!(stderr.contains("`--base HEAD~1`"), "{stderr}");
+    let followed = empty_run_stderr(&root, &["diff", "--base", "HEAD~1"])?;
+    assert!(!followed.contains("range has no changes"), "{followed}");
+
+    // Another `--head`: neither a commit here nor `ripr check` reaches it.
+    super::run_git(&root, &["branch", "side"])?;
+    for command in ["diff", "pr-evidence"] {
+        let stderr = empty_run_stderr(&root, &[command, "--base", "HEAD", "--head", "side"])?;
+        assert!(
+            stderr.contains("the HEAD...side range has no changes"),
+            "{command}: {stderr}"
+        );
+        assert!(
+            stderr.contains("for example `--base ") && stderr.contains("side~1"),
+            "{command}: {stderr}"
+        );
+        assert!(!stderr.contains("ripr check"), "{command}: {stderr}");
+        assert!(!stderr.contains("commit them"), "{command}: {stderr}");
+    }
+    let followed = empty_run_stderr(&root, &["diff", "--base", "side~1", "--head", "side"])?;
+    assert!(!followed.contains("range has no changes"), "{followed}");
+    Ok(())
+}
+
+fn empty_run_stderr(root: &std::path::Path, args: &[&str]) -> TestResult<String> {
+    let output = run_command(env!("CARGO_BIN_EXE_ripr"), Some(root), args)?;
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status.code(), Some(0), "{args:?}: {stderr}");
+    Ok(stderr)
+}
+
+fn commit_all(root: &std::path::Path) -> TestResult {
+    super::run_git(root, &["add", "-A"])?;
+    super::run_git(
+        root,
+        &[
+            "-c",
+            "user.name=RIPR test",
+            "-c",
+            "user.email=ripr@example.invalid",
+            "commit",
+            "-m",
+            "step",
+        ],
+    )?;
     Ok(())
 }
