@@ -1,0 +1,12 @@
+# Registers the pinned text of a returned error (#5334) under RIPR-SPEC-0297.
+[[extend]]
+id = "RIPR-SPEC-0297"
+tests = [
+  "crates/ripr/tests/display_error_text.rs::a_pin_of_the_whole_changed_error_text_is_exposed",
+  "crates/ripr/tests/display_error_text.rs::a_text_the_changed_line_may_not_have_written_is_not_exposed",
+  "crates/ripr/tests/display_error_text.rs::a_text_the_old_placeholder_could_hold_is_not_exposed",
+  "crates/ripr/tests/display_error_text.rs::a_message_chosen_in_a_let_is_read_as_its_literals",
+]
+code = [
+  "crates/ripr/src/analysis/classify/display_text_flow.rs",
+]

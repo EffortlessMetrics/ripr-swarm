@@ -65,6 +65,9 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// When present, semantic reference edges may resolve ambiguous cross-package
     /// bare calls to the changed owner (#8116).
     pub scip_bindings: Option<&'a crate::analysis::scip::ScipReferenceBindings>,
+    /// #5334: a test pins the whole text the changed line of a `Display`
+    /// `fmt` writes, on the error of a workspace function it calls.
+    pub display_text_flow: Option<super::DisplayTextFlow>,
     /// #14852: the owner's whole-body constant tail replaced a different
     /// whole-body constant tail on the base side; `None` when any part of
     /// that reading failed.
@@ -187,6 +190,7 @@ impl<'a> ProbeContext<'a> {
             binding_return_flow: None,
             workspace_root: None,
             scip_bindings: None,
+            display_text_flow: None,
             constant_tail_change: None,
             deleted_guard_agreement: None,
             owner_may_be_swapped: false,

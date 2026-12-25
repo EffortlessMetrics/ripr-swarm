@@ -1,0 +1,1016 @@
+//! #5334: a test that pins the whole text of a workspace function's error
+//! reaches the `Display::fmt` that writes it.
+//!
+//! `assert_eq!(parse("").unwrap_err().to_string(), "empty input")` names
+//! neither `fmt` nor the error's type, so no name-based relation finds it. This
+//! module reads one closed shape:
+//!
+//! - the owner is `impl Display for T { fn fmt }` whose body only selects, by
+//!   `match` and `if`, one `write!(f, "..", ..)` or `f.write_str("..")`, or
+//!   the literal that a tail writer prints from a `let`;
+//! - the test formats, whole, the `Err` value of a direct call of a free
+//!   function declared beside that `impl` that returns `Result<_, T>`;
+//! - the asserted text can be written by the changed line and by no other
+//!   writer of the new `fmt`, and by no writer at all of the old `fmt` (or the
+//!   other way round, for a test that still expects the old text).
+//!
+//! The text itself then shows which writer ran, so nothing about the test's
+//! input is read: the assertion cannot hold with both texts. Whether the test
+//! gets that far (a panic or a failing `?` before the assertion) is not read, as
+//! for any other pin. Anything else yields `None`, and the finding keeps its
+//! ordinary reading.
+
+use super::gap_admission::is_ignored;
+use super::owner_pin::{
+    OwnerPinSyntax, declaring_file_rebinds, targeted_free_call_reaches_owner,
+    type_declared_in_workspace, whole_word_offsets,
+};
+use super::related_tests::is_display_fmt_owner;
+use super::reveal::assertion_comparison_operands;
+use crate::analysis::diff::{ChangedFile, ModuleDeclarations, verified_base_owner};
+use crate::analysis::extract::mask_comments_and_strings;
+use crate::analysis::facts::{FunctionSummary, OracleFact, TestSummary};
+use crate::analysis::rust_index::{RustIndex, find_file_facts};
+use crate::analysis::syntax::{macro_binding_candidates, parse_clean_source_file};
+use crate::domain::{OracleKind, OracleStrength, Probe};
+use ra_ap_syntax::ast::{HasArgList, HasGenericParams, HasModuleItem, HasName};
+use ra_ap_syntax::{AstNode, AstToken, SyntaxNode, ast};
+
+/// The assertion that tells the old and the new text apart.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::analysis) struct DisplayTextFlow {
+    pub test: String,
+    pub file: std::path::PathBuf,
+    pub line: usize,
+    pub assertion: String,
+    /// The function whose error the test formats.
+    pub producer: String,
+    /// The error type the changed `fmt` belongs to.
+    pub error_type: String,
+    /// The whole text the test expects.
+    pub text: String,
+    /// The changed line's new text can be the expected text; otherwise only
+    /// the replaced text can.
+    pub expects_new: bool,
+}
+
+/// The tests whose assertion pins the text the changed line writes, with the
+/// flow of the first one.
+pub(in crate::analysis) fn evaluate_display_text_flow<'a>(
+    probe: &Probe,
+    owner: &FunctionSummary,
+    changed: &ChangedFile,
+    index: &'a RustIndex,
+    syntax: &OwnerPinSyntax,
+    modules: &ModuleDeclarations,
+    workspace_complete: bool,
+) -> Option<(DisplayTextFlow, Vec<&'a TestSummary>)> {
+    if !workspace_complete
+        || !is_display_fmt_owner(owner)
+        || probe.owner.as_ref() != Some(&owner.id)
+        || !changed
+            .added_lines
+            .iter()
+            .any(|added| added.line == probe.location.line && added.text.contains('"'))
+    {
+        return None;
+    }
+    let facts = find_file_facts(index, &owner.file)?;
+    if facts.used_lexical_fallback || !super::attributes_inert(&facts.source) {
+        return None;
+    }
+    let base = verified_base_owner(
+        &facts.source,
+        &owner.file,
+        changed,
+        modules,
+        &owner.name,
+        owner.start_line,
+        owner.end_line,
+    )?;
+    if base.cfg_gated {
+        return None;
+    }
+    let new = writers(&base.new_text, base.new_first_line)?;
+    let old = writers(&base.old_text, base.old_first_line)?;
+    let mut on_line = new
+        .iter()
+        .filter(|writer| writer.lines.contains(&probe.location.line));
+    let (Some(edited), None) = (on_line.next(), on_line.next()) else {
+        return None;
+    };
+
+    let source = parse_clean_source_file(&facts.source)?;
+    let file = source.tree();
+    if macro_binding_candidates(&file).may_bind("write") || workspace_defines_write(index) {
+        return None;
+    }
+    let (error_type, scope) = display_impl(&file, owner, &facts.source)?;
+    // A macro in the item list could declare the module's own `Result`.
+    let macro_items = scope
+        .children()
+        .any(|item| ast::MacroCall::can_cast(item.kind()));
+    if declaring_file_rebinds(&facts.source, "Result", false, index)
+        || type_declared_in_workspace("Result", index)
+        || (macro_items && syntax.macro_may_declare("Result", index))
+        || !to_string_is_display(&error_type, index)
+    {
+        return None;
+    }
+    let producers = producers(&error_type, &scope, owner, index);
+    if producers.is_empty() {
+        return None;
+    }
+
+    let mut found: Option<DisplayTextFlow> = None;
+    let mut tests = Vec::new();
+    for test in index.tests() {
+        if !(test.body.contains("_err") || test.body.contains(".err()"))
+            || test.generated.is_some()
+            || is_ignored(test)
+            || !test.attrs.iter().all(|attr| plain_test_attribute(attr))
+        {
+            continue;
+        }
+        let Some(body) = TestBody::read(test) else {
+            continue;
+        };
+        for oracle in &test.assertions {
+            let Some((producer, qualifier, text)) = body.pinned_error_text(oracle, test, index)
+            else {
+                continue;
+            };
+            let expects_new = if edited.is_only_writer_of(&text, &new)
+                && !old.iter().any(|writer| writer.may_write(&text))
+            {
+                true
+            } else if !new.iter().any(|writer| writer.may_write(&text))
+                && old
+                    .iter()
+                    .find(|writer| writer.path == edited.path)
+                    .is_some_and(|replaced| replaced.is_only_writer_of(&text, &old))
+            {
+                false
+            } else {
+                continue;
+            };
+            let Some(function) = producers.iter().find(|function| function.name == producer) else {
+                continue;
+            };
+            if !targeted_free_call_reaches_owner(
+                test,
+                function,
+                qualifier.as_deref(),
+                index,
+                syntax,
+            ) || !syntax.admits_tier_return_assertion(test, oracle, index)
+            {
+                continue;
+            }
+            tests.push(test);
+            if found.is_none() {
+                found = Some(DisplayTextFlow {
+                    test: test.name.clone(),
+                    file: test.file.clone(),
+                    line: test.start_line,
+                    assertion: oracle.text.clone(),
+                    producer,
+                    error_type: error_type.clone(),
+                    text,
+                    expects_new,
+                });
+            }
+            break;
+        }
+    }
+    Some((found?, tests))
+}
+
+/// One `write!(f, "..", ..)` or `f.write_str("..")` the body may end in.
+#[derive(Debug, PartialEq, Eq)]
+struct Writer {
+    /// The patterns and conditions that select it.
+    path: String,
+    /// The fixed text around the placeholders, in order.
+    fixed: Vec<String>,
+    /// The lines of the text literal.
+    lines: std::ops::RangeInclusive<usize>,
+}
+
+impl Writer {
+    /// Whether some value of the placeholders makes this writer's text
+    /// `text`. A placeholder may write anything.
+    fn may_write(&self, text: &str) -> bool {
+        let [first, rest @ ..] = self.fixed.as_slice() else {
+            return true;
+        };
+        let Some(mut remaining) = text.strip_prefix(first.as_str()) else {
+            return false;
+        };
+        let Some((last, middle)) = rest.split_last() else {
+            return remaining.is_empty();
+        };
+        for part in middle {
+            let Some(at) = remaining.find(part.as_str()) else {
+                return false;
+            };
+            remaining = &remaining[at + part.len()..];
+        }
+        remaining.ends_with(last.as_str())
+    }
+
+    fn is_only_writer_of(&self, text: &str, all: &[Writer]) -> bool {
+        self.may_write(text) && all.iter().filter(|writer| writer.may_write(text)).count() == 1
+    }
+}
+
+/// Every writer the `fmt` item can end in, or `None` when its body holds
+/// anything but `match`, `if` and one writer in each branch.
+fn writers(item: &str, first_line: usize) -> Option<Vec<Writer>> {
+    // A method's `self` parameter needs an `impl` around it to parse cleanly.
+    let wrapped = format!("impl T {{ {item}\n}}");
+    let shift = "impl T { ".len();
+    let parse = parse_clean_source_file(&wrapped)?;
+    let function = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .find_map(ast::Fn::cast)?;
+    if function.generic_param_list().is_some() {
+        return None;
+    }
+    let mut params = function.param_list()?.params();
+    let (Some(formatter), None) = (params.next(), params.next()) else {
+        return None;
+    };
+    let ast::Pat::IdentPat(formatter) = formatter.pat()? else {
+        return None;
+    };
+    let formatter = formatter.name()?.text().to_string();
+    let body = function.body()?;
+    // A gated arm may not be in the build.
+    if body
+        .syntax()
+        .descendants()
+        .any(|node| ast::Attr::can_cast(node.kind()))
+    {
+        return None;
+    }
+    // An arm that binds the formatter's name writes somewhere else.
+    if body
+        .syntax()
+        .descendants()
+        .filter_map(ast::IdentPat::cast)
+        .any(|pattern| pattern.name().is_some_and(|name| name.text() == formatter))
+    {
+        return None;
+    }
+    let reader = WriterReader {
+        formatter: &formatter,
+        source: &wrapped,
+        shift,
+        first_line,
+    };
+    let mut found = Vec::new();
+    reader.expression(&ast::Expr::BlockExpr(body), "", &mut found)?;
+    Some(found)
+}
+
+struct WriterReader<'a> {
+    formatter: &'a str,
+    source: &'a str,
+    shift: usize,
+    first_line: usize,
+}
+
+impl WriterReader<'_> {
+    fn expression(&self, expr: &ast::Expr, path: &str, found: &mut Vec<Writer>) -> Option<()> {
+        self.select(expr, path, &mut |leaf, path| match leaf {
+            // A block that ends in more than a branch or a writer.
+            ast::Expr::BlockExpr(block) => {
+                let list = block.stmt_list()?;
+                let mut statements = list.statements();
+                let (Some(ast::Stmt::LetStmt(text)), None) = (statements.next(), statements.next())
+                else {
+                    return None;
+                };
+                self.selected_text(&text, &list.tail_expr()?, path, found)
+            }
+            ast::Expr::MacroExpr(call) => {
+                let (literal, _) = self.write_arguments(call)?;
+                found.push(Writer {
+                    path: path.to_string(),
+                    fixed: fixed_text(&literal.value().ok()?)?,
+                    lines: self.lines_of(literal.syntax())?,
+                });
+                Some(())
+            }
+            ast::Expr::MethodCallExpr(call) => {
+                let mut arguments = self.write_str_arguments(call)?;
+                let (Some(text), None) = (arguments.next(), arguments.next()) else {
+                    return None;
+                };
+                self.literals(&text, path, found)
+            }
+            _ => None,
+        })
+    }
+
+    /// Visit every expression that `expr` may end in, with the patterns and
+    /// conditions that select it.
+    fn select(
+        &self,
+        expr: &ast::Expr,
+        path: &str,
+        leaf: &mut dyn FnMut(&ast::Expr, &str) -> Option<()>,
+    ) -> Option<()> {
+        match expr {
+            ast::Expr::BlockExpr(block) => {
+                if block.modifier().is_some() || block.label().is_some() {
+                    return None;
+                }
+                let list = block.stmt_list()?;
+                if list.statements().next().is_some() {
+                    return leaf(expr, path);
+                }
+                self.select(&list.tail_expr()?, path, leaf)
+            }
+            ast::Expr::MatchExpr(selected) => {
+                self.writes_nothing(selected.expr()?.syntax())?;
+                for arm in selected.match_arm_list()?.arms() {
+                    let mut selector = arm.pat()?.syntax().text().to_string();
+                    if let Some(guard) = arm.guard() {
+                        self.writes_nothing(guard.syntax())?;
+                        selector.push_str(&guard.syntax().text().to_string());
+                    }
+                    self.select(&arm.expr()?, &format!("{path}|{selector}"), leaf)?;
+                }
+                Some(())
+            }
+            ast::Expr::IfExpr(branch) => {
+                let condition = branch.condition()?;
+                self.writes_nothing(condition.syntax())?;
+                let selector = condition.syntax().text().to_string();
+                self.select(
+                    &ast::Expr::BlockExpr(branch.then_branch()?),
+                    &format!("{path}|if {selector}"),
+                    leaf,
+                )?;
+                let other = match branch.else_branch()? {
+                    ast::ElseBranch::Block(block) => ast::Expr::BlockExpr(block),
+                    ast::ElseBranch::IfExpr(nested) => ast::Expr::IfExpr(nested),
+                };
+                self.select(&other, &format!("{path}|else {selector}"), leaf)
+            }
+            leaf_expr => leaf(leaf_expr, path),
+        }
+    }
+
+    /// `let text = match self { .. => "..", };` and a tail that writes `text`
+    /// once: each literal is a writer of its own line.
+    fn selected_text(
+        &self,
+        binding: &ast::LetStmt,
+        tail: &ast::Expr,
+        path: &str,
+        found: &mut Vec<Writer>,
+    ) -> Option<()> {
+        let ast::Pat::IdentPat(name) = binding.pat()? else {
+            return None;
+        };
+        if name.mut_token().is_some()
+            || name.ref_token().is_some()
+            || name.at_token().is_some()
+            || binding.let_else().is_some()
+        {
+            return None;
+        }
+        let name = name.name()?.text().to_string();
+        let (before, after) = match tail {
+            ast::Expr::MethodCallExpr(call) => {
+                let mut arguments = self.write_str_arguments(call)?;
+                let (Some(text), None) = (arguments.next(), arguments.next()) else {
+                    return None;
+                };
+                (text.syntax().text() == name.as_str()).then(Default::default)?
+            }
+            ast::Expr::MacroExpr(call) => {
+                let (literal, arguments) = self.write_arguments(call)?;
+                let format = literal.value().ok()?;
+                let hole = if arguments.is_empty() {
+                    format!("{{{name}}}")
+                } else if arguments.trim_end_matches(',') == name {
+                    "{}".to_string()
+                } else {
+                    return None;
+                };
+                let (before, after) = format.split_once(&hole)?;
+                let whole = |part: &str| match fixed_text(part)?.as_slice() {
+                    [text] => Some(text.clone()),
+                    _ => None,
+                };
+                (whole(before)?, whole(after)?)
+            }
+            _ => return None,
+        };
+        let mut texts = Vec::new();
+        self.literals(&binding.initializer()?, path, &mut texts)?;
+        for mut writer in texts {
+            let [text] = writer.fixed.as_mut_slice() else {
+                return None;
+            };
+            *text = format!("{before}{text}{after}");
+            found.push(writer);
+        }
+        Some(())
+    }
+
+    /// The string literals a `match` or `if` of plain literals selects from.
+    fn literals(&self, expr: &ast::Expr, path: &str, found: &mut Vec<Writer>) -> Option<()> {
+        self.select(expr, path, &mut |leaf, path| {
+            let ast::Expr::Literal(text) = leaf else {
+                return None;
+            };
+            let ast::LiteralKind::String(literal) = text.kind() else {
+                return None;
+            };
+            found.push(Writer {
+                path: path.to_string(),
+                fixed: vec![literal.value().ok()?.into_owned()],
+                lines: self.lines_of(literal.syntax())?,
+            });
+            Some(())
+        })
+    }
+
+    fn write_str_arguments(
+        &self,
+        call: &ast::MethodCallExpr,
+    ) -> Option<ast::AstChildren<ast::Expr>> {
+        (call.receiver()?.syntax().text() == self.formatter
+            && call.name_ref()?.text() == "write_str")
+            .then(|| call.arg_list().map(|list| list.args()))?
+    }
+
+    /// The format literal of `write!(f, "..", ..)` and its other arguments.
+    fn write_arguments(&self, call: &ast::MacroExpr) -> Option<(ast::String, String)> {
+        let call = call.macro_call()?;
+        if call.path()?.syntax().text() != "write" {
+            return None;
+        }
+        let tree = call.token_tree()?;
+        tree.l_paren_token()?;
+        let mut tokens = tree
+            .syntax()
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .filter(|token| !token.kind().is_trivia())
+            .skip(1);
+        if tokens.next()?.text() != self.formatter || tokens.next()?.text() != "," {
+            return None;
+        }
+        let literal = ast::String::cast(tokens.next()?)?;
+        let next = tokens.next()?;
+        if !matches!(next.text(), "," | ")") {
+            return None;
+        }
+        let mut arguments: String = tokens.map(|token| token.text().to_string()).collect();
+        // The macro's own closing parenthesis.
+        arguments.pop();
+        Some((literal, arguments))
+    }
+
+    /// A selector that names the formatter could write before the branch.
+    fn writes_nothing(&self, node: &SyntaxNode) -> Option<()> {
+        node.descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .all(|token| token.text() != self.formatter)
+            .then_some(())
+    }
+
+    fn lines_of(
+        &self,
+        token: &ra_ap_syntax::SyntaxToken,
+    ) -> Option<std::ops::RangeInclusive<usize>> {
+        let start = usize::from(token.text_range().start());
+        let before = self.source.get(self.shift..start)?;
+        let first = self.first_line + before.matches('\n').count();
+        Some(first..=first + token.text().matches('\n').count())
+    }
+}
+
+/// The fixed text of a format string, split at its placeholders.
+fn fixed_text(format: &str) -> Option<Vec<String>> {
+    let mut fixed = vec![String::new()];
+    let mut chars = format.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '{' | '}' if chars.peek() == Some(&c) => {
+                chars.next();
+                fixed.last_mut()?.push(c);
+            }
+            '{' => {
+                if !chars.by_ref().any(|c| c == '}') {
+                    return None;
+                }
+                fixed.push(String::new());
+            }
+            '}' => return None,
+            _ => fixed.last_mut()?.push(c),
+        }
+    }
+    Some(fixed)
+}
+
+/// The self type `impl Display for T` spells as one bare name, and the item
+/// list that holds the `impl`: the module whose names it reads.
+fn display_impl(
+    file: &ast::SourceFile,
+    owner: &FunctionSummary,
+    source: &str,
+) -> Option<(String, SyntaxNode)> {
+    let mut impls = file
+        .syntax()
+        .descendants()
+        .filter_map(ast::Fn::cast)
+        .filter(|function| {
+            function.name().is_some_and(|name| {
+                name.text() == owner.name
+                    && line_at(source, name.syntax())
+                        .is_some_and(|line| (owner.start_line..=owner.end_line).contains(&line))
+            })
+        })
+        .filter_map(|function| function.syntax().ancestors().find_map(ast::Impl::cast));
+    let (Some(item), None) = (impls.next(), impls.next()) else {
+        return None;
+    };
+    if item.generic_param_list().is_some() || item.where_clause().is_some() {
+        return None;
+    }
+    let ast::Type::PathType(path) = item.self_ty()? else {
+        return None;
+    };
+    let name = path.syntax().text().to_string();
+    let bare = path.path()?.as_single_name_ref()?.text() == name.as_str();
+    bare.then_some((name, item.syntax().parent()?))
+}
+
+fn line_at(source: &str, node: &SyntaxNode) -> Option<usize> {
+    let start = usize::from(node.text_range().start());
+    Some(source.get(..start)?.matches('\n').count() + 1)
+}
+
+/// Whether `.to_string()` on a `T` and a `Display` impl of it mean the
+/// standard ones: no `to_string` of the type or of a trait can win the call,
+/// and no workspace trait is named `Display`.
+fn to_string_is_display(error_type: &str, index: &RustIndex) -> bool {
+    let mut indexed = 0;
+    for function in index.functions().iter() {
+        if function.name == "to_string" {
+            indexed += 1;
+            if super::related_tests::owner_trait_name(&function.id.0).is_some()
+                || !function.id.0.contains("::impl ")
+                || super::impl_self_type_name(&function.id.0).as_deref() == Some(error_type)
+            {
+                return false;
+            }
+        }
+    }
+    let mut declared = 0;
+    for facts in index.files().values() {
+        if facts.source.contains("trait Display") {
+            return false;
+        }
+        if !facts.source.contains("to_string") {
+            continue;
+        }
+        let masked = mask_comments_and_strings(&facts.source);
+        for at in whole_word_offsets(&masked, "to_string") {
+            let before = masked[..at].trim_end();
+            if before.ends_with("fn") {
+                declared += 1;
+            } else if !before.ends_with(['.', ':']) {
+                // The bare name handed to a macro may become a method.
+                return false;
+            }
+        }
+    }
+    // A declaration the index does not hold is a macro's.
+    declared == indexed
+}
+
+/// A `macro_rules! write` in a file that declares the owner's module is in
+/// scope there without an import.
+fn workspace_defines_write(index: &RustIndex) -> bool {
+    index.files().values().any(|facts| {
+        facts.source.contains("macro_rules") && {
+            let masked = mask_comments_and_strings(&facts.source);
+            whole_word_offsets(&masked, "macro_rules")
+                .into_iter()
+                .any(|at| {
+                    masked[at + "macro_rules".len()..]
+                        .trim_start()
+                        .strip_prefix('!')
+                        .and_then(|rest| rest.trim_start().strip_prefix("write"))
+                        .is_some_and(|rest| {
+                            !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_')
+                        })
+                })
+        }
+    })
+}
+
+/// The free functions declared in `scope` that return `Result<_, T>`. The
+/// `impl` header and their signatures are in one module, so they name one `T`.
+fn producers<'i>(
+    error_type: &str,
+    scope: &SyntaxNode,
+    owner: &FunctionSummary,
+    index: &'i RustIndex,
+) -> Vec<&'i FunctionSummary> {
+    let names: Vec<String> = scope
+        .children()
+        .filter_map(ast::Fn::cast)
+        .filter(|function| returns_error(function, error_type, scope))
+        .filter_map(|function| Some(function.name()?.text().to_string()))
+        .collect();
+    index
+        .functions()
+        .iter()
+        .filter(|function| {
+            function.file == owner.file
+                && names.contains(&function.name)
+                && matches!(
+                    function.impl_context,
+                    crate::analysis::facts::FunctionImplContext::Free
+                )
+        })
+        .collect()
+}
+
+fn returns_error(function: &ast::Fn, error_type: &str, scope: &SyntaxNode) -> bool {
+    if function.async_token().is_some() {
+        return false;
+    }
+    let Some(returned) = function.ret_type().and_then(|ty| ty.ty()) else {
+        return false;
+    };
+    let shadows = |name: &str| {
+        function.generic_param_list().is_some_and(|list| {
+            list.syntax()
+                .descendants()
+                .filter_map(ast::Name::cast)
+                .any(|param| param.text() == name)
+        })
+    };
+    if shadows(error_type) || shadows("Result") {
+        return false;
+    }
+    if is_result_of(&returned, error_type) {
+        return true;
+    }
+    // `pub type HammingResult = Result<usize, StrSimError>;` beside them.
+    let alias = returned.syntax().text().to_string();
+    let mut declared = scope
+        .children()
+        .filter_map(ast::TypeAlias::cast)
+        .filter(|item| {
+            item.name()
+                .is_some_and(|name| name.text() == alias.as_str())
+        });
+    let (Some(declared), None) = (declared.next(), declared.next()) else {
+        return false;
+    };
+    !shadows(&alias)
+        && declared.generic_param_list().is_none()
+        && declared
+            .ty()
+            .is_some_and(|ty| is_result_of(&ty, error_type))
+}
+
+/// `Result<_, T>` or `std::result::Result<_, T>`, with `T` spelled bare.
+fn is_result_of(ty: &ast::Type, error_type: &str) -> bool {
+    let ast::Type::PathType(returned) = ty else {
+        return false;
+    };
+    let Some(path) = returned.path().filter(|path| {
+        path.qualifier().is_none_or(|root| {
+            matches!(
+                root.syntax().text().to_string().as_str(),
+                "std::result" | "core::result"
+            )
+        })
+    }) else {
+        return false;
+    };
+    let Some(segment) = path.segment() else {
+        return false;
+    };
+    if segment
+        .name_ref()
+        .is_none_or(|name| name.text() != "Result")
+    {
+        return false;
+    }
+    let Some(arguments) = segment
+        .syntax()
+        .children()
+        .find_map(ast::GenericArgList::cast)
+    else {
+        return false;
+    };
+    let mut arguments = arguments.generic_args();
+    let (Some(_), Some(error), None) = (arguments.next(), arguments.next(), arguments.next())
+    else {
+        return false;
+    };
+    error.syntax().text() == error_type
+}
+
+/// `#[test]` and attributes that change nothing about the run.
+fn plain_test_attribute(attr: &str) -> bool {
+    let attr = attr.trim();
+    attr == "#[test]" || attr.starts_with("#[allow(") || attr.starts_with("#[doc")
+}
+
+/// The top-level statements of one test.
+struct TestBody {
+    function: ast::Fn,
+}
+
+impl TestBody {
+    fn read(test: &TestSummary) -> Option<Self> {
+        let parse = parse_clean_source_file(&test.body)?;
+        let mut functions = parse.tree().items().filter_map(|item| match item {
+            ast::Item::Fn(function) => Some(function),
+            _ => None,
+        });
+        let function = functions.next()?;
+        // A `return` could leave a passing test before the assertion.
+        if functions.next().is_some()
+            || function
+                .syntax()
+                .descendants()
+                .any(|node| ast::ReturnExpr::can_cast(node.kind()))
+        {
+            return None;
+        }
+        Some(Self { function })
+    }
+
+    /// The error-producing call, its path qualifier, and the whole expected
+    /// text of `assert_eq!(<error>.to_string(), "text")`.
+    fn pinned_error_text(
+        &self,
+        oracle: &OracleFact,
+        test: &TestSummary,
+        index: &RustIndex,
+    ) -> Option<(String, Option<String>, String)> {
+        if !matches!(
+            oracle.kind,
+            OracleKind::ExactValue | OracleKind::WholeObjectEquality
+        ) || oracle.strength != OracleStrength::Strong
+            || !oracle.text.trim_start().starts_with("assert_eq!")
+            || !self.runs_at_top_level(oracle)
+        {
+            return None;
+        }
+        let [left, right] = assertion_comparison_operands(&oracle.text)?;
+        let (formatted, text) = match (expected_text(left), expected_text(right)) {
+            (None, Some(text)) => (left, text),
+            (Some(text), None) => (right, text),
+            _ => return None,
+        };
+        let mut formatted = parse_expression(formatted)?;
+        if let Some(name) = bare_name(&formatted) {
+            formatted = self.sole_binding(&name, false)?;
+        }
+        let value = formatted_value(&formatted, test, index)?;
+        let call = match bare_name(&value) {
+            // Any other error put in a `mut` binding has the same type.
+            Some(name) => error_call(&self.sole_binding(&name, true)?)?,
+            None => error_call(&value)?,
+        };
+        let ast::Expr::PathExpr(callee) = call.expr()? else {
+            return None;
+        };
+        let path = callee.path()?;
+        if path
+            .syntax()
+            .descendants()
+            .any(|node| ast::GenericArgList::can_cast(node.kind()))
+        {
+            return None;
+        }
+        Some((
+            path.segment()?.name_ref()?.text().to_string(),
+            path.qualifier()
+                .map(|qualifier| qualifier.syntax().text().to_string()),
+            text,
+        ))
+    }
+
+    /// The assertion is a statement of the test's own body, exactly once.
+    fn runs_at_top_level(&self, oracle: &OracleFact) -> bool {
+        let wanted = compact(oracle.text.trim().trim_end_matches(';'));
+        let Some(list) = self.function.body().and_then(|body| body.stmt_list()) else {
+            return false;
+        };
+        let matching = |expr: Option<ast::Expr>| {
+            matches!(&expr, Some(ast::Expr::MacroExpr(call))
+                if compact(&call.syntax().text().to_string()) == wanted)
+        };
+        list.statements()
+            .filter(|statement| {
+                matches!(statement, ast::Stmt::ExprStmt(statement) if matching(statement.expr()))
+            })
+            .count()
+            + usize::from(matching(list.tail_expr()))
+            == 1
+    }
+
+    /// The initializer of the test's only binding of `name`, a top-level
+    /// `let`. Its type cannot change afterwards, whatever the test does with
+    /// it; its value can only when it is `mut`.
+    fn sole_binding(&self, name: &str, allow_mut: bool) -> Option<ast::Expr> {
+        let mut bindings = self
+            .function
+            .syntax()
+            .descendants()
+            .filter_map(ast::IdentPat::cast)
+            .filter(|pattern| pattern.name().is_some_and(|bound| bound.text() == name));
+        let (Some(pattern), None) = (bindings.next(), bindings.next()) else {
+            return None;
+        };
+        if pattern.ref_token().is_some()
+            || pattern.at_token().is_some()
+            || (pattern.mut_token().is_some() && !allow_mut)
+        {
+            return None;
+        }
+        // A macro that is given the name could bind it again.
+        let rebound = self
+            .function
+            .syntax()
+            .descendants()
+            .filter_map(ast::MacroCall::cast)
+            .any(|call| {
+                !call
+                    .path()
+                    .is_some_and(|path| known_macro(&path.syntax().text().to_string()))
+                    && call.token_tree().is_some_and(|tree| {
+                        tree.syntax()
+                            .descendants_with_tokens()
+                            .filter_map(|element| element.into_token())
+                            .any(|token| token.text() == name)
+                    })
+            });
+        let binding = ast::LetStmt::cast(pattern.syntax().parent()?)?;
+        let top_level = binding.syntax().parent().is_some_and(|list| {
+            self.function
+                .body()
+                .and_then(|body| body.stmt_list())
+                .is_some_and(|body| *body.syntax() == list)
+        });
+        if rebound || !top_level || binding.let_else().is_some() {
+            return None;
+        }
+        binding.initializer()
+    }
+}
+
+fn bare_name(expr: &ast::Expr) -> Option<String> {
+    let ast::Expr::PathExpr(path) = expr else {
+        return None;
+    };
+    Some(path.path()?.as_single_name_ref()?.text().to_string())
+}
+
+fn known_macro(name: &str) -> bool {
+    matches!(
+        name,
+        "assert"
+            | "assert_eq"
+            | "assert_ne"
+            | "debug_assert"
+            | "debug_assert_eq"
+            | "debug_assert_ne"
+            | "dbg"
+            | "eprintln"
+            | "format"
+            | "matches"
+            | "panic"
+            | "println"
+            | "vec"
+    )
+}
+
+fn compact(text: &str) -> String {
+    text.split_whitespace().collect()
+}
+
+/// A plain string literal, or one made a `String`.
+fn expected_text(operand: &str) -> Option<String> {
+    let mut expr = parse_expression(operand)?;
+    if let ast::Expr::MethodCallExpr(call) = &expr {
+        if !matches!(
+            call.name_ref()?.text().to_string().as_str(),
+            "to_string" | "to_owned"
+        ) || call.arg_list()?.args().next().is_some()
+        {
+            return None;
+        }
+        expr = call.receiver()?;
+    }
+    let ast::Expr::Literal(literal) = expr else {
+        return None;
+    };
+    let ast::LiteralKind::String(text) = literal.kind() else {
+        return None;
+    };
+    Some(text.value().ok()?.into_owned())
+}
+
+/// The value whose whole `Display` text the operand is: `v.to_string()`,
+/// `format!("{}", v)` or `format!("{v}")`.
+fn formatted_value(
+    operand: &ast::Expr,
+    test: &TestSummary,
+    index: &RustIndex,
+) -> Option<ast::Expr> {
+    match operand {
+        ast::Expr::MethodCallExpr(call) => {
+            if call.name_ref()?.text() != "to_string"
+                || call.arg_list()?.args().next().is_some()
+                || call
+                    .syntax()
+                    .children()
+                    .any(|node| ast::GenericArgList::can_cast(node.kind()))
+            {
+                return None;
+            }
+            call.receiver()
+        }
+        ast::Expr::MacroExpr(call) => {
+            let call = call.macro_call()?;
+            if call.path()?.syntax().text() != "format" {
+                return None;
+            }
+            let facts = find_file_facts(index, &test.file)?;
+            let source = parse_clean_source_file(&facts.source)?;
+            if macro_binding_candidates(&source.tree()).may_bind("format") {
+                return None;
+            }
+            let arguments = call.token_tree()?.syntax().text().to_string();
+            let inner = arguments.strip_prefix('(')?.strip_suffix(')')?;
+            if let Some(value) = inner.trim_start().strip_prefix("\"{}\"") {
+                let value = value.trim_start().strip_prefix(',')?.trim();
+                return parse_expression(value.trim_end_matches(','));
+            }
+            let name = inner.trim().strip_prefix("\"{")?.strip_suffix("}\"")?;
+            name.bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+                .then(|| parse_expression(name))?
+        }
+        _ => None,
+    }
+}
+
+/// The call whose `Err` value `expr` is: `f(..).unwrap_err()`,
+/// `f(..).expect_err("..")`, `f(..).err().unwrap()`.
+fn error_call(expr: &ast::Expr) -> Option<ast::CallExpr> {
+    let ast::Expr::MethodCallExpr(outer) = expr else {
+        return None;
+    };
+    let receiver = outer.receiver()?;
+    let result = match outer.name_ref()?.text().to_string().as_str() {
+        "unwrap_err" | "expect_err" => receiver,
+        "unwrap" | "expect" => {
+            let ast::Expr::MethodCallExpr(error) = receiver else {
+                return None;
+            };
+            if error.name_ref()?.text() != "err" {
+                return None;
+            }
+            error.receiver()?
+        }
+        _ => return None,
+    };
+    match result {
+        ast::Expr::CallExpr(call) => Some(call),
+        _ => None,
+    }
+}
+
+fn parse_expression(text: &str) -> Option<ast::Expr> {
+    let parse = parse_clean_source_file(&format!("fn expression() {{ {text} }}"))?;
+    let mut items = parse.tree().items();
+    let (Some(ast::Item::Fn(function)), None) = (items.next(), items.next()) else {
+        return None;
+    };
+    let list = function.body()?.stmt_list()?;
+    if list.statements().next().is_some() {
+        return None;
+    }
+    list.tail_expr()
+}

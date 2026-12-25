@@ -22,6 +22,7 @@ Linked issues:
 
 - #8999 (dogfood: test asserting the exact Debug string is not linked to the
   changed `impl Debug::fmt`)
+- #5334 (pinned text of a returned error)
 
 Linked PRs:
 
@@ -137,6 +138,42 @@ token overlap, and no owner-pin route (helper-chain entry, field projection or
 fallible receipt) confirms such an edit without an admitted output pin. Existing assertion provenance stays intact: the missing evidence
 is observation of the changed output, not execution or macro binding. Debug
 owners retain their prior handling. No actionability widens.
+
+### Pinned text of a returned error (#5334)
+
+`assert_eq!(parse("").unwrap_err().to_string(), "input was empty")` names
+neither `fmt` nor the error's type, so no typing rule above relates it, and a
+changed message read "No reachable tests were found". The pin is credited, as
+`helper_owner_call` and `exposed`, when all of these hold:
+
+- Writers. The changed `Display::fmt`, in its old and its new version, holds
+  only `match` and `if`/`else` selections that each end in one
+  `write!(f, "literal", ..)` or `f.write_str("literal")` into its own formatter.
+  A body that only selects a literal with `let text = match ..;` and then writes
+  `text` once is read as those literals. Selectors do not name the formatter.
+  Any other branch, and a workspace `macro_rules! write`, refuses the whole `fmt`.
+- Text. A placeholder may write anything. With that reading, the pinned text can
+  be written by the changed line and no other writer of the new `fmt`, and by no
+  writer of the old one. A test that still expects the old text is credited the
+  other way round. The assertion then cannot hold with both texts, whatever the
+  test's input is, so the input is not read.
+- Producer. The value is the `Err` of a direct call: `f(..).unwrap_err()`,
+  `f(..).expect_err(..)`, `f(..).err().unwrap()`, or the test's only binding of a
+  name to one of those. `f` is a free function declared in the same item list as
+  the `impl`, returns `Result<_, T>` (or a plain alias of it declared there) with
+  the `impl`'s bare self type, and is the function the test's call reaches (the
+  RIPR-SPEC-0197 call identity). No workspace type but an alias is named `Result`.
+- Formatting. One side is `v.to_string()`, or the test's only, immutable binding
+  of a name to that, to `format!("{}", v)` or to `format!("{v}")`. The other side
+  is a string literal, or `.to_string()` or `.to_owned()` of one. No `to_string`
+  of the type or of a workspace trait competes, and no macro can declare one.
+- Execution. The assertion is a statement of the test's own body, in a test with
+  no `return`, and passes the RIPR-SPEC-0197 assertion admission. A `?` or a
+  process exit before it is not read.
+
+Recorded limits, which keep the reading they had: a function in another file or
+module than the `impl`, an associated function or `str::parse`, a `match` or
+`map_err` that takes the error out, and a partial match such as `contains`.
 
 ### A helper whose one caller is a `fmt` (#8999)
 
@@ -309,6 +346,8 @@ removes reach; it never raises a class.
 
 ## Test Mapping
 
+- `crates/ripr/tests/display_error_text.rs`: the pinned error text (#5334) and
+  the texts, functions and branches that do not count.
 - `crates/ripr/tests/fmt_dispatch_live_reach.rs`: public-API controls for
   dropped, conditional and provably dead formatting calls.
 - `crates/ripr/src/analysis/classify/related_tests/fmt_live/tests.rs`: the `tests`
@@ -339,6 +378,8 @@ removes reach; it never raises a class.
 
 ## Implementation Mapping
 
+- `crates/ripr/src/analysis/classify/display_text_flow.rs`:
+  `evaluate_display_text_flow` (#5334).
 - `crates/ripr/src/analysis/classify/related_tests/fmt_live.rs`: `live_body`,
   `line_is_dead`, `calls_only_in_dead_code`.
 - `crates/ripr/src/analysis/classify/related_tests/fmt_dispatch.rs`:

@@ -14445,7 +14445,7 @@ const STD_ROOTS: &[&str] = &["std", "core", "alloc"];
 /// standard name's own type, and only while no workspace `use` re-exports
 /// the name or a glob from elsewhere. Lexical and file-wide: a `use` in any
 /// module of the file counts. Anything else fails closed.
-fn declaring_file_rebinds(
+pub(super) fn declaring_file_rebinds(
     declaring: &str,
     base: &str,
     workspace_type: bool,
@@ -17590,7 +17590,7 @@ fn strip_leading_generics(header: &str) -> &str {
     header
 }
 
-fn type_declared_in_workspace(name: &str, index: &RustIndex) -> bool {
+pub(super) fn type_declared_in_workspace(name: &str, index: &RustIndex) -> bool {
     let declares = |text: &str| {
         ["struct", "enum", "union"].iter().any(|keyword| {
             whole_word_offsets(text, keyword)

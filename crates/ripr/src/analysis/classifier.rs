@@ -17,9 +17,10 @@ use super::classify::{
     NO_REACHABLE_TEST_OBSERVE_SUMMARY, ProbeContext, RelatedTestCandidateIndex,
     TransitiveReachIndex, TupleFlowContext, ambiguous_helper_entry_called_by_tests_of,
     associated_const_binding, binding_return_assertion_runs, confidence_score,
-    evaluate_binding_return_flow, evaluate_const_flow, find_related_tests_with_candidate_index,
-    is_assertion_shaped_owner, relation_establishes_reach, same_file_binding_helpers,
-    same_file_const_readers, same_file_functions_named, shares_module_scope,
+    evaluate_binding_return_flow, evaluate_const_flow, evaluate_display_text_flow,
+    find_related_tests_with_candidate_index, is_assertion_shaped_owner, relation_establishes_reach,
+    same_file_binding_helpers, same_file_const_readers, same_file_functions_named,
+    shares_module_scope,
 };
 use super::probes::parser_expression_for_probe;
 use super::rust_index::{FunctionSummary, RustIndex, TestSummary, find_file_facts};
@@ -490,6 +491,28 @@ fn classify_with_owner(
             },
         );
     }
+    // #5334: a test that pins the whole text of a function's error reaches the
+    // `Display` line that writes it, though it names neither.
+    let display_text_flow = owner_fn.zip(changed_file).and_then(|(owner, changed)| {
+        let (flow, tests) = evaluate_display_text_flow(
+            probe,
+            owner,
+            changed,
+            index,
+            candidate_index.owner_pin_syntax(),
+            candidate_index.module_declarations(),
+            workspace_complete,
+        )?;
+        related_tests
+            .retain(|(existing, _)| !tests.iter().any(|test| std::ptr::eq(*test, *existing)));
+        related_tests.splice(
+            0..0,
+            tests
+                .into_iter()
+                .map(|test| (test, RelationReason::HelperOwnerCall)),
+        );
+        Some(flow)
+    });
     // RIPR-SPEC-0133: detect assertion-shaped owners (oracles) here, where the
     // full index is available; the context carries the verdict so guidance can
     // be reframed. The exposure class is never changed by this flag.
@@ -518,6 +541,7 @@ fn classify_with_owner(
     context.const_readers = const_readers;
     context.const_flow = const_flow;
     context.binding_return_flow = binding_return_flow;
+    context.display_text_flow = display_text_flow;
     // #14852: a returned constant replaced by a different constant, read
     // from the owner's base-side body in the diff (never `probe.before`).
     context.constant_tail_change = changed_file.zip(owner_fn).and_then(|(changed, owner)| {
@@ -815,6 +839,10 @@ fn classify_with_owner(
         .tier_flow
         .as_ref()
         .map_or(class, |flow| evidence.apply_tier_flow(flow));
+    let class = context
+        .display_text_flow
+        .as_ref()
+        .map_or(class, |flow| evidence.apply_display_text_flow(flow));
     // #7532: `build_finding` rewrites a `no_static_path` finding's misses;
     // keep reveal's so a withheld finding can report them again.
     let reveal_misses: Vec<Option<RelatedTestMiss>> = evidence
