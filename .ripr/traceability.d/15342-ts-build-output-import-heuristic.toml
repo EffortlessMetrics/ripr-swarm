@@ -1,0 +1,11 @@
+# A heuristic-only link no longer hides the build-output import disclosure (#15342).
+[[extend]]
+id = "RIPR-SPEC-0099"
+tests = [
+  "crates/ripr/tests/typescript_build_output_import_heuristic.rs::a_package_root_import_built_to_dist_names_the_build_output",
+  "crates/ripr/tests/typescript_build_output_import_heuristic.rs::a_source_import_keeps_its_own_reading",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/classifier.rs",
+  "crates/ripr/src/analysis/language/typescript/static_limit.rs",
+]
