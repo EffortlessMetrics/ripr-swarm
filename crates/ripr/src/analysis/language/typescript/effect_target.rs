@@ -186,7 +186,7 @@ struct Call {
     args: String,
 }
 
-fn matching_close(chars: &[char], open_at: usize) -> Option<usize> {
+pub(super) fn matching_close(chars: &[char], open_at: usize) -> Option<usize> {
     let (open, close) = match chars.get(open_at)? {
         '(' => ('(', ')'),
         '[' => ('[', ']'),

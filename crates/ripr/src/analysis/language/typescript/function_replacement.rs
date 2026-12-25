@@ -75,7 +75,8 @@ const MAX_ARGUMENT_BYTES: usize = 8192;
 /// not a string literal records nothing (#20570): radash calls its own
 /// `_.replace(['a'], item, match)`, and an array written in the call is never
 /// the module that holds the owner, whichever function `replace` names. Any
-/// other target the text does not place keeps the "any member" entry.
+/// other target the text does not place keeps the "any member" entry. The other
+/// replacing calls skip a target written as a new literal (#20913).
 pub(crate) fn replaced_function_member_names(source: &str) -> Vec<String> {
     let mut names = std::collections::BTreeSet::new();
     record_object_assign_writes(source, &mut names);
@@ -135,6 +136,13 @@ pub(crate) fn replaced_function_member_names(source: &str) -> Vec<String> {
                 _ => arguments.len() >= 2 && owner_spy_call_fabricated(source, idx, inner),
             };
             if !replaces {
+                continue;
+            }
+            if word != "replace"
+                && arguments
+                    .first()
+                    .is_some_and(|target| is_new_literal(target))
+            {
                 continue;
             }
             let target = arguments.first().copied().and_then(root_identifier);
@@ -225,6 +233,23 @@ pub(crate) fn owner_function_replaced_in_file(
             }
         }
     })
+}
+
+/// Whether `target` is an array, object, string or number literal (#20913): a
+/// new value, never an imported module object. An index or a member of one
+/// (`[lib][0]`) may still be such an object.
+fn is_new_literal(target: &str) -> bool {
+    let target = target.trim();
+    let masked = ts_mask_literals_and_comments(target);
+    if masked.len() != target.len() {
+        return false;
+    }
+    if target.starts_with(['[', '{']) {
+        let chars: Vec<char> = masked.chars().collect();
+        return super::effect_target::matching_close(&chars, 0) == Some(chars.len() - 1);
+    }
+    plain_string_literal(target).is_some()
+        || (!target.is_empty() && target.chars().all(|digit| digit.is_ascii_digit()))
 }
 
 /// Record the members each `Object.assign(target, source, ...)` writes on a

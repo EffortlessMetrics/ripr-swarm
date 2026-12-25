@@ -2329,7 +2329,9 @@ counts when it is rooted at a local the file imports (a plain identifier, a
 dotted path, a cast), at a local the test body binds with
 `const x = await import(...)`, or is not rooted at an identifier at all (a call result such as `require("./m")`); a
 global or a body-local object (`console`, `Date`, a fixture) is not the
-owner's module. A whole-object stub `stub(x)` or a member name that is not a
+owner's module, and a target written as an array, object, string or number
+literal (`_.replace(['a'], null, fn)`) is a new value and records nothing
+(#20913). A whole-object stub `stub(x)` or a member name that is not a
 plain string literal replaces every member of `x`. A default-exported owner
 is also named by `"default"`. The finding carries
 `typescript_spy_fabricated_observer`. `spy(x, "owner")`, a two-argument

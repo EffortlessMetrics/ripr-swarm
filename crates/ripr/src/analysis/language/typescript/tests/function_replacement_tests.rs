@@ -29,6 +29,19 @@ fn replacement_names_record_the_documented_entry_forms() {
     );
     let nothing: [&str; 0] = [];
     assert_eq!(names("sinon.stub();"), nothing);
+    // #20913: a literal target is a new value, not a module object.
+    for call in [
+        "_.replace(['a'], null, (x) => x === 'a');",
+        "_.replace([1, [2]], 2, fn);",
+        "_.replace([{ a: 1 }], { a: 2 }, fn);",
+        "_.replace({ a: 1 }, key, fn);",
+        "_.replace('a', key, fn);",
+        "_.replace(12, key, fn);",
+    ] {
+        assert_eq!(names(call), nothing, "{call}");
+    }
+    assert_eq!(names("sinon.replace([ns][0], key, fake);"), ["*"]);
+    assert_eq!(names("sinon.replace({ ns }.ns, 'run', fake);"), ["run"]);
     assert_eq!(names("text.replace('run', 'walk');"), nothing);
     assert_eq!(names("mock.method(ns, 'run');"), nothing);
     assert_eq!(names("jest.spyOn(ns, 'run');"), nothing);
@@ -91,8 +104,9 @@ fn a_replace_over_an_array_literal_is_not_a_stubbing_call() {
     assert_eq!(names("_.replace([m].at(0), key, fake);"), ["*"]);
     assert_eq!(names("_.replace([] && m, key, fake);"), ["*"]);
     assert_eq!(names("_.replace([] as T && m, key, fake);"), ["*"]);
-    // Only `replace` is read this way.
-    assert_eq!(names("_.stub([m], key);"), ["*"]);
+    // Other verbs write to the new array too, not to the module in it (#20913).
+    assert_eq!(names("_.stub([m], key);"), nothing);
+    assert_eq!(names("_.stub([m][0], key);"), ["*"]);
 }
 
 #[test]

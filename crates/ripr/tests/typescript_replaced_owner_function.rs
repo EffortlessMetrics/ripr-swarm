@@ -471,6 +471,11 @@ fn call_through_spies_and_other_targets_stay_exposed() -> Result<(), String> {
             "const label = 'applyDiscount'.replace('apply', 'applyDiscount');",
         ),
         ("anonymous stub", "const callback = sinon.stub();"),
+        // #20913: a project function that is also named `replace`.
+        (
+            "replace on an array literal",
+            "expect(pricing.replace(['a'], null, (x) => x === 'a')).toBeDefined();",
+        ),
         (
             "stub in a line comment",
             "// sinon.stub(pricing, 'applyDiscount').returns(90);",
