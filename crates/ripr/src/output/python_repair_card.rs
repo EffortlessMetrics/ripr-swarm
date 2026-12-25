@@ -533,6 +533,16 @@ pub(crate) fn rooted_verify_display(cwd: Option<&str>, command: &str) -> String 
     }
 }
 
+/// [`rooted_verify_display`] for human text, spelled from the directory `ripr`
+/// ran in: a reader pastes the command there, and a root-relative `cd` fails
+/// inside a package (#20823).
+pub(crate) fn human_verify_display(root: &Path, cwd: Option<&str>, command: &str) -> String {
+    rooted_verify_display(
+        crate::output::path::human_run_dir(root, cwd).as_deref(),
+        command,
+    )
+}
+
 /// The producer's repair placement for a weak or reached-but-unnoticed Python
 /// preview finding (#17795): the suggested test, its verify command and the
 /// producer's missing-check guidance. Human output prints these facts for every
