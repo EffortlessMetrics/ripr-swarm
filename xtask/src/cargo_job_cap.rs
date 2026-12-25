@@ -140,46 +140,76 @@ fn integration_test_only_sources(args: &[String]) -> Option<Vec<String>> {
 /// file the root mounts, one level deep. `read` returns the text of a
 /// repository-relative file, or `None`.
 ///
-/// A mount is a `#[path = "…"]` literal anywhere in the root's text, read
-/// relative to the root's directory, or a `mod name;` line with no path
-/// attribute on it or on the line before it, read as `name.rs` or `name/mod.rs`
-/// beside the root. This is a text scan, so a literal in a comment counts
-/// too. A mount that cannot be read makes the whole size `None`, which keeps
-/// the cap. Files the mounted files mount themselves are not followed.
+/// The root is read line by line, as text. A mount is a `#[path = "…"]`
+/// attribute at the start of a line, read relative to the root's directory,
+/// or a `mod name;` item at the start of a line (after attributes and a
+/// visibility) that no path attribute precedes, read as `name.rs` or
+/// `name/mod.rs` beside the root. Text after `//` is dropped, so a literal
+/// inside a string or a comment is not a mount unless it starts its line.
+///
+/// A mount that cannot be read, a path attribute this cannot read, a
+/// `cfg_attr` that names `path` and a line that starts with `include!` make
+/// the whole size `None`, which keeps the cap. Not followed: files the
+/// mounted files mount themselves, a `mod` item a macro writes, and the
+/// directory an inline module gives its children.
 pub(crate) fn test_program_source_bytes(
     root: &str,
     read: &dyn Fn(&str) -> Option<String>,
 ) -> Option<u64> {
     let text = read(root)?;
     let directory = root.rsplit_once('/').map_or("", |(directory, _)| directory);
-    let beside = |relative: &str| format!("{directory}/{relative}");
-    let size = |path: &str| read(path).and_then(|text| u64::try_from(text.len()).ok());
+    let size = |relative: &str| {
+        read(&format!("{directory}/{relative}")).and_then(|text| u64::try_from(text.len()).ok())
+    };
     let mut total = u64::try_from(text.len()).ok()?;
-    let mut rest = text.as_str();
-    while let Some((_, after)) = rest.split_once("#[path") {
-        let literal = after.trim_start().strip_prefix('=')?.trim_start();
-        let (path, tail) = literal.strip_prefix('"')?.split_once('"')?;
-        total = total.saturating_add(size(&beside(path))?);
-        rest = tail;
-    }
-    let mut previous = "";
-    for line in text.lines().map(str::trim) {
-        // `mod name;` after nothing, or after a visibility such as `pub(crate)`.
-        let declared = line
-            .strip_suffix(';')
-            .and_then(|item| item.rsplit_once("mod "))
-            .filter(|(before, _)| before.is_empty() || before.ends_with([' ', ']']))
-            .map(|(_, name)| name.trim())
-            .filter(|_| !line.starts_with("//") && !line.contains("#[path"))
-            .filter(|_| !previous.contains("#[path"));
-        if let Some(name) = declared {
-            let file = size(&beside(&format!("{name}.rs")));
-            total =
-                total.saturating_add(file.or_else(|| size(&beside(&format!("{name}/mod.rs"))))?);
+    // A path attribute has been counted and its `mod` item has not been seen.
+    let mut path_pending = false;
+    for line in text.lines() {
+        let mut rest = line.split_once("//").map_or(line, |(code, _)| code).trim();
+        if rest.starts_with("include!") {
+            return None;
         }
-        if !line.is_empty() {
-            previous = line;
+        while let Some((attribute, after)) = rest
+            .strip_prefix("#[")
+            .and_then(|attribute| attribute.split_once(']'))
+        {
+            let attribute = attribute.trim();
+            if let Some(value) = attribute.strip_prefix("path") {
+                let literal = value.trim_start().strip_prefix('=')?.trim();
+                total = total.saturating_add(size(literal.strip_prefix('"')?.strip_suffix('"')?)?);
+                path_pending = true;
+            } else if attribute.starts_with("cfg_attr") && attribute.contains("path") {
+                return None;
+            }
+            rest = after.trim_start();
         }
+        if rest.is_empty() || rest.starts_with("#[") {
+            continue;
+        }
+        for item in rest.split_inclusive(';') {
+            let Some(item) = item.trim().strip_suffix(';') else {
+                continue;
+            };
+            let item = match item.strip_prefix("pub") {
+                Some(scoped) if scoped.starts_with('(') => {
+                    scoped.split_once(')').map_or(item, |(_, item)| item)
+                }
+                Some(public) => public,
+                None => item,
+            };
+            let Some(name) = item.trim_start().strip_prefix("mod ").map(str::trim) else {
+                continue;
+            };
+            if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                continue;
+            }
+            if std::mem::take(&mut path_pending) {
+                continue;
+            }
+            let file = size(&format!("{name}.rs"));
+            total = total.saturating_add(file.or_else(|| size(&format!("{name}/mod.rs")))?);
+        }
+        path_pending = false;
     }
     Some(total)
 }
@@ -508,7 +538,9 @@ pub(crate) fn local_precommit_job_envs() -> &'static JobEnvs {
             let exception = if small == jobs {
                 String::new()
             } else {
-                format!(", or {small} for a covered_by build of only small integration tests")
+                format!(
+                    ", or {small} for a covered_by build or listing of only small ripr integration tests"
+                )
             };
             eprintln!(
                 "precommit: host memory is below 24 GiB; running cargo with {JOBS_VARIABLE}={jobs}{exception} (set {JOBS_VARIABLE} to override)"
@@ -778,9 +810,75 @@ mod tests {
         assert_eq!(sized("#[path = \"absent.rs\"]\nmod one;\n"), None);
         assert_eq!(sized("#[path(\"one.rs\")]\nmod one;\n"), None);
         assert_eq!(
+            sized("#[cfg_attr(unix, path = \"one.rs\")]\nmod one;\n"),
+            None
+        );
+        assert_eq!(sized("include!(\"one.rs\");\n"), None);
+        // Attributes between the path and its item, and a trailing comment.
+        assert_eq!(
+            sized("#[path = \"one.rs\"]\n#[cfg(unix)]\nmod absent;\n"),
+            Some(10)
+        );
+        assert_eq!(sized("mod one; // helpers\n"), Some(10));
+        assert_eq!(sized("mod one; mod common;\n"), Some(3010));
+        assert_eq!(
+            sized("#[path = \"one.rs\"] mod first;\nmod common;\n"),
+            Some(3010)
+        );
+        // A literal inside a string is not a mount unless it starts its line.
+        assert_eq!(
+            sized("    \"#[path = \\\"absent.rs\\\"]\\npub mod absent;\\n\",\n"),
+            Some(0)
+        );
+        assert_eq!(
+            sized("    write(path, \"pub mod absent;\\n\")?;\n"),
+            Some(0)
+        );
+        assert_eq!(
             test_program_source_bytes("crates/ripr/tests/absent.rs", &files("")),
             None
         );
+    }
+
+    /// #14201: on the real tree, the nine targets RIPR-SPEC-0280 Rule 8 was
+    /// measured with are sized and small, and `cli_smoke` is sized and over
+    /// the limit. A scan that tripped on a string literal in one of them
+    /// would put the whole combined build back to one job.
+    #[test]
+    fn the_measured_targets_are_sized_on_the_real_tree() -> Result<(), String> {
+        let repository = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .ok_or("xtask has no parent directory")?;
+        let read = |path: &str| std::fs::read_to_string(repository.join(path)).ok();
+        let sized = |name: &str| {
+            test_program_source_bytes(&format!("crates/ripr/tests/{name}.rs"), &read)
+                .ok_or_else(|| format!("{name} has no size"))
+        };
+        for name in [
+            "causal_delta_fixture",
+            "cross_crate_reach",
+            "kani_report_cli",
+            "mcp_stdio",
+            "npm_consumer",
+            "portable_consumer_packet",
+            "related_window_near_owner",
+            "starter_examples",
+            "uncertain_delivery_helper",
+        ] {
+            let bytes = sized(name)?;
+            assert!(bytes <= SMALL_TEST_SOURCE_BYTES, "{name}: {bytes}");
+        }
+        let root_only = read("crates/ripr/tests/mcp_stdio.rs").map_or(0, |text| text.len());
+        assert!(
+            sized("mcp_stdio")? > u64::try_from(root_only).map_err(|error| error.to_string())?,
+            "the files mcp_stdio mounts are counted"
+        );
+        let cli_smoke = sized("cli_smoke")?;
+        assert!(
+            cli_smoke > SMALL_TEST_SOURCE_BYTES,
+            "cli_smoke: {cli_smoke}"
+        );
+        Ok(())
     }
 
     /// #14201: a recognized selection is small only when every root source is

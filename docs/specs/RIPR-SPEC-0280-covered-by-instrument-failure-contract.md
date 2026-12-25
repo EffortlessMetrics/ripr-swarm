@@ -302,14 +302,17 @@ child's arguments, and keeps the one-job cap unless all of these hold:
   `--offline` and test-name filters before `--`;
 - every `NAME` is a plain identifier whose program source is readable and
   at most 2 MiB: the root `crates/ripr/tests/NAME.rs` plus every file the
-  root mounts, one level deep, by a `#[path = "…"]` literal or a `mod name;`
-  line. A mount that cannot be read keeps one job.
+  root mounts, one level deep, by a `#[path = "…"]` attribute or a
+  `mod name;` item that starts a line. A mount that cannot be read, a
+  `cfg_attr` that names `path` and a line that starts with `include!` keep
+  one job.
 
 So `--lib`, `--bin`, `--bins`, `--tests`, `--benches`, `--examples`,
 `--all-targets`, `--doc`, a selection with no `--test` (Cargo's default
 targets include the library unit tests), any other flag and any `xtask`
-selection keep one job. The mounts are read as text, and files that the
-mounted files mount themselves are not followed. The size limit is a guard,
+selection keep one job. The mounts are read as text, line by line. Files that
+the mounted files mount themselves, a `mod` item a macro writes and the
+directory an inline module gives its children are not followed. The size limit is a guard,
 not a memory bound: the largest program in the measured build is `mcp_stdio`
 (0.46 MB with its mounts), and `cli_smoke` (3.1 MB with its mounts; 1.17 GB
 and 20 s to build alone at one job) is over the limit and keeps one job.
@@ -581,6 +584,7 @@ effect and form part of the effective preparation context.
 - `xtask/src/cargo_job_cap.rs`: rule 8, including
   `only_integration_test_selections_of_ripr_are_recognized`,
   `a_test_program_is_sized_with_the_files_its_root_mounts`,
+  `the_measured_targets_are_sized_on_the_real_tree`,
   `a_large_or_unreadable_integration_test_keeps_the_cap` and
   `job_envs_pair_the_cap_with_a_bounded_small_test_count` for its exception.
 - `xtask/src/policy/file_policy.rs::tests::covered_by_children_keep_the_job_cap_except_for_small_integration_tests`:
