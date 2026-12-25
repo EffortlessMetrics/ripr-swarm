@@ -330,5 +330,6 @@ fn machine_view(file: &Path, machine: &PythonGeneratedMachine) -> PythonTest {
         taken_exit: None,
         collected_from: None,
         doctest_example: false,
+        standard_membership: Default::default(),
     }
 }

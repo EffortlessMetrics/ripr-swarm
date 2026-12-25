@@ -1164,6 +1164,7 @@ pub(super) struct TestImportContext<'a> {
     /// `assertAlmostEqual` (RIPR-SPEC-0238 rule 12). Wider than
     /// `standard_unittest_root`, which also excludes hooks and helpers.
     pub(super) almost_unittest_root: Option<&'static str>,
+    pub(super) standard_membership: super::unittest_membership_receiver::StandardMembership,
     /// Another local class lists this one as a base, so a subclass may replace
     /// its setup hooks.
     pub(super) subclassed: bool,
@@ -1481,6 +1482,12 @@ pub(super) fn collect_tests_from_statements(
                     name,
                     file: file.to_path_buf(),
                     line: line_for_range_start(source, function.range),
+                    standard_membership: import_context.standard_membership.for_method(
+                        &function.args,
+                        &function.decorator_list,
+                        &function.body,
+                        &body_text,
+                    ),
                     body_text,
                     dead_ranges: super::dead_code::dead_ranges(
                         &function.body,
@@ -1677,6 +1684,12 @@ pub(super) fn collect_tests_from_statements(
                     name,
                     file: file.to_path_buf(),
                     line: line_for_range_start(source, function.range),
+                    standard_membership: import_context.standard_membership.for_method(
+                        &function.args,
+                        &function.decorator_list,
+                        &function.body,
+                        &body_text,
+                    ),
                     body_text,
                     dead_ranges: super::dead_code::dead_ranges(
                         &function.body,
@@ -1758,6 +1771,15 @@ pub(super) fn collect_tests_from_statements(
                     in_unittest_class || local_classes.unittest.contains(class_name);
                 if class_is_unittest || local_classes.pytest.contains(class_name) {
                     let first_class_test = out.len();
+                    let standard_membership = if class_context.is_none() && class_is_unittest {
+                        super::unittest_membership_receiver::StandardMembership::for_class(
+                            class,
+                            &definition_imports,
+                            import_context.module_values,
+                        )
+                    } else {
+                        Default::default()
+                    };
                     let nested_class_context = qualified_test_name(class_context, class_name);
                     // Decorators see class-local bindings; method bodies do
                     // not. Keep global/body-call identity on the old context.
@@ -1772,6 +1794,7 @@ pub(super) fn collect_tests_from_statements(
                             definition: &definition_imports,
                             module_values: import_context.module_values,
                             admission,
+                            standard_membership,
                             standard_unittest_root: if class_context.is_none() {
                                 super::oracles::unittest_list::eligible_class_root(
                                     class,
@@ -1825,6 +1848,7 @@ pub(super) fn collect_tests_from_statements(
                                 admission,
                                 standard_unittest_root: None,
                                 almost_unittest_root: None,
+                                standard_membership,
                                 // A consumer class runs the mixin's tests under its own hooks.
                                 subclassed: true,
                                 async_case: false,
@@ -2683,6 +2707,7 @@ pub(super) fn collect_exported_mixin_tests(
                 admission: import_context.admission,
                 standard_unittest_root: None,
                 almost_unittest_root: None,
+                standard_membership: Default::default(),
                 // A consumer class runs the mixin's tests under its own hooks.
                 subclassed: true,
                 async_case: false,

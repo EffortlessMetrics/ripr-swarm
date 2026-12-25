@@ -376,7 +376,7 @@ fn python_not_ready_reason(finding: &Finding, record: &GapRecord, reason: String
             crate::output::gap_vocabulary::INSPECT_BOUNDARY_INPUTS
         );
     }
-    if crate::output::human::uncredited_boundary_test(&finding.evidence).is_some()
+    if crate::output::human::uncredited_assertion_reason_and_step(&finding.evidence).is_some()
         || crate::output::human::unresolved_boundary_operand(&finding.missing).is_some()
         || crate::output::human::has_unresolved_strong_calls(&finding.missing)
     {

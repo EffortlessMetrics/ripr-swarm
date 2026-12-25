@@ -4033,7 +4033,7 @@ fn repair_route_lookup(
     // the seam-inventory refusal below would contradict its run-first Safe
     // next action, so name the withheld card instead.
     if finding.language == Some(crate::domain::LanguageId::Python)
-        && crate::output::human::uncredited_boundary_test(&finding.evidence).is_some()
+        && crate::output::human::uncredited_assertion_reason_and_step(&finding.evidence).is_some()
         && let Some(reason) = crate::output::human::python_no_repair_packet_reason(finding)
     {
         return CheckRepairRoute::Refused(RepairRouteRefusal::PreviewPacketNotComplete {
