@@ -2772,7 +2772,7 @@ The existing import, shadow and assertion rules still apply.
 ### Changed-line shapes
 
 **Rule 15. A changed line whose value reaches the owner's return reads as a
-return-value change (#9435, 2026-10-22).** Four shapes carry no `return`
+return-value change (#9435, 2026-10-22).** Five shapes carry no `return`
 keyword, so the probe-shape classifier reads them as unrecognised and a
 strong exact assertion on the owner stays `weakly_exposed` with
 `preview_advisory_only`. Each now reads as `ReturnValue` when the structure
@@ -2872,6 +2872,21 @@ prove its condition costs an abstention or a gap, never a credit.
    a conditional `yield` and a non-generator owner keep the old reading:
    an extra iteration of a search or accumulation need not change the
    result.
+5. **Changed text seen in the expected value (#21009).** One string
+   literal, or one text chunk of a template literal, changes and the rest of
+   the line stays. It is a piece of a value the line assigns (`=`, `+=`),
+   declares or returns: reached through `+`, a conditional's arms, `||`,
+   `&&`, `??`, parentheses or a template, never as a comparison operand, a
+   call argument or a key. The credit needs a strict equality assertion
+   (`toBe`, `toEqual`, `toStrictEqual` or an identity assertion) on the
+   owner's whole result whose expected literal holds the old text, or the
+   new text when the test was updated with the code. That text has at least
+   three characters, stands in no other literal of the module in any letter
+   case, is not held by the literal's other version in any letter case, and
+   stands in the test body only inside expected values. One version of the
+   result then holds text that only the changed line writes, so the line ran
+   and the other version's result differs, wherever the line sits. Text that a function
+   of another module also writes is outside this reading.
 
 **Rule 16. Playwright Test specs of pure functions (#9434, #9651, #9652).** A spec
 that imports `expect` and `test` from `@playwright/test` reads like its
