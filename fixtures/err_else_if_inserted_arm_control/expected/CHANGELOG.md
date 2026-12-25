@@ -16,11 +16,12 @@ Updated:
 ## Pending — err_else_if_inserted_arm_control (2)
 
 Reason:
-RIPR-SPEC-0259: the next step and missing line no longer ask for an assertion the test already makes (#15274)
+RIPR-SPEC-0259: the next step no longer asks for an error assertion the test already makes (#15274)
 
 Command:
 `cargo xtask goldens bless err_else_if_inserted_arm_control --reason "..."`
 
 Updated:
 - `expected/check.json`
+- `expected/human.txt`
 - `expected/human-full.txt`

@@ -95,12 +95,16 @@ const PLAIN_PHRASES: &[(&str, &str)] = &[
 /// digest and the Hidden list print a `missing` entry.
 const STRONG_DISCRIMINATOR_ENTRY: &str = "No strong discriminator was detected";
 const STRONG_ASSERTION_ENTRY: &str = "No strong assertion was detected";
-/// The classifier's fixed entry for a changed error value no assertion was
-/// tied to. JSON `missing` and `human-full` keep it byte-for-byte.
-const ERROR_DISCRIMINATOR_ENTRY: &str = "No exact error variant discriminator was detected";
+/// The error-path family's entry, plain-worded the same way.
+const ERROR_VARIANT_DISCRIMINATOR_ENTRY: &str = "No exact error variant discriminator was detected";
+const ERROR_VARIANT_ASSERTION_ENTRY: &str = "No assertion of the exact error variant was detected";
 
 pub(crate) fn plain_default_missing(text: &str) -> String {
     text.replace(STRONG_DISCRIMINATOR_ENTRY, STRONG_ASSERTION_ENTRY)
+        .replace(
+            ERROR_VARIANT_DISCRIMINATOR_ENTRY,
+            ERROR_VARIANT_ASSERTION_ENTRY,
+        )
 }
 
 /// The next-step phrases `exact_oracle_gap_next_step` uses when a related test
@@ -109,6 +113,12 @@ const EXACT_ASSERTION_PRESENT_PHRASES: [&str; 2] = [
     "already has an exact assertion",
     "already asserts an exact value",
 ];
+
+/// The phrase of the `asserted_error_next_step` step (#15274): a related test
+/// asserts exactly the changed error, so "No assertion of the exact error
+/// variant was detected" would contradict it. The older steps above ask for
+/// another input's exact error, which that line does not contradict.
+const CHANGED_ERROR_ASSERTED_PHRASE: &str = "which this line returns, but ripr could not confirm";
 
 /// The banned snake_case state tokens (#10697). A classifier may lead a
 /// `missing` entry with one as a label (`propagation_unknown: changed value
@@ -150,11 +160,16 @@ pub(crate) fn plain_default_missing_for(finding: &crate::domain::Finding, text: 
                 .iter()
                 .any(|phrase| step.contains(phrase))
         });
-    if exact_assertion_present {
-        for entry in [STRONG_DISCRIMINATOR_ENTRY, ERROR_DISCRIMINATOR_ENTRY] {
-            if text.contains(entry) {
-                return text.replace(entry, "No assertion was tied to the changed value");
-            }
+    let changed_error_asserted = finding
+        .recommended_next_step
+        .as_deref()
+        .is_some_and(|step| step.contains(CHANGED_ERROR_ASSERTED_PHRASE));
+    for (contradicted, entry) in [
+        (exact_assertion_present, STRONG_DISCRIMINATOR_ENTRY),
+        (changed_error_asserted, ERROR_VARIANT_DISCRIMINATOR_ENTRY),
+    ] {
+        if contradicted && text.contains(entry) {
+            return text.replace(entry, "No assertion was tied to the changed value");
         }
     }
     plain_default_missing(text)
@@ -336,17 +351,27 @@ pub(super) fn evidence_path_lines(finding: &Finding, wording: JsonPointerWording
     evidence_path_lines_with_files(finding, wording, None)
 }
 
+/// The files of the source values a finding's block shows, in value order.
+/// `None` when the run recorded no unambiguous files for this finding.
+pub(crate) fn shown_value_files<'a>(
+    origins: &'a crate::value_origins::ValueOrigins,
+    finding: &Finding,
+) -> Option<Vec<Option<&'a std::path::Path>>> {
+    origins.leading_files(finding, MAX_OBSERVED_VALUES_SHOWN)
+}
+
+/// `files` holds one entry per shown source value, from [`shown_value_files`].
 pub(super) fn evidence_path_lines_with_files(
     finding: &Finding,
     wording: JsonPointerWording,
-    files: Option<&[Option<std::path::PathBuf>]>,
+    files: Option<&[Option<&std::path::Path>]>,
 ) -> Vec<String> {
     evidence_path(finding, wording, files, |text, _| text)
 }
 pub(super) fn evidence_path_entries(
     finding: &Finding,
     with_keys: bool,
-    files: Option<&[Option<std::path::PathBuf>]>,
+    files: Option<&[Option<&std::path::Path>]>,
 ) -> Vec<EvidenceEntry> {
     evidence_path(
         finding,
@@ -371,7 +396,7 @@ pub(super) fn evidence_path_entries(
 fn evidence_path<T>(
     finding: &Finding,
     wording: JsonPointerWording,
-    files: Option<&[Option<std::path::PathBuf>]>,
+    files: Option<&[Option<&std::path::Path>]>,
     mut project: impl FnMut(String, EvidenceSource<'_>) -> T,
 ) -> Vec<T> {
     let mut lines = vec![
@@ -577,18 +602,13 @@ fn evidence_path<T>(
         .collect::<Vec<_>>();
     // #8389: a bare `at line N` is only ambiguous when the shown window mixes
     // facts from more than one test file; then each line names its file.
-    let files = files.filter(|files| files.len() == observed_values_total);
+    let files = files.unwrap_or_default();
     let name_files = files
-        .map(|files| {
-            files
-                .iter()
-                .take(MAX_OBSERVED_VALUES_SHOWN)
-                .filter_map(|file| file.as_deref())
-                .collect::<std::collections::BTreeSet<_>>()
-                .len()
-                > 1
-        })
-        .unwrap_or(false);
+        .iter()
+        .flatten()
+        .collect::<std::collections::BTreeSet<_>>()
+        .len()
+        > 1;
     // #15421: `ripr explain` prints the Weakness reason's `observed <name>
     // values: ...` right below, so a function-argument row it already lists is
     // the same fact twice. Skipped only in explain wording and only while the
@@ -605,7 +625,7 @@ fn evidence_path<T>(
             skipped_restated = true;
             continue;
         }
-        let file = files.and_then(|files| files[index].as_deref());
+        let file = files.get(index).copied().flatten();
         lines.push(project(
             if name_files {
                 crate::output::observed_values::source_value_evidence_line_with_file(value, file)

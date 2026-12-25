@@ -127,6 +127,9 @@ alone:
   guidance. A different payload or variant, `assert_ne!`, an adapted
   call (`parse(s).or(..)`), a method call, another function, or a changed
   `Err(e)` keeps the earlier guidance. The class does not move.
+  The default human "Missing check" line then reads "No assertion was tied to
+  the changed value", since "No assertion of the exact error variant was
+  detected" would contradict the step; JSON `missing` keeps its wording.
 - When the strongest related oracle is not exact (broad error check, smoke
   assertion, unreadable shape), or no related test row exists, the existing
   family template stands unchanged; that advice is honest for those shapes.
@@ -237,6 +240,8 @@ fact, and it does not cover probe families outside `error_path`,
 
 ## Test Mapping
 
+- `analysis::classify::decision::tests::an_asserted_error_value_is_not_asked_for_again`
+- `tests/asserted_error_next_step.rs::the_step_names_an_assertion_on_the_owner_only`
 - `analysis::classify::decision::tests::exact_related_oracle_names_the_missing_input_for_error_path`
   covers the error-path step with a missing discriminator.
 - `analysis::classify::decision::tests::exact_related_oracle_names_the_missing_input_for_return_value`
