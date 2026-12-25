@@ -245,10 +245,12 @@ pub(crate) fn a_comparison_is_on_its_boundary(
     impl<'a> oxc_ast_visit::Visit<'a> for Boundary<'_> {
         fn visit_binary_expression(&mut self, binary: &oxc_ast::ast::BinaryExpression<'a>) {
             if binary.operator.is_equality() || binary.operator.is_compare() {
-                self.found |= matches!(
-                    (evaluate(&binary.left, self.env, 0), evaluate(&binary.right, self.env, 0)),
-                    (Some(Val::Num(left)), Some(Val::Num(right))) if left == right
-                );
+                let sides = [&binary.left, &binary.right].map(|side| evaluate(side, self.env, 0));
+                if let [Some(Val::Num(left)), Some(Val::Num(right))] = sides {
+                    self.found |= left
+                        .partial_cmp(&right)
+                        .is_some_and(std::cmp::Ordering::is_eq);
+                }
             }
             oxc_ast_visit::walk::walk_binary_expression(self, binary);
         }
