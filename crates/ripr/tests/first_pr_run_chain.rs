@@ -354,7 +354,62 @@ fn a_ledger_with_a_repair_start_skips_the_cards_and_ends_in_a_top_gap() -> Resul
     assert!(stdout.contains("State: top gap"), "{stdout}");
     let packet = packet(&root)?;
     assert_eq!(packet["selected"]["gap_id"], "gap:pr:demo:add", "{packet}");
+    // #17514: the cards will not be written, so a link that puts their
+    // directory outside the checkout does not block the run.
+    #[cfg(unix)]
+    {
+        let outside = root.with_extension("outside");
+        fs::create_dir_all(&outside).map_err(|err| err.to_string())?;
+        std::os::unix::fs::symlink(&outside, root.join("target/ripr/review"))
+            .map_err(|err| err.to_string())?;
+        let linked = ripr(&root, &["first-pr", "--base", "main", "--run-chain"])?;
+        assert!(linked.status.success(), "{linked:?}");
+        assert!(!outside.join("comments.json").exists());
+    }
     Ok(())
+}
+
+/// #17514: an artifact that exists is read, not written, so a link that puts
+/// its directory outside the checkout blocks the chain only when a step would
+/// write there.
+#[cfg(unix)]
+#[test]
+fn a_linked_directory_blocks_the_chain_only_when_a_step_writes_there() -> Result<(), String> {
+    let root = fresh_repo("linked-cards")?;
+    let args = ["first-pr", "--base", "main", "--run-chain"];
+    let first = ripr(&root, &args)?;
+    assert!(first.status.success(), "{first:?}");
+    let review = root.join("target/ripr/review");
+    let outside = root.with_extension("outside");
+    fs::rename(&review, &outside).map_err(|err| err.to_string())?;
+    std::os::unix::fs::symlink(&outside, &review).map_err(|err| err.to_string())?;
+    let cards = outside.join("comments.json");
+    let before = fs::read(&cards).map_err(|err| err.to_string())?;
+
+    let existing = ripr(&root, &args)?;
+    assert!(existing.status.success(), "{existing:?}");
+    assert!(
+        stdout_of(&existing).contains("run-chain: nothing to run"),
+        "{existing:?}"
+    );
+    assert_eq!(fs::read(&cards).map_err(|err| err.to_string())?, before);
+
+    // Without the cards the chain would write them through the link, and it
+    // refuses before its first step.
+    fs::remove_file(&cards).map_err(|err| err.to_string())?;
+    let ledger = root.join("target/ripr/reports/gap-decision-ledger.json");
+    fs::remove_file(&ledger).map_err(|err| err.to_string())?;
+    let missing = ripr(&root, &args)?;
+    assert!(!missing.status.success(), "{missing:?}");
+    let stderr = String::from_utf8_lossy(&missing.stderr);
+    assert!(
+        stderr.contains("resolves outside the workspace"),
+        "{stderr}"
+    );
+    assert!(!ledger.exists() && !cards.exists(), "{missing:?}");
+
+    fs::remove_dir_all(&outside).map_err(|err| err.to_string())?;
+    fs::remove_dir_all(&root).map_err(|err| err.to_string())
 }
 
 #[cfg(feature = "lang-python")]

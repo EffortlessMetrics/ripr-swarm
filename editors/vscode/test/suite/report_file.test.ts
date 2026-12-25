@@ -37,6 +37,19 @@ suite('ripr report file reads', () => {
     await assert.rejects(readReportFile(report, 4), /over the 4 byte limit/);
   });
 
+  test('refuses a file that supplies more than its reported size', async function () {
+    if (process.platform !== 'linux') {
+      this.skip();
+    }
+    // A regular file of 0 bytes to `stat`, and longer than that to a reader.
+    const link = path.join(root, 'proc.json');
+    await fs.symlink('/proc/self/status', link);
+    assert.strictEqual((await fs.stat(link)).size, 0);
+    await assert.rejects(readReportFile(link, 16), /over the 16 byte limit/);
+    const whole = await readReportFile(link);
+    assert.ok(whole !== undefined && whole.length > 16);
+  });
+
   test('refuses a folder and a device', async () => {
     await assert.rejects(readReportFile(root), /is not a regular file/);
     if (process.platform !== 'win32') {

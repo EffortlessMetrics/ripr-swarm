@@ -153,3 +153,32 @@ fn contained_links_and_chosen_directories_still_write() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// `pr-summary --check` only reads the legacy summary, so a link that puts its
+/// directory outside the checkout does not block the check.
+#[test]
+fn a_directory_that_is_only_read_may_be_linked_outside() -> Result<(), String> {
+    let fixture = Fixture::linked("read-only", "target/ripr/pr")?;
+    let link = fixture.repo.join("target/ripr/pr");
+    fs::remove_file(&link).map_err(|e| e.to_string())?;
+    let written = fixture.run(&["pr-summary"])?;
+    let summary = fixture.victim.join("summary.md");
+    fs::rename(link.join("summary.md"), &summary)
+        .map_err(|e| format!("no summary to move: {e}: {written:?}"))?;
+    fs::remove_dir(&link).map_err(|e| e.to_string())?;
+    std::os::unix::fs::symlink(&fixture.victim, &link).map_err(|e| e.to_string())?;
+    let before = fs::read(&summary).map_err(|e| e.to_string())?;
+
+    let checked = fixture.run(&["pr-summary", "--check"])?;
+    if !checked.status.success() {
+        return Err(format!("the check was refused: {checked:?}"));
+    }
+    let refused = fixture.run(&["pr-summary"])?;
+    if refused.status.success() {
+        return Err(format!("the write was not refused: {refused:?}"));
+    }
+    if fs::read(&summary).map_err(|e| e.to_string())? != before {
+        return Err("the linked summary changed".to_string());
+    }
+    Ok(())
+}
