@@ -625,10 +625,10 @@ impl<'a> Visit<'a> for NameUses<'_> {
             && let Some(Argument::ArrayExpression(dependencies)) = call.arguments.last()
         {
             for dependency in &dependencies.elements {
-                if let ArrayExpressionElement::Identifier(name) = dependency {
-                    if name.name == self.name {
-                        self.handled.push(name.span);
-                    }
+                if let ArrayExpressionElement::Identifier(name) = dependency
+                    && name.name == self.name
+                {
+                    self.handled.push(name.span);
                 }
             }
         }
