@@ -322,6 +322,8 @@ fn traceability_checks_rust_functions_in_the_named_module() -> Result<(), String
             r##"
             mod tests;
             #[path = "sibling.rs"] mod other;
+            #[path = "../common/words.rs"] mod common;
+            #[path = "../../traceability-outside.rs"] mod outside;
             #[cfg(unix)] #[path = "unix.rs"] mod platform;
             #[cfg(not(unix))] #[path = "other.rs"] mod platform;
             mod inline { #[test] fn shared() {} }
@@ -349,6 +351,12 @@ fn traceability_checks_rust_functions_in_the_named_module() -> Result<(), String
         .map_err(|e| e.to_string())?;
         fs::write("tests/unix.rs", "#[test] fn unix_only() {}").map_err(|e| e.to_string())?;
         fs::write("tests/other.rs", "#[test] fn other_only() {}").map_err(|e| e.to_string())?;
+        // `#[path]` may leave the directory, but not the checkout: the second
+        // file exists beside it and is never read.
+        fs::create_dir(root.join("common")).map_err(|e| e.to_string())?;
+        fs::write("common/words.rs", "#[test] fn common_only() {}").map_err(|e| e.to_string())?;
+        fs::write("../traceability-outside.rs", "#[test] fn outside_only() {}")
+            .map_err(|e| e.to_string())?;
         let manifest = ".ripr/traceability.toml";
         let template = fs::read_to_string(manifest).map_err(|e| e.to_string())?;
         let valid = [
@@ -361,6 +369,7 @@ fn traceability_checks_rust_functions_in_the_named_module() -> Result<(), String
             "tests",
             "inline",
             "other::sibling_only",
+            "common::common_only",
             "platform::unix_only",
             "platform::other_only",
             "property",
@@ -383,6 +392,7 @@ fn traceability_checks_rust_functions_in_the_named_module() -> Result<(), String
             "platform::sibling_only",
             "tests::typo::shared",
             "sibling_only",
+            "outside::outside_only",
             "",
         ] {
             let key = format!("{owner}::{suffix}");
@@ -394,6 +404,7 @@ fn traceability_checks_rust_functions_in_the_named_module() -> Result<(), String
             };
             assert!(error.contains(&key), "{error}");
         }
+        fs::remove_file("../traceability-outside.rs").map_err(|e| e.to_string())?;
         Ok(())
     })
 }

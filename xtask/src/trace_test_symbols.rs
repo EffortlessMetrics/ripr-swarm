@@ -179,17 +179,7 @@ impl Declarations {
                         let child = if let Some(relative) =
                             crate::rust_region_scan::module_path_attribute(&module)
                         {
-                            let relative = Path::new(&relative);
-                            relative
-                                .components()
-                                .all(|part| {
-                                    matches!(
-                                        part,
-                                        std::path::Component::Normal(_)
-                                            | std::path::Component::CurDir
-                                    )
-                                })
-                                .then(|| owner.with_file_name(relative))
+                            path_inside_checkout(owner, Path::new(&relative))
                         } else if name == "tests" {
                             crate::cache_payload_tamper_recovery::owner_local_tests_path(owner)
                         } else {
@@ -204,4 +194,26 @@ impl Declarations {
             }
         }
     }
+}
+
+/// `relative` as `#[path]` resolves it beside the file `owner`. Both are
+/// relative to the checkout, so a path that climbs above its start, or is not
+/// relative at all, is outside it and is not read.
+fn path_inside_checkout(owner: &Path, relative: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+
+    let mut resolved = PathBuf::new();
+    for part in owner.parent()?.components().chain(relative.components()) {
+        match part {
+            Component::Normal(name) => resolved.push(name),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !resolved.pop() {
+                    return None;
+                }
+            }
+            Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    Some(resolved)
 }
