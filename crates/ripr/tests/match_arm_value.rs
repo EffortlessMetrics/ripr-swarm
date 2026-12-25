@@ -205,6 +205,10 @@ fn a_test_with_one_result_for_both_versions_does_not_notice_the_value() -> Resul
             "assert!(factor(\"z\").is_some());\n        assert_eq!(factor(\"m\"), Some(1000000));",
         ),
         (
+            "fails a negated check with a message either way",
+            "assert!(!factor(\"k\").is_some(), \"k\");\n        assert_eq!(factor(\"m\"), Some(1000000));",
+        ),
+        (
             "fails an inequality either way",
             "assert_ne!(factor(\"k\"), Some(1000));\n        assert_eq!(factor(\"m\"), Some(1000000));",
         ),
@@ -294,5 +298,33 @@ fn a_value_that_depends_on_its_type_is_not_noticed() -> Result<(), String> {
             ],
         },
         "assert_eq!(factor(\"k\"), Some(3 << 7));",
+    )?;
+    assert_not_noticed(
+        "shift past the argument's width",
+        &Factor {
+            ty: "u8",
+            ret: "Option<u64>",
+            arms: &[" 128 => Some(5),", "-_ => Some(1),", "+_ => Some(5),"],
+        },
+        "assert_eq!(factor(3 << 7), Some(5));",
+    )
+}
+
+/// The old key of a renamed arm now takes the fallback. The test fails with
+/// the old line, but it does not check the value the finding names.
+#[test]
+fn a_test_of_a_renamed_arms_old_key_does_not_notice_the_value() -> Result<(), String> {
+    assert_not_noticed(
+        "old key",
+        &Factor {
+            ty: "&str",
+            ret: "Option<u64>",
+            arms: &[
+                "-\"mb\" => Some(1000),",
+                "+\"mib\" => Some(1048576),",
+                " _ => None,",
+            ],
+        },
+        "assert_eq!(factor(\"mb\"), None);",
     )
 }

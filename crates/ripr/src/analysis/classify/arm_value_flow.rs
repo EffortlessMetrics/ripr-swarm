@@ -16,7 +16,7 @@ use super::operand_pin::signature_leaves_primitive_name;
 use super::owner_pin::{
     OwnerPinSyntax, builtin_type_unshadowed, declared_return_type, targeted_free_call_reaches_owner,
 };
-use super::reveal::assertion_comparison_operands;
+use super::reveal::{assertion_comparison_operands, split_top_level_arguments};
 use crate::analysis::diff::ChangedFile;
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::{FunctionImplContext, FunctionSummary, OracleFact, TestSummary};
@@ -134,7 +134,7 @@ pub(in crate::analysis) fn evaluate_arm_value_flow(
     {
         return None;
     }
-    let value = arm_value_on_line(&new, &owner.body, at)?;
+    let changed_arm = arm_on_line(&new, &owner.body, at)?;
     let (head, _) = declared.split_once('<')?;
     if !matches!(head, "Option" | "Result")
         || !builtin_type_unshadowed(head, index, syntax)
@@ -147,10 +147,16 @@ pub(in crate::analysis) fn evaluate_arm_value_flow(
         .iter()
         .filter(|test| targeted_free_call_reaches_owner(test, owner, None, index, syntax))
         .find_map(|test| {
-            let oracle = noticing_assertion(test, owner, &reader, (&new, &old), index, syntax)?;
+            let oracle = noticing_assertion(
+                test,
+                owner,
+                (&reader, changed_arm),
+                (&new, &old),
+                (index, syntax),
+            )?;
             Some(ArmValueFlow {
                 owner: owner.name.clone(),
-                value: value.clone(),
+                value: changed_arm.text.clone(),
                 value_line: line,
                 test: test.name.clone(),
                 file: test.file.clone(),
@@ -160,17 +166,23 @@ pub(in crate::analysis) fn evaluate_arm_value_flow(
         })
 }
 
-/// Whether the workspace has a function that takes the place of a std variant
-/// (`fn Some(..)`), or its own `format!`.
+/// Whether the workspace gives a std variant's name, or `format!`, another
+/// meaning: `fn Some(..)`, `const None: ..`, `use wrap as Ok`,
+/// `macro_rules! format`.
 fn std_names_are_rebound(index: &RustIndex) -> bool {
-    index
-        .functions()
-        .iter()
-        .any(|function| matches!(function.name.as_str(), "Some" | "None" | "Ok" | "Err"))
-        || index
-            .files()
-            .values()
-            .any(|facts| facts.source.contains("macro_rules! format"))
+    let names = ["Some", "None", "Ok", "Err", "format"];
+    index.files().values().any(|facts| {
+        let masked = mask_comments_and_strings(&facts.source);
+        let mut before = "";
+        masked
+            .split(|character: char| !(character.is_alphanumeric() || character == '_'))
+            .filter(|word| !word.is_empty())
+            .any(|word| {
+                let declares = matches!(before, "fn" | "const" | "static" | "as" | "macro_rules");
+                before = word;
+                declares && names.contains(&word)
+            })
+    })
 }
 
 /// The owner's text with only the finding's line as it was: the line it
@@ -213,9 +225,9 @@ fn with_line_put_back(
     Some(lines.join("\n"))
 }
 
-/// The value of the arm that stands alone on the owner's line `at`, a comment
+/// The arm that stands alone on the owner's line `at`, a comment
 /// after it aside.
-fn arm_value_on_line(body: &MatchBody, text: &str, at: usize) -> Option<String> {
+fn arm_on_line<'a>(body: &'a MatchBody, text: &str, at: usize) -> Option<&'a Arm> {
     let start: usize = text.split_inclusive('\n').take(at).map(str::len).sum();
     let line = text.get(start..)?.lines().next()?;
     let end = start + line.len();
@@ -229,19 +241,19 @@ fn arm_value_on_line(body: &MatchBody, text: &str, at: usize) -> Option<String> 
     let before = text.get(start..arm.span.start)?;
     let after = mask_comments_and_strings(text.get(arm.span.end..end)?);
     (before.trim().is_empty() && after.trim().trim_start_matches(',').trim().is_empty())
-        .then(|| arm.text.clone())
+        .then_some(arm)
 }
 
 /// The assertion of `test` that holds with the new body and not with the old.
 /// Every readable assertion of the owner in the test must hold with the new
-/// one: a test that fails either way notices nothing.
+/// one: a test that fails either way notices nothing. The noticing call takes
+/// the changed arm, so the test checks the value the finding names.
 fn noticing_assertion<'a>(
     test: &'a TestSummary,
     owner: &FunctionSummary,
-    reader: &Reader,
+    (reader, changed_arm): (&Reader, &Arm),
     (new, old): (&MatchBody, &MatchBody),
-    index: &RustIndex,
-    syntax: &OwnerPinSyntax,
+    (index, syntax): (&RustIndex, &OwnerPinSyntax),
 ) -> Option<&'a OracleFact> {
     let mut noticing = None;
     for oracle in &test.assertions {
@@ -251,11 +263,13 @@ fn noticing_assertion<'a>(
         let Some((input, expected)) = reader.pinned_call(&oracle.text, owner, new) else {
             continue;
         };
-        let now = returned(new, &input)?;
+        let taken = arm_for(new, &input)?;
+        let now = taken.value.as_ref()?;
         if now.differs(&expected) {
             return None;
         }
         if noticing.is_none()
+            && std::ptr::eq(taken, changed_arm)
             && now.is_read()
             && *now == expected
             && returned(old, &input).is_some_and(|before| before.differs(&expected))
@@ -281,11 +295,17 @@ fn fails_a_plain_check(
             let (input, unwanted) = reader.pinned_call(&format!("assert_eq!{rest}"), owner, new)?;
             return Some(*returned(new, &input)? == unwanted);
         }
-        let inner = text
+        let arguments = text
             .strip_prefix("assert!(")?
             .trim_end_matches(';')
             .strip_suffix(')')?;
-        let (call, method) = inner.rsplit_once('.')?;
+        let condition = split_top_level_arguments(arguments)?.into_iter().next()?;
+        let condition = condition.trim();
+        let (condition, holds) = match condition.strip_prefix('!') {
+            Some(negated) => (negated, false),
+            None => (condition, true),
+        };
+        let (call, method) = condition.rsplit_once('.')?;
         let wanted = match method.trim() {
             "is_some()" => "Some",
             "is_none()" => "None",
@@ -293,55 +313,66 @@ fn fails_a_plain_check(
             "is_err()" => "Err",
             _ => return None,
         };
-        match returned(new, &reader.input(call, owner, new)?)? {
-            Value::Variant(variant, _) => Some(*variant != wanted),
+        match returned(new, &Reader::input(call, owner, new)?)? {
+            Value::Variant(variant, _) => Some((*variant == wanted) != holds),
             _ => None,
         }
     };
     failed().unwrap_or(false)
 }
 
-/// What the function returns for `input`: the value of the first arm that
-/// takes it. No answer when an arm before it is not read.
+/// What the function returns for `input`.
 fn returned<'a>(body: &'a MatchBody, input: &Value) -> Option<&'a Value> {
+    arm_for(body, input)?.value.as_ref()
+}
+
+/// The first arm that takes `input`. No answer when an arm before it is not
+/// read.
+fn arm_for<'a>(body: &'a MatchBody, input: &Value) -> Option<&'a Arm> {
     for arm in &body.arms {
         let taken = match arm.takes.as_ref()? {
             Pattern::Any => true,
             Pattern::Literals(values) => values.contains(input),
         };
         if taken {
-            return arm.value.as_ref();
+            return Some(arm);
         }
     }
     None
 }
 
-/// Reads values of one function's return type.
+/// Reads literal values of some type.
 struct Reader {
-    /// The largest value of the narrowest integer the type names. rustc
-    /// rejects a literal `+`, `-` or `*` past the width, but `<<` drops bits.
+    /// The largest `<<` result the type surely holds. rustc rejects a literal
+    /// `+`, `-` or `*` past the width, but `<<` drops bits.
     shift_limit: i128,
 }
 
 impl Reader {
+    /// For patterns and arguments, whose integer type is not read here: a
+    /// value every integer type holds.
+    const INPUT: Self = Self { shift_limit: 127 };
+
+    /// For values of the return type `declared`: the narrowest integer it
+    /// names, when it names only std types.
     fn returning(declared: &str) -> Self {
         let shift_limit = declared
             .split(|character: char| !character.is_ascii_alphanumeric())
-            .filter_map(|word| {
-                Some(match word {
-                    "i8" => i128::from(i8::MAX),
-                    "u8" => i128::from(u8::MAX),
-                    "i16" => i128::from(i16::MAX),
-                    "u16" => i128::from(u16::MAX),
-                    "i32" | "isize" => i128::from(i32::MAX),
-                    "u32" | "usize" => i128::from(u32::MAX),
-                    "i64" | "i128" => i128::from(i64::MAX),
-                    "u64" | "u128" => i128::from(u64::MAX),
-                    _ => return None,
-                })
+            .filter(|word| !word.is_empty())
+            .map(|word| match word {
+                "i8" => i128::from(i8::MAX),
+                "u8" => i128::from(u8::MAX),
+                "i16" => i128::from(i16::MAX),
+                "u16" => i128::from(u16::MAX),
+                "i32" | "isize" => i128::from(i32::MAX),
+                "u32" | "usize" => i128::from(u32::MAX),
+                "i64" | "i128" => i128::from(i64::MAX),
+                "u64" | "u128" => i128::from(u64::MAX),
+                "Option" | "Result" | "str" | "String" | "static" | "char" | "bool" => i128::MAX,
+                _ => Self::INPUT.shift_limit,
             })
             .min()
-            .unwrap_or(-1);
+            .unwrap_or(Self::INPUT.shift_limit);
         Self { shift_limit }
     }
 
@@ -398,7 +429,7 @@ impl Reader {
             takes: arm
                 .pat()
                 .filter(|_| plain)
-                .and_then(|pattern| self.pattern(&pattern)),
+                .and_then(|pattern| Self::INPUT.pattern(&pattern)),
             value: self.read(&value),
             text: value.syntax().text().to_string(),
             span: range.start().into()..range.end().into(),
@@ -440,8 +471,8 @@ impl Reader {
         }
         let [left, right] = assertion_comparison_operands(text)?;
         let (input, expected) = match (
-            self.input(left, owner, body),
-            self.input(right, owner, body),
+            Self::input(left, owner, body),
+            Self::input(right, owner, body),
         ) {
             (Some(input), None) => (input, right),
             (None, Some(input)) => (input, left),
@@ -452,7 +483,7 @@ impl Reader {
     }
 
     /// The scrutinee's literal in the call `owner(<literals>)`.
-    fn input(&self, call: &str, owner: &FunctionSummary, body: &MatchBody) -> Option<Value> {
+    fn input(call: &str, owner: &FunctionSummary, body: &MatchBody) -> Option<Value> {
         let ast::Expr::CallExpr(call) = expression(call)? else {
             return None;
         };
@@ -462,7 +493,7 @@ impl Reader {
         let arguments: Vec<Value> = call
             .arg_list()?
             .args()
-            .map(|argument| self.read(&argument).filter(Value::is_read))
+            .map(|argument| Self::INPUT.read(&argument).filter(Value::is_read))
             .collect::<Option<_>>()?;
         (arguments.len() == body.parameters)
             .then(|| arguments.into_iter().nth(body.position))

@@ -244,8 +244,9 @@ impl ClassifiedProbeEvidence {
         self.cite_verified_row(&flow.test, &flow.file, flow.line, &flow.assertion)
     }
 
-    /// Whether [`Self::cite_verified_row`] can show `assertion`: its row
-    /// exists, or every matched row is present and one more fits.
+    /// Whether [`Self::cite_verified_row`] can show `assertion` without
+    /// replacing a row: its row exists, or every matched row is present and
+    /// one more fits.
     #[cfg(feature = "lang-rust")]
     pub(in crate::analysis) fn can_cite_row(
         &self,

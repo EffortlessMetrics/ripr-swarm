@@ -1115,8 +1115,8 @@ A one-line arm such as `"m" => Some(1000000),` gives two findings: the arm
 
 ripr evaluates the function for a test's literal input twice: as it is, and
 with only the finding's line put back (the line it replaced, or no line). The
-value reads `exposed` when an exact `assert_eq!` on that call expects the new
-result and the old result is known to differ.
+value reads `exposed` when an exact `assert_eq!` on that call takes the changed
+arm, expects the new result, and the old result is known to differ.
 
 Closed form. Outside it the value keeps its ordinary reading:
 
@@ -1126,11 +1126,16 @@ Closed form. Outside it the value keeps its ordinary reading:
   comment after it aside.
 - Up to the arm that takes the input, every pattern is a literal, `|` of
   literals or `_`, with no guard and no attribute.
-- The new value is built from literals (integer `+`, `-`, `*` included, and a
-  `<<` that fits the narrowest integer the return type names), `Some`, `None`,
-  `Ok`, `Err`, and a string literal's `to_string()` or `to_owned()`. `into()` is
-  not read: what it makes depends on the type. The old value may be unread inside a different variant (`Err(format!(..))` against
-  `Ok(2)`), unless evaluating it may leave the function.
+- The new value is built from literals (integer `+`, `-` and `*` included),
+  `Some`, `None`, `Ok`, `Err`, and a string literal's `to_string()` or
+  `to_owned()`. `into()` is not read: what it makes depends on the type.
+- A `<<` is read when its result fits the narrowest integer of a return type
+  that names only std types; in an argument, or under any other type, when it
+  is at most 127.
+- The old value may be unread inside a different variant (`Err(format!(..))`
+  against `Ok(2)`), unless evaluating it may leave the function.
+- No file of the workspace declares or imports another item under the name
+  `Some`, `None`, `Ok`, `Err` or `format`.
 - The call names the function directly and reaches it under the RIPR-SPEC-0197
   free-call rule, and the assertion surely runs.
 - No readable assertion of the function in the same test fails with the new
@@ -1141,4 +1146,5 @@ Closed form. Outside it the value keeps its ordinary reading:
   gives no answer.
 
 ripr assumes that the rest of the test passes: a test that fails with both
-versions for a reason not evaluated here can still be credited.
+versions for a reason not evaluated here can still be credited. So can a test of
+a line whose old text no longer builds.
