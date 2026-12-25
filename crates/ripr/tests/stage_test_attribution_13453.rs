@@ -21,19 +21,13 @@ fn evidence_stages(finding: &serde_json::Value) -> Result<&serde_json::Value, St
         .ok_or_else(|| "evidence_stages missing".to_string())
 }
 
+/// Neither `boundary_gap` test reaches the changed boundary, and both make a
+/// strong exact assertion, so the stage names neither. Observe still names the
+/// assertions that read the owner's value.
 #[test]
-fn boundary_gap_witness_emits_discriminate_stage_attribution() -> Result<(), String> {
+fn boundary_gap_names_its_tests_for_observe_and_none_for_discriminate() -> Result<(), String> {
     let output = check_fixture("boundary_gap")?;
     assert_eq!(output.findings.len(), 1);
-    assert!(
-        !output.findings[0]
-            .ripr
-            .reveal
-            .discriminate
-            .attributed_tests
-            .is_empty(),
-        "producer must record discriminate attribution"
-    );
     let json: serde_json::Value =
         serde_json::from_str(&render_check(&output, &OutputFormat::Json)?)
             .map_err(|error| error.to_string())?;
@@ -41,28 +35,25 @@ fn boundary_gap_witness_emits_discriminate_stage_attribution() -> Result<(), Str
     let stages = evidence_stages(finding)?
         .as_array()
         .ok_or("stages not array")?;
-    let discriminate = stages
-        .iter()
-        .find(|row| row["stage"] == "discriminate")
-        .ok_or("discriminate row missing")?;
-    let tests = discriminate
+    let stage = |name: &str| {
+        stages
+            .iter()
+            .find(|row| row["stage"] == name)
+            .ok_or_else(|| format!("{name} row missing"))
+    };
+    let discriminate = stage("discriminate")?;
+    assert_eq!(discriminate["state"], "yes");
+    assert!(discriminate.get("tests").is_none(), "{discriminate}");
+    let observe = stage("observe")?;
+    let tests = observe
         .get("tests")
         .and_then(serde_json::Value::as_array)
-        .ok_or("discriminate tests missing")?;
-    assert_eq!(tests.len(), 1);
-    assert_eq!(tests[0]["role"], "establishing");
-    assert!(tests[0].get("related_test_index").is_some(), "{tests:?}");
-    let observe = stages
-        .iter()
-        .find(|row| row["stage"] == "observe")
-        .ok_or("observe row missing")?;
-    assert!(
-        observe
-            .get("tests")
-            .and_then(serde_json::Value::as_array)
-            .is_some_and(|rows| !rows.is_empty()),
-        "{observe}"
-    );
+        .ok_or("observe tests missing")?;
+    assert_eq!(tests.len(), 2, "{observe}");
+    for test in tests {
+        assert_eq!(test["role"], "establishing");
+        assert!(test.get("related_test_index").is_some(), "{test}");
+    }
     Ok(())
 }
 
