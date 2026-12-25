@@ -2,15 +2,15 @@
 //!
 //! `text = value.strip()` and then `if len(text) <= 3:` compares nothing the
 //! call spells, so no textual rule ties `assert label(" abc ") == "short"` to
-//! it. This module is a small interpreter: it runs the owner's straight-line
-//! code, `if` statements and expressions over plain values, and [`witness`]
+//! it. This module is a small interpreter: it runs the owner's assignments,
+//! `if` statements, loops and expressions over plain values, and [`witness`]
 //! asks which assertion passes on only one of the two versions.
 //!
-//! Everything outside the model is `None`: a loop statement, `try`,
-//! `with`, `raise`, an attribute, an import, a write to anything but a local
-//! name, and any operation whose result here could differ from Python's.
-//! Values cannot be changed in place, so two names for one list are no
-//! concern. Text is ASCII, where Python's case and whitespace rules agree
+//! Everything outside the model is `None`: `try`, `with`, `raise`, an
+//! attribute, an import, a write to anything but a local, and any operation
+//! whose result here could differ from Python's. A list or dict changes in
+//! place only under a name that owns it (`growing.rs`), so two names for one
+//! list are no concern. Text is ASCII, where Python's case and whitespace rules agree
 //! with Rust's.
 
 use super::module_constants::{ModuleBindingFacts, body_bound_names, walk_expr};
@@ -20,6 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 mod builtins;
 mod equal_answers;
 mod formats;
+mod growing;
 mod telling_input;
 mod witness;
 
@@ -34,6 +35,8 @@ const MAX_CALLS: usize = 8;
 const MAX_NESTING: usize = 64;
 /// The longest text or list a run builds.
 const MAX_SIZE: usize = 4096;
+/// Items copied out of locals by one run.
+const MAX_COPIED: usize = 1_000_000;
 
 #[derive(Clone, Debug)]
 enum Value {
@@ -49,6 +52,19 @@ enum Value {
 
 impl Value {
     /// `bool(value)`.
+    /// The values and the letters it holds, and at least one.
+    fn weight(&self) -> usize {
+        1 + match self {
+            Self::Str(text) => text.len() / 16,
+            Self::List(items) | Self::Tuple(items) => items.iter().map(Self::weight).sum(),
+            Self::Dict(entries) => entries
+                .iter()
+                .map(|(key, value)| key.weight() + value.weight())
+                .sum(),
+            _ => 0,
+        }
+    }
+
     fn truth(&self) -> bool {
         match self {
             Self::None => false,
@@ -247,6 +263,8 @@ impl<'a> Module<'a> {
 /// How a block ends.
 enum Exit {
     Returned(Value),
+    Broke,
+    Continued,
     Through,
 }
 
@@ -258,6 +276,9 @@ struct Run<'m, 'a> {
     steps: usize,
     calls: usize,
     nesting: usize,
+    copied: usize,
+    /// The locals that running loops walk over.
+    walked: Vec<String>,
     /// The constants, functions and built-ins read so far; the caller asks
     /// whether a test changes one.
     read: BTreeSet<String>,
@@ -272,6 +293,8 @@ impl<'m, 'a> Run<'m, 'a> {
             steps: 0,
             calls: 0,
             nesting: 0,
+            copied: 0,
+            walked: Vec::new(),
             read: BTreeSet::new(),
             subject,
         }
@@ -294,6 +317,13 @@ impl<'m, 'a> Run<'m, 'a> {
         if arguments.vararg.is_some() || arguments.kwarg.is_some() || self.calls >= MAX_CALLS {
             return None;
         }
+        let parameters: Vec<&str> = arguments
+            .posonlyargs
+            .iter()
+            .chain(&arguments.args)
+            .chain(&arguments.kwonlyargs)
+            .map(|parameter| parameter.def.arg.as_str())
+            .collect();
         let mut names = Names::new();
         let mut positional = positional.into_iter();
         let mut keywords = keywords;
@@ -326,13 +356,17 @@ impl<'m, 'a> Run<'m, 'a> {
         // Python decides which names are local before it runs the body.
         let locals = Locals {
             bound: body_bound_names(&function.body)?,
+            grown: growing::grown_names(&function.body, &parameters, &self.module.names),
         };
         self.calls += 1;
+        let walked = std::mem::take(&mut self.walked);
         let exit = self.block(&function.body, &mut names, &locals);
+        self.walked = walked;
         self.calls -= 1;
         match exit? {
             Exit::Returned(value) => Some(value),
             Exit::Through => Some(Value::None),
+            Exit::Broke | Exit::Continued => None,
         }
     }
 
@@ -348,6 +382,10 @@ impl<'m, 'a> Run<'m, 'a> {
                     return Some(Exit::Returned(value));
                 }
                 Stmt::Assign(assign) => {
+                    if let [Expr::Subscript(place)] = assign.targets.as_slice() {
+                        self.store(place, None, &assign.value, names, locals)?;
+                        continue;
+                    }
                     let value = self.local_value(&assign.value, names, locals)?;
                     for target in &assign.targets {
                         bind(target, value.clone(), names)?;
@@ -360,37 +398,120 @@ impl<'m, 'a> Run<'m, 'a> {
                     }
                 }
                 Stmt::AugAssign(assign) => {
+                    if let Expr::Subscript(place) = assign.target.as_ref() {
+                        self.store(place, Some(&assign.op), &assign.value, names, locals)?;
+                        continue;
+                    }
                     let Expr::Name(target) = assign.target.as_ref() else {
                         return None;
                     };
-                    let held = names.get(target.id.as_str())?.clone();
+                    let name = target.id.as_str();
                     // `+=` changes a list in place, under its other names too.
-                    if matches!(held, Value::List(_) | Value::Dict(_)) {
+                    if matches!(names.get(name)?, Value::List(_) | Value::Dict(_)) {
+                        if !matches!(assign.op, ast::Operator::Add) {
+                            return None;
+                        }
+                        let more = self.walked_value(&assign.value, names, locals)?;
+                        self.grow_by(name, more, names, locals)?;
+                        continue;
+                    }
+                    let held = self.copy(names.get(name)?)?;
+                    let more = self.local_value(&assign.value, names, locals)?;
+                    let value = builtins::arithmetic(&assign.op, held, more)?;
+                    if matches!(&value, Value::Str(text) if text.len() > MAX_SIZE) {
                         return None;
                     }
-                    let more = self.local_value(&assign.value, names, locals)?;
-                    names.insert(
-                        target.id.to_string(),
-                        builtins::arithmetic(&assign.op, held, more)?,
-                    );
+                    names.insert(name.to_string(), value);
                 }
                 Stmt::If(branch) => {
                     let taken = self.local_value(&branch.test, names, locals)?.truth();
                     let body = if taken { &branch.body } else { &branch.orelse };
-                    if let Exit::Returned(value) = self.block(body, names, locals)? {
-                        return Some(Exit::Returned(value));
+                    match self.block(body, names, locals)? {
+                        Exit::Through => {}
+                        left => return Some(left),
                     }
                 }
-                Stmt::Expr(expression) => {
-                    let Expr::Constant(_) = expression.value.as_ref() else {
-                        return None;
+                Stmt::For(each) => {
+                    let items = match self.walked_value(&each.iter, names, locals)? {
+                        Value::List(items) | Value::Tuple(items) => items,
+                        Value::Str(text) => letters(&text),
+                        Value::Dict(entries) => entries.into_iter().map(|(key, _)| key).collect(),
+                        _ => return None,
                     };
+                    let outer = self.walked.len();
+                    walk_expr(&each.iter, &mut |part| {
+                        if let Expr::Name(name) = part {
+                            self.walked.push(name.id.to_string());
+                        }
+                    });
+                    let mut broke = false;
+                    for item in items {
+                        self.step()?;
+                        bind(&each.target, item, names)?;
+                        match self.block(&each.body, names, locals)? {
+                            Exit::Returned(value) => return Some(Exit::Returned(value)),
+                            Exit::Broke => {
+                                broke = true;
+                                break;
+                            }
+                            Exit::Continued | Exit::Through => {}
+                        }
+                    }
+                    self.walked.truncate(outer);
+                    if !broke {
+                        match self.block(&each.orelse, names, locals)? {
+                            Exit::Through => {}
+                            left => return Some(left),
+                        }
+                    }
+                }
+                Stmt::While(looped) => {
+                    let mut broke = false;
+                    while self.local_value(&looped.test, names, locals)?.truth() {
+                        self.step()?;
+                        match self.block(&looped.body, names, locals)? {
+                            Exit::Returned(value) => return Some(Exit::Returned(value)),
+                            Exit::Broke => {
+                                broke = true;
+                                break;
+                            }
+                            Exit::Continued | Exit::Through => {}
+                        }
+                    }
+                    if !broke {
+                        match self.block(&looped.orelse, names, locals)? {
+                            Exit::Through => {}
+                            left => return Some(left),
+                        }
+                    }
+                }
+                Stmt::Break(_) => return Some(Exit::Broke),
+                Stmt::Continue(_) => return Some(Exit::Continued),
+                Stmt::Expr(expression) => {
+                    if !matches!(expression.value.as_ref(), Expr::Constant(_)) {
+                        self.grow(&expression.value, names, locals)?;
+                    }
                 }
                 Stmt::Pass(_) => {}
                 _ => return None,
             }
         }
         Some(Exit::Through)
+    }
+
+    /// The items a loop walks over. A generator reads its names while the loop
+    /// runs, when they may hold something else.
+    fn walked_value(&mut self, expression: &Expr, names: &Names, locals: &Locals) -> Option<Value> {
+        if locals.unbound(expression, names) || matches!(expression, Expr::GeneratorExp(_)) {
+            return None;
+        }
+        self.items(expression, names)
+    }
+
+    /// A copy of what a name holds, within the run's budget.
+    fn copy(&mut self, held: &Value) -> Option<Value> {
+        self.copied += held.weight();
+        (self.copied <= MAX_COPIED).then(|| held.clone())
     }
 
     fn local_value(&mut self, expression: &Expr, names: &Names, locals: &Locals) -> Option<Value> {
@@ -429,7 +550,7 @@ impl<'m, 'a> Run<'m, 'a> {
             Expr::Name(name) => {
                 let name = name.id.as_str();
                 if let Some(value) = names.get(name) {
-                    return Some(value.clone());
+                    return self.copy(value);
                 }
                 let constant = *self.module.constants.get(name)?;
                 self.read.insert(name.to_string());
@@ -620,8 +741,36 @@ impl<'m, 'a> Run<'m, 'a> {
                 self.read.insert("range".to_string());
                 builtins::range(&bounds).map(Value::List)
             }
+            Expr::Call(call) if self.pairs(call, names) => {
+                let Expr::Name(name) = call.func.as_ref() else {
+                    return None;
+                };
+                let name = name.id.as_str();
+                let walked: Vec<Value> = call
+                    .args
+                    .iter()
+                    .map(|argument| match argument {
+                        // It would run between the loop's own statements.
+                        Expr::GeneratorExp(_) => None,
+                        // Only a sequence can be reversed.
+                        Expr::Call(inner) if name == "reversed" && self.pairs(inner, names) => None,
+                        argument => self.items(argument, names),
+                    })
+                    .collect::<Option<_>>()?;
+                self.read.insert(name.to_string());
+                builtins::paired(name, walked).map(Value::List)
+            }
             other => self.value(other, names),
         }
+    }
+
+    /// Whether `call` is `enumerate(...)`, `zip(...)` or `reversed(...)`.
+    fn pairs(&self, call: &ast::ExprCall, names: &Names) -> bool {
+        matches!(call.func.as_ref(), Expr::Name(name)
+            if matches!(name.id.as_str(), "enumerate" | "zip" | "reversed")
+                && !names.contains_key(name.id.as_str())
+                && self.module.names.unbound(name.id.as_str()))
+            && call.keywords.is_empty()
     }
 
     fn values(&mut self, expressions: &[Expr], names: &Names) -> Option<Vec<Value>> {
@@ -738,6 +887,8 @@ impl<'m, 'a> Run<'m, 'a> {
 /// The names a function binds.
 struct Locals {
     bound: Vec<String>,
+    /// Those that may change in place.
+    grown: BTreeSet<String>,
 }
 
 impl Locals {
