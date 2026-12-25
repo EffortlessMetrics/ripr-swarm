@@ -10,7 +10,8 @@
 //!
 //! Static evidence only: no case here claims a runtime mutation outcome.
 
-use ripr::{CheckInput, Mode, OutputFormat, check_workspace, render_check};
+use ripr::app::repo_seam_inventory_input;
+use ripr::{CheckInput, Mode, OutputFormat, render_check};
 use serde_json::Value;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -42,6 +43,9 @@ impl Drop for Scratch {
 
 const OWNER: &str = "pub fn even(x: u32) -> bool {\n    x % 2 == 0\n}\n\npub fn cut(price: u32, flag: bool) -> u32 {\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n";
 
+// The seam reading has no diff, so these tests build the whole-repo inventory
+// input directly: a scratch crate need not sit inside a Git work tree.
+
 /// The grip class of the seam whose expression is `comparison`, in a crate
 /// whose owner condition is `condition` and whose one test runs `test_body`.
 fn seam_grip(condition: &str, comparison: &str, test_body: &str) -> Result<String, String> {
@@ -60,12 +64,12 @@ fn seam_grip(condition: &str, comparison: &str, test_body: &str) -> Result<Strin
         format!("#[test]\nfn t() {{\n    {test_body}\n}}\n"),
     )
     .map_err(|error| error.to_string())?;
-    let report = check_workspace(CheckInput {
+    let report = repo_seam_inventory_input(CheckInput {
         root: scratch.0.clone(),
         mode: Mode::Draft,
         format: OutputFormat::RepoExposureJson,
         ..CheckInput::default()
-    })?;
+    });
     let json: Value =
         serde_json::from_str(&render_check(&report, &OutputFormat::RepoExposureJson)?)
             .map_err(|error| error.to_string())?;
@@ -246,6 +250,20 @@ fn a_suite_without_the_boundary_value_keeps_its_missing_boundary() -> Result<(),
     )
 }
 
+/// A same-file assertion helper's calls join the calling test, but not as
+/// rows the seam observes, so they do not stand for the boundary value.
+#[test]
+fn a_boundary_call_only_in_a_helper_keeps_the_missing_boundary() -> Result<(), String> {
+    expect_grip(
+        &[(
+            "flag || price >= 100",
+            "price >= 100",
+            "assert_eq!(app::cut(5, false), 2);\n    assert_eq!(app::cut(200, false), 1);\n    check_boundary();\n}\n\nfn check_boundary() {\n    assert_eq!(app::cut(100, true), 1);",
+        )],
+        "weakly_gripped",
+    )
+}
+
 /// The #20206 fixture is the pair the issue reports: `check` reads the
 /// boundary unresolved there, so the seam reading the repair route consults
 /// must not call the comparison's boundary held.
@@ -253,12 +271,12 @@ fn a_suite_without_the_boundary_value_keeps_its_missing_boundary() -> Result<(),
 fn the_shared_fixture_seam_is_not_gripped() -> Result<(), String> {
     let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../fixtures/rust_guarded_disjunction_other_operand");
-    let report = check_workspace(CheckInput {
+    let report = repo_seam_inventory_input(CheckInput {
         root: fixture.join("input"),
         mode: Mode::Draft,
         format: OutputFormat::RepoExposureJson,
         ..CheckInput::default()
-    })?;
+    });
     let json: Value =
         serde_json::from_str(&render_check(&report, &OutputFormat::RepoExposureJson)?)
             .map_err(|error| error.to_string())?;
