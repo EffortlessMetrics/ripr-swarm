@@ -31,6 +31,7 @@
 use crate::app::CheckOutput;
 use crate::config::RiprConfig;
 use crate::domain::{ExposureClass, Finding, MISSING_DISCRIMINATOR_VALUE_PREFIX};
+use crate::output::github::LIST_EVERY_FINDING;
 use crate::output::path::repository_display_path;
 
 /// Render the gap lines for a computed check.
@@ -173,7 +174,7 @@ fn omitted_findings_comment(
         ));
     }
     Some(comment_line(&format!(
-        "{} finding(s) not listed: {}. Run `ripr check --format json` to list every finding.",
+        "{} finding(s) not listed: {}. {LIST_EVERY_FINDING}",
         suppressed + withheld + not_current,
         parts.join("; ")
     )))

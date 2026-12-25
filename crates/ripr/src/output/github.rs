@@ -722,11 +722,19 @@ fn display_limit_notice(
         return None;
     }
     let message = format!(
-        "Emitted {} annotations; GitHub displays at most {GITHUB_ANNOTATIONS_PER_LEVEL} per level in one step, so some are not shown. Run `ripr check --format json` to list every finding.",
+        "Emitted {} annotations; GitHub displays at most {GITHUB_ANNOTATIONS_PER_LEVEL} per level in one step, so some are not shown. {LIST_EVERY_FINDING}",
         over.join(" and ")
     );
     Some(format!("::notice title=ripr::{}\n", escape_data(&message)))
 }
+
+/// The command that lists every finding of a run, for the notices that leave
+/// some out here and in `missed_txt`. `--format json` is not it: its findings
+/// array has a byte budget and drops the lowest-priority findings over it
+/// (#21372). `human-full` has none, and lists suppressed and opted-out findings
+/// in blocks of their own.
+pub(super) const LIST_EVERY_FINDING: &str =
+    "Run `ripr check --format human-full` to list every finding.";
 
 /// Counts of findings the annotation stream leaves out, by reason.
 struct Unannotated {
@@ -879,7 +887,7 @@ fn unannotated_denominator_notice(output: &CheckOutput, unannotated: Unannotated
         ));
     }
     let message = format!(
-        "Annotated {annotated} of {total} static exposure finding(s); {}. Run `ripr check --format json` to list every finding.",
+        "Annotated {annotated} of {total} static exposure finding(s); {}. {LIST_EVERY_FINDING}",
         parts.join("; ")
     );
     format!("::notice title=ripr::{}\n", escape_data(&message))

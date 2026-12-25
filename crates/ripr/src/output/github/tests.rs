@@ -1468,12 +1468,19 @@ fn render_skips_policy_suppressed_findings() {
     // findings stay unannotated, but all-suppressed is not silent (#4393).
     assert_eq!(
         rendered,
-        "::notice title=ripr::Annotated 0 of 1 static exposure finding(s); 1 suppressed by policy policy/ripr-suppressions.toml. Run `ripr check --format json` to list every finding.\n",
+        "::notice title=ripr::Annotated 0 of 1 static exposure finding(s); 1 suppressed by policy policy/ripr-suppressions.toml. Run `ripr check --format human-full` to list every finding.\n",
     );
     assert!(!rendered.contains("file=src/lib.rs"));
     assert!(
         !rendered.contains("No static exposure findings found"),
         "all-suppressed is not an empty run: {rendered}"
+    );
+    // The notice names a format that really lists the finding (#21372).
+    let full = crate::output::human::render_full_with_config(&output, &RiprConfig::default());
+    assert!(
+        full.contains("Suppressed by policy (policy/ripr-suppressions.toml): 1 finding(s)\n  - ")
+            && full.contains("(selector: src/**)"),
+        "human-full lists the suppressed finding: {full}"
     );
 }
 
@@ -1513,7 +1520,7 @@ fn render_over_broad_src_policy_keeps_unmatched_annotation() {
     assert_eq!(
         rendered.lines().next(),
         Some(
-            "::notice title=ripr::Annotated 1 of 3 static exposure finding(s); 2 suppressed by policy policy/over-broad.toml. Run `ripr check --format json` to list every finding."
+            "::notice title=ripr::Annotated 1 of 3 static exposure finding(s); 2 suppressed by policy policy/over-broad.toml. Run `ripr check --format human-full` to list every finding."
         ),
         "{rendered}"
     );
@@ -1551,7 +1558,7 @@ fn render_discloses_annotations_past_github_display_limit_first() {
     assert_eq!(
         lines.first().copied(),
         Some(
-            "::notice title=ripr::Emitted 12 notice annotations; GitHub displays at most 10 per level in one step, so some are not shown. Run `ripr check --format json` to list every finding."
+            "::notice title=ripr::Emitted 12 notice annotations; GitHub displays at most 10 per level in one step, so some are not shown. Run `ripr check --format human-full` to list every finding."
         ),
         "{rendered}"
     );
@@ -1589,8 +1596,8 @@ fn render_limit_notice_fires_at_eleven_and_follows_the_denominator() {
         lines.get(..2),
         Some(
             &[
-                "::notice title=ripr::Annotated 11 of 12 static exposure finding(s); 1 suppressed by policy policy/ripr-suppressions.toml. Run `ripr check --format json` to list every finding.",
-                "::notice title=ripr::Emitted 11 notice annotations; GitHub displays at most 10 per level in one step, so some are not shown. Run `ripr check --format json` to list every finding.",
+                "::notice title=ripr::Annotated 11 of 12 static exposure finding(s); 1 suppressed by policy policy/ripr-suppressions.toml. Run `ripr check --format human-full` to list every finding.",
+                "::notice title=ripr::Emitted 11 notice annotations; GitHub displays at most 10 per level in one step, so some are not shown. Run `ripr check --format human-full` to list every finding.",
             ][..]
         ),
         "{rendered}"
