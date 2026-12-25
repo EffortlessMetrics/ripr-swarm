@@ -400,6 +400,7 @@ mod module_constants;
 mod module_parse;
 mod nested_result;
 mod no_behavior;
+mod operand_activation;
 mod oracles;
 mod owner_exact;
 mod owner_method_result;
