@@ -438,3 +438,65 @@ fn an_input_at_the_changed_operand_boundary_stays_exposed() -> Result<(), String
         "exposed",
     )
 }
+
+const TWO_FIELDS: &str = "pub struct Point {\n    pub a: i32,\n    pub b: i32,\n}\n\npub fn f(p: &Point) -> u32 {\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n";
+const TEXT: &str =
+    "pub fn f(s: &str) -> u32 {\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n";
+
+/// #21230: an input at the boundary of the operand that the condition now
+/// reads says nothing about the operand it read before.
+#[test]
+fn an_input_at_which_the_swapped_operand_agrees_is_not_exposed() -> Result<(), String> {
+    expect_class(
+        &[
+            (
+                TWO_FIELDS,
+                "p.b > 5",
+                "p.a > 5",
+                "assert_eq!(app::f(&app::Point { a: 5, b: 5 }), 2);",
+            ),
+            (
+                TWO_FIELDS,
+                "p.b > 5",
+                "p.a > 5",
+                "assert_eq!(app::f(&app::Point { a: 5, b: 0 }), 2);",
+            ),
+            (
+                TEXT,
+                "s.trim().len() > 3",
+                "s.len() > 3",
+                "assert_eq!(app::f(\"abc\"), 2);",
+            ),
+        ],
+        "infection_unknown",
+    )
+}
+
+/// The other half of #21230: an input at which the two operands give
+/// different answers keeps the credit, and so does an edit of the limit.
+#[test]
+fn an_input_that_separates_the_swapped_operand_stays_exposed() -> Result<(), String> {
+    expect_class(
+        &[
+            (
+                TWO_FIELDS,
+                "p.b > 5",
+                "p.a > 5",
+                "assert_eq!(app::f(&app::Point { a: 5, b: 9 }), 2);",
+            ),
+            (
+                TWO_FIELDS,
+                "p.a > 4",
+                "p.a > 5",
+                "assert_eq!(app::f(&app::Point { a: 5, b: 5 }), 2);",
+            ),
+            (
+                TEXT,
+                "s.trim().len() >= 3",
+                "s.len() >= 3",
+                "assert_eq!(app::f(\" ab\"), 1);",
+            ),
+        ],
+        "exposed",
+    )
+}

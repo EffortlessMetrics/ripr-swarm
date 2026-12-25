@@ -1236,6 +1236,17 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                         probe.expression.trim()
                     ),
                 )
+            } else if changed_operands.is_none()
+                && (has_observed_boundary_equality(activation)
+                    || !boundary_input_literals.is_empty())
+                && let Some(edit) = owner.and_then(|owner| {
+                    compared_operand::unseparated_edit(probe, owner, related_tests)
+                })
+            {
+                // #21230: `p.b > 5` changed to `p.a > 5` is not an edit at
+                // the boundary, so an input of `a: 5` does not show that the
+                // versions differ.
+                StageEvidence::new(StageState::Unknown, Confidence::Low, edit.summary())
             } else if changed_operands.is_none() && has_observed_boundary_equality(activation) {
                 StageEvidence::new(
                     StageState::Yes,
@@ -2979,5 +2990,6 @@ fn is_wildcard_discard(expression: &str) -> bool {
     super::text::is_wildcard_discard_binding(expression)
 }
 
+mod compared_operand;
 #[cfg(test)]
 mod tests;

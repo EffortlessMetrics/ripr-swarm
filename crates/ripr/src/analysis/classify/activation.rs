@@ -596,7 +596,7 @@ fn parameter_fields_read(
 /// a `..base` spread (a read field's value may come from the base, which
 /// this text does not show), or when a read field has no written
 /// initializer.
-fn record_argument_fields(
+pub(super) fn record_argument_fields(
     argument: &str,
     read: &std::collections::BTreeSet<String>,
 ) -> Option<Vec<String>> {
@@ -4212,7 +4212,7 @@ pub(in crate::analysis) enum OperatorEditRows {
 
 /// A single comparison `left OP right` with exactly one comparison operator
 /// and no `&&`/`||`, as (operator, left, right).
-fn single_comparison(expression: &str) -> Option<(&'static str, String, String)> {
+pub(super) fn single_comparison(expression: &str) -> Option<(&'static str, String, String)> {
     let text = expression.trim();
     if text.contains("&&") || text.contains("||") {
         return None;
