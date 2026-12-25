@@ -1,5 +1,6 @@
 //! Owner extraction for the TypeScript preview adapter.
 
+mod assigned_names;
 mod default_object;
 
 use super::*;
@@ -1416,36 +1417,7 @@ fn unsafe_top_level_names(
             oxc_ast_visit::walk::walk_variable_declaration(self, declaration);
         }
     }
-    #[derive(Default)]
-    struct Assigned {
-        names: HashSet<String>,
-    }
-    impl<'a> Visit<'a> for Assigned {
-        fn visit_simple_assignment_target(
-            &mut self,
-            target: &oxc_ast::ast::SimpleAssignmentTarget<'a>,
-        ) {
-            if let oxc_ast::ast::SimpleAssignmentTarget::AssignmentTargetIdentifier(identifier) =
-                target
-            {
-                self.names.insert(identifier.name.as_str().to_string());
-            }
-            oxc_ast_visit::walk::walk_simple_assignment_target(self, target);
-        }
-        // `({ extend } = ...)` reaches the identifier without passing
-        // through a simple assignment target (#13694 review).
-        fn visit_assignment_target_property_identifier(
-            &mut self,
-            property: &oxc_ast::ast::AssignmentTargetPropertyIdentifier<'a>,
-        ) {
-            self.names.insert(property.binding.name.to_string());
-            oxc_ast_visit::walk::walk_assignment_target_property_identifier(self, property);
-        }
-    }
-    let mut assigned = Assigned::default();
-    for stmt in body {
-        assigned.visit_statement(stmt);
-    }
+    let assigned = assigned_names::module_assigned_names(body);
     let mut imported: HashSet<String> = HashSet::new();
     let mut declared: HashMap<String, Scan> = HashMap::new();
     let mut seen: HashSet<String> = HashSet::new();
@@ -1547,7 +1519,7 @@ fn unsafe_top_level_names(
         })
         .map(|(name, _)| name.clone())
         .collect();
-    unsafe_names.extend(assigned.names);
+    unsafe_names.extend(assigned);
     unsafe_names.extend(
         members
             .iter()
