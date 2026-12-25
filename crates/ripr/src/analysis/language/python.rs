@@ -332,6 +332,7 @@ mod guard_activation;
 mod guard_atoms;
 mod guard_credit;
 mod handler_entry;
+mod header_annotations;
 mod helper_inline;
 mod import_adds_binding;
 mod import_identity;
@@ -2646,7 +2647,7 @@ impl PythonAdapter {
                 .unwrap_or_default();
             // An `__all__` edit that only lists more names is as quiet as a
             // docstring on both sides (#20256).
-            let (new_export_ranges, old_export_ranges) = export_list::quiet_export_lines(
+            let (mut new_export_ranges, mut old_export_ranges) = export_list::quiet_export_lines(
                 &changed.path,
                 workspace_read
                     .sources
@@ -2654,6 +2655,20 @@ impl PythonAdapter {
                     .map(String::as_str),
                 old_source.as_deref(),
             );
+            // So is a `def` header whose edit changes only annotations or
+            // layout (#21212).
+            let (new_header_ranges, old_header_ranges) =
+                header_annotations::annotation_only_header_lines(
+                    &changed.path,
+                    workspace_read
+                        .sources
+                        .get(&changed.path)
+                        .map(String::as_str),
+                    old_source.as_deref(),
+                );
+            new_export_ranges.extend(new_header_ranges);
+            old_export_ranges.extend(old_header_ranges);
+            let (new_export_ranges, old_export_ranges) = (new_export_ranges, old_export_ranges);
             let new_docstring_ranges = [new_docstring_ranges, &new_export_ranges].concat();
             let new_docstring_ranges = new_docstring_ranges.as_slice();
             old_docstring_ranges.extend(old_export_ranges.iter().cloned());

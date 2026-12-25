@@ -1,0 +1,24 @@
+# Registers the #21212 readings of lines with no behavior to test.
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/header_annotations/tests.rs::a_joined_header_with_a_new_annotation_is_quiet_on_both_sides",
+  "crates/ripr/src/analysis/language/python/header_annotations/tests.rs::a_header_edit_that_can_act_at_run_time_is_not_quiet",
+  "crates/ripr/src/analysis/language/python/header_annotations/tests.rs::a_decorator_that_may_read_annotations_keeps_the_header",
+  "crates/ripr/src/analysis/language/python/header_annotations/tests.rs::a_name_defined_twice_and_a_body_on_the_header_line_are_left_out",
+  "crates/ripr/src/analysis/language/python/header_annotations/tests.rs::a_decorated_first_body_statement_is_not_part_of_the_header",
+  "crates/ripr/src/analysis/language/python/header_annotations/tests.rs::a_comment_below_the_header_is_not_a_header_edit",
+  "crates/ripr/tests/python_export_list.rs::a_dir_function_that_returns_the_list_does_not_make_an_entry_a_finding",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/header_annotations.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0153"
+tests = [
+  "crates/ripr/src/analysis/workspace/module_graph/tests.rs::a_module_only_a_declared_bench_compiles_is_benchmark_code",
+]
+code = [
+  "crates/ripr/src/analysis/workspace/module_graph.rs",
+]

@@ -1757,7 +1757,9 @@ literal list or tuple of strings, or a `+=` of one, on lines of its own, and a
 list may not be added to a tuple, which raises. Every old name must still be
 listed after the last of them, and an annotation must stay as it was. The file
 may not name `__all__` anywhere else, comments and strings included, because
-code that reads the list can act on a new entry. A removed or renamed entry, a
+code that reads the list can act on a new entry; a module-level, undecorated
+`def __dir__(): return __all__` is the one reader allowed, since it only lists
+the names again (#21212). A removed or renamed entry, a
 computed list, and the first `__all__` of a file that already had code keep
 their findings, since each can change what `from module import *` binds. Other
 code removed where a quiet line now stands keeps its own finding. The reading
@@ -1775,6 +1777,16 @@ In diff mode the adapter must not emit a probe for a line of a multi-line
 when the paired old line, if any, has the same shape. A parameter default, an
 annotation with a call, a trailing comment, and a `)` that closes a call in a
 body keep their probe.
+
+A `def` header whose edit changes only annotations, layout or comments gets no
+probe on either side, however its lines pair in the diff (#21212). The whole
+header of the same function is compared: its qualified name must be defined
+once in each version of the file, and async-ness, parameter names and order,
+default sources and the `/` and `*` markers must be equal. A decorator other
+than `abstractmethod`, `classmethod`, `final`, `override`, `property` or
+`staticmethod` keeps the probe, because it may read the annotations at run time
+(`@app.get`, `@validate_call`). A body statement on the header's last line
+keeps that line analyzable.
 
 When the adapter cannot classify, it emits one of the `static_limit_kind`
 values defined in RIPR-SPEC-0026:

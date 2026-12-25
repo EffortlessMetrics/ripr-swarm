@@ -2928,11 +2928,12 @@ struct TriageRank<'a> {
     /// #19531: 1 for a strong-but-untied TypeScript weak finding, so it
     /// ranks behind the other gaps of its repair tier.
     untied: u8,
-    /// #21212: 1 for a Rust `static_unknown` finding, a change ripr could not
-    /// map to any behavior. It carries a gap identity while a weak finding
-    /// with a named limit does not, so without this key an unclassified `let`
-    /// line led the weak return value below it.
-    unmapped_change: u8,
+    /// #21212: inside the shared static-limited tier, 0 for a weak or
+    /// unrevealed finding behind a named limit and 1 for `no_static_path` and
+    /// the unknown classes. The first two name a possible gap but carry no gap
+    /// identity, while a bare `static_unknown` does, so without this key an
+    /// unclassified `let` line led the weak return value below it.
+    no_possible_gap: u8,
     no_canonical_gap: u8,
     /// 1 unless a related test is linked by more than a name token (#14734).
     no_linked_oracle_test: u8,
@@ -3004,8 +3005,12 @@ fn triage_rank<'a>(
         preview: preview_rank,
         repair: repair_rank,
         untied: u8::from(untied),
-        unmapped_change: u8::from(
-            finding.class == ExposureClass::StaticUnknown && !is_preview_limited(finding),
+        no_possible_gap: u8::from(
+            repair_rank == STATIC_LIMITED_REPAIR_TIER
+                && !matches!(
+                    finding.class,
+                    ExposureClass::WeaklyExposed | ExposureClass::ReachableUnrevealed
+                ),
         ),
         no_canonical_gap: u8::from(finding.canonical_gap.is_none()),
         no_linked_oracle_test: u8::from(!has_linked_oracle_test(finding)),

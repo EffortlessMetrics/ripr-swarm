@@ -2014,7 +2014,7 @@ fn start_here_orders_static_limited_findings_by_evidence_not_class() {
 
 /// #21212 (axum #3926): a change ripr could not classify carries a gap
 /// identity, a weak finding behind a named limit does not. The weak finding
-/// still leads, because it names a behavior to check.
+/// still leads, because it names a possible gap.
 #[test]
 fn start_here_prefers_a_limited_weak_finding_over_an_unclassified_change() {
     let mut unclassified = finding_at(
@@ -2047,16 +2047,17 @@ fn start_here_prefers_a_limited_weak_finding_over_an_unclassified_change() {
         Some("finding:limited-weak")
     );
 
-    // Control: an unknown that names its behavior keeps the evidence order,
-    // so its gap identity still puts it ahead of the limited weak finding.
-    let mut named_unknown = unclassified;
-    named_unknown.id = "finding:named-unknown".to_string();
-    named_unknown.class = ExposureClass::InfectionUnknown;
-    let output = test_output(vec![weak, named_unknown]);
+    // Control: `no_static_path` names no gap either, so between it and the
+    // unknown the evidence keys still decide.
+    let mut no_path = weak;
+    no_path.id = "finding:no-path".to_string();
+    no_path.class = ExposureClass::NoStaticPath;
+    no_path.static_limit_kind = None;
+    let output = test_output(vec![no_path, unclassified]);
     let triage = select_human_triage(&output, &RiprConfig::default());
     assert_eq!(
         triage.selected.map(|finding| finding.id.as_str()),
-        Some("finding:named-unknown")
+        Some("finding:unclassified-let")
     );
 }
 
