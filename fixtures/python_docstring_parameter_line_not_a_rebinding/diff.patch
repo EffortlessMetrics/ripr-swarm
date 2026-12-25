@@ -1,0 +1,11 @@
+diff --git a/clip.py b/clip.py
+--- a/clip.py
++++ b/clip.py
+@@ -6,6 +6,6 @@
+     depth : Optional[int]
+         Maximum depth.
+     """
+-    if depth is not None and depth < 1:
++    if depth is not None and depth < 0:
+         raise ValueError("bad depth")
+     return value

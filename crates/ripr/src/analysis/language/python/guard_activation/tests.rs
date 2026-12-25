@@ -908,3 +908,27 @@ fn owner_binding_lines_cache_ignores_the_module_tail() -> Result<(), String> {
     assert_eq!(scans() - start, 2);
     Ok(())
 }
+
+/// #20731: a docstring's `depth : int` is text, not an annotated assignment.
+#[test]
+fn a_line_inside_a_string_binds_nothing() -> Result<(), String> {
+    let source = "def quote(depth=None):\n    \"\"\"Clip.\n\n    depth : int\n        Maximum depth.\n    \"\"\"\n    return depth\n";
+    let owner = quote_owner(source)?;
+    assert!(owner_binding_lines(source, &owner, "depth").is_empty());
+    assert!(!name_rebound_in_owner(source, &owner, "depth"));
+    // The same text as code, and code after the closing quotes, still bind.
+    let code = source.replace("    return depth", "    depth : int = 3\n    return depth");
+    let owner = quote_owner(&code)?;
+    assert_eq!(
+        owner_binding_lines(&code, &owner, "depth"),
+        vec![(6, "depth : int = 3")]
+    );
+    let closing = "def quote(depth=None):\n    note = \"\"\"\n    depth : int\n    \"\"\"; depth = 3\n    return depth\n";
+    let owner = quote_owner(closing)?;
+    let lines: Vec<usize> = owner_binding_lines(closing, &owner, "depth")
+        .into_iter()
+        .map(|(index, _)| index)
+        .collect();
+    assert!(!lines.contains(&2), "{lines:?}");
+    Ok(())
+}

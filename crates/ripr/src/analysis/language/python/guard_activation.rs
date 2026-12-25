@@ -1712,14 +1712,22 @@ pub(super) fn owner_binding_lines<'a>(
                 start_line: owner.start_line,
                 end_line: owner.end_line,
                 by_name: HashMap::new(),
+                string_lines: std::cell::OnceCell::new(),
             }),
         };
         let ranges = entry
             .by_name
             .entry(name.to_owned())
             .or_insert_with(|| scan_owner_binding_lines(prefix, owner, name));
+        if ranges.is_empty() {
+            return Vec::new();
+        }
+        // Text inside a string binds nothing: a docstring's `depth : int`
+        // reads like an annotated assignment (#20731).
+        let string_lines = entry.string_lines.get_or_init(|| string_lines(prefix));
         ranges
             .iter()
+            .filter(|(index, _)| !string_lines.contains(index))
             .filter_map(|(index, range)| Some((*index, owner_source.get(range.clone())?)))
             .collect()
     })
@@ -1730,6 +1738,40 @@ struct OwnerBindings {
     start_line: usize,
     end_line: usize,
     by_name: HashMap<String, Vec<(usize, std::ops::Range<usize>)>>,
+    /// Lines a string literal holds whole, read once a name needs them.
+    string_lines: std::cell::OnceCell<std::collections::BTreeSet<usize>>,
+}
+
+/// The zero-based lines that lie wholly inside a string literal: every line
+/// after the one it opens on, the closing line included when nothing but a
+/// comment follows it. Empty when the text cannot be read.
+fn string_lines(source: &str) -> std::collections::BTreeSet<usize> {
+    let mut lines = std::collections::BTreeSet::new();
+    if !source.contains("\"\"\"") && !source.contains("'''") {
+        return lines;
+    }
+    let starts: Vec<usize> = std::iter::once(0)
+        .chain(source.match_indices('\n').map(|(at, _)| at + 1))
+        .collect();
+    let line_of = |offset: usize| starts.partition_point(|start| *start <= offset) - 1;
+    for token in rustpython_parser::lexer::lex(source, rustpython_parser::Mode::Module) {
+        let Ok((token, range)) = token else {
+            return std::collections::BTreeSet::new();
+        };
+        if !matches!(token, rustpython_parser::Tok::String { .. }) {
+            continue;
+        }
+        let end = usize::from(range.end());
+        let (first, last) = (line_of(range.start().into()), line_of(end));
+        let rest = source
+            .get(end..)
+            .and_then(|rest| rest.lines().next())
+            .unwrap_or_default()
+            .trim();
+        let whole = rest.is_empty() || rest.starts_with('#');
+        lines.extend(first + 1..last + usize::from(whole && last > first));
+    }
+    lines
 }
 
 thread_local! {
