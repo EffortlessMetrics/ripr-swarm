@@ -486,3 +486,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — propagated_error_closing_early_path (38)
+
+Reason:
+RIPR-SPEC-0122: check prints no stub command for an unchanged neighbor line the tests already check (#20570)
+
+Command:
+`cargo xtask goldens bless propagated_error_closing_early_path --reason "..."`
+
+Updated:
+- `expected/human.txt`
