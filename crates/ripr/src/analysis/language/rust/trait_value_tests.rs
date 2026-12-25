@@ -236,16 +236,20 @@ fn own_crate_names(index: &RustIndex, owner_file: &Path) -> Vec<String> {
 }
 
 /// Whether masked `code` names `self_type` plainly or through the owner's own
-/// crate. In `foreign::Countdown { .. }` it is another crate's type.
+/// crate. In `foreign::Countdown { .. }` it is another crate's type, and where
+/// the code declares a type of that name, the plain name is that one.
 fn names_own_type(code: &str, self_type: &str, own_crates: &[String]) -> bool {
     let word = |c: char| c == '_' || c.is_alphanumeric();
+    let declared_here = ["struct ", "enum ", "union ", "type "]
+        .iter()
+        .any(|keyword| contains_as_whole_word(code, &format!("{keyword}{self_type}")));
     code.match_indices(self_type).any(|(at, _)| {
         let before = &code[..at];
         if before.ends_with(word) || code[at + self_type.len()..].starts_with(word) {
             return false;
         }
         let Some(qualifier) = before.strip_suffix("::") else {
-            return true;
+            return !declared_here;
         };
         let start = qualifier
             .rfind(|c: char| !word(c) && c != ':')
