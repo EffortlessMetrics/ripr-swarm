@@ -1,0 +1,7 @@
+diff --git a/src/lib.py b/src/lib.py
+--- a/src/lib.py
++++ b/src/lib.py
+@@ -1,2 +1,2 @@
+ def take_limit(options):
+-    return options.pop("limit", 10)
++    return options.pop("limit", 20)

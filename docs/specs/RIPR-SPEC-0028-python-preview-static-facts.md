@@ -3231,6 +3231,38 @@ cannot settle with no other key matching, leaves the call unread. The key and
 both fallbacks must be literals other than f-strings, and the two fallbacks
 must differ in value.
 
+The same gate reads a one-line edit inside an expression Python never
+evaluates for the inputs the related calls pass (#17965,
+`unevaluated_expression.rs`). The line is `return <expr>` or
+`<name> = <expr>`, and its text is the same outside one of two parts:
+
+- the scalar literal fallback of `<parameter>.get(<key>, _)`,
+  `.pop(<key>, _)` or `.setdefault(<key>, _)`, with a literal key or an owner
+  parameter as the key, and of `next(<iterator>, _)`,
+  `max(<iterable>, default=_)` and `min(<iterable>, default=_)`. It is skipped
+  when the dict holds the key, or when the iterable yields an element;
+- the element (for a dict, the key or the value) of a list, set or dict
+  comprehension or a generator expression. It is skipped when the first
+  loop's iterable is empty, or when its filters, unchanged by the edit, reject
+  every element.
+
+The iterable is an owner parameter, or `iter`, `sorted`, `reversed`,
+`enumerate`, `.keys()`, `.values()` or `.items()` of one. When every strong
+related call spells that collection as a display of scalar literals (or a plain
+string) at the call and skips the edited part, the edit reads
+`weakly_exposed` and the missing discriminator names the input that reaches
+it. As for `.get`, the changed line must start the first top-level statement
+that mentions the parameter, a parametrize case value is not read, and
+nothing else Python evaluates on the line may mention it. A filter is read
+only when it holds literals, names, comparisons and operators. A computed
+fallback is never read, because Python evaluates it even when the call
+ignores it. A walrus, `yield` or `await` on either line, a rebound builtin, a
+lambda body, a line inside an enclosing block and an edit to the filter
+itself leave the reading to the other rules.
+
+Tests: `python_unevaluated_expression.rs::an_edit_no_call_evaluates_is_not_credited`,
+`python_unevaluated_expression.rs::an_edit_a_call_may_evaluate_keeps_its_credit`.
+
 Tests: `call_variant_tests.rs::inputs_without_trailing_whitespace_do_not_expose_strip_to_lstrip`,
 `call_variant_tests.rs::an_input_with_trailing_whitespace_keeps_strip_to_lstrip_exposed`,
 `call_variant_tests.rs::inputs_within_the_smaller_digit_count_do_not_expose_a_round_change`,

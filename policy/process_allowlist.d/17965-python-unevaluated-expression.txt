@@ -1,0 +1,2 @@
+crates/ripr/tests/python_unevaluated_expression.rs|Command::new|1|cli-tests|#17965: runs the built ripr binary (`check --diff`) against an isolated temp workspace to show that an edit inside an expression no related call evaluates is not credited, and that one a call may evaluate is. No shell, network, or user-repository mutation.
+crates/ripr/tests/python_unevaluated_expression.rs|use std::process::Command|1|cli-tests|Import for the exact-binary spawn site described above.
