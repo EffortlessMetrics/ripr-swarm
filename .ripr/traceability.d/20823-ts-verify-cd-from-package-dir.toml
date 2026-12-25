@@ -1,0 +1,10 @@
+# Human verify commands are spelled from the invocation directory (#20823).
+[[extend]]
+id = "RIPR-SPEC-0088"
+tests = [
+  "crates/ripr/tests/typescript_nested_package_verify_cwd.rs::human_verify_command_runs_from_the_directory_ripr_ran_in",
+  "crates/ripr/src/output/path/tests.rs::run_dir_is_spelled_from_the_invocation_directory",
+]
+code = [
+  "crates/ripr/src/output/path.rs",
+]

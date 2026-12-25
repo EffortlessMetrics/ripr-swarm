@@ -1269,11 +1269,11 @@ fn render_finding_block(
         push_python_repair_card(&mut out, &card, finding, root, plain_repair_card_wording);
     } else if let Some(card) = typescript_preview_card(finding) {
         let explain = wording == JsonPointerWording::ExplainNamesCheck;
-        push_typescript_preview_card(&mut out, &card, explain);
+        push_typescript_preview_card(&mut out, &card, root, explain);
         // §PR8 (RIPR-SPEC-0088): surface the full work-packet field-note when
         // actionable, or the named limitation when blocked. Emitted after the
         // preview card so it reads as a separate operator-facing section.
-        push_typescript_repair_packet_field_note(&mut out, finding, explain);
+        push_typescript_repair_packet_field_note(&mut out, finding, root, explain);
     } else if let Some((card, _)) = perl_preview_projection_for(finding) {
         push_shared_preview_card(&mut out, &card);
     } else if let Some(placement) = finding
@@ -1570,7 +1570,12 @@ fn push_python_repair_card(
     }
 }
 
-fn push_typescript_preview_card(out: &mut String, card: &TypeScriptPreviewCard, explain: bool) {
+fn push_typescript_preview_card(
+    out: &mut String,
+    card: &TypeScriptPreviewCard,
+    root: &Path,
+    explain: bool,
+) {
     out.push_str("\nTypeScript preview card (advisory)\n");
     out.push_str(&format!("  card version: {}\n", card.card_version));
     out.push_str(&format!(
@@ -1712,7 +1717,8 @@ fn push_typescript_preview_card(out: &mut String, card: &TypeScriptPreviewCard, 
     if let Some(command) = &card.verify_command {
         out.push_str(&format!(
             "  verify: {}\n",
-            crate::output::python_repair_card::rooted_verify_display(
+            crate::output::python_repair_card::human_verify_display(
+                root,
                 card.verify_cwd.as_deref(),
                 command
             )
@@ -1765,6 +1771,7 @@ fn push_card_limits(out: &mut String, card: &TypeScriptPreviewCard) {
 pub(crate) fn push_typescript_repair_packet_field_note(
     out: &mut String,
     finding: &Finding,
+    root: &Path,
     explain: bool,
 ) {
     // Only emit for TypeScript/JavaScript preview findings.
@@ -1820,7 +1827,8 @@ pub(crate) fn push_typescript_repair_packet_field_note(
             if let Some(verify) = record.verification_commands.first() {
                 out.push_str(&format!(
                     "  verify: {}\n",
-                    crate::output::python_repair_card::rooted_verify_display(
+                    crate::output::python_repair_card::human_verify_display(
+                        root,
                         record.verify_cwd.as_deref(),
                         verify
                     )
