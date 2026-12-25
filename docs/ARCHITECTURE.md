@@ -79,6 +79,8 @@ These checks use policy metadata in `policy/workspace_shape.txt`,
 one-package public surface and internal module boundaries.
 `check-workspace-shape` also reads `policy/unreached-sources.txt` and fails on a
 tracked `.rs` file under a package `src/` that no module tree reaches (#17737).
+It also fails when more than 150 files in `crates/ripr/tests/` build as their own
+test program, because those fill a merge run's disk (#21160).
 
 See also:
 

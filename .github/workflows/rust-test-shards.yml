@@ -232,6 +232,18 @@ jobs:
           build_phase without-xtask cargo test --no-run --locked --workspace --exclude xtask --message-format=json-render-diagnostics
           build_phase workspace cargo test --no-run --locked --workspace --message-format=json-render-diagnostics
 
+      # #21160: test programs once came within about 9 GB of filling this disk.
+      # Print what they take and what is left, so growth shows in the log
+      # before a linker crash does. `check-workspace-shape` limits their number.
+      - name: Report the disk the test programs leave
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
+        run: |
+          { find target/debug/deps -maxdepth 1 -type f -perm -u+x ! -name '*.so' -printf '%s\n' | awk '{ n++; s += $1 } END { printf "test programs: %d, %.1f GiB\n", n, s / 1073741824 }'; } || true
+          free_gib="$(df --output=avail -BG / | tail -1 | tr -dc 0-9)" || true
+          echo "free disk after the test build: ${free_gib:-unknown} GiB"
+          if [ "${free_gib:-99}" -lt 15 ]; then echo "::warning::only ${free_gib} GiB of disk is left after the test build (#21160)"; fi
+
       # Optional same-job help artifact; package/portable proof keeps normal Cargo.
       - name: Prepare the existing CLI for guide help
         env:

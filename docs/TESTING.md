@@ -118,7 +118,8 @@ To add an integration test file `crates/ripr/tests/<name>.rs` to its suite:
 A file that is in neither list still works: Cargo builds and runs it as its own
 program. That keeps a branch written before the suites existed passing, but
 each such file costs a link and about 250 MB in every build, so add new files
-to a suite.
+to a suite. `cargo xtask check-workspace-shape` fails once there are more than 150
+such programs, before they can fill a merge run's disk (#21160).
 
 Write a suite member so that it builds both ways. Name items in the same file
 with `super::` or `self::`, not `crate::`, because `crate` is the suite root

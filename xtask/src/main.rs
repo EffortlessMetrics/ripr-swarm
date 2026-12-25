@@ -14947,6 +14947,12 @@ fn check_workspace_shape() -> Result<(), String> {
     let tracked = tracked_files()?;
     // #17737: a source file no module tree reaches never compiles.
     violations.extend(policy::unreached_sources::violations(&tracked)?);
+    let ripr_manifest = fs::read_to_string("crates/ripr/Cargo.toml")
+        .map_err(|error| format!("read crates/ripr/Cargo.toml: {error}"))?;
+    violations.extend(policy::separate_test_programs::violation(
+        &tracked,
+        &ripr_manifest,
+    ));
     for file in tracked {
         if !file.ends_with("Cargo.toml") {
             continue;
