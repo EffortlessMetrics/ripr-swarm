@@ -1565,6 +1565,62 @@ pub(crate) struct PreparedDiffScopedClassifiedWorkspace {
     production_files: Vec<PathBuf>,
 }
 
+impl PreparedDiffScopedClassifiedWorkspace {
+    /// A file widens the inventory. Credit for an explicitly owned record
+    /// still needs the named symbol or a production caller of that symbol.
+    pub(crate) fn gap_owner_filter<'a>(
+        &'a self,
+        file: &'a Path,
+        owner: Option<&'a str>,
+    ) -> impl Fn(&RepoSeam) -> bool + 'a {
+        let index = &self.cached.index;
+        let calls = super::classify::TargetedCallSyntax::new(index);
+        let owner = owner.map(|name| name.replace('\\', "/"));
+        let anchored = owner.as_deref().and_then(|name| {
+            let facts = rust_index::find_file_facts(index, file)?;
+            let mut matches = facts.functions.iter().filter(|f| {
+                f.id.0.replace('\\', "/") == name
+                    || f.name == name
+                    || name.strip_prefix("crate::").is_some_and(|path| {
+                        path.rsplit("::").next() == Some(f.name.as_str())
+                            && super::classify::root_library_item_module_path(index, f).is_some_and(
+                                |mut module| {
+                                    module.push(f.name.clone());
+                                    module.join("::") == path
+                                },
+                            )
+                    })
+            });
+            let first = matches.next()?;
+            matches.next().is_none().then_some(first)
+        });
+        move |seam| {
+            let Some(name) = owner.as_deref() else {
+                return true;
+            };
+            if seam.owner() == name && inventory_scope_key(seam.file()) == inventory_scope_key(file)
+            {
+                return true;
+            }
+            let Some(anchored) = anchored else {
+                return false;
+            };
+            if seam.owner() == anchored.id.0.replace('\\', "/") {
+                return true;
+            }
+            rust_index::find_file_facts(index, seam.file()).is_some_and(|facts| {
+                facts.functions.iter().any(|caller| {
+                    caller.id.0.replace('\\', "/") == seam.owner()
+                        && caller.calls.iter().any(|call| call.name == anchored.name)
+                        && super::classify::gap_caller_reaches_owner(
+                            index, anchored, caller, &calls,
+                        )
+                })
+            })
+        }
+    }
+}
+
 /// Whether scope-local inventory results include the shared preparation's
 /// file-fact cache statistics (#3862).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
