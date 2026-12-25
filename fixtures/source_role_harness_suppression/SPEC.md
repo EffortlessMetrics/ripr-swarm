@@ -30,7 +30,8 @@ finding, and no repair route for `?`, `map_err`, `Ok(())`, the
 in changed-file accounting and its evidence remains available to the
 production owner: the earlier `assert_eq!(value, 50)` retains strong oracle
 credit. The later equality after a possible return is unestablished; the
-Err-return guard retains its separate weak relational meaning. Classification
+Err-return guard is graded as the `assert_eq!(price(100, 100), 90)` that it
+equals (RIPR-SPEC-0197, #21408). Classification
 remains `propagation_unknown` at advisory confidence 0.66. Boundary
 discrimination is weak: the admitted exact oracle observes `price(50, 100)`,
 while the later equality on `price(100, 100)` follows a possible return and

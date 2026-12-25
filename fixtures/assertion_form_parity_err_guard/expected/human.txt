@@ -2,36 +2,10 @@ ripr static RIPR exposure analysis
 mode: fast
 root: fixtures/assertion_form_parity_err_guard/input
 
-Summary: 3 changed behaviors checked: 0 appear noticed by tests, 3 partly noticed, 0 reached but not noticed, 0 no test path. 3 found, 0 suppressed by your settings
+Summary: 3 changed behaviors checked: 1 appear noticed by tests, 2 partly noticed, 0 reached but not noticed, 0 no test path. 3 found, 0 suppressed by your settings
 
 Analysis outcome: findings below (analysis complete)
   Counts: 2 changed file(s), 18 changed line(s), 3 candidate line(s), 3 changed behavior(s) checked, 3 finding(s)
-
-Start here:
-  State: a test gap to inspect or repair
-  Safe next action: follow the Next step below; this is static advisory evidence only
-  File: ./src/lib.rs:2
-  Static exposure: weak (severity: warning, confidence 0.92)
-  Why weak: a related test reaches this change but does not observe the exact changed value
-  Gap ID (for scripts): gap:rust:src/lib.rs:discounted_total:predicate_boundary:predicate:amount==discount_threshold
-  Changed behavior: amount >= discount_threshold
-  Missing check: No strong assertion was detected
-  Related test: tests/pricing.rs:4 boundary_matches_expected (assertion too weak to tell the old behavior from the new)
-  Next step: A related test already reaches the boundary input, but ripr grades its assertion as a
-    weak check; write it as an exact-value assertion ripr can credit, for example assert_eq!(result,
-    expected), so the old and changed behavior differ
-  Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak
-    Terms: rerun with `--legend` for the stage, state and summary definitions
-    - reach yes: Related tests appear to reach discounted_total: boundary_matches_expected
-    - infection yes: Detected related test input at the changed boundary
-    - 9 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/assertion_form_parity_err_guard/input --diff <cwd>/fixtures/assertion_form_parity_err_guard/diff.patch --mode fast probe:src_lib.rs:predicate:c80557eb
-  ripr context --root <cwd>/fixtures/assertion_form_parity_err_guard/input --diff <cwd>/fixtures/assertion_form_parity_err_guard/diff.patch --mode fast --at probe:src_lib.rs:predicate:c80557eb
-  no repair start offered: a related test already reaches the changed boundary input, but ripr grades its assertion as a weak check, so ripr cannot build a repair packet for this finding yet. Follow the Next step above, then rerun `ripr check`
-No test stub here: A related test already reaches the boundary input, but ripr grades its assertion as a weak check; write it as an exact-value assertion ripr can credit, for example assert_eq!(result, expected), so the old and changed behavior differ. Related test: tests/pricing.rs:4 boundary_matches_expected
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
@@ -45,11 +19,36 @@ No test stub here: A related test already reaches the boundary input, but ripr g
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
 
+Start here:
+  State: a test gap to inspect or repair
+  Safe next action: follow the Next step below; this is static advisory evidence only
+  File: ./src/lib.rs:3
+  Static exposure: weak (severity: warning, confidence 0.92)
+  Why weak: a related test reaches this change but does not observe the exact changed value
+  Gap ID (for scripts): gap:rust:src/lib.rs:discounted_total:return_value:return_value:amount-10
+  Changed behavior: amount - 10
+  Missing check: No strong assertion was detected
+  Related test: tests/pricing.rs:4 boundary_matches_expected (assertion too weak to tell the old behavior from the new)
+  Next step: Replace broad assertions with exact equality or a property that constrains the changed returned value
+  Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak
+    - reach yes: Related tests appear to reach discounted_total: boundary_matches_expected
+    - infection yes: Reachable tests can plausibly activate this changed behavior
+    - 8 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/assertion_form_parity_err_guard/input --diff <cwd>/fixtures/assertion_form_parity_err_guard/diff.patch --mode fast probe:src_lib.rs:return_value:2a2f0ebd
+  ripr context --root <cwd>/fixtures/assertion_form_parity_err_guard/input --diff <cwd>/fixtures/assertion_form_parity_err_guard/diff.patch --mode fast --at probe:src_lib.rs:return_value:2a2f0ebd
+  no repair start offered: ripr cannot build a repair packet for this finding yet because it is still missing: a test assertion that checks the changed return value; follow the Next step above, then rerun `ripr check`
+Write a test for it:
+  ripr agent stub --root <cwd>/fixtures/assertion_form_parity_err_guard/input --at src/lib.rs:3 --kind return_value
+
 Hidden:
   2 lower-priority finding(s) omitted from default human output.
-    - ./src/lib.rs:3 (weak); kind: return_value; reason: No strong assertion was detected
+    - ./src/lib.rs:2 (exposed); kind: predicate; reason: Strong oracle found: exact value or pattern assertion
     - ./src/lib.rs:5 (weak); kind: return_value; reason: No strong assertion was detected
   Hidden classes:
+    exposed = tests appear to notice the change
     weak = linked to a test, with only weak evidence of a check
   Full evidence: rerun with --format human-full
   Machine data: rerun with --format json
