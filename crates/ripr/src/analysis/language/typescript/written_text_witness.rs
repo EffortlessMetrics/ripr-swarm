@@ -24,7 +24,7 @@
 //! the line must be unchanged, and the literal's other version must not hold
 //! the text in any letter case.
 
-mod guarded_arm;
+pub(super) mod guarded_arm;
 
 use super::returned_value_witness::strict_primitive_equality;
 use super::*;

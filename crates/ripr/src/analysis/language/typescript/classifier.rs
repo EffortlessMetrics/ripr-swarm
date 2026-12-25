@@ -11532,19 +11532,31 @@ fn classify_resolved_owner_once(
                 workspace_root,
             )
         });
-    // #21009: an exact assertion expects text only the changed line writes.
-    let written_text_observer = (context.single_line_replacement
+    // #21009: an exact assertion expects text only the changed line writes, or
+    // (#21101) a value only one version of a switched guard can give.
+    let separating_observer = (context.single_line_replacement
         && (!probe_shape.specific || probe_shape.family == ProbeFamily::Predicate))
         .then(|| {
             let source = sources?.get(&owner.file)?;
+            let edit = (line, old_line_text?, line_text);
             super::written_text_witness::observer(
                 owner,
-                (line, old_line_text?, line_text),
+                edit,
                 related_candidates,
                 source,
                 alias_map,
                 workspace_root,
             )
+            .or_else(|| {
+                super::switched_exit_witness::observer(
+                    owner,
+                    edit,
+                    related_candidates,
+                    source,
+                    alias_map,
+                    workspace_root,
+                )
+            })
         })
         .flatten();
     let probe_shape = if lookup_change.is_some()
@@ -11554,7 +11566,7 @@ fn classify_resolved_owner_once(
         || loop_bound_witnessed
         || field_update_witnessed
         || message_witnessed
-        || written_text_observer.is_some()
+        || separating_observer.is_some()
     {
         TypeScriptProbeShape::new(ProbeFamily::ReturnValue, DeltaKind::Value)
     } else {
@@ -12337,7 +12349,7 @@ fn classify_resolved_owner_once(
         && unwitnessed_input_class.is_none()
         && (field_update_witnessed
             || message_witnessed
-            || written_text_observer.is_some()
+            || separating_observer.is_some()
             || ts_changed_value_is_observed(
                 &probe_shape,
                 line_text,
@@ -12787,7 +12799,7 @@ fn classify_resolved_owner_once(
         && !computed_load_unknown
         && only_conditionally_registered_tests(related_candidates);
     let post_ladder_context = TsPostLadderContext {
-        written_text_seen: written_text_observer.is_some(),
+        versions_separated: separating_observer.is_some(),
         single_line_replacement: context.single_line_replacement,
         all_tests,
         line,
@@ -13883,7 +13895,7 @@ fn classify_resolved_owner_once(
             .iter()
             .position(|activation| *activation == TypeScriptPredicateActivation::Witnessed)
             .or(exact_return_observer)
-            .or(written_text_observer)
+            .or(separating_observer)
         && let Some(row) = related.get(index)
     {
         evidence.push(row.headline_observer_evidence());
@@ -14170,9 +14182,9 @@ struct TsLadderVerdict {
 /// What the post-ladder rules read besides the verdict.
 struct TsPostLadderContext<'a> {
     single_line_replacement: bool,
-    /// #21009: an expected value shows text only one version writes, so a
-    /// tested input tells the versions apart.
-    written_text_seen: bool,
+    /// #21009: an exact assertion can pass on one version only, so a tested
+    /// input tells the versions apart.
+    versions_separated: bool,
     /// Every parsed test, so a file-level reader can blank its test bodies.
     all_tests: &'a [TypeScriptTest],
     /// The changed line's number in the owner's file.
@@ -14348,7 +14360,7 @@ fn ts_apply_post_ladder_rules(
     if context.owner.method_kind != TypeScriptMethodKind::Getter
         && let Some(old) = context.old_line_text
         && let Some(collapsed) = ts_collapsed_condition(old, context.line_text)
-        && !context.written_text_seen
+        && !context.versions_separated
         && !ts_return_change_witnessed(context, old, |old_expression, new_expression, arguments| {
             literal_eval::return_expressions_agree(
                 &context.owner.file,

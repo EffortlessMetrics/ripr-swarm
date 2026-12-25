@@ -47,11 +47,11 @@ const CHANGING_METHODS: [&str; 15] = [
 
 /// The changed line in the new source: its trimmed text's offsets, and the
 /// trimmed old text.
-pub(super) struct Line<'t> {
-    pub(super) source: &'t str,
-    pub(super) start: usize,
-    pub(super) end: usize,
-    pub(super) old: &'t str,
+pub(in super::super) struct Line<'t> {
+    pub(in super::super) source: &'t str,
+    pub(in super::super) start: usize,
+    pub(in super::super) end: usize,
+    pub(in super::super) old: &'t str,
 }
 
 impl<'t> Line<'t> {
@@ -71,12 +71,61 @@ impl<'t> Line<'t> {
     }
 }
 
+/// What an edit does to the condition of an `if`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in super::super) enum Switch {
+    /// One version is this constant.
+    Constant(bool),
+    /// The versions decide the opposite on the same state.
+    Opposite,
+}
+
+impl Line<'_> {
+    /// How the edit switches the condition of `branch`, when it changed
+    /// nothing else on the line.
+    pub(in super::super) fn switches(&self, branch: &IfStatement<'_>) -> Option<Switch> {
+        let (was, now) = self.replaced(branch.test.span())?;
+        for constant in [true, false] {
+            let text = if constant { "true" } else { "false" };
+            if was == text || now == text {
+                return Some(Switch::Constant(constant));
+            }
+        }
+        (negates(was, now) || negates_comparison(&branch.test, self.source, was))
+            .then_some(Switch::Opposite)
+    }
+}
+
+/// Whether an earlier run may change what a condition of this module reads,
+/// or the condition calls an imported function, which may keep state.
+pub(in super::super) fn reads_kept_state(
+    program: &Program<'_>,
+    line: &Line<'_>,
+    owner: &str,
+    condition: oxc_span::Span,
+) -> bool {
+    let arms = read(program, line, owner);
+    arms.state
+        || line
+            .source
+            .get(condition.start as usize..condition.end as usize)
+            .is_none_or(|text| arms.calls_an_import(text))
+}
+
 /// The spans of the arms that exactly one version of the line can run.
-pub(super) fn switched_arms(
+pub(in super::super) fn switched_arms(
     program: &Program<'_>,
     line: &Line<'_>,
     owner: &str,
 ) -> Vec<oxc_span::Span> {
+    let mut arms = read(program, line, owner);
+    if !arms.state {
+        arms.dead.append(&mut arms.opposite);
+    }
+    arms.dead
+}
+
+fn read<'t>(program: &Program<'_>, line: &'t Line<'t>, owner: &'t str) -> Arms<'t> {
     let mut arms = Arms {
         line,
         owner,
@@ -88,10 +137,7 @@ pub(super) fn switched_arms(
         state: false,
     };
     arms.visit_program(program);
-    if !arms.state {
-        arms.dead.append(&mut arms.opposite);
-    }
-    arms.dead
+    arms
 }
 
 struct Arms<'t> {
@@ -150,23 +196,22 @@ impl Arms<'_> {
     }
 
     fn read_if(&mut self, branch: &IfStatement<'_>) {
-        let Some((was, now)) = self.line.replaced(branch.test.span()) else {
-            return;
-        };
-        let off = |constant: &str| was == constant || now == constant;
-        if off("false") {
-            self.dead.push(branch.consequent.span());
-        }
         let alternate = branch.alternate.as_ref().map(|arm| arm.span());
-        if off("true") {
-            self.dead.extend(alternate);
-        }
-        if self.decided_once()
-            && !self.calls_an_import(now)
-            && (negates(was, now) || negates_comparison(&branch.test, self.line.source, was))
-        {
-            self.opposite.push(branch.consequent.span());
-            self.opposite.extend(alternate);
+        match self.line.switches(branch) {
+            Some(Switch::Constant(false)) => self.dead.push(branch.consequent.span()),
+            Some(Switch::Constant(true)) => self.dead.extend(alternate),
+            Some(Switch::Opposite)
+                if self.decided_once()
+                    && self
+                        .line
+                        .source
+                        .get(branch.test.span().start as usize..branch.test.span().end as usize)
+                        .is_some_and(|condition| !self.calls_an_import(condition)) =>
+            {
+                self.opposite.push(branch.consequent.span());
+                self.opposite.extend(alternate);
+            }
+            _ => {}
         }
     }
 

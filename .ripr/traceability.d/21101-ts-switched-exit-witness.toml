@@ -1,0 +1,20 @@
+# Registers the switched-guard exit tests and fixtures (#21101) under RIPR-SPEC-0243 and the honesty corpus (RIPR-SPEC-0108).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/switched_exit_witness_tests.rs::an_expected_value_the_guard_cannot_return_is_credited",
+  "crates/ripr/src/analysis/language/typescript/tests/switched_exit_witness_tests.rs::an_expected_value_the_guard_can_return_is_not_credited",
+  "crates/ripr/src/analysis/language/typescript/tests/switched_exit_witness_tests.rs::only_a_constant_no_other_return_gives_names_the_arm",
+  "crates/ripr/src/analysis/language/typescript/tests/switched_exit_witness_tests.rs::a_guard_that_does_not_decide_the_result_alone_is_not_read",
+]
+fixtures = [
+  "fixtures/typescript_switched_exit_past",
+  "fixtures/typescript_switched_exit_same_value",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_switched_exit_past",
+  "fixtures/typescript_switched_exit_same_value",
+]

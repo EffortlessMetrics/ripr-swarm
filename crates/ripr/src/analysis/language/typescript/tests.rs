@@ -22699,6 +22699,7 @@ mod built_value_entry_tests;
 mod call_argument_field_tests;
 mod call_lexer_tests;
 mod catch_arm_tests;
+mod switched_exit_witness_tests;
 mod written_text_witness_tests;
 mod changed_field_scope_tests;
 mod changed_field_tests;

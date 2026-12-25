@@ -314,6 +314,7 @@ mod typeof_kind;
 mod typeof_kind_tests;
 mod unused_default_guard;
 mod whole_owner_value;
+mod switched_exit_witness;
 mod written_text_witness;
 // Declared here, not in `tests.rs`, so #7813/#7815 do not collide with #8476.
 mod assertion_helper;

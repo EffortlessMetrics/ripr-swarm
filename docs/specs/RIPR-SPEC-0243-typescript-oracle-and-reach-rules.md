@@ -2904,6 +2904,21 @@ prove its condition costs an abstention or a gap, never a credit.
    keeps or changes state: a module-level `let` or `var`, a write to a
    member, `delete`, a method that changes its receiver (`push`, `set`,
    `next`, ...), or a module-level pattern with the `g` or `y` flag.
+7. **Switched guard that ends the function (#21101).** The condition of an
+   `if` is switched as in item 6, and a strict equality assertion on the
+   owner's whole result can pass on one version only. Two readings show it.
+   *Past the guard:* the `if` stands at the top level of the function body and
+   its arm always ends in `throw`, in `return` of a scalar literal, or in
+   `return` of a plain parameter that is never written. With `true`, or
+   negated, one version gives that exit to every call that gets there, so an
+   expected literal that differs from it, and from every earlier `return`,
+   separates the versions. An earlier `return` of anything but a scalar
+   literal refuses it, and a returned parameter is read from the call's
+   scalar literal argument. *Into the arm:* the expected scalar is returned
+   in an arm that item 6 reads as switched, and every other `return` of the
+   function is another scalar literal. The limits of item 6 on kept state,
+   loops and imported calls hold for a negated condition. A callback inside
+   the owner, a generator and a `.rejects` assertion are refused.
 
 **Rule 16. Playwright Test specs of pure functions (#9434, #9651, #9652).** A spec
 that imports `expect` and `test` from `@playwright/test` reads like its
