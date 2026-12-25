@@ -1,0 +1,13 @@
+diff --git a/src/m.ts b/src/m.ts
+index 35e24cd..21d2dd0 100644
+--- a/src/m.ts
++++ b/src/m.ts
+@@ -1,7 +1,7 @@
+ export function sum(xs: number[]): number {
+   let t = 0;
+   if (xs) for (const x of xs) {
+-    t += x * 2;
++    t += x * 3;
+   }
+   return t;
+ }

@@ -106,6 +106,7 @@ pub(crate) fn canonical_agent_receipt_verify_render(
     if let Err(reason) =
         crate::agent::artifact::validate_comparable_pair(&before_identity, &after_identity)
     {
+        let reason = reason.to_string();
         let kind = if reason.contains("base revisions") {
             "incomparable_base_revision"
         } else {
@@ -245,7 +246,7 @@ fn validate_snapshot_path(root: &Path, path: &Path, flag: &str) -> Result<PathBu
 }
 
 fn read_snapshot(path: &Path, label: &str) -> Result<String, String> {
-    crate::bounded_input::read_artifact_text(path).map_err(|err| {
+    crate::bounded_input::read_regular_artifact_text(path).map_err(|err| {
         format!(
             "read agent receipt {label} snapshot {} failed: {err}",
             output::outcome::display_path(path)

@@ -43,6 +43,10 @@ use super::types::{TypeScriptOwner, TypeScriptTest};
 /// Inverted index over the workspace test corpus. Built once per analysis.
 #[derive(Debug, Default)]
 pub(crate) struct RelationIndex {
+    /// Length of the test file's own mock list before runner setup mocks were appended.
+    /// Only files with inherited mocks have an entry. All mocks still participate
+    /// in resolving whether a test reaches a real module.
+    pub(super) local_mock_counts: HashMap<std::path::PathBuf, usize>,
     /// Tests that mention a name anywhere in the body (identifier and
     /// string-literal runs, comments included — over-approximation is sound)
     /// or import it (`import { N }`, `import N from`, `import { a as N }`).
@@ -132,7 +136,14 @@ impl RelationIndex {
             return (0..all_tests_len as u32).collect();
         }
         let mut set: BTreeSet<u32> = BTreeSet::new();
-        if let Some(indices) = self.by_name.get(&owner.name) {
+        for name in std::iter::once(&owner.name).chain(&owner.default_object_keys) {
+            if let Some(indices) = self.by_name.get(name) {
+                set.extend(indices.iter().copied());
+            }
+        }
+        if let Some((_, member)) = super::namespace_functions::member_name(owner)
+            && let Some(indices) = self.by_name.get(member)
+        {
             set.extend(indices.iter().copied());
         }
         // Receiver/construction arms: a Method owner runs when the test

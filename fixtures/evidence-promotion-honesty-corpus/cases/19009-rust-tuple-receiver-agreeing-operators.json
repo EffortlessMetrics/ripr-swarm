@@ -1,0 +1,25 @@
+{
+  "id": "19009-rust-tuple-receiver-agreeing-operators",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/invisible_change_tuple_receiver_agreeing_operators",
+  "vector": "operator_swap_on_a_tuple_field_returns_the_baseline_value_at_the_asserted_receiver",
+  "control": "must_stay_weakly_exposed",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}
