@@ -1893,26 +1893,6 @@ Candidates come from the first non-empty tier:
    it reaches once, so per-line classification does not rescan them. The importer's calls ride in the per-file export facts
    (file-fact schema 8), so resolution never re-parses an importer, and run
    only for owners of changed files.
-   **Tested callers (#21048).** Tests that call the owner itself decide its
-   reading, and entry reach adds no credit beside them. It does limit what
-   may be said against them. Some rules withdraw the credit of the owner's
-   own tests because those pass on both versions of the edit: the rule for a
-   returned expression whose literal inputs give one value, the rule for a
-   returned literal that every assertion already expects (#18936), and every
-   rule that runs after the ladder. Such a rule sees only the owner's own tests.
-   When a test with an assertion also reaches the owner through an entry
-   (the owner's test asserts `f(0)`, another asserts `g(5)`, and `g` returns
-   `f(n) + 1`), the finding reads `static_unknown` instead of
-   `weakly_exposed`: observe and discriminate are unknown, the first missing
-   line names the callers and keeps the rule's own text, and no repair is
-   offered. This is the reading the owner has when the caller's test is the
-   only one. It does not stay `exposed`, because the caller's test may miss
-   the edit too. A caller no test calls changes nothing, and neither does a
-   test that mocks the owner's module or a test whose assertions name
-   nothing (`g(5); expect(1 + 1).toBe(2)`). An assertion that names a value
-   other than the call's result still counts, because the call may have
-   changed it (`g(5); expect(totals.sum).toBe(11)`). An owner past the fan-in cap reads the
-   same way, because the tests of its callers were not looked at.
    **Unmentioned collection member (#18940).** When the owner reached only
    through callers is a module-level `const` array or `Set` literal opened
    on its first row (`const reserved = new Set([`) and only closed on its
@@ -1943,6 +1923,27 @@ Candidates come from the first non-empty tier:
    read by their own pass and later ones are not named. On knitwork's
    `reservedNames` (Stryker 9.6.1) the line names a member on 43 mutants,
    all of which the tests let through, and on no mutant the tests caught.
+   **Tested callers (#21048).** Tests that call the owner itself decide its
+   reading, and entry reach adds no credit beside them. It does limit what
+   may be said against them. Some rules withdraw the credit of the owner's
+   own tests because those pass on both versions of the edit: the rule for a
+   returned expression whose literal inputs give one value, the rule for a
+   returned literal that every assertion already expects (#18936), and every
+   rule that runs after the ladder. Such a rule sees only the owner's own tests.
+   When a test with an assertion also reaches the owner through an entry
+   (the owner's test asserts `f(0)`, another asserts `g(5)`, and `g` returns
+   `f(n) + 1`), the finding reads `static_unknown` instead of
+   `weakly_exposed`: observe and discriminate are unknown, the first missing
+   line names the callers and keeps the rule's own text, and no repair is
+   offered. This is the reading the owner has when the caller's test is the
+   only one. It does not stay `exposed`, because the caller's test may miss
+   the edit too. A caller no test calls changes nothing, and neither does a
+   test that mocks the owner's module or a test whose assertions name
+   nothing (`g(5); expect(1 + 1).toBe(2)`). An assertion that names a value
+   other than the call's result still counts, because the call may have
+   changed it (`g(5); expect(totals.sum).toBe(11)`). An owner past the
+   fan-in cap reads the same way, because the tests of its callers were not
+   looked at.
    **Exported namespace functions (#18443).** A directly exported concrete
    function in a top-level runtime TypeScript namespace owns its body as
    `Namespace.member`. An ordinary named import, including a renamed import
