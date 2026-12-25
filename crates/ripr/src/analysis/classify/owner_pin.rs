@@ -6923,6 +6923,19 @@ impl OwnerReturnPin {
         }) {
             return None;
         }
+        // #20727: `idx * 64` and `idx / 64` agree at zero, and a local read
+        // from the receiver's state may be zero at every pinned call.
+        if probe.family == ProbeFamily::ReturnValue
+            && probe.before.as_deref().is_some_and(|before| {
+                crate::analysis::test_grip_evidence::a_state_local_may_hide_the_operator(
+                    owner,
+                    before,
+                    &probe.expression,
+                )
+            })
+        {
+            return None;
+        }
         // #17872: a value-collapsing call around the changed part of the
         // tail can return one value for both versions at the pinned input.
         // #19662: the comparison that settles it reads the owner's module
