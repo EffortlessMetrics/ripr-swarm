@@ -1975,6 +1975,29 @@ Candidates come from the first non-empty tier:
    read by their own pass and later ones are not named. On knitwork's
    `reservedNames` (Stryker 9.6.1) the line names a member on 43 mutants,
    all of which the tests let through, and on no mutant the tests caught.
+   **Tested callers (#21048).** Tests that call the owner itself decide its
+   reading, and entry reach adds no credit beside them. It does limit what
+   may be said against them. Some rules withdraw the credit of the owner's
+   own tests because those pass on both versions of the edit: the rule for a
+   returned expression whose literal inputs give one value, the rule for a
+   returned literal that every assertion already expects (#18936), and every
+   rule that runs after the ladder. Such a rule sees only the owner's own tests.
+   When a test with an assertion also reaches the owner through an entry
+   (the owner's test asserts `f(0)`, another asserts `g(5)`, and `g` returns
+   `f(n) + 1`), the finding reads `static_unknown` instead of
+   `weakly_exposed`: observe and discriminate are unknown, the first missing
+   line names the callers and keeps the rule's own text, and no repair is
+   offered. This is the reading the owner has when the caller's test is the
+   only one. It does not stay `exposed`, because the caller's test may miss
+   the edit too. A caller no test calls changes nothing, and neither does a
+   test that mocks the owner's module or a test whose assertions name
+   nothing (`g(5); expect(1 + 1).toBe(2)`). An assertion that names a value
+   other than the call's result still counts, because the call may have
+   changed it (`g(5); expect(totals.sum).toBe(11)`). A constant has readers
+   and no callers: `expect(GREETING).toBe('hi')` after an edit to `'hi'` keeps
+   its gap and the remedy that names the value. An owner past the
+   fan-in cap reads the same way, because the tests of its callers were not
+   looked at.
    **Exported namespace functions (#18443).** A directly exported concrete
    function in a top-level runtime TypeScript namespace owns its body as
    `Namespace.member`. An ordinary named import, including a renamed import
@@ -4018,7 +4041,7 @@ test leave the parameter unresolved: the instance the test sees may not be
 the fresh one the constructor builds.
 
 **A change the tested inputs cannot show earns no exact credit (#18936,
-#20428, #20429, #21048).** This is the last question before `exposed`,
+#20427, #20428, #20429, #21000).** This is the last question before `exposed`,
 asked after every rule that reads a shape of its own. When one replaced line
 lies inside a module-level function, ripr runs the old and the new version of
 that function on the inputs that the related assertions write. The finding reads `weakly_exposed` when all of these hold:
@@ -4039,26 +4062,29 @@ that function on the inputs that the related assertions write. The finding reads
   that argument or member is such an input. A rewrite that changes no result
   finds none and keeps its class.
 
-`expect(f(0)).toBe(0)` for `n * 2` made `n * 3`,
+`expect(f("abc")).toBe(false)` for a list that gains `"c"`,
 `expect(pick(5, false)).toBe(false)` for `x > 5 && enabled` made
-`x >= 5 && enabled`, and `expect(price(100)).toBe(100)` for a changed `vip`
-default that counts only above 100 all pass on both versions. The finding names a call that
+`x >= 5 && enabled`, and `expect(slugify("abc")).toBe("abc")` for a changed
+`lowercase` default all pass on both versions. The finding names a call that
 tells the versions apart, with both results.
 
-The reading covers literals, operators, arrays, objects, defaults, `const`
-and `let` locals, `if`, and other functions and constants of the same file,
-over ASCII text. In the test it follows locals, module constants and table
-rows. Everything else ends the reading and the class stays as it was: a
-built-in function or method, a template, a spread, a destructured name, a
-loop, a `switch`, an assignment, an `async` function, an import the function uses, `this`, `new`, `throw`, module
-state that is written or exported, a test file that mocks the module or
-rebinds the function, an expected side that is not written down, and an
-identity matcher on an array or object. One reading has one work budget for
-both versions, all assertions and all inputs. A step, an item copied and
-sixteen characters built or compared each spend from it, and calls and nested
-values have a depth limit of their own. A call that never returns or a list
-that doubles in each call spends the budget, ends the reading and leaves the
-class as it was. The rule only withdraws credit. Owners:
+The reading covers literals, operators, templates, arrays, objects,
+destructuring, defaults, `const` and `let` locals, `if`, `switch`, `for`,
+`for..of`, `while`, callbacks, other functions and constants of the same
+file, common string, array, `Math`, `Number` and `Object` functions, and
+regular expressions without lookaround or back-references, over ASCII text.
+In the test it follows locals, module constants and table rows. Everything
+else ends the reading and the class stays as it was: an import the function
+uses, `this`, `new`, `throw`, a clock or random number, module state that is
+written or exported, state that a returned function keeps between calls, a
+test file that mocks the module, rebinds the function
+or replaces a built-in the reading used, an expected side that is not
+written down, and an identity matcher on an array or object. One reading has
+one work budget for both versions, all assertions and all inputs. A step, an
+item copied, sixteen characters built or compared, and a step of a regular
+expression each spend from it, and calls and nested values have a depth limit
+of their own. A loop that never ends or a list that doubles in it spends the
+budget, ends the reading and leaves the class as it was. The rule only withdraws credit. Owners:
 `typescript/version_run.rs`, `typescript/classifier/unseen_change.rs` and
 `typescript/classifier/owner_mentions.rs`.
 

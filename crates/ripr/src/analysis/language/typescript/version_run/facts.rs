@@ -150,6 +150,23 @@ impl<'a> Visit<'a> for FileFacts {
         walk::walk_member_expression(self, member);
     }
 
+    fn visit_spread_element(&mut self, spread: &SpreadElement<'a>) {
+        self.reads(&spread.argument);
+        walk::walk_spread_element(self, spread);
+    }
+
+    fn visit_for_of_statement(&mut self, each: &ForOfStatement<'a>) {
+        self.reads(&each.right);
+        walk::walk_for_of_statement(self, each);
+    }
+
+    fn visit_binary_expression(&mut self, binary: &BinaryExpression<'a>) {
+        if binary.operator == BinaryOperator::In {
+            self.reads(&binary.right);
+        }
+        walk::walk_binary_expression(self, binary);
+    }
+
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
         if let Some(member) = call.callee.as_member_expression()
             && let Some(method) = member.static_property_name()
@@ -221,7 +238,8 @@ impl<'a> Visit<'a> for FileFacts {
     }
 }
 
-/// The literals written on one line.
+/// The literals written on one line, and after them the ones on the owner's
+/// other lines: a changed default may decide only above a limit written there.
 #[derive(Default)]
 pub(super) struct LineLiterals {
     pub(super) words: Vec<String>,
@@ -232,12 +250,19 @@ pub(super) struct LineLiterals {
 }
 
 impl LineLiterals {
-    pub(super) fn read(program: &Program<'_>, line: &Range<u32>) -> Self {
-        let mut literals = Self {
-            line: line.clone(),
-            ..Self::default()
+    pub(super) fn read(program: &Program<'_>, line: &Range<u32>, owner: Range<u32>) -> Self {
+        let on = |line: Range<u32>| {
+            let mut literals = Self {
+                line,
+                ..Self::default()
+            };
+            literals.visit_program(program);
+            literals
         };
-        literals.visit_program(program);
+        let mut literals = on(line.clone());
+        let others = on(owner);
+        literals.words.extend(others.words);
+        literals.numbers.extend(others.numbers);
         literals
     }
 
@@ -277,5 +302,31 @@ impl<'a> Visit<'a> for LineLiterals {
         if self.holds(literal.span) && self.numbers.len() < 4 {
             self.numbers.push(literal.value);
         }
+    }
+
+    fn visit_reg_exp_literal(&mut self, literal: &RegExpLiteral<'a>) {
+        if !self.holds(literal.span) {
+            return;
+        }
+        // The plain text runs of the pattern, and a space for `\s`.
+        let pattern = literal.regex.pattern.text.as_str();
+        if pattern.contains("\\s") {
+            self.word(" ");
+        }
+        let mut run = String::new();
+        let mut letters = pattern.chars();
+        while let Some(letter) = letters.next() {
+            match letter {
+                '\\' => match letters.next() {
+                    Some(escaped) if !escaped.is_ascii_alphanumeric() => run.push(escaped),
+                    _ => self.word(&std::mem::take(&mut run)),
+                },
+                '^' | '$' | '.' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|' => {
+                    self.word(&std::mem::take(&mut run));
+                }
+                plain => run.push(plain),
+            }
+        }
+        self.word(&run);
     }
 }

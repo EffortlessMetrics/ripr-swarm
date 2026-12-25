@@ -2,10 +2,10 @@
 //! probe input together.
 //!
 //! Everything that costs time or memory in proportion to its input spends
-//! from here: a step of the code, an item copied, a character built, a value
-//! compared. A spent budget stays spent, so
+//! from here: a step of the code, an item copied, a character built, a step of
+//! a regular expression, a value compared. A spent budget stays spent, so
 //! whatever the code does next ends as well, and the caller keeps its verdict.
-//! Bounding the total bounds the memory too: a list that doubles in each call
+//! Bounding the total bounds the memory too: a list that doubles in a loop
 //! pays for every copy.
 
 use std::cell::Cell;
