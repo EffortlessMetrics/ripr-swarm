@@ -1,0 +1,17 @@
+# Registers the loop header that only reads a parameter (#21365) under RIPR-SPEC-0246.
+[[extend]]
+id = "RIPR-SPEC-0246"
+tests = [
+  "crates/ripr/tests/typescript_operand_comparison_far_input.rs::a_loop_that_reads_the_parameter_does_not_expose_the_operand_edit",
+]
+fixtures = [
+  "fixtures/typescript_loop_before_comparison_far_input",
+  "fixtures/typescript_loop_before_comparison_boundary_control",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_loop_before_comparison_far_input",
+  "fixtures/typescript_loop_before_comparison_boundary_control",
+]
