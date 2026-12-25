@@ -157,7 +157,9 @@ fn paths_match_on(left: &Path, right: &Path, case_insensitive: bool) -> bool {
 ///   deletion drifts once the file is confirmed gone.
 /// - An open document is skipped: document sync owns it (#1970, #11153), and
 ///   the watcher echo of a save the editor already reported must not analyze
-///   the same bytes twice.
+///   the same bytes twice. A deletion that left no file is the exception: no
+///   sync message reports it (#20452). The file coming back is answered by
+///   `DocumentStore::note_watched_file_presence`.
 /// - A path with a captured commitment drifts only when its current bytes
 ///   hash differently or cannot be read, so a `touch` schedules nothing.
 /// - A path without a commitment drifts when it carries committed
@@ -213,12 +215,12 @@ fn event_drifts_committed_source(
     if let Some(drifts) = pytest_config_event_drifts(committed, &event.uri, deleted) {
         return drifts;
     }
-    if is_open(&event.uri) {
-        return false;
-    }
     let Some(path) = path_from_file_uri(&event.uri) else {
         return false;
     };
+    if is_open(&event.uri) && !(deleted && std::fs::symlink_metadata(&path).is_err()) {
+        return false;
+    }
     let Some(relative) = file_uri_relative_to_root(committed.root, &event.uri) else {
         // The entry no longer resolves under the root. If its lexical place
         // still names a committed source, that source was replaced by a link

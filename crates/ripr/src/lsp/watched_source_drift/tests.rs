@@ -195,6 +195,40 @@ fn open_documents_are_left_to_sync_and_recreated_sources_compare_bytes() -> Resu
     Ok(())
 }
 
+/// #20452: a client sends no `didClose` for an open file deleted outside the
+/// editor, so a deletion that left no file drifts although the file is open.
+#[test]
+fn a_confirmed_deletion_of_an_open_document_drifts() -> Result<(), String> {
+    let root = temp_root("open-deleted")?;
+    let sources = consumed(&[("src/lib.rs", b"analyzed\n")]);
+    for (relative, listed_with_diagnostics) in [
+        ("src/lib.rs", false),
+        ("src/plain.rs", true),
+        ("tests/test_a.py", false),
+    ] {
+        write(&root.0, relative, b"analyzed\n")?;
+        let deleted = [event(&root.0, relative, FileChangeType::DELETED)?];
+        let open = std::slice::from_ref(&deleted[0].uri);
+        let diagnostics = if listed_with_diagnostics { open } else { &[] };
+        // The file is back (an atomic save): document sync still owns it.
+        write(&root.0, relative, b"saved by the editor\n")?;
+        assert!(
+            !drifts(&root.0, &sources, diagnostics, &deleted, open),
+            "{relative}: a deletion whose file is present belongs to document sync"
+        );
+        std::fs::remove_file(root.0.join(relative)).map_err(|error| error.to_string())?;
+        assert!(
+            drifts(&root.0, &sources, diagnostics, &deleted, open),
+            "{relative}: a confirmed deletion of an open document must drift"
+        );
+    }
+    // An open file the committed snapshot knows nothing about stays quiet.
+    let unknown = [event(&root.0, "notes.md", FileChangeType::DELETED)?];
+    let open = std::slice::from_ref(&unknown[0].uri);
+    assert!(!drifts(&root.0, &sources, &[], &unknown, open));
+    Ok(())
+}
+
 /// A test file written outside the editor (an agent, a terminal, `git stash
 /// pop`) can add the discriminator a committed gap says is missing, and no
 /// document sync reports it. Before this rule the editor kept "Missing check"
