@@ -184,6 +184,20 @@ Server missing:
 - Given no usable server binary is resolved, status explains that the server is
   unavailable and suppresses diagnostics and repair actions.
 
+Server present but unable to serve:
+
+- Given a configured server, or a `ripr` on `PATH` with no managed download
+  failure to report, exists but fails the version or LSP check, status reads as
+  failed rather than missing, says whether it is not executable, could not
+  start, exited, did not respond, is not a ripr language server, or is not LSP
+  compatible, and reports the setup state `ripr_unusable`.
+- Given that server passed `--version` with a release other than the expected
+  one, the message names both versions.
+- Given the failed check wrote to stderr, the output channel carries a bounded
+  copy of it.
+- `ripr_missing` and the missing status are reserved for a server that was not
+  found.
+
 Server download unreachable:
 
 - Given no usable server binary is resolved because the managed download got

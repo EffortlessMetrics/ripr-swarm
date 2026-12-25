@@ -1,0 +1,15 @@
+# #21079: a server that exists but cannot serve reads as failed, not missing, and says why.
+[[extend]]
+id = "RIPR-SPEC-0049"
+tests = [
+  "editors/vscode/test/suite/server_start_problem.test.ts::an older server that fails lsp names both versions and keeps its stderr",
+  "editors/vscode/test/suite/server_start_problem.test.ts::a program that is not ripr is named as such",
+  "editors/vscode/test/suite/server_start_problem.test.ts::a server that fails --version or never answers it keeps its class",
+  "editors/vscode/test/suite/server_start_problem.test.ts::a file that cannot be executed is not reported as missing",
+  "editors/vscode/test/suite/server_start_problem.test.ts::a path that does not exist still reads as a missing server",
+]
+code = [
+  "editors/vscode/src/serverResolver.ts",
+  "editors/vscode/src/lspCompatibility.ts",
+  "editors/vscode/src/client.ts",
+]

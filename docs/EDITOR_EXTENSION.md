@@ -269,6 +269,7 @@ place to check when no diagnostics appear.
 - disabled by `ripr.enabled = false` (main status-bar item hidden; `ripr: Show Status` still names it)
 - workspace unresolved (main status-bar item stays visible as `ripr: open workspace`)
 - server unavailable (main status-bar item stays visible as `ripr: server missing`; clicking it runs `ripr: Show Status`)
+- server found but unable to serve (`ripr: server failed`; the tooltip says why)
 - analysis queued
 - analysis running
 - analysis complete (ripr-flagged changes present)
@@ -634,6 +635,13 @@ Copy Install Command is not offered for download, HTTP, checksum, or
 manifest failures: `cargo install ripr` does not repair those. A resolved
 binary that fails to start is a separate `ripr: server failed` status and
 uses Show Output (#8587).
+
+The same status covers a server file that was found but failed its checks
+before launch: it is not executable, could not start, exited, did not respond,
+is not a ripr language server, or is not LSP compatible. When it passed
+`--version` with a different release than the extension expects, the message
+names both versions. `ripr: Show Output` includes the first 2,000 characters
+the server wrote to stderr. `ripr: server missing` means no server was found.
 
 The extension does not auto-install Rust or Cargo. It only downloads verified
 release archives when `ripr.server.autoDownload` is enabled.

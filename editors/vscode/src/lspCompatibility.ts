@@ -55,6 +55,38 @@ export interface LspCompatibilityFailure {
   readonly status: 'incompatible';
   readonly kind: LspProbeFailureKind;
   readonly detail: string;
+  /** What the server printed to stderr, bounded; absent when it printed nothing. */
+  readonly stderr?: string;
+}
+
+/** The most server stderr a failed probe keeps for the output channel. */
+export const PROBE_STDERR_LIMIT = 2000;
+
+// Time for a server that closed its stdin to exit, so the failure names the
+// exit code and keeps its stderr rather than a bare write EPIPE.
+const PROBE_STDIN_ERROR_GRACE_MS = 1000;
+
+/**
+ * The first `PROBE_STDERR_LIMIT` characters of what the probed server wrote to
+ * stderr. The Windows job wrapper's own marker and CLIXML lines share that
+ * stream and are dropped.
+ */
+export function captureProbeStderr(child: cp.ChildProcess): () => string | undefined {
+  let captured = '';
+  child.stderr?.on('data', (chunk: Buffer) => {
+    if (captured.length < PROBE_STDERR_LIMIT * 2) {
+      captured += chunk.toString('utf8');
+    }
+  });
+  return () => {
+    const text = captured
+      .split(/\r?\n/)
+      .filter((line) => !/^(__RIPR_PROBE_|#< CLIXML|<Objs )/.test(line))
+      .join('\n')
+      .trim()
+      .slice(0, PROBE_STDERR_LIMIT);
+    return text.length > 0 ? text : undefined;
+  };
 }
 
 export type LspCompatibilityResult = LspCompatibilityEvidence | LspCompatibilityFailure;
@@ -276,6 +308,8 @@ export async function probeStandardLspCompatibility(
     let evidence: Omit<LspCompatibilityEvidence, 'processResult'> | undefined;
     let stdout: Buffer<ArrayBufferLike> = Buffer.alloc(0);
     const child = spawnProbeProcess(command, serverArgs, useShell);
+    const stderrText = captureProbeStderr(child);
+    let stdinFailureTimer: NodeJS.Timeout | undefined;
 
     const finish = (result: LspCompatibilityResult): void => {
       if (settled) {
@@ -283,12 +317,14 @@ export async function probeStandardLspCompatibility(
       }
       settled = true;
       clearTimeout(timer);
+      clearTimeout(stdinFailureTimer);
       terminateProbeProcessTree(child);
       resolve(result);
     };
 
     const fail = (kind: LspProbeFailureKind, detail: string): void => {
-      finish({ status: 'incompatible', kind, detail });
+      const stderr = stderrText();
+      finish({ status: 'incompatible', kind, detail, ...(stderr ? { stderr } : {}) });
     };
 
     const timer = setTimeout(() => {
@@ -297,7 +333,14 @@ export async function probeStandardLspCompatibility(
     }, timeoutMs);
 
     child.once('error', (error) => fail('spawn_failure', error.message));
-    child.stdin?.once('error', (error) => fail('process_failure', `LSP probe stdin failed: ${error.message}`));
+    // A server that exits at once breaks this pipe before its exit is seen;
+    // 'close' then says more than the write error does.
+    child.stdin?.once('error', (error) => {
+      stdinFailureTimer = setTimeout(
+        () => fail('process_failure', `LSP probe stdin failed: ${error.message}`),
+        PROBE_STDIN_ERROR_GRACE_MS
+      );
+    });
     // Classify on 'close', not 'exit': the wrapper's exit-code and
     // start-failure markers ride stderr, and node can deliver 'exit' before
     // the last stderr chunks. 'close' fires only after stdio has drained, so
@@ -364,7 +407,7 @@ export async function probeStandardLspCompatibility(
         }
         const checked = validateInitializeResult(response.result);
         if (checked.status === 'incompatible') {
-          finish(checked);
+          fail(checked.kind, checked.detail);
           return;
         }
         // The editor e2e fixture observes the real server advertisement here,
