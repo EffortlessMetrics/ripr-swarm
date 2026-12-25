@@ -13,7 +13,12 @@ fn declared_names_are_read_from_the_text() {
         declared("pub(crate) const fn run() {}"),
         names(&["fn", "run"])
     );
-    assert_eq!(declared("fn r#type() { call(); }"), names(&["r", "type"]));
+    // The raw name reads as the keyword it is spelled like, so the word after it
+    // counts too. A name too many only leaves a call unread.
+    assert_eq!(
+        declared("fn r#type() { call(); }"),
+        names(&["call", "r", "type"])
+    );
     assert_eq!(
         declared("use a::b as c; macro_rules! d {}"),
         names(&["c", "d"])

@@ -219,13 +219,19 @@ fn reach_only_chains_through_several_display_callers_keep_the_first() -> Result<
 }
 
 #[test]
-fn a_binding_chain_among_several_reached_callers_keeps_the_decline() -> Result<(), String> {
+fn a_binding_chain_among_several_reached_callers_lends_no_value() -> Result<(), String> {
     // `render` calls `fmt_size` directly and binds its arguments, so which
-    // caller a test enters through still decides a value.
+    // caller a test enters through still decides a value. #21212: the owner
+    // runs either way, so the first caller stands for reach alone.
     let chain = chain_of(&crate_with(
         OTHER_CALLER,
         "        check(\"215 B\", ByteSize(215), true);\n        render(&ByteSize(1));",
     ))?;
-    assert!(chain.hops.is_empty(), "{chain:?}");
+    assert!(
+        chain.hops.first().is_some_and(|hop| hop.reach_only()
+            && hop.arguments.is_empty()
+            && hop.receiver.is_none()),
+        "{chain:?}"
+    );
     Ok(())
 }
