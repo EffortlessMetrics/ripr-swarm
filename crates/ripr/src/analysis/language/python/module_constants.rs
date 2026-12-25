@@ -1971,6 +1971,8 @@ pub(super) fn assigned_attribute_names(statements: &[Stmt]) -> Vec<String> {
 /// Every word the source spells inside a string literal, and every name it
 /// spells as a keyword argument or assignment target: the names a dynamic
 /// namespace write can carry as data (`globals()["Stats"]`, `update(Stats=...)`).
+/// A string that is a whole statement, such as a docstring, is data to no
+/// call: a docstring naming the class says nothing about a write (#21329).
 fn names_spelled_as_data(source: &str) -> Vec<String> {
     let mut tokens = Vec::new();
     for result in lex(source, Mode::Module) {
@@ -1985,9 +1987,25 @@ fn names_spelled_as_data(source: &str) -> Vec<String> {
             }
         }
     }
+    // The lexer drops comments and the line breaks inside brackets, so a
+    // `Newline` always ends a statement.
+    let starts = |before: Option<&Tok>| {
+        matches!(
+            before,
+            None | Some(Tok::Newline | Tok::Indent | Tok::Dedent)
+        )
+    };
+    let whole_statement = |index: usize| {
+        starts(index.checked_sub(1).and_then(|before| tokens.get(before)))
+            && matches!(
+                tokens.get(index + 1),
+                None | Some(Tok::Newline | Tok::EndOfFile)
+            )
+    };
     let mut names = Vec::new();
     for (index, token) in tokens.iter().enumerate() {
         match token {
+            Tok::String { .. } if whole_statement(index) => {}
             Tok::String { value, .. } => names.extend(
                 value
                     .split(|c: char| !(c.is_alphanumeric() || c == '_'))
