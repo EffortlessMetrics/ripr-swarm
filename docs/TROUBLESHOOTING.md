@@ -39,7 +39,11 @@ Safe next action: you are on `main`, which is the comparison base; edit a tracke
 ```
 
 `ripr` compares your work against a base branch. On the base branch itself
-with a clean tree there is nothing to compare.
+with a clean tree there is nothing to compare. A plain `ripr check` in the
+default human format analyzes the last commit instead (`--base HEAD~1`) and
+says so on stderr; this message appears when that does not apply, for example
+with an explicit `--base`, another output format, or a first commit with no
+parent.
 
 - Edit a tracked file, or switch to your feature branch.
 - To look at work that is already committed on the base branch, pass the
@@ -48,12 +52,13 @@ with a clean tree there is nothing to compare.
 ### A new file is not picked up
 
 ```text
-run `git add -N <paths>` then `ripr check --worktree`, or pass `--diff PATH`
+untracked: 1 file not analyzed (src/new.rs)
+Safe next action: run `git add -N <paths>` for the new files, then `ripr check --worktree` to include them and any staged or unstaged tracked edits, or pass `--diff PATH`
 ```
 
 Untracked files are not part of any Git diff, so `ripr` cannot see them. The
 `untracked:` line names the files. Run `git add -N <path>` (intent to add) or
-`git add <path>`, then run `ripr check` again. A new Rust file must also be
+`git add <path>`, then run `ripr check --worktree`. A new Rust file must also be
 declared (for example `mod new_module;`) from a module its crate compiles;
 until then `ripr` reports it as not analyzed because no `mod`, `#[path]` or
 `include!` reaches it.
@@ -385,7 +390,7 @@ so use the variable when another tool reads stdout.
 
 ```text
 ripr: verbose mode enabled
-ripr: analyzing 1 language(s): rust
+ripr: analyzing 1 language(s): rust (default)
 ripr: mode = draft; scope = worktree
 ```
 
@@ -398,7 +403,7 @@ your own):
 
 ```console
 ripr: verbose mode enabled
-ripr: analyzing 1 language(s): rust
+ripr: analyzing 1 language(s): rust (default)
 ripr: mode = draft; scope = worktree
 ripr: timing [worktree] loading_input took 0 ms
 ripr: analysis complete — 1 probe, 1 finding
@@ -410,7 +415,10 @@ ripr: timing [worktree] completed after 74 ms total
 
 When the run reads or stores Rust file facts, a
 `ripr: rust file facts: <N> reused, <N> recomputed, <N> stored` line follows
-the `analysis complete` line. The log names the analyzed languages, the mode and diff scope, how long each phase
+the `analysis complete` line. The log names the analyzed languages, each with why it is in the run
+(`default` for Rust without a `[languages] enabled` list, `detected` for
+Python or TypeScript found by project markers, `set in ripr.toml` for an
+explicit list, `Perl facts` for a supplied Perl packet or producer), the mode and diff scope, how long each phase
 took, and one `ripr: verdict` line per reported finding (at most 50) with its
 class, the five stage states and the first stage that is not `yes`, with the
 reason ripr recorded for it. The log carries file paths and short source excerpts

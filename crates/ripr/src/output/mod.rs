@@ -49,6 +49,7 @@ pub(crate) mod limited_check;
 pub(crate) mod markdown;
 pub(crate) mod missed_txt;
 pub(crate) mod mutation_calibration;
+pub(crate) mod nested_python_preview;
 pub(crate) mod oracle_phrase;
 #[cfg(test)]
 mod related_test_role_tests;
@@ -67,7 +68,6 @@ pub(crate) mod path;
 #[cfg(all(test, feature = "lang-perl"))]
 mod perl_composition_tests;
 pub(crate) mod perl_gap_record_projection;
-pub(crate) mod perl_preview_card;
 pub(crate) mod pilot;
 pub(crate) mod placeholder_assertion;
 pub(crate) mod policy_history;
@@ -81,6 +81,7 @@ pub(crate) mod pr_inline_comment_publish_plan;
 pub(crate) mod pr_review_front_panel;
 pub(crate) mod pr_summary_comment;
 pub(crate) mod preview_actionability;
+pub(crate) mod preview_card_projection;
 pub(crate) mod python_repair_card;
 pub mod receipt_lifecycle;
 pub(crate) mod receipt_write;
@@ -99,6 +100,7 @@ pub(crate) mod sarif;
 pub(crate) mod schemas;
 pub(crate) mod stage_rows;
 pub mod start_here_state;
+pub(crate) mod style;
 pub(crate) mod suppression_health;
 #[path = "suppressions_confined.rs"]
 pub(crate) mod suppressions;

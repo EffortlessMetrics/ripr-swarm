@@ -909,6 +909,10 @@ pub(crate) struct DoctorCacheStatus {
     pub(crate) relocated_by_env: bool,
     /// Total bytes under the cache directory.
     pub(crate) size_bytes: u64,
+    /// The size walk stopped at its entry budget, so `size_bytes` is a
+    /// lower bound (#16387). Absent from the JSON document when complete.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) size_partial: bool,
     /// The human display of `size_bytes` (`B`, `KB`, `MB`, or `GB`).
     pub(crate) size_display: String,
     /// Whether git ignore rules cover ripr's own artifact root
@@ -1033,6 +1037,10 @@ pub(crate) struct DoctorPerlPreview {
     pub(crate) pm_files: usize,
     pub(crate) pl_files: usize,
     pub(crate) t_files: usize,
+    /// The file-count walk stopped at its entry budget, so the counts are a
+    /// lower bound (#16387). Absent from the JSON document when complete.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) counts_partial: bool,
     /// Whether this binary was built with `lang-perl`.
     pub(crate) adapter_compiled: bool,
     /// The configured `[perl].producer` name, or `None` when managed mode is
@@ -1971,14 +1979,57 @@ pub(crate) fn evaluate_doctor_core_with_config(
     evaluate_doctor_core_with_config_for_profile(root, detected, DoctorProfile::Analysis)
 }
 
+#[cfg(test)]
 pub(crate) fn evaluate_doctor_core_with_config_for_profile(
     root: &Path,
     detected: &[LanguageId],
     profile: DoctorProfile,
 ) -> DoctorCoreEvaluation {
-    evaluate_doctor_core_with_probe_for_profile(root, detected, profile, |tool, root| {
-        doctor_tool_check_for_root(tool, root, profile)
-    })
+    evaluate_doctor_core_for_detection(root, detected, false, profile)
+}
+
+/// [`evaluate_doctor_core_with_config_for_profile`] for a marker scan that may
+/// have stopped at its entry budget: `detection_partial` keeps a missing
+/// `Cargo.toml` from being reported as a Rust requirement the scan could not
+/// establish (#17168 review).
+pub(crate) fn evaluate_doctor_core_for_detection(
+    root: &Path,
+    detected: &[LanguageId],
+    detection_partial: bool,
+    profile: DoctorProfile,
+) -> DoctorCoreEvaluation {
+    evaluate_doctor_core_with_probe_for_detection(
+        root,
+        detected,
+        detection_partial,
+        profile,
+        |tool, root| doctor_tool_check_for_root(tool, root, profile),
+    )
+}
+
+/// The Rust scope after accounting for a marker scan that stopped at its
+/// entry budget. A `Required` verdict that rests only on the absence of
+/// other-language markers is not established when the scan was partial: no
+/// Cargo manifest was found anywhere and no Rust marker was seen, so "run
+/// `cargo init`" would be advice the evidence does not support (for example
+/// a large Perl checkout whose `.pm` files exhausted the budget). Positive
+/// Rust evidence keeps `Required` (#17168 review).
+pub(crate) fn rust_scope_after_partial_detection(
+    scope: RustToolchainScope,
+    detection_partial: bool,
+    detected: &[LanguageId],
+    cargo_manifest_found: bool,
+) -> RustToolchainScope {
+    if detection_partial
+        && scope == RustToolchainScope::Required
+        && !cargo_manifest_found
+        && !detected.contains(&LanguageId::Rust)
+    {
+        return RustToolchainScope::NotInScope(
+            "Rust is not established at this root: no Cargo.toml was found and language detection stopped at its entry budget before finding Rust markers; pass `--root <dir>` for a crate or configure `[languages] enabled` in ripr.toml".to_string(),
+        );
+    }
+    scope
 }
 
 #[cfg(test)]
@@ -2065,6 +2116,7 @@ fn manifest_builds_no_check_subject(root: &Path, manifest: &Path, text: &str) ->
             text,
             manifest_dir,
         ))
+        .chain(auto_discovered_bin_roots(manifest_dir, text))
         .filter(|crate_root| manifest_dir.join(crate_root).is_file())
         .map(|crate_root| relative_dir.join(crate_root))
         .collect();
@@ -2078,6 +2130,38 @@ fn manifest_builds_no_check_subject(root: &Path, manifest: &Path, text: &str) ->
     !crate_roots
         .iter()
         .any(|crate_root| crate::analysis::seeds_diff_probes(crate_root, &context))
+}
+
+/// Cargo also builds binaries it auto-discovers under `src/bin` (`*.rs` and
+/// `*/main.rs`) unless `[package] autobins = false`. The manifest's explicit
+/// `path` entries miss them, so without this a package whose only production
+/// code is an auto-discovered binary would be demoted as having no check
+/// subject. An unreadable `src/bin` yields nothing here; the other roots still
+/// decide, and an empty root list never demotes.
+fn auto_discovered_bin_roots(manifest_dir: &Path, text: &str) -> Vec<PathBuf> {
+    let autobins_off = toml::from_str::<toml::Value>(text).ok().and_then(|value| {
+        value
+            .get("package")
+            .and_then(|package| package.get("autobins"))
+            .and_then(toml::Value::as_bool)
+    }) == Some(false);
+    if autobins_off {
+        return Vec::new();
+    }
+    let Ok(entries) = std::fs::read_dir(manifest_dir.join("src/bin")) else {
+        return Vec::new();
+    };
+    let mut roots = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let path = entry.path();
+        if path.is_dir() {
+            roots.push(Path::new("src/bin").join(&name).join("main.rs"));
+        } else if path.extension().is_some_and(|extension| extension == "rs") {
+            roots.push(Path::new("src/bin").join(&name));
+        }
+    }
+    roots
 }
 
 /// Locate the Cargo.toml the `cargo_toml` check should credit.
@@ -2344,9 +2428,20 @@ fn cargo_toml_evidence(root: &Path, found: &CargoTomlFound) -> String {
     }
 }
 
+#[cfg(test)]
 fn evaluate_doctor_core_with_probe_for_profile(
     root: &Path,
     detected: &[LanguageId],
+    profile: DoctorProfile,
+    probe_tool: impl FnMut(&str, &Path) -> (DoctorStatus, String),
+) -> DoctorCoreEvaluation {
+    evaluate_doctor_core_with_probe_for_detection(root, detected, false, profile, probe_tool)
+}
+
+fn evaluate_doctor_core_with_probe_for_detection(
+    root: &Path,
+    detected: &[LanguageId],
+    detection_partial: bool,
     profile: DoctorProfile,
     mut probe_tool: impl FnMut(&str, &Path) -> (DoctorStatus, String),
 ) -> DoctorCoreEvaluation {
@@ -2365,7 +2460,12 @@ fn evaluate_doctor_core_with_probe_for_profile(
         Ok(loaded) => Ok(loaded.clone()),
         Err(failure) => Err(failure.human_display(root, cfg!(windows))),
     };
-    let rust_scope = rust_toolchain_scope(&config_human, detected, located.is_some());
+    let rust_scope = rust_scope_after_partial_detection(
+        rust_toolchain_scope(&config_human, detected, located.is_some()),
+        detection_partial,
+        detected,
+        located.is_some(),
+    );
     let rust_scope =
         only_unanalyzed_source_scope(root, &config_human, detected, located.is_some(), rust_scope);
     let root_started = std::time::Instant::now();

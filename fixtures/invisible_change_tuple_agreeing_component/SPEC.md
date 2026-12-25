@@ -15,7 +15,10 @@ The exact diff is analyzed.
 
 The return-value finding is not `exposed`: `pair(5)` is `(5, true)` on both
 versions, so the whole-tuple assertion cannot notice the change. The tuple
-tail is folded one component at a time (#15272).
+tail is folded one component at a time (#15272). The tuple-tail predicate is
+`weakly_exposed`, not `propagation_unknown`: static flow credits the comparison
+as reaching the returned tuple even though the only test uses an agreeing input
+(#16006 item 1).
 
 ## Must Not
 
