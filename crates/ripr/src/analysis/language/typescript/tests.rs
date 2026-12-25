@@ -20932,7 +20932,7 @@ fn owner_extraction_gap_discloses_arrow_function_class_field() -> Result<(), Str
     assert_owner_extraction_gap_disclosed(
         "owner-gap-arrow",
         "src/checkout.ts",
-        "export class Checkout {\n  applyDiscount = (amount: number): number => {\n    if (amount >= 100) {\n      return amount * 0.9;\n    }\n    return amount;\n  };\n}\n",
+        "export class Checkout {\n  static applyDiscount = (amount: number): number => {\n    if (amount >= 100) {\n      return amount * 0.9;\n    }\n    return amount;\n  };\n}\n",
         (3, "    if (amount >= 100) {"),
         "arrow-function class field",
     )
