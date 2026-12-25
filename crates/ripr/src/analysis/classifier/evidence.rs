@@ -2130,15 +2130,6 @@ impl ClassifiedProbeEvidence {
             owner_pin_admits(test, assertion)
                 || range_input_may_pin(test, assertion) && inline_arm_reached_pin(test, assertion)
         };
-        // #21004: beside a body that became one constant, only the pin tells
-        // whether the test noticed.
-        let map_callback_pin_required = map_callback_pin_required
-            || owner_return_pin
-                .as_ref()
-                .is_some_and(OwnerReturnPin::constant_body_needs_the_pin)
-            || context.owner_fn.is_some_and(|owner| {
-                crate::analysis::classify::returned_call_became_a_constant(context.probe, owner)
-            });
         // #18663: only a workspace the index read completely, and an owner
         // whose sole change is a plain `return Err(..)` line, can name the
         // guard whose entry makes a pin of the removed variant observe it.
@@ -2162,6 +2153,15 @@ impl ClassifiedProbeEvidence {
                 context.index,
             )
         });
+        // #21004: beside a body that became one constant, only the pin tells
+        // whether the test noticed.
+        let map_callback_pin_required = map_callback_pin_required
+            || owner_return_pin
+                .as_ref()
+                .is_some_and(OwnerReturnPin::constant_body_needs_the_pin)
+            || context.owner_fn.is_some_and(|owner| {
+                crate::analysis::classify::returned_call_became_a_constant(context.probe, owner)
+            });
         // #20124: read only where the probe's line is the owner's sole change.
         let arm_float_change = context
             .owner_fn
