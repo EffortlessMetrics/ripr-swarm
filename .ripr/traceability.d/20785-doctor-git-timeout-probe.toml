@@ -1,0 +1,7 @@
+# #20785: doctor and explain bound the working-tree change probe by
+# RIPR_GIT_TIMEOUT instead of the fixed one-minute default.
+[[extend]]
+id = "RIPR-SPEC-0112"
+tests = [
+  "crates/ripr/tests/doctor_git_timeout_probe.rs::doctor_probe_honours_the_configured_git_timeout",
+]
