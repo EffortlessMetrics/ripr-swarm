@@ -2,7 +2,7 @@
 //! identities (#4808 / ID05).
 //!
 //! Wire spellings stay compatible with #4804; these wrappers reject cross-class
-//! aliases at parse time. [`RepairAttemptId`] remains in `app::repair_attempt`;
+//! aliases at parse time. `RepairAttemptId` remains in `app::repair_attempt`;
 //! receipt status tools name the same attempt-bound wire as [`ReceiptId`].
 
 use std::fmt;
@@ -16,7 +16,7 @@ const REPAIR_ATTEMPT_ID_HEX_LEN: usize = 24;
 pub struct CommandId(String);
 
 /// Exact evidence receipt handle for one durable repair attempt (MCP/CLI
-/// `receipt_id` reads). Distinct from [`RepairAttemptId`] at compile time even
+/// `receipt_id` reads). Distinct from `RepairAttemptId` at compile time even
 /// when the attempt-bound wire spelling matches.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, serde::Serialize)]
 #[serde(transparent)]
