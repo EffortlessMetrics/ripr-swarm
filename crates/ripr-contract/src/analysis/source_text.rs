@@ -16,7 +16,7 @@ use std::borrow::Cow;
 use std::path::Path;
 
 /// `text` with each `\r\n` read as `\n`; borrowed when there is none.
-pub(crate) fn lf_cow(text: Cow<'_, str>) -> Cow<'_, str> {
+pub fn lf_cow(text: Cow<'_, str>) -> Cow<'_, str> {
     if text.contains("\r\n") {
         Cow::Owned(text.replace("\r\n", "\n"))
     } else {
@@ -26,7 +26,7 @@ pub(crate) fn lf_cow(text: Cow<'_, str>) -> Cow<'_, str> {
 
 /// Owned form of [`lf_cow`].
 #[cfg(any(feature = "lang-python", feature = "lang-typescript", test))]
-pub(crate) fn lf_string(text: String) -> String {
+pub fn lf_string(text: String) -> String {
     if text.contains("\r\n") {
         text.replace("\r\n", "\n")
     } else {
@@ -37,7 +37,7 @@ pub(crate) fn lf_string(text: String) -> String {
 /// [`std::fs::read_to_string`] in the analyzers' reading: the same errors
 /// (including not-UTF-8), with `\r\n` read as `\n`.
 #[cfg(feature = "lang-python")]
-pub(crate) fn read_lf(path: &Path) -> std::io::Result<String> {
+pub fn read_lf(path: &Path) -> std::io::Result<String> {
     std::fs::read_to_string(path).map(lf_string)
 }
 
@@ -45,7 +45,7 @@ pub(crate) fn read_lf(path: &Path) -> std::io::Result<String> {
 /// the reading dropped the first `skipped` bytes of `raw` (a byte-order mark)
 /// and read each later `\r\n` as `\n`. An offset past the end maps past the
 /// end by the same distance, so a caller's bounds check still refuses it.
-pub(crate) fn raw_offset(raw: &[u8], skipped: usize, offset: usize) -> usize {
+pub fn raw_offset(raw: &[u8], skipped: usize, offset: usize) -> usize {
     let mut read = 0usize;
     let mut index = skipped.min(raw.len());
     while read < offset

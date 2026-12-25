@@ -5,10 +5,10 @@
 //! Routing is path-based and stable. Per-repo opt-in for preview adapters
 //! is enforced at the pipeline layer where adapter dispatch happens.
 
-use super::LanguageId;
+use crate::domain::LanguageId;
 use std::path::Path;
 
-pub(crate) use ripr_contract::analysis::source_kind::{
+pub use super::source_kind::{
     JAVASCRIPT_SOURCE_EXTENSIONS, TYPESCRIPT_SOURCE_EXTENSIONS, TsJsSourceKind,
     is_ts_js_source_extension, ts_js_source_kind,
 };
@@ -20,7 +20,7 @@ pub(crate) use ripr_contract::analysis::source_kind::{
 /// here regardless of repo configuration; the pipeline layer is responsible
 /// for honoring `[languages]` opt-in before dispatching to a preview
 /// adapter.
-pub(crate) fn route(path: &Path) -> Option<LanguageId> {
+pub fn route(path: &Path) -> Option<LanguageId> {
     let ext = path.extension()?.to_str()?;
     match ext {
         "rs" => Some(LanguageId::Rust),
@@ -62,7 +62,7 @@ fn custom_runner_config(name: &str) -> bool {
 /// file, a `package.json`, or a Jest/Vitest runner config. The
 /// committed-history probe records these when they differ from `HEAD`, so
 /// the reading can refuse instead of crediting a working-tree entry.
-pub(crate) fn snapshot_input(path: &Path) -> bool {
+pub fn snapshot_input(path: &Path) -> bool {
     let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
         return false;
     };
@@ -133,18 +133,19 @@ const SCRIPT_LANGUAGES: &[&str] = &["Shell", "PowerShell"];
 
 /// Whether an unanalyzed language name is a script language; see
 /// [`SCRIPT_LANGUAGES`].
-pub(crate) fn is_script_language(language: &str) -> bool {
+pub fn is_script_language(language: &str) -> bool {
     SCRIPT_LANGUAGES.contains(&language)
 }
 
-#[cfg(test)]
-pub(crate) const UNANALYZED_SOURCE_LANGUAGES_FOR_TESTS: &[(&str, &str)] =
-    UNANALYZED_SOURCE_LANGUAGES;
+/// The unanalyzed-language table, for tests in `ripr` that must cover every
+/// row.
+#[cfg(any(test, feature = "test-fixtures"))]
+pub const UNANALYZED_SOURCE_LANGUAGES_FOR_TESTS: &[(&str, &str)] = UNANALYZED_SOURCE_LANGUAGES;
 
 /// The language name of a source file that no ripr adapter reads, or `None`
 /// for routed sources ([`route`]) and for non-source files such as
 /// documentation, configuration and data.
-pub(crate) fn unanalyzed_source_language(path: &Path) -> Option<&'static str> {
+pub fn unanalyzed_source_language(path: &Path) -> Option<&'static str> {
     if route(path).is_some() {
         return None;
     }

@@ -1,0 +1,1 @@
+crates/ripr/src/bounded_input/tests.rs|Command::new|1|bounded-input-facade-tests|#14199, #11563: the facade keeps `read_required_input` and its tests when the readers move to ripr-contract; one test-only `mkfifo` spawn (Unix-only) creates a FIFO inside a unique temp dir to prove the reader refuses it without blocking; no shell, network or user-repository mutation.
