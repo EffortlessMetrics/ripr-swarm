@@ -133,18 +133,12 @@ fn producer_evidence_and_public_renderers_agree_about_reach() -> Result<(), Stri
             )
         };
         let bucket = match class {
-            "weakly_exposed" => format!(
-                "1 partly noticed{}, 0 reached but not noticed, ",
-                note("notice")
-            ),
-            _ => format!(
-                "0 partly noticed, 1 reached but not noticed{}, ",
-                note("reach")
-            ),
+            "weakly_exposed" => format!(": 1 partly noticed{}", note("notice")),
+            _ => format!(": 1 reached but not noticed{}", note("reach")),
         };
         if reach == "yes" {
             assert!(!summary.contains("could not confirm"), "{name}: {summary}");
-            assert!(summary.contains("1 partly noticed, "), "{name}: {summary}");
+            assert!(summary.ends_with(": 1 partly noticed"), "{name}: {summary}");
         } else {
             assert!(summary.contains(&bucket), "{name}: {summary}");
         }
@@ -329,7 +323,7 @@ fn exercise_summary_suppression(
     let unsuppressed = summary_of(None)?;
     assert!(
         unsuppressed.contains(
-            "2 partly noticed (1 only through a test link ripr could not confirm, so no test is known to notice it), "
+            "2 partly noticed (1 only through a test link ripr could not confirm, so no test is known to notice it)"
         ),
         "{unsuppressed}"
     );
@@ -351,10 +345,7 @@ fn exercise_summary_suppression(
     // Summary bucket, and the unconfirmed-link note leaves with it.
     let policy = policy_for("policy", suppressed_path)?;
     let suppressed = summary_of(Some(&policy))?;
-    assert!(
-        suppressed.contains("1 partly noticed, 0 reached but not noticed, "),
-        "{suppressed}"
-    );
+    assert!(suppressed.contains(": 1 partly noticed. "), "{suppressed}");
     assert!(!suppressed.contains("could not confirm"), "{suppressed}");
     assert!(
         suppressed.contains("1 suppressed by your settings"),
@@ -370,7 +361,7 @@ fn exercise_summary_suppression(
     assert!(
         other_suppressed
             .contains(
-                "1 partly noticed (1 only through a test link ripr could not confirm, so no test is known to notice it), "
+                "1 partly noticed (1 only through a test link ripr could not confirm, so no test is known to notice it). "
             ),
         "{other_suppressed}"
     );

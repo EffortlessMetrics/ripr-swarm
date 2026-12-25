@@ -316,8 +316,7 @@ fn gap_finding_on_a_whole_gripped_seam_names_the_disagreement_not_no_binding() -
         "precondition, check reads a gap or limit, not exposed:\n{check}"
     );
     assert!(
-        check.contains("`ripr check` reads a gap or limit for this change")
-            && check.contains("conflicting evidence"),
+        check.contains("`ripr check` reads a gap or limit for this change"),
         "check must name the one difference from repair:\n{check}"
     );
     assert!(

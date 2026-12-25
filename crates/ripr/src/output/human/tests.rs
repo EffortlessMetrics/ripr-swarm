@@ -785,7 +785,7 @@ fn summary_header_keeps_the_unknown_classes_separate() {
     let rendered = render(&output);
 
     assert!(
-        rendered.contains("Summary: 9 changed behaviors checked: 0 appear noticed by tests, 0 partly noticed, 0 reached but not noticed, 0 no test path, 9 unclear. 9 found, 0 suppressed by your settings"),
+        rendered.contains("Summary: 9 changed behaviors checked: 9 unclear\n"),
         "bounded summary must sum the unknown classes in plain words; got:\n{rendered}"
     );
     for token in ["infection_unknown", "propagation_unknown", "static_unknown"] {
@@ -911,8 +911,7 @@ fn summary_header_names_every_class_with_its_canonical_token() {
 
     assert!(
         rendered.contains(
-            "Summary: 7 changed behaviors checked: 1 appear noticed by tests, 2 partly noticed, 3 reached but not noticed, 4 no test path, 18 unclear. \
-                 7 found, 0 suppressed by your settings"
+            "Summary: 7 changed behaviors checked: 1 appear noticed by tests, 2 partly noticed, 3 reached but not noticed, 4 no test path, 18 unclear\n"
         ),
         "bounded header must name every class in plain words; got:\n{rendered}"
     );
@@ -2494,11 +2493,11 @@ fn render_replaces_hidden_block_with_more_when_nothing_is_omitted() {
 
     let rendered = render(&output);
 
-    assert!(rendered.contains("\nMore:\n"));
+    assert!(rendered.contains(
+        "\nMore: rerun with --format human-full (full evidence) or --format json (machine data)\n"
+    ));
     assert!(!rendered.contains("Hidden:"));
     assert!(!rendered.contains("lower-priority finding(s) omitted"));
-    assert!(rendered.contains("  Full evidence: rerun with --format human-full\n"));
-    assert!(rendered.contains("  Machine data: rerun with --format json\n"));
 }
 
 /// #2567: a real truncated remainder keeps the `Hidden:` heading and the
@@ -2553,7 +2552,9 @@ fn render_keeps_hidden_block_when_findings_are_omitted() {
         rendered.contains("  2 lower-priority finding(s) omitted from default human output.\n")
     );
     assert!(!rendered.contains("preview"));
-    assert!(!rendered.contains("More:"));
+    // #20589: the two other views are one line, inside the Hidden block.
+    assert!(rendered.contains("\n  More: rerun with --format human-full"));
+    assert!(!rendered.contains("\nMore:"));
 }
 
 /// #4320: the `Hidden:` block must name what it hides by
@@ -2620,22 +2621,18 @@ fn hidden_block_all_base_side_run_names_base_side_evidence() {
         "{rendered}"
     );
     assert!(!rendered.contains("suppressed by policy"), "{rendered}");
-    assert!(rendered.contains("\nHidden:\n"), "{rendered}");
+    // #20589: the `Removed code` block lists both lines, so Hidden states the
+    // count and does not list them again.
+    let (above, hidden) = rendered
+        .split_once("\nHidden:\n")
+        .unwrap_or((rendered.as_str(), ""));
+    assert!(above.contains("    - src/base_0.rs "), "{rendered}");
+    assert!(above.contains("    - src/base_1.rs "), "{rendered}");
+    assert!(!hidden.contains("    - src/"), "{rendered}");
+    assert!(!hidden.contains("Hidden classes:"), "{rendered}");
     assert!(
         rendered.contains(
             "  All 2 finding(s) are base-side evidence, not candidate edit targets — rerun with --format human-full for the full evidence.\n"
-        ),
-        "{rendered}"
-    );
-    assert!(
-        rendered.contains(
-            "    - src/base_0.rs:1 (weak); kind: predicate; reason: missing strong oracle\n"
-        ),
-        "{rendered}"
-    );
-    assert!(
-        rendered.contains(
-            "    - src/base_1.rs:1 (weak); kind: predicate; reason: missing strong oracle\n"
         ),
         "{rendered}"
     );
@@ -2734,8 +2731,13 @@ fn header_and_hidden_denominators_reconcile_on_multi_finding_run() {
     let rendered = render(&bounded_output_with_findings(findings));
 
     assert!(
-        rendered.contains("3 found, 0 suppressed by your settings"),
-        "header denominator must count unsuppressed findings; got:\n{rendered}"
+        rendered.contains("Summary: 3 changed behaviors checked"),
+        "header denominator must count every behavior; got:\n{rendered}"
+    );
+    // #20589: nothing is suppressed, so the header adds no second count.
+    assert!(
+        !rendered.contains("found, 0 suppressed"),
+        "a count equal to the behaviors must not repeat; got:\n{rendered}"
     );
     assert!(
         rendered.contains("  2 lower-priority finding(s) omitted from default human output.\n"),
@@ -2818,7 +2820,9 @@ fn hidden_block_selected_mixed_omitted_names_base_side_count() {
         "{rendered}"
     );
     assert!(
-        rendered.contains("    - src/lower.rs:1 (weak, lower-priority candidate); kind: predicate; reason: missing strong oracle\n"),
+        rendered.contains(
+            "    - src/lower.rs:1 (weak); kind: predicate; reason: missing strong oracle\n"
+        ),
         "{rendered}"
     );
 }
@@ -2850,9 +2854,7 @@ fn summary_names_base_side_findings_and_hidden_total_matches_bullets() {
         lower.clone(),
     ]));
     assert!(
-        with_base.contains(
-            "suppressed by your settings (2 base-side evidence, not candidate edit targets)\n"
-        ),
+        with_base.contains("(2 base-side evidence, not candidate edit targets)\n"),
         "{with_base}"
     );
     assert!(
@@ -2862,7 +2864,10 @@ fn summary_names_base_side_findings_and_hidden_total_matches_bullets() {
         "{with_base}"
     );
     assert_eq!(with_base.matches("(weak, base-side)").count(), 2);
-    assert_eq!(with_base.matches("lower-priority candidate)").count(), 1);
+    assert!(
+        with_base.contains("src/lower.rs:1 (weak); kind"),
+        "{with_base}"
+    );
 
     let without_base = render(&bounded_output_with_findings(vec![selected, lower]));
     assert!(
@@ -3862,7 +3867,7 @@ fn bounded_human_output_puts_one_blank_line_before_a_trailing_note() {
         let rendered = render(&output);
 
         assert!(
-            rendered.contains("  Machine data: rerun with --format json\n\nNote: "),
+            rendered.contains("--format json (machine data)\n\nNote: "),
             "{rendered}"
         );
         assert!(!rendered.contains("\n\n\n"), "{rendered}");
@@ -11042,7 +11047,7 @@ fn untraced_reach_no_path_finding_does_not_claim_no_test_reaches_it() {
     finding.stop_reasons.clear();
     finding.static_limit_kind = None;
     let plain = render_with(&finding);
-    assert!(plain.contains(", 1 no test path. "), "{plain}");
+    assert!(plain.contains(": 1 no test path\n"), "{plain}");
     assert!(!plain.contains("could not trace"), "{plain}");
     assert!(
         plain.contains("Why no path: no related test was found that reaches this change"),

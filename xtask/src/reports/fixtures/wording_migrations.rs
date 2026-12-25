@@ -28,6 +28,10 @@
 //! place of the pointer line that named it. The new line is another line of
 //! the same golden, so `next_step_lift.rs` rewrites the block itself.
 //!
+//! Compaction rule (#20589): several report-wide lines lost the parts another
+//! line already states. `human_compaction.rs` rewrites them from the numbers
+//! and reasons on the golden's own lines.
+//!
 //! Split rules (#17363): the Python verify-command migration cannot be a
 //! plain or line rule because the command carries both a fixture root and a
 //! test selector, and one old line becomes two output lines. The narrow
@@ -99,6 +103,12 @@ pub(super) const WORDING_MIGRATIONS: &[WordingMigration] = &[
         issue: 18347,
         old: "no repair start offered: ripr has no complete repair packet for this JavaScript finding (no trusted related test or observer is available for a bounded TypeScript repair route); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`",
         new: "no repair start offered: ripr has no complete repair packet for this JavaScript finding (no trusted related test or observer is available for a bounded TypeScript repair route); inspect existing test calls as the Next step above says; add a test only if none observes this change, then rerun `ripr check`",
+    },
+    // #20589: the refusal drops the sentence that said its first one again.
+    WordingMigration {
+        issue: 20589,
+        old: "(exposed), so it has no gap to start from. The two read different evidence (your changed lines versus the surrounding code as a whole) and ripr does not start a repair on conflicting evidence; follow the Next step above",
+        new: "(exposed), so it has no gap to start from; follow the Next step above",
     },
 ];
 
@@ -233,16 +243,26 @@ fn matches_with(
     if matches_tables(migrations, line_migrations, surface, expected, actual) {
         return true;
     }
-    // #20589: on the default human surface a selected gap's `Next step` took
-    // the place of the pointer line that used to send the reader to it. The
-    // lifted golden is compared exactly first and only then through the
-    // tables: a plain entry whose old text some runs still print (#17336)
-    // would otherwise rewrite a line that needs no change.
-    surface == "human.txt"
-        && super::next_step_lift::lift_next_steps(expected).is_some_and(|lifted| {
-            lifted == actual
-                || matches_tables(migrations, line_migrations, surface, &lifted, actual)
-        })
+    if surface != "human.txt" {
+        return false;
+    }
+    // #20589: the default human screen says each thing once. The rewritten
+    // golden is compared exactly first and only then through the tables: a
+    // plain entry whose old text some runs still print (#17336) would
+    // otherwise rewrite a line that needs no change. A table entry can also
+    // replace the reason the compaction reads, so both orders are tried.
+    let lifted =
+        super::next_step_lift::lift_next_steps(expected).unwrap_or_else(|| expected.to_string());
+    let mut candidates = vec![super::human_compaction::compact(&lifted)];
+    if let Some(migrated) = migrate_with(migrations, &lifted) {
+        candidates.push(super::human_compaction::compact(&migrated));
+    }
+    candidates.push(lifted);
+    candidates.iter().any(|candidate| {
+        candidate != expected
+            && (candidate == actual
+                || matches_tables(migrations, line_migrations, surface, candidate, actual))
+    })
 }
 
 fn matches_tables(
@@ -651,7 +671,7 @@ mod tests {
     /// old layout coming back is drift.
     #[test]
     fn next_step_lift_applies_on_the_default_human_surface_only() {
-        let pointer = super::super::next_step_lift::POINTER_LINE;
+        let pointer = super::super::next_step_lift::POINTER_LINES[0];
         let expected = format!(
             "Start here:\n{pointer}\n  File: ./a.rs:2\n  Next step: Add a test\n  Evidence: reach yes\n\n  no repair start offered: ({OLD})\n"
         );

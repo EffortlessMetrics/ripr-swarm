@@ -1,0 +1,2 @@
+<!-- section: Changed -->
+- The default `ripr check` screen repeats less. The `Summary:` line names only the results that are not zero, and gives the found and suppressed counts only when they add a number. The `Counts:` line gives the size of the diff. The pointers to `--format human-full` and `--format json` share one `More:` line, a refusal the action line already explains is not printed twice, and removed lines are listed once. `--format human-full`, JSON, SARIF and the agent formats are unchanged (#20589).

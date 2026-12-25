@@ -5,7 +5,7 @@ root: fixtures/evidence-promotion-honesty-corpus/discarded-matcher-subjects/boun
 Summary: 1 probe (0 exposed, 0 weak, 1 unrevealed, 0 no path); 1 of 1 finding unsuppressed
 
 Analysis outcome: findings below (analysis complete)
-  Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 probe(s), 1 finding(s)
+  Counts: 1 changed file, 2 changed lines
 
 Start here:
   State: a test gap to inspect or repair
@@ -30,7 +30,5 @@ Next: drill into the top finding:
 Write a test for it:
   ripr agent stub --root fixtures/evidence-promotion-honesty-corpus/discarded-matcher-subjects/bound-exact-wrong --at src/lib.rs:2 --kind return_value
 
-More:
-  Full evidence: rerun with --format human-full
-  Machine data: rerun with --format json
+More: rerun with --format human-full (full evidence) or --format json (machine data)
 

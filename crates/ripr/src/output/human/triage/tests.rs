@@ -1365,7 +1365,7 @@ fn hidden_bullets_label_currentness_when_categories_mix() {
     ]);
     let rendered = super::super::render(&output);
     assert!(
-        rendered.contains("    - src/sample.rs:7 (weak, lower-priority candidate); kind:"),
+        rendered.contains("    - src/sample.rs:7 (weak); kind:"),
         "{rendered}"
     );
     assert!(
@@ -1598,8 +1598,7 @@ fn summary_agrees_with_state_and_names_shared_candidate_lines() -> Result<(), St
         "shared line must be named; got: {line}"
     );
     assert!(
-        line.contains("No test gap: 2 listed, 0 suppressed by your settings")
-            && !line.contains("found"),
+        line.ends_with(". No test gap") && !line.contains("found"),
         "all-clear Summary must not say found; got: {line}"
     );
     // Preview language: every finding reads noticed, but State keeps its
@@ -1613,7 +1612,7 @@ fn summary_agrees_with_state_and_names_shared_candidate_lines() -> Result<(), St
     assert_ne!(state, ALL_CLEAR_STATE);
     let line = summary_of(&preview);
     assert!(
-        line.contains("2 found, 0 suppressed by your settings") && !line.contains("No test gap"),
+        line.ends_with(": 2 appear noticed by tests"),
         "preview Summary must not claim the all-clear State withholds; got: {line}"
     );
     // Gap: the same shape with one finding not noticed keeps `found` and
@@ -1637,8 +1636,8 @@ fn summary_agrees_with_state_and_names_shared_candidate_lines() -> Result<(), St
     let line = summary_of(&gap);
     assert!(
         line.starts_with("Summary: 2 changed behaviors checked: ")
-            && line.contains("2 found, 0 suppressed by your settings"),
-        "gap Summary keeps `found` and omits the line note; got: {line}"
+            && line.ends_with(": 1 appear noticed by tests, 1 partly noticed"),
+        "gap Summary omits the all-clear words and the line note; got: {line}"
     );
     Ok(())
 }

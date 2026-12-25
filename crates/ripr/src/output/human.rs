@@ -858,26 +858,29 @@ pub(super) fn render_header_summary(
             } else {
                 format!(" ({untraced} through a call path ripr could not trace)")
             };
-            let mut classes = format!(
-                "{} appear noticed by tests, {} partly noticed{}, {} reached but not noticed{}, {} no test path{untraced}",
-                s.exposed,
-                s.weakly_exposed,
-                unconfirmed(
-                    crate::domain::ExposureClass::WeaklyExposed,
+            let mut classes = summary_line::class_buckets(&[
+                (s.exposed, "appear noticed by tests", String::new()),
+                (
                     s.weakly_exposed,
-                    "notice"
+                    "partly noticed",
+                    unconfirmed(
+                        crate::domain::ExposureClass::WeaklyExposed,
+                        s.weakly_exposed,
+                        "notice",
+                    ),
                 ),
-                s.reachable_unrevealed,
-                unconfirmed(
-                    crate::domain::ExposureClass::ReachableUnrevealed,
+                (
                     s.reachable_unrevealed,
-                    "reach"
+                    "reached but not noticed",
+                    unconfirmed(
+                        crate::domain::ExposureClass::ReachableUnrevealed,
+                        s.reachable_unrevealed,
+                        "reach",
+                    ),
                 ),
-                s.no_static_path,
-            );
-            if unknown > 0 {
-                classes.push_str(&format!(", {unknown} unclear"));
-            }
+                (s.no_static_path, "no test path", untraced),
+                (unknown, "unclear", String::new()),
+            ]);
             // #12921: "no test path" is not "no guard of any kind". Say how many of
             // them are reached only by a verifier harness ripr does not evaluate.
             if s.proof_harness_only > 0 {
@@ -887,24 +890,18 @@ pub(super) fn render_header_summary(
                 ));
             }
             // #15313: two checks (a predicate and a return value) can sit on one
-            // edited line. Name the line count the `Counts:` line also prints, so a
-            // reader can match "2 changed behaviors" to their one-line edit.
+            // edited line. Name the line count, so a reader can match "2 changed
+            // behaviors" to their one-line edit.
             let on_lines = shared_line_note(output);
             // #15313: `found` means "listed for review", and a reader takes it as a
             // gap count. `all_clear` is the decision behind the Start here
             // `State: no test gap found` (`triage::reads_all_clear`); the Summary
             // says so in the same words, and only then.
-            let listed = if all_clear {
-                format!("No test gap: {unsuppressed} listed")
-            } else {
-                format!("{unsuppressed} found")
-            };
+            let listed = summary_line::listed_clause(s.probes, unsuppressed, suppressed, all_clear);
             out.push_str(&format!(
-                "Summary: {} changed {} checked{on_lines}: {}. {listed}, {} suppressed by your settings{owner_opt_out}{base_side}\n\n",
+                "Summary: {} changed {} checked{on_lines}{classes}{listed}{owner_opt_out}{base_side}\n\n",
                 s.probes,
                 if s.probes == 1 { "behavior" } else { "behaviors" },
-                classes,
-                suppressed,
             ));
         }
     } else {
@@ -948,7 +945,7 @@ pub(super) fn render_header_summary(
 /// #15313: names the candidate-line count when several checks share a line
 /// (" on 1 candidate line"). Empty when each check has its own line or the run
 /// carries no analysis outcome. The count is the producer's own
-/// `candidate_line_count`, the number the `Counts:` line prints.
+/// `candidate_line_count`.
 fn shared_line_note(output: &CheckOutput) -> String {
     let Some(outcome) = &output.analysis_outcome else {
         return String::new();
@@ -1033,6 +1030,16 @@ fn render_analysis_outcome_disclosure(out: &mut String, output: &CheckOutput, pl
         ));
     }
     if outcome.limitations.is_empty() {
+        if plain {
+            out.push_str(&summary_line::counts_line(
+                outcome.counts.changed_file_count,
+                outcome.counts.changed_line_count,
+                outcome.counts.candidate_line_count,
+                outcome.counts.probe_count,
+            ));
+            out.push('\n');
+            return;
+        }
         out.push_str(&format!(
             // #7756: labelled field line — no trailing period.
             "  Counts: {} changed file(s), {} changed line(s), {} candidate line(s), {} changed behavior(s) checked, {} finding(s)\n\n",
@@ -2192,6 +2199,7 @@ mod hidden_locations_tests;
 mod no_path_note;
 mod sections;
 mod shared;
+mod summary_line;
 mod triage;
 pub(crate) use triage::python_no_repair_packet_reason;
 

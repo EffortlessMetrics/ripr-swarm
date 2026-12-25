@@ -22,11 +22,15 @@
 //! with no such line is left as written, so it still reads as drift. Like
 //! every migration this is check equivalence only, on `human.txt` only.
 
-/// The exact pointer line old goldens carry. Sweep: once the queue has
-/// turned over, re-bless the goldens that still carry it and delete this
+/// The exact pointer lines old goldens carry: a selected test gap's, and the
+/// two an unclear finding had. Sweep: once the queue has
+/// turned over, re-bless the goldens that still carry them and delete this
 /// module (#20589).
-pub(super) const POINTER_LINE: &str =
-    "  Safe next action: follow the Next step below; this is static advisory evidence only";
+pub(super) const POINTER_LINES: [&str; 3] = [
+    "  Safe next action: follow the Next step below; this is static advisory evidence only",
+    "  Safe next action: look at the reason below before adding a test",
+    "  Safe next action: look at the reason below and the existing tests before adding a test",
+];
 
 fn is_next_step_line(line: &str) -> bool {
     line.starts_with("  Next step: ") || line.starts_with("  Next step — ")
@@ -39,7 +43,7 @@ pub(super) fn lift_next_steps(expected: &str) -> Option<String> {
     let mut applied = false;
     let mut index = 0;
     while index < lines.len() {
-        if lines[index] == POINTER_LINE
+        if POINTER_LINES.contains(&lines[index])
             && let Some((start, end)) = next_step_span(&lines, index + 1)
         {
             let step: Vec<&str> = lines.drain(start..end).collect();
@@ -75,7 +79,9 @@ fn next_step_span(lines: &[&str], from: usize) -> Option<(usize, usize)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{POINTER_LINE, lift_next_steps};
+    use super::{POINTER_LINES, lift_next_steps};
+
+    const POINTER_LINE: &str = POINTER_LINES[0];
 
     fn old_block(step: &str) -> String {
         format!(
@@ -91,6 +97,14 @@ mod tests {
 
     #[test]
     fn the_pointer_line_becomes_the_next_step_it_pointed_at() {
+        let step = "  Next step: Trace the changed value";
+        for pointer in POINTER_LINES {
+            assert_eq!(
+                lift_next_steps(&old_block(step).replace(POINTER_LINE, pointer)),
+                Some(new_block(step)),
+                "{pointer}"
+            );
+        }
         for step in [
             "  Next step: Add boundary tests with exact assertions",
             "  Next step — Static limit: inspect the helper",

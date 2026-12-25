@@ -42,9 +42,17 @@ const APP_TEST: &str = "use app::checkout;\n\n#[test]\nfn checkout_discounts() {
 
 /// The plain summary fragments the check screen prints.
 const NOTICED: &str = "1 appear noticed by tests";
-const NOT_NOTICED: &str = "0 appear noticed by tests";
 const NO_PATH: &str = "1 no test path";
 const UNCLEAR: &str = "1 unclear";
+
+/// Whether the Summary line counts no behavior as noticed: it names only the
+/// non-zero buckets (#20589), so the noticed bucket is absent.
+fn reads_not_noticed(check: &str) -> bool {
+    check
+        .lines()
+        .find_map(|line| line.strip_prefix("Summary: 1 changed behavior checked: "))
+        .is_some_and(|buckets| !buckets.contains("appear noticed by tests"))
+}
 
 /// The files of one workspace on `main`; `wscore/src/lib.rs` changes on
 /// `feature` from `WSCORE_OLD` to `WSCORE_NEW`.
@@ -312,7 +320,7 @@ fn assert_not_noticed(case: &str, base: Case, summary_part: &str) -> Result<(), 
     let repo = Repo::create(&base)?;
     let check = repo.check(&[])?;
     assert_changed_subject_at(case, &check, base.location)?;
-    if !check.contains(NOT_NOTICED) || check.contains(NOTICED) || !check.contains(summary_part) {
+    if !reads_not_noticed(&check) || check.contains(NOTICED) || !check.contains(summary_part) {
         return Err(format!(
             "{case}: must not read as noticed, and must read `{summary_part}`:\n{check}"
         ));
@@ -1382,33 +1390,30 @@ fn dependent_test_host_hint_yields_to_the_facade_witness() -> Result<(), String>
 
 #[test]
 fn direct_dependency_import_credits_only_the_exported_owner() -> Result<(), String> {
-    for (module, expected) in [
-        ("pub mod sub { pub use super::discount; }", NOTICED),
-        ("pub mod sub { pub use super::*; }", NOTICED),
-        ("pub mod sub;", NOTICED),
+    for (module, noticed) in [
+        ("pub mod sub { pub use super::discount; }", true),
+        ("pub mod sub { pub use super::*; }", true),
+        ("pub mod sub;", true),
         (
             "pub mod sub { pub use super::*; pub use super::other as r#discount; }",
-            NOT_NOTICED,
+            false,
         ),
         (
             "#[cfg(feature = \"owner\")] pub mod sub;\n#[cfg(not(feature = \"owner\"))] pub mod sub { pub use super::other as discount; }",
-            NOT_NOTICED,
+            false,
         ),
         (
             "pub mod sub { pub use super::*; pub const discount: fn(u32) -> u32 = super::other; }",
-            NOT_NOTICED,
+            false,
         ),
-        (
-            "pub mod sub { pub use super::other as discount; }",
-            NOT_NOTICED,
-        ),
+        ("pub mod sub { pub use super::other as discount; }", false),
         (
             "pub mod sub {\n    #[cfg(feature = \"owner\")] pub use super::discount;\n    #[cfg(not(feature = \"owner\"))] pub use super::other as discount;\n}",
-            NOT_NOTICED,
+            false,
         ),
         (
             "#[cfg(feature = \"owner\")] pub mod sub { pub use super::discount; }\n#[cfg(not(feature = \"owner\"))] pub mod sub { pub use super::other as discount; }",
-            NOT_NOTICED,
+            false,
         ),
     ] {
         let core =
@@ -1424,7 +1429,8 @@ fn direct_dependency_import_credits_only_the_exported_owner() -> Result<(), Stri
         case.changed.1 = core(WSCORE_NEW);
         let check = Repo::create(&case)?.check(&[])?;
         assert_changed_subject_at(module, &check, case.location)?;
-        assert!(check.contains(expected), "{module}: {check}");
+        assert_eq!(check.contains(NOTICED), noticed, "{module}: {check}");
+        assert_eq!(reads_not_noticed(&check), !noticed, "{module}: {check}");
     }
     Ok(())
 }
@@ -1450,24 +1456,19 @@ fn direct_dependency_import_through_a_module_alias_names_the_owner() -> Result<(
 
 #[test]
 fn a_local_module_shadows_only_relative_dependency_imports() -> Result<(), String> {
-    for (path, export, nested_import, expected) in [
-        ("wscore::sub::discount", "discount", None, NOT_NOTICED),
-        ("wscore::sub::discount", "discount", Some(""), NOTICED),
+    for (path, export, nested_import, noticed) in [
+        ("wscore::sub::discount", "discount", None, false),
+        ("wscore::sub::discount", "discount", Some(""), true),
         (
             "wscore::sub::discount",
             "discount",
             Some("use super::wscore;"),
-            NOT_NOTICED,
+            false,
         ),
-        ("::wscore::sub::discount", "discount", None, NOTICED),
-        ("::{wscore::sub::discount}", "discount", None, NOTICED),
-        ("wscore::{sub::discount}", "discount", None, NOT_NOTICED),
-        (
-            "::wscore::sub::discount",
-            "other as discount",
-            None,
-            NOT_NOTICED,
-        ),
+        ("::wscore::sub::discount", "discount", None, true),
+        ("::{wscore::sub::discount}", "discount", None, true),
+        ("wscore::{sub::discount}", "discount", None, false),
+        ("::wscore::sub::discount", "other as discount", None, false),
     ] {
         let core = |owner: &str| {
             format!(
@@ -1491,7 +1492,16 @@ fn a_local_module_shadows_only_relative_dependency_imports() -> Result<(), Strin
         case.changed.1 = core(WSCORE_NEW);
         let check = Repo::create(&case)?.check(&[])?;
         assert_changed_subject_at("consumer shadow", &check, case.location)?;
-        assert!(check.contains(expected), "{path} with {export}: {check}");
+        assert_eq!(
+            check.contains(NOTICED),
+            noticed,
+            "{path} with {export}: {check}"
+        );
+        assert_eq!(
+            reads_not_noticed(&check),
+            !noticed,
+            "{path} with {export}: {check}"
+        );
     }
     Ok(())
 }
