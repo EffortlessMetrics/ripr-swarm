@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: an edit to an expression no test input evaluates no longer reads `exposed`. This covers a fallback the input never needs (`d.pop("a", 3)` tested with `{"a": 5}`, `d.setdefault`, `d.get` with a parameter as the key, `next(iter(xs), 3)`, `max`/`min` with `default=`) and the element of a comprehension or generator that yields nothing (`[x * 3 for x in xs]` tested with `[]`, or a filter that rejects every element). The finding reads `weakly_exposed` and names the input that would reach the edit (#17965).

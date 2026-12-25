@@ -361,6 +361,7 @@ mod test_local_literal;
 mod type_checking_block;
 mod type_guard;
 mod uncredited_bool_boundary;
+mod unevaluated_expression;
 mod verify_interpreter;
 mod wrapped_call;
 use classify::{PythonNoBehaviorContext, classify_change_with_value_origins};
