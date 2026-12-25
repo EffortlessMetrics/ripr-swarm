@@ -554,6 +554,17 @@ fn extract_tests_expanding_suite_factories(
                 test.default_member_only_locals_in_file = member_only.clone();
             }
         }
+        // #17571: a render outside every test body (a hook, a helper, module
+        // scope) can put text on screen that no test body shows, and an
+        // enclosing scope can rebind `screen` or `render`.
+        if super::rtl_screen_query::renders_outside_test_bodies(source, &tests)
+            || super::rtl_screen_query::testing_library_names_rebound(&ret.program, source)
+            || super::rtl_screen_query::unknown_code_outside_tests(&ret.program.body)
+        {
+            for test in &mut tests {
+                test.screen_query_unsafe_in_file = true;
+            }
+        }
         let rewritten = rewritten_identifier_names(&code);
         if !rewritten.is_empty() {
             let rewritten: Shared<_> = rewritten.into();
@@ -4525,6 +4536,7 @@ pub(crate) fn test_from_statement<'s, 'a>(
         barrel_namespace_members_in_file: Default::default(),
         barrel_reached_modules_in_file: Default::default(),
         written_locals_in_file: Default::default(),
+        screen_query_unsafe_in_file: false,
         member_replacements_in_file: Default::default(),
         function_replacements_in_file: Default::default(),
         require_rebound_in_file: false,
