@@ -92,6 +92,10 @@ Like 0.10.0, they read committed changes, analyze Python with no setup, and
 analyze TypeScript or JavaScript only once a `ripr.toml` enables it; see
 [Python and npm packages](docs/QUICKSTART.md#python-and-npm-packages-prerelease).
 
+On the default branch itself these published builds have nothing to compare.
+Run `ripr check --base HEAD~1` there to check the last commit, or use a larger
+number to go further back.
+
 What to read in the output: the changed behavior, the related tests, and the
 recommended next test. No configuration file is required (except for
 TypeScript on the published builds, above). `ripr check` is
