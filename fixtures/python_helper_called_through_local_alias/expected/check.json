@@ -61,7 +61,7 @@
         {"kind":"return_value","text":"return pos + 2, \"\\n\"","line":3}
       ],
       "evidence": ["owner: parse_escape", "owner_kind: function", "test_framework: pytest (test_loads_newline)", "test_verify_command: python -m pytest tests/test_parser.py::test_loads_newline (test_loads_newline)", "related_test_relation: helper_owner_call (test_loads_newline)", "related_test_uncertain: helper_owner_call (test_loads_newline)", "helper_owner_call: loads calls parse_escape through parse_str (test_loads_newline)"],
-      "missing": ["No related Python test calls `parse_escape` directly; the related tests reach it only through helper calls (for example `test_loads_newline`), and ripr does not grade assertions through that chain (unsupported shape), so no related test is named as an observer of the changed value; add a direct pytest or unittest call to `parse_escape` with an exact-value assertion."],
+      "missing": ["No related Python test calls `parse_escape` directly; the related tests reach it only through helper calls (for example `test_loads_newline`), and ripr does not grade assertions through that chain (unsupported shape), so it cannot tell whether they notice this change; check those tests first, and add a direct pytest or unittest call to `parse_escape` with an exact-value assertion only if none does."],
       "assertion_texts": {
       },
       "activation": {
