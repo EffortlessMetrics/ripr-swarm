@@ -385,21 +385,21 @@
         "infect": {"state":"yes","confidence":"medium","summary":"Reachable tests can plausibly activate this changed behavior"},
         "propagate": {"state":"unknown","confidence":"low","summary":"Propagation is not statically obvious from syntax-first analysis"},
         "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
-        "discriminate": {"state":"yes","confidence":"medium","summary":"Strong oracle found: exact value or pattern assertion"}
+        "discriminate": {"state":"weak","confidence":"medium","summary":"Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)"}
        },
       "evidence_stages": [
         {"stage":"reach","state":"yes","confidence":"medium"},
         {"stage":"infect","state":"yes","confidence":"medium"},
         {"stage":"propagate","state":"unknown","confidence":"low"},
         {"stage":"observe","state":"yes","confidence":"medium"},
-        {"stage":"discriminate","state":"yes","confidence":"medium"}
+        {"stage":"discriminate","state":"weak","confidence":"medium"}
       ],
-      "evidence_path": ["reach yes: Related tests appear to reach enabled: enabled_agrees_where_the_name_holds_the_constant", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation unknown: Propagation is not statically obvious from syntax-first analysis", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator not established (propagation_unknown); related oracle: Strong oracle found: exact value or pattern assertion", "local flow reaches unknown sink (line 20)", "related test tests/constant_tail_change.rs:24 enabled_agrees_where_the_name_holds_the_constant uses strong exact value oracle: assert_eq!(enabled(flag), false);", "source assertion argument value false at line 26", "source function argument value flag = false at line 26"],
+      "evidence_path": ["reach yes: Related tests appear to reach enabled: enabled_agrees_where_the_name_holds_the_constant", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation unknown: Propagation is not statically obvious from syntax-first analysis", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "local flow reaches unknown sink (line 20)", "related test tests/constant_tail_change.rs:24 enabled_agrees_where_the_name_holds_the_constant uses strong exact value oracle: assert_eq!(enabled(flag), false);", "source assertion argument value false at line 26", "source function argument value flag = false at line 26"],
       "flow_sinks": [
         {"kind":"unknown","text":"unknown sink","line":20}
       ],
-      "evidence": ["A related test observes a value or effect near the changed behavior", "Propagation is not statically obvious from syntax-first analysis", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach enabled: enabled_agrees_where_the_name_holds_the_constant", "Strong oracle found: exact value or pattern assertion"],
-      "missing": ["No clear propagation path from changed behavior to an observable sink"],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "Propagation is not statically obvious from syntax-first analysis", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach enabled: enabled_agrees_where_the_name_holds_the_constant"],
+      "missing": ["No clear propagation path from changed behavior to an observable sink", "No strong discriminator was detected"],
       "assertion_texts": {
         "26": "assert_eq!(enabled(flag), false);"
       },
@@ -443,7 +443,9 @@
           "oracle_kind": "exact_value",
           "oracle": "assert_eq!(enabled(flag), false);",
           "relation_reason": "direct_owner_call",
-          "relation_confidence": "high"
+          "relation_confidence": "high",
+          "miss": "observation_unconfirmed",
+          "why": "ripr could not confirm that this assertion observes the changed behavior"
         }
       ],
       "stop_reasons": ["propagation_evidence_unknown"],
@@ -683,21 +685,21 @@
         "infect": {"state":"yes","confidence":"medium","summary":"Reachable tests can plausibly activate this changed behavior"},
         "propagate": {"state":"unknown","confidence":"low","summary":"Propagation is not statically obvious from syntax-first analysis"},
         "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
-        "discriminate": {"state":"yes","confidence":"medium","summary":"Strong oracle found: exact value or pattern assertion"}
+        "discriminate": {"state":"weak","confidence":"medium","summary":"Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)"}
        },
       "evidence_stages": [
         {"stage":"reach","state":"yes","confidence":"medium"},
         {"stage":"infect","state":"yes","confidence":"medium"},
         {"stage":"propagate","state":"unknown","confidence":"low"},
         {"stage":"observe","state":"yes","confidence":"medium"},
-        {"stage":"discriminate","state":"yes","confidence":"medium"}
+        {"stage":"discriminate","state":"weak","confidence":"medium"}
       ],
-      "evidence_path": ["reach yes: Related tests appear to reach gate: gate_agrees_on_the_early_return", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation unknown: Propagation is not statically obvious from syntax-first analysis", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator not established (propagation_unknown); related oracle: Strong oracle found: exact value or pattern assertion", "local flow reaches unknown sink (line 25)", "related test tests/constant_tail_change.rs:30 gate_agrees_on_the_early_return uses strong exact value oracle: assert_eq!(gate(flag), false);", "source assertion argument value false at line 32", "source function argument value flag = true at line 32"],
+      "evidence_path": ["reach yes: Related tests appear to reach gate: gate_agrees_on_the_early_return", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation unknown: Propagation is not statically obvious from syntax-first analysis", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "local flow reaches unknown sink (line 25)", "related test tests/constant_tail_change.rs:30 gate_agrees_on_the_early_return uses strong exact value oracle: assert_eq!(gate(flag), false);", "source assertion argument value false at line 32", "source function argument value flag = true at line 32"],
       "flow_sinks": [
         {"kind":"unknown","text":"unknown sink","line":25}
       ],
-      "evidence": ["A related test observes a value or effect near the changed behavior", "Propagation is not statically obvious from syntax-first analysis", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach gate: gate_agrees_on_the_early_return", "Strong oracle found: exact value or pattern assertion"],
-      "missing": ["No clear propagation path from changed behavior to an observable sink"],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "Propagation is not statically obvious from syntax-first analysis", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach gate: gate_agrees_on_the_early_return"],
+      "missing": ["No clear propagation path from changed behavior to an observable sink", "No strong discriminator was detected"],
       "assertion_texts": {
         "32": "assert_eq!(gate(flag), false);"
       },
@@ -741,7 +743,9 @@
           "oracle_kind": "exact_value",
           "oracle": "assert_eq!(gate(flag), false);",
           "relation_reason": "direct_owner_call",
-          "relation_confidence": "high"
+          "relation_confidence": "high",
+          "miss": "observation_unconfirmed",
+          "why": "ripr could not confirm that this assertion observes the changed behavior"
         }
       ],
       "stop_reasons": ["propagation_evidence_unknown"],
