@@ -218,12 +218,15 @@ fn pins(assertion: &str, owner: &str, expected: &Constant) -> bool {
             [(left, right), (right, left)]
                 .into_iter()
                 .any(|(actual, wanted)| {
-                    parse_expression(actual).is_some_and(|actual| calls(&actual, owner))
-                        && parse_expression(wanted)
-                            // The expectation has the constant's type, so a bare
-                            // `Default::default()` is not read here.
-                            .and_then(|wanted| constant(&wanted, ""))
-                            .is_some_and(|wanted| wanted == *expected)
+                    parse_expression(actual)
+                        .and_then(|actual| seen_through(&actual, owner, expected))
+                        .is_some_and(|seen| {
+                            parse_expression(wanted)
+                                // The expectation has the constant's type, so a bare
+                                // `Default::default()` is not read here.
+                                .and_then(|wanted| constant(&wanted, ""))
+                                .is_some_and(|wanted| wanted == *seen)
+                        })
                 })
         }
         (Some("assert"), [condition, ..]) => match parse_expression(condition) {
@@ -251,6 +254,35 @@ fn pins(assertion: &str, owner: &str, expected: &Constant) -> bool {
             _ => false,
         },
         _ => false,
+    }
+}
+
+/// What `actual` gives where a call of `owner` gives `expected`: the constant
+/// itself for the bare call, and the value inside its `Ok` or `Some` for
+/// `.unwrap()` and `.expect(<literal>)` on the call.
+fn seen_through<'a>(
+    actual: &ast::Expr,
+    owner: &str,
+    expected: &'a Constant,
+) -> Option<&'a Constant> {
+    if calls(actual, owner) {
+        return Some(expected);
+    }
+    let ast::Expr::MethodCallExpr(opened) = actual else {
+        return None;
+    };
+    let name = opened.name_ref()?;
+    let mut arguments = opened.arg_list()?.args();
+    let opens = match (name.text(), arguments.next(), arguments.next()) {
+        ("unwrap", None, None) => true,
+        ("expect", Some(ast::Expr::Literal(_)), None) => true,
+        _ => false,
+    };
+    match expected {
+        Constant::Wrapped("Ok" | "Some", inner) if opens && calls(&opened.receiver()?, owner) => {
+            Some(inner)
+        }
+        _ => None,
     }
 }
 

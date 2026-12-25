@@ -164,6 +164,44 @@ fn only_tests_that_all_expect_the_constant_agree_with_it() {
 }
 
 #[test]
+fn a_check_of_the_value_inside_the_removed_ok_or_some_agrees_with_it() {
+    let inside = |variant| Constant::Wrapped(variant, Box::new(Constant::Integer(0)));
+    let (ok, some, err) = (inside("Ok"), inside("Some"), inside("Err"));
+    for (body, expected, agrees) in [
+        ("assert_eq!(total(&[]).unwrap(), 0);", &ok, true),
+        ("assert_eq!(total(&[]).expect(\"ok\"), 0);", &ok, true),
+        ("assert_eq!(0, crate::total(&[]).unwrap());", &some, true),
+        ("assert_eq!(total(&[]), Ok(0));", &ok, true),
+        // Another value, or a second call that expects one.
+        ("assert_eq!(total(&[4]).unwrap(), 4);", &ok, false),
+        (
+            "assert_eq!(total(&[]).unwrap(), 0); assert_eq!(total(&[4]).unwrap(), 4);",
+            &ok,
+            false,
+        ),
+        // The value is compared whole, or opened another way.
+        ("assert_eq!(total(&[]), 0);", &ok, false),
+        ("assert_eq!(total(&[]).unwrap(), Ok(0));", &ok, false),
+        ("assert_eq!(total(&[]).unwrap_or(0), 0);", &ok, false),
+        ("assert_eq!(total(&[]).unwrap(), 0);", &err, false),
+        (
+            "assert_eq!(total(&[]).unwrap(), 0);",
+            &Constant::Integer(0),
+            false,
+        ),
+        // The message runs code of its own.
+        ("assert_eq!(total(&[]).expect(note()), 0);", &ok, false),
+    ] {
+        let source = format!("#[test]\nfn t() {{ {body} }}\n");
+        assert_eq!(
+            example(&source, expected, false).is_some(),
+            agrees,
+            "{body}"
+        );
+    }
+}
+
+#[test]
 fn a_test_that_may_run_the_owner_unseen_keeps_the_credit() {
     let zero = Constant::Integer(0);
     let tests = "#[test]\nfn t() { assert_eq!(total(&[]), 0); }\n#[test]\nfn u() { assert_eq!(caller(), 7); }\n";

@@ -5961,6 +5961,9 @@ check names the old constant, and its next step asks for an input whose result
 differs. A constant is an integer, `bool` or string literal, `None`, an empty
 `Vec` or `String` constructor, `Default::default()` where the declared return
 type has one of those as its default, or `Some`, `Ok` or `Err` around one.
+Where it is `Some` or `Ok` around one, `.unwrap()` or `.expect("..")` on the
+owner's call expects the value inside: `assert_eq!(total(&[]).unwrap(), 0)`
+agrees with a removed `Ok(0)`.
 
 The reading only downgrades, and it is off when:
 
