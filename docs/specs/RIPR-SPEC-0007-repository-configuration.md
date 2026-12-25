@@ -865,9 +865,11 @@ languages,
 when ripr doctor runs with the human screen,
 then the detected-languages line says where the scan looked and names the
 languages the loaded ripr.toml enables, instead of "none detected" (#15195);
-and with no loaded ripr.toml the line still says "none detected";
+and with no ripr.toml the line and the JSON list rust when the cargo_toml
+check credits a crate below the root, and the line says "none detected" when
+nothing is credited (#21034);
 and any detected language keeps the ordinary detected-languages line;
-and the marker scan and doctor JSON output are unchanged.
+and the marker scan is unchanged.
 ```
 
 ### Literal artifact-root rule excludes no source sibling
