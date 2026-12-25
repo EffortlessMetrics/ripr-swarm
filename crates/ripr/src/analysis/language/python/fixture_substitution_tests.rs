@@ -180,6 +180,15 @@ fn an_attribute_store_the_owner_may_reach_keeps_the_limit() -> Result<(), String
             KIND,
             "try:\n    import utils\n\n    utils.kind = str\nexcept ImportError:\n    pass\n",
         ),
+        (KIND, "import utils\n\nfor utils.kind in [str]:\n    pass\n"),
+        (
+            KIND,
+            "import contextlib\nimport sqlite3\nimport utils\n\nsqlite3.connect = None\nwith contextlib.nullcontext(str) as utils.kind:\n    pass\n",
+        ),
+        (
+            KIND,
+            "import sqlite3\nimport utils\n\nsqlite3.connect = None\nfor x, utils.kind in [(1, str)]:\n    pass\n",
+        ),
         // What imports, runs or reports the test.
         (KIND, "import sys\n\nsys.meta_path = []\n"),
         (KIND, "import builtins\n\nbuiltins.__import__ = None\n"),

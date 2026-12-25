@@ -13,7 +13,7 @@
 //! a workspace module, of a class it defines, or of a listed library module.
 //!
 //! Every assigned `Imported.attr` is read, alone, in a tuple, in a chain or
-//! annotated, also when the code imports the name itself (#21099). Every store is
+//! annotated, as the target of a `for` or a `with`, also when the code imports the name itself (#21099). Every store is
 //! blanked from the text and the caller's own substitution test runs on the
 //! rest, so a form this read does not know keeps the limit.
 
@@ -22,7 +22,7 @@ use super::module_constants::visit_statements;
 use super::owners_tests::collect_imports_from_statements;
 use super::related_tests::owner_module_paths;
 use super::{PythonImport, PythonOwner, PythonTest};
-use rustpython_parser::ast::{Expr, Ranged, Stmt};
+use rustpython_parser::ast::{Expr, Ranged, Stmt, WithItem};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -82,6 +82,14 @@ pub(super) fn with_own_imports<'a>(
     Cow::Owned(own)
 }
 
+/// What the `as` parts of a `with` statement assign.
+fn with_targets(items: &[WithItem]) -> Vec<&Expr> {
+    items
+        .iter()
+        .filter_map(|item| item.optional_vars.as_deref())
+        .collect()
+}
+
 /// The attribute stores among `statements`, and `text` with their targets
 /// blanked when there are any. `text` starts at the byte `base` of `source`.
 pub(super) fn without_attribute_stores(
@@ -137,6 +145,11 @@ pub(super) fn without_attribute_stores(
         let mut targets: Vec<&Expr> = match stmt {
             Stmt::Assign(assign) => assign.targets.iter().collect(),
             Stmt::AnnAssign(assign) if assign.value.is_some() => vec![&assign.target],
+            Stmt::AugAssign(assign) => vec![&assign.target],
+            Stmt::For(each) => vec![&each.target],
+            Stmt::AsyncFor(each) => vec![&each.target],
+            Stmt::With(with) => with_targets(&with.items),
+            Stmt::AsyncWith(with) => with_targets(&with.items),
             _ => return,
         };
         while let Some(target) = targets.pop() {
