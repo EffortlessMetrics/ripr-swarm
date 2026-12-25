@@ -1,0 +1,1363 @@
+//! What an asserted name is bound to (#20322, #20323).
+//!
+//! Two exact assertions name the changed function's result and still pass
+//! on both versions:
+//!
+//! - the expected side is the same owner call as the actual side, held in a
+//!   local, a module constant, a hook variable or a one-line helper
+//!   (`const first = fee(1); expect(fee(1)).toBe(first)`), so both sides
+//!   move with the edit;
+//! - the asserted name is a nearer declaration of the name that held the
+//!   result (`const v = tax(10); for (const v of [2]) { expect(v).toBe(2) }`),
+//!   so the assertion reads a value the test wrote.
+//!
+//! The reader parses the whole test file, records every binding with the
+//! scope it is visible in, and resolves the two sides of an assertion
+//! through single, never rewritten bindings. An assertion is read weak only
+//! when it recognises everything on the way. Any other expression keeps the
+//! reading it had: a relation between two different calls (`fee(2)` against
+//! `fee(1) + 1`), a value the test changes or hands to another call, and an
+//! owner that reads anything besides its arguments. Two equal calls of such
+//! an owner can return different values, so comparing them is a real check
+//! (a cache, a counter, a clock).
+
+use super::*;
+use oxc_ast::ast::{
+    Argument, ArrayExpressionElement, AssignmentExpression, AssignmentTarget, CallExpression,
+    CatchParameter, Class, ForInStatement, ForOfStatement, ForStatementLeft, FormalParameters,
+    ImportDeclaration, ImportDeclarationSpecifier, UnaryExpression, UpdateExpression,
+    VariableDeclaration, VariableDeclarationKind,
+};
+use oxc_ast_visit::{Visit, walk};
+use oxc_syntax::scope::{ScopeFlags, ScopeId};
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+/// An expression of the test file, reduced to what this reader follows.
+#[derive(Clone, Debug)]
+enum Read {
+    /// A primitive literal, as canonical text.
+    Literal(String),
+    /// A name and the scope it is read in.
+    Name(String, usize),
+    /// An operator or template with its operands.
+    Built(String, Vec<Read>),
+    Array(Vec<Read>),
+    Object(Vec<(String, Read)>),
+    Member(Box<Read>, String),
+    Call(Box<Read>, Vec<Read>),
+    /// An expression-bodied function of plain parameters.
+    Function(Vec<String>, Box<Read>),
+    Opaque,
+}
+
+#[derive(Clone, Debug)]
+enum Origin {
+    /// `const x = value`, or a loop variable's `x` in `for (x of [value])`.
+    Value(Read),
+    /// One element of the list a `for..of` head walks, or a destructured
+    /// part of the value.
+    PartOf(Read),
+    /// `let x;`
+    Unset,
+    Import,
+    /// The parameter at this position of an `it.each(rows)` callback.
+    Row(Read, usize),
+    Other,
+}
+
+struct Binding {
+    origin: Origin,
+    /// Whether another statement may declare the name in the same scope.
+    repeated: bool,
+}
+
+/// One comparison: its two sides, as written.
+#[derive(Clone)]
+struct Compared {
+    observed: Read,
+    expected: Option<Read>,
+}
+
+#[derive(Default)]
+struct FileBindings {
+    parents: Vec<Option<usize>>,
+    bindings: HashMap<(usize, String), Binding>,
+    /// Assignments to a plain name: the scope of the write, the value, and
+    /// whether it replaces the whole value.
+    writes: Vec<(String, usize, Read, bool)>,
+    /// Names whose value the test may change in place or hands on.
+    touched: Vec<(String, usize)>,
+    /// A destructuring write or a loop over an existing name: any name may
+    /// be its target.
+    unknown_writes: bool,
+    /// Keyed by the start offset of the actual argument.
+    comparisons: HashMap<u32, Compared>,
+}
+
+const DEPTH_LIMIT: usize = 24;
+/// Marks an owner call in canonical text; no source text holds it.
+const OWNER_MARK: char = '\u{1}';
+
+impl FileBindings {
+    /// The binding `name` reads in `scope`, with the scope that declares it.
+    fn resolve(&self, name: &str, scope: usize) -> Option<(usize, &Binding)> {
+        let mut at = Some(scope);
+        while let Some(scope) = at {
+            if let Some(binding) = self.bindings.get(&(scope, name.to_string())) {
+                return Some((scope, binding));
+            }
+            at = self.parents.get(scope).copied().flatten();
+        }
+        None
+    }
+
+    fn writes_of(&self, name: &str, declared_in: usize) -> Vec<&(String, usize, Read, bool)> {
+        self.writes
+            .iter()
+            .filter(|(written, scope, ..)| {
+                written == name
+                    && self
+                        .resolve(written, *scope)
+                        .is_some_and(|(at, _)| at == declared_in)
+            })
+            .collect()
+    }
+
+    fn is_touched(&self, name: &str, declared_in: usize) -> bool {
+        self.touched.iter().any(|(touched, scope)| {
+            touched == name
+                && self
+                    .resolve(touched, *scope)
+                    .is_some_and(|(at, _)| at == declared_in)
+        })
+    }
+
+    /// The one value a name holds wherever it is read, or `None`.
+    fn single_value(&self, name: &str, scope: usize) -> Option<&Read> {
+        let (declared_in, binding) = self.resolve(name, scope)?;
+        // Handing a primitive to a call cannot change it.
+        let changeable = !matches!(binding.origin, Origin::Value(Read::Literal(_)));
+        if binding.repeated
+            || self.unknown_writes
+            || (changeable && self.is_touched(name, declared_in))
+        {
+            return None;
+        }
+        let writes = self.writes_of(name, declared_in);
+        match (&binding.origin, writes.as_slice()) {
+            (Origin::Value(value), []) => Some(value),
+            // `let want; beforeEach(() => { want = fee(1); })`
+            (Origin::Unset, [(_, _, value, true)]) => Some(value),
+            _ => None,
+        }
+    }
+}
+
+/// How a test file spells a call of the changed function.
+struct OwnerNames {
+    names: Vec<String>,
+    receivers: Vec<String>,
+}
+
+struct Canonical<'f> {
+    file: &'f FileBindings,
+    owner: &'f OwnerNames,
+}
+
+type Bound = Vec<(String, String)>;
+
+impl Canonical<'_> {
+    /// Text that is equal for two expressions only when both read the same
+    /// values; `None` for anything this reader does not follow.
+    fn text(&self, read: &Read, bound: &Bound, depth: usize) -> Option<String> {
+        if depth > DEPTH_LIMIT {
+            return None;
+        }
+        let next = depth + 1;
+        let list = |items: &[Read]| -> Option<String> {
+            let mut parts = Vec::with_capacity(items.len());
+            for item in items {
+                parts.push(self.text(item, bound, next)?);
+            }
+            Some(parts.join(","))
+        };
+        match read {
+            Read::Literal(text) => Some(text.clone()),
+            Read::Name(name, scope) => {
+                if let Some((_, value)) = bound.iter().rev().find(|(bound, _)| bound == name) {
+                    return Some(value.clone());
+                }
+                if let Some((_, binding)) = self.file.resolve(name, *scope)
+                    && let Origin::Row(rows, position) = &binding.origin
+                {
+                    return self.row_value(name, *scope, rows, *position, next);
+                }
+                self.text(self.file.single_value(name, *scope)?, &Vec::new(), next)
+            }
+            Read::Built(operator, operands) => Some(format!("({operator} {})", list(operands)?)),
+            Read::Array(items) => Some(format!("[{}]", list(items)?)),
+            Read::Object(properties) => {
+                let mut parts = Vec::with_capacity(properties.len());
+                for (key, value) in properties {
+                    parts.push(format!("{key:?}:{}", self.text(value, bound, next)?));
+                }
+                Some(format!("{{{}}}", parts.join(",")))
+            }
+            Read::Member(object, property) => {
+                Some(format!("{}.{property}", self.text(object, bound, next)?))
+            }
+            Read::Call(callee, arguments) => {
+                if self.is_owner(callee, bound) {
+                    return Some(format!("{OWNER_MARK}({})", list(arguments)?));
+                }
+                // `[1, 2].map((x) => fee(x))`, one element per literal item.
+                if let Read::Member(object, method) = callee.as_ref()
+                    && method == "map"
+                    && let [mapper] = arguments.as_slice()
+                    && let Some(Read::Array(items)) = self.followed(object, bound)
+                    && let Some(Read::Function(params, body)) = self.followed(mapper, bound)
+                    && let [param] = params.as_slice()
+                {
+                    let mut parts = Vec::with_capacity(items.len());
+                    for item in &items {
+                        let mut inner = bound.clone();
+                        inner.push((param.clone(), self.text(item, bound, next)?));
+                        parts.push(self.text(&body, &inner, next)?);
+                    }
+                    return Some(format!("[{}]", parts.join(",")));
+                }
+                // A one-line helper the test file wrote.
+                let Some(Read::Function(params, body)) = self.followed(callee, bound) else {
+                    return None;
+                };
+                if params.len() != arguments.len() {
+                    return None;
+                }
+                let mut inner = Vec::with_capacity(params.len());
+                for (param, argument) in params.iter().zip(arguments) {
+                    inner.push((param.clone(), self.text(argument, bound, next)?));
+                }
+                self.text(&body, &inner, next)
+            }
+            Read::Function(..) | Read::Opaque => None,
+        }
+    }
+
+    /// `read`, through names, down to the expression it stands for.
+    fn followed(&self, read: &Read, bound: &Bound) -> Option<Read> {
+        let mut read = read.clone();
+        for _ in 0..DEPTH_LIMIT {
+            let Read::Name(name, scope) = &read else {
+                return Some(read);
+            };
+            if bound.iter().any(|(bound, _)| bound == name) {
+                return None;
+            }
+            read = self.file.single_value(name, *scope)?.clone();
+        }
+        None
+    }
+
+    fn is_owner(&self, callee: &Read, bound: &Bound) -> bool {
+        let imported = |name: &str, scope: usize| {
+            !bound.iter().any(|(bound, _)| bound == name)
+                && self.file.resolve(name, scope).is_some_and(|(at, binding)| {
+                    matches!(binding.origin, Origin::Import)
+                        && !binding.repeated
+                        && self.file.writes_of(name, at).is_empty()
+                })
+        };
+        match callee {
+            Read::Name(name, scope) => {
+                self.owner.names.iter().any(|owner| owner == name) && imported(name, *scope)
+            }
+            Read::Member(object, property) => {
+                matches!(object.as_ref(), Read::Name(receiver, scope)
+                    if self.owner.receivers.iter().any(|known| known == receiver)
+                        && imported(receiver, *scope))
+                    && self.owner.names.iter().any(|owner| owner == property)
+            }
+            _ => false,
+        }
+    }
+
+    /// The value one callback parameter has in every row of
+    /// `[..].map((x) => [x, fee(x)])`, written for an unnamed row.
+    fn row_value(
+        &self,
+        name: &str,
+        scope: usize,
+        rows: &Read,
+        position: usize,
+        depth: usize,
+    ) -> Option<String> {
+        let (declared_in, _) = self.file.resolve(name, scope)?;
+        if self.file.unknown_writes || !self.file.writes_of(name, declared_in).is_empty() {
+            return None;
+        }
+        let Read::Call(callee, arguments) = self.followed(rows, &Vec::new())? else {
+            return None;
+        };
+        let (Read::Member(list, method), [mapper]) = (callee.as_ref(), arguments.as_slice()) else {
+            return None;
+        };
+        let Read::Array(items) = self.followed(list, &Vec::new())? else {
+            return None;
+        };
+        // A row of primitives: two owner calls cannot share an object.
+        if method != "map" || !items.iter().all(|item| matches!(item, Read::Literal(_))) {
+            return None;
+        }
+        let Read::Function(params, body) = self.followed(mapper, &Vec::new())? else {
+            return None;
+        };
+        let ([param], Read::Array(columns)) = (params.as_slice(), body.as_ref()) else {
+            return None;
+        };
+        let column = columns.get(position)?;
+        // The row's own primitive can be handed to a call unchanged.
+        let primitive = matches!(column, Read::Name(name, _) if name == param);
+        if !primitive && self.file.is_touched(name, declared_in) {
+            return None;
+        }
+        let row = vec![(param.clone(), "row".to_string())];
+        self.text(column, &row, depth)
+    }
+}
+
+impl FileBindings {
+    /// Whether `read` is a value the test file wrote with literals alone, so
+    /// no version of the changed function moves it.
+    fn is_written_by_test(&self, read: &Read, depth: usize) -> bool {
+        if depth > DEPTH_LIMIT {
+            return false;
+        }
+        let all = |items: &[Read]| {
+            items
+                .iter()
+                .all(|item| self.is_written_by_test(item, depth + 1))
+        };
+        match read {
+            Read::Literal(_) => true,
+            Read::Name(name, scope) => {
+                let Some((declared_in, binding)) = self.resolve(name, *scope) else {
+                    return false;
+                };
+                let (Origin::Value(value) | Origin::PartOf(value)) = &binding.origin else {
+                    return false;
+                };
+                !binding.repeated
+                    && !self.unknown_writes
+                    && !self.is_touched(name, declared_in)
+                    && self.is_written_by_test(value, depth + 1)
+                    && self
+                        .writes_of(name, declared_in)
+                        .iter()
+                        .all(|(_, _, value, _)| self.is_written_by_test(value, depth + 1))
+            }
+            Read::Built(_, operands) => all(operands),
+            Read::Array(items) => all(items),
+            Read::Object(properties) => properties
+                .iter()
+                .all(|(_, value)| self.is_written_by_test(value, depth + 1)),
+            Read::Member(object, _) => self.is_written_by_test(object, depth + 1),
+            Read::Call(..) | Read::Function(..) | Read::Opaque => false,
+        }
+    }
+}
+
+struct Collector {
+    file: FileBindings,
+    /// The open scopes, each with whether a `var` stops there.
+    open: Vec<(usize, bool)>,
+    /// The list the next loop head walks.
+    loop_source: Option<Read>,
+    /// The rows the next callback's parameters read.
+    rows: Option<Read>,
+}
+
+impl Collector {
+    fn new() -> Self {
+        Self {
+            file: FileBindings::default(),
+            open: Vec::new(),
+            loop_source: None,
+            rows: None,
+        }
+    }
+
+    fn scope(&self) -> usize {
+        self.open.last().map_or(0, |(scope, _)| *scope)
+    }
+
+    fn bind(&mut self, name: &str, scope: usize, origin: Origin) {
+        match self.file.bindings.entry((scope, name.to_string())) {
+            std::collections::hash_map::Entry::Occupied(mut entry) => {
+                entry.get_mut().repeated = true;
+            }
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert(Binding {
+                    origin,
+                    repeated: false,
+                });
+            }
+        }
+    }
+
+    fn bind_pattern(&mut self, pattern: &BindingPattern<'_>, scope: usize, origin: Origin) {
+        let BindingPattern::BindingIdentifier(identifier) = pattern else {
+            let part = match origin {
+                Origin::Value(value) | Origin::PartOf(value) => Origin::PartOf(value),
+                _ => Origin::Other,
+            };
+            // A default inside the pattern is another source of the value.
+            let mut names = Vec::new();
+            let plain = plain_pattern_names(pattern, &mut names);
+            for name in names {
+                let origin = if plain { part.clone() } else { Origin::Other };
+                self.bind(&name, scope, origin);
+            }
+            return;
+        };
+        self.bind(identifier.name.as_str(), scope, origin);
+    }
+
+    fn read(&self, expression: &Expression<'_>) -> Read {
+        read_expression(expression, self.scope(), 0)
+    }
+
+    /// Records the root name of a member chain as changed or handed on.
+    fn touch(&mut self, expression: &Expression<'_>) {
+        if let Some(name) = chain_root(expression) {
+            let scope = self.scope();
+            self.file.touched.push((name, scope));
+        }
+    }
+
+    fn touch_handed_over(&mut self, read: &Read) {
+        match read {
+            Read::Name(name, scope) => self.file.touched.push((name.clone(), *scope)),
+            Read::Array(items) => {
+                for item in items {
+                    self.touch_handed_over(item);
+                }
+            }
+            Read::Object(properties) => {
+                for (_, value) in properties {
+                    self.touch_handed_over(value);
+                }
+            }
+            Read::Member(object, _) => self.touch_handed_over(object),
+            _ => {}
+        }
+    }
+
+    fn compare(&mut self, observed: &Expression<'_>, expected: &Expression<'_>) {
+        let compared = Compared {
+            observed: self.read(observed),
+            expected: Some(self.read(expected)),
+        };
+        self.file
+            .comparisons
+            .entry(observed.span().start)
+            .or_insert(compared);
+    }
+}
+
+/// The names `pattern` declares; `false` when it holds a default or a rest.
+fn plain_pattern_names(pattern: &BindingPattern<'_>, out: &mut Vec<String>) -> bool {
+    match pattern {
+        BindingPattern::BindingIdentifier(identifier) => {
+            out.push(identifier.name.to_string());
+            true
+        }
+        BindingPattern::ArrayPattern(array) => {
+            let mut plain = array.rest.is_none();
+            if let Some(rest) = &array.rest {
+                plain_pattern_names(&rest.argument, out);
+            }
+            for element in array.elements.iter().flatten() {
+                plain &= plain_pattern_names(element, out);
+            }
+            plain
+        }
+        BindingPattern::ObjectPattern(object) => {
+            let mut plain = object.rest.is_none();
+            if let Some(rest) = &object.rest {
+                plain_pattern_names(&rest.argument, out);
+            }
+            for property in &object.properties {
+                plain &= plain_pattern_names(&property.value, out);
+            }
+            plain
+        }
+        BindingPattern::AssignmentPattern(assignment) => {
+            plain_pattern_names(&assignment.left, out);
+            false
+        }
+    }
+}
+
+fn unwrapped<'e, 'a>(mut expression: &'e Expression<'a>) -> &'e Expression<'a> {
+    loop {
+        expression = match expression {
+            Expression::ParenthesizedExpression(inner) => &inner.expression,
+            Expression::TSAsExpression(inner) => &inner.expression,
+            Expression::TSSatisfiesExpression(inner) => &inner.expression,
+            Expression::TSNonNullExpression(inner) => &inner.expression,
+            Expression::TSTypeAssertion(inner) => &inner.expression,
+            other => return other,
+        };
+    }
+}
+
+fn chain_root(expression: &Expression<'_>) -> Option<String> {
+    let mut expression = unwrapped(expression);
+    loop {
+        expression = match expression {
+            Expression::StaticMemberExpression(member) => unwrapped(&member.object),
+            Expression::ComputedMemberExpression(member) => unwrapped(&member.object),
+            Expression::PrivateFieldExpression(member) => unwrapped(&member.object),
+            Expression::Identifier(identifier) => return Some(identifier.name.to_string()),
+            _ => return None,
+        };
+    }
+}
+
+fn read_expression(expression: &Expression<'_>, scope: usize, depth: usize) -> Read {
+    if depth > DEPTH_LIMIT {
+        return Read::Opaque;
+    }
+    let read = |inner: &Expression<'_>| read_expression(inner, scope, depth + 1);
+    match unwrapped(expression) {
+        Expression::NumericLiteral(number) => Read::Literal(number.value.to_string()),
+        Expression::StringLiteral(text) => Read::Literal(format!("{:?}", text.value.as_str())),
+        Expression::BooleanLiteral(flag) => Read::Literal(flag.value.to_string()),
+        Expression::NullLiteral(_) => Read::Literal("null".to_string()),
+        Expression::BigIntLiteral(number) => Read::Literal(format!("{}n", number.value)),
+        Expression::Identifier(identifier) => match identifier.name.as_str() {
+            name @ ("undefined" | "NaN" | "Infinity") => Read::Literal(name.to_string()),
+            name => Read::Name(name.to_string(), scope),
+        },
+        Expression::AwaitExpression(inner) => read(&inner.argument),
+        Expression::UnaryExpression(unary) => match unary.operator {
+            oxc_syntax::operator::UnaryOperator::Delete
+            | oxc_syntax::operator::UnaryOperator::Void => Read::Opaque,
+            operator => Read::Built(operator.as_str().to_string(), vec![read(&unary.argument)]),
+        },
+        Expression::BinaryExpression(binary) => Read::Built(
+            binary.operator.as_str().to_string(),
+            vec![read(&binary.left), read(&binary.right)],
+        ),
+        Expression::LogicalExpression(logical) => Read::Built(
+            logical.operator.as_str().to_string(),
+            vec![read(&logical.left), read(&logical.right)],
+        ),
+        Expression::ConditionalExpression(conditional) => Read::Built(
+            "?:".to_string(),
+            vec![
+                read(&conditional.test),
+                read(&conditional.consequent),
+                read(&conditional.alternate),
+            ],
+        ),
+        Expression::TemplateLiteral(template) => Read::Built(
+            format!(
+                "{:?}",
+                template
+                    .quasis
+                    .iter()
+                    .map(|part| part.value.raw.as_str())
+                    .collect::<Vec<_>>()
+            ),
+            template.expressions.iter().map(read).collect(),
+        ),
+        Expression::ArrayExpression(array) => {
+            let mut items = Vec::with_capacity(array.elements.len());
+            for element in &array.elements {
+                match element {
+                    ArrayExpressionElement::SpreadElement(_)
+                    | ArrayExpressionElement::Elision(_) => return Read::Opaque,
+                    other => match other.as_expression() {
+                        Some(item) => items.push(read(item)),
+                        None => return Read::Opaque,
+                    },
+                }
+            }
+            Read::Array(items)
+        }
+        Expression::ObjectExpression(object) => {
+            let mut properties = Vec::with_capacity(object.properties.len());
+            for property in &object.properties {
+                let ObjectPropertyKind::ObjectProperty(property) = property else {
+                    return Read::Opaque;
+                };
+                if property.computed
+                    || property.method
+                    || property.kind != oxc_ast::ast::PropertyKind::Init
+                {
+                    return Read::Opaque;
+                }
+                let key = match &property.key {
+                    PropertyKey::StaticIdentifier(name) => name.name.to_string(),
+                    PropertyKey::StringLiteral(name) => name.value.to_string(),
+                    _ => return Read::Opaque,
+                };
+                properties.push((key, read(&property.value)));
+            }
+            Read::Object(properties)
+        }
+        Expression::StaticMemberExpression(member) if !member.optional => Read::Member(
+            Box::new(read(&member.object)),
+            member.property.name.to_string(),
+        ),
+        Expression::CallExpression(call) if !call.optional => {
+            let mut arguments = Vec::with_capacity(call.arguments.len());
+            for argument in &call.arguments {
+                match argument.as_expression() {
+                    Some(argument) => arguments.push(read(argument)),
+                    None => return Read::Opaque,
+                }
+            }
+            Read::Call(Box::new(read(&call.callee)), arguments)
+        }
+        Expression::ArrowFunctionExpression(arrow) => {
+            match (parameter_names(&arrow.params), arrow.get_expression()) {
+                (Some(params), Some(body)) => Read::Function(params, Box::new(read(body))),
+                _ => Read::Opaque,
+            }
+        }
+        _ => Read::Opaque,
+    }
+}
+
+/// The names of a parameter list of plain identifiers.
+fn parameter_names(params: &FormalParameters<'_>) -> Option<Vec<String>> {
+    if params.rest.is_some() {
+        return None;
+    }
+    params
+        .items
+        .iter()
+        .map(|param| match &param.pattern {
+            BindingPattern::BindingIdentifier(identifier) if param.initializer.is_none() => {
+                Some(identifier.name.to_string())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The one-line body of `function expected(x) { return fee(x); }`.
+fn returned_only(function: &oxc_ast::ast::Function<'_>, scope: usize) -> Read {
+    let Some(body) = &function.body else {
+        return Read::Opaque;
+    };
+    match (
+        parameter_names(&function.params),
+        body.statements.as_slice(),
+    ) {
+        (Some(params), [Statement::ReturnStatement(statement)])
+            if !function.generator && statement.argument.is_some() =>
+        {
+            statement
+                .argument
+                .as_ref()
+                .map_or(Read::Opaque, |argument| {
+                    Read::Function(params, Box::new(read_expression(argument, scope, 0)))
+                })
+        }
+        _ => Read::Opaque,
+    }
+}
+
+/// The `expect(actual)` call at the root of a matcher chain without `.not`.
+fn expect_call<'e, 'a>(callee: &'e Expression<'a>) -> Option<&'e CallExpression<'a>> {
+    let mut expression = callee;
+    loop {
+        match unwrapped(expression) {
+            Expression::StaticMemberExpression(member) if member.property.name != "not" => {
+                expression = &member.object;
+            }
+            Expression::CallExpression(call) => return Some(call),
+            _ => return None,
+        }
+    }
+}
+
+/// Roots of the calls that only compare or report what they are given.
+fn is_assertion_root(callee: &Expression<'_>) -> bool {
+    let root = match expect_call(callee) {
+        Some(call) => chain_root(&call.callee),
+        None => chain_root(callee),
+    };
+    root.is_some_and(|root| matches!(root.as_str(), "expect" | "assert" | "t" | "console"))
+}
+
+impl<'a> Visit<'a> for Collector {
+    fn enter_scope(&mut self, flags: ScopeFlags, _scope_id: &Cell<Option<ScopeId>>) {
+        let parent = self.open.last().map(|(scope, _)| *scope);
+        self.file.parents.push(parent);
+        let stops_var = flags.intersects(
+            ScopeFlags::Top
+                | ScopeFlags::Function
+                | ScopeFlags::Arrow
+                | ScopeFlags::ClassStaticBlock,
+        );
+        self.open.push((self.file.parents.len() - 1, stops_var));
+    }
+
+    fn leave_scope(&mut self) {
+        self.open.pop();
+    }
+
+    fn visit_import_declaration(&mut self, declaration: &ImportDeclaration<'a>) {
+        let scope = self.scope();
+        for specifier in declaration.specifiers.iter().flatten() {
+            let local = match specifier {
+                ImportDeclarationSpecifier::ImportSpecifier(specifier) => &specifier.local,
+                ImportDeclarationSpecifier::ImportDefaultSpecifier(specifier) => &specifier.local,
+                ImportDeclarationSpecifier::ImportNamespaceSpecifier(specifier) => &specifier.local,
+            };
+            self.bind(local.name.as_str(), scope, Origin::Import);
+        }
+    }
+
+    fn visit_variable_declaration(&mut self, declaration: &VariableDeclaration<'a>) {
+        let source = self.loop_source.take();
+        let scope = if declaration.kind == VariableDeclarationKind::Var {
+            self.open
+                .iter()
+                .rev()
+                .find(|(_, stops)| *stops)
+                .map_or(0, |(scope, _)| *scope)
+        } else {
+            self.scope()
+        };
+        for declarator in &declaration.declarations {
+            let origin = match (&declarator.init, &source) {
+                (Some(init), _) if is_require_call(init) => Origin::Import,
+                (Some(init), _) => Origin::Value(self.read(init)),
+                (None, Some(source)) => Origin::PartOf(source.clone()),
+                (None, None) => Origin::Unset,
+            };
+            if matches!(origin, Origin::Import) {
+                let mut names = Vec::new();
+                plain_pattern_names(&declarator.id, &mut names);
+                for name in names {
+                    self.bind(&name, scope, Origin::Import);
+                }
+            } else {
+                self.bind_pattern(&declarator.id, scope, origin);
+            }
+        }
+        walk::walk_variable_declaration(self, declaration);
+    }
+
+    fn visit_for_of_statement(&mut self, statement: &ForOfStatement<'a>) {
+        if matches!(statement.left, ForStatementLeft::VariableDeclaration(_)) {
+            self.loop_source = Some(self.read(&statement.right));
+        } else {
+            self.file.unknown_writes = true;
+        }
+        walk::walk_for_of_statement(self, statement);
+    }
+
+    fn visit_for_in_statement(&mut self, statement: &ForInStatement<'a>) {
+        if matches!(statement.left, ForStatementLeft::VariableDeclaration(_)) {
+            self.loop_source = Some(Read::Opaque);
+        } else {
+            self.file.unknown_writes = true;
+        }
+        walk::walk_for_in_statement(self, statement);
+    }
+
+    fn visit_catch_parameter(&mut self, parameter: &CatchParameter<'a>) {
+        let scope = self.scope();
+        self.bind_pattern(&parameter.pattern, scope, Origin::Other);
+        walk::walk_catch_parameter(self, parameter);
+    }
+
+    fn visit_function(&mut self, function: &oxc_ast::ast::Function<'a>, flags: ScopeFlags) {
+        if let Some(id) = &function.id
+            && function.is_declaration()
+        {
+            let scope = self.scope();
+            let body = returned_only(function, scope);
+            self.bind(id.name.as_str(), scope, Origin::Value(body));
+        }
+        walk::walk_function(self, function, flags);
+    }
+
+    fn visit_class(&mut self, class: &Class<'a>) {
+        if let Some(id) = &class.id {
+            let scope = self.scope();
+            self.bind(id.name.as_str(), scope, Origin::Other);
+        }
+        walk::walk_class(self, class);
+    }
+
+    fn visit_formal_parameters(&mut self, params: &FormalParameters<'a>) {
+        let rows = self.rows.take();
+        let scope = self.scope();
+        for (position, param) in params.items.iter().enumerate() {
+            let origin = match &rows {
+                Some(rows) if param.initializer.is_none() => Origin::Row(rows.clone(), position),
+                _ => Origin::Other,
+            };
+            self.bind_pattern(&param.pattern, scope, origin);
+        }
+        if let Some(rest) = &params.rest {
+            self.bind_pattern(&rest.rest.argument, scope, Origin::Other);
+        }
+        walk::walk_formal_parameters(self, params);
+    }
+
+    fn visit_assignment_expression(&mut self, assignment: &AssignmentExpression<'a>) {
+        let scope = self.scope();
+        let replaces = assignment.operator == oxc_syntax::operator::AssignmentOperator::Assign;
+        match &assignment.left {
+            AssignmentTarget::AssignmentTargetIdentifier(target) => {
+                let value = self.read(&assignment.right);
+                self.file
+                    .writes
+                    .push((target.name.to_string(), scope, value, replaces));
+            }
+            target => match target.as_member_expression() {
+                Some(member) => self.touch(member.object()),
+                None => self.file.unknown_writes = true,
+            },
+        }
+        walk::walk_assignment_expression(self, assignment);
+    }
+
+    fn visit_update_expression(&mut self, update: &UpdateExpression<'a>) {
+        let scope = self.scope();
+        match &update.argument {
+            oxc_ast::ast::SimpleAssignmentTarget::AssignmentTargetIdentifier(target) => {
+                let step = Read::Literal("1".to_string());
+                self.file
+                    .writes
+                    .push((target.name.to_string(), scope, step, false));
+            }
+            target => match target.as_member_expression() {
+                Some(member) => self.touch(member.object()),
+                None => self.file.unknown_writes = true,
+            },
+        }
+        walk::walk_update_expression(self, update);
+    }
+
+    fn visit_unary_expression(&mut self, unary: &UnaryExpression<'a>) {
+        if unary.operator == oxc_syntax::operator::UnaryOperator::Delete {
+            self.touch(&unary.argument);
+        }
+        walk::walk_unary_expression(self, unary);
+    }
+
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        // `expect(actual).toBe(expected)`, then `assert.equal(actual, expected)`.
+        if let Some(expect) = expect_call(&call.callee) {
+            if let (Some(observed), Some(expected)) = (
+                expect.arguments.first().and_then(Argument::as_expression),
+                call.arguments.first().and_then(Argument::as_expression),
+            ) {
+                self.compare(observed, expected);
+            }
+        } else if let [first, second, ..] = call.arguments.as_slice()
+            && let (Some(first), Some(second)) = (first.as_expression(), second.as_expression())
+        {
+            self.compare(first, second);
+            self.compare(second, first);
+        }
+        if let Expression::CallExpression(each) = unwrapped(&call.callee)
+            && let Expression::StaticMemberExpression(member) = unwrapped(&each.callee)
+            && member.property.name == "each"
+            && let [rows] = each.arguments.as_slice()
+            && let Some(rows) = rows.as_expression()
+            && let [
+                _,
+                Argument::ArrowFunctionExpression(_) | Argument::FunctionExpression(_),
+                ..,
+            ] = call.arguments.as_slice()
+        {
+            self.rows = Some(self.read(rows));
+        }
+        // A list a `map` reads is not changed by it, and neither are the rows
+        // `it.each(rows)` registers; any other call may change its argument.
+        let registers_rows = call.arguments.len() == 1
+            && matches!(unwrapped(&call.callee),
+                Expression::StaticMemberExpression(member) if member.property.name == "each");
+        if !is_assertion_root(&call.callee) && !registers_rows {
+            if let Expression::StaticMemberExpression(member) = unwrapped(&call.callee)
+                && member.property.name != "map"
+            {
+                self.touch(&member.object);
+            }
+            for argument in &call.arguments {
+                match argument.as_expression() {
+                    Some(argument) => {
+                        let read = self.read(argument);
+                        self.touch_handed_over(&read);
+                    }
+                    None => {
+                        if let Argument::SpreadElement(spread) = argument {
+                            self.touch(&spread.argument);
+                        }
+                    }
+                }
+            }
+        }
+        walk::walk_call_expression(self, call);
+    }
+
+    fn visit_new_expression(&mut self, new: &oxc_ast::ast::NewExpression<'a>) {
+        for argument in new.arguments.iter().filter_map(Argument::as_expression) {
+            let read = self.read(argument);
+            self.touch_handed_over(&read);
+        }
+        walk::walk_new_expression(self, new);
+    }
+}
+
+fn is_require_call(expression: &Expression<'_>) -> bool {
+    match unwrapped(expression) {
+        Expression::CallExpression(call) => {
+            matches!(unwrapped(&call.callee), Expression::Identifier(callee) if callee.name == "require")
+        }
+        _ => false,
+    }
+}
+
+thread_local! {
+    /// One reading per test file text: the same file is asked about once per
+    /// changed line.
+    static FILES: std::cell::RefCell<HashMap<u64, Option<Rc<FileBindings>>>> =
+        std::cell::RefCell::new(HashMap::new());
+}
+
+fn file_bindings(file: &Path, source: &str) -> Option<Rc<FileBindings>> {
+    let key = {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        (file, source).hash(&mut hasher);
+        hasher.finish()
+    };
+    if let Some(known) = FILES.with(|files| files.borrow().get(&key).cloned()) {
+        return known;
+    }
+    let bindings = parse_on_worker(file, source, |file, source, allocator| {
+        let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
+        if parsed.panicked || !parsed.errors.is_empty() {
+            return None;
+        }
+        let mut collector = Collector::new();
+        collector.visit_program(&parsed.program);
+        Some(collector.file)
+    })
+    .ok()
+    .flatten()
+    .map(Rc::new);
+    FILES.with(|files| {
+        let mut files = files.borrow_mut();
+        if files.len() >= 64 {
+            files.clear();
+        }
+        files.insert(key, bindings.clone());
+    });
+    bindings
+}
+
+/// Globals whose use gives the same result for the same arguments.
+const STEADY_GLOBALS: [&str; 24] = [
+    "Array",
+    "BigInt",
+    "Boolean",
+    "Error",
+    "Infinity",
+    "JSON",
+    "Map",
+    "Math",
+    "NaN",
+    "Number",
+    "Object",
+    "Promise",
+    "RangeError",
+    "RegExp",
+    "Set",
+    "String",
+    "TypeError",
+    "decodeURIComponent",
+    "encodeURIComponent",
+    "isFinite",
+    "isNaN",
+    "parseFloat",
+    "parseInt",
+    "undefined",
+];
+
+/// Methods that change their receiver or an argument, or read something a
+/// second call would not find again.
+const UNSTEADY_METHODS: [&str; 19] = [
+    "add",
+    "append",
+    "assign",
+    "clear",
+    "copyWithin",
+    "defineProperties",
+    "defineProperty",
+    "delete",
+    "fill",
+    "next",
+    "pop",
+    "push",
+    "random",
+    "reverse",
+    "set",
+    "shift",
+    "sort",
+    "splice",
+    "unshift",
+];
+
+#[derive(Default)]
+struct OwnerReads {
+    declared: HashSet<String>,
+    names: Vec<String>,
+    unsteady: bool,
+}
+
+impl<'a> Visit<'a> for OwnerReads {
+    fn visit_ts_type(&mut self, _: &oxc_ast::ast::TSType<'a>) {}
+
+    fn visit_binding_identifier(&mut self, identifier: &oxc_ast::ast::BindingIdentifier<'a>) {
+        self.declared.insert(identifier.name.to_string());
+    }
+
+    fn visit_identifier_reference(&mut self, identifier: &oxc_ast::ast::IdentifierReference<'a>) {
+        self.names.push(identifier.name.to_string());
+    }
+
+    fn visit_this_expression(&mut self, _: &oxc_ast::ast::ThisExpression) {
+        self.unsteady = true;
+    }
+
+    fn visit_yield_expression(&mut self, _: &oxc_ast::ast::YieldExpression<'a>) {
+        self.unsteady = true;
+    }
+
+    fn visit_member_expression(&mut self, member: &oxc_ast::ast::MemberExpression<'a>) {
+        if member
+            .static_property_name()
+            .is_none_or(|name| UNSTEADY_METHODS.contains(&name))
+            && !matches!(
+                member,
+                oxc_ast::ast::MemberExpression::ComputedMemberExpression(_)
+            )
+        {
+            self.unsteady = true;
+        }
+        walk::walk_member_expression(self, member);
+    }
+
+    fn visit_assignment_expression(&mut self, assignment: &AssignmentExpression<'a>) {
+        self.unsteady |= !matches!(
+            assignment.left,
+            AssignmentTarget::AssignmentTargetIdentifier(_)
+        );
+        walk::walk_assignment_expression(self, assignment);
+    }
+
+    fn visit_update_expression(&mut self, update: &UpdateExpression<'a>) {
+        self.unsteady |= !matches!(
+            update.argument,
+            oxc_ast::ast::SimpleAssignmentTarget::AssignmentTargetIdentifier(_)
+        );
+        walk::walk_update_expression(self, update);
+    }
+
+    fn visit_unary_expression(&mut self, unary: &UnaryExpression<'a>) {
+        self.unsteady |= unary.operator == oxc_syntax::operator::UnaryOperator::Delete;
+        walk::walk_unary_expression(self, unary);
+    }
+}
+
+/// Whether the function written as `source` reads nothing but its arguments
+/// and changes nothing it did not create, so two calls with the same
+/// primitive or freshly written arguments return equal values.
+fn reads_only_its_arguments(file: &Path, name: &str, source: &str) -> bool {
+    for variant in [source.to_string(), format!("const __ripr_owner = {source}")] {
+        let name = name.to_string();
+        let steady = parse_on_worker(file, &variant, move |file, source, allocator| {
+            let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
+            if parsed.panicked || !parsed.errors.is_empty() {
+                return None;
+            }
+            let mut reads = OwnerReads::default();
+            reads.visit_program(&parsed.program);
+            Some(
+                !reads.unsteady
+                    && reads.names.iter().all(|read| {
+                        *read == name
+                            || reads.declared.contains(read)
+                            || STEADY_GLOBALS.contains(&read.as_str())
+                    }),
+            )
+        });
+        if let Ok(Some(steady)) = steady {
+            return steady;
+        }
+    }
+    false
+}
+
+/// [`reads_only_its_arguments`] for the owner before and after the edit.
+fn owner_is_steady(
+    owner: &TypeScriptOwner,
+    line: usize,
+    line_text: &str,
+    old_line_text: Option<&str>,
+) -> bool {
+    let (Some(source), Some(old)) = (owner.source_text.as_deref(), old_line_text) else {
+        return false;
+    };
+    // An import could stand behind a global's name.
+    if owner
+        .imports
+        .iter()
+        .any(|import| STEADY_GLOBALS.contains(&import.local.as_str()))
+    {
+        return false;
+    }
+    let Some(changed) = line.checked_sub(owner.source_start_line()) else {
+        return false;
+    };
+    let mut lines: Vec<&str> = source.split('\n').collect();
+    let Some(current) = lines.get_mut(changed) else {
+        return false;
+    };
+    // The text starts at the declaration, which may stand after `export` on
+    // its first line; the old line is then cut at the same place.
+    let old = if changed == 0 {
+        let Some(at) = line_text.find(current.trim_end()) else {
+            return false;
+        };
+        let Some((_, tail)) = old
+            .is_char_boundary(at)
+            .then(|| old.split_at_checked(at))
+            .flatten()
+            .filter(|(head, _)| Some(*head) == line_text.get(..at))
+        else {
+            return false;
+        };
+        tail
+    } else {
+        old
+    };
+    *current = old;
+    let before = lines.join("\n");
+    reads_only_its_arguments(&owner.file, &owner.name, source)
+        && reads_only_its_arguments(&owner.file, &owner.name, &before)
+}
+
+/// Why an assertion was read weak.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reason {
+    /// The expected side is the same owner call as the actual side.
+    SameCall,
+    /// The asserted name holds a value the test wrote.
+    WrittenValue,
+}
+
+/// Per-change copies of the related tests that hold an assertion no version
+/// of the owner can fail, each with its position in `candidates`.
+#[derive(Default)]
+pub(crate) struct AssertedBindingDemotions {
+    pub(crate) tests: Vec<(usize, TypeScriptTest)>,
+    first: Option<(Reason, String, String)>,
+}
+
+impl AssertedBindingDemotions {
+    /// The sentence a finding carries when such an assertion was read weak.
+    pub(crate) fn missing(&self, owner_name: &str) -> Option<String> {
+        let (reason, observed, expected) = self.first.as_ref()?;
+        Some(match reason {
+            Reason::SameCall => format!(
+                "The expected side `{expected}` comes from the same `{owner_name}(...)` call as `{observed}`, so both sides move with the change and the assertion passes on both versions. Compare the result with a written value."
+            ),
+            Reason::WrittenValue => format!(
+                "`{observed}` in the assertion is a nearer declaration with a value the test wrote, not the result of `{owner_name}(...)`, so the assertion passes on both versions. Assert the result itself."
+            ),
+        })
+    }
+}
+
+/// Reads the related tests' strong assertions through the test file's own
+/// bindings; see the module text.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the same structurally distinct finding inputs the loose-literal demotion takes"
+)]
+pub(crate) fn asserted_binding_demotions(
+    owner: &TypeScriptOwner,
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+    line: usize,
+    line_text: &str,
+    old_line_text: Option<&str>,
+    single_line_replacement: bool,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> AssertedBindingDemotions {
+    let mut demotions = AssertedBindingDemotions::default();
+    let Some(root) = workspace_root else {
+        return demotions;
+    };
+    let function = matches!(
+        owner.owner_kind,
+        OwnerKind::Function | OwnerKind::ArrowFunction
+    );
+    let mut steady = None;
+    for (index, candidate) in candidates.iter().enumerate() {
+        if !candidate.relation.uses_oracle() {
+            continue;
+        }
+        let test = candidate.test;
+        let strong = |assertion: &TypeScriptAssertion| {
+            assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
+                && matches!(
+                    assertion.oracle_kind,
+                    OracleKind::ExactValue | OracleKind::WholeObjectEquality
+                )
+                && assertion.observed_start.is_some()
+        };
+        let compares_dynamic = |assertion: &TypeScriptAssertion| {
+            function
+                && single_line_replacement
+                && (assertion.dynamic_expected_text.is_some() || assertion.has_dynamic_matcher_arg)
+        };
+        // The nearer-declaration reading only applies where one test
+        // declares the asserted name more than once.
+        let redeclared = |assertion: &TypeScriptAssertion| {
+            assertion
+                .observed_expression
+                .as_deref()
+                .and_then(leading_identifier)
+                .is_some_and(|name| declared_more_than_once(&test.body_text, name))
+        };
+        if !test.assertions.iter().any(|assertion| {
+            strong(assertion) && (compares_dynamic(assertion) || redeclared(assertion))
+        }) {
+            continue;
+        }
+        let Some(source) = crate::analysis::committed_source::read_source_bytes(root, &test.file)
+            .ok()
+            .flatten()
+            .and_then(super::decode_source_bytes)
+        else {
+            continue;
+        };
+        let Some(file) = file_bindings(&test.file, &source) else {
+            continue;
+        };
+        let names = OwnerNames {
+            names: ts_owner_call_names(candidate, owner, alias_map, workspace_root)
+                .into_iter()
+                .map(str::to_string)
+                .collect(),
+            receivers: unshadowed_owner_namespace_receivers(test, owner, alias_map, workspace_root),
+        };
+        let canonical = Canonical {
+            file: &file,
+            owner: &names,
+        };
+        let mut reason_of = |assertion: &TypeScriptAssertion| -> Option<Reason> {
+            if !strong(assertion) {
+                return None;
+            }
+            let start = assertion.observed_start?;
+            let written = assertion.observed_expression.as_deref()?;
+            // The recorded text must still stand at the recorded place: a
+            // substituted table row or an inlined helper reads another call.
+            if !source.get(start as usize..)?.starts_with(written.trim()) {
+                return None;
+            }
+            let compared = file.comparisons.get(&start)?;
+            if redeclared(assertion) && file.is_written_by_test(&compared.observed, 0) {
+                return Some(Reason::WrittenValue);
+            }
+            if !compares_dynamic(assertion) {
+                return None;
+            }
+            let observed = canonical.text(&compared.observed, &Vec::new(), 0)?;
+            let expected = canonical.text(compared.expected.as_ref()?, &Vec::new(), 0)?;
+            (observed == expected
+                && observed.contains(OWNER_MARK)
+                && *steady
+                    .get_or_insert_with(|| owner_is_steady(owner, line, line_text, old_line_text)))
+            .then_some(Reason::SameCall)
+        };
+        let reasons: Vec<Option<Reason>> = test.assertions.iter().map(&mut reason_of).collect();
+        if reasons.iter().all(Option::is_none) {
+            continue;
+        }
+        let mut copy = test.clone();
+        for (assertion, reason) in copy.assertions.iter_mut().zip(&reasons) {
+            let Some(reason) = reason else { continue };
+            if demotions.first.is_none() {
+                demotions.first = Some((
+                    *reason,
+                    assertion.observed_expression.clone().unwrap_or_default(),
+                    assertion
+                        .dynamic_expected_text
+                        .clone()
+                        .or_else(|| assertion.expected_value_or_variant.clone())
+                        .unwrap_or_else(|| "the matcher argument".to_string()),
+                ));
+            }
+            assertion.oracle_kind = OracleKind::RelationalCheck;
+            assertion.oracle_strength = OracleStrength::Weak;
+            assertion.oracle_confidence = derive_oracle_confidence(
+                &assertion.oracle_strength,
+                &assertion.expected_value_or_variant,
+                assertion.error_payload.as_ref(),
+            );
+        }
+        demotions.tests.push((index, copy));
+    }
+    demotions
+}
+
+/// The identifier an expression starts with, unless it is called.
+fn leading_identifier(expression: &str) -> Option<&str> {
+    let expression = expression.trim();
+    let end = expression
+        .find(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
+        .unwrap_or(expression.len());
+    let (name, rest) = expression.split_at(end);
+    (!name.is_empty() && !name.starts_with(|c: char| c.is_ascii_digit()) && !rest.starts_with('('))
+        .then_some(name)
+}
+
+/// A cheap test before the parse: `name` follows a declaration keyword or
+/// stands in a destructuring head at least twice.
+fn declared_more_than_once(body: &str, name: &str) -> bool {
+    let mut declarations = 0usize;
+    for keyword in ["const ", "let ", "var "] {
+        for (at, _) in body.match_indices(keyword) {
+            let head = &body[at + keyword.len()..];
+            let head = &head[..head
+                .find(['=', ';', '\n'])
+                .or_else(|| head.find(" of "))
+                .unwrap_or(head.len())];
+            if head
+                .split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
+                .any(|word| word == name)
+            {
+                declarations += 1;
+            }
+        }
+    }
+    declarations > 1
+}
