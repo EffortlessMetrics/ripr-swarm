@@ -366,7 +366,6 @@ brace, therefore keeps its finding.
 - `crates/ripr/tests/typescript_reindented_lines.rs` (Rule 7): the wrapped and
   unwrapped body, a wrapped header, an edited line inside the body, and the
   controls that keep their finding.
-
 - `crates/ripr/src/analysis/probes/rewrapped_statement/tests.rs` (Rule 6):
   `a_call_added_to_a_rewrapped_chain_keeps_only_its_line` and
   `neighbouring_statements_are_compared_one_by_one` (example 10),
