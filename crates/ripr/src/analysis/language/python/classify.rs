@@ -791,10 +791,10 @@ fn classify_change_for_owner_inner<'a>(
     related_candidates.extend(helper_callers.iter().map(|helper| helper.candidate));
     // A warning or log message is no part of a result, and none of these tests
     // looks at one.
-    let focus = focus.for_message_call(
-        owner_source.is_some_and(|source| only_emits_a_message(source, line, old_line_text))
-            && !related_candidates.iter().any(watches_messages),
-    );
+    let only_a_message = owner_source
+        .is_some_and(|source| only_emits_a_message(source, line, old_line_text))
+        && !related_candidates.iter().any(watches_messages);
+    let focus = focus.for_message_call(only_a_message);
     // #16975: an edit inside a module-level data table is reached through the
     // same-file functions that read the table, as reach only.
     if let Some(source) = owner_source.filter(|_| owner.is_module_owner()) {
@@ -2518,7 +2518,7 @@ fn classify_change_for_owner_inner<'a>(
         && log_evidence.is_none()
         && has_oracle_eligible_relation
         && strongest_strength >= OracleStrength::Strong.rank()
-        && alignment.observes()
+        && (alignment.observes() || only_a_message)
         && fallback_limits().is_none();
     // Resolve only the imported-name limit answered by this concrete
     // environment default, preserving every other static limitation.
@@ -2744,10 +2744,7 @@ fn classify_change_for_owner_inner<'a>(
                 owner.name, credit.reason
             )],
         )
-    } else if strongest_strength >= OracleStrength::Strong.rank()
-        && alignment.observes()
-        && imported_literal_gap
-    {
+    } else if strongest_strength >= OracleStrength::Strong.rank() && imported_literal_gap {
         (
             ExposureClass::WeaklyExposed,
             StageState::Yes,
