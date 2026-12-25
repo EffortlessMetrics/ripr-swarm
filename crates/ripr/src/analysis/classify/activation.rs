@@ -4483,6 +4483,7 @@ fn observed_separating_inputs(
     view: &Probe,
     owner: &FunctionSummary,
     related_tests: &[&TestSummary],
+    qualified: bool,
 ) -> Vec<i128> {
     let new_left = moved.left.clone();
     let parameters = function_parameters(owner);
@@ -4493,7 +4494,8 @@ fn observed_separating_inputs(
     }
     // Only unqualified owner calls count: `rival::thr(101)` or `x.thr(101)`
     // may be another function, so a qualified call is never a separating
-    // input. Helper-transferred rows are not read.
+    // input unless the caller checks the callee itself. Helper-transferred
+    // rows are not read.
     let call_pattern = format!("{}(", owner.name);
     owner_call_parameter_values_where(
         related_tests,
@@ -4505,7 +4507,7 @@ fn observed_separating_inputs(
                 !call.text[..start]
                     .chars()
                     .next_back()
-                    .is_some_and(|ch| ch == ':' || ch == '.')
+                    .is_some_and(|ch| (ch == ':' && !qualified) || ch == '.')
             })
         },
         &ReceiverParameters::none(),
@@ -4515,6 +4517,29 @@ fn observed_separating_inputs(
     .filter_map(|cell| moved_threshold::plain_integer(&cell.value))
     .filter(|value| moved.separates(*value))
     .collect()
+}
+
+/// The inputs at which one condition of a compound predicate and its version
+/// before the edit differ, when only its limit moved (#21176): the ones that
+/// the related tests pass, or else the one that
+/// [`moved_threshold::ThresholdMove::separating_input`] names. `None` for any
+/// other edit of the condition.
+pub(super) fn moved_limit_inputs(
+    new: &str,
+    old: &str,
+    probe: &Probe,
+    owner: &FunctionSummary,
+    related_tests: &[&TestSummary],
+) -> Option<Vec<String>> {
+    let moved = moved_threshold::ThresholdMove::read(old, new)?;
+    let named = moved.separating_input()?;
+    // The caller keeps only the values that the activation reading took for
+    // inputs of this owner, so `app::f('a', 6)` is read too.
+    let mut inputs = observed_separating_inputs(&moved, probe, owner, related_tests, true);
+    if inputs.is_empty() {
+        inputs.push(named);
+    }
+    Some(inputs.iter().map(i128::to_string).collect())
 }
 
 /// The probe to read a moved threshold's boundary from (#19067): the new
@@ -4560,7 +4585,7 @@ pub(in crate::analysis) fn moved_threshold_boundary_probe(
     {
         return None;
     }
-    let value = observed_separating_inputs(&moved, probe, owner, related_tests)
+    let value = observed_separating_inputs(&moved, probe, owner, related_tests, false)
         .into_iter()
         .min()
         .unwrap_or(named);

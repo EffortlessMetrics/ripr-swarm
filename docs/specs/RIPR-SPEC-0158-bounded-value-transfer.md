@@ -256,13 +256,16 @@ exercised boundary from a missing one.
   A test input that equals a literal of the predicate counts only for the
   operands the edit changed (#21176): after `c == 'a' && n >= 5` becomes
   `c == 'a' && n > 5`, the input `'a'` is no boundary input and `5` is. Where
-  one equality replaced another, the old value counts too. The whole
-  predicate's literals still count when the pre-edit text is unknown, when
-  the number of operands differs, or when no changed operand spells a literal.
-  When the edit changed the compared field or method result itself (`p.b > 5`
-  to `p.a > 5`), an input at the boundary counts only if ripr reads a test
-  call that spells both values and at which the two comparisons differ
-  (#21230). Otherwise the finding is `infection_unknown`.
+  one equality replaced another, the old value counts too. Where a limit moved
+  (`n > 5` to `n > 7`), an input at which the two limits give different
+  answers counts instead (`6` and `7`). The whole predicate's literals still
+  count when the pre-edit text is unknown, when the number of operands
+  differs, or when no changed operand spells a literal. When the edit changed
+  the compared field or method result itself (`p.b > 5` to `p.a > 5`), an
+  input at the boundary counts only if ripr reads a test call at which the two
+  comparisons differ, with both values spelled or held in a local that one
+  immutable `let` binds to an integer (#21230). Otherwise the finding is
+  `infection_unknown`.
   A balanced predicate with no top-level connective and no block comment is
   read whole, as before. A
   single-comparison compound is newly readable, so a test input at that

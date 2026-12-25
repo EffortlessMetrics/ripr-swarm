@@ -1111,8 +1111,13 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
     }
     match probe.family {
         ProbeFamily::Predicate => {
-            let probe_literals =
-                changed_boundary_literals(&probe.expression, probe.before.as_deref());
+            let probe_literals = changed_boundary_literals(
+                &probe.expression,
+                probe.before.as_deref(),
+                |new, old| {
+                    super::activation::moved_limit_inputs(new, old, probe, owner?, related_tests)
+                },
+            );
             // #11519: a predicate that spells no literal can still compare
             // against a local whose live initializer does
             // (`val >= surrogate_start` after `let surrogate_start =
@@ -1145,6 +1150,14 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                 .into_iter()
                 .flat_map(extract_literals)
                 .collect::<Vec<_>>();
+            // `1_500` and `1500` are one input.
+            let plain = input_literals.iter().filter(|literal| {
+                literal.contains('_') && literal.starts_with(|ch: char| ch.is_ascii_digit())
+            });
+            let plain = plain
+                .map(|literal| literal.replace('_', ""))
+                .collect::<Vec<_>>();
+            input_literals.extend(plain);
             input_literals.sort();
             input_literals.dedup();
             let boundary_input_literals = probe_literals
@@ -2707,7 +2720,15 @@ fn conditional_literal_results(initializer: &str) -> Vec<String> {
 /// not, when the old text is unknown, and when the changed conditions spell no
 /// literal: in `c == 'a' && flag` changed to `c == 'a' && !flag`, the input
 /// `'a'` is what lets the changed condition decide.
-fn changed_boundary_literals(expression: &str, before: Option<&str>) -> Vec<String> {
+///
+/// Where the limit of a condition moved (`n > 5` to `n > 7`), `moved_limit`
+/// gives the inputs that tell the versions apart, and they stand for its
+/// boundary: `6` separates them, although neither version spells it.
+fn changed_boundary_literals(
+    expression: &str,
+    before: Option<&str>,
+    moved_limit: impl Fn(&str, &str) -> Option<Vec<String>>,
+) -> Vec<String> {
     let new = boolean_conditions(expression);
     let old = before.map(boolean_conditions).unwrap_or_default();
     let mut literals = Vec::new();
@@ -2715,6 +2736,10 @@ fn changed_boundary_literals(expression: &str, before: Option<&str>) -> Vec<Stri
         let layout_free = super::activation::condition_without_layout;
         for (new, old) in new.into_iter().zip(old) {
             if layout_free(new) == layout_free(old) {
+                continue;
+            }
+            if let Some(inputs) = moved_limit(new, old) {
+                literals.extend(inputs);
                 continue;
             }
             literals.extend(boundary_literals(new));

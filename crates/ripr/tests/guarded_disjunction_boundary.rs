@@ -378,6 +378,7 @@ fn a_deciding_call_the_scan_cannot_read_keeps_the_verdict() -> Result<(), String
 
 const LETTER_AND_COUNT: &str = "pub fn f(c: char, n: u32) -> u32 {\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n";
 const TWO_LETTERS: &str = "pub fn f(c: char, d: char) -> u32 {\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n";
+const TWO_COUNTS: &str = "pub fn f(m: u32, n: u32) -> u32 {\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n";
 const COUNT: &str =
     "pub fn f(n: u32) -> u32 {\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n";
 
@@ -404,6 +405,20 @@ fn an_input_at_the_boundary_of_an_unchanged_operand_is_not_exposed() -> Result<(
                 "n > 4 && n <= 10",
                 "n > 4 && n < 10",
                 "for input in [4] {\n        assert_eq!(app::f(input), 2);\n    }",
+            ),
+            // The limit moved, and the versions agree at 5 and at 9.
+            (
+                LETTER_AND_COUNT,
+                "c == 'a' && n > 5",
+                "c == 'a' && n > 7",
+                "assert_eq!(app::f('a', 5), 2);\n    assert_eq!(app::f('a', 9), 1);",
+            ),
+            // A value between the limits, passed as another argument.
+            (
+                TWO_COUNTS,
+                "m > 0 && n > 5",
+                "m > 0 && n > 7",
+                "assert_eq!(app::f(6, 9), 1);",
             ),
         ],
         "weakly_exposed",
@@ -433,6 +448,19 @@ fn an_input_at_the_changed_operand_boundary_stays_exposed() -> Result<(), String
                 "n > 4 && n <= 10",
                 "n > 4 && n < 10",
                 "for input in [10] {\n        assert_eq!(app::f(input), 2);\n    }",
+            ),
+            // The limit moved: the versions differ between the two limits.
+            (
+                LETTER_AND_COUNT,
+                "c == 'a' && n > 5",
+                "c == 'a' && n > 7",
+                "assert_eq!(app::f('a', 6), 2);",
+            ),
+            (
+                LETTER_AND_COUNT,
+                "c == 'a' && n > 1_000",
+                "c == 'a' && n > 2_000",
+                "assert_eq!(app::f('a', 1_500), 2);",
             ),
         ],
         "exposed",
@@ -467,6 +495,19 @@ fn an_input_at_which_the_swapped_operand_agrees_is_not_exposed() -> Result<(), S
                 "s.len() > 3",
                 "assert_eq!(app::f(\"abc\"), 2);",
             ),
+            // The value is not the same throughout the test, or not read.
+            (
+                TWO_FIELDS,
+                "p.b > 5",
+                "p.a > 5",
+                "let hi = 9;\n    let hi = hi - 5;\n    assert_eq!(app::f(&app::Point { a: 5, b: hi }), 2);",
+            ),
+            (
+                TWO_FIELDS,
+                "p.b > 5",
+                "p.a > 5",
+                "let mut hi = 9;\n    hi -= 5;\n    assert_eq!(app::f(&app::Point { a: 5, b: hi }), 2);",
+            ),
         ],
         "infection_unknown",
     )
@@ -495,6 +536,19 @@ fn an_input_that_separates_the_swapped_operand_stays_exposed() -> Result<(), Str
                 "s.trim().len() >= 3",
                 "s.len() >= 3",
                 "assert_eq!(app::f(\" ab\"), 1);",
+            ),
+            // The values are held in locals.
+            (
+                TWO_FIELDS,
+                "p.b > 5",
+                "p.a > 5",
+                "let hi = 9;\n    assert_eq!(app::f(&app::Point { a: 5, b: hi }), 2);",
+            ),
+            (
+                TWO_FIELDS,
+                "p.b > 5",
+                "p.a > 5",
+                "let a = 5;\n    let b = 9;\n    assert_eq!(app::f(&app::Point { a, b }), 2);",
             ),
         ],
         "exposed",
