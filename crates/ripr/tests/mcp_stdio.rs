@@ -10271,8 +10271,7 @@ fn vitest_for_projects_the_boundary_through_check_and_mcp() -> Result<(), String
     Ok(())
 }
 
-#[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
-/// One preview-language throwaway repository for #20432: `main` holds the
+/// One throwaway repository for #20432: `main` holds the
 /// base, the checked-out `change` branch changes one predicate in `source`,
 /// `test` calls that function and `unrelated` is read by no item.
 struct PreviewRepo {
@@ -10320,7 +10319,6 @@ const TYPESCRIPT_PREVIEW_REPO: PreviewRepo = PreviewRepo {
     ],
 };
 
-#[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
 impl PreviewRepo {
     fn install(&self, label: &str) -> Result<PathBuf, String> {
         let stamp = std::time::SystemTime::now()
@@ -10353,10 +10351,8 @@ impl PreviewRepo {
     }
 }
 
-#[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
 const PREVIEW_TIMEOUT: Duration = Duration::from_mins(3);
 
-#[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
 fn preview_refresh(
     session: &mut SequentialStdio,
     call_id: &str,
@@ -10382,7 +10378,6 @@ fn preview_refresh(
         .ok_or_else(|| format!("the changed predicate must yield an item: {listed}"))
 }
 
-#[cfg(any(feature = "lang-python", feature = "lang-typescript"))]
 /// The gap and limitation reads serve the item, and the gap document carries
 /// `currentness`.
 fn require_preview_reads_served(
@@ -10503,6 +10498,200 @@ fn preview_reads_refuse_changed_source(repo: &PreviewRepo, label: &str) -> Resul
     let id = preview_refresh(&mut session, &format!("{label}-dirty"), "committed")?;
     require_preview_reads_served(&mut session, "committed-dirty", &id, "not_checked")?;
     Ok(())
+}
+
+/// Plain JavaScript goes through the TypeScript adapter.
+#[cfg(feature = "lang-typescript")]
+const JAVASCRIPT_PREVIEW_REPO: PreviewRepo = PreviewRepo {
+    source: "src/label.js",
+    before: "export function label(n) {\n  if (n > 10) return \"big\";\n  return \"small\";\n}\n",
+    after: "export function label(n) {\n  if (n >= 10) return \"big\";\n  return \"small\";\n}\n",
+    test: (
+        "test/label.test.js",
+        "import { expect, test } from \"vitest\";\nimport { label } from \"../src/label\";\n\ntest(\"label\", () => {\n  expect(label(50)).toBe(\"big\");\n});\n",
+    ),
+    manifest: &[
+        ("package.json", "{\"name\":\"mini\",\"type\":\"module\"}\n"),
+        ("ripr.toml", "[languages]\nenabled = [\"javascript\"]\n"),
+    ],
+};
+
+const RUST_CUSTODY_REPO: PreviewRepo = PreviewRepo {
+    source: "src/lib.rs",
+    before: "pub fn label(n: u32) -> &'static str {\n    if n > 10 {\n        return \"big\";\n    }\n    \"small\"\n}\n",
+    after: "pub fn label(n: u32) -> &'static str {\n    if n >= 10 {\n        return \"big\";\n    }\n    \"small\"\n}\n",
+    test: (
+        "tests/label.rs",
+        "use mini::label;\n\n#[test]\nfn labels() {\n    assert_eq!(label(50), \"big\");\n}\n",
+    ),
+    manifest: &[(
+        "Cargo.toml",
+        "[package]\nname = \"mini\"\nversion = \"0.0.0\"\nedition = \"2021\"\n",
+    )],
+};
+
+/// Every read of the item says its source was not compared, and prepare names
+/// a step that compares it.
+fn require_not_checked(
+    session: &mut SequentialStdio,
+    call_id: &str,
+    id: &str,
+    path: &str,
+) -> Result<(), String> {
+    require_preview_reads_served(session, call_id, id, "not_checked")?;
+    let arguments = json!({ "canonical_id": id });
+    let reply = session.call_tool(
+        &format!("{call_id}-marked-limitation"),
+        "ripr_get_top_limitation",
+        arguments.clone(),
+        PREVIEW_TIMEOUT,
+    )?;
+    let limitation = structured_tool_success(&reply, call_id)?;
+    if limitation["source_currentness"] != "not_checked" {
+        return Err(format!(
+            "{call_id}: limitation lacks the marker: {limitation}"
+        ));
+    }
+    let reply = session.call_tool(
+        &format!("{call_id}-prepare"),
+        "ripr_prepare_repair",
+        arguments,
+        PREVIEW_TIMEOUT,
+    )?;
+    // An ineligible prepare document is served with `isError`.
+    let packet = reply
+        .pointer("/result/structuredContent")
+        .ok_or_else(|| format!("{call_id}: prepare reply has no document: {reply}"))?;
+    let note = format!("source custody is not checked for `{path}`");
+    let noted = packet["limitations"].as_array().is_some_and(|all| {
+        all.iter().filter_map(Value::as_str).any(|text| {
+            text.contains(&note) && text.contains("source: \"worktree\"") && text.contains("commit")
+        })
+    });
+    if !noted {
+        return Err(format!(
+            "{call_id}: prepare lacks the note for {path}: {packet}"
+        ));
+    }
+    Ok(())
+}
+
+/// A committed refresh over an edited `dirty` file compares nothing for it:
+/// the item is never served as current, and the worktree refresh the note
+/// names compares it.
+fn committed_over_dirty_file_reads_not_checked(
+    repo: &PreviewRepo,
+    label: &str,
+    dirty: &str,
+    later_edit: &str,
+) -> Result<(), String> {
+    let root = repo.install(label)?;
+    let _cleanup = FixtureGuard { root: root.clone() };
+    let mut session = SequentialStdio::spawn(&root)?;
+    session.call("discover", "server/discover", json!({}), PREVIEW_TIMEOUT)?;
+    let path = root.join(dirty);
+    let mut edited = std::fs::read_to_string(&path).map_err(|error| error.to_string())?;
+    edited.push('\n');
+    std::fs::write(&path, edited).map_err(|error| error.to_string())?;
+
+    let id = preview_refresh(&mut session, &format!("{label}-dirty"), "committed")?;
+    require_not_checked(&mut session, "dirty", &id, dirty)?;
+    std::fs::write(&path, later_edit).map_err(|error| error.to_string())?;
+    require_not_checked(&mut session, "edited-again", &id, dirty)?;
+
+    let id = preview_refresh(&mut session, &format!("{label}-worktree"), "worktree")?;
+    require_preview_reads_served(&mut session, "worktree", &id, "candidate_current")
+}
+
+#[test]
+fn rust_reads_without_card_custody_are_not_checked() -> Result<(), String> {
+    let repo = &RUST_CUSTODY_REPO;
+    let edited = repo.after.replace("\"small\"", "\"tiny\"");
+    committed_over_dirty_file_reads_not_checked(repo, "rust-source", repo.source, &edited)?;
+
+    // Control: a clean committed refresh and a worktree refresh both compare.
+    let root = repo.install("rust-control")?;
+    let _cleanup = FixtureGuard { root: root.clone() };
+    let mut session = SequentialStdio::spawn(&root)?;
+    session.call("discover", "server/discover", json!({}), PREVIEW_TIMEOUT)?;
+    let id = preview_refresh(&mut session, "rust-clean", "committed")?;
+    require_preview_reads_served(&mut session, "rust-clean", &id, "candidate_current")
+}
+
+#[cfg(feature = "lang-python")]
+#[test]
+fn python_dirty_related_test_under_committed_is_not_checked() -> Result<(), String> {
+    committed_over_dirty_file_reads_not_checked(
+        &PYTHON_PREVIEW_REPO,
+        "python-dirty-test",
+        PYTHON_PREVIEW_REPO.test.0,
+        "from pkg.core import label\n\n\ndef test_label():\n    assert label(10) == \"big\"\n",
+    )
+}
+
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn typescript_dirty_related_test_under_committed_is_not_checked() -> Result<(), String> {
+    let later = TYPESCRIPT_PREVIEW_REPO
+        .test
+        .1
+        .replace("label(50)", "label(10)");
+    committed_over_dirty_file_reads_not_checked(
+        &TYPESCRIPT_PREVIEW_REPO,
+        "typescript-dirty-test",
+        TYPESCRIPT_PREVIEW_REPO.test.0,
+        &later,
+    )
+}
+
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn javascript_gap_reads_refuse_source_changed_after_the_snapshot() -> Result<(), String> {
+    preview_reads_refuse_changed_source(&JAVASCRIPT_PREVIEW_REPO, "javascript")
+}
+
+#[cfg(feature = "lang-python")]
+#[test]
+fn python_gap_resources_refuse_and_a_refresh_clears_the_refusal() -> Result<(), String> {
+    let repo = &PYTHON_PREVIEW_REPO;
+    let root = repo.install("python-resources")?;
+    let _cleanup = FixtureGuard { root: root.clone() };
+    let mut session = SequentialStdio::spawn(&root)?;
+    session.call("discover", "server/discover", json!({}), PREVIEW_TIMEOUT)?;
+    let id = preview_refresh(&mut session, "first", "committed")?;
+    let uris = [
+        format!("ripr://gap/{id}"),
+        format!("ripr://gap/{id}/limitation"),
+    ];
+    for (index, uri) in uris.iter().enumerate() {
+        let reply = session.call(
+            &format!("served-{index}"),
+            "resources/read",
+            json!({ "uri": uri }),
+            PREVIEW_TIMEOUT,
+        )?;
+        if reply.pointer("/result/contents/0/text").is_none() {
+            return Err(format!("{uri} must be served: {reply}"));
+        }
+    }
+    std::fs::write(root.join(repo.test.0), format!("{}\n", repo.test.1))
+        .map_err(|error| error.to_string())?;
+    for (index, uri) in uris.iter().enumerate() {
+        let reply = session.call(
+            &format!("refused-{index}"),
+            "resources/read",
+            json!({ "uri": uri }),
+            PREVIEW_TIMEOUT,
+        )?;
+        let error = reply.get("error").map(Value::to_string).unwrap_or_default();
+        if !error.contains("stale_snapshot") || !error.contains("changed on disk") {
+            return Err(format!("{uri} must refuse as stale_snapshot: {reply}"));
+        }
+    }
+    require_preview_reads_refused(&mut session, "before-refresh", &id)?;
+    // The edit stays; the refresh the refusal names clears it.
+    let id = preview_refresh(&mut session, "second", "worktree")?;
+    require_preview_reads_served(&mut session, "refreshed", &id, "candidate_current")
 }
 
 #[cfg(feature = "lang-python")]

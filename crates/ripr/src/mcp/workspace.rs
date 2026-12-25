@@ -21,6 +21,7 @@ use crate::lsp::diagnostic_budget::{
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -618,6 +619,10 @@ pub(crate) struct Snapshot {
     /// compared by every evidence read. Held beside `card_producers`, which a
     /// workspace with no Rust source never has.
     pub(crate) preview_sources: crate::analysis::consumed_source::ConsumedRustSources,
+    /// Canonical item id to the first of its files that no evidence read
+    /// compares (#20432), filled once at commit by
+    /// `repair::record_uncompared_sources`.
+    pub(super) uncompared_sources: BTreeMap<String, PathBuf>,
     /// The committed check input for the separate, on-demand CLI gap route.
     pub(super) gap_repair_output: Option<crate::app::CheckOutput>,
     pub(crate) budget: DiagnosticBudget,
@@ -662,12 +667,11 @@ pub(crate) struct Snapshot {
 const SOURCE_CURRENTNESS_NOT_CHECKED: &str = "not_checked";
 
 impl Snapshot {
-    /// Whether the item's file is not Rust source and the snapshot holds no
-    /// comparable digest for it. `.rs` files keep their own custody rules.
-    pub(crate) fn preview_item_file_uncompared(&self, item: &GapItem) -> bool {
-        let file = super::repair_card::native_item_path(&item.file);
-        file.extension().is_none_or(|extension| extension != "rs")
-            && self.preview_sources.digest(&file).is_none()
+    /// The file of this item that no evidence read compares, if any.
+    pub(crate) fn uncompared_source(&self, item: &GapItem) -> Option<&Path> {
+        self.uncompared_sources
+            .get(&item.canonical_id)
+            .map(PathBuf::as_path)
     }
 }
 
@@ -868,6 +872,7 @@ impl Snapshot {
             findings: output.findings.clone(),
             card_producers: None,
             preview_sources: Default::default(),
+            uncompared_sources: Default::default(),
             gap_repair_output: None,
             budget,
             selection,
@@ -1814,9 +1819,9 @@ impl WorkspaceSession {
         let snapshot = self.active_snapshot(requested)?;
         let item = snapshot.require_item(canonical_id)?;
         let mut document = item.document(&snapshot.snapshot_id);
-        // #20432: never claim currentness for a preview-language file that no
-        // read compares with what the analysis consumed.
-        if snapshot.preview_item_file_uncompared(item)
+        // #20432: never claim currentness over a file that no read compares
+        // with what the analysis consumed.
+        if snapshot.uncompared_source(item).is_some()
             && let Some(currentness) = document.pointer_mut("/item/source_currentness")
             && currentness.as_str() == Some("candidate_current")
         {
@@ -1892,6 +1897,12 @@ impl WorkspaceSession {
         let snapshot = self.active_snapshot(requested)?;
         let item = snapshot.require_item(canonical_id)?;
         let mut document = item.limitation_document(&snapshot.snapshot_id);
+        // Present only when `ripr_get_gap` would say the same.
+        if snapshot.uncompared_source(item).is_some()
+            && item.evidence_core["source_currentness"] == "candidate_current"
+        {
+            document["source_currentness"] = Value::from(SOURCE_CURRENTNESS_NOT_CHECKED);
+        }
         mark_stale_after_failure(&mut document, self);
         bounded_document(document, RECOVERY_LIMITATION_TOO_LARGE)
     }
@@ -2931,6 +2942,12 @@ pub(crate) fn run_check_cancellable(
             snapshot.gap_repair_output = Some(output);
         }
         Ok(snapshot)
+    };
+    let attempt = || {
+        attempt().map(|mut snapshot| {
+            super::repair::record_uncompared_sources(Path::new(root), &mut snapshot);
+            snapshot
+        })
     };
     use crate::analysis::cancellation::{
         self, AnalysisAbortKind, AnalysisCancellation, AnalysisCancellationToken,

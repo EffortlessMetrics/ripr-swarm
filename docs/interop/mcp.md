@@ -434,11 +434,20 @@ what the language adapter read during the refresh, whether or not the workspace
 holds any Rust source. Other inputs to the analysis (for example
 `conftest.py`, helper modules, `package.json` or a runner config) are not
 re-read, and neither is a change that only moves `HEAD` without changing a
-checked file: run `ripr_refresh` after such a change. When the item's own file
-has no digest that matched it on disk at commit time (a committed refresh over
-a file with uncommitted edits, which analyzes `HEAD`), nothing is compared:
-`ripr_get_gap` reports `source_currentness: "not_checked"` in place of
-`candidate_current`, and a ready packet says so in `limitations`.
+checked file: run `ripr_refresh` after such a change.
+
+An item with a file that no read compares is served, and its gap and limitation
+documents say `source_currentness: "not_checked"`, never `candidate_current`.
+The files looked at are the item's own file, the existing file its fix site
+names and, for a Python, TypeScript or JavaScript item, its related test files;
+the Rust related tests of an item are not looked at here. A file has nothing to
+compare with when a committed refresh found it different on disk from the
+`HEAD` content it analyzed (or it changed during that refresh), and for a Rust
+item when the snapshot bound no Rust custody (for example a committed refresh
+with any uncommitted or untracked Rust source or test file). The other files of
+the item are still compared and can still refuse. `ripr_prepare_repair` names
+the first such file in `limitations`: commit your edits and run `ripr_refresh`,
+or refresh with `source: "worktree"`, to compare it.
 
 A ready Rust item whose own file, or an
 existing test its fix site names, has no captured digest (an absolute or

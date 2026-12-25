@@ -32,7 +32,7 @@ use crate::output::agent_receipt::AgentReceiptReading;
 use crate::output::receipt_lifecycle::receipt_lifecycle_state_from_receipt_value;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 #[cfg(test)]
@@ -1363,6 +1363,81 @@ fn durable_attempt_for_seam(
     })
 }
 
+/// The item's own file and its fix-site file, in native spelling. Rendered
+/// stable path text; the digests are keyed by native relative paths, so each
+/// is converted without rewriting a Unix file-name byte (#15908).
+fn item_edit_paths(item: &GapItem) -> Vec<PathBuf> {
+    let mut paths = vec![super::repair_card::native_item_path(&item.file)];
+    paths.extend(
+        item.repair_readiness
+            .fix_site
+            .as_ref()
+            .filter(|site| !site.file.is_empty())
+            .map(|site| super::repair_card::native_item_path(&site.file)),
+    );
+    paths
+}
+
+/// The files of the item's related tests, in native spelling.
+fn related_test_paths(
+    root: &Path,
+    snapshot: &super::workspace::Snapshot,
+    item: &GapItem,
+) -> Vec<PathBuf> {
+    snapshot
+        .findings
+        .iter()
+        .find(|finding| finding.id == item.finding_id)
+        .into_iter()
+        .flat_map(|finding| &finding.related_tests)
+        .map(|test| {
+            super::repair_card::native_item_path(
+                &crate::output::path::repository_relative_path_text(root, &test.file),
+            )
+        })
+        .collect()
+}
+
+/// Record, for each item, the first file an evidence read holds no digest to
+/// compare with (#20432): the item file, the fix-site file and, for an item
+/// outside Rust, its related test files. A committed refresh drops the digest
+/// of a file that differs on disk, and a Rust item of a snapshot with no card
+/// producers has none. A proposed new test file has nothing to compare yet.
+/// Such an item reads `not_checked`; no read is refused for it.
+pub(super) fn record_uncompared_sources(root: &Path, snapshot: &mut super::workspace::Snapshot) {
+    let compared = |path: &Path| {
+        snapshot.preview_sources.digest(path).is_some()
+            || snapshot
+                .card_producers
+                .as_ref()
+                .is_some_and(|producers| producers.consumed_sources.digest(path).is_some())
+    };
+    let uncompared = snapshot
+        .items
+        .iter()
+        .filter_map(|item| {
+            let mut paths = item_edit_paths(item);
+            if item
+                .repair_readiness
+                .fix_site
+                .as_ref()
+                .is_some_and(|site| site.new_test_kind.is_some())
+            {
+                paths.truncate(1);
+            }
+            if paths[0]
+                .extension()
+                .is_none_or(|extension| extension != "rs")
+            {
+                paths.extend(related_test_paths(root, snapshot, item));
+            }
+            let path = paths.into_iter().find(|path| !compared(path))?;
+            Some((item.canonical_id.clone(), path))
+        })
+        .collect();
+    snapshot.uncompared_sources = uncompared;
+}
+
 /// The drift half of [`prepare_custody`], shared by the evidence reads
 /// (`ripr_get_gap`, `ripr_get_top_limitation` and their resources): the item
 /// file, its fix-site file and, for a bound seam, the seam's evidence files
@@ -1372,37 +1447,18 @@ fn durable_attempt_for_seam(
 /// `ripr_refresh` is not served the old "missing discriminator" evidence as
 /// current (#17439). A Python or TypeScript item compares its own file, its
 /// fix-site file and its related test files with the bytes its adapter read
-/// (#20432). Only captured digests are compared: a Rust item in a snapshot
-/// with no card producers (no captured custody) passes unchecked, as before.
+/// (#20432). Only captured digests are compared, and nothing is refused for a
+/// file without one: [`record_uncompared_sources`] marks that item
+/// `not_checked`.
 pub(super) fn verify_item_sources_unchanged(
     root: &Path,
     snapshot: &super::workspace::Snapshot,
     item: &GapItem,
     surface: &str,
 ) -> Result<(), AttemptFailure> {
-    // Rendered stable path text; the digests are keyed by native relative
-    // paths, so each is converted without rewriting a Unix file-name byte
-    // (#15908).
-    let mut paths = vec![super::repair_card::native_item_path(&item.file)];
-    paths.extend(
-        item.repair_readiness
-            .fix_site
-            .as_ref()
-            .filter(|site| !site.file.is_empty())
-            .map(|site| super::repair_card::native_item_path(&site.file)),
-    );
+    let paths = item_edit_paths(item);
     let mut preview_paths = paths.clone();
-    if let Some(finding) = snapshot
-        .findings
-        .iter()
-        .find(|finding| finding.id == item.finding_id)
-    {
-        preview_paths.extend(finding.related_tests.iter().map(|test| {
-            super::repair_card::native_item_path(
-                &crate::output::path::repository_relative_path_text(root, &test.file),
-            )
-        }));
-    }
+    preview_paths.extend(related_test_paths(root, snapshot, item));
     super::repair_card::verify_consumed_paths(
         root,
         snapshot,
@@ -1460,10 +1516,11 @@ fn prepare_custody(
 ) -> Result<Vec<String>, AttemptFailure> {
     let mut custody_notes: Vec<String> = Vec::new();
     super::repair_card::refuse_source_moved_during_refresh(snapshot, item, "repair preparation")?;
-    if snapshot.preview_item_file_uncompared(item) {
+    let uncompared = snapshot.uncompared_source(item);
+    if let Some(path) = uncompared {
         custody_notes.push(format!(
-            "source custody is not checked for `{}`: the snapshot holds no digest matching it on disk, so a change after the snapshot is not detected for this item; run ripr_refresh after editing it",
-            super::repair_card::native_item_path(&item.file).display()
+            "source custody is not checked for `{}`, so a later change to it is not detected; to compare it, commit your edits and run ripr_refresh, or run ripr_refresh with source: \"worktree\"",
+            path.display()
         ));
     }
     // A workspace with no card producers still compares preview sources.
@@ -1532,10 +1589,12 @@ fn prepare_custody(
                 // An existing test the packet names as the fix site.
                 return Err(not_verifiable(fix_path, "the fix-site file"));
             }
-            custody_notes.push(format!(
-                "source custody is not checked for the fix-site file `{}`: the snapshot holds no captured digest for it (for example a proposed new test file)",
-                fix_path.display()
-            ));
+            if uncompared != Some(fix_path.as_path()) {
+                custody_notes.push(format!(
+                    "source custody is not checked for the fix-site file `{}`: the snapshot holds no captured digest for it (for example a proposed new test file)",
+                    fix_path.display()
+                ));
+            }
         }
     }
     Ok(custody_notes)
@@ -1764,10 +1823,14 @@ impl WorkspaceSession {
                 } else {
                     "the missing producer fact is derived from the committed source and tests; ripr_prepare_repair never guesses a missing field and re-running ripr_refresh on an unchanged tree returns the same refusal. Read the gap evidence with ripr_get_gap, and refresh only after the committed code or tests change"
                 },
-                "limitations": [
+                "limitations": ([
                     "a route that lacks a safe target, discriminator, fix site, or command stays a typed limitation",
                     "no attempt was created: the tool must not create a misleading transaction",
-                ],
+                ]
+                .into_iter()
+                .map(str::to_string)
+                .chain(custody_notes)
+                .collect::<Vec<String>>()),
                 "claim_boundary": "Repair-packet evaluation for one canonical item. This negative document authorizes nothing and creates nothing.",
             });
             return stale_marked_within_bound(document, self);
@@ -1825,10 +1888,14 @@ impl WorkspaceSession {
                     "after_editing_tests": verify_after_editing_tests(snapshot.base.as_deref()),
                 },
                 "recovery": "do not retry ripr_prepare_repair for this item: it creates nothing while the durable attempt awaits its edit. Continue with ripr_get_repair_attempt",
-                "limitations": [
+                "limitations": ([
                     "no session transaction was created: the durable attempt is the one attempt for this seam",
                     "the durable attempt's liveness is the CLI's own awaiting-at-current-HEAD reading, taken when this tool ran",
-                ],
+                ]
+                .into_iter()
+                .map(str::to_string)
+                .chain(custody_notes)
+                .collect::<Vec<String>>()),
                 "links": {
                     "gap": format!("ripr://gap/{}", item.canonical_id),
                     "snapshot": format!("ripr://snapshot/{snapshot_id}"),
