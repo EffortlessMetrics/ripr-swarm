@@ -121,3 +121,56 @@ fn the_initial_value_is_kept_only_for_a_sole_write_the_owner_returns() {
     let early = scan(&format!("{branch}\n    if (count) return true;"), "closed");
     assert_eq!(initial(&early), Some(false));
 }
+
+const PARSED: &str = "export function scan(text: string): { open: boolean; size: number } {\n  let open = false;\n  let size = 0;\n  for (const ch of text) {\n    if (ch === \"[\") {\n      open = false;\n    }\n    size += 1;\n  }\n  return { open, size };\n}\n\nexport function describeText(text: string): string {\n  return scan(text).open ? \"open\" : \"closed\";\n}\n";
+const PARSED_LINE: usize = 6;
+
+/// The class of `open = true;` changed to `open = false;` under `tests`.
+fn class_under(label: &str, tests: &str) -> Result<ExposureClass, String> {
+    let root = ts_unique_tempdir(label)?;
+    ts_write_file(&root.join("src/scan.ts"), PARSED)?;
+    let test = format!(
+        "import {{ expect, test }} from \"vitest\";\nimport {{ scan, describeText }} from \"../src/scan\";\n\n{tests}\n"
+    );
+    ts_write_file(&root.join("test/scan.test.ts"), &test)?;
+    let edit = |text: &str| crate::analysis::diff::ChangedLine {
+        line: PARSED_LINE,
+        text: text.to_string(),
+        new_side_line: PARSED_LINE,
+    };
+    let changed = ChangedFile {
+        path: PathBuf::from("src/scan.ts"),
+        added_lines: vec![edit("      open = false;")],
+        removed_lines: vec![edit("      open = true;")],
+    };
+    let result = TypeScriptAdapter.analyze_diff(
+        &ts_analysis_options(root.clone()),
+        &OraclePolicy::default(),
+        &[changed],
+    );
+    let _ = std::fs::remove_dir_all(&root);
+    result?
+        .findings
+        .into_iter()
+        .find(|finding| finding.probe.location.line == PARSED_LINE)
+        .map(|finding| finding.class)
+        .ok_or_else(|| format!("{label}: expected a finding on the changed line"))
+}
+
+/// The owner's own test misses the edit. A test of its caller can still
+/// notice it, so the finding is unknown then, and weak when no test asserts
+/// on the caller.
+#[test]
+fn a_tested_caller_leaves_a_loop_local_write_unknown() -> Result<(), String> {
+    let own = "test(\"own\", () => { expect(scan(\"ab\")).toEqual({ open: false, size: 2 }); });";
+    let caller = "test(\"caller\", () => { expect(describeText(\"a[\")).toBe(\"open\"); });";
+    assert_eq!(
+        class_under("loop-write-own", own)?,
+        ExposureClass::WeaklyExposed
+    );
+    assert_eq!(
+        class_under("loop-write-caller", &format!("{own}\n{caller}"))?,
+        ExposureClass::StaticUnknown
+    );
+    Ok(())
+}

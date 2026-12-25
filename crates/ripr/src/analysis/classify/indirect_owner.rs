@@ -169,6 +169,29 @@ pub(in crate::analysis) fn related_tests_reach_owner_indirectly(
     })
 }
 
+/// The positions in `index.tests()` of the tests [`may_be_judged`] admits whose
+/// raw body spells `name`, read once per index and name.
+fn asserting_tests_spelling(name: &str, index: &RustIndex) -> std::sync::Arc<Vec<usize>> {
+    index
+        .call_identity_memos
+        .asserting_tests_spelling
+        .get_or_build(&name.to_string(), || {
+            index
+                .tests()
+                .iter()
+                .enumerate()
+                .filter(|(_, test)| test.body.contains(name) && may_be_judged(test))
+                .map(|(position, _)| position)
+                .collect()
+        })
+}
+
+/// Whether an indirect form can be named for `test`: it runs by default and
+/// holds an assertion.
+fn may_be_judged(test: &TestFact) -> bool {
+    !test.assertions.is_empty() && !is_ignored(test)
+}
+
 fn label(test: &TestFact) -> String {
     format!(
         "`{}` ({}:{})",
@@ -224,10 +247,18 @@ fn judged_for_owner(
             .iter()
             .any(|call| blanket_entry_names.iter().any(|name| name == &call.name))
     };
-    for test in index.tests() {
-        if is_ignored(test) || test.assertions.is_empty() {
-            continue;
-        }
+    let tests = index.tests();
+    // Without a blanket entry only a test that spells the owner's name can be
+    // judged below, and that set is the same for every finding on the owner.
+    let candidates: Vec<&TestFact> = if workspace_complete && !blanket_entry_names.is_empty() {
+        tests.iter().filter(|test| may_be_judged(test)).collect()
+    } else {
+        asserting_tests_spelling(&owner.name, index)
+            .iter()
+            .filter_map(|position| tests.get(*position))
+            .collect()
+    };
+    for test in candidates {
         // The function-value and executor forms below need a masked mention of
         // the owner's name, and masking only blanks bytes, so a body whose raw
         // text never spells the name cannot qualify for them. This pass runs
