@@ -5857,9 +5857,10 @@ keys); do not take the next number.
     but not write to a prototype. A file that is missing, does not parse,
     computes the path of a module it loads, or is the 65th read refuses too, and
     so does one the diff also edits, other than the owner's own: nothing says
-    the test held before the edit. A
-    file a barrel only happens to export as well does not count, and neither a
-    package nor a setup file named in the runner's configuration is read;
+    the test held before the edit. Code a barrel runs while it loads counts
+    too, with the files it imports. A file a barrel only happens to export as
+    well does not count unless it runs code of its own, and neither a package
+    nor a setup file named in the runner's configuration is read;
   - a non-direct relation, a truthiness or other non-exact assertion, a
     negated, dynamic, mock or error expected side, a member or transform of
     the result, and any assertion expecting another value (`0` and `-0` are
@@ -5919,6 +5920,7 @@ keys); do not take the next number.
   `a_test_file_that_may_watch_the_call_keeps_exposed`,
   `an_imported_file_that_may_record_the_read_keeps_exposed`,
   `an_imported_file_the_diff_also_edits_keeps_exposed`,
+  `a_clause_that_gives_no_boolean_or_runs_a_hook_keeps_exposed`,
   `a_module_named_after_its_export_is_read_through_the_barrel`,
   `an_edited_clause_settles_the_result_it_cannot_change`,
   `a_relaxed_clause_no_check_can_tell_is_not_exposed` and

@@ -539,7 +539,7 @@ const UNREAD_CHECK_WORDS: [&str; 9] = [
 /// Substrings of code that can count, replace or intercept what the replaced
 /// expression did (a mock, spy or stub, a patched prototype, a proxy, a
 /// coercion hook), or load the owner's module again.
-const REPLACING_WORDS: [&str; 17] = [
+const REPLACING_WORDS: [&str; 18] = [
     "mock",
     "spy",
     "stub",
@@ -555,6 +555,8 @@ const REPLACING_WORDS: [&str; 17] = [
     "proxy",
     "valueof",
     "toprimitive",
+    // `value instanceof Kind` calls `Kind[Symbol.hasInstance]`.
+    "hasinstance",
     "importactual",
     "requireactual",
     "createrequire",

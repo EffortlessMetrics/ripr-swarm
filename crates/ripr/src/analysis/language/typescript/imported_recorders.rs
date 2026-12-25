@@ -12,7 +12,8 @@
 //! value. The scans that refuse such an object in the test file itself are run
 //! here over every workspace file that supplies a name the test imports. A
 //! barrel is followed by name, so a file it only happens to export as well
-//! says nothing. A file that cannot be found or read refuses.
+//! says nothing. Code a barrel runs while it loads is scanned with the files
+//! it imports, whatever name was asked for. A file that cannot be found or read refuses.
 //!
 //! Such a file must also be one the diff leaves alone: with an edited input or
 //! helper, nothing says the test held on the old expression.
@@ -42,6 +43,10 @@ struct Module {
     exports: Vec<String>,
     /// It holds statements other than those above.
     own_code: bool,
+    /// It runs code while it loads, beyond declaring what it exports.
+    runs: bool,
+    /// The specifiers of `import '..'`.
+    bare: Vec<String>,
     /// It assigns `exports`, which may export any name.
     common_js: bool,
 }
@@ -124,7 +129,7 @@ pub(super) fn imports_no_recorder(
                 module.common_js || module.exports.iter().any(|exported| exported == name)
             }
         };
-        if supplies && scanned.insert(path.clone()) {
+        if (supplies || module.runs) && scanned.insert(path.clone()) {
             let code = ts_mask_literals_and_comments(source);
             // An escape outside a literal can spell any name.
             if code.contains("\\u") || records(source, &code) {
@@ -137,6 +142,12 @@ pub(super) fn imports_no_recorder(
                     .map(|(from, name)| (path.clone(), from.clone(), name.clone(), false)),
             );
         }
+        queue.extend(
+            module
+                .bare
+                .iter()
+                .map(|from| (path.clone(), from.clone(), None, false)),
+        );
         let mut named = false;
         for (from, exported, taken) in &module.reexports {
             if name.as_ref().is_none_or(|name| name == exported) {
@@ -196,6 +207,52 @@ impl<'a> Visit<'a> for Loads {
     }
 }
 
+/// Whether a top-level `statement` does more than declare or re-export:
+/// `install(tracked)`, `if (..) {..}`, `const done = install(tracked)`.
+fn runs_on_load(statement: &Statement<'_>) -> bool {
+    let declares = |declaration: &Declaration<'_>| match declaration {
+        Declaration::VariableDeclaration(variable) => variable
+            .declarations
+            .iter()
+            .all(|declarator| declarator.init.as_ref().is_none_or(only_holds)),
+        Declaration::ClassDeclaration(class) => class
+            .body
+            .body
+            .iter()
+            .all(|member| !matches!(member, ClassElement::StaticBlock(_))),
+        _ => true,
+    };
+    match statement {
+        Statement::ExportNamedDeclaration(named) => {
+            named.declaration.as_ref().is_some_and(|d| !declares(d))
+        }
+        Statement::ImportDeclaration(_)
+        | Statement::ExportAllDeclaration(_)
+        | Statement::ExportDefaultDeclaration(_)
+        | Statement::EmptyStatement(_) => false,
+        _ => statement.as_declaration().is_none_or(|d| !declares(d)),
+    }
+}
+
+/// Whether evaluating a constant's `value` calls nothing: a literal, a regex,
+/// a name, a function, or a plain object of those.
+fn only_holds(value: &Expression<'_>) -> bool {
+    match value {
+        Expression::ParenthesizedExpression(inner) => only_holds(&inner.expression),
+        Expression::TSAsExpression(inner) => only_holds(&inner.expression),
+        Expression::TSSatisfiesExpression(inner) => only_holds(&inner.expression),
+        Expression::ArrowFunctionExpression(_)
+        | Expression::FunctionExpression(_)
+        | Expression::Identifier(_)
+        | Expression::RegExpLiteral(_) => true,
+        Expression::ObjectExpression(object) => object.properties.iter().all(|property| {
+            matches!(property, ObjectPropertyKind::ObjectProperty(property)
+                if !property.computed && only_holds(&property.value))
+        }),
+        _ => value.is_literal(),
+    }
+}
+
 fn read_module(path: &Path, source: &str) -> Option<Module> {
     super::parse::parse_on_worker(path, source, |file, text, allocator| {
         let parsed = Parser::new(allocator, text, super::source_type_for(file)).parse();
@@ -221,6 +278,7 @@ fn read_module(path: &Path, source: &str) -> Option<Module> {
             ..Module::default()
         };
         for statement in &parsed.program.body {
+            module.runs |= runs_on_load(statement);
             match statement {
                 Statement::ImportDeclaration(import) => {
                     if import.import_kind.is_type() {
@@ -228,6 +286,7 @@ fn read_module(path: &Path, source: &str) -> Option<Module> {
                     }
                     let from = import.source.value.to_string();
                     let Some(specifiers) = &import.specifiers else {
+                        module.bare.push(from.clone());
                         module.imports.push((from, None));
                         continue;
                     };

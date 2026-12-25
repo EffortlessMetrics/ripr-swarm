@@ -1337,6 +1337,73 @@ fn a_relaxed_clause_a_check_may_tell_keeps_its_verdict() -> Result<(), String> {
     Ok(())
 }
 
+/// `probe` with a braced body and no `return` gives `undefined`, so `&&` gives
+/// `undefined` where `||` gave `false`. `instanceof` may call a hook of the
+/// class, which can record that it ran.
+#[test]
+fn a_clause_that_gives_no_boolean_or_runs_a_hook_keeps_exposed() -> Result<(), String> {
+    let kind = "import { expect, it } from 'vitest';\nimport { isScript } from '../src/script';\nimport { Kind, seen } from '../src/kind';\n\nit('knows a kind', () => {\n  expect(isScript(new Kind())).toBe(true);\n  expect(seen).toHaveLength(1);\n});\n";
+    let zero = "import { expect, it } from 'vitest';\nimport { isScript } from '../src/script';\n\nit('rejects zero', () => {\n  expect(isScript(0)).toBe(false);\n});\n";
+    let hook = "export const seen: number[] = [];\nexport class Kind { a = 1; static [Symbol.hasInstance]() { seen.push(1); return true; } }\n";
+    let plain = "export const seen: number[] = [1];\nexport class Kind { a = 1; }\n";
+    let import = "import { Kind } from './kind';";
+    let is_kind = (
+        "  return value.a === 1 && value instanceof Kind;",
+        "  return value.a === 1 || value instanceof Kind;",
+    );
+    let probed = (
+        "  return probe(value) || value === 1;",
+        "  return probe(value) && value === 1;",
+    );
+    for (label, first, (old, new), test, beside, class) in [
+        ("hook", import, is_kind, kind, hook, ExposureClass::Exposed),
+        (
+            "no-hook",
+            import,
+            is_kind,
+            kind,
+            plain,
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "braced-function",
+            "function probe(x: any): any { x === 1; }",
+            probed,
+            zero,
+            plain,
+            ExposureClass::Exposed,
+        ),
+        (
+            "braced-arrow",
+            "const probe = (x: any): any => { x === 1; };",
+            probed,
+            zero,
+            plain,
+            ExposureClass::Exposed,
+        ),
+        (
+            "concise-arrow",
+            "const probe = (x: any) => x === 1;",
+            probed,
+            zero,
+            plain,
+            ExposureClass::WeaklyExposed,
+        ),
+    ] {
+        let finding = finding_beside(
+            label,
+            &format!(
+                "{first}\n// Both parts count.\n\nexport function isScript(value: any): boolean {{\n{new}\n}}\n"
+            ),
+            test,
+            vec![one_line(5, old, new)],
+            &[("src/kind.ts", beside)],
+        )?;
+        assert_eq!(finding.class, class, "{label}: {:?}", finding.missing);
+    }
+    Ok(())
+}
+
 /// The diff edits the object the test passes in as well, so nothing says the
 /// test passed on the old expression.
 #[test]
@@ -1406,6 +1473,11 @@ fn an_imported_file_that_may_record_the_read_keeps_exposed() -> Result<(), Strin
     };
     let barrel = "export { tracked, log } from './recorder';\n";
     let star = "export * from './other';\nexport * from './recorder';\n";
+    // The barrel only forwards both names, but code it runs adds the recorder.
+    let data = "export const log: number[] = [];\nexport const tracked: any = { a: 1, b: 2 };\n";
+    let installs = "import { tracked, log } from './data';\nexport { tracked, log } from './data';\nObject.defineProperty(tracked, 'b', { get() { log.push(1); return 2; } });\n";
+    let install = "import { tracked, log } from './data';\nObject.defineProperty(tracked, 'b', { get() { log.push(1); return 2; } });\n";
+    let bare = "import './install';\nexport { tracked, log } from './data';\n";
     let wrapper = "import { tracked as inner } from './recorder';\nexport { log } from './recorder';\nexport const tracked = inner;\n";
     let other = "import { tracked } from './recorder';\n\nexport class Url {\n  get host() {\n    return tracked.a;\n  }\n}\n";
     for (label, from, files, new, class) in [
@@ -1433,6 +1505,24 @@ fn an_imported_file_that_may_record_the_read_keeps_exposed() -> Result<(), Strin
                 ("tests/helpers/index.ts", star),
                 ("tests/helpers/other.ts", other),
                 ("tests/helpers/recorder.ts", getter),
+            ],
+            OR,
+            ExposureClass::Exposed,
+        ),
+        (
+            "recorder-barrel-code",
+            "./helpers",
+            vec![("tests/helpers.ts", installs), ("tests/data.ts", data)],
+            OR,
+            ExposureClass::Exposed,
+        ),
+        (
+            "recorder-bare-import",
+            "./helpers",
+            vec![
+                ("tests/helpers.ts", bare),
+                ("tests/data.ts", data),
+                ("tests/install.ts", install),
             ],
             OR,
             ExposureClass::Exposed,
@@ -1481,6 +1571,17 @@ fn an_imported_file_that_may_record_the_read_keeps_exposed() -> Result<(), Strin
             vec![("tests/helpers.ts", global)],
             OR,
             ExposureClass::Exposed,
+        ),
+        (
+            "recorder-bare-import-plain",
+            "./helpers",
+            vec![
+                ("tests/helpers.ts", bare),
+                ("tests/data.ts", data),
+                ("tests/install.ts", "process.title = 't';\n"),
+            ],
+            OR,
+            ExposureClass::WeaklyExposed,
         ),
         (
             "recorder-prototype-local",

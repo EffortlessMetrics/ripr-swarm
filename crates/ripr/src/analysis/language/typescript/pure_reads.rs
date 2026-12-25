@@ -281,7 +281,7 @@ fn declared_callee(statement: &Statement<'_>, name: &str) -> Option<Option<Calle
             let body = function.body.as_ref()?;
             Some(
                 (!function.r#async && !function.generator)
-                    .then(|| body_reads(&function.params, body))
+                    .then(|| body_reads(&function.params, body, false))
                     .flatten(),
             )
         }
@@ -297,7 +297,7 @@ fn declared_callee(statement: &Statement<'_>, name: &str) -> Option<Option<Calle
                 Some(Expression::ArrowFunctionExpression(arrow))
                     if variable.kind == VariableDeclarationKind::Const && !arrow.r#async =>
                 {
-                    body_reads(&arrow.params, &arrow.body)
+                    body_reads(&arrow.params, &arrow.body, arrow.expression)
                 }
                 _ => None,
             })
@@ -307,8 +307,13 @@ fn declared_callee(statement: &Statement<'_>, name: &str) -> Option<Option<Calle
 }
 
 /// What a function body reads, when it does nothing else: plain parameters,
-/// `const` locals, `if` and `return`.
-fn body_reads(params: &FormalParameters<'_>, body: &FunctionBody<'_>) -> Option<Callee> {
+/// `const` locals, `if` and `return`. `concise` is an arrow without braces,
+/// whose one expression is what it returns.
+fn body_reads(
+    params: &FormalParameters<'_>,
+    body: &FunctionBody<'_>,
+    concise: bool,
+) -> Option<Callee> {
     let mut reads = Reads::default();
     let mut locals = Vec::new();
     if params.rest.is_some() {
@@ -335,13 +340,13 @@ fn body_reads(params: &FormalParameters<'_>, body: &FunctionBody<'_>) -> Option<
             .any(|name| locals.contains(name)))
     .then(|| Callee::Here {
         body: reads,
-        booleans: boolean_returns(&body.statements),
+        booleans: boolean_returns(&body.statements, concise),
     })
 }
 
 /// The functions `statements` rest on to always return a boolean; `None` when
 /// they may return anything else, or end without a `return`.
-fn boolean_returns(statements: &[Statement<'_>]) -> Option<Vec<String>> {
+fn boolean_returns(statements: &[Statement<'_>], concise: bool) -> Option<Vec<String>> {
     fn all(statement: &Statement<'_>, callees: &mut Vec<String>) -> bool {
         match statement {
             Statement::BlockStatement(block) => {
@@ -366,10 +371,7 @@ fn boolean_returns(statements: &[Statement<'_>]) -> Option<Vec<String>> {
         }
     }
     let mut callees = Vec::new();
-    let ends = match statements {
-        [Statement::ExpressionStatement(_)] => true,
-        _ => matches!(statements.last(), Some(Statement::ReturnStatement(_))),
-    };
+    let ends = concise || matches!(statements.last(), Some(Statement::ReturnStatement(_)));
     (ends
         && statements
             .iter()
