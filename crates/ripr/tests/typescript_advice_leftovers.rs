@@ -1,6 +1,6 @@
 //! #20706: advice about a test that is skipped, and about a cleanup call that
-//! the only assertion does not observe. Every row is driven through the built
-//! binary.
+//! the only assertion does not observe. #21212: added lines that do nothing by
+//! themselves. Every row is driven through the built binary.
 
 #![cfg(feature = "lang-typescript")]
 
@@ -29,13 +29,28 @@ fn write_file(root: &Path, relative: &str, contents: &str) -> Result<(), String>
 /// The JSON report for a one-line edit (`from` to `to`) of the owner file
 /// `src/owner.ts`, with `files` as the rest of the project.
 fn report(files: &[(&str, &str)], source: &str, from: &str, to: &str) -> Result<Value, String> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
     let at = source
         .lines()
         .position(|line| line.contains(from))
         .ok_or_else(|| format!("`{from}` is not in the owner"))?;
     let old_line = source.lines().nth(at).ok_or("missing old line")?;
     let new_line = old_line.replacen(from, to, 1);
+    let line = at + 1;
+    let report = check(
+        files,
+        "src/owner.ts",
+        &source.replacen(old_line, &new_line, 1),
+        &format!("@@ -{line} +{line} @@\n-{old_line}\n+{new_line}\n"),
+    )?;
+    match report["findings"].as_array().map(Vec::as_slice) {
+        Some([_]) => Ok(report),
+        _ => Err(format!("expected one finding: {report}")),
+    }
+}
+
+/// The JSON report for `owner`, which reads `source` after `hunk`.
+fn check(files: &[(&str, &str)], owner: &str, source: &str, hunk: &str) -> Result<Value, String> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     let root = std::env::temp_dir().join(format!(
         "ripr-ts-advice-leftovers-{}-{}",
         std::process::id(),
@@ -53,18 +68,11 @@ fn report(files: &[(&str, &str)], source: &str, from: &str, to: &str) -> Result<
     for (path, contents) in files {
         write_file(root, path, contents)?;
     }
-    write_file(
-        root,
-        "src/owner.ts",
-        &source.replacen(old_line, &new_line, 1),
-    )?;
+    write_file(root, owner, source)?;
     write_file(
         root,
         "change.diff",
-        &format!(
-            "diff --git a/src/owner.ts b/src/owner.ts\n--- a/src/owner.ts\n+++ b/src/owner.ts\n@@ -{line} +{line} @@\n-{old_line}\n+{new_line}\n",
-            line = at + 1
-        ),
+        &format!("diff --git a/{owner} b/{owner}\n--- a/{owner}\n+++ b/{owner}\n{hunk}"),
     )?;
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
         .current_dir(root)
@@ -81,12 +89,7 @@ fn report(files: &[(&str, &str)], source: &str, from: &str, to: &str) -> Result<
             String::from_utf8_lossy(&output.stderr)
         ));
     }
-    let report: Value =
-        serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())?;
-    match report["findings"].as_array().map(Vec::as_slice) {
-        Some([_]) => Ok(report),
-        _ => Err(format!("expected one finding: {report}")),
-    }
+    serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())
 }
 
 const ADD: &str = "export function add(n: number) {
@@ -263,5 +266,71 @@ fn a_test_that_names_the_cleanup_call_keeps_the_usual_text() -> Result<(), Strin
     )?;
     let advice = advice(&report);
     assert!(!advice.contains("does not name the changed"), "{advice}");
+    Ok(())
+}
+
+/// The lines of `src/owner.tsx` that have a finding after `added` goes in at
+/// the start of a component's body, on line 4.
+fn lines(added: &str) -> Result<Vec<u64>, String> {
+    let source = format!(
+        "import {{ View, Text, Button }} from './ui'\n\nexport function Panel({{ host, retry }}: Props) {{\n{added}  return null\n}}\n"
+    );
+    let hunk = format!(
+        "@@ -3,0 +4,{} @@\n{}",
+        added.lines().count(),
+        added
+            .lines()
+            .map(|line| format!("+{line}\n"))
+            .collect::<String>()
+    );
+    let report = check(&[], "src/owner.tsx", &source, &hunk)?;
+    let findings = report["findings"]
+        .as_array()
+        .ok_or_else(|| format!("no findings: {report}"))?;
+    let mut lines: Vec<u64> = findings
+        .iter()
+        .filter_map(|finding| finding["probe"]["line"].as_u64())
+        .collect();
+    lines.sort_unstable();
+    Ok(lines)
+}
+
+/// Only the element's first line and the lines with a value or a handler.
+#[test]
+fn a_new_element_is_reported_once_with_its_dynamic_lines() -> Result<(), String> {
+    let new = r#"  if (host) {
+    return (
+      <View className="wide">
+        <Text className="title">
+          Can't reach
+          {host}
+        </Text>
+        <Button
+          variant="accent"
+          onPress={retry}
+        >
+          Try again
+        </Button>
+      </View>
+    )
+  }
+"#;
+    // `if (host) {`, `<View`, `{host}` and `onPress`.
+    assert_eq!(lines(new)?, [4, 6, 9, 13]);
+    Ok(())
+}
+
+#[test]
+fn a_type_on_its_own_line_is_not_reported() -> Result<(), String> {
+    let new = r#"  const seen = new Map<
+    string,
+    { name: string }
+  >()
+  const kind =
+    host.kind
+  use(seen, kind)
+"#;
+    // The declaration, `host.kind` and the call.
+    assert_eq!(lines(new)?, [4, 9, 10]);
     Ok(())
 }

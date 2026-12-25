@@ -1,0 +1,159 @@
+use super::*;
+
+/// Lines that start with `+` are new; returns the inert ones, trimmed.
+fn inert(file: &str, marked: &str) -> Vec<String> {
+    let mut source = String::new();
+    let mut new_lines = BTreeSet::new();
+    for (index, line) in marked.lines().enumerate() {
+        let text = line.strip_prefix('+').unwrap_or(line);
+        if text.len() != line.len() {
+            new_lines.insert(index + 1);
+        }
+        source.push_str(text);
+        source.push('\n');
+    }
+    let lines: Vec<&str> = source.lines().collect();
+    inert_new_lines(Path::new(file), &source, new_lines, false)
+        .into_iter()
+        .filter_map(|line| lines.get(line - 1))
+        .map(|line| line.trim().to_string())
+        .collect()
+}
+
+#[test]
+fn static_markup_inside_a_new_element_is_inert() {
+    let marked = r#"export function Unreachable({ onRetry, host }) {
++  return (
++    <View className="flex-1">
++      <Text className="title">
++        Can't reach the server
++      </Text>{" "}
++      <Text>{host}</Text>
++      <Button
++        variant="accent"
++        disabled
++        onPress={onRetry}
++      >
++        Try Again
++      </Button>
++      {host && (
++        <Hint>
++          Check the address
++        </Hint>
++      )}
++    </View>
++  );
+}
+"#;
+    assert_eq!(
+        inert("a.tsx", marked),
+        [
+            "return (",
+            "<Text className=\"title\">",
+            "Can't reach the server",
+            "</Text>{\" \"}",
+            "<Button",
+            "variant=\"accent\"",
+            "disabled",
+            ">",
+            "Try Again",
+            "</Button>",
+            "Check the address",
+            "</Hint>",
+            ")}",
+            "</View>",
+            ");",
+        ]
+    );
+}
+
+#[test]
+fn markup_added_to_an_old_element_keeps_its_finding() {
+    let marked = r#"export function Panel() {
+  return (
+    <Container
++      wide
+    >
++      <Block label="latency" />
++      Loading
+    </Container>
+  );
+}
+"#;
+    assert_eq!(inert("a.jsx", marked), Vec::<String>::new());
+}
+
+#[test]
+fn types_are_inert_and_values_are_not() {
+    let marked = r#"export function start(reply) {
++  const seen = new Map<
++    string,
++    { name: string }
++  >();
++  const result = reply.result as
++    | { error?: unknown }
++    | undefined;
++  const kind =
++    reply.kind;
++  return !result?.error && seen.size === 0 && kind;
+}
+"#;
+    assert_eq!(
+        inert("a.ts", marked),
+        [
+            "string,",
+            "{ name: string }",
+            ">();",
+            "| { error?: unknown }",
+            "| undefined;",
+            "const kind =",
+        ]
+    );
+}
+
+/// Its type member is erased; the parameter itself keeps its finding.
+#[test]
+fn an_added_parameter_keeps_its_finding() {
+    let marked = r#"async function createQuery({
+  name,
++  budget,
+}: {
+  name: string;
++  budget?: string;
+}) {
++  if (budget !== undefined) return 'wrong';
+  return name;
+}
+function send(
+  name: string,
++  budget?: string,
+) {
++  return [name, budget];
+}
+"#;
+    assert_eq!(inert("a.ts", marked), ["budget?: string;"]);
+}
+
+#[test]
+fn an_opening_line_before_old_code_keeps_its_finding() {
+    for marked in [
+        "function f(a) {\n  if (a) {\n    one();\n+  } else {\n    two();\n  }\n}\n",
+        "const f = wrap(\n+  () => {\n  one();\n+  }\n);\n",
+    ] {
+        let found = inert("a.ts", marked);
+        assert!(
+            !found
+                .iter()
+                .any(|line| line.contains("else") || line.contains("=>")),
+            "{marked}: {found:?}"
+        );
+    }
+}
+
+#[test]
+fn decorators_and_unreadable_files_keep_every_finding() {
+    let source = "@A()\nclass B {\n  m(\n    a: string,\n  ) {}\n}\n";
+    let lines = BTreeSet::from([4]);
+    assert!(inert_new_lines(Path::new("a.ts"), source, lines.clone(), true).is_empty());
+    assert!(inert_new_lines(Path::new("a.ts"), "function (", lines, false).is_empty());
+}

@@ -174,6 +174,7 @@ mod hook_require;
 #[cfg(test)]
 mod identifier_write_scale_tests;
 mod ignored_emit;
+mod inert_new_lines;
 mod infection_shape;
 #[cfg(test)]
 mod infection_shape_tests;
@@ -1816,6 +1817,34 @@ impl TypeScriptAdapter {
                 counterparts.retain(|added_line, _| !codeless.contains(added_line));
             }
             let counterparts = counterparts;
+            // #21212: added lines that replaced nothing and do nothing by
+            // themselves would repeat the finding of the line they belong to.
+            let inert_lines = source_by_normalized
+                .get(&changed_norm)
+                .map(|source| {
+                    let on_disk: Vec<&str> = source.lines().collect();
+                    let new_lines = changed
+                        .added_lines
+                        .iter()
+                        .filter(|added| !counterparts.contains_key(&added.line))
+                        // A diff that does not match the file reads no line.
+                        .filter(|added| {
+                            added
+                                .line
+                                .checked_sub(1)
+                                .and_then(|index| on_disk.get(index))
+                                .is_some_and(|text| text.trim() == added.text.trim())
+                        })
+                        .map(|added| added.line)
+                        .collect();
+                    inert_new_lines::inert_new_lines(
+                        &changed.path,
+                        source,
+                        new_lines,
+                        file_has_decorators,
+                    )
+                })
+                .unwrap_or_default();
             // #18988 evaluates one owner before and after its guard changes.
             // Other owners may change independently, but no insertion,
             // deletion or ambiguous pairing may move the owner's lines.
@@ -1884,7 +1913,7 @@ impl TypeScriptAdapter {
                 if !is_probe_candidate(added.line, &added.text) {
                     continue;
                 }
-                if wrapped_header_lines.contains(&added.line) {
+                if wrapped_header_lines.contains(&added.line) || inert_lines.contains(&added.line) {
                     continue;
                 }
                 // New-declaration guard: the opening line of a NEW function,

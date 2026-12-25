@@ -534,6 +534,21 @@ lines. A default value, destructuring default, parameter property, computed
 key, decorator, constructor, one-line body, or changed signature keeps its
 probe.
 
+An added line that replaced nothing gets no finding of its own when all it
+holds is one of these (#21212):
+
+- type syntax: an annotation, a type parameter list, a type alias, an
+  interface, or a function without a body. A file with a decorator keeps
+  these findings, because decorator metadata can emit types;
+- static JSX (tags, text and literal attributes) below the first line of an
+  element whose first line is also new;
+- the opening of a statement whose content starts on the next line, when that
+  line is new too: `return (`, `const total =`, `} else {`, `=> {`.
+
+The first line of a new element, every line with an expression or a spread
+attribute, and every added parameter keep their finding. A file that does not
+parse, or whose line differs from the diff, keeps all of them.
+
 A changed predicate is `exposed` only when a strong, family-matching
 assertion's observed expression (`expect(<expr>)`) calls the owner at the
 changed boundary: an argument carries the literal operand (`total >= 50` needs
