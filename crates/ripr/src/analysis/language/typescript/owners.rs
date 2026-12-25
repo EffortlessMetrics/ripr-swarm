@@ -2883,8 +2883,7 @@ pub(crate) fn module_export_name_text(name: &ModuleExportName<'_>) -> Option<Str
 /// Detected shapes (bounded preview slice — extracting these shapes is a
 /// separate backlog item; this lane only discloses them):
 ///
-/// - `class C { static f = (a) => {...} }` — arrow-function class fields that
-///   `arrow_fields` does not read as a method.
+/// - `class C { f = (a) => {...} }` — arrow-function class fields.
 /// - `class C { #adjust(a) {...} }` (also string/numeric/computed keys) —
 ///   class methods whose key the extractor cannot name.
 /// - `class C { static {...} }` — class static blocks.

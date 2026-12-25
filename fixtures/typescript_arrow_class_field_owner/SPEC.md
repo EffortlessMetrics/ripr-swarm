@@ -28,8 +28,8 @@ cargo xtask fixtures typescript_arrow_class_field_owner
   `typescript_owner_extraction_partial` names it.
 
 ```expected-classes
-probe:src_cart.ts:typescript_preview:671e5ea0 exposed
-probe:src_cart.ts:typescript_preview:5709b7b0 weakly_exposed
+probe:src_cart.ts:typescript_preview:671e5ea0 -> exposed
+probe:src_cart.ts:typescript_preview:5709b7b0 -> weakly_exposed
 ```
 
 ## Must Not
