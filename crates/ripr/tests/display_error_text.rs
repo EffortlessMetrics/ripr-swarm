@@ -212,6 +212,11 @@ fn a_pin_of_the_whole_changed_error_text_is_exposed() -> Result<(), String> {
             ..ROW
         },
         Row {
+            name: "a macro that names types in another module",
+            extra: r#"mod ids { macro_rules! newtype { ($n:ident) => { pub struct $n(pub u32); }; } newtype!(UserId); }"#,
+            ..ROW
+        },
+        Row {
             name: "another type's own method",
             extra: r#"pub struct Label; impl Label { pub fn to_string(&self) -> String { "duration was empty".into() } }"#,
             ..ROW
@@ -437,6 +442,21 @@ fn a_text_that_two_changed_lines_write_credits_neither() -> Result<(), String> {
         test,
     )?;
     assert!(!both.contains(&ExposureClass::Exposed), "{both:?}");
+    // The tail alone makes it new here too: it stops printing a prefix.
+    let bare = selected(widened, "").replace("write!(f, \"{text}\")", "f.write_str(text)");
+    let inline = format!(
+        "        f.write_str(match self {{
+            {widened} => \"empty\",
+            Error::Bad(_) => \"bad\",
+        }})
+        // One line for the binding that is gone.
+"
+    );
+    let test = r#"assert_eq!(parse("").unwrap_err().to_string(), "empty");"#;
+    for new in [bare, inline] {
+        let both = body_classes(&selected("Error::Empty", "parse error: "), &new, test)?;
+        assert!(!both.contains(&ExposureClass::Exposed), "{both:?}");
+    }
 
     // The first line of the literal makes the text new; the limit has no test.
     let literal = |size: &str, first: &str, limit: usize| {
@@ -487,5 +507,43 @@ fn a_result_that_a_globbed_macro_names_is_not_exposed() -> Result<(), String> {
         "pub struct Located<E>(pub E); macro_rules! named { ($n:ident) => { pub type $n<T, E> = std::result::Result<T, Located<E>>; } } named!(Result);",
     )?;
     assert!(!named.contains(&ExposureClass::Exposed), "{named:?}");
+    Ok(())
+}
+
+#[test]
+fn a_guard_beside_the_text_keeps_its_own_reading() -> Result<(), String> {
+    let extra = "pub fn first(s: &str) -> Result<u32, Error> { Err(Error::Bad(s.len())) }";
+    // Seven is over every limit, so only the text is noticed.
+    let test =
+        r#"assert_eq!(first("abcdefg").unwrap_err().to_string(), "must be at most 5 long");"#;
+    let read = |old: (usize, &str), new: (usize, &str)| {
+        let version = |(limit, text): (usize, &str)| {
+            library(EMPTY, BAD, extra, test).replace(
+                "        match self {
+            Error::Empty => write!(f, \"TEXT\"),
+            Error::Bad(n) => write!(f, \"bad {}\", n),
+        }
+",
+                &format!(
+                    "        match self {{
+            Error::Bad(n) if *n > {limit} => write!(f, \"{text}\"),
+            _ => write!(f, \"bad\"),
+        }}
+"
+                ),
+            )
+        };
+        classes(&version(old), &version(new))
+    };
+    let exposed = |classes: &[ExposureClass]| {
+        classes
+            .iter()
+            .filter(|class| **class == ExposureClass::Exposed)
+            .count()
+    };
+    let moved = read((3, "must be at most 3 long"), (5, "must be at most 5 long"))?;
+    assert!(exposed(&moved) == 1 && moved.len() == 2, "{moved:?}");
+    let reworded = read((5, "at most 5"), (5, "must be at most 5 long"))?;
+    assert!(exposed(&reworded) == reworded.len(), "{reworded:?}");
     Ok(())
 }

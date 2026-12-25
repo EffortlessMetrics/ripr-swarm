@@ -22,9 +22,8 @@
 
 use super::gap_admission::is_ignored;
 use super::owner_pin::{
-    OwnerPinSyntax, declaring_file_rebinds, file_aliases_type, file_globs_outside_std,
-    file_renames_to, targeted_free_call_reaches_owner, type_declared_in_workspace,
-    whole_word_offsets,
+    OwnerPinSyntax, declaring_file_rebinds, file_aliases_type, file_renames_to, globs_outside_std,
+    targeted_free_call_reaches_owner, type_declared_in_workspace, whole_word_offsets,
 };
 use super::related_tests::is_display_fmt_owner;
 use super::reveal::assertion_comparison_operands;
@@ -33,7 +32,7 @@ use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::{FunctionSummary, OracleFact, TestSummary};
 use crate::analysis::rust_index::{RustIndex, find_file_facts};
 use crate::analysis::syntax::{macro_binding_candidates, parse_clean_source_file};
-use crate::domain::{OracleKind, OracleStrength, Probe};
+use crate::domain::{OracleKind, OracleStrength, Probe, ProbeFamily};
 use ra_ap_syntax::ast::{HasArgList, HasGenericParams, HasModuleItem, HasName};
 use ra_ap_syntax::{AstNode, AstToken, SyntaxNode, ast};
 
@@ -103,6 +102,14 @@ pub(in crate::analysis) fn evaluate_display_text_flow<'a>(
     if !edited.text_is_changed_on(probe.location.line, changed, &old) {
         return None;
     }
+    // A text shows which branch wrote it, not where a changed condition turns.
+    if probe.family == ProbeFamily::Predicate
+        && !old
+            .iter()
+            .any(|writer| writer.path == edited.path && writer.arguments == edited.arguments)
+    {
+        return None;
+    }
 
     let source = parse_clean_source_file(&facts.source)?;
     let file = source.tree();
@@ -110,12 +117,12 @@ pub(in crate::analysis) fn evaluate_display_text_flow<'a>(
         return None;
     }
     let (error_type, scope) = display_impl(&file, owner, &facts.source)?;
-    // A macro in the item list, or in a module that a glob brings in, could
+    // A macro in the item list, or in a module that the list globs, could
     // declare the module's own `Result`.
-    let macro_items = scope
-        .children()
-        .any(|item| ast::MacroCall::can_cast(item.kind()))
-        || file_globs_outside_std(&facts.source);
+    let macro_items = scope.children().any(|item| {
+        ast::MacroCall::can_cast(item.kind())
+            || (ast::Use::can_cast(item.kind()) && globs_outside_std(&item.text().to_string()))
+    });
     if declaring_file_rebinds(&facts.source, "Result", false, index)
         || type_declared_in_workspace("Result", index)
         || (macro_items && syntax.macro_may_declare("Result", index))
@@ -199,6 +206,10 @@ struct Writer {
     path: String,
     /// The fixed text around the placeholders, in order.
     fixed: Vec<String>,
+    /// The literal's own part of it, without the text a tail prints around it.
+    own: Vec<String>,
+    /// The values of its placeholders, as spelled.
+    arguments: String,
     /// The lines of the text literal.
     lines: std::ops::RangeInclusive<usize>,
     /// The lines of the tail's format literal around a selected text.
@@ -228,8 +239,8 @@ impl Writer {
     }
 
     /// Whether `line` is the one changed line this writer's text comes from. If
-    /// another line changed the text too, a test of the text says nothing about
-    /// this line alone.
+    /// another line changed the text too, or only the text a tail prints around
+    /// an unchanged literal did, a test of the text says nothing about this line.
     fn text_is_changed_on(&self, line: usize, changed: &ChangedFile, old: &[Writer]) -> bool {
         let elsewhere = changed.added_lines.iter().any(|added| {
             added.line != line
@@ -250,7 +261,7 @@ impl Writer {
                 .around
                 .as_ref()
                 .is_some_and(|around| around.end() > around.start());
-        !elsewhere && !removed
+        !elsewhere && !removed && old.iter().all(|writer| writer.own != self.own)
     }
 
     fn is_only_writer_of(&self, text: &str, all: &[Writer]) -> bool {
@@ -331,10 +342,13 @@ impl WriterReader<'_> {
                 self.selected_text(&text, &list.tail_expr()?, path, found)
             }
             ast::Expr::MacroExpr(call) => {
-                let (literal, _) = self.write_arguments(call)?;
+                let (literal, arguments) = self.write_arguments(call)?;
+                let fixed = fixed_text(&literal.value().ok()?)?;
                 found.push(Writer {
                     path: path.to_string(),
-                    fixed: fixed_text(&literal.value().ok()?)?,
+                    own: fixed.clone(),
+                    fixed,
+                    arguments,
                     lines: self.lines_of(literal.syntax())?,
                     around: None,
                 });
@@ -371,9 +385,11 @@ impl WriterReader<'_> {
                 self.select(&list.tail_expr()?, path, leaf)
             }
             ast::Expr::MatchExpr(selected) => {
-                self.writes_nothing(selected.expr()?.syntax())?;
+                let value = selected.expr()?;
+                self.writes_nothing(value.syntax())?;
+                let value = value.syntax().text();
                 for arm in selected.match_arm_list()?.arms() {
-                    let mut selector = arm.pat()?.syntax().text().to_string();
+                    let mut selector = format!("{value} is {}", arm.pat()?.syntax().text());
                     if let Some(guard) = arm.guard() {
                         self.writes_nothing(guard.syntax())?;
                         selector.push_str(&guard.syntax().text().to_string());
@@ -471,9 +487,12 @@ impl WriterReader<'_> {
             let ast::LiteralKind::String(literal) = text.kind() else {
                 return None;
             };
+            let fixed = vec![literal.value().ok()?.into_owned()];
             found.push(Writer {
                 path: path.to_string(),
-                fixed: vec![literal.value().ok()?.into_owned()],
+                own: fixed.clone(),
+                fixed,
+                arguments: String::new(),
                 lines: self.lines_of(literal.syntax())?,
                 around: None,
             });

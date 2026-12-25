@@ -14471,8 +14471,8 @@ pub(super) fn declaring_file_rebinds(
     })
 }
 
-/// Whether a `use` in the file globs anything but the standard library.
-pub(super) fn file_globs_outside_std(source: &str) -> bool {
+/// Whether a `use` in `source` globs anything but the standard library.
+pub(super) fn globs_outside_std(source: &str) -> bool {
     file_use_statements(source).iter().any(|statement| {
         statement.contains('*')
             && use_statement_first_segment(statement).is_none_or(|root| !STD_ROOTS.contains(&root))

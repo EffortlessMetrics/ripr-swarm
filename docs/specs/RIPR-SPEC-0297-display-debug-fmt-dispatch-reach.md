@@ -158,9 +158,14 @@ changed message read "No reachable tests were found". The pin is credited, as
   other way round. The assertion then cannot hold with both texts, whatever the
   test's input is, so the input is not read.
 - One line. The changed line is the only changed line that supplies the pinned
-  text. When a selected literal and the tail that prints it both changed, or two
-  lines of one literal did, the text does not say which line the test needs, and
-  neither is credited.
+  text, and its own literal is new. When a selected literal and the tail that
+  prints it both changed, when only the tail did, or when two lines of one literal
+  did, the text does not say which line the test needs, and none is credited.
+- Guard. A `predicate` finding on the line keeps its own reading when the branch's
+  conditions or format arguments changed too: the text shows which branch wrote
+  it, not where a changed condition turns. A widened pattern on
+  a reworded line has no finding of its own, so that line's credit is silent
+  about the added alternative.
 - Producer. The value is the `Err` of a direct call: `f(..).unwrap_err()`,
   `f(..).expect_err(..)`, `f(..).err().unwrap()`, or the test's only binding of a
   name to one of those. `f` is a free function declared in the same item list as
@@ -176,12 +181,22 @@ changed message read "No reachable tests were found". The pin is credited, as
   no `return`, and passes the RIPR-SPEC-0197 assertion admission. A `?` or a
   process exit before it is not read.
 
-Recorded limits, which keep the reading they had: a function in another file or
-module than the `impl`, an associated function or `str::parse`, a `match` or
-`map_err` that takes the error out, a partial match such as `contains`, a
-`type Result<T> = ..` alias in the declaring file, a call through a `pub use` of
-the function, another workspace function with its name, and a free `to_string`
-function anywhere in the workspace.
+Recorded limits, which keep the reading they had:
+
+- the function is in another file or module than the `impl`, is an associated
+  function or `str::parse`, is called through a `pub use`, or shares its name with
+  another workspace function;
+- a `match` or `map_err` takes the error out, or the match is partial, such as
+  `contains`;
+- only the tail's text around a selected literal changed, the tail's literal has
+  several lines, or a longer literal gained or lost a line or changed on a line
+  without a quote;
+- a branch writes only a placeholder, as `write!(f, "{inner}")` does for a wrapped
+  error, since it may write any text;
+- the declaring file has a `type Result<T> = ..` alias or a standard-library glob,
+  or the `impl` is beside a macro call or a workspace glob while some workspace
+  macro may declare a `Result`;
+- a free `to_string` function is anywhere in the workspace.
 
 ### A helper whose one caller is a `fmt` (#8999)
 
