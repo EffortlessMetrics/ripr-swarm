@@ -48,7 +48,7 @@ Evidence
   - related test tests/test_parser.py:4 test_loads_newline uses exact value oracle, not graded against this probe: assert loads("n") == "\n"; unconfirmed: ripr could not confirm that this assertion observes the changed behavior
 
 Weakness
-  - No related Python test calls `parse_escape` directly; the related tests reach it only through helper calls (for example `test_loads_newline`), and ripr does not grade assertions through that chain (unsupported shape), so no related test is named as an observer of the changed value; add a direct pytest or unittest call to `parse_escape` with an exact-value assertion
+  - No related Python test calls `parse_escape` directly; the related tests reach it only through helper calls (for example `test_loads_newline`), and ripr does not grade assertions through that chain (unsupported shape), so it cannot tell whether they notice this change; check those tests first, and add a direct pytest or unittest call to `parse_escape` with an exact-value assertion only if none does
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_helper_called_through_local_alias/input --diff <cwd>/fixtures/python_helper_called_through_local_alias/diff.patch --mode fast probe:pkg_parser.py:python_preview:3c786a99

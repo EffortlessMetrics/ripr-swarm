@@ -32,3 +32,15 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — ts_table_row_quoted_words_credited (4)
+
+Reason:
+RIPR-SPEC-0122: say ripr could not tell instead of claiming a gap (#20570)
+
+Command:
+`cargo xtask goldens bless ts_table_row_quoted_words_credited --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
