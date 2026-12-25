@@ -456,7 +456,7 @@ fn a_member_written_in_a_loop_keeps_the_credit_its_test_earns() -> Result<(), St
 /// whole-result assertion does depend on the write.
 #[test]
 fn a_write_the_versions_cannot_be_run_on_is_unknown() -> Result<(), String> {
-    let shared = "export function scan(text: string): any {\n  const entries = new Map<string, { at: number }>();\n  for (const [i, part] of text.split(\"|\").entries()) {\n    for (const ch of part) {\n      const entry = entries.get(ch);\n      if (entry === undefined) {\n        entries.set(ch, { at: i });\n      } else if (entry.at !== i) {\n        entry.at = -1;\n      }\n    }\n  }\n  return [...entries].filter(([, entry]) => entry.at !== -1).map(([ch]) => ch);\n}\n";
+    let shared = "export function scan(text: string): any {\n  const entries = new Map<string, { at: number }>();\n  for (const [i, part] of text.split(\"|\").entries()) {\n    for (const ch of part) {\n      const entry = entries.get(ch);\n      if (entry === undefined) {\n        entries.set(ch, { at: i });\n      } else if (entry.at !== i) {\n        entry.at = -1;\n      }\n    }\n  }\n  return [...entries].filter(([, kept]) => kept.at !== -1).map(([letter]) => letter);\n}\n";
     assert_eq!(
         class_of_edit(
             "loop-write-map",

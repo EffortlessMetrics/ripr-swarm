@@ -252,6 +252,7 @@ fn unseen(source: &str, old: &str, new: &str, test: &str, observed: &[&str]) -> 
             receivers: Vec::new(),
             observed: observations,
         }],
+        false,
     )
 }
 

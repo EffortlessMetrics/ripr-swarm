@@ -12477,7 +12477,7 @@ fn classify_resolved_owner_once(
     // finding. Both versions of a small function are run on the inputs the
     // strong assertions write; the same value everywhere is a change none
     // sees.
-    let unseen_by_tested_inputs = || {
+    let unseen_by_tested_inputs = |equal_is_enough: bool| {
         (context.single_line_replacement && pin_facts.is_empty() && lookup_change.is_none())
             .then(|| {
                 unseen_change::ts_change_unseen_by_tested_inputs(
@@ -12491,6 +12491,7 @@ fn classify_resolved_owner_once(
                     sources,
                     alias_map,
                     workspace_root,
+                    equal_is_enough,
                 )
             })
             .flatten()
@@ -13062,7 +13063,7 @@ fn classify_resolved_owner_once(
     // After every rule that names a shape of its own.
     let mut inputs_hide_change = false;
     if matches!(verdict.class, ExposureClass::Exposed)
-        && let Some(unseen) = unseen_by_tested_inputs()
+        && let Some(unseen) = unseen_by_tested_inputs(false)
     {
         inputs_hide_change = true;
         verdict.class = ExposureClass::WeaklyExposed;
@@ -13141,7 +13142,7 @@ fn classify_resolved_owner_once(
     {
         // #20429: the default applies, and the result can still be the same
         // for both defaults (`slugify("abc")` for a `lower` flag).
-        if let Some(unseen) = unseen_by_tested_inputs() {
+        if let Some(unseen) = unseen_by_tested_inputs(false) {
             verdict.missing = vec![unseen];
             if callers_may_notice {
                 tested_caller_unknown = true;
@@ -13481,7 +13482,7 @@ fn classify_resolved_owner_once(
         && static_limit.is_none()
         && matches!(verdict.class, ExposureClass::WeaklyExposed)
     {
-        if let Some(unseen) = unseen_by_tested_inputs() {
+        if let Some(unseen) = unseen_by_tested_inputs(true) {
             verdict.missing = vec![unseen];
         } else {
             loop_write_unknown = true;
