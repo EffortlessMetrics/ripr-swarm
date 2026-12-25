@@ -811,9 +811,14 @@ callers and claims no gap (#21313). Its rows show the same assertions. Tests tha
 the function with a stand-in, keep their own findings.
 A changed `return` or `raise` line that holds a fixed text can still read
 `exposed` through such a chain, because the text itself shows where the value
-came from (#21345). A test must compare it with a plain `==` that always runs,
-with the text on the expected side: written there, or in the literal
-`parametrize` cells of one argument that the test names only there. The text is
+came from (#21345, #21431). A test must require it in a check that always runs:
+`==`, `"text" in value`, `pytest.raises(..., match="text")`, or `assertEqual`,
+`assertIn` and `assertRaisesRegex` of a class whose only base is
+`unittest.TestCase`. `pytest` and `TestCase` must be the plain imports. A
+pattern may not hold a choice, an optional or repeated part, a class or a flag
+unless it is one `re.escape(...)`. The text stands on the expected side only:
+written there, or in the literal `parametrize` cells of one argument that the
+test names only there. The text is
 one run of three or more words outside `{...}` fields, without `%`, and not one
 of the interpreter's own messages. It must stand nowhere else. No other string
 of the workspace outside the test functions may hold it, or hold two or more
@@ -822,7 +827,7 @@ anywhere else in the code, as a name, a comment or in another case. The test's o
 spell it. An edit that only moves the text, changes its case or punctuation, or
 extends it is not read this way. Nor is a test file or `conftest.py` that names
 a runtime skip outside its other tests. When a class of the workspace defines
-`__eq__`, the compared value must be a `str(...)` call. A related test of the
+`__eq__` or `__contains__`, the compared value must be a `str(...)` call. A related test of the
 same file must reach the function. Texts that come from data files or
 installed packages are not checked, nor is code that rewrites the new text back
 into the old one.

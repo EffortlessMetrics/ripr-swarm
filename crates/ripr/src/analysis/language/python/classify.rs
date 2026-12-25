@@ -1105,7 +1105,7 @@ fn classify_change_for_owner_inner<'a>(
     }
     for credit in module_value
         .iter()
-        .filter(|credit| module_constant.string_pin(credit.assertion).is_some())
+        .filter(|credit| distinct_text || module_constant.string_pin(credit.assertion).is_some())
     {
         if let Some(row) = related.iter_mut().find(|row| {
             row.file == credit.test.file
@@ -1261,7 +1261,7 @@ fn classify_change_for_owner_inner<'a>(
                 test_name: credit.test.name.clone(),
                 test_file: credit.test.file.clone(),
                 text: credit.assertion.text.clone(),
-                kind: if module_constant.string_pin(credit.assertion).is_some() {
+                kind: if distinct_text || module_constant.string_pin(credit.assertion).is_some() {
                     credit.assertion.oracle_kind.clone()
                 } else {
                     OracleKind::ExactValue
@@ -4285,7 +4285,7 @@ fn classify_change_for_owner_inner<'a>(
             ));
         } else if let Some(credit) = module_value.iter().find(|credit| {
             std::ptr::eq(credit.test, test)
-                && module_constant.string_pin(credit.assertion).is_some()
+                && (distinct_text || module_constant.string_pin(credit.assertion).is_some())
         }) {
             evidence.push(format!(
                 "test_oracle: {} strong ({})",

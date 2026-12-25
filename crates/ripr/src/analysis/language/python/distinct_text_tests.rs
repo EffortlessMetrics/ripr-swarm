@@ -146,6 +146,125 @@ fn a_test_that_supplies_the_text_itself_pins_nothing() {
     }
 }
 
+/// One test that makes the call, then runs `check` on the exception.
+fn checked(imports: &str, class: Option<&str>, body: &str) -> String {
+    let (header, function, indent) = match class {
+        Some(class) => (
+            format!("{class}\n"),
+            "    def test_make(self):\n",
+            "        ",
+        ),
+        None => (String::new(), "def test_make():\n", "    "),
+    };
+    let lines: String = body
+        .lines()
+        .map(|line| format!("{indent}{line}\n"))
+        .collect();
+    format!("{imports}from app.names import make\n\n\n{header}{function}{lines}")
+}
+
+const UNITTEST: &str = "class MakeTest(unittest.TestCase):";
+const RAISED: &str = "with self.assertRaises(ValueError) as raised:\n    make(\"1st\")\n";
+
+#[test]
+fn a_check_that_requires_the_text_inside_a_message_pins_it() {
+    let raises = |pattern: &str| {
+        checked(
+            "import re\nimport pytest\n",
+            None,
+            &format!("with pytest.raises(ValueError, match={pattern}):\n    make(\"1st\")"),
+        )
+    };
+    let case = |check: &str| {
+        checked(
+            "import unittest\n",
+            Some(UNITTEST),
+            &format!("{RAISED}{check}"),
+        )
+    };
+    for test in [
+        raises("\"is not a valid Python name\""),
+        raises("r\"^The name '1st' is not a valid Python name\\.$\""),
+        raises("re.escape(\"The name '1st' is not a valid Python name.\")"),
+        case("self.assertIn(\"is not a valid Python name\", str(raised.exception))"),
+        case(
+            "self.assertEqual(str(raised.exception), \"The name '1st' is not a valid Python name.\")",
+        ),
+        checked(
+            "import unittest\n",
+            Some(UNITTEST),
+            "with self.assertRaisesRegex(ValueError, \"is not a valid Python name\"):\n    make(\"1st\")",
+        ),
+        checked(
+            "import pytest\n",
+            None,
+            "with pytest.raises(ValueError) as raised:\n    make(\"1st\")\nassert \"is not a valid Python name\" in str(raised.value)",
+        ),
+    ] {
+        assert!(pinned_by(&test).is_some(), "{test}");
+    }
+}
+
+#[test]
+fn a_check_that_can_pass_without_the_text_pins_nothing() {
+    let raises = |imports: &str, pattern: &str| {
+        checked(
+            imports,
+            None,
+            &format!("with pytest.raises(ValueError, match={pattern}):\n    make(\"1st\")"),
+        )
+    };
+    let pytest = "import pytest\n";
+    let case = |imports: &str, class: &str, check: &str| {
+        checked(imports, Some(class), &format!("{RAISED}{check}"))
+    };
+    let member = "self.assertIn(\"is not a valid Python name\", str(raised.exception))";
+    for test in [
+        raises(pytest, "\"is not a valid Python name|cannot be\""),
+        raises(pytest, "\"The name .1st. (is not a valid Python name)?\""),
+        raises(pytest, "\"The name (is not a valid Python name)*\""),
+        raises(pytest, "\"[is not a valid Python name]\""),
+        // Not pytest's own `raises`.
+        raises(
+            "from tests.fakes import pytest\n",
+            "\"is not a valid Python name\"",
+        ),
+        raises(
+            "import pytest\nfrom tests.fakes import quiet\npytest.raises = quiet\n",
+            "\"is not a valid Python name\"",
+        ),
+        // Not the library's own `TestCase`.
+        case(
+            "from tests.fakes import TestCase\n",
+            "class MakeTest(TestCase):",
+            member,
+        ),
+        case(
+            "import unittest\n",
+            "class MakeTest(unittest.TestCase, Quiet):",
+            member,
+        ),
+        case("import unittest\n", "class MakeTest(Quiet):", member),
+        case(
+            "import unittest\n",
+            UNITTEST,
+            "self.assertNotIn(\"is not a valid Python name\", str(raised.exception))",
+        ),
+        checked(
+            pytest,
+            None,
+            "with pytest.raises(ValueError) as raised:\n    make(\"1st\")\nassert str(raised.value) in \"The name '1st' is not a valid Python name.\"",
+        ),
+        checked(
+            pytest,
+            None,
+            "with pytest.raises(ValueError) as raised:\n    make(\"1st\")\nassert \"is not a valid Python name\" not in str(raised.value)",
+        ),
+    ] {
+        assert!(pinned_by(&test).is_none(), "{test}");
+    }
+}
+
 #[test]
 fn a_comparison_that_may_not_run_or_may_not_be_exact_pins_nothing() {
     for (from, to) in [

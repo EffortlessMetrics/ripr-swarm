@@ -1,10 +1,10 @@
-//! A changed fixed text that one test compares exactly (#21345).
+//! A changed fixed text that one test requires (#21345, #21431).
 //!
 //! `return "is a Python keyword"` can lie several calls below the function a
 //! test uses, too far for the call reading. The text itself shows where the
 //! value came from: when it stands on the changed line and nowhere else a
-//! value could be built from, a passing `==` whose expected side holds the
-//! text ran that line, and fails once the text is gone. No call is evaluated.
+//! value could be built from, a passing check that needs the text
+//! ([`required_side`]) ran that line, and fails once the text is gone. No call is evaluated.
 //!
 //! The reading holds only for a changed `return` or `raise` line, and only
 //! while every other source of the text is ruled out:
@@ -20,7 +20,9 @@
 //! * the comparison is a plain statement of the test body with no `return`,
 //!   `raise` or skip before it, in a test with no other decorators.
 
+use super::bool_oracle::count_bindings;
 use super::expr_full_name;
+use super::module_constants::assigned_attribute_names;
 use super::source_facts::parse_module_result;
 use super::{PythonAssertion, PythonTest};
 use rustpython_parser::ast::{self, CmpOp, Constant, Expr, Mod, Ranged, Stmt};
@@ -599,6 +601,10 @@ struct Function<'a> {
     body: &'a [Stmt],
     decorators: &'a [Expr],
     class_decorators: &'a [Expr],
+    /// A method of a class whose only base is `unittest.TestCase`.
+    stock_case: bool,
+    /// The file the function stands in.
+    module: &'a [Stmt],
     range: Range<usize>,
 }
 
@@ -613,7 +619,12 @@ impl Function<'_> {
 }
 
 fn functions(body: &[Stmt]) -> impl Iterator<Item = Function<'_>> {
-    fn of<'a>(statement: &'a Stmt, class_decorators: &'a [Expr]) -> Option<Function<'a>> {
+    fn of<'a>(
+        statement: &'a Stmt,
+        class_decorators: &'a [Expr],
+        stock_case: bool,
+        module: &'a [Stmt],
+    ) -> Option<Function<'a>> {
         let range = usize::from(statement.start())..usize::from(statement.end());
         match statement {
             Stmt::FunctionDef(function) => Some(Function {
@@ -622,6 +633,8 @@ fn functions(body: &[Stmt]) -> impl Iterator<Item = Function<'_>> {
                 body: &function.body,
                 decorators: &function.decorator_list,
                 class_decorators,
+                stock_case,
+                module,
                 range,
             }),
             Stmt::AsyncFunctionDef(function) => Some(Function {
@@ -630,19 +643,24 @@ fn functions(body: &[Stmt]) -> impl Iterator<Item = Function<'_>> {
                 body: &function.body,
                 decorators: &function.decorator_list,
                 class_decorators,
+                stock_case,
+                module,
                 range,
             }),
             _ => None,
         }
     }
-    body.iter().flat_map(|statement| {
+    body.iter().flat_map(move |statement| {
         let methods: Vec<Function<'_>> = match statement {
-            Stmt::ClassDef(class) => class
-                .body
-                .iter()
-                .filter_map(|member| of(member, &class.decorator_list))
-                .collect(),
-            other => of(other, &[]).into_iter().collect(),
+            Stmt::ClassDef(class) => {
+                let stock_case = is_stock_case(class, body);
+                class
+                    .body
+                    .iter()
+                    .filter_map(|member| of(member, &class.decorator_list, stock_case, body))
+                    .collect()
+            }
+            other => of(other, &[], false, body).into_iter().collect(),
         };
         methods
     })
@@ -681,9 +699,9 @@ fn pinned_in(
         }
         // `str(...)` cannot answer `==` for itself; another value can when
         // some class of the workspace defines the comparison.
-        let text_only = sources
-            .iter()
-            .any(|(_, source)| source.contains("def __eq__"));
+        let text_only = sources.iter().any(|(_, source)| {
+            source.contains("def __eq__") || source.contains("def __contains__")
+        });
         let assertion_line = pinning_assertion(text, source, &function, &read.literals, text_only)?;
         test.assertions
             .iter()
@@ -733,6 +751,158 @@ fn line_of(source: &str, offset: usize) -> usize {
         .map_or(0, |before| before.matches('\n').count() + 1)
 }
 
+fn is_stock_case(class: &ast::StmtClassDef, module: &[Stmt]) -> bool {
+    matches!(class.bases.as_slice(), [base]
+    if expr_full_name(base).is_some_and(|name| {
+        matches!(name.as_str(), "unittest.TestCase" | "TestCase") && keeps_import(module, &name)
+    })) && class.keywords.is_empty()
+}
+
+/// Whether `spelling` still means what the library it names defines: the
+/// file binds its first name once, by the plain import, and replaces no
+/// attribute of its last name.
+fn keeps_import(module: &[Stmt], spelling: &str) -> bool {
+    let (root, last) = match spelling.split_once('.') {
+        Some((root, last)) => (root, last),
+        None => (spelling, spelling),
+    };
+    let home = match last {
+        "TestCase" => "unittest",
+        "escape" => "re",
+        _ => "pytest",
+    };
+    let plain = |alias: &ast::Alias| alias.asname.is_none() && alias.name.as_str() == root;
+    let imported = module.iter().any(|statement| match statement {
+        Stmt::Import(import) => root == home && import.names.iter().any(plain),
+        Stmt::ImportFrom(import) => {
+            root == last
+                && import
+                    .module
+                    .as_ref()
+                    .is_some_and(|from| from.as_str() == home)
+                && import.level.is_none_or(|level| level.to_usize() == 0)
+                && import.names.iter().any(plain)
+        }
+        _ => false,
+    });
+    imported
+        && count_bindings(module, root) == 1
+        && !assigned_attribute_names(module)
+            .iter()
+            .any(|name| name == last || name == "*")
+}
+
+/// The side of a plain test statement that must hold the whole text for the
+/// statement to pass: `==` and `in`, the pattern of an exception check, and
+/// their `unittest` spellings.
+fn required_side<'a>(
+    statement: &'a Stmt,
+    text: &str,
+    name: Option<&str>,
+    function: &Function<'_>,
+    text_only: bool,
+) -> Option<&'a Expr> {
+    // `str(...)` cannot answer a comparison for itself.
+    let readable = |read: &Expr| {
+        !text_only
+            || matches!(read, Expr::Call(call)
+                if matches!(call.func.as_ref(), Expr::Name(name) if name.id.as_str() == "str"))
+    };
+    let equal = |left: &'a Expr, right: &'a Expr| {
+        let (side, read) = match (holds_text(left, text, name), holds_text(right, text, name)) {
+            (true, false) => (left, right),
+            (false, true) => (right, left),
+            _ => return None,
+        };
+        readable(read).then_some(side)
+    };
+    let member = |part: &'a Expr, whole: &'a Expr| {
+        let spelled = matches!(part, Expr::Constant(_) | Expr::JoinedStr(_) | Expr::Name(_));
+        (spelled
+            && holds_text(part, text, name)
+            && !holds_text(whole, text, name)
+            && readable(whole))
+        .then_some(part)
+    };
+    let method = |expr: &'a Expr| -> Option<(&'a str, &'a ast::ExprCall)> {
+        let Expr::Call(call) = expr else {
+            return None;
+        };
+        let Expr::Attribute(attribute) = call.func.as_ref() else {
+            return None;
+        };
+        (function.stock_case
+            && matches!(attribute.value.as_ref(), Expr::Name(name) if name.id.as_str() == "self"))
+        .then_some((attribute.attr.as_str(), call))
+    };
+    match statement {
+        Stmt::Assert(assertion) => {
+            let Expr::Compare(compare) = assertion.test.as_ref() else {
+                return None;
+            };
+            match (compare.ops.as_slice(), compare.comparators.as_slice()) {
+                ([CmpOp::Eq], [right]) => equal(&compare.left, right),
+                ([CmpOp::In], [right]) => member(&compare.left, right),
+                _ => None,
+            }
+        }
+        Stmt::Expr(statement) => match method(&statement.value)? {
+            ("assertEqual", call) => equal(call.args.first()?, call.args.get(1)?),
+            ("assertIn", call) => member(call.args.first()?, call.args.get(1)?),
+            _ => None,
+        },
+        Stmt::With(with) => {
+            // An outer manager could swallow the failed check.
+            let [item] = with.items.as_slice() else {
+                return None;
+            };
+            let Expr::Call(call) = &item.context_expr else {
+                return None;
+            };
+            let pattern = match method(&item.context_expr) {
+                Some(("assertRaisesRegex", call)) => call.args.get(1)?,
+                Some(_) => return None,
+                None if expr_full_name(call.func.as_ref()).is_some_and(|name| {
+                    matches!(name.as_str(), "pytest.raises" | "raises")
+                        && keeps_import(function.module, &name)
+                }) =>
+                {
+                    &call
+                        .keywords
+                        .iter()
+                        .find(|keyword| {
+                            keyword
+                                .arg
+                                .as_ref()
+                                .is_some_and(|arg| arg.as_str() == "match")
+                        })?
+                        .value
+                }
+                None => return None,
+            };
+            required_pattern(pattern, text, name, function.module).then_some(pattern)
+        }
+        _ => None,
+    }
+}
+
+/// Whether a pattern matches only what holds the text: written plainly, or
+/// passed whole through `re.escape`.
+fn required_pattern(pattern: &Expr, text: &str, name: Option<&str>, module: &[Stmt]) -> bool {
+    if let Expr::Call(call) = pattern {
+        return expr_full_name(call.func.as_ref()).as_deref() == Some("re.escape")
+            && keeps_import(module, "re.escape")
+            && call.keywords.is_empty()
+            && matches!(call.args.as_slice(), [only]
+                if !matches!(only, Expr::Tuple(_) | Expr::List(_) | Expr::Dict(_))
+                    && holds_text(only, text, name));
+    }
+    // A choice, an optional part, a class or a flag could match without it.
+    constant_text(pattern).is_some_and(|written| {
+        written.contains(text) && !written.contains(['|', '?', '*', '{', '['])
+    })
+}
+
 /// The line of the comparison in `function` that holds only while the
 /// project supplies `text`.
 fn pinning_assertion(
@@ -766,28 +936,9 @@ fn pinning_assertion(
     let mut expected: Vec<Range<usize>> = Vec::new();
     let mut lines = Vec::new();
     for statement in function.body {
-        let Stmt::Assert(assertion) = statement else {
+        let Some(side) = required_side(statement, text, name, function, text_only) else {
             continue;
         };
-        let Expr::Compare(compare) = assertion.test.as_ref() else {
-            continue;
-        };
-        let ([CmpOp::Eq], [right]) = (compare.ops.as_slice(), compare.comparators.as_slice())
-        else {
-            continue;
-        };
-        let left = compare.left.as_ref();
-        let (side, read) = match (holds_text(left, text, name), holds_text(right, text, name)) {
-            (true, false) => (left, right),
-            (false, true) => (right, left),
-            _ => continue,
-        };
-        if text_only
-            && !matches!(read, Expr::Call(call)
-                if matches!(call.func.as_ref(), Expr::Name(name) if name.id.as_str() == "str"))
-        {
-            continue;
-        }
         expected.push(usize::from(side.start())..usize::from(side.end()));
         lines.push(usize::from(statement.start()));
     }

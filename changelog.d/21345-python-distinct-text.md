@@ -1,5 +1,6 @@
 <!-- section: Fixed -->
 - Python: a changed `return "..."` or `raise Error("...")` text now reads
-  `exposed` when a test compares that exact text with `==`, even when the test
-  reaches the line through several other functions. The text must stand
-  nowhere else in the project (#21345).
+  `exposed` when a test requires that exact text, with `==`, `in`,
+  `pytest.raises(..., match=)` or the `unittest` forms of these, even when the
+  test reaches the line through several other functions. The text must stand
+  nowhere else in the project (#21345, #21431).
