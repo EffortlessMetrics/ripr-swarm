@@ -12450,9 +12450,11 @@ fn classify_resolved_owner_once(
         (context.single_line_replacement && pin_facts.is_empty() && lookup_change.is_none())
             .then(|| {
                 unseen_change::ts_change_unseen_by_tested_inputs(
-                    line,
-                    line_text,
-                    old_line_text,
+                    &unseen_change::ReplacedLine {
+                        number: line,
+                        text: line_text,
+                        old_text: old_line_text,
+                    },
                     owner,
                     related_candidates,
                     sources,
