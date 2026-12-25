@@ -652,7 +652,7 @@ pub(in crate::analysis) fn asserted_error_next_step(
                 .is_some_and(|qualifier| asserted_call_is_owner(test, &qualifier))
     })?;
     Some(format!(
-        "The related test `{}` already asserts an exact value, `{}`, which this line returns, but ripr could not confirm that this line, not another path through `{}`, returned it there. Undo only this line's change and run that test: if its assertion fails, the test already covers this line. If it still passes, look for an input that only this line answers with that error, and assert it.",
+        "The related test `{}` already asserts an exact value, `{}`, which this line returns, but ripr could not confirm that this line, not another path through `{}`, returned it there. Undo only this line's change and run that test: if its assertion fails, the test already covers this line. If it still passes, look for an input whose result changes when you undo it, and assert that result.",
         test.name, value, owner.name,
     ))
 }
