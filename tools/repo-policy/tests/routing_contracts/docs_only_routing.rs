@@ -1025,6 +1025,8 @@ fn missing_disjoint_ambiguous_merge_bases_and_partial_diff_fail_closed() -> Test
     Ok(())
 }
 
+// The result step is Linux runner shell; macOS bash 3.2 rejects `${LABEL_NAME,,}`.
+#[cfg(target_os = "linux")]
 fn routed_result(
     fixture: &Fixture,
     event: &str,
@@ -1044,6 +1046,7 @@ fn routed_result(
     )
 }
 
+#[cfg(target_os = "linux")]
 fn routed_result_admitted(
     fixture: &Fixture,
     event: &str,
@@ -1071,6 +1074,7 @@ fn routed_result_admitted(
     )
 }
 
+#[cfg(target_os = "linux")]
 fn routed_result_with_vscode(
     fixture: &Fixture,
     event: &str,
@@ -1185,6 +1189,8 @@ fn actual_result_block_treats_other_labels_as_a_nonrequest_that_never_qualifies(
     Ok(())
 }
 
+// The result step is Linux runner shell; macOS bash 3.2 rejects `${LABEL_NAME,,}`.
+#[cfg(target_os = "linux")]
 #[test]
 fn actual_result_block_fails_pr_and_merge_group_without_successful_extension_verdict() -> TestResult
 {
@@ -1217,6 +1223,8 @@ fn actual_result_block_fails_pr_and_merge_group_without_successful_extension_ver
     Ok(())
 }
 
+// The result step is Linux runner shell; macOS bash 3.2 rejects `${LABEL_NAME,,}`.
+#[cfg(target_os = "linux")]
 #[test]
 fn actual_result_block_requires_successful_detection_and_selected_proof() -> TestResult {
     let fixture = Fixture::new()?;
@@ -1463,6 +1471,7 @@ fn extension_history_select(
     )
 }
 
+#[cfg(target_os = "linux")]
 fn extension_history_has_only_commits_and_trees(
     fixture: &Fixture,
     history: &str,
@@ -1481,6 +1490,8 @@ fn extension_history_has_only_commits_and_trees(
         .all(|kind| matches!(kind, "commit" | "tree")))
 }
 
+// The fetch step is Linux runner shell and needs GNU `timeout`, which macOS lacks.
+#[cfg(target_os = "linux")]
 #[test]
 fn extension_blobless_history_preserves_selection_and_fresh_prefix_settlement() -> TestResult {
     let fixture = Fixture::new()?;
