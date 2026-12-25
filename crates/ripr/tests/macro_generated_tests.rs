@@ -144,6 +144,28 @@ fn a_test_generated_from_labelled_arguments_reads_like_the_hand_written_test() -
     Ok(())
 }
 
+/// #21380: a closure in the macro's body binds a name no call resolves
+/// through, so the calls beside it are read. A closure that binds the owner's
+/// own name hides them.
+#[test]
+fn a_closure_in_the_generated_body_hides_only_the_name_it_binds() -> Result<(), String> {
+    let cases = |body: &str| {
+        let generator = GENERATOR.replace("assert_eq!(gate($input), $want);", body);
+        format!("{generator}    gate_case!(nine, 9, false);\n    gate_case!(ten, 10, true);\n")
+    };
+    let read = TempRepo::create(&cases(
+        "assert_eq!([$input].map(|value| value).len(), 1); assert_eq!(gate($input), $want);",
+    ))?
+    .predicate()?;
+    assert_eq!(state(&read.ripr.reach.state), "Yes", "{read:?}");
+    let hidden = TempRepo::create(&cases(
+        "assert_eq!([is_open].map(|gate: fn(u32) -> bool| gate($input)), [$want]);",
+    ))?
+    .predicate()?;
+    assert_ne!(hidden.class, ExposureClass::Exposed, "{hidden:?}");
+    Ok(())
+}
+
 const TABLE: &str = "    macro_rules! gate_table {\n        ($($name:ident($input:expr, $want:expr))*) => {\n            $(\n                #[test]\n                fn $name() {\n                    assert_eq!(gate($input), $want);\n                }\n            )*\n        };\n    }\n\n";
 
 #[test]

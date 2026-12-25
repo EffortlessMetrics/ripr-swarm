@@ -424,6 +424,10 @@ arm, and a comment beside the label or a joined sign (`==`, `=>`, `::`) indexes
 nothing. A comma that ends the matcher must then end the invocation, one the
 matcher does not end with must not, and `$(,)?` or `$(,)*` takes either.
 
+A generated body may bind names outside a `let`, for example in a closure
+(#21380). `.map(|uri| uri.to_string())` hides no call. When a bound name is
+itself called or heads a path in that body, the test's calls stay unread.
+
 A one-row matcher is the table row without the repetition (#18064), heck's
 `($t:ident : $s1:expr => $s2:expr)` invoked as `t!(test1: "CamelCase" =>
 "camel-case");`: `$name:fragment` variables with exactly one literal `,`, `;`,

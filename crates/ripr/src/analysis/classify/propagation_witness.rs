@@ -450,6 +450,35 @@ pub(in crate::analysis) fn early_return_literal_witness(
     sinks: &[FlowSinkFact],
 ) -> Option<PropagationWitnessV1> {
     let (payload, limitation) = early_return_exit(probe, owner, index)?;
+    exit_witness(probe, owner, sinks, payload, limitation)
+}
+
+/// The limitation of a witness that rests on running both versions of the
+/// owner. It says only that the changed line leaves the owner, so the pin that
+/// credits it must show the two versions differ for its own call.
+pub(in crate::analysis) const ENTERED_EXIT_LIMITATION: &str = "entered_exit_owner_exit";
+
+/// #21380: the witness of a changed exit no other reading completes, in an
+/// owner [`EnteredExit`](super::owner_pin::entered_exit::EnteredExit) runs on
+/// both versions.
+pub(in crate::analysis) fn entered_exit_witness(
+    probe: &Probe,
+    owner: &crate::analysis::facts::FunctionSummary,
+    index: &crate::analysis::rust_index::RustIndex,
+    sinks: &[FlowSinkFact],
+) -> Option<PropagationWitnessV1> {
+    let payload = entered_exit(probe, owner, index)?;
+    exit_witness(probe, owner, sinks, payload, ENTERED_EXIT_LIMITATION)
+}
+
+/// The witness of a changed line that hands `payload` straight to the caller.
+fn exit_witness(
+    probe: &Probe,
+    owner: &crate::analysis::facts::FunctionSummary,
+    sinks: &[FlowSinkFact],
+    payload: String,
+    limitation: &str,
+) -> Option<PropagationWitnessV1> {
     let identity = normalize_semantic_text(&probe.expression);
     let sink = sinks.iter().find(|sink| {
         sink.owner.as_ref() == Some(&owner.id)
@@ -728,6 +757,7 @@ pub(in crate::analysis) fn changes_sibling_direct_return_tail_probe(
         return true;
     }
     early_return_exit(probe, owner, index).is_some()
+        || entered_exit(probe, owner, index).is_some()
         || (whole_body_tail_line(owner, &identity).is_some() && fixed_value_tail(owner))
 }
 
@@ -827,6 +857,23 @@ fn early_return_exit(
         None => return None,
     };
     Some((payload, limitation))
+}
+
+/// #21380: the changed exit of an owner that
+/// [`EnteredExit`](super::owner_pin::entered_exit::EnteredExit) runs on both
+/// versions. It leaves the owner directly; whether a test's call takes it is
+/// the pin's per-call question.
+fn entered_exit(
+    probe: &Probe,
+    owner: &crate::analysis::facts::FunctionSummary,
+    index: &crate::analysis::rust_index::RustIndex,
+) -> Option<String> {
+    super::owner_pin::entered_exit::EnteredExit::establish(owner, probe, index)?;
+    let line = normalize_semantic_text(&probe.expression);
+    Some(match line.strip_prefix("return ") {
+        Some(payload) => payload.trim().to_string(),
+        None => line,
+    })
 }
 
 /// The line of the owner's body when that body is exactly one constant

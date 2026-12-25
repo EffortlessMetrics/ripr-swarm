@@ -6618,3 +6618,43 @@ that contains `mut` is treated as an unread value, because the copy may be
 changed first, and so is a local the test binds more than once.
 
 The tests are `crates/ripr/tests/item_receiver_pin.rs`.
+
+### An exit of an owner with text (#21380)
+
+`return format!("{s}_{x}");` inside `if x > 100 { .. }` is noticed by
+`assert_eq!(label(101, "ab"), "ab_101")` and not by a call that passes 100.
+The closed integer reading (#14387) does not cover it, because the owner takes
+a text and returns one. ripr runs such an owner itself: the old and the new
+version, on the literal arguments of the pinned call. The pin is credited only
+when both results are known, they differ, and the pinned value is one of them.
+
+The owner must be a plain free function whose parameters are integers of one
+type, `bool` or `&str`, and which returns an integer, `bool`, `&str` or
+`String`. Its body is `if` statements and `return`s before a last expression.
+A value is a literal, a parameter, integer arithmetic that stays inside the
+type, a comparison, `&&`, `||`, `!`, `to_string()`, `to_owned()`,
+`String::from(..)`, `String::new()`, or `format!` with `{}`, `{0}` or `{name}`.
+The changed line is a whole `return`, or the last expression of the body or of
+a branch that ends it, and it is the only line of the owner the diff changes.
+
+There is no credit when:
+
+- an argument or the pinned value is not a literal;
+- the owner has a `let`, a loop, a macro other than `format!`, a format
+  specification such as `{x:>4}`, or any other form not listed above;
+- the owner's file gives `String`, `str`, `bool`, `format!` or an integer type
+  another meaning, or the workspace declares its own `to_string` or
+  `to_owned`.
+
+The same two runs answer for a last expression such as `!(x >= 100) && flag`,
+where no other reading shows that the changed line reaches the caller. When
+both versions give one value, for example because `flag` is `false`, the pin
+stays uncredited (#21370 withholds the same case on the lines other readings
+credit). Where this witness is the only one, no other reading of an assertion
+stands in for the pin. `(x) > 100` is read as `x > 100`.
+
+The refusal for a call that never lets the changed comparison decide (#19523)
+also reads `(x >= 100) && flag` and `!(x >= 100) || flag` (#21403). Readers that
+give credit keep the plain form.
+
+The tests are `crates/ripr/tests/entered_exit_credit.rs`.

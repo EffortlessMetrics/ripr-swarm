@@ -402,7 +402,7 @@ impl ClassifiedProbeEvidence {
             }
             _ => None,
         };
-        let propagation_witness = current_path_witness_with_operators(
+        let read_witness = current_path_witness_with_operators(
             context.probe,
             &flow_sinks,
             &|path| {
@@ -495,8 +495,26 @@ impl ClassifiedProbeEvidence {
             returned_ledger.as_ref().and_then(|_| {
                 crate::analysis::classify::returned_ledger_witness(context.probe, &flow_sinks)
             })
-        })
-        .map(|mut witness| {
+        });
+        // #21380: only where no other reading completes the path, because the
+        // pin that rests on this one asks more of the test.
+        let entered_exit = match &read_witness {
+            Some(witness)
+                if witness.completeness
+                    == crate::analysis::classify::PathCompleteness::Complete =>
+            {
+                None
+            }
+            _ => context.owner_fn.and_then(|owner| {
+                crate::analysis::classify::entered_exit_witness(
+                    context.probe,
+                    owner,
+                    context.index,
+                    &flow_sinks,
+                )
+            }),
+        };
+        let propagation_witness = entered_exit.or(read_witness).map(|mut witness| {
             if let (Some(owner), Some(ledger)) = (context.owner_fn, returned_ledger.as_ref()) {
                 crate::analysis::classify::retain_returned_ledger(
                     &mut witness,
@@ -1375,6 +1393,16 @@ impl ClassifiedProbeEvidence {
         let sibling_exclusion_admitted = |test: &TestSummary, assertion: &OracleFact| {
             pin_syntax.admits_assertion_context(test, assertion, context.index)
         };
+        // #21380: this witness says only that the line leaves the owner. The
+        // pin must then run both versions on its call, and no other reading of
+        // an assertion stands in for that pin.
+        let rests_on_both_versions = propagation_witness.as_ref().is_some_and(|found| {
+            found
+                .witness()
+                .limitations
+                .iter()
+                .any(|limit| limit == crate::analysis::classify::ENTERED_EXIT_LIMITATION)
+        });
         let owner_return_pin = context
             .owner_fn
             .and_then(|owner| {
@@ -1395,7 +1423,12 @@ impl ClassifiedProbeEvidence {
                     old,
                     context.owner_file_changed_lines.as_deref(),
                     context.owner_old_body.as_deref(),
-                )?
+                )?;
+                let pin = if rests_on_both_versions {
+                    pin.running_both_versions(owner, context.probe, context.index)?
+                } else {
+                    pin
+                }
                 .with_float_tail_sole_change(
                     context
                         .owner_sole_change
@@ -1761,6 +1794,7 @@ impl ClassifiedProbeEvidence {
             crate::analysis::classify::early_err_may_share_its_value(context.probe, owner)
         });
         let map_callback_pin_required = context.whole_function_arm.is_some()
+            || rests_on_both_versions
             || inline_tail_if_arm_pin_required
             || matches!(
                 &propagation_witness,
