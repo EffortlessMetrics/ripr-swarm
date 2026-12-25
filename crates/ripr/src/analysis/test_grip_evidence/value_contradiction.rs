@@ -3617,8 +3617,6 @@ mod branch_index;
 mod branch_line;
 mod byte_literal;
 mod call_wrapper_peel;
-mod changed_return;
-pub(in crate::analysis) use changed_return::change_is_invisible_at_receiver_or_changed_return;
 mod constructor_receiver;
 mod enum_cast_receiver;
 mod file_shadow;
@@ -3642,6 +3640,8 @@ mod tuple_guard;
 mod tuple_pair;
 mod unmoved_operand;
 pub(in crate::analysis) use unmoved_operand::every_call_leaves_the_right_operand_neutral;
+mod visible_return;
+pub(in crate::analysis) use visible_return::change_is_invisible_at_receiver_or_changed_return;
 mod zero_factor;
 pub(in crate::analysis) use branch_line::skipped_branch_change;
 pub(in crate::analysis) use operand_change::{
