@@ -8,13 +8,16 @@
 //! `release-crates-io-transaction-observe` reads the registry with GET
 //! requests only and prints the inventory the plan consumes.
 //! `release-crates-io-transaction-rehearse` drives the whole transaction
-//! against an in-memory registry. Nothing here uploads, and nothing here
-//! holds a credential.
+//! against an in-memory registry. Those commands neither upload nor hold a
+//! credential. The only upload is `live`, reachable solely through
+//! `release-authority publish-crates-io` with an admitted, started workflow
+//! execution.
 
 mod custody;
 mod driver;
 #[cfg(test)]
 mod driver_tests;
+mod live;
 mod metadata;
 mod observe;
 #[cfg(test)]
@@ -25,7 +28,13 @@ mod simulate;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use plan::{CratesIoTransactionRequest, PackageNode, package_set_sha256, registry_name};
+pub(crate) use driver::Outcome;
+pub(crate) use live::{CurlPut, SETTLE, execute as execute_live};
+pub(crate) use observe::HttpsGet;
+pub(crate) use plan::{
+    CratesIoTransactionRequest, PackageNode, VerifiedAuthorization, package_set_sha256,
+    registry_name,
+};
 pub(crate) use prepare::prepare_command;
 
 use std::collections::BTreeMap;

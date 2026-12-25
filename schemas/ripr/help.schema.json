@@ -554,6 +554,7 @@
           "uniqueItems": true
         },
         "required": {
+          "description": "Every usage form of the command names the flag outside [...] and outside a (A|B) choice.",
           "type": "boolean"
         },
         "repeatable": {

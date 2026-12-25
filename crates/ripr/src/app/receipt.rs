@@ -17,7 +17,7 @@
 //!   read as "the receipt is valid/fresh" (fail-closed honesty rule). A
 //!   named `--ledger` that cannot be read or parsed is an error (#4727).
 //! - All error paths are fail-closed: on any validation failure nothing is
-//!   written and a non-zero exit is triggered via `Err(String)`.
+//!   written and the CLI exits non-zero.
 
 use crate::agent::loop_commands::shell_arg;
 use crate::output::gap_decision_ledger::parse_gap_records_json;
@@ -122,6 +122,10 @@ pub(crate) struct ReceiptCheckOptions {
     /// Emit the machine-readable JSON verdict envelope instead of the human
     /// sentence.  Opt-in only; the prose output remains the default.
     pub(crate) json: bool,
+    /// Resolved repository root (#17768). The default receipt location
+    /// (`--gap` without `--path`) is read under it; `None` reads under the
+    /// current directory. `--path` and `--ledger` stay as typed.
+    pub(crate) root: Option<PathBuf>,
 }
 
 /// Write a receipt JSON according to RIPR-SPEC-0079 and return the rendered
@@ -129,8 +133,11 @@ pub(crate) struct ReceiptCheckOptions {
 pub(crate) fn write_receipt(opts: &ReceiptWriteOptions) -> Result<String, String> {
     validate_write_options(opts)?;
 
-    let repository_root = std::env::current_dir()
-        .map_err(|err| format!("resolve receipt repository root failed: {err}; run ripr from an existing directory inside the repository"))?;
+    let repository_root = match opts.root.as_deref() {
+        Some(root) => root.to_path_buf(),
+        None => std::env::current_dir()
+            .map_err(|err| format!("resolve receipt repository root failed: {err}; run ripr from an existing directory inside the repository"))?,
+    };
     let actual_head =
         crate::agent::artifact::current_git_head(&repository_root).map_err(|err| {
             // Git resolved HEAD, but to an id receipts cannot bind (for
@@ -192,25 +199,126 @@ pub(crate) fn write_receipt(opts: &ReceiptWriteOptions) -> Result<String, String
 /// `canonical_gap_id`, returns `Err` (#4727).
 /// This must NEVER be interpreted as "the receipt is ok / fresh" — the
 /// absence of a ledger is not evidence of validity.
+#[cfg(test)]
 pub(crate) fn check_receipt(
     opts: &ReceiptCheckOptions,
 ) -> Result<(String, ReceiptCrossRefResult), String> {
-    let path = resolve_check_path(opts)?;
+    let report = check_receipt_report(opts).map_err(|error| error.message)?;
+    Ok((report.message, report.cross_ref))
+}
+
+/// Diagnostic for a refused canonical receipt check. A known foreign family
+/// can supply its own review route without becoming a valid gap receipt
+/// (#16329).
+#[derive(Debug)]
+pub(crate) struct ReceiptCheckError {
+    pub(crate) message: String,
+    pub(crate) next_command: Option<&'static str>,
+}
+
+impl From<String> for ReceiptCheckError {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            next_command: None,
+        }
+    }
+}
+
+/// A `receipt check` verdict plus the ids it compared, so a failed
+/// cross-reference can name a repair that resolves it (#16511).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ReceiptCheckReport {
+    /// The human sentence `receipt check` prints.
+    pub(crate) message: String,
+    pub(crate) cross_ref: ReceiptCrossRefResult,
+    /// The receipt file as ripr opened it.
+    pub(crate) receipt_path: String,
+    /// The receipt's recorded `canonical_gap_id`.
+    pub(crate) receipt_gap_id: String,
+    /// For `receipt_gap_mismatch`: the matched ledger record's fingerprint.
+    pub(crate) ledger_fingerprint: Option<String>,
+    /// For `receipt_gap_mismatch`: whether a receipt written under
+    /// `ledger_fingerprint` would pass against the same ledger (true for
+    /// ledgers `ripr reports gap-ledger` writes, whose fingerprint is the
+    /// record's canonical id).
+    pub(crate) rewrite_passes: bool,
+}
+
+impl ReceiptCheckReport {
+    /// The refusal for a failed cross-reference, naming the state and a
+    /// remediation for it, or `None` when it passed.
+    ///
+    /// Rewriting a receipt under the same id, or passing `--gap`, reproduces
+    /// the same failure, so neither is prescribed. Deleting the stale receipt
+    /// always exits to the designed `receipt_missing` state.
+    pub(crate) fn failure_advice(&self) -> Option<String> {
+        let path = &self.receipt_path;
+        let id = &self.receipt_gap_id;
+        match self.cross_ref {
+            ReceiptCrossRefResult::NotAvailable | ReceiptCrossRefResult::ReceiptOk => None,
+            ReceiptCrossRefResult::OrphanReceipt => Some(format!(
+                "receipt cross-reference failed: orphan_receipt; no gap in this ledger has id `{id}`, and rewriting the receipt under that id fails the same way; \
+                 if the gap was fixed or removed, delete the stale receipt `{path}` (no receipt is the `receipt_missing` state); \
+                 if the gap still exists, regenerate the ledger with `ripr reports gap-ledger` and check again"
+            )),
+            ReceiptCrossRefResult::ReceiptGapMismatch => {
+                let fingerprint = self.ledger_fingerprint.as_deref().unwrap_or_default();
+                if self.rewrite_passes {
+                    Some(format!(
+                        "receipt cross-reference failed: receipt_gap_mismatch; the ledger lists `{id}` under id `{fingerprint}`; delete the stale receipt `{path}` and write one for that id with \
+                         `ripr receipt write --gap {} --verify-command \"<cmd>\" --status <verify_status>`",
+                        shell_arg(fingerprint)
+                    ))
+                } else {
+                    Some(format!(
+                        "receipt cross-reference failed: receipt_gap_mismatch; the ledger lists `{id}` with fingerprint `{fingerprint}`, and a receipt under that id would not pass either; \
+                         regenerate the ledger with `ripr reports gap-ledger`, or delete the stale receipt `{path}`"
+                    ))
+                }
+            }
+        }
+    }
+}
+
+/// [`check_receipt`] with the ids it compared (#16511).
+pub(crate) fn check_receipt_report(
+    opts: &ReceiptCheckOptions,
+) -> Result<ReceiptCheckReport, ReceiptCheckError> {
+    let base = opts.root.as_deref().unwrap_or(Path::new(""));
+    let resolved = resolve_check_path_from(opts, base)?;
+    // Only the canonical default location is root-relative; `--path` is a
+    // path the caller typed and is read as typed.
+    let path = if opts.path.is_none() {
+        crate::output::path::anchor_under_root(base, &resolved)
+    } else {
+        resolved
+    };
     // The path as ripr opens it. `display_path` is a stable identity encoding
     // that escapes `%` again, and a default receipt file name already contains
     // `%XX`; it printed a name no file has (#15899).
     let displayed = crate::output::path::human_path_text(&path.to_string_lossy(), cfg!(windows));
 
-    let content = crate::bounded_input::read_artifact_text(&path).map_err(|err| {
+    let content = crate::bounded_input::read_regular_artifact_text(&path).map_err(|err| {
         if err.kind() == std::io::ErrorKind::NotFound {
             let pass_path = if opts.path.is_none() {
                 "or pass the receipt file with `--path` if it is stored under another name"
             } else {
                 "or pass the correct path"
             };
+            // #17768: name the root the default location was read under, so
+            // the next step writes where this check looked.
+            let root_flag = if base.as_os_str().is_empty() || base == Path::new(".") {
+                String::new()
+            } else {
+                format!(
+                    " --root {}",
+                    crate::agent::loop_commands::shell_arg(&crate::output::path::human_path(base))
+                )
+            };
             format!(
                 "receipt at {displayed} not found or unreadable. Write one first with \
-                 `ripr receipt write` (see `ripr receipt write --help` for the required flags), \
+                 `ripr receipt write{root_flag}` (see `ripr receipt write --help` for the required flags), \
                  {pass_path}"
             )
         } else {
@@ -225,7 +333,29 @@ pub(crate) fn check_receipt(
         )
     })?;
 
-    validate_receipt_structure(&value, &path)?;
+    if let Err(message) = validate_receipt_structure(&value, &path) {
+        if crate::output::agent_receipt::is_agent_workflow_receipt(&value) {
+            let next = "ripr agent review-summary";
+            let default = crate::agent::loop_commands::WORKFLOW_AGENT_RECEIPT_ARTIFACT;
+            // `review-summary` reads only the default workflow receipt, so a
+            // receipt checked from another path gets the step that puts it
+            // there instead of a runnable route that would review a
+            // different (or missing) file.
+            if path.ends_with(Path::new(default)) {
+                return Err(ReceiptCheckError {
+                    message: format!(
+                        "receipt at {displayed} is an agent workflow receipt; run `{next}` in the workflow root to review {default}"
+                    ),
+                    next_command: Some(next),
+                });
+            }
+            return Err(format!(
+                "receipt at {displayed} is an agent workflow receipt; `{next}` reviews only {default} in the workflow root, so copy this file to that path before running it"
+            )
+            .into());
+        }
+        return Err(message.into());
+    }
 
     // Extract the canonical_gap_id from the validated receipt.
     let canonical_gap_id = value["canonical_gap_id"].as_str().unwrap_or("").to_string();
@@ -238,19 +368,42 @@ pub(crate) fn check_receipt(
         return Err(format!(
             "receipt at {} is for canonical_gap_id `{canonical_gap_id}`, not the requested --gap `{gap}`",
             path.display()
-        ));
+        )
+        .into());
     }
 
     // Cross-reference against the ledger when provided.
-    let cross_ref = cross_reference_receipt(&canonical_gap_id, opts.ledger.as_deref())?;
+    let (cross_ref, ledger_fingerprint, rewrite_passes) =
+        cross_reference_receipt(&canonical_gap_id, opts.ledger.as_deref())?;
 
-    let msg = format!(
+    let mut message = format!(
         "receipt at {} is structurally valid; cross_reference: {} ({})",
         path.display(),
         cross_ref.as_str(),
         cross_ref.meaning()
     );
-    Ok((msg, cross_ref))
+    // A ledger-printed receipt command records `--status not_run`; the
+    // receipt says nothing passed until it is rewritten after verifying.
+    if value["verify_status"].as_str() == Some("not_run") {
+        message.push_str(not_run_rewrite_hint());
+    }
+    Ok(ReceiptCheckReport {
+        message,
+        cross_ref,
+        receipt_path: displayed,
+        receipt_gap_id: canonical_gap_id,
+        ledger_fingerprint,
+        rewrite_passes,
+    })
+}
+
+/// The step that turns a `not_run` receipt into a verification record: run
+/// its verify command, then rewrite it with the observed status. It names no
+/// shell command, so a recorded verify command is never re-quoted here.
+fn not_run_rewrite_hint() -> &'static str {
+    "; verify_status is not_run, so it records no verification yet: run its verify_command, \
+     then rewrite it with `ripr receipt write` using the same --gap, --verify-command and --out, and \
+     `--status passed` (or `--status failed`)"
 }
 
 /// Cross-reference a receipt's `canonical_gap_id` against the live gap set in
@@ -262,15 +415,18 @@ pub(crate) fn check_receipt(
 /// parsed is an error (exit 2): the requested cross-reference could not be
 /// completed, and reporting `not_available` with exit 0 would let a typo in
 /// `--ledger` pass as a successful check (#4727).
+///
+/// For `receipt_gap_mismatch` it also returns the record's fingerprint and
+/// whether a receipt written under that fingerprint would pass (#16511).
 fn cross_reference_receipt(
     canonical_gap_id: &str,
     ledger_path: Option<&Path>,
-) -> Result<ReceiptCrossRefResult, String> {
+) -> Result<(ReceiptCrossRefResult, Option<String>, bool), String> {
     let Some(path) = ledger_path else {
-        return Ok(ReceiptCrossRefResult::NotAvailable);
+        return Ok((ReceiptCrossRefResult::NotAvailable, None, false));
     };
 
-    let contents = crate::bounded_input::read_artifact_text(path).map_err(|err| {
+    let contents = crate::bounded_input::read_regular_artifact_text(path).map_err(|err| {
         let displayed = crate::output::path::display_path(path);
         if err.kind() == std::io::ErrorKind::NotFound {
             format!(
@@ -291,6 +447,30 @@ fn cross_reference_receipt(
         )
     })?;
 
+    Ok(match ledger_verdict(&records, canonical_gap_id) {
+        (ReceiptCrossRefResult::ReceiptGapMismatch, Some(fp)) => {
+            // Name the fingerprint as a repair only when a receipt written
+            // under it would pass against this same ledger (#16511).
+            let rewrite_passes = matches!(
+                ledger_verdict(&records, fp),
+                (ReceiptCrossRefResult::ReceiptOk, _)
+            );
+            (
+                ReceiptCrossRefResult::ReceiptGapMismatch,
+                Some(fp.to_string()),
+                rewrite_passes,
+            )
+        }
+        (verdict, _) => (verdict, None, false),
+    })
+}
+
+/// The cross-reference verdict for one receipt id against parsed ledger
+/// records, with the matched record's differing fingerprint on mismatch.
+fn ledger_verdict<'a>(
+    records: &'a [crate::output::gap_decision_ledger::GapRecord],
+    canonical_gap_id: &str,
+) -> (ReceiptCrossRefResult, Option<&'a str>) {
     // Search the live gap set for the receipt's canonical_gap_id.
     // We match on canonical_gap_id (primary) or gap_id (secondary).
     let matched = records.iter().find(|r| {
@@ -298,26 +478,25 @@ fn cross_reference_receipt(
             || (!r.gap_id.is_empty() && r.gap_id == canonical_gap_id)
     });
 
-    Ok(match matched {
-        None => ReceiptCrossRefResult::OrphanReceipt,
+    match matched {
+        None => (ReceiptCrossRefResult::OrphanReceipt, None),
         Some(record) => {
             // If the record carries a dedupe_fingerprint, compare it against
             // the canonical_gap_id the receipt holds.  A mismatch means the
             // gap moved or changed identity.  If no fingerprint is available
             // we accept the match as-is (receipt_ok) — we do NOT invent a
             // fingerprint that doesn't exist in the data.
-            if record
+            match record
                 .anchor
                 .as_ref()
                 .and_then(|a| a.dedupe_fingerprint.as_deref())
                 .filter(|fp| !fp.is_empty() && *fp != canonical_gap_id)
-                .is_some()
             {
-                return Ok(ReceiptCrossRefResult::ReceiptGapMismatch);
+                Some(fp) => (ReceiptCrossRefResult::ReceiptGapMismatch, Some(fp)),
+                None => (ReceiptCrossRefResult::ReceiptOk, None),
             }
-            ReceiptCrossRefResult::ReceiptOk
         }
-    })
+    }
 }
 
 /// Return the output path for a receipt write operation.
@@ -339,7 +518,12 @@ const MAX_RECEIPT_FILENAME_STEM_LEN: usize =
 const RECEIPT_FILENAME_HASH_HEX_LEN: usize = 64;
 
 pub(crate) fn receipt_default_path(canonical_gap_id: &str) -> PathBuf {
-    PathBuf::from(RECEIPT_DEFAULT_DIRECTORY).join(format!(
+    receipt_path_in(Path::new(RECEIPT_DEFAULT_DIRECTORY), canonical_gap_id)
+}
+
+/// The same bounded filename under a caller-selected receipt directory.
+pub(crate) fn receipt_path_in(directory: &Path, canonical_gap_id: &str) -> PathBuf {
+    directory.join(format!(
         "{}.json",
         bounded_receipt_file_stem(canonical_gap_id)
     ))
@@ -545,6 +729,16 @@ fn validate_receipt_structure(value: &serde_json::Value, path: &Path) -> Result<
         }
     }
 
+    if value["verify_command"]
+        .as_str()
+        .is_none_or(|command| command.trim().is_empty())
+    {
+        return Err(format!(
+            "receipt at {} is malformed: `verify_command` must be a nonblank string; see `ripr receipt write --help` to rewrite the receipt",
+            path.display()
+        ));
+    }
+
     // Validate verify_status is a known value.
     let status = value["verify_status"].as_str().ok_or_else(|| {
         format!(
@@ -671,6 +865,7 @@ fn legacy_receipt_is_confined(base: &Path, legacy: &Path) -> bool {
     }
 }
 
+#[cfg(test)]
 fn resolve_check_path(opts: &ReceiptCheckOptions) -> Result<PathBuf, String> {
     resolve_check_path_from(opts, Path::new(""))
 }

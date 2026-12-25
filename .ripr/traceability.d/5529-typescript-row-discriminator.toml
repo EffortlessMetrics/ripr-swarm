@@ -1,0 +1,22 @@
+[[extend]]
+id = "RIPR-SPEC-0224"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/row_discriminator_tests.rs::same_return_separate_exact_broad_dynamic_and_absent_observers",
+  "crates/ripr/src/analysis/language/typescript/row_discriminator_tests.rs::mixed_assertions_project_and_explain_the_same_selected_assertion",
+  "crates/ripr/src/analysis/language/typescript/row_discriminator_tests.rs::sibling_field_stays_other_sink",
+  "crates/ripr/src/analysis/language/typescript/row_discriminator_tests.rs::error_variant_requires_the_same_direct_thunk",
+  "crates/ripr/src/analysis/language/typescript/row_discriminator_tests.rs::error_class_alone_does_not_pin_message_containing_equality_text",
+  "crates/ripr/src/analysis/language/typescript/row_discriminator_tests.rs::an_input_can_skip_the_owners_only_throw",
+  "crates/ripr/src/analysis/language/typescript/row_discriminator_tests.rs::only_an_aligned_effect_payload_can_pin_the_call",
+  "crates/ripr/src/analysis/language/typescript/row_discriminator_tests.rs::predicate_and_unsupported_shapes_never_enter_exact_coverage",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/assertion_selection.rs",
+  "crates/ripr/src/analysis/language/typescript/classifier.rs",
+  "crates/ripr/src/analysis/language/typescript/mod.rs",
+  "crates/ripr/src/analysis/language/typescript/probe_shape.rs",
+  "crates/ripr/src/analysis/language/typescript/related_tests.rs",
+  "crates/ripr/src/analysis/language/typescript/row_discriminator.rs",
+  "crates/ripr/src/analysis/language/typescript/row_evidence.rs",
+  "crates/ripr/src/analysis/language/typescript/row_miss.rs",
+]

@@ -66,7 +66,7 @@ enum Atom {
 
 /// The unchanged gate and the one comparison whose spelling changed.
 pub(in crate::analysis::classify) struct GuardedReturnChange<'a> {
-    pub(in crate::analysis::classify) gate_name: &'a str,
+    pub(in crate::analysis::classify) gate_name: String,
     gate: &'a Operand,
     open: bool,
     before: &'a Operand,
@@ -118,7 +118,8 @@ impl ShortCircuitTail {
             .then_some(chain)
     }
 
-    /// A comparison edit with one unchanged Boolean parameter guarding its result.
+    /// A comparison edit with one unchanged Boolean parameter or comparison
+    /// guarding its result.
     pub(in crate::analysis::classify) fn comparison_gate<'a>(
         &'a self,
         before: &'a Self,
@@ -130,14 +131,29 @@ impl ShortCircuitTail {
             return None;
         }
         for (gate, changed) in [(0, 1), (1, 0)] {
-            if let OperandKind::Flag(parameter) = self.operands[gate].kind
-                && self.operands[gate] == before.operands[gate]
+            // #19523: an unchanged comparison guards the changed one exactly
+            // as an unchanged Boolean parameter does (`a > 10 && b > 10` to
+            // `a >= 10 && b > 10`): the changed operand decides the result
+            // only on a run where the other one lets it.
+            let gate_name = match &self.operands[gate].kind {
+                OperandKind::Flag(parameter) => self.parameters.get(*parameter)?.clone(),
+                OperandKind::Compare {
+                    left,
+                    operator,
+                    right,
+                } => format!(
+                    "{} {operator} {}",
+                    self.atom_text(left),
+                    self.atom_text(right)
+                ),
+            };
+            if self.operands[gate] == before.operands[gate]
                 && self.operands[changed] != before.operands[changed]
                 && matches!(self.operands[changed].kind, OperandKind::Compare { .. })
                 && matches!(before.operands[changed].kind, OperandKind::Compare { .. })
             {
                 return Some(GuardedReturnChange {
-                    gate_name: self.parameters.get(parameter)?,
+                    gate_name,
                     gate: &self.operands[gate],
                     open: self.operator == "&&",
                     before: &before.operands[changed],
@@ -146,6 +162,23 @@ impl ShortCircuitTail {
             }
         }
         None
+    }
+
+    fn atom_text(&self, atom: &Atom) -> String {
+        match atom {
+            Atom::Parameter(parameter) => {
+                self.parameters.get(*parameter).cloned().unwrap_or_default()
+            }
+            Atom::Literal(literal) => literal.clone(),
+            Atom::Arithmetic {
+                parameter,
+                operator,
+                divisor,
+            } => format!(
+                "{} {operator} {divisor}",
+                self.parameters.get(*parameter).cloned().unwrap_or_default()
+            ),
+        }
     }
 
     /// The owner's parameters in declaration order.

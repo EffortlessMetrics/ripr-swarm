@@ -345,18 +345,18 @@ seam was wrongfully downgraded.
 4. `cargo xtask fixtures` passes for all fixtures.
 5. `cargo test -p ripr` passes (including new control tests).
 6. `cargo clippy -p ripr --all-targets -- -D warnings` clean.
-7. `cargo fmt --check` clean under rustfmt 1.9.0-stable (pinned 1.95.0).
+7. `cargo fmt --check` clean using rustfmt from the repository's pinned toolchain.
 
 ## Implementation Mapping
 
 | Behavior | Code location |
 |---|---|
 | Add ErrorPath to needs_token_confirmation | `crates/ripr/src/analysis/classify/reveal.rs` |
-| Control A â€” repro unit tests | `crates/ripr/src/analysis/classify/reveal.rs::tests` |
-| Control B â€” must-not-over-correct unit tests | `crates/ripr/src/analysis/classify/reveal.rs::tests` |
-| Control C â€” is_effect_family unit test | `crates/ripr/src/analysis/classify/reveal.rs::tests` |
+| Control A â€” repro unit tests | `crates/ripr/src/analysis/classify/reveal/tests.rs` |
+| Control B â€” must-not-over-correct unit tests | `crates/ripr/src/analysis/classify/reveal/tests.rs` |
+| Control C â€” is_effect_family unit test | `crates/ripr/src/analysis/classify/reveal/tests.rs` |
 | Control A â€” repro fixture | `fixtures/error_path_sibling_oracle_fake_clean/` |
-| Update classifier.rs integration test | `crates/ripr/src/analysis/classifier.rs::tests` |
+| Update classifier.rs integration test | `crates/ripr/src/analysis/classifier/tests.rs` |
 | Spec registration | `policy/doc-artifacts.toml`, `docs/specs/README.md` |
 | Traceability | `.ripr/traceability.toml` |
 

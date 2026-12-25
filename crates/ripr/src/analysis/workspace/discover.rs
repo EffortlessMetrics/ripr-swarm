@@ -175,6 +175,12 @@ pub(crate) fn worktree_regular_source_file(root: &Path, relative: &Path) -> Opti
     if is_regular_source_below_root(root, relative) {
         return Some(root.join(relative));
     }
+    // A name that is not valid UTF-8 has no lossless string form: match the
+    // crate-subroot suffix by raw components, or a raw name would be looked
+    // up as its U+FFFD twin (#17008).
+    if relative.to_str().is_none() {
+        return raw_suffix_below_root(root, relative);
+    }
     // Git diffs keep the repository-relative path. `--root` is often a
     // crate subdirectory, so `root.join(diff_path)` misses a file that
     // is on disk as the matching suffix (`src/lib.rs` under
@@ -197,6 +203,36 @@ pub(crate) fn worktree_regular_source_file(root: &Path, relative: &Path) -> Opti
         }
     }
     None
+}
+
+/// [`worktree_regular_source_file`]'s crate-subroot suffix rule by raw path
+/// components: the stripped prefix must be at least two components and the
+/// trailing components of `root`.
+fn raw_suffix_below_root(root: &Path, relative: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+    let mut parts = Vec::new();
+    for component in relative.components() {
+        match component {
+            Component::Normal(name) => parts.push(name),
+            Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    let root_parts = root
+        .components()
+        .filter_map(|component| match component {
+            Component::Normal(name) => Some(name),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    (2..parts.len()).find_map(|split| {
+        let (prefix, suffix) = parts.split_at(split);
+        if !root_parts.ends_with(prefix) {
+            return None;
+        }
+        let suffix = suffix.iter().collect::<PathBuf>();
+        is_regular_source_below_root(root, &suffix).then(|| root.join(suffix))
+    })
 }
 
 pub(crate) fn is_regular_source_below_root(root: &Path, relative: &Path) -> bool {
@@ -427,7 +463,7 @@ pub(crate) struct UnlinkedPythonTests {
 
 /// Directories holding installed third-party Python packages or tool caches,
 /// whose files are not the repository's own source. Skipped by
-/// [`discover_python_test_files`] and [`discover_unanalyzed_source_files`].
+/// [`discover_python_test_files`] and [`discover_unanalyzed_source_files_bounded`].
 const PYTHON_VENDOR_DIRS: &[&str] = &[
     ".venv",
     "venv",
@@ -558,11 +594,64 @@ pub(crate) fn discover_python_test_files(
 /// `.venv`'s `activate.ps1` is not repository source). Pilot uses it so a
 /// repository written in such a language gets a named non-claim instead of an
 /// empty "complete" ranking.
-pub(crate) fn discover_unanalyzed_source_files(root: &Path) -> Vec<(&'static str, PathBuf)> {
+///
+/// The walk shares a visited-entry budget with language detection (#16387).
+/// The second return value is `true` when the walk stopped at the budget, so
+/// callers can disclose that the counts are a lower bound instead of
+/// presenting a partial scan as complete.
+pub(crate) fn discover_unanalyzed_source_files_bounded(
+    root: &Path,
+    max_entries: usize,
+) -> (Vec<(&'static str, PathBuf)>, bool) {
+    fn visit_bounded(
+        root: &Path,
+        dir: &Path,
+        out: &mut Vec<(&'static str, PathBuf)>,
+        visited: &mut usize,
+        max_entries: usize,
+        partial: &mut bool,
+    ) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            if *partial {
+                return;
+            }
+            if cancellation::checkpoint().is_err() {
+                return;
+            }
+            *visited += 1;
+            if *visited > max_entries {
+                *partial = true;
+                return;
+            }
+            let path = entry.path();
+            let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            if entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                if DEFAULT_IGNORED_DIRS.contains(&name) || is_vendored_dir(&path, name) {
+                    continue;
+                }
+                visit_bounded(root, &path, out, visited, max_entries, partial);
+            } else if let Some(language) = unanalyzed_source_language(&path) {
+                let relative = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
+                out.push((language, relative));
+            }
+        }
+    }
     let mut out: Vec<(&'static str, PathBuf)> = Vec::new();
-    visit_classified(root, root, &mut out, &unanalyzed_source_language, true);
+    let mut visited = 0usize;
+    let mut partial = false;
+    visit_bounded(
+        root,
+        root,
+        &mut out,
+        &mut visited,
+        max_entries,
+        &mut partial,
+    );
     out.sort_by(|a, b| a.1.cmp(&b.1));
-    out
+    (out, partial)
 }
 
 /// Whether the workspace holds any regular source file ripr reads (Rust),
@@ -571,7 +660,7 @@ pub(crate) fn discover_unanalyzed_source_files(root: &Path) -> Vec<(&'static str
 /// discovery walks; only regular files count, so a dangling link or FIFO
 /// named like a source file does not make a root look inspectable (#9922).
 /// Inside virtualenv and tool-cache directories an unanalyzed-language file
-/// does not count, matching [`discover_unanalyzed_source_files`] (#15283); a
+/// does not count, matching [`discover_unanalyzed_source_files_bounded`] (#15283); a
 /// Rust or preview-language file there still counts, as routed discovery
 /// still reads it.
 pub(crate) fn has_inspectable_source_file(root: &Path) -> bool {

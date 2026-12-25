@@ -98,6 +98,9 @@ pub(in crate::analysis) fn activation_and_boundary_input(
     workspace_complete: bool,
     value_facts: Option<&TestValueFacts>,
 ) -> ActivationWithBoundaryInput {
+    let settled = settled_owner_call_views(owner_fn, related_tests, index);
+    let settled_refs = settled.iter().map(AsRef::as_ref).collect::<Vec<_>>();
+    let related_tests = settled_refs.as_slice();
     let mut observed_values = related_tests
         .iter()
         .flat_map(|test| match value_facts {
@@ -155,6 +158,170 @@ pub(in crate::analysis) fn activation_and_boundary_input(
         literal_length_boundary: None,
         slice_counter_boundary: None,
     }
+}
+
+/// #19638: each related test as the activation readers see it. For an owner
+/// declared in an `impl` or `trait` block, a captured call of the owner's
+/// name counts as an owner call only where every spelling of that name on its
+/// line settles on the owner
+/// ([`text_calls_only_owner`](super::call_identity::text_calls_only_owner):
+/// a method call, or a type path that names the owner's self type). A bare `check(10)` of the test file's own `fn check`,
+/// or `L::check(10)` on another type, names another function, so its
+/// arguments are no input of the owner. Such calls are dropped from that
+/// test's view; a test with none is borrowed unchanged. Free and local owners
+/// keep today's reading (their bare and module-qualified spellings have their
+/// own identity rules), as does an owner whose container is not established.
+fn settled_owner_call_views<'t>(
+    owner_fn: Option<&FunctionSummary>,
+    related_tests: &[&'t TestSummary],
+    index: &crate::analysis::rust_index::RustIndex,
+) -> Vec<std::borrow::Cow<'t, TestSummary>> {
+    use crate::analysis::facts::FunctionContainer;
+    let owner = owner_fn.filter(|owner| {
+        !owner.name.is_empty()
+            && matches!(
+                owner.item.container,
+                FunctionContainer::Inherent { .. }
+                    | FunctionContainer::TraitImpl { .. }
+                    | FunctionContainer::Trait { .. }
+            )
+    });
+    related_tests
+        .iter()
+        .map(|&test| {
+            let Some(owner) = owner else {
+                return std::borrow::Cow::Borrowed(test);
+            };
+            let unsettled = |call: &crate::analysis::facts::CallFact| {
+                call.name == owner.name
+                    && (!super::call_identity::text_calls_only_owner(
+                        index, owner, test, &call.text,
+                    ) || super::related_tests::method_calls_name_a_rival_receiver(
+                        index, owner, &call.text,
+                    ))
+            };
+            // #19634: a test whose every owner-named call goes through one
+            // renaming import of the owner's type reads as its spelled twin.
+            if !test.body_calls().any(unsettled)
+                || super::call_identity::renamed_type_call_names_owner(index, owner, test)
+            {
+                return std::borrow::Cow::Borrowed(test);
+            }
+            let mut view = test.clone();
+            view.calls = crate::analysis::facts::SharedFactSlice::from_vec(
+                test.calls
+                    .iter()
+                    .filter(|call| {
+                        !(test.start_line..=test.end_line).contains(&call.line) || !unsettled(call)
+                    })
+                    .cloned()
+                    .collect(),
+            );
+            std::borrow::Cow::Owned(view)
+        })
+        .collect()
+}
+
+/// #19595: the lines of `test`'s assertions that follow a root statement that
+/// unconditionally ends the run (a `panic!`, an exit, an exiting helper),
+/// among those `wanted` selects. A line that also holds an assertion the test
+/// does run is not one. An assertion a branch, loop or closure may skip is
+/// not read: whether it runs depends on a value ripr does not evaluate.
+fn unreached_assertion_lines(
+    test: &TestSummary,
+    pin_syntax: &super::owner_pin::OwnerPinSyntax,
+    index: &crate::analysis::rust_index::RustIndex,
+    wanted: impl Fn(usize) -> bool,
+) -> std::collections::BTreeSet<usize> {
+    let lines: std::collections::BTreeSet<usize> = test
+        .assertions
+        .iter()
+        .map(|assertion| assertion.line)
+        .filter(|line| (test.start_line..=test.end_line).contains(line) && wanted(*line))
+        .collect();
+    lines
+        .into_iter()
+        .filter(|line| {
+            test.assertions
+                .iter()
+                .filter(|assertion| assertion.line == *line)
+                .all(|assertion| {
+                    pin_syntax.assertion_follows_unconditional_exit(test, assertion, index)
+                })
+        })
+        .collect()
+}
+
+/// `test` as [`reached_test_views`] read it: its view when it has one.
+pub(in crate::analysis) fn reached_view_of<'a>(
+    tests: &[&'a TestSummary],
+    views: &'a [Option<TestSummary>],
+    test: &'a TestSummary,
+) -> &'a TestSummary {
+    tests
+        .iter()
+        .position(|candidate| std::ptr::eq(*candidate, test))
+        .and_then(|at| views.get(at)?.as_ref())
+        .unwrap_or(test)
+}
+
+/// #19595: each test as the activation and infect stages should read it,
+/// `None` when it is unchanged. The facts read the whole test text, so a
+/// boundary literal pinned in an assertion after an unconditional exit (a
+/// `panic!`, a process exit, an exiting helper) would stand for an input the
+/// test never feeds. That assertion is
+/// removed from the view's assertions, blanked in its body, and its calls and
+/// literals are dropped. A test whose unreached assertion cannot be told
+/// apart in the body (the same text twice) is kept whole.
+pub(in crate::analysis) fn reached_test_views(
+    tests: &[&TestSummary],
+    pin_syntax: &super::owner_pin::OwnerPinSyntax,
+    index: &crate::analysis::rust_index::RustIndex,
+) -> Vec<Option<TestSummary>> {
+    tests
+        .iter()
+        .map(|test| {
+            let lines = unreached_assertion_lines(test, pin_syntax, index, |_| true);
+            if lines.is_empty() {
+                return None;
+            }
+            let mut body = test.body.as_str().to_string();
+            let mut kept = Vec::new();
+            for assertion in &test.assertions {
+                if !lines.contains(&assertion.line) {
+                    kept.push(assertion.clone());
+                    continue;
+                }
+                if body.matches(assertion.text.as_str()).count() != 1 {
+                    return None;
+                }
+                let blank: String = assertion
+                    .text
+                    .chars()
+                    .map(|ch| if ch == '\n' { '\n' } else { ' ' })
+                    .collect();
+                body = body.replacen(assertion.text.as_str(), &blank, 1);
+            }
+            let mut view = (**test).clone();
+            view.body = crate::analysis::facts::SourceText::owned(body);
+            view.assertions = kept;
+            view.calls = crate::analysis::facts::SharedFactSlice::from_vec(
+                test.calls
+                    .iter()
+                    .filter(|call| !lines.contains(&call.line))
+                    .cloned()
+                    .collect(),
+            );
+            view.literals = crate::analysis::facts::SharedFactSlice::from_vec(
+                test.literals
+                    .iter()
+                    .filter(|literal| !lines.contains(&literal.line))
+                    .cloned()
+                    .collect(),
+            );
+            Some(view)
+        })
+        .collect()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -285,6 +452,190 @@ fn owner_call_argument_rows(text: &str, name: &str, free_owner: bool) -> Vec<Vec
         .collect()
 }
 
+/// #17961: the parts of `argument` that carry `parameter`'s input values:
+/// the read fields' initializers when it is a record literal the owner
+/// reads only through named fields, else the whole argument.
+fn record_field_parts(
+    owner: Option<&FunctionSummary>,
+    parameter: &str,
+    argument: &str,
+) -> Vec<String> {
+    owner
+        .and_then(|owner| parameter_fields_read(owner, parameter))
+        .and_then(|fields| record_argument_fields(argument, &fields))
+        .unwrap_or_else(|| vec![argument.to_string()])
+}
+
+/// #16114: the initializer a record literal `argument` writes for
+/// `parameter.field`, when `owner` reads `parameter` only through named
+/// fields, `field` is one of them, and the literal writes it explicitly (no
+/// `..base` spread). Fail-closed: any other shape gives `None`.
+pub(in crate::analysis) fn record_field_argument(
+    owner: &FunctionSummary,
+    parameter: &str,
+    field: &str,
+    argument: &str,
+) -> Option<String> {
+    let read = parameter_fields_read(owner, parameter)?;
+    if !read.contains(field) {
+        return None;
+    }
+    let only = std::iter::once(field.to_string()).collect();
+    let mut values = record_argument_fields(argument, &only)?;
+    (values.len() == 1).then(|| values.remove(0))
+}
+
+/// #17961: the fields of `parameter` that `owner`'s body reads, when it
+/// reads the parameter only as `parameter.field`. Any other use (passed on,
+/// matched, borrowed whole, a shorthand `W { p }` field, named inside a
+/// macro's tokens) or no field read at all gives `None`, and the argument keeps all
+/// its values.
+/// Whether `field` may be written rather than only read: after unwrapping
+/// parentheses, indexing and nested field access, the place is the target of
+/// an assignment or compound assignment, is borrowed `&mut`, or is the
+/// receiver of a method call (which may take `&mut self`, `add_assign`).
+/// Fail-closed: a read-only method receiver (`p.age.max(3)`) counts too.
+fn field_is_written(field: &ra_ap_syntax::ast::FieldExpr) -> bool {
+    use ra_ap_syntax::{AstNode, ast};
+    let mut place = field.syntax().clone();
+    loop {
+        let Some(parent) = place.parent() else {
+            return false;
+        };
+        let wraps_place = ast::ParenExpr::cast(parent.clone()).is_some()
+            || ast::IndexExpr::cast(parent.clone())
+                .and_then(|index| index.base())
+                .is_some_and(|base| base.syntax() == &place)
+            || ast::FieldExpr::cast(parent.clone())
+                .and_then(|outer| outer.expr())
+                .is_some_and(|base| base.syntax() == &place);
+        if wraps_place {
+            place = parent;
+            continue;
+        }
+        if let Some(binary) = ast::BinExpr::cast(parent.clone()) {
+            return binary.lhs().is_some_and(|lhs| lhs.syntax() == &place)
+                && matches!(binary.op_kind(), Some(ast::BinaryOp::Assignment { .. }));
+        }
+        if let Some(call) = ast::MethodCallExpr::cast(parent.clone()) {
+            return call
+                .receiver()
+                .is_some_and(|receiver| receiver.syntax() == &place);
+        }
+        return ast::RefExpr::cast(parent).is_some_and(|reference| reference.mut_token().is_some());
+    }
+}
+
+fn parameter_fields_read(
+    owner: &FunctionSummary,
+    parameter: &str,
+) -> Option<std::collections::BTreeSet<String>> {
+    use ra_ap_syntax::{AstNode, ast};
+    let parse = crate::analysis::syntax::parse_clean_source_file(&owner.body)?;
+    let function = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .find_map(ast::Fn::cast)?;
+    let body = function.body()?;
+    let mut fields = std::collections::BTreeSet::new();
+    for node in body.syntax().descendants() {
+        if let Some(call) = ast::MacroCall::cast(node.clone()) {
+            let tokens = call
+                .token_tree()
+                .map(|tree| tree.syntax().text().to_string())
+                .unwrap_or_default();
+            if super::reveal::contains_as_whole_word(&tokens, parameter) {
+                return None;
+            }
+            continue;
+        }
+        let Some(path) = ast::PathExpr::cast(node) else {
+            continue;
+        };
+        let Some(path_inner) = path.path() else {
+            continue;
+        };
+        if path_inner.qualifier().is_some()
+            || path_inner
+                .segment()
+                .and_then(|segment| segment.name_ref())
+                .is_none_or(|name| name.text().trim_start_matches("r#") != parameter)
+        {
+            continue;
+        }
+        let field_expr = path
+            .syntax()
+            .parent()
+            .and_then(ast::FieldExpr::cast)
+            .filter(|field| {
+                field
+                    .expr()
+                    .is_some_and(|expr| expr.syntax() == path.syntax())
+            })?;
+        // #16114 review: a field the owner writes (`p.age = 30;`,
+        // `p.age += 1`) or lends mutably (`&mut p.age`) no longer carries the
+        // argument's value, so the argument's initializer is not its input.
+        if field_is_written(&field_expr) {
+            return None;
+        }
+        let field = field_expr.name_ref()?;
+        fields.insert(field.text().trim_start_matches("r#").to_string());
+    }
+    // No field read seen (a destructured or unused parameter) says nothing
+    // about which values reach the owner: keep the whole argument.
+    if fields.is_empty() {
+        return None;
+    }
+    Some(fields)
+}
+
+/// #17961: the initializer texts of the fields in `read` when `argument` is a
+/// record literal (`&P { age: 40, score: 18 }` -> `40` for `{age}`), a
+/// shorthand field giving its name. `None` when it is not one, when it has
+/// a `..base` spread (a read field's value may come from the base, which
+/// this text does not show), or when a read field has no written
+/// initializer.
+fn record_argument_fields(
+    argument: &str,
+    read: &std::collections::BTreeSet<String>,
+) -> Option<Vec<String>> {
+    use ra_ap_syntax::{AstNode, ast};
+    let mut expr = super::owner_value_sink::parse_expression(argument.trim())?;
+    while let ast::Expr::RefExpr(reference) = &expr {
+        expr = reference.expr()?;
+    }
+    let ast::Expr::RecordExpr(record) = expr else {
+        return None;
+    };
+    let list = record.record_expr_field_list()?;
+    if list.spread().is_some() || list.dotdot_token().is_some() {
+        return None;
+    }
+    let mut written = std::collections::BTreeSet::new();
+    let mut values = Vec::new();
+    for field in list.fields() {
+        let Some(name) = field.field_name() else {
+            continue;
+        };
+        let name = name.text().trim_start_matches("r#").to_string();
+        if !read.contains(&name) {
+            continue;
+        }
+        values.push(match field.expr() {
+            Some(value) => value.syntax().text().to_string(),
+            None => name.clone(),
+        });
+        written.insert(name);
+    }
+    // Every read field must carry its own written value; otherwise keep the
+    // whole argument rather than drop an input that does reach the owner.
+    if !read.is_subset(&written) {
+        return None;
+    }
+    Some(values)
+}
+
 /// The value context of a qualified path token found in a test (#5357):
 /// `Constant` when the path's spelling establishes a constant, otherwise the
 /// historical `EnumVariant`.
@@ -324,7 +675,17 @@ fn value_facts_for_test(
         }
         for arguments in argument_rows {
             for (idx, argument) in arguments.iter().enumerate() {
-                for value in owner_row_argument_values(test, argument, false, scope) {
+                // #17961: a record literal passed to a parameter the owner
+                // reads only through named fields carries just those
+                // fields' values (`score: 18` is no input of `p.age > 18`).
+                let parts = match parameters.get(idx) {
+                    Some(parameter) => record_field_parts(owner_fn, parameter, argument),
+                    None => vec![argument.to_string()],
+                };
+                for value in parts
+                    .iter()
+                    .flat_map(|part| owner_row_argument_values(test, part, false, scope))
+                {
                     let value = parameters
                         .get(idx)
                         .map(|parameter| format!("{parameter} = {value}"))
@@ -377,10 +738,22 @@ fn value_facts_for_test(
         }
     }
 
+    // Groups still open inside a multi-line array passed to an opaque call
+    // (`check_all(&[` ... `]);`): its rows feed that call, not the owner.
+    let mut opaque_span = 0isize;
     for (offset, line) in test.body.lines().enumerate() {
         let line_number = test.start_line + offset;
         let trimmed = line.trim();
-        if looks_like_table_row(trimmed) {
+        let in_opaque_array = if opaque_span > 0 {
+            opaque_span = (opaque_span + net_open_groups(trimmed)).max(0);
+            true
+        } else if trimmed.contains('[') && scan_row_arrays(trimmed).opens_opaque_array {
+            opaque_span = net_open_groups(trimmed).max(0);
+            true
+        } else {
+            false
+        };
+        if !in_opaque_array && looks_like_table_row(trimmed) {
             for value in spelled_scalar_values(trimmed) {
                 facts.push(ValueFact {
                     file: None,
@@ -413,6 +786,186 @@ fn value_facts_for_test(
     facts
 }
 
+/// Provenance marker of a [`receiver_constructor_boundary_facts`] row; same-test
+/// pairing reads it to admit a zero-argument owner call (#17810).
+pub(in crate::analysis::classify) const RECEIVER_CONSTRUCTOR_MARKER: &str =
+    " | receiver constructor stores ";
+
+/// #17810: a predicate over the receiver's own tuple field
+/// (`self.0 == 0` in `fn is_zero(&self)`) is reached by the value the test's
+/// receiver constructor stores (`ByteSize::b(0).is_zero()`). The receiver is
+/// the owner's input here, not an argument, so no argument row carries it.
+///
+/// Fail closed: the owner is an inherent method taking exactly `self` or
+/// `&self`; one side of the comparison is exactly `self.<tuple index>` and the
+/// other a plain decimal literal or a constant the owner's file declares once
+/// with a plain integer value (#9637); the constructed value is read only by the
+/// shared receiver-value authority (a same-crate tuple struct declared once,
+/// and a unique `const fn` constructor whose whole body is the evaluated
+/// `Self(<expr>)`), on a line where every owner call has an own-type
+/// receiver. The comparison (`==`, or since #9637 any of `!=`, `<`, `<=`, `>`,
+/// `>=` whose pre-edit form answers differently at equality) must be the
+/// owner's whole body, because the generic diversion rule declines a one-line
+/// owner. A constructor that
+/// transforms the argument is evaluated, so `kib(1)` stores `1024` and credits
+/// only a `1024` boundary. A fact is recorded only when the stored value
+/// equals the boundary exactly, and only for a line that carries exactly one
+/// owner call: a second owner call on the same physical line (two assertions,
+/// `a || b`) cannot be told apart from the first, so the line is refused.
+fn receiver_constructor_boundary_facts(
+    owner: &FunctionSummary,
+    left: &str,
+    right: &str,
+    before: Option<&str>,
+    related_tests: &[&TestSummary],
+    index: &crate::analysis::rust_index::RustIndex,
+) -> Vec<ValueFact> {
+    fn is_index(text: &str) -> Option<&str> {
+        text.strip_prefix("self.")
+            .filter(|field| !field.is_empty() && field.chars().all(|ch| ch.is_ascii_digit()))
+    }
+    let (field, boundary) = match (is_index(left.trim()), is_index(right.trim())) {
+        (Some(field), None) => (field, right.trim()),
+        (None, Some(field)) => (field, left.trim()),
+        _ => return Vec::new(),
+    };
+    let Some(boundary_value) = receiver_boundary_value(owner, boundary, index) else {
+        return Vec::new();
+    };
+    // The comparison is the owner's whole body: no earlier branch, return or
+    // `?` can take a receiver away from it.
+    let masked_body = crate::analysis::language::mask_rust_comments_and_strings(&owner.body);
+    let compact = |text: &str| text.split_whitespace().collect::<String>();
+    let Some(inner) = masked_body
+        .split_once('{')
+        .and_then(|(_, rest)| rest.trim_end().strip_suffix('}'))
+        .map(compact)
+    else {
+        return Vec::new();
+    };
+    let (left_compact, right_compact) = (compact(left), compact(right));
+    let Some(holds_at_boundary) =
+        comparison_holds_at_equality(&inner, &left_compact, &right_compact)
+    else {
+        return Vec::new();
+    };
+    // #9637: the stored value sits exactly on the boundary, so it tells the
+    // old comparison from the new one only when exactly one of them holds at
+    // equality (`>` against `>=`, `==` against `!=`). A relational comparison
+    // therefore needs its pre-edit text, over the same two operands; an
+    // equality keeps the #17810 reading when no such text is known, and is
+    // refused when the known old comparison held at equality too (`>= 0` to
+    // `== 0`).
+    let old_holds = before.and_then(|before| {
+        let masked = crate::analysis::language::mask_rust_comments_and_strings(before);
+        let old = compact(&masked);
+        let old = old.rsplit_once('{').map_or(old.as_str(), |(_, body)| body);
+        let old = old.strip_suffix('}').unwrap_or(old);
+        let old = old.strip_suffix(';').unwrap_or(old);
+        comparison_holds_at_equality(old, &left_compact, &right_compact)
+    });
+    let equality = inner.contains("==");
+    match old_holds {
+        Some(old_holds) if old_holds == holds_at_boundary => return Vec::new(),
+        None if !equality => return Vec::new(),
+        _ => {}
+    }
+    let plain_self = signature_parameter_texts(owner)
+        .first()
+        .is_some_and(|first| matches!(first.trim(), "self" | "&self"));
+    if !owner.item.has_self_param
+        || !plain_self
+        || !matches!(
+            owner.item.container,
+            crate::analysis::facts::FunctionContainer::Inherent { .. }
+        )
+    {
+        return Vec::new();
+    }
+    let mut facts = Vec::new();
+    for test in related_tests {
+        let binding = |name: &str| {
+            crate::analysis::value_resolution::test_let_bound_literal(&test.body, name)
+                .filter(|value| !value.is_empty() && value.chars().all(|ch| ch.is_ascii_digit()))
+                .filter(|_| let_governs_every_use(&test.body, name))
+        };
+        for call in test.body_calls() {
+            if call.name != owner.name {
+                continue;
+            }
+            if super::helper_transfer::test_call_is_shadowed(index, test, &owner.name, call.line) {
+                continue;
+            }
+            let owner_calls_on_line =
+                super::boundary_pairing::line_owner_call_count(test, call.line, owner);
+            if owner_calls_on_line != 1 {
+                continue;
+            }
+            let Some(values) = super::helper_transfer::receiver_field_values_at_entry_calls(
+                index, test, owner, &call.text, field, &binding,
+            ) else {
+                continue;
+            };
+            if values.contains(&boundary_value) {
+                facts.push(ValueFact {
+                    file: Some(test.file.clone()),
+                    line: call.line,
+                    text: format!("{}{RECEIVER_CONSTRUCTOR_MARKER}{boundary_value}", call.text),
+                    value: format!("{left} == {right}"),
+                    context: ValueContext::FunctionArgument,
+                });
+            }
+        }
+    }
+    facts
+}
+
+/// Whether `text` is exactly one comparison of the two compacted operands, in
+/// either order, and whether that comparison holds when they are equal
+/// (`==`, `>=`, `<=` do; `!=`, `>`, `<` do not). Equality is symmetric, so the
+/// operand order does not change the answer.
+fn comparison_holds_at_equality(text: &str, left: &str, right: &str) -> Option<bool> {
+    [
+        ("==", true),
+        (">=", true),
+        ("<=", true),
+        ("!=", false),
+        (">", false),
+        ("<", false),
+    ]
+    .into_iter()
+    .find(|(operator, _)| {
+        text == format!("{left}{operator}{right}") || text == format!("{right}{operator}{left}")
+    })
+    .map(|(_, holds)| holds)
+}
+
+/// The decimal value of a receiver-field comparison's other operand (#9637):
+/// a plain decimal literal as written, or a constant the owner's own file
+/// declares exactly once with a plain integer value (`KIB` with
+/// `pub const KIB: u64 = 1_024;`), through the shared named-constant lookup.
+/// A computed operand, an offset, an ambiguous or opaque constant and a
+/// constant declared in another file have no value here.
+fn receiver_boundary_value(
+    owner: &FunctionSummary,
+    boundary: &str,
+    index: &crate::analysis::rust_index::RustIndex,
+) -> Option<String> {
+    let plain = |text: &str| !text.is_empty() && text.chars().all(|ch| ch.is_ascii_digit());
+    if plain(boundary) {
+        return Some(boundary.to_string());
+    }
+    crate::analysis::value_resolution::constant_operand_name(boundary)?;
+    let constant = boundary_constant(owner, boundary, index)?;
+    if constant.offset != 0 || !constant.lookup.is_declared_once() {
+        return None;
+    }
+    let value = visible_operand(boundary, Some(&constant))?
+        .value
+        .replace('_', "");
+    plain(&value).then_some(value)
+}
+
 fn observed_discriminator_values(
     probe: &Probe,
     owner_fn: Option<&FunctionSummary>,
@@ -431,8 +984,21 @@ fn observed_discriminator_values(
     if let Some(guarded) = guarded_comparison(probe, owner) {
         return match guarded.reading(probe, owner, related_tests, helper_chain, index) {
             GuardedReading::Reached(facts) => facts,
-            GuardedReading::Unreached(_) | GuardedReading::Unread => Vec::new(),
+            GuardedReading::AwayFromBoundary { .. }
+            | GuardedReading::Unreached(_)
+            | GuardedReading::Unread => Vec::new(),
         };
+    }
+    // #20206: no call of the owner makes this `||` comparison decide.
+    if super::disjunction_boundary::boundary_no_call_decides(
+        probe,
+        owner,
+        index,
+        workspace_complete,
+    )
+    .is_some()
+    {
+        return Vec::new();
     }
     let parameters = function_parameters(owner);
     let owner_source = index
@@ -461,7 +1027,7 @@ fn observed_discriminator_values(
     ) {
         return element_boundary_observations(owner, &view, index);
     }
-    let text_cells = emptiness_guard_operand(probe, &left, &right).is_some();
+    let text_cells = equality_guard_operand(probe, &left, &right).is_some();
     let call_values = call_values_for_owner(
         owner,
         &parameters,
@@ -470,6 +1036,10 @@ fn observed_discriminator_values(
         index,
         text_cells,
     );
+    // #17955: a call whose literal arguments take an earlier return never
+    // evaluates the changed comparison, so it is no boundary row.
+    let call_values =
+        earlier_exit::reaching_rows(owner, owner_source, probe.location.line, call_values);
     let closed_form = admits_closed_form(
         owner,
         probe,
@@ -741,6 +1311,17 @@ fn observed_discriminator_values(
     if equality_line_may_be_diverted(probe, owner, owner_source) {
         facts.retain(|fact| !fact.value.contains(" == "));
     }
+    // #17810: the receiver-field reading carries its own whole-body guard
+    // (the comparison is the owner's only expression), so it is added after
+    // the diversion rule above, which declines a one-line owner outright.
+    facts.extend(receiver_constructor_boundary_facts(
+        owner,
+        &left,
+        &right,
+        probe.before.as_deref(),
+        related_tests,
+        index,
+    ));
     facts
 }
 
@@ -766,6 +1347,64 @@ fn equality_value(left: &EqualitySide<'_>, right: &EqualitySide<'_>) -> (String,
 fn is_plain_integer(value: &str) -> bool {
     let digits = value.strip_prefix('-').unwrap_or(value);
     !digits.is_empty() && digits.chars().all(|ch| ch.is_ascii_digit())
+}
+
+/// Whether two decimal integer spellings are the same number: `0100` is
+/// `100`, and `-0` is `0`.
+fn same_plain_integer(left: &str, right: &str) -> bool {
+    let canonical = |value: &str| {
+        let value = value.trim().replace('_', "");
+        is_plain_integer(&value).then(|| {
+            let digits = value.trim_start_matches('-').trim_start_matches('0');
+            let negative = value.starts_with('-') && !digits.is_empty();
+            (negative, digits.to_string())
+        })
+    };
+    canonical(left).is_some_and(|left| canonical(right) == Some(left))
+}
+
+/// Whether a guarded comparison row spells the compared parameter with a
+/// value ripr can read for the away-from-boundary weak reading (#18044).
+pub(in crate::analysis) fn guarded_boundary_argument_resolved(
+    owner: &FunctionSummary,
+    _parameter: &str,
+    boundary: &str,
+    index: &crate::analysis::rust_index::RustIndex,
+    value: &str,
+) -> bool {
+    let trimmed = value.trim();
+    if is_plain_integer(trimmed) || is_plain_integer(&trimmed.replace('_', "")) {
+        return true;
+    }
+    if crate::analysis::value_resolution::argument_names_constant(trimmed, boundary) {
+        return true;
+    }
+    boundary_constant(owner, boundary, index).is_some_and(|constant| {
+        crate::analysis::value_resolution::argument_names_constant(trimmed, &constant.name)
+    })
+}
+
+/// Whether a related-test argument names or spells the guarded boundary value
+/// (#18044 review): a constant passed by name must not read as away-from-boundary.
+pub(in crate::analysis) fn guarded_boundary_argument_on_boundary(
+    owner: &FunctionSummary,
+    boundary: &str,
+    boundary_value: &str,
+    index: &crate::analysis::rust_index::RustIndex,
+    value: &str,
+) -> bool {
+    let trimmed = value.trim();
+    if comparable_value(trimmed) == comparable_value(boundary_value)
+        || same_plain_integer(trimmed, boundary_value)
+    {
+        return true;
+    }
+    if crate::analysis::value_resolution::argument_names_constant(trimmed, boundary) {
+        return true;
+    }
+    boundary_constant(owner, boundary, index).is_some_and(|constant| {
+        crate::analysis::value_resolution::argument_names_constant(trimmed, &constant.name)
+    })
 }
 
 /// One operand of an equality fact: its source text, its exact value in the
@@ -1122,11 +1761,23 @@ fn closed_form_text<'a>(
         !parameters.contains(name)
             && (!is_constant_like(name) || matches!(name.as_str(), "true" | "false"))
     };
-    if names.iter().any(foreign)
-        || parameters_read
-            .iter()
-            .any(|name| parameter_may_be_rebound(owner, name, predicate_line))
-        || intrinsic_parameter_types(owner, &parameters_read, index)
+    if names.iter().any(foreign) {
+        return None;
+    }
+    // #12771: a byte-slice view of the caller's value (`data: T` with
+    // `T: AsRef<[u8]>` behind `let data = data.as_ref();`) has the byte
+    // length of the literal the test passes, and that length is all such an
+    // operand may read.
+    let (bytes_read, plain_read): (Vec<&String>, Vec<&String>) = parameters_read
+        .iter()
+        .partition(|name| as_ref_bytes_view(owner, name, predicate_line, index));
+    if !bytes_read.is_empty() && !reads_only_lengths(text, &bytes_read) {
+        return None;
+    }
+    if plain_read
+        .iter()
+        .any(|name| parameter_may_be_rebound(owner, name, predicate_line))
+        || intrinsic_parameter_types(owner, &plain_read, index)
             .iter()
             .any(|ty| {
                 !ty.as_deref().is_some_and(|ty| {
@@ -1137,6 +1788,146 @@ fn closed_form_text<'a>(
         return None;
     }
     Some(text)
+}
+
+/// Whether every token of each name in `text` is the receiver of `.len()`.
+fn reads_only_lengths(text: &str, names: &[&String]) -> bool {
+    let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    names.iter().all(|name| {
+        text.match_indices(name.as_str())
+            .filter(|(start, _)| {
+                !text[..*start].chars().next_back().is_some_and(is_word)
+                    && !text[start + name.len()..]
+                        .chars()
+                        .next()
+                        .is_some_and(is_word)
+            })
+            .all(|(start, _)| text[start + name.len()..].starts_with(".len()"))
+    })
+}
+
+/// Whether parameter `name` is, at the predicate, the byte-slice view of the
+/// caller's own value: the owner declares one inline type parameter bound
+/// `AsRef<[u8]>` and nothing else, `name` has that type, and the only thing
+/// the body does with `name` before the predicate is the one statement
+/// `let name = name.as_ref();`. Any other bound, a `where` clause, a `mut`
+/// binding, a second mention before the predicate, or an `AsRef` the file
+/// declares or imports itself keeps the unknown reading.
+fn as_ref_bytes_view(
+    owner: &FunctionSummary,
+    name: &str,
+    predicate_line: usize,
+    index: &crate::analysis::rust_index::RustIndex,
+) -> bool {
+    use ra_ap_syntax::{
+        AstNode,
+        ast::{self, HasGenericParams, HasName, HasTypeBounds},
+    };
+    let Some(parse) = crate::analysis::syntax::parse_clean_source_file(&owner.body) else {
+        return false;
+    };
+    let Some(function) = parse.tree().syntax().descendants().find_map(ast::Fn::cast) else {
+        return false;
+    };
+    if function.async_token().is_some() || function.where_clause().is_some() {
+        return false;
+    }
+    let Some(generics) = function.generic_param_list() else {
+        return false;
+    };
+    let compact =
+        |text: String| -> String { text.chars().filter(|ch| !ch.is_whitespace()).collect() };
+    let mut type_parameters = generics.generic_params();
+    let (Some(ast::GenericParam::TypeParam(type_parameter)), None) =
+        (type_parameters.next(), type_parameters.next())
+    else {
+        return false;
+    };
+    let Some(type_name) = type_parameter.name().map(|name| name.text().to_string()) else {
+        return false;
+    };
+    if type_parameter.default_type().is_some()
+        || type_parameter
+            .type_bound_list()
+            .is_none_or(|bounds| compact(bounds.syntax().text().to_string()) != "AsRef<[u8]>")
+    {
+        return false;
+    }
+    let Some(params) = function.param_list() else {
+        return false;
+    };
+    let declared = params.params().any(|param| {
+        let Some(ast::Pat::IdentPat(pattern)) = param.pat() else {
+            return false;
+        };
+        pattern.mut_token().is_none()
+            && pattern.ref_token().is_none()
+            && pattern.at_token().is_none()
+            && pattern.name().is_some_and(|found| found.text() == name)
+            && param
+                .ty()
+                .is_some_and(|ty| compact(ty.syntax().text().to_string()) == type_name)
+    });
+    if !declared {
+        return false;
+    }
+    let source_facts = index.files().get(&owner.file);
+    let (source, start_line) = source_facts
+        .as_ref()
+        .map_or((owner.body.as_str(), 1), |facts| {
+            (facts.source.as_ref(), owner.start_line)
+        });
+    if crate::analysis::syntax::fn_signature::TypeNameBindings::for_owner(
+        source,
+        &owner.name,
+        start_line,
+    )
+    .shadows("AsRef")
+    {
+        return false;
+    }
+    let masked = crate::analysis::language::mask_rust_comments_and_strings(&owner.body);
+    let is_word = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
+    let tokens = |text: &str| {
+        text.match_indices(name)
+            .filter(|(start, _)| {
+                !text[..*start].chars().next_back().is_some_and(is_word)
+                    && !text[start + name.len()..]
+                        .chars()
+                        .next()
+                        .is_some_and(is_word)
+            })
+            .count()
+    };
+    let Some(body_start) = masked.find('{').map(|at| at + 1) else {
+        return false;
+    };
+    let probe_index = predicate_line.saturating_sub(owner.start_line);
+    let before_probe = masked
+        .lines()
+        .take(probe_index)
+        .collect::<Vec<_>>()
+        .join("\n");
+    if before_probe.len() <= body_start {
+        return false;
+    }
+    let prelude = &before_probe[body_start..];
+    let shadow = format!("let {name} = {name}.as_ref();");
+    let shadows = prelude.lines().filter(|line| line.trim() == shadow).count();
+    if shadows != 1 || tokens(prelude) != 2 {
+        return false;
+    }
+    // After the shadow the name is immutable; an assignment anywhere means
+    // the body is not the shape read here.
+    !masked.match_indices(name).any(|(start, _)| {
+        name_assigned_or_mut(&masked, name, start) && {
+            let line_start = masked[..start].rfind('\n').map_or(0, |at| at + 1);
+            let line_end = masked[start..]
+                .find('\n')
+                .map_or(masked.len(), |at| start + at);
+            masked[line_start..line_end].trim() != shadow
+        }
+    })
 }
 
 /// Whether a local's initializer evaluates, under some related-call row,
@@ -1373,11 +2164,17 @@ fn ordering_predicate(expression: &str) -> bool {
     false
 }
 
-/// The length operand of an emptiness guard: the changed condition is the one
-/// comparison `text.len() == 0` or `text.len() != 0` (either orientation) and
-/// nothing else. A compound condition, a literal other than `0` or an ordering
-/// operator is not one.
-fn emptiness_guard_operand<'a>(probe: &Probe, left: &'a str, right: &'a str) -> Option<&'a str> {
+/// The closed-form operand and the literal of an equality guard: the changed
+/// condition is the one comparison `text.len() == 0`, `text.len() != 0`,
+/// `text.len() % K == R` or `text.len() % K != R` (either orientation) and
+/// nothing else. A compound condition, an ordering operator, a length compared
+/// with a literal other than `0`, a modulus below 2 and a remainder the
+/// modulus cannot produce are not one.
+fn equality_guard_operand<'a>(
+    probe: &Probe,
+    left: &'a str,
+    right: &'a str,
+) -> Option<(&'a str, u64)> {
     let expression = probe.expression.as_str();
     let equality_operators = expression.matches("==").count() + expression.matches("!=").count();
     if equality_operators != 1
@@ -1387,10 +2184,32 @@ fn emptiness_guard_operand<'a>(probe: &Probe, left: &'a str, right: &'a str) -> 
     {
         return None;
     }
-    match (left.trim(), right.trim()) {
-        (length, "0") | ("0", length) if length.ends_with(".len()") => Some(length),
-        _ => None,
-    }
+    let guard = |operand: &'a str, literal: &str| {
+        let operand = operand.trim();
+        let literal = literal.trim();
+        if operand.ends_with(".len()") {
+            return (literal == "0").then_some((operand, 0));
+        }
+        // #12771: a remainder guard (`data.len() % 2 != 0`). The length is
+        // one receiver's `.len()`, with no arithmetic of its own, and both
+        // the modulus and the remainder are plain decimal literals.
+        let (length, modulus) = operand.split_once('%')?;
+        let plain_decimal =
+            |text: &str| !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+        let (length, modulus) = (length.trim(), modulus.trim());
+        if !length
+            .strip_suffix(".len()")
+            .is_some_and(is_plain_identifier)
+            || !plain_decimal(modulus)
+            || !plain_decimal(literal)
+        {
+            return None;
+        }
+        let modulus = modulus.parse::<u64>().ok()?;
+        let remainder = literal.parse::<u64>().ok()?;
+        (modulus >= 2 && remainder < modulus).then_some((operand, remainder))
+    };
+    guard(left, right).or_else(|| guard(right, left))
 }
 
 /// Whether a closed-form operand (`text.len()`) may stand for the boundary.
@@ -1404,8 +2223,20 @@ fn emptiness_guard_operand<'a>(probe: &Probe, left: &'a str, right: &'a str) -> 
 /// hold only strong assertions, a conservative proxy that keeps a weakly
 /// asserted call (`idiom-result-empty-guard`) from being read as pinning the
 /// guard. Rows on one side only, other literals and any unreadable row keep
-/// the unknown reading. Rows reach this through the same call-value reader as
-/// every other boundary input, so a literal table loop counts row by row.
+/// the unknown reading. Rows shown to expect one value (#19477) are
+/// withheld: every row on the guard's literal and every row off it has an
+/// `assert_eq!` expected operand that is a literal, and they are one value
+/// however spelled; an expected value that is no literal, or cannot be
+/// located, is not shown equal and keeps the credit. Rows reach this through
+/// the same call-value reader as every other boundary input, so a literal
+/// table loop counts row by row.
+///
+/// A remainder guard, `text.len() % K == R` or `!= R` (#12771), is admitted
+/// on the same terms: some row's remainder is `R` and some row's is not, so
+/// the rows separate the guard from its negation and from either constant.
+/// Another modulus or remainder (`% 4 == 0` against rows of length 2 and 3)
+/// is a neighbour these rows do not separate, and is not claimed. The
+/// same-value withholding applies to it alike.
 fn admits_closed_form(
     owner: &FunctionSummary,
     probe: &Probe,
@@ -1415,35 +2246,68 @@ fn admits_closed_form(
     call_values: &[Vec<ParameterValue>],
     index: &crate::analysis::rust_index::RustIndex,
 ) -> bool {
+    closed_form_reading(owner, probe, left, right, related_tests, call_values, index)
+        == ClosedFormReading::Admitted
+}
+
+/// How [`admits_closed_form`] read a closed-form guard's rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ClosedFormReading {
+    /// The rows separate the guard; the closed-form operand is credited.
+    Admitted,
+    /// Rows sit on both sides of the guard, but every row on one side is
+    /// shown to expect what every row on the other side expects (#19477),
+    /// so the credit is withheld and the unknown names that agreement.
+    RowsAgree,
+    /// Anything else: not a closed-form guard, or rows that do not separate
+    /// it.
+    Withheld,
+}
+
+fn closed_form_reading(
+    owner: &FunctionSummary,
+    probe: &Probe,
+    left: &str,
+    right: &str,
+    related_tests: &[&TestSummary],
+    call_values: &[Vec<ParameterValue>],
+    index: &crate::analysis::rust_index::RustIndex,
+) -> ClosedFormReading {
     if ordering_predicate(&probe.expression) {
-        return true;
+        return ClosedFormReading::Admitted;
     }
-    let Some(length) = emptiness_guard_operand(probe, left, right) else {
-        return false;
+    let Some((guarded, literal)) = equality_guard_operand(probe, left, right) else {
+        return ClosedFormReading::Withheld;
     };
     let Some(resolved @ ResolvedOperand::Expression(..)) = resolve_boundary_operand(
         owner,
-        (length, "0"),
+        (guarded, &literal.to_string()),
         probe.location.line,
         &function_parameters(owner),
         index,
         true,
         true,
     ) else {
-        return false;
+        return ClosedFormReading::Withheld;
     };
     let every_call_pinned = related_tests
         .iter()
         .filter(|test| test.body_calls().any(|call| call.name == owner.name))
         .all(|test| {
-            !test.assertions.is_empty()
-                && test
-                    .assertions
-                    .iter()
-                    .all(|assertion| matches!(assertion.strength, OracleStrength::Strong))
+            // A smoke check (`decode(b"6b").unwrap();`) pins no value; its
+            // row is read below as an unasserted one (#12771).
+            test.assertions
+                .iter()
+                .any(|assertion| matches!(assertion.strength, OracleStrength::Strong))
+                && test.assertions.iter().all(|assertion| {
+                    matches!(
+                        assertion.strength,
+                        OracleStrength::Strong | OracleStrength::Smoke
+                    )
+                })
         });
     if !every_call_pinned {
-        return false;
+        return ClosedFormReading::Withheld;
     }
     // A call whose argument ripr cannot read yields no row, and may be the
     // input that sits on a neighbour of the guard. Per test, either its one
@@ -1460,39 +2324,73 @@ fn admits_closed_form(
         }
         let rows = call_values_for_owner(owner, &[], &[*test], None, index, true).len();
         if rows == 0 {
-            return false;
+            return ClosedFormReading::Withheld;
         }
         // Several owner calls in one test: counting rows against calls cannot
         // tell an unreadable direct call beside a two-row table (two rows, two
         // calls) from two readable ones, so each call must read a row itself.
         if calls > 1 && !every_owner_call_reads_a_row(owner, test, index) {
-            return false;
+            return ClosedFormReading::Withheld;
         }
         // The cell reader takes a literal it finds inside a call chain as the
         // argument (#10484), so a call that runs one is no row even when it
         // is the test's only owner call.
         if !every_owner_call_argument_is_plain(owner, test) {
-            return false;
+            return ClosedFormReading::Withheld;
         }
     }
     // Every row must sit on a line that carries a strong assertion, so an
-    // unasserted call (`let _ = initial("")`) is not an input row.
+    // unasserted call (`let _ = initial("")`) is not an input row. A row on a
+    // continuation line of a wrapped `assert_eq!` counts when the opening line
+    // is strongly asserted (#19887).
+    type StrongAssertionCoverage<'a> = Vec<(
+        &'a TestSummary,
+        Vec<(&'a OracleFact, std::ops::RangeInclusive<usize>)>,
+    )>;
+    let strong_assertion_coverage: StrongAssertionCoverage<'_> = related_tests
+        .iter()
+        .map(|test| {
+            let coverage = test
+                .assertions
+                .iter()
+                .filter(|assertion| matches!(assertion.strength, OracleStrength::Strong))
+                .map(|assertion| {
+                    (
+                        assertion,
+                        super::boundary_pairing::assertion_physical_span(test, assertion),
+                    )
+                })
+                .collect();
+            (*test, coverage)
+        })
+        .collect();
     let asserted = |row: &[ParameterValue]| {
         row.iter().all(|cell| {
-            related_tests.iter().any(|test| {
+            strong_assertion_coverage.iter().any(|(test, coverage)| {
                 cell.file.as_deref().is_none_or(|file| test.file == file)
-                    && test.assertions.iter().any(|assertion| {
-                        assertion.line == cell.line
-                            && matches!(assertion.strength, OracleStrength::Strong)
+                    && coverage.iter().any(|(assertion, span)| {
+                        super::boundary_pairing::strong_assertion_covers_line(assertion, cell.line)
+                            || span.contains(&cell.line)
                     })
             })
         })
     };
-    if !call_values.iter().all(|row| asserted(row)) {
-        return false;
-    }
-    let (mut empty, mut non_empty) = (false, false);
-    for row in call_values {
+    // An associated owner's rows are found by name alone. Keep the ones
+    // spelled on the owner's own type and decline any spelling that could
+    // be another type's method of that name (#12771).
+    let Some(owner_rows) = owner_spelled_rows(owner, related_tests, call_values, index) else {
+        return ClosedFormReading::Withheld;
+    };
+    let call_values = owner_rows.as_slice();
+    let expected = row_expected_operands(owner, related_tests, call_values);
+    // #12771: an unasserted row (`decode("6b").unwrap();`) is evidence for
+    // neither side, and it takes nothing from the asserted rows beside it.
+    // It must still be read, so no call hides an input ripr cannot place.
+    let (mut on_literal, mut off_literal) = (false, false);
+    // The expected operand of every row on the guard's literal and of every
+    // row off it.
+    let (mut on_expected, mut off_expected) = (Vec::new(), Vec::new());
+    for (position, row) in call_values.iter().enumerate() {
         let inputs: super::value_transfer::ExactInputs = row
             .iter()
             .map(|cell| (cell.parameter.clone(), cell.value.clone()))
@@ -1500,15 +2398,531 @@ fn admits_closed_form(
         // One unreadable row may be the input that sits on a neighbour of the
         // guard, so it withholds the credit rather than being skipped.
         let Some(exact) = exact_operand_for_row(&resolved, row, &inputs, index, true) else {
-            return false;
+            return ClosedFormReading::Withheld;
         };
+        let operand = expected.get(position).cloned().flatten();
+        let counts = asserted(row);
         match exact.value.trim().parse::<u64>() {
-            Ok(0) => empty = true,
-            Ok(_) => non_empty = true,
-            Err(_) => return false,
+            Ok(value) if value == literal => {
+                if counts {
+                    on_literal = true;
+                    on_expected.push(operand);
+                }
+            }
+            Ok(_) => {
+                if counts {
+                    off_literal = true;
+                    off_expected.push(operand);
+                }
+            }
+            Err(_) => return ClosedFormReading::Withheld,
         }
     }
-    empty && non_empty
+    if !(on_literal && off_literal) {
+        return ClosedFormReading::Withheld;
+    }
+    // Rows that agree on both sides of the guard (`initial("")` and
+    // `initial("?a")` both `'?'`) do not show which branch ran, so the credit
+    // is withheld when every row on the guard's literal is shown to expect
+    // what every row off it expects (#19477); a remainder guard (#12771) is
+    // read alike. Agreement is read from the asserted values only, so it may
+    // also withhold rows whose fall-through would compute another value. An
+    // expected value that cannot be located, or that is not shown equal,
+    // keeps the credit.
+    let rows_agree = on_expected.iter().all(|on_value| {
+        off_expected.iter().all(|off_value| {
+            matches!(
+                (on_value, off_value),
+                (Some(left), Some(right)) if left.shown_equal_to(right)
+            )
+        })
+    });
+    if rows_agree {
+        ClosedFormReading::RowsAgree
+    } else {
+        ClosedFormReading::Admitted
+    }
+}
+
+/// What one input row's strong `assert_eq!` expects: its operand read as a
+/// literal with one certain value, or nothing when it is anything else.
+#[derive(Clone, Debug)]
+struct ExpectedOperand {
+    literal: Option<ExpectedLiteral>,
+}
+
+impl ExpectedOperand {
+    fn read(text: &str) -> Self {
+        Self {
+            literal: ExpectedLiteral::parse(text),
+        }
+    }
+
+    /// Whether the two expected operands are shown to be one value: both are
+    /// literals and they normalise to the same value however spelled. A
+    /// path, a constant, a local or a call is never shown equal, even when
+    /// both rows spell it alike: one spelling can hold two values (a `let`
+    /// in a loop body, a constant of one name in two tests, a `&mut` alias).
+    fn shown_equal_to(&self, other: &Self) -> bool {
+        matches!((&self.literal, &other.literal), (Some(left), Some(right)) if left == right)
+    }
+}
+
+/// A literal with one certain value, however it is spelled.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ExpectedLiteral {
+    Char(char),
+    Text(String),
+    Integer(i128),
+    Bool(bool),
+}
+
+impl ExpectedLiteral {
+    /// Reads `text` as a char or string literal (escapes decoded; a raw
+    /// string, hashed or not, read verbatim; a bare delimiter quote inside, a raw string
+    /// holding a quote and a line continuation are not read), an integer
+    /// literal in any radix (an integer type suffix is dropped), or
+    /// `true`/`false`, in balanced parentheses or
+    /// not. Anything else, including floats, is `None`: it shows no value.
+    fn parse(text: &str) -> Option<Self> {
+        let mut text = text.trim();
+        while let Some(inner) = text.strip_prefix('(').and_then(|t| t.strip_suffix(')')) {
+            if !parentheses_balanced(inner) {
+                break;
+            }
+            text = inner.trim();
+        }
+        match text {
+            "true" => return Some(Self::Bool(true)),
+            "false" => return Some(Self::Bool(false)),
+            _ => {}
+        }
+        if let Some(inner) = text.strip_prefix('\'').and_then(|t| t.strip_suffix('\'')) {
+            let decoded = decode_literal_escapes(inner, '\'')?;
+            let mut chars = decoded.chars();
+            return match (chars.next(), chars.next()) {
+                (Some(ch), None) => Some(Self::Char(ch)),
+                _ => None,
+            };
+        }
+        if let Some(inner) = text.strip_prefix('"').and_then(|t| t.strip_suffix('"')) {
+            return decode_literal_escapes(inner, '"').map(Self::Text);
+        }
+        if let Some(raw) = text.strip_prefix('r') {
+            let hashes = raw.chars().take_while(|ch| *ch == '#').count();
+            let fence = "#".repeat(hashes);
+            let body = raw[hashes..]
+                .strip_prefix('"')?
+                .strip_suffix(fence.as_str())?
+                .strip_suffix('"')?;
+            return (!body.contains('"')).then(|| Self::Text(body.to_string()));
+        }
+        let unsuffixed = [
+            "usize", "isize", "u128", "i128", "u16", "u32", "u64", "i16", "i32", "i64", "u8", "i8",
+        ]
+        .iter()
+        .find_map(|suffix| text.strip_suffix(suffix))
+        .map(|rest| rest.trim_end_matches('_'))
+        .unwrap_or(text);
+        unsuffixed
+            .trim_start_matches('-')
+            .starts_with(|ch: char| ch.is_ascii_digit())
+            .then(|| integer_literal_value(unsuffixed))
+            .flatten()
+            .map(Self::Integer)
+    }
+}
+
+/// Whether the parentheses of `text` pair up without closing early.
+fn parentheses_balanced(text: &str) -> bool {
+    let masked = crate::analysis::language::mask_rust_comments_and_strings(text);
+    let mut depth = 0_usize;
+    for ch in masked.chars() {
+        match ch {
+            '(' => depth += 1,
+            ')' => match depth.checked_sub(1) {
+                Some(next) => depth = next,
+                None => return false,
+            },
+            _ => {}
+        }
+    }
+    depth == 0
+}
+
+/// The value of the inside of a char or string literal: the simple escapes,
+/// `\xNN` and `\u{..}` decoded. `None` for a bare `delimiter`, a line-continuing
+/// backslash or an escape it does not know.
+fn decode_literal_escapes(inner: &str, delimiter: char) -> Option<String> {
+    let mut decoded = String::new();
+    let mut chars = inner.chars();
+    while let Some(ch) = chars.next() {
+        match ch {
+            // Only the literal's own delimiter cannot stand bare inside it:
+            // `"don't"` and `'"'` are valid, `"a"b"` is no one literal.
+            ch if ch == delimiter => return None,
+            '\\' => match chars.next()? {
+                'n' => decoded.push('\n'),
+                'r' => decoded.push('\r'),
+                't' => decoded.push('\t'),
+                '0' => decoded.push('\0'),
+                '\\' => decoded.push('\\'),
+                '\'' => decoded.push('\''),
+                '"' => decoded.push('"'),
+                'x' => {
+                    let digits: String = chars.by_ref().take(2).collect();
+                    let value = u8::from_str_radix(&digits, 16).ok().filter(u8::is_ascii)?;
+                    decoded.push(char::from(value));
+                }
+                'u' => {
+                    if chars.next()? != '{' {
+                        return None;
+                    }
+                    let digits: String = chars.by_ref().take_while(|ch| *ch != '}').collect();
+                    decoded.push(char::from_u32(
+                        u32::from_str_radix(&digits.replace('_', ""), 16).ok()?,
+                    )?);
+                }
+                _ => return None,
+            },
+            other => decoded.push(other),
+        }
+    }
+    Some(decoded)
+}
+
+/// The two top-level operands of a `assert_eq!(left, right, ..)` text, split
+/// on commas outside every string, char literal and bracket.
+pub(in crate::analysis) fn assert_eq_operands(text: &str) -> Option<(String, String)> {
+    let masked = crate::analysis::language::mask_rust_comments_and_strings(text);
+    let open = masked.find("!(")? + 1;
+    let mut depth = 0_usize;
+    let mut commas = Vec::new();
+    for (at, byte) in masked.bytes().enumerate().skip(open) {
+        match byte {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    commas.push(at);
+                    break;
+                }
+            }
+            b',' if depth == 1 => commas.push(at),
+            _ => {}
+        }
+    }
+    let [first, second, ..] = commas.as_slice() else {
+        return None;
+    };
+    let left = text.get(open + 1..*first)?.trim();
+    let right = text.get(first + 1..*second)?.trim();
+    // Generic arguments and closure parameters carry commas of their own.
+    let unsplittable = |operand: &str| operand.contains("::<") || operand.contains('|');
+    (!left.is_empty() && !right.is_empty() && !unsplittable(left) && !unsplittable(right))
+        .then(|| (left.to_string(), right.to_string()))
+}
+
+/// What each input row's strong `assert_eq!` expects, aligned with `rows`;
+/// `None` where the expected side cannot be located. A direct call reads the
+/// operand beside the call. A constant-table loop row reads the expected
+/// column's cell at the row's position, only when the rows of that call line
+/// number as many as the column's cells; otherwise the operand text stands.
+fn row_expected_operands(
+    owner: &FunctionSummary,
+    related_tests: &[&TestSummary],
+    rows: &[Vec<ParameterValue>],
+) -> Vec<Option<ExpectedOperand>> {
+    let site = |row: &[ParameterValue]| row.first().map(|cell| (cell.file.clone(), cell.line));
+    let mut ordinals: std::collections::BTreeMap<(Option<std::path::PathBuf>, usize), usize> =
+        std::collections::BTreeMap::new();
+    rows.iter()
+        .map(|row| {
+            let key = site(row)?;
+            let in_site = rows
+                .iter()
+                .filter(|other| site(other).as_ref() == Some(&key))
+                .count();
+            let ordinal = *ordinals
+                .entry(key.clone())
+                .and_modify(|n| *n += 1)
+                .or_insert(0);
+            let (file, line) = key;
+            let test = related_tests.iter().find(|test| {
+                file.as_deref().is_none_or(|file| test.file == file)
+                    && test.assertions.iter().any(|assertion| {
+                        super::boundary_pairing::assertion_line_is_strongly_asserted(
+                            test, assertion, line,
+                        )
+                    })
+            })?;
+            let matching: Vec<_> = test
+                .assertions
+                .iter()
+                .filter(|assertion| {
+                    super::boundary_pairing::assertion_line_is_strongly_asserted(
+                        test, assertion, line,
+                    )
+                })
+                .collect();
+            let assertion = matching.first()?;
+            if matching.len() > 1 || !matches!(assertion.strength, OracleStrength::Strong) {
+                return None;
+            }
+            let mut source = assertion.text.trim();
+            source = source.strip_prefix("debug_").unwrap_or(source);
+            if !source.starts_with("assert_eq!") {
+                return None;
+            }
+            let (left, right) = assert_eq_operands(source).or_else(|| {
+                assert_eq_operands(
+                    super::boundary_pairing::physical_assertion_text(test, assertion).trim(),
+                )
+            })?;
+            let call = format!("{}(", owner.name);
+            let expected = match (left.contains(&call), right.contains(&call)) {
+                (true, false) => right,
+                (false, true) => left,
+                _ => return None,
+            };
+            let name = crate::analysis::syntax::dereferenced_identifier(&expected);
+            if is_plain_identifier(name)
+                && in_site >= 2
+                && let Some(column) =
+                    crate::analysis::syntax::constant_table_column(&test.body, name)
+                && column.len() == in_site
+            {
+                return Some(ExpectedOperand::read(column.get(ordinal)?));
+            }
+            Some(ExpectedOperand::read(&expected))
+        })
+        .collect()
+}
+
+/// How one call of an associated owner's name is spelled in a test line.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OwnerSpelling {
+    /// `Head::name(..)`, `Head::<..>::name(..)` or `<SelfTy as Trait>::name(..)`.
+    Own,
+    /// `<[u8; 6] as Trait>::name(..)` where the owner's type is a named one:
+    /// a bracketed, tuple or reference type cannot be an alias of it.
+    AnotherType,
+    /// A method call, a bare call, `Self::`, another head (which may be an
+    /// alias) or a longer path.
+    Unread,
+}
+
+/// The spelling of each call of `name` in `text` against the owner's self
+/// type `self_ty` whose leading identifier is `head`.
+fn owner_spellings(text: &str, name: &str, self_ty: &str, head: &str) -> Vec<OwnerSpelling> {
+    let masked = crate::analysis::language::mask_rust_comments_and_strings(text);
+    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let compact =
+        |text: &str| -> String { text.chars().filter(|ch| !ch.is_whitespace()).collect() };
+    let trailing_word = |text: &str| -> String {
+        let reversed: String = text.chars().rev().take_while(|ch| is_word(*ch)).collect();
+        reversed.chars().rev().collect()
+    };
+    masked
+        .match_indices(name)
+        .filter(|(start, _)| {
+            !masked[..*start].chars().next_back().is_some_and(is_word)
+                && masked[start + name.len()..].trim_start().starts_with('(')
+        })
+        .map(|(start, _)| {
+            let Some(path) = masked[..start].trim_end().strip_suffix("::") else {
+                return OwnerSpelling::Unread;
+            };
+            let path = path.trim_end();
+            let Some(inner_end) = path.strip_suffix('>') else {
+                let word = trailing_word(path);
+                let before = path[..path.len() - word.len()].trim_end();
+                return if word == head && !before.ends_with(':') {
+                    OwnerSpelling::Own
+                } else {
+                    OwnerSpelling::Unread
+                };
+            };
+            let mut depth = 1usize;
+            let mut open = None;
+            for (at, ch) in inner_end.char_indices().rev() {
+                match ch {
+                    '>' => depth += 1,
+                    '<' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            open = Some(at);
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let Some(open) = open else {
+                return OwnerSpelling::Unread;
+            };
+            let before = inner_end[..open].trim_end();
+            if let Some(generic_head) = before.strip_suffix("::") {
+                let word = trailing_word(generic_head.trim_end());
+                let ahead = generic_head.trim_end();
+                let ahead = ahead[..ahead.len() - word.len()].trim_end();
+                return if word == head && !ahead.ends_with(':') {
+                    OwnerSpelling::Own
+                } else {
+                    OwnerSpelling::Unread
+                };
+            }
+            if before.chars().next_back().is_some_and(is_word) {
+                return OwnerSpelling::Unread;
+            }
+            let inner = &inner_end[open + 1..];
+            let ty = compact(inner.split(" as ").next().unwrap_or(inner));
+            if ty == compact(self_ty) {
+                OwnerSpelling::Own
+            } else if ty.starts_with(['[', '(', '&'])
+                && !self_ty.trim_start().starts_with(['[', '(', '&'])
+            {
+                OwnerSpelling::AnotherType
+            } else {
+                OwnerSpelling::Unread
+            }
+        })
+        .collect()
+}
+
+/// Whether an `impl`'s self type may be one of its own type parameters
+/// (`impl<T: Bound> Half for T`), which also gives the owner's type the
+/// method: a bare identifier that its file does not declare as a type.
+fn may_be_a_type_parameter(
+    self_ty: &str,
+    file: &std::path::Path,
+    index: &crate::analysis::rust_index::RustIndex,
+) -> bool {
+    let name = self_ty.trim();
+    if name.is_empty() || !name.chars().all(|ch| ch.is_alphanumeric() || ch == '_') {
+        return false;
+    }
+    index.files().get(file).is_none_or(|facts| {
+        let masked = crate::analysis::language::mask_rust_comments_and_strings(&facts.source);
+        !["struct", "enum", "union", "type"].iter().any(|keyword| {
+            masked.match_indices(keyword).any(|(at, _)| {
+                !masked[..at]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
+                    && masked[at + keyword.len()..]
+                        .strip_prefix(char::is_whitespace)
+                        .map(str::trim_start)
+                        .and_then(|rest| rest.strip_prefix(name))
+                        .is_some_and(|rest| {
+                            !rest
+                                .chars()
+                                .next()
+                                .is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
+                        })
+            })
+        })
+    })
+}
+
+/// The rows that are the owner's own. A free owner keeps every row: its call
+/// identity was settled where the rows were read. An associated owner keeps
+/// the rows spelled on its own type, drops rows spelled on a type that cannot
+/// be it, and yields `None` when any call of its name is spelled another way,
+/// when its type is not a plain named one, when another `impl` on a type of
+/// the same name or on a type parameter declares the method too, or when a
+/// test in another file
+/// declares or imports that type name itself.
+fn owner_spelled_rows(
+    owner: &FunctionSummary,
+    related_tests: &[&TestSummary],
+    call_values: &[Vec<ParameterValue>],
+    index: &crate::analysis::rust_index::RustIndex,
+) -> Option<Vec<Vec<ParameterValue>>> {
+    use crate::analysis::facts::FunctionContainer;
+    let self_ty = match &owner.item.container {
+        FunctionContainer::Free => return Some(call_values.to_vec()),
+        FunctionContainer::Inherent { self_ty } | FunctionContainer::TraitImpl { self_ty, .. } => {
+            self_ty.as_str()
+        }
+        FunctionContainer::Unknown | FunctionContainer::Local | FunctionContainer::Trait { .. } => {
+            return None;
+        }
+    };
+    let head: String = self_ty
+        .trim()
+        .chars()
+        .take_while(|ch| ch.is_alphanumeric() || *ch == '_')
+        .collect();
+    let rest = self_ty.trim()[head.len()..].trim_start();
+    if head.is_empty() || head == "Self" || !(rest.is_empty() || rest.starts_with('<')) {
+        return None;
+    }
+    let same_head = |candidate: &str| {
+        let candidate = candidate.trim();
+        candidate.strip_prefix(head.as_str()).is_some_and(|rest| {
+            !rest
+                .chars()
+                .next()
+                .is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
+        })
+    };
+    let rival = index.functions().into_iter().any(|function| {
+        function.name == owner.name
+            && !(function.file == owner.file && function.start_line == owner.start_line)
+            && match &function.item.container {
+                FunctionContainer::Inherent { self_ty }
+                | FunctionContainer::TraitImpl { self_ty, .. } => {
+                    same_head(self_ty.as_str())
+                        || may_be_a_type_parameter(self_ty, &function.file, index)
+                }
+                _ => false,
+            }
+    });
+    if rival {
+        return None;
+    }
+    for test in related_tests {
+        let calls: Vec<_> = test
+            .body_calls()
+            .filter(|call| call.name == owner.name)
+            .collect();
+        if calls.is_empty() {
+            continue;
+        }
+        // In the owner's own file a second type of this name with the
+        // method is the rival found above. Another file must not bind the
+        // name itself.
+        if test.file != owner.file
+            && index.files().get(&test.file).is_none_or(|facts| {
+                crate::analysis::syntax::fn_signature::shadows_type_name(&facts.source, &head)
+            })
+        {
+            return None;
+        }
+        for call in calls {
+            let spellings = owner_spellings(&call.text, &owner.name, self_ty, &head);
+            if spellings.is_empty()
+                || spellings.contains(&OwnerSpelling::Unread)
+                || spellings.windows(2).any(|pair| pair[0] != pair[1])
+            {
+                return None;
+            }
+        }
+    }
+    Some(
+        call_values
+            .iter()
+            .filter(|row| {
+                row.first().is_some_and(|cell| {
+                    owner_spellings(&cell.text, &owner.name, self_ty, &head)
+                        .first()
+                        .is_some_and(|spelling| *spelling == OwnerSpelling::Own)
+                })
+            })
+            .cloned()
+            .collect(),
+    )
 }
 
 /// The same-file constants a local's initializer names, as name and plain
@@ -1658,14 +3072,12 @@ fn exact_operand_for_row(
                 let value = if let Some(literal) = super::helper_transfer::strict_literal(argument)
                 {
                     literal
-                } else if let Some(cell) = owner_parameters
-                    .iter()
-                    .position(|parameter| parameter.as_str() == argument.trim())
-                    .and_then(|position| row.get(position))
-                {
-                    cell.value.clone()
                 } else {
-                    return None;
+                    let cell = owner_parameters
+                        .iter()
+                        .position(|parameter| parameter.as_str() == argument.trim())
+                        .and_then(|position| row.get(position))?;
+                    cell.value.clone()
                 };
                 bound.insert(parameter, value);
             }
@@ -2787,6 +4199,251 @@ fn name_rebound_in_owner(owner: &FunctionSummary, name: &str) -> bool {
     })
 }
 
+/// What the related tests' input rows say about an operator edit whose two
+/// operators agree when the operands are equal (#18641).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::analysis) enum OperatorEditRows {
+    /// A row evaluates the old and the new comparison differently; the text
+    /// names its operand values.
+    Separates(String),
+    /// No readable row tells the two comparisons apart.
+    Unseparated,
+}
+
+/// A single comparison `left OP right` with exactly one comparison operator
+/// and no `&&`/`||`, as (operator, left, right).
+fn single_comparison(expression: &str) -> Option<(&'static str, String, String)> {
+    let text = expression.trim();
+    if text.contains("&&") || text.contains("||") {
+        return None;
+    }
+    let operators = [">=", "<=", "==", "!=", ">", "<"];
+    let mut found = None;
+    let bytes = text.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        let rest = &text[index..];
+        if let Some(operator) = operators
+            .iter()
+            .find(|operator| rest.starts_with(**operator))
+        {
+            // `->`, `=>`, `<<`, `>>` and generics are not comparisons; any of
+            // them makes the shape unreadable.
+            let previous = index.checked_sub(1).map(|at| bytes[at]);
+            let next = bytes.get(index + operator.len()).copied();
+            if matches!(previous, Some(b'-' | b'=' | b'<' | b'>' | b'!'))
+                || matches!(next, Some(b'=' | b'<' | b'>'))
+                || found.is_some()
+            {
+                return None;
+            }
+            found = Some((index, *operator));
+            index += operator.len();
+            continue;
+        }
+        index += rest.chars().next().map_or(1, char::len_utf8);
+    }
+    let (at, operator) = found?;
+    let left = clean_operand(&text[..at]);
+    let right = clean_operand(&text[at + operator.len()..]);
+    if left.is_empty() || right.is_empty() {
+        return None;
+    }
+    Some((operator, left, right))
+}
+
+/// #18641: `left == right` edited to `left <= right` changes the result only
+/// where `left < right`; both operators hold when the operands are equal, so
+/// an input at equality does not reach the edit. When the edit keeps both
+/// operands and swaps between two operators that agree at equality, read the
+/// owner-call input rows (rstest case rows, constant-row tables, literals)
+/// and report whether any row evaluates the old and new comparison
+/// differently. `None` for every other shape, which keeps the existing
+/// boundary reading.
+pub(in crate::analysis) fn operator_edit_rows_at_equality(
+    view: &Probe,
+    owner: &FunctionSummary,
+    related_tests: &[&TestSummary],
+) -> Option<OperatorEditRows> {
+    fn integer(text: &str) -> Option<i128> {
+        let digits = text.trim().replace('_', "");
+        let unsigned = digits.strip_prefix('-').unwrap_or(&digits);
+        if unsigned.is_empty() || !unsigned.chars().all(|ch| ch.is_ascii_digit()) {
+            return None;
+        }
+        digits.parse().ok()
+    }
+    fn holds(operator: &str, left: i128, right: i128) -> bool {
+        match operator {
+            ">=" => left >= right,
+            "<=" => left <= right,
+            "==" => left == right,
+            "!=" => left != right,
+            ">" => left > right,
+            _ => left < right,
+        }
+    }
+    let (old_operator, old_left, old_right) = single_comparison(view.before.as_deref()?)?;
+    let (new_operator, new_left, new_right) = single_comparison(&view.expression)?;
+    if old_operator == new_operator || old_left != new_left || old_right != new_right {
+        return None;
+    }
+    let at_equality = |operator: &str| matches!(operator, ">=" | "<=" | "==");
+    if at_equality(old_operator) != at_equality(new_operator) {
+        return None;
+    }
+    let parameters = function_parameters(owner);
+    // An operand that is neither a parameter nor an integer literal (a local
+    // computed from the inputs) is not read row by row here; such a shape
+    // keeps the existing reading.
+    let readable_operand = |operand: &str| {
+        parameters.iter().any(|parameter| parameter == operand) || integer(operand).is_some()
+    };
+    if !readable_operand(&new_left) || !readable_operand(&new_right) {
+        return None;
+    }
+    let operand_value = |row: &[ParameterValue], operand: &str| {
+        if parameters.iter().any(|parameter| parameter == operand) {
+            if parameter_may_be_rebound(owner, operand, view.location.line) {
+                return None;
+            }
+            return parameter_value(row, operand).and_then(|cell| integer(&cell.value));
+        }
+        integer(operand)
+    };
+    let call_pattern = format!("{}(", owner.name);
+    let rows = owner_call_parameter_values_where(
+        related_tests,
+        &owner.name,
+        is_free(owner),
+        &parameters,
+        |_, call| {
+            call.text.match_indices(&call_pattern).all(|(start, _)| {
+                !call.text[..start]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|ch| ch == ':' || ch == '.')
+            })
+        },
+        &ReceiverParameters::none(),
+    );
+    let readable_rows = rows
+        .iter()
+        .filter_map(|row| {
+            Some((
+                operand_value(row, &new_left)?,
+                operand_value(row, &new_right)?,
+            ))
+        })
+        .collect::<Vec<_>>();
+    // Every row must be read in full: an unread row (a constant, a call)
+    // might be the one that separates, and with no rows the boundary fact
+    // came from elsewhere. Either way this reader has nothing to say.
+    if readable_rows.is_empty() || readable_rows.len() < rows.len() {
+        return None;
+    }
+    Some(
+        readable_rows
+            .into_iter()
+            .find(|&(left, right)| {
+                holds(old_operator, left, right) != holds(new_operator, left, right)
+            })
+            .map_or(OperatorEditRows::Unseparated, |(left, right)| {
+                OperatorEditRows::Separates(format!("{new_left} = {left}, {new_right} = {right}"))
+            }),
+    )
+}
+
+fn plain_integer(text: &str) -> Option<i128> {
+    let digits = text.trim().replace('_', "");
+    let unsigned = digits.strip_prefix('-').unwrap_or(&digits);
+    if unsigned.is_empty() || !unsigned.chars().all(|ch| ch.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+/// The compared parameter's position and a reader of whether an exact integer
+/// input of it separates the old and new returned comparison, when only the
+/// integer-literal threshold moved. Fail-closed: any shape this cannot read
+/// exactly returns `None`.
+fn threshold_move_separator(
+    view: &Probe,
+    owner: &FunctionSummary,
+) -> Option<(usize, impl Fn(i128) -> bool)> {
+    fn parts(expression: &str) -> Option<(&'static str, String, i128)> {
+        for operator in [">=", "<=", "==", "!=", ">", "<"] {
+            if let Some((left, right)) = expression.split_once(operator) {
+                let (left, right) = (clean_operand(left), clean_operand(right));
+                if left.is_empty() {
+                    return None;
+                }
+                return Some((operator, left, plain_integer(&right)?));
+            }
+        }
+        None
+    }
+    fn holds(operator: &str, value: i128, threshold: i128) -> bool {
+        match operator {
+            ">=" => value >= threshold,
+            "<=" => value <= threshold,
+            "==" => value == threshold,
+            "!=" => value != threshold,
+            ">" => value > threshold,
+            _ => value < threshold,
+        }
+    }
+    let before = view.before.as_deref()?;
+    let (Some((old_op, old_left, old_threshold)), Some((new_op, new_left, new_threshold))) =
+        (parts(before), parts(&view.expression))
+    else {
+        return None;
+    };
+    let parameters = function_parameters(owner);
+    if old_left != new_left
+        || !parameters.contains(&new_left)
+        || parameter_may_be_rebound(owner, &new_left, view.location.line)
+    {
+        return None;
+    }
+    let position = parameters.iter().position(|name| *name == new_left)?;
+    Some((position, move |value: i128| {
+        holds(old_op, value, old_threshold) != holds(new_op, value, new_threshold)
+    }))
+}
+
+/// Whether the assertion's one unqualified owner call passes a literal input
+/// of the compared parameter that separates the old and new returned
+/// comparison of an integer threshold move (`thr(101)` for `x > 100` to
+/// `x > 102`). The input and the asserted call are the same text, so another
+/// call in the same test cannot lend its input to this oracle.
+pub(in crate::analysis) fn assertion_call_separates_threshold_move(
+    view: &Probe,
+    owner: &FunctionSummary,
+    assertion_text: &str,
+) -> bool {
+    let Some((position, separates)) = threshold_move_separator(view, owner) else {
+        return false;
+    };
+    let masked = crate::analysis::extract::mask_comments_and_strings(assertion_text);
+    let needle = format!("{}(", owner.name);
+    let mut calls = masked.match_indices(&needle);
+    let (Some((start, _)), None) = (calls.next(), calls.next()) else {
+        return false;
+    };
+    if masked[..start]
+        .chars()
+        .next_back()
+        .is_some_and(|ch| ch == ':' || ch == '.' || ch == '_' || ch.is_alphanumeric())
+    {
+        return false;
+    }
+    call_arguments(assertion_text, &owner.name)
+        .and_then(|arguments| arguments.get(position).cloned())
+        .and_then(|text| plain_integer(&text))
+        .is_some_and(separates)
+}
+
 /// Whether an observed exact input of the compared parameter separates the old
 /// and new returned comparison when only its integer-literal threshold moved
 /// (`x > 100` to `x > 102`: `thr(101)` is true before and false after). Such an
@@ -2800,51 +4457,12 @@ fn observed_input_separates_threshold_move(
     owner: &FunctionSummary,
     related_tests: &[&TestSummary],
 ) -> bool {
-    fn parts(expression: &str) -> Option<(&'static str, String, i128)> {
-        for operator in [">=", "<=", "==", "!=", ">", "<"] {
-            if let Some((left, right)) = expression.split_once(operator) {
-                let (left, right) = (clean_operand(left), clean_operand(right));
-                if left.is_empty() {
-                    return None;
-                }
-                return Some((operator, left, plain_integer(&right)?));
-            }
-        }
-        None
-    }
-    fn plain_integer(text: &str) -> Option<i128> {
-        let digits = text.trim().replace('_', "");
-        let unsigned = digits.strip_prefix('-').unwrap_or(&digits);
-        if unsigned.is_empty() || !unsigned.chars().all(|ch| ch.is_ascii_digit()) {
-            return None;
-        }
-        digits.parse().ok()
-    }
-    fn holds(operator: &str, value: i128, threshold: i128) -> bool {
-        match operator {
-            ">=" => value >= threshold,
-            "<=" => value <= threshold,
-            "==" => value == threshold,
-            "!=" => value != threshold,
-            ">" => value > threshold,
-            _ => value < threshold,
-        }
-    }
-    let Some(before) = view.before.as_deref() else {
-        return false;
-    };
-    let (Some((old_op, old_left, old_threshold)), Some((new_op, new_left, new_threshold))) =
-        (parts(before), parts(&view.expression))
-    else {
-        return false;
+    let (position, separates) = match threshold_move_separator(view, owner) {
+        Some(found) => found,
+        None => return false,
     };
     let parameters = function_parameters(owner);
-    if old_left != new_left
-        || !parameters.contains(&new_left)
-        || parameter_may_be_rebound(owner, &new_left, view.location.line)
-    {
-        return false;
-    }
+    let new_left = parameters[position].clone();
     // Only unqualified owner calls count: `rival::thr(101)` or `x.thr(101)`
     // may be another function, so a qualified call is never a separating
     // input. Helper-transferred rows are not read.
@@ -2867,7 +4485,102 @@ fn observed_input_separates_threshold_move(
     .iter()
     .filter_map(|row| parameter_value(row, &new_left))
     .filter_map(|cell| plain_integer(&cell.value))
-    .any(|value| holds(old_op, value, old_threshold) != holds(new_op, value, new_threshold))
+    .any(separates)
+}
+
+/// The exact integer inputs of the compared parameter, read from unqualified
+/// owner calls in the related tests, that the old and the new comparison
+/// treat differently. Empty when the left operand is not an owner parameter
+/// or may be rebound before the comparison.
+fn observed_separating_inputs(
+    moved: &moved_threshold::ThresholdMove,
+    view: &Probe,
+    owner: &FunctionSummary,
+    related_tests: &[&TestSummary],
+) -> Vec<i128> {
+    let new_left = moved.left.clone();
+    let parameters = function_parameters(owner);
+    if !parameters.contains(&new_left)
+        || parameter_may_be_rebound(owner, &new_left, view.location.line)
+    {
+        return Vec::new();
+    }
+    // Only unqualified owner calls count: `rival::thr(101)` or `x.thr(101)`
+    // may be another function, so a qualified call is never a separating
+    // input. Helper-transferred rows are not read.
+    let call_pattern = format!("{}(", owner.name);
+    owner_call_parameter_values_where(
+        related_tests,
+        &owner.name,
+        is_free(owner),
+        &parameters,
+        |_, call| {
+            call.text.match_indices(&call_pattern).all(|(start, _)| {
+                !call.text[..start]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|ch| ch == ':' || ch == '.')
+            })
+        },
+        &ReceiverParameters::none(),
+    )
+    .iter()
+    .filter_map(|row| parameter_value(row, &new_left))
+    .filter_map(|cell| moved_threshold::plain_integer(&cell.value))
+    .filter(|value| moved.separates(*value))
+    .collect()
+}
+
+/// The probe to read a moved threshold's boundary from (#19067): the new
+/// comparison with its threshold replaced by an input the old and the new
+/// line treat differently, so the equality reading asks for a row that
+/// tells them apart instead of a row at the new threshold. When a related
+/// test already calls the owner with a separating input, the smallest such
+/// input is the value read; otherwise it is the one
+/// [`moved_threshold::ThresholdMove::separating_input`] names.
+///
+/// `old_line` and `new_line` are the owner's only changed line as the diff
+/// gives it. The reading applies only when that line differs in the
+/// comparison alone: with any other edit on the line or in the owner
+/// (`if t > 200 { return t / 5; }`), the branches may agree on a separating
+/// input, so an input that separates the comparisons proves nothing.
+///
+/// None unless the probe is a predicate, the left operand is an owner
+/// parameter that is not rebound, and the edit is a moved threshold. An
+/// operator-only edit and a rewrite that agrees on every integer
+/// (`amount >= 100` -> `amount > 99`) keep the equality reading.
+pub(in crate::analysis) fn moved_threshold_boundary_probe(
+    probe: &Probe,
+    owner: &FunctionSummary,
+    related_tests: &[&TestSummary],
+    old_line: &str,
+    new_line: &str,
+) -> Option<Probe> {
+    if !matches!(probe.family, ProbeFamily::Predicate) {
+        return None;
+    }
+    let before = probe.before.as_deref()?;
+    let (old_comparison, new_comparison) = (before.trim(), probe.expression.trim());
+    if old_comparison.is_empty()
+        || old_line.matches(old_comparison).count() != 1
+        || old_line.replacen(old_comparison, new_comparison, 1) != new_line
+    {
+        return None;
+    }
+    let moved = moved_threshold::ThresholdMove::read(before, &probe.expression)?;
+    let named = moved.separating_input()?;
+    if !function_parameters(owner).contains(&moved.left)
+        || parameter_may_be_rebound(owner, &moved.left, probe.location.line)
+    {
+        return None;
+    }
+    let value = observed_separating_inputs(&moved, probe, owner, related_tests)
+        .into_iter()
+        .min()
+        .unwrap_or(named);
+    let mut stand_in = probe.clone();
+    stand_in.expression = moved.comparison_at(value);
+    Some(stand_in)
 }
 
 #[allow(
@@ -2885,6 +4598,14 @@ fn missing_boundary_discriminator(
     unresolved: &mut Option<String>,
 ) -> Option<MissingDiscriminatorFact> {
     let owner = owner_fn?;
+    // #18002: a call whose case-by-table expansion passed the budget fed the
+    // owner inputs ripr did not read. Reading the remaining rows alone could
+    // name a boundary test as missing when the dropped rows held it, so the
+    // boundary is unresolved and the reason names the budget.
+    if case_table_budget_exhausted(owner, related_tests, helper_chain, index) {
+        *unresolved = Some(case_table_budget_reason());
+        return None;
+    }
     let legacy = |unresolved: &mut Option<String>| {
         missing_boundary_discriminator_in(
             probe,
@@ -2900,16 +4621,41 @@ fn missing_boundary_discriminator(
     // #13037: `amount >= LIMIT && !express` compares `amount` with `LIMIT`;
     // the `&&` tail only selects which rows reach that boundary, so it is
     // not part of either operand. A guarded boundary no row reaches is
-    // reported as unresolved with the guard named, and a guarded shape this
-    // reading declines is unresolved too: neither is ever an actionable
-    // missing discriminator (fail-closed), and neither falls through to the
+    // reported as unresolved with the guard named when no guard-holding row
+    // spells a resolved away-from-boundary operand (#18044). A guarded shape
+    // this reading declines is unresolved too; neither falls through to the
     // compound reading (#9637), which ignores the guards. Every shape that
     // is not guarded keeps the reading below unchanged.
     let Some(guarded) = guarded_comparison(probe, owner) else {
-        return legacy(unresolved);
+        let missing = legacy(unresolved);
+        // #20206: the reading above takes a boundary row for an observed
+        // boundary. When no call of the owner makes this `||` comparison
+        // decide, that row settles nothing. A boundary value the tests lack,
+        // or a reason already named, stands as it is.
+        if missing.is_none() && unresolved.is_none() {
+            *unresolved = super::disjunction_boundary::boundary_no_call_decides(
+                probe,
+                owner,
+                index,
+                workspace_complete,
+            );
+        }
+        return missing;
     };
     match guarded.reading(probe, owner, related_tests, helper_chain, index) {
         GuardedReading::Reached(_) => None,
+        GuardedReading::AwayFromBoundary {
+            parameter,
+            boundary,
+            boundary_value,
+            observed,
+        } => Some(guarded.away_from_boundary_fact(
+            &parameter,
+            &boundary,
+            &boundary_value,
+            &observed,
+            flow_sinks,
+        )),
         GuardedReading::Unreached(reason) => {
             *unresolved = Some(reason);
             None
@@ -2926,7 +4672,16 @@ enum GuardedReading {
     /// Readable rows hold every guard and sit on the boundary value; one
     /// `parameter == value && guard == bool` fact per such row.
     Reached(Vec<ValueFact>),
-    /// Rows are readable, but none that holds the guards sits on the boundary.
+    /// Every row that holds the guards passes a resolved boundary operand away
+    /// from the equality point (#18044).
+    AwayFromBoundary {
+        parameter: String,
+        boundary: String,
+        boundary_value: String,
+        observed: Vec<String>,
+    },
+    /// Rows are readable, but none that holds the guards sits on the boundary
+    /// and the away-from-boundary weak reading does not apply.
     Unreached(String),
     /// The operands, rows or control flow are not ones this reading trusts.
     Unread,
@@ -3040,13 +4795,136 @@ impl GuardedComparison {
             })
             .collect::<Vec<_>>();
         if facts.is_empty() {
-            GuardedReading::Unreached(self.unreached_reason(
-                &parameter,
-                &boundary,
-                &boundary_value.value,
-            ))
+            let guarded: Vec<_> = guarded_rows().collect();
+            if guarded.is_empty() {
+                return GuardedReading::Unreached(self.unreached_reason(
+                    &parameter,
+                    &boundary,
+                    &boundary_value.value,
+                ));
+            }
+            // A call ripr reads no input from may sit on the boundary, and it
+            // leaves no row to say so.
+            if !every_boundary_call_supplies_input(owner, related_tests, helper_chain, index) {
+                return GuardedReading::Unreached(self.unreached_reason(
+                    &parameter,
+                    &boundary,
+                    &boundary_value.value,
+                ));
+            }
+            for row in &rows {
+                if self.holds(row) {
+                    continue;
+                }
+                let Some(cell) = parameter_value(row, &parameter) else {
+                    return GuardedReading::Unreached(self.unreached_reason(
+                        &parameter,
+                        &boundary,
+                        &boundary_value.value,
+                    ));
+                };
+                // A call that passes the boundary operand without holding every
+                // guard does not witness the boundary and must not unlock the
+                // away-from-boundary weak reading (#18044 / repo grip).
+                if guarded_boundary_argument_on_boundary(
+                    owner,
+                    &boundary,
+                    &boundary_value.value,
+                    index,
+                    cell.value.trim(),
+                ) {
+                    return GuardedReading::Unreached(self.unreached_reason(
+                        &parameter,
+                        &boundary,
+                        &boundary_value.value,
+                    ));
+                }
+                if !self.row_has_provably_failing_guard(row) {
+                    return GuardedReading::Unreached(self.unreached_reason(
+                        &parameter,
+                        &boundary,
+                        &boundary_value.value,
+                    ));
+                }
+            }
+            let mut observed: Vec<String> = Vec::new();
+            for row in guarded {
+                let Some(cell) = parameter_value(row, &parameter) else {
+                    return GuardedReading::Unreached(self.unreached_reason(
+                        &parameter,
+                        &boundary,
+                        &boundary_value.value,
+                    ));
+                };
+                if !guarded_boundary_argument_resolved(
+                    owner,
+                    &parameter,
+                    &boundary,
+                    index,
+                    cell.value.trim(),
+                ) {
+                    return GuardedReading::Unreached(self.unreached_reason(
+                        &parameter,
+                        &boundary,
+                        &boundary_value.value,
+                    ));
+                }
+                if guarded_boundary_argument_on_boundary(
+                    owner,
+                    &boundary,
+                    &boundary_value.value,
+                    index,
+                    cell.value.trim(),
+                ) {
+                    return GuardedReading::Unreached(self.unreached_reason(
+                        &parameter,
+                        &boundary,
+                        &boundary_value.value,
+                    ));
+                }
+                let value = cell.value.trim().to_string();
+                if !observed
+                    .iter()
+                    .any(|seen| comparable_value(seen) == comparable_value(&value))
+                {
+                    observed.push(value);
+                }
+            }
+            return GuardedReading::AwayFromBoundary {
+                parameter,
+                boundary,
+                boundary_value: boundary_value.value,
+                observed,
+            };
+        }
+        GuardedReading::Reached(facts)
+    }
+
+    fn away_from_boundary_fact(
+        &self,
+        parameter: &str,
+        boundary: &str,
+        boundary_value: &str,
+        observed: &[String],
+        flow_sinks: &[FlowSinkFact],
+    ) -> MissingDiscriminatorFact {
+        let boundary_display = if boundary == boundary_value {
+            format!("`{boundary_value}`")
         } else {
-            GuardedReading::Reached(facts)
+            format!("`{boundary}` (`{boundary_value}`)")
+        };
+        let reason = format!(
+            "No related test call with {} passes `{parameter}` equal to the boundary value {boundary_display}; observed `{parameter}` values with {}: {}",
+            self.guard_list(),
+            self.guard_list(),
+            list_or_unknown(observed),
+        );
+        MissingDiscriminatorFact {
+            value: format!("{parameter} == {boundary}"),
+            reason,
+            flow_sink: first_visible_flow_sink(flow_sinks).cloned(),
+            shape: DiscriminatorShape::Boundary,
+            drafted_boundary: None,
         }
     }
 
@@ -3171,6 +5049,20 @@ impl GuardedComparison {
         self.guards.iter().all(|(parameter, value)| {
             parameter_value(row, parameter)
                 .is_some_and(|cell| cell.value.trim() == if *value { "true" } else { "false" })
+        })
+    }
+
+    /// A non-guard-holding row must spell at least one guard as the literal
+    /// that leaves it outside the guarded region; unresolved-only guard inputs
+    /// on such a row cannot support the away-from-boundary weak reading.
+    fn row_has_provably_failing_guard(&self, row: &[ParameterValue]) -> bool {
+        self.guards.iter().any(|(parameter, required)| {
+            parameter_value(row, parameter).is_some_and(|cell| {
+                matches!(
+                    (cell.value.trim(), *required),
+                    ("false", true) | ("true", false)
+                )
+            })
         })
     }
 }
@@ -3459,6 +5351,21 @@ fn missing_boundary_discriminator_in(
         probe.location.line,
         index,
     )?;
+    // #17955: the only rows on the boundary value belong to calls that take
+    // an earlier return, so no observed input reaches the comparison. That is
+    // not a missing input a new row would be told apart from.
+    if let Some(reason) = earlier_exit::boundary_rows_leave_first(
+        probe,
+        (owner, owner_source),
+        (&left, &right),
+        related_tests,
+        helper_chain,
+        index,
+        workspace_complete,
+    ) {
+        *unresolved = Some(reason);
+        return None;
+    }
     if let Some(view) = adaptor_element_view(
         probe,
         owner,
@@ -3470,7 +5377,7 @@ fn missing_boundary_discriminator_in(
     ) {
         return element_boundary_discriminator(owner, &view, flow_sinks, index, unresolved);
     }
-    let text_cells = emptiness_guard_operand(probe, &left, &right).is_some();
+    let text_cells = equality_guard_operand(probe, &left, &right).is_some();
     let call_values = call_values_for_owner(
         owner,
         &parameters,
@@ -3597,7 +5504,7 @@ fn missing_boundary_discriminator_in(
         probe.location.line,
     );
 
-    let closed_form = admits_closed_form(
+    let closed_form_rows = closed_form_reading(
         owner,
         probe,
         &left,
@@ -3606,6 +5513,7 @@ fn missing_boundary_discriminator_in(
         &call_values,
         index,
     );
+    let closed_form = closed_form_rows == ClosedFormReading::Admitted;
     // #3295 exact path: when either operand is a computed local, the
     // bounded evaluator resolves its value from the row's exact
     // inputs; the boundary is observed when both sides compare equal
@@ -3887,6 +5795,18 @@ fn missing_boundary_discriminator_in(
     })
     .map(|(operand, _, _, _)| operand.as_str())
     .collect::<Vec<_>>();
+    // #19477: rows on both sides of a closed-form guard that all expect one
+    // value withhold the credit, and the operand stays unknown. Name that
+    // agreement instead of asking for inputs the tests already pass. With an
+    // unknown operand the reason below is always given, so only its words
+    // change, never the reading.
+    if closed_form_rows == ClosedFormReading::RowsAgree && !unknown_operands.is_empty() {
+        *unresolved = Some(format!(
+            "the related tests pass inputs on both sides of `{}`, but every one asserts the same expected value, so no assertion tells the two branches apart; a row on one side whose expected value differs would let ripr decide",
+            probe.expression
+        ));
+        return None;
+    }
     if let Some(reason) = unresolved_boundary_input(
         owner,
         &parameters,
@@ -4508,6 +6428,75 @@ fn is_simple_operand(operand: &str) -> bool {
         && opens == closes
 }
 
+/// Whether `owner`'s parameter list starts with a `self` receiver.
+fn owner_takes_self_receiver(owner: &FunctionSummary) -> bool {
+    let Some(arguments) = signature_arguments(owner) else {
+        return false;
+    };
+    split_top_level_args(&arguments)
+        .first()
+        .is_some_and(|first| {
+            let first = first.trim();
+            let first = first.strip_prefix('&').unwrap_or(first).trim_start();
+            // `&'a self` / `&'a mut self`: step past the lifetime.
+            let first = match first.strip_prefix('\'') {
+                Some(rest) => rest
+                    .trim_start_matches(|ch: char| ch == '_' || ch.is_ascii_alphanumeric())
+                    .trim_start(),
+                None => first,
+            };
+            let first = first.strip_prefix("mut ").unwrap_or(first).trim_start();
+            first == "self" || first.starts_with("self:")
+        })
+}
+
+/// The `(` opening the owner call's argument list in `text`, with how many
+/// leading call arguments are the receiver rather than a declared
+/// parameter. The owner name must sit at an identifier boundary (so
+/// `rescore(` is not `score(`) and be followed by `(`. A free owner is a
+/// bare call (the caller already trimmed `text` to it). An associated owner
+/// is reached through a receiver (`x.score(a)`: no receiver argument) or a
+/// path (`Type::score(x, a)`: the receiver is argument 0 when the owner
+/// takes `self`); a bare same-named call cannot be the method, and any
+/// other spelling is unresolved (#18005). An owner whose item context is
+/// not established (lexical fallback, generic impls) keeps every spelling
+/// except a bare call of a `self`-taking owner. Masked text locates the site so a
+/// quoted or commented mention is skipped; the offset indexes the raw text.
+fn owner_call_open(
+    text: &str,
+    name: &str,
+    context: &crate::analysis::facts::FunctionImplContext,
+    owner_takes_receiver: bool,
+) -> Option<(usize, usize)> {
+    use crate::analysis::facts::FunctionImplContext;
+    let qualified_may_be_owner = !matches!(context, FunctionImplContext::Free);
+    let bare_may_be_owner = match context {
+        FunctionImplContext::Free => true,
+        FunctionImplContext::Impl { .. } => false,
+        FunctionImplContext::Unknown => !owner_takes_receiver,
+    };
+    if name.is_empty() {
+        return None;
+    }
+    let masked = crate::analysis::extract::mask_comments_and_strings(text);
+    masked.match_indices(name).find_map(|(at, _)| {
+        let end = at + name.len();
+        if !super::related_tests::ident_boundary(&masked, at, end)
+            || !masked[end..].starts_with('(')
+        {
+            return None;
+        }
+        let before = masked[..at].trim_end();
+        if before.ends_with('.') && !before.ends_with("..") {
+            return qualified_may_be_owner.then_some((end, 0));
+        }
+        if before.ends_with("::") {
+            return qualified_may_be_owner.then_some((end, usize::from(owner_takes_receiver)));
+        }
+        bare_may_be_owner.then_some((end, 0))
+    })
+}
+
 /// Why a compared parameter's input is unreadable when it comes from a
 /// call (RIPR-SPEC-0032, #6615): no row gives the parameter a value, and a
 /// direct owner call passes it an argument the syntax tree reads as built
@@ -4526,6 +6515,7 @@ fn call_built_input_reason(
     index: &crate::analysis::rust_index::RustIndex,
 ) -> Option<String> {
     let free_owner = is_free(owner);
+    let owner_takes_receiver = owner_takes_self_receiver(owner);
     compared.into_iter().flatten().find_map(|parameter| {
         if call_values
             .iter()
@@ -4539,11 +6529,12 @@ fn call_built_input_reason(
                 .filter(|call| call.name == owner.name)
                 .find_map(|call| {
                     let text = owner_name_call_text(&call.text, &owner.name, free_owner)?;
-                    let open = text.find(&format!("{}(", call.name))? + call.name.len();
+                    let (open, receiver_argument) =
+                        owner_call_open(text, &call.name, &owner.impl_context, owner_takes_receiver)?;
                     let contents = delimited_contents_at(text, open)?;
                     let arguments =
                         crate::analysis::syntax::fn_signature::call_argument_facts(&contents)?;
-                    let argument = arguments.get(position)?;
+                    let argument = arguments.get(position + receiver_argument)?;
                     (argument.built_by_call
                         && owner_row_argument_values(
                             test,
@@ -4690,6 +6681,7 @@ pub(in crate::analysis) fn repo_seam_arm_selected(
     owner: &FunctionSummary,
     related_tests: &[&TestSummary],
     index: &crate::analysis::rust_index::RustIndex,
+    pin_syntax: &super::OwnerPinSyntax,
 ) -> bool {
     let Some(probe) = repo_seam_arm_probe(file, line, owner) else {
         return false;
@@ -4705,16 +6697,86 @@ pub(in crate::analysis) fn repo_seam_arm_selected(
     let selector = selector
         .in_workspace(index, related_tests.iter().map(|test| test.file.as_path()))
         .with_table_rows(related_tests.iter().copied());
+    // #18029: a method owner also reads the UFCS call and a constructor-call
+    // receiver; `arm_reading_test_names_owner` below ties each one to the
+    // owner's own impl type before any call counts.
+    let selector = match super::helper_transfer::impl_self_type(owner) {
+        Some(entry_type) if owner.item.has_self_param => {
+            selector.with_method_call_forms(&entry_type)
+        }
+        _ => selector,
+    };
+    // The caller's body cannot establish a receiver inside a borrowed helper.
+    // Admit only free-function loans here. Ordinary inline assertions do not
+    // need the helper syntax lookup.
+    let selector = if matches!(
+        owner.item.container,
+        crate::analysis::facts::FunctionContainer::Free
+    ) {
+        selector.with_helper_loans(
+            related_tests.iter().copied().filter(|test| {
+                test.assertions
+                    .iter()
+                    .any(|assertion| !(test.start_line..=test.end_line).contains(&assertion.line))
+            }),
+            pin_syntax,
+            index,
+        )
+    } else {
+        selector
+    };
     let context =
         super::context::ProbeContext::new(&probe, Some(owner), Vec::new(), false, index, true);
     related_tests.iter().any(|test| {
-        arm_reading_test_names_owner(&context, index, owner, test, unique)
+        // #16942: a default `cargo test` never runs an `#[ignore]`d test, so
+        // its inputs select no arm.
+        !test_may_be_ignored(test)
+            && arm_reading_test_names_owner(&context, index, owner, test, unique, true)
             && (selector.some_call_selects(test)
                 || test
                     .assertions
                     .iter()
                     .any(|assertion| selector.lent_selects(test, assertion)))
     })
+}
+
+/// The repair-start view of the shared arm reading: for each related test,
+/// whether one of its direct owner calls passes an input the arm reading
+/// ([`super::arm_selection::ArmSelector`]) reads as selecting the
+/// `match_arm` seam on `line` of `owner`. Unlike [`repo_seam_arm_selected`],
+/// an input lent by a helper or a table row is not read: a repair start
+/// names a test whose own call runs the arm. The arm's result must be the
+/// owner's return value (a tail `match` the owner always reaches, not
+/// consumed before it returns), so an exact assertion on the call's result
+/// reads this arm's value. `None` when the arm cannot be read that way, so
+/// the caller withholds; an `#[ignore]`d test or one whose owner name may
+/// resolve elsewhere reads `false`.
+pub(in crate::analysis) fn repo_seam_arm_direct_selections(
+    file: &std::path::Path,
+    line: usize,
+    owner: &FunctionSummary,
+    related_tests: &[&TestSummary],
+    index: &crate::analysis::rust_index::RustIndex,
+) -> Option<(String, Vec<bool>)> {
+    let probe = repo_seam_arm_probe(file, line, owner)?;
+    let selector = super::arm_selection::ArmSelector::establish(&probe, owner)?;
+    if !selector.match_is_tail() || selector.result_remapped() {
+        return None;
+    }
+    let unique = arm_reading_owner_identity(owner, index)?;
+    let selector =
+        selector.in_workspace(index, related_tests.iter().map(|test| test.file.as_path()));
+    let context =
+        super::context::ProbeContext::new(&probe, Some(owner), Vec::new(), false, index, true);
+    let selections = related_tests
+        .iter()
+        .map(|test| {
+            !test_may_be_ignored(test)
+                && arm_reading_test_names_owner(&context, index, owner, test, unique, false)
+                && selector.some_call_selects(test)
+        })
+        .collect();
+    Some((selector.scrutinee().to_string(), selections))
 }
 
 /// #15401: whether every `match` arm holding `line` of `owner` is read as
@@ -4729,14 +6791,31 @@ pub(in crate::analysis) fn repo_seam_arm_selected(
 pub(in crate::analysis) fn repo_seam_enclosing_arms_selected(
     file: &std::path::Path,
     line: usize,
+    column: Option<usize>,
     owner: &FunctionSummary,
     related_tests: &[&TestSummary],
     index: &crate::analysis::rust_index::RustIndex,
+    pin_syntax: &super::OwnerPinSyntax,
 ) -> bool {
-    super::arm_selection::enclosing_arms(owner, line)
+    super::arm_selection::enclosing_arms(owner, line, column)
         .into_iter()
         .all(|arm| {
-            if repo_seam_arm_selected(file, arm.head_line, owner, related_tests, index) {
+            if arm.stripped {
+                return false;
+            }
+            // The shared reading reads the head line's first pattern, so an
+            // arm after another on its line (`true => 1, false => 2,`) takes
+            // only the emptiness reading below (#16945).
+            if arm.first_on_head_line
+                && repo_seam_arm_selected(
+                    file,
+                    arm.head_line,
+                    owner,
+                    related_tests,
+                    index,
+                    pin_syntax,
+                )
+            {
                 return true;
             }
             let Some(emptiness) = &arm.emptiness else {
@@ -4758,13 +6837,136 @@ pub(in crate::analysis) fn repo_seam_enclosing_arms_selected(
                 true,
             );
             related_tests.iter().any(|test| {
-                arm_reading_test_names_owner(&context, index, owner, test, unique)
+                // #16942: an `#[ignore]`d test never runs by default.
+                !test_may_be_ignored(test)
+                    && arm_reading_test_names_owner(&context, index, owner, test, unique, false)
                     && !test_file_may_rebind_assertions(index, test)
                     // A `#[should_panic]` test passes when an earlier
                     // statement panics, so a later call may never run.
                     && !test.attrs.iter().any(|attr| attr.contains("should_panic"))
                     && emptiness.some_call_selects(owner, &roots, test)
             })
+        })
+}
+
+/// What the related tests' direct owner calls show about the `if` block a
+/// repo seam sits in, when every one of them leaves it unentered (#18636).
+#[derive(Debug)]
+pub(in crate::analysis) struct UnenteredIfBlock {
+    /// The block as a reader names it (`if rate > 0.5`, `else of if x > 10`).
+    pub(in crate::analysis) block: String,
+    /// The guarded owner parameter.
+    pub(in crate::analysis) parameter: String,
+    /// The literal inputs the tests pass at that parameter, sorted and
+    /// deduplicated.
+    pub(in crate::analysis) inputs: Vec<String>,
+    /// The seam follows an early-returning `if` that every input takes
+    /// (#18657), rather than sitting inside an unentered block.
+    pub(in crate::analysis) after_early_return: bool,
+}
+
+/// #18636: the `if` twin of [`repo_seam_enclosing_arms_selected`]. A seam on
+/// a line inside an `if` block runs only when the owner's condition selects
+/// that block, so a call to the owner is no activation of it. When the
+/// innermost block around `line` of `owner` is one the shared guard reading
+/// ([`super::arm_selection::GuardEntry::establish_enclosing_branch`]) reads
+/// (the `then` block, or the plain `else`, of one comparison between an
+/// unchanged owner parameter and a numeric literal or integer `const`), and
+/// every related test that names the owner by the arm readings' identity
+/// rule passes, in every call, a literal that leaves the block unentered,
+/// this answers that block and those inputs. A test that may not run by
+/// default (`#[ignore]`) or may stop before a later call (`#[should_panic]`)
+/// carries no input. Any call input the reading cannot resolve, any call
+/// that enters the block, no test naming the owner, a related test that may
+/// reach the owner through a helper, an owner that may run again from inside
+/// its own call or is named outside the related tests' calls, or an unread
+/// block shape answers `None`: the seam keeps the activation the owner call
+/// gave it. #18657 reads a seam after `if <condition> { return ..; }` in the
+/// same block the same way, through
+/// [`super::arm_selection::GuardEntry::establish_after_early_return`]: every
+/// call input must take that return.
+pub(in crate::analysis) fn repo_seam_enclosing_if_unentered(
+    file: &std::path::Path,
+    line: usize,
+    owner: &FunctionSummary,
+    related_tests: &[&TestSummary],
+    index: &crate::analysis::rust_index::RustIndex,
+) -> Option<UnenteredIfBlock> {
+    let probe = repo_seam_arm_probe(file, line, owner)?;
+    // The cheap text reads first: most seams sit in no readable `if` block
+    // and follow no readable early return.
+    let resolve = |name: &str| super::arm_selection::named_integer_bound(index, owner, name);
+    let guards = [
+        super::arm_selection::GuardEntry::establish_enclosing_branch(&probe, owner, resolve),
+        // #18657: a seam after `if <condition> { return ..; }` in the same
+        // block runs only when the condition does not hold.
+        super::arm_selection::GuardEntry::establish_after_early_return(&probe, owner, resolve),
+    ];
+    if guards.iter().all(Option::is_none) {
+        return None;
+    }
+    let unique = arm_reading_owner_identity(owner, index)?;
+    let context =
+        super::context::ProbeContext::new(&probe, Some(owner), Vec::new(), false, index, true);
+    let read_guard = |guard: &super::arm_selection::GuardEntry| {
+        let mut inputs = Vec::new();
+        let mut read_any = false;
+        for test in related_tests {
+            if test_may_be_ignored(test)
+                || test.attrs.iter().any(|attr| attr.contains("should_panic"))
+                || !arm_reading_test_names_owner(&context, index, owner, test, unique, false)
+            {
+                continue;
+            }
+            inputs.extend(guard.unentered_inputs(test)?);
+            read_any = true;
+        }
+        (read_any && !inputs.is_empty()).then_some(inputs)
+    };
+    let (guard, mut inputs) = guards
+        .into_iter()
+        .flatten()
+        .find_map(|guard| read_guard(&guard).map(|inputs| (guard, inputs)))?;
+    // The same indirect-entry refusals as `unselected_match_arm` (#18656
+    // review): a related test that reaches the owner through a helper (or
+    // an unread macro) may pass an entering input no read call shows, and
+    // an owner that may run again from inside its own call (a callee that
+    // calls it back, any mention outside the related tests' calls) may enter
+    // the block from a call that skips it. Asked last, so a seam no direct
+    // call skips never pays for the workspace walk.
+    let mut functions_by_name = std::collections::BTreeMap::<&str, Vec<_>>::new();
+    for function in index.functions() {
+        functions_by_name
+            .entry(function.name.as_str())
+            .or_default()
+            .push(function);
+    }
+    if related_tests
+        .iter()
+        .any(|test| may_reach_owner_unread(test, &owner.name, &functions_by_name))
+        || owner_may_call_itself(owner, &functions_by_name, index, related_tests)
+    {
+        return None;
+    }
+    inputs.sort();
+    inputs.dedup();
+    Some(UnenteredIfBlock {
+        block: guard.block(),
+        parameter: guard.parameter().to_string(),
+        inputs,
+        after_early_return: guard.follows_early_return(),
+    })
+}
+
+/// #16942: whether a default `cargo test` may skip `test`: it is
+/// `#[ignore]`d, or a `cfg_attr` may introduce `ignore` under a predicate ripr
+/// cannot settle (`cfg_attr(not(feature = "slow"), ignore)`); a known-false
+/// predicate (`cfg_attr(any(), ignore)`) does not. Arm credit fails closed, so
+/// a test that may not run selects no arm.
+fn test_may_be_ignored(test: &TestSummary) -> bool {
+    super::gap_admission::is_ignored(test)
+        || test.attrs.iter().any(|attr| {
+            crate::analysis::facts::cfg_predicates::attribute_may_introduce(attr, "ignore")
         })
 }
 
@@ -4816,7 +7018,7 @@ pub(in crate::analysis) fn repo_seam_owner_named_by_a_test(
         super::context::ProbeContext::new(&probe, Some(owner), Vec::new(), false, index, true);
     related_tests.iter().any(|test| {
         test.body_calls().any(|call| call.name == owner.name)
-            && arm_reading_test_names_owner(&context, index, owner, test, unique)
+            && arm_reading_test_names_owner(&context, index, owner, test, unique, false)
     })
 }
 
@@ -4867,12 +7069,15 @@ fn arm_reading_owner_identity(
 /// whose same-named method the index never sees, so a method owner always
 /// needs a receiver the reading ties to its type (#15359 review), and a test
 /// file that imports the name from a foreign path may call that item instead.
+/// `read_ufcs` is true only for the selector that reads `Type::owner(&value, ..)`
+/// (#18029); every other reading keeps the `.owner(` form alone.
 fn arm_reading_test_names_owner(
     context: &super::context::ProbeContext<'_>,
     index: &crate::analysis::rust_index::RustIndex,
     owner: &FunctionSummary,
     test: &TestSummary,
     unique: bool,
+    read_ufcs: bool,
 ) -> bool {
     let imports_foreign = index.files().get(&test.file).is_some_and(|facts| {
         context.test_file_imports_foreign_callee_name(&test.file, &facts.source, &owner.name)
@@ -4888,7 +7093,15 @@ fn arm_reading_test_names_owner(
                 )
                 .is_empty()
             })
-            .all(|line| super::helper_transfer::receivers_are_entry_type(index, test, owner, line));
+            .all(|line| {
+                if read_ufcs {
+                    super::helper_transfer::receivers_are_entry_type_reading_ufcs(
+                        index, test, owner, line,
+                    )
+                } else {
+                    super::helper_transfer::receivers_are_entry_type(index, test, owner, line)
+                }
+            });
     identity && !imports_foreign
 }
 
@@ -5127,13 +7340,95 @@ fn missing_guard_entry_discriminator(
         return None;
     }
     let mut inputs = Vec::new();
+    let mut read_a_call = false;
+    let path_module = std::cell::OnceCell::new();
     for test in related_tests {
         if may_reach_owner_unread(test, &owner.name, &functions_by_name) {
             return None;
         }
+        // #18328: every mention of the owner is in a related test (checked
+        // above) and no helper this test calls reaches it, so a test linked
+        // only by file or name that never spells the owner cannot run it.
+        if !test_spells_name(test, &owner.name)
+            && !*path_module.get_or_init(|| mounts_path_module(index))
+        {
+            continue;
+        }
         inputs.extend(guard.unentered_inputs(test)?);
+        read_a_call = true;
     }
-    Some(guard_unentered_fact(&guard, inputs, flow_sinks))
+    read_a_call.then(|| guard_unentered_fact(&guard, inputs, flow_sinks))
+}
+
+/// Whether any indexed source mounts a module with `#[path = ..]`. Such a
+/// file may sit outside the index (generated, ignored), so a call there that
+/// runs the owner is never seen; readings that drop a test for never
+/// spelling the owner keep it instead (#18328 review).
+pub(in crate::analysis) fn mounts_path_module(
+    index: &crate::analysis::rust_index::RustIndex,
+) -> bool {
+    index
+        .files()
+        .values()
+        .any(|file| source_mounts_path_module(&file.source))
+}
+
+/// Spacing is free inside an attribute (`#[ path = ..]`), and
+/// `#[cfg_attr(cond, path = ..)]` mounts a module too, so any `path =` in a
+/// file that uses `cfg_attr` counts. Reads without allocating, since a
+/// reading may ask once per finding.
+fn source_mounts_path_module(source: &str) -> bool {
+    let assigns = |rest: &str| rest.trim_start().starts_with('=');
+    let attr_path = source.match_indices('#').any(|(at, _)| {
+        source[at + 1..]
+            .trim_start()
+            .strip_prefix('[')
+            .and_then(|rest| rest.trim_start().strip_prefix("path"))
+            .is_some_and(assigns)
+    });
+    attr_path
+        || (source.contains("cfg_attr")
+            && source.match_indices("path").any(|(at, _)| {
+                let before = source[..at].chars().next_back();
+                !before.is_some_and(|ch| ch.is_alphanumeric() || ch == '_')
+                    && assigns(&source[at + 4..])
+            }))
+}
+
+/// Whether any of `tests` calls an indexed helper that (transitively) names
+/// `owner` or invokes an unread macro, or itself invokes an unread macro, so
+/// it may run the owner without spelling it (#18328 review). The function map
+/// is built only when there is a test to check.
+pub(in crate::analysis) fn tests_may_reach_owner_unread<'t>(
+    tests: impl IntoIterator<Item = &'t TestSummary>,
+    owner: &str,
+    index: &crate::analysis::rust_index::RustIndex,
+) -> bool {
+    let mut functions_by_name = None;
+    tests.into_iter().any(|test| {
+        let functions_by_name = functions_by_name.get_or_insert_with(|| {
+            let mut map = std::collections::BTreeMap::<&str, Vec<_>>::new();
+            for function in index.functions() {
+                map.entry(function.name.as_str())
+                    .or_default()
+                    .push(function);
+            }
+            map
+        });
+        may_reach_owner_unread(test, owner, functions_by_name)
+    })
+}
+
+/// Whether `test`'s body or attributes spell `name` as a whole word, or the
+/// test is macro-generated. Comments and strings are not masked, so a
+/// spelling there counts and keeps the test in a reading (#18328).
+fn test_spells_name(test: &TestSummary, name: &str) -> bool {
+    test.generated.is_some()
+        || super::reveal::contains_as_whole_word(&test.body, name)
+        || test
+            .attrs
+            .iter()
+            .any(|attr| super::reveal::contains_as_whole_word(attr, name))
 }
 
 /// Whether `owner` may run again from inside its own call, so a test input
@@ -5294,7 +7589,7 @@ fn may_reach_owner_unread(
 /// ([`unread_mentions`]), nor do mentions inside a function that provably
 /// never runs ([`never_runs`]); every other mention must be one a related
 /// test's body holds, since only those calls are read.
-fn owner_named_outside_related_tests(
+pub(in crate::analysis) fn owner_named_outside_related_tests(
     index: &crate::analysis::rust_index::RustIndex,
     owner: &str,
     related_tests: &[&TestSummary],
@@ -5578,13 +7873,17 @@ pub(in crate::analysis) fn macro_names_rebound(
     key.dedup();
     index
         .call_identity_memos
-        .macro_rebound(key, || rebound_scan(index, names))
+        .macro_rebound(key, || rebound_scan(index, names, &|_, _, _| false))
 }
 
 /// The unmemoized whole-index rebound scan [`macro_names_rebound`]
 /// caches: whether any indexed file binds a requested macro name to
 /// something other than the standard macro.
-fn rebound_scan(index: &crate::analysis::rust_index::RustIndex, names: &[&str]) -> bool {
+pub(super) fn rebound_scan(
+    index: &crate::analysis::rust_index::RustIndex,
+    names: &[&str],
+    module_resolved: &dyn Fn(&std::path::Path, usize, &str) -> bool,
+) -> bool {
     index.files().iter().any(|(path, file)| {
         if file
             .macro_candidates
@@ -5597,7 +7896,7 @@ fn rebound_scan(index: &crate::analysis::rust_index::RustIndex, names: &[&str]) 
             &file.source,
             index.macro_scope_crates(),
             names,
-            &|_, _| false,
+            &|line, declaration| module_resolved(path, line, declaration),
             &|krate| index.drop_in_manifests.verified_root(path, krate),
         )
         .is_empty()
@@ -5760,77 +8059,95 @@ fn missing_field_value_discriminator(
                 || pushed_literal_observed(test, assertion)
                 || assigned_field_observed(test, assertion)
                 // #6578: `assert_matches!(owner(..), Err(E::V { f: 0 }))`
-                // pins the constructed variant field by a literal pattern.
+                // pins the constructed variant field by a literal pattern;
+                // #17428: `assert_eq!(owner(..), Err(E::V { f: 0 }))` pins
+                // it by an exact equality on the whole wrapped value.
                 || owner_fn.is_some_and(|owner| {
-                    // A `#[should_panic]` test passes when the pattern fails.
-                    !test
+                    // A `#[should_panic]` test passes when the assertion fails.
+                    if test
                         .attrs
                         .iter()
                         .map(String::as_str)
                         .chain(std::iter::once(test.body.as_str()))
                         .any(|text| text.contains("should_panic"))
-                        && super::variant_field_pattern::pattern_pins_constructed_field(
-                        &super::variant_field_pattern::ConstructedField {
-                            owner_body: &owner.body,
-                            owner_start_line: owner.start_line,
-                            owner_name: &owner.name,
-                            probe_line: probe.location.line,
-                            probe_expression: &probe.expression,
-                        },
-                        &test.body,
-                        &assertion.text,
-                        &|qualifier| {
-                            match super::call_identity::shared_owner_call_identity(index, owner) {
-                                Some(identity) => {
-                                    identity.resolve_call(test, index, qualifier)
-                                        == super::call_identity::CallTarget::Owner
-                                }
-                                // No identity: only a bare or crate-relative
-                                // call the test file does not import from
-                                // another crate, and only when no other
-                                // production function shares the owner's
-                                // name (the identity is also absent for
-                                // layouts it cannot classify);
-                                // `other::owner(..)` may name a foreign
-                                // namesake.
-                                None => {
-                                    qualifier.iter().all(|segment| {
-                                        matches!(segment.as_str(), "crate" | "self" | "super")
-                                    }) && !index.files().get(&test.file).is_some_and(|facts| {
-                                        let source = &facts.data().source;
-                                        super::reveal::file_imports_foreign_callee_name(
+                    {
+                        return false;
+                    }
+                    let changed = super::variant_field_pattern::ConstructedField {
+                        owner_body: &owner.body,
+                        owner_start_line: owner.start_line,
+                        owner_name: &owner.name,
+                        probe_line: probe.location.line,
+                        probe_expression: &probe.expression,
+                    };
+                    let names_owner = |qualifier: &[String]| {
+                        match super::call_identity::shared_owner_call_identity(index, owner) {
+                            Some(identity) => {
+                                identity.resolve_call(test, index, qualifier)
+                                    == super::call_identity::CallTarget::Owner
+                            }
+                            // No identity: only a bare or crate-relative
+                            // call the test file does not import from
+                            // another crate, and only when no other
+                            // production function shares the owner's
+                            // name (the identity is also absent for
+                            // layouts it cannot classify);
+                            // `other::owner(..)` may name a foreign
+                            // namesake.
+                            None => {
+                                qualifier.iter().all(|segment| {
+                                    matches!(segment.as_str(), "crate" | "self" | "super")
+                                }) && !index.files().get(&test.file).is_some_and(|facts| {
+                                    let source = &facts.data().source;
+                                    super::reveal::file_imports_foreign_callee_name(
+                                        source,
+                                        &owner.name,
+                                        &index.package_names,
+                                    ) || (qualifier.is_empty()
+                                        && super::reveal::file_foreign_glob_defeats_bare_callee_name(
                                             source,
                                             &owner.name,
                                             &index.package_names,
-                                        ) || (qualifier.is_empty()
-                                            && super::reveal::file_foreign_glob_defeats_bare_callee_name(
-                                                source,
-                                                &owner.name,
-                                                &index.package_names,
-                                            ))
-                                    }) && index
-                                        .functions()
-                                        .iter()
-                                        .filter(|function| {
-                                            function.name == owner.name
-                                                && !function.source_role.is_evidence_role()
-                                        })
-                                        .count()
-                                        == 1
-                                }
+                                        ))
+                                }) && index
+                                    .functions()
+                                    .iter()
+                                    .filter(|function| {
+                                        function.name == owner.name
+                                            && !function.source_role.is_evidence_role()
+                                    })
+                                    .count()
+                                    == 1
                             }
-                        },
-                        &|last| {
-                            *variant_heads
-                                .borrow_mut()
-                                .entry(last.to_string())
-                                .or_insert_with(|| {
-                                    super::variant_field_pattern::production_literal_heads(
-                                        index, last,
-                                    )
-                                })
-                        },
-                    )
+                        }
+                    };
+                    let heads = |last: &str| {
+                        *variant_heads
+                            .borrow_mut()
+                            .entry(last.to_string())
+                            .or_insert_with(|| {
+                                super::variant_field_pattern::production_literal_heads(index, last)
+                            })
+                    };
+                    super::variant_field_pattern::pattern_pins_constructed_field(
+                        &changed,
+                        &test.body,
+                        &assertion.text,
+                        &names_owner,
+                        &heads,
+                    ) || probe.before.as_deref().is_some_and(|before| {
+                        super::variant_field_pattern::equality_pins_constructed_field(
+                            &super::variant_field_pattern::ChangedInitializer {
+                                field: &changed,
+                                before,
+                            },
+                            &test.body,
+                            &assertion.text,
+                            &names_owner,
+                            &heads,
+                            &|path| !super::custom_eq::pushed_element_may_compare_leniently(path, index),
+                        )
+                    })
                 })
         })
     });
@@ -8434,6 +10751,9 @@ struct ReceiverParameters<'a> {
     /// nullary helper argument (RIPR-SPEC-0158); without it only the test's
     /// own bindings fold.
     index: Option<&'a crate::analysis::rust_index::RustIndex>,
+    /// #17961: the owner whose body says which fields of a record
+    /// argument it reads; without it a record literal keeps all its values.
+    field_owner: Option<&'a FunctionSummary>,
 }
 
 type ReceiverReader<'a> = dyn Fn(&TestSummary, &str) -> Option<String> + 'a;
@@ -8445,6 +10765,14 @@ impl<'a> ReceiverParameters<'a> {
             value: None,
             text_cells: false,
             index: None,
+            field_owner: None,
+        }
+    }
+
+    fn reading_fields_of(self, owner: &'a FunctionSummary) -> Self {
+        Self {
+            field_owner: Some(owner),
+            ..self
         }
     }
 
@@ -8481,6 +10809,62 @@ impl<'a> ReceiverParameters<'a> {
     }
 }
 
+/// The most input rows one owner call may contribute from rstest `#[case]`
+/// rows crossed with a constant-row `for` table (RIPR-SPEC-0186, #18002).
+/// Both factors are literal rows written in the test, so the product is
+/// bounded by source size, but it is quadratic; this keeps one call's
+/// expansion small next to the other activation work.
+const CASE_TABLE_ROW_BUDGET: usize = 4096;
+
+/// Whether `case_rows` rstest cases times `table_rows` constant-table rows
+/// fit [`CASE_TABLE_ROW_BUDGET`]. An overflowing product is over budget.
+fn case_table_product_within_budget(case_rows: usize, table_rows: usize) -> bool {
+    case_rows
+        .checked_mul(table_rows)
+        .is_some_and(|rows| rows <= CASE_TABLE_ROW_BUDGET)
+}
+
+/// Whether any related-test call to the owner, or to its helper chain's entry
+/// function, crossed rstest `#[case]` rows with a constant-row table past
+/// [`CASE_TABLE_ROW_BUDGET`] (#18002). Every same-named call counts: a call
+/// this over-counts only turns a reading into an unresolved one.
+pub(in crate::analysis) fn case_table_budget_exhausted(
+    owner: &FunctionSummary,
+    related_tests: &[&TestSummary],
+    helper_chain: Option<&super::helper_transfer::HelperChain>,
+    index: &crate::analysis::rust_index::RustIndex,
+) -> bool {
+    if !related_tests
+        .iter()
+        .any(|test| crate::analysis::value_resolution::rstest_case_row_count(test) > 0)
+    {
+        return false;
+    }
+    let entry = helper_chain
+        .and_then(|chain| chain.hops.last())
+        .map(|hop| &hop.caller);
+    std::iter::once(owner).chain(entry).any(|function| {
+        let mut exhausted = false;
+        owner_call_parameter_values_reporting(
+            related_tests,
+            &function.name,
+            is_free(function),
+            &function_parameters(function),
+            |_, _| true,
+            &ReceiverParameters::reading_text_cells(true).reading_files_of(index),
+            &mut exhausted,
+        );
+        exhausted
+    })
+}
+
+/// Why a boundary is unresolved when [`case_table_budget_exhausted`] holds.
+pub(in crate::analysis) fn case_table_budget_reason() -> String {
+    format!(
+        "a related rstest test runs its `#[case]` rows across a constant-row `for` table, giving one call more than {CASE_TABLE_ROW_BUDGET} input rows, so ripr reads none of that call's inputs and cannot tell which side of the boundary they reach; fewer cases or table rows in that test would keep its inputs readable"
+    )
+}
+
 /// `owner_call_parameter_values` over only the calls `keep` admits.
 fn owner_call_parameter_values_where(
     related_tests: &[&TestSummary],
@@ -8489,6 +10873,30 @@ fn owner_call_parameter_values_where(
     parameters: &[String],
     keep: impl Fn(&TestSummary, &crate::analysis::facts::CallFact) -> bool,
     receivers: &ReceiverParameters<'_>,
+) -> Vec<Vec<ParameterValue>> {
+    let mut budget_exhausted = false;
+    owner_call_parameter_values_reporting(
+        related_tests,
+        owner_name,
+        free_owner,
+        parameters,
+        keep,
+        receivers,
+        &mut budget_exhausted,
+    )
+}
+
+/// [`owner_call_parameter_values_where`], also setting `budget_exhausted`
+/// when a call's case-by-table expansion passed [`CASE_TABLE_ROW_BUDGET`]
+/// and so contributed no rows (#18002).
+fn owner_call_parameter_values_reporting(
+    related_tests: &[&TestSummary],
+    owner_name: &str,
+    free_owner: bool,
+    parameters: &[String],
+    keep: impl Fn(&TestSummary, &crate::analysis::facts::CallFact) -> bool,
+    receivers: &ReceiverParameters<'_>,
+    budget_exhausted: &mut bool,
 ) -> Vec<Vec<ParameterValue>> {
     let mut rows = Vec::new();
     if owner_name.is_empty() || parameters.is_empty() {
@@ -8508,9 +10916,9 @@ fn owner_call_parameter_values_where(
             // and cells of the same row belong together: the call runs once
             // per row, so it contributes one input row per table row. A
             // single value spreads to every row only when it holds for all
-            // of them (a literal or `let`); an rstest `#[case]` column drops
-            // the cases it cannot read, so its slots no longer line up with
-            // rows and it keeps contributing its first value alone.
+            // of them (a literal or `let`). An rstest `#[case]` column reads
+            // whole case rows (columns of one row stay together), crossed
+            // with the table when there is one (#7127, #18002).
             let cells = arguments
                 .iter()
                 .enumerate()
@@ -8519,16 +10927,21 @@ fn owner_call_parameter_values_where(
                     if let Some(values) = receivers.cell(test, parameter, argument) {
                         return Some((parameter, values, argument.trim(), false));
                     }
-                    let values = owner_row_argument_values(
-                        test,
-                        argument,
-                        receivers.text_cells,
-                        receivers.fold_scope(test),
-                    );
+                    let values = record_field_parts(receivers.field_owner, parameter, argument)
+                        .iter()
+                        .flat_map(|part| {
+                            owner_row_argument_values(
+                                test,
+                                part,
+                                receivers.text_cells,
+                                receivers.fold_scope(test),
+                            )
+                        })
+                        .collect::<Vec<_>>();
                     let table_column = !values.is_empty()
                         && crate::analysis::syntax::constant_table_column(
                             &test.body,
-                            argument.trim(),
+                            crate::analysis::syntax::dereferenced_identifier(argument),
                         )
                         .is_some();
                     Some((parameter, values, argument.trim(), table_column))
@@ -8591,6 +11004,13 @@ fn owner_call_parameter_values_where(
             if let Some(table_height) = table_height.filter(|_| !readable_case_rows.is_empty()) {
                 // Each rstest case runs the inner constant-row loop, so case
                 // rows and table rows are independent dimensions (#7127).
+                // Past the expansion budget the call contributes no rows,
+                // never a truncated or invented subset, and the caller is
+                // told so it can keep the boundary unresolved (#18002).
+                if !case_table_product_within_budget(readable_case_rows.len(), table_height) {
+                    *budget_exhausted = true;
+                    continue;
+                }
                 for &case_index in &readable_case_rows {
                     for table_index in 0..table_height {
                         push_row(Some(case_index), Some(table_index));
@@ -8673,6 +11093,53 @@ fn owner_call_parameter_values_where(
     rows
 }
 
+/// Whether the owner's argument list, opening at or after `from` in the
+/// masked text, indexes a value, opens a block or reads a tuple field. Each
+/// selects part of what is written (`&"a"[1..]` is empty, `if c { "" } else
+/// { "a" }` is one arm, `("", "a").1` is the second), and the cell reader
+/// takes the first literal it finds, so such an argument is no row (#12771).
+/// The masked text keeps byte positions, so the character before a bracket
+/// is read from the original: a string's closing quote is masked away.
+fn argument_list_selects_a_part(original: &str, masked: &str, from: usize) -> bool {
+    if original.len() != masked.len() {
+        return true;
+    }
+    let mut depth = 0usize;
+    for (offset, ch) in masked[from..].char_indices() {
+        let at = from + offset;
+        match ch {
+            '(' => depth += 1,
+            ')' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return false;
+                }
+            }
+            '{' => return true,
+            '.' if original[..at].trim_end().ends_with(')') => return true,
+            '[' => {
+                let before = original[..at].trim_end();
+                let word: String = before
+                    .chars()
+                    .rev()
+                    .take_while(|ch| ch.is_alphanumeric() || *ch == '_')
+                    .collect();
+                let indexes = match before.chars().next_back() {
+                    Some('"' | ')' | ']') => true,
+                    // `&mut [u8]` and `as [u8; 2]` name a type.
+                    Some(_) => !word.is_empty() && word != "tum" && word != "sa",
+                    None => false,
+                };
+                if indexes {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 /// True when the owner call's argument text runs no call of its own beyond
 /// the plain conversions (`.to_string()`, `.to_owned()`, `.into()`,
 /// `String::from(..)`). The cell reader takes a literal it finds inside a call
@@ -8696,8 +11163,44 @@ fn argument_text_calls_nothing(call_text: &str, owner_name: &str) -> bool {
     }
     // The owner's own opening parenthesis follows the name directly; any later
     // parenthesis that follows an identifier, `]`, a closing `)` (grouped
-    // callee), `>` (turbofish) or `!` (macro) is a call.
+    // callee), `>` (turbofish) or `!` (macro) is a call. Only the owner's own
+    // argument list is judged (#12771): text after its closing parenthesis is
+    // the rest of the statement (`, Err(1))` of an `assert_eq!`), not an
+    // argument. An argument list that does not start here or never closes
+    // declines.
     let chars: Vec<char> = arguments.chars().collect();
+    if chars.first() != Some(&'(') {
+        return false;
+    }
+    let mut depth = 0usize;
+    let Some(close) = chars.iter().position(|ch| {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        depth == 0
+    }) else {
+        return false;
+    };
+    // A second owner call in the same text (`let _ = f(""); assert_eq!(f("a"),
+    // 'A');` on one line) keeps declining: the line's assertion cannot be
+    // told to belong to this call.
+    if chars[close + 1..]
+        .iter()
+        .collect::<String>()
+        .contains(owner_name)
+    {
+        return false;
+    }
+    let chars = &chars[..=close];
+    // An index, a block or a tuple field selects part of what is written
+    // (`&"a"[1..]` is empty, `if c { "" } else { "a" }` is one arm,
+    // `("", "a").1` is the second), and the cell reader takes the first
+    // literal it finds, so such an argument is no row either (#12771).
+    if argument_list_selects_a_part(call_text, &masked, start + owner_name.len()) {
+        return false;
+    }
     !chars.iter().enumerate().skip(1).any(|(idx, ch)| {
         *ch == '('
             && chars.get(idx - 1).is_some_and(|prev| {
@@ -8747,6 +11250,68 @@ fn every_owner_call_reads_a_row(
         })
 }
 
+/// How many times `text` spells a call of `name`, outside comments and
+/// strings.
+fn named_call_count(text: &str, name: &str) -> usize {
+    let masked = crate::analysis::extract::mask_comments_and_strings(text);
+    masked
+        .match_indices(name)
+        .filter(|(at, _)| {
+            !masked[..*at].chars().next_back().is_some_and(is_ident_char)
+                && masked[at + name.len()..]
+                    .trim_start()
+                    .starts_with(['(', ':'])
+        })
+        .count()
+}
+
+/// Whether every related-test call to the owner, and to its helper chain's
+/// entry function, supplies at least one readable argument, so each one has a
+/// row in [`call_values_for_owner`] (#18044). Calls are read one argument list
+/// at a time: an unreadable call beside a readable one on the same line still
+/// counts. An associated owner's reader takes only the first call on a line,
+/// so a line with two of them is unread. A call written in a credited test
+/// helper supplies nothing, because its arguments are the helper's own
+/// parameters.
+fn every_boundary_call_supplies_input(
+    owner: &FunctionSummary,
+    related_tests: &[&TestSummary],
+    helper_chain: Option<&super::helper_transfer::HelperChain>,
+    index: &crate::analysis::rust_index::RustIndex,
+) -> bool {
+    // An entry without parameters takes no input to read. The test function
+    // itself can be recorded as one.
+    let entry = helper_chain
+        .and_then(|chain| chain.hops.last())
+        .map(|hop| &hop.caller)
+        .filter(|caller| !function_parameters(caller).is_empty());
+    std::iter::once(owner).chain(entry).all(|function| {
+        related_tests.iter().all(|test| {
+            let scope = super::argument_fold::FoldScope::of_test(test, index);
+            test.calls
+                .iter()
+                .filter(|call| {
+                    call.name == function.name
+                        && super::call_identity::qualified_owner_calls_resolve(
+                            index, function, test, &call.text, call.line,
+                        )
+                })
+                .all(|call| {
+                    let rows =
+                        owner_call_argument_rows(&call.text, &function.name, is_free(function));
+                    (test.start_line..=test.end_line).contains(&call.line)
+                        && !rows.is_empty()
+                        && (is_free(function) || named_call_count(&call.text, &function.name) == 1)
+                        && rows.iter().all(|arguments| {
+                            arguments.iter().any(|argument| {
+                                !owner_row_argument_values(test, argument, false, scope).is_empty()
+                            })
+                        })
+                })
+        })
+    })
+}
+
 /// #3296: the owner's exact input rows. Direct test-call rows first
 /// (the pre-existing source); when the owner has none and the bounded
 /// helper chain resolves, the entry function's rows bind down the
@@ -8778,7 +11343,9 @@ fn call_values_for_owner(
                 index, owner, test, &call.text, call.line,
             )
         },
-        &ReceiverParameters::reading_text_cells(text_cells).reading_files_of(index),
+        &ReceiverParameters::reading_text_cells(text_cells)
+            .reading_files_of(index)
+            .reading_fields_of(owner),
     );
     // #11401: a chain through another workspace crate is a separate test's
     // input, not a stand-in for a direct call, so a direct call beside it must
@@ -9264,6 +11831,7 @@ fn chain_entry_rows(
         value: Some(&receiver_reader),
         text_cells: false,
         index: Some(index),
+        field_owner: None,
     };
     owner_call_parameter_values_where(
         related_tests,
@@ -10260,7 +12828,10 @@ fn is_top_level_comparison(expression: &str) -> bool {
                 }
             }
             '=' if depth == 0 && chars.get(index) == Some(&'>') => return false,
-            '<' | '>' | '=' | '!' if depth == 0 => top_level += 1,
+            // A `!` counts only as `!=`: the `!` of `write!(..)` or a
+            // negation is no comparison (#16114 queue look-ahead).
+            '!' if depth == 0 && chars.get(index) == Some(&'=') => top_level += 1,
+            '<' | '>' | '=' if depth == 0 => top_level += 1,
             '<' | '>' => return false,
             _ => {}
         }
@@ -10344,7 +12915,7 @@ fn first_decision_is_clear(
 /// `continue`. A row that an earlier branch or early return handles never
 /// reaches the changed predicate, so equal-to-a-constant rows prove nothing
 /// about it (#10856). Fails closed on unreadable source.
-fn changed_line_is_first_decision(
+pub(super) fn changed_line_is_first_decision(
     start_line: usize,
     source: &str,
     line: usize,
@@ -10540,28 +13111,32 @@ pub(in crate::analysis) fn changed_comparison_conjunct<'a>(
     if comparisons.next().is_some() {
         return None;
     }
-    let normalized = |text: &str| {
-        let cleaned = clean_operand(text);
-        let in_literal = literal_body_bytes(&cleaned);
-        cleaned
-            .char_indices()
-            .filter(|(at, character)| {
-                !character.is_whitespace() || in_literal.get(*at).copied().unwrap_or(false)
-            })
-            .map(|(_, character)| character)
-            .collect::<String>()
-    };
-    let changed = normalized(comparison);
+    let changed = condition_without_layout(comparison);
     if let Some(before) = before {
         let before_operands = top_level_connective_operands(before)?;
         if before_operands
             .iter()
-            .any(|operand| normalized(operand) == changed)
+            .any(|operand| condition_without_layout(operand) == changed)
         {
             return None;
         }
     }
     Some(comparison)
+}
+
+/// `text` cut to its condition (no leading `if`, no block) with the
+/// whitespace outside string and char literals removed, so two spellings of
+/// one condition compare equal.
+pub(super) fn condition_without_layout(text: &str) -> String {
+    let cleaned = clean_operand(text);
+    let in_literal = literal_body_bytes(&cleaned);
+    cleaned
+        .char_indices()
+        .filter(|(at, character)| {
+            !character.is_whitespace() || in_literal.get(*at).copied().unwrap_or(false)
+        })
+        .map(|(_, character)| character)
+        .collect()
 }
 
 /// #14726: the one comparison an edit added as a new `||` disjunct of a bare
@@ -10766,7 +13341,7 @@ fn top_level_connective_operands(expression: &str) -> Option<Vec<&str>> {
     Some(operands)
 }
 
-fn clean_operand(operand: &str) -> String {
+pub(super) fn clean_operand(operand: &str) -> String {
     let cleaned = operand
         .trim()
         .trim_start_matches("if ")
@@ -11193,6 +13768,20 @@ fn owner_row_argument_values(
     }
 }
 
+/// Whether the `r` at `at` begins a literal prefix (`r`, `br`, `cr`) rather
+/// than ending an identifier.
+fn raw_prefix_starts_a_token(bytes: &[u8], at: usize) -> bool {
+    let word = |index: usize| bytes[index].is_ascii_alphanumeric() || bytes[index] == b'_';
+    match at.checked_sub(1) {
+        None => true,
+        Some(prev) if !word(prev) => true,
+        Some(prev) => {
+            matches!(bytes[prev], b'b' | b'c')
+                && prev.checked_sub(1).is_none_or(|before| !word(before))
+        }
+    }
+}
+
 /// [`owner_argument_values`], optionally reading a whole string or char
 /// literal in a constant-row table column as the exact input it is. Only an
 /// emptiness guard asks for it (see [`admits_closed_form`]): a text cell
@@ -11209,7 +13798,10 @@ fn owner_argument_values_in(test: &TestSummary, argument: &str, text_cells: bool
     if !direct.is_empty() {
         return direct;
     }
-    let name = argument.trim();
+    if super::boundary_pairing::argument_is_whole_byte_string_literal(argument) {
+        return vec![argument.trim().to_string()];
+    }
+    let name = crate::analysis::syntax::dereferenced_identifier(argument);
     if !is_plain_identifier(name) {
         return Vec::new();
     }
@@ -11513,26 +14105,122 @@ fn unreadable_spelled_line_reason(
     related_tests
         .iter()
         .filter(|test| {
-            test.body_calls().any(|call| {
-                (call.name == owner.name || Some(call.name.as_str()) == entry_name)
-                    && call_arguments(&call.text, &call.name).is_some_and(|arguments| {
-                        arguments
-                            .iter()
-                            .any(|argument| owner_argument_values(test, argument).is_empty())
-                    })
-            })
+            // #17997: an owner passed as a path (`rows.all(score)`) is fed
+            // by rows no call argument shows, so a sibling exact call
+            // (`score(n)` after `let n = 20`) does not clear the test.
+            [Some(owner.name.as_str()), entry_name]
+                .into_iter()
+                .flatten()
+                .any(|name| passed_as_path(&test.body, name))
+                || opaque_row_array_without_owner_call(owner, test)
+                || test.body_calls().any(|call| {
+                    (call.name == owner.name || Some(call.name.as_str()) == entry_name)
+                        && call_arguments(&call.text, &call.name).is_some_and(|arguments| {
+                            arguments
+                                .iter()
+                                .any(|argument| owner_argument_values(test, argument).is_empty())
+                        })
+                })
         })
         .flat_map(|test| test.body.lines())
         .map(str::trim)
-        .any(|line| {
-            (looks_like_table_row(line) || looks_like_builder_method(line))
+        .find_map(|line| {
+            if (looks_like_table_row_loose(line) || looks_like_builder_method(line))
                 && spelled_line_is_unreadable(line)
+            {
+                return Some(format!(
+                    "a related test's table row or builder line nests deeper than {MAX_SPELLED_DEPTH} levels, so ripr cannot read the inputs it passes"
+                ));
+            }
+            // #17997: a row array beneath a lowercase call
+            // (`check_all(&[(2, true)])`, `normalize(&[..])`) is dropped from
+            // the rows, but the call may pass it straight to the owner, so
+            // the missing input is unresolved, not a named gap.
+            let scan = scan_row_arrays(line);
+            if scan.opaque || scan.opens_opaque_array {
+                return Some(
+                    "a related test passes a row array through a call ripr cannot read, so it cannot tell which rows reach the owner".to_string(),
+                );
+            }
+            // #17997: a builder call whose argument list continues on the
+            // next line (`.amount(base` / `+ 10)`) is read one line at a
+            // time, so its operator tail is never seen as part of one
+            // computed argument. Its value is not read, so a missing input
+            // there is unresolved, not a named gap.
+            builder_line_continues(line).then(|| {
+                "a related test's builder call continues its argument list on the next line, so ripr cannot read the input it passes".to_string()
+            })
         })
-        .then(|| {
-            format!(
-                "a related test's table row or builder line nests deeper than {MAX_SPELLED_DEPTH} levels, so ripr cannot read the inputs it passes"
-            )
+}
+
+/// Whether a related test hands a row array to an opaque call
+/// (`check_all(&[(2, true)])`, a helper-chain entry or a wrapper) and never
+/// calls the owner itself: the rows may reach the owner through that call, so
+/// no owner call argument shows them (#17997).
+fn opaque_row_array_without_owner_call(owner: &FunctionSummary, test: &TestSummary) -> bool {
+    !test.body_calls().any(|call| call.name == owner.name)
+        && test.body.lines().map(str::trim).any(|line| {
+            line.contains('[') && {
+                let scan = scan_row_arrays(line);
+                scan.opaque || scan.opens_opaque_array
+            }
         })
+}
+
+/// Whether `name` is used in `body` as a value rather than called: a whole
+/// word not followed by `(` or `!` (or a field `:`) and not preceded by `.`,
+/// `fn` or `let` (`.all(score)`, `.map(score)`, `let f = p::score;`).
+fn passed_as_path(body: &str, name: &str) -> bool {
+    let structure = structural_bytes(body);
+    let bytes = structure.as_slice();
+    let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || byte >= 0x80;
+    body.match_indices(name).any(|(start, _)| {
+        let end = start + name.len();
+        let before = &bytes[..start];
+        let after = &bytes[end..];
+        if before.last().copied().is_some_and(is_ident)
+            || after.first().copied().is_some_and(is_ident)
+            || bytes.get(start..end) != Some(name.as_bytes())
+        {
+            return false;
+        }
+        let before = String::from_utf8_lossy(before);
+        let before = before.trim_end();
+        let after = String::from_utf8_lossy(after);
+        let after = after.trim_start();
+        let called = after.starts_with(['(', '!']);
+        let field = after.starts_with(':') && !after.starts_with("::");
+        !(called
+            || field
+            || before.ends_with('.')
+            || before.ends_with("fn")
+            || before.ends_with("let"))
+    })
+}
+
+/// Whether a builder-style line ends inside an unclosed method-call argument
+/// list (`.amount(base`), so the argument continues on a following line.
+fn builder_line_continues(line: &str) -> bool {
+    if !looks_like_builder_method(line) {
+        return false;
+    }
+    let mut open: Vec<usize> = Vec::new();
+    for (pos, byte) in structural_bytes(line).into_iter().enumerate() {
+        match byte {
+            b'(' | b'[' | b'{' => open.push(pos),
+            b')' | b']' | b'}' => {
+                open.pop();
+            }
+            _ => {}
+        }
+    }
+    open.last().is_some_and(|&pos| {
+        let prefix = line.get(..pos).unwrap_or_default().trim_end();
+        let name = prefix.trim_end_matches(|ch: char| ch.is_alphanumeric() || ch == '_');
+        line.as_bytes().get(pos) == Some(&b'(')
+            && name.len() < prefix.len()
+            && name.trim_end().ends_with('.')
+    })
 }
 
 fn collect_spelled_values(text: &str, values: &mut Vec<String>, depth: usize) {
@@ -11659,7 +14347,9 @@ fn group_is_transparent(prefix: &str, opener: u8) -> bool {
             .unwrap_or_default();
         return name == "vec" && opener != b'{';
     }
-    if !(last.is_ascii_alphanumeric() || last == '_') {
+    // Identifier characters are Unicode (`café(10)`): an ASCII-only test
+    // sent a non-ASCII callee into the bare-tuple branch (#17997).
+    if !(last.is_alphanumeric() || last == '_') {
         // `(`, `,`, `&`, `=` before the group: a bare tuple or array. A
         // call on a call (`f(x)(1)`, `rows[0](1)`), a generic call
         // (`f::<T>(1)`) or a bare block is not.
@@ -11668,7 +14358,7 @@ fn group_is_transparent(prefix: &str, opener: u8) -> bool {
     let ident_start = prefix
         .char_indices()
         .rev()
-        .take_while(|(_, ch)| ch.is_ascii_alphanumeric() || *ch == '_')
+        .take_while(|(_, ch)| ch.is_alphanumeric() || *ch == '_')
         .last()
         .map_or(prefix.len(), |(idx, _)| idx);
     let ident = &prefix[ident_start..];
@@ -11732,6 +14422,32 @@ fn scalar_values(text: &str) -> Vec<String> {
     let mut idx = 0usize;
     while idx < chars.len() {
         let (byte_idx, ch) = chars[idx];
+        // #12771: a raw string is not the cooked string its quoted text
+        // spells. Read from its first quote, `r"\n"` (two bytes) became the
+        // one-byte `"\n"`, and `r#"a"b"#` was cut at its inner quote. A raw
+        // string with no hash and no backslash spells the same value cooked
+        // and is read as that; any other yields no value.
+        if ch == 'r' && raw_prefix_starts_a_token(text.as_bytes(), byte_idx) {
+            let rest = &text[byte_idx + 1..];
+            let hashes = rest.bytes().take_while(|byte| *byte == b'#').count();
+            if rest[hashes..].starts_with('"') {
+                let body_start = byte_idx + 1 + hashes + 1;
+                let closer = format!("\"{}", "#".repeat(hashes));
+                let body_len = text[body_start..]
+                    .find(&closer)
+                    .unwrap_or(text.len() - body_start);
+                let body = &text[body_start..body_start + body_len];
+                if hashes == 0 && !body.contains('\\') {
+                    values.push(format!("\"{body}\""));
+                }
+                let end = (body_start + body_len + closer.len()).min(text.len());
+                idx = chars
+                    .iter()
+                    .position(|(at, _)| *at >= end)
+                    .unwrap_or(chars.len());
+                continue;
+            }
+        }
         if ch == '"' {
             let mut end = byte_idx + ch.len_utf8();
             let mut cursor = idx + 1;
@@ -11758,24 +14474,16 @@ fn scalar_values(text: &str) -> Vec<String> {
             // A char literal `'x'` / `'\n'` / `'\''`; a lifetime
             // (`'a`, never closed by a quote on its own) is not a
             // value. #3295: char arguments are exact inputs.
-            let closing = if chars
-                .get(idx + 1)
-                .is_some_and(|(_, next_ch)| *next_ch == '\\')
-            {
-                chars.get(idx + 3)
-            } else {
-                chars.get(idx + 2)
-            };
-            if let Some((end_byte, end_ch)) = closing
-                && *end_ch == '\''
-                && let Some(value) = text.get(byte_idx..end_byte + end_ch.len_utf8())
-            {
-                values.push(value.to_string());
-                idx = chars
-                    .iter()
-                    .position(|(scan_byte, _)| *scan_byte == *end_byte)
-                    .map_or(idx + 1, |position| position.saturating_add(1));
-                continue;
+            // The close comes from `char_literal_close`, the one char-literal
+            // reader: `'\u{2C}'` and `'\x41'` are each one value, not a
+            // literal whose inner digits are read separately (#17997).
+            if let Some(close) = char_literal_close(&chars, idx) {
+                let (end_byte, end_ch) = chars[close];
+                if let Some(value) = text.get(byte_idx..end_byte + end_ch.len_utf8()) {
+                    values.push(value.to_string());
+                    idx = close + 1;
+                    continue;
+                }
             }
         }
         // Boolean literals are exact inputs too (#3295). Both edges
@@ -12029,7 +14737,117 @@ fn radix_literal_end(chars: &[(usize, char)], start: usize) -> Option<usize> {
 }
 
 fn looks_like_table_row(line: &str) -> bool {
+    (line.starts_with('(') || line.starts_with('[') || has_row_array(line)) && line.contains(',')
+}
+
+/// The broad pre-#17997 reading: any line holding `[(`. Only the unreadable
+/// deep-row guard uses it, so a deep row inside a wrapper stays fail-closed.
+fn looks_like_table_row_loose(line: &str) -> bool {
     (line.starts_with('(') || line.starts_with('[') || line.contains("[(")) && line.contains(',')
+}
+
+/// What [`scan_row_arrays`] found on one line.
+#[derive(Default)]
+struct RowArrayScan {
+    /// A `[(` row array whose enclosing groups all pass contents through.
+    clean: bool,
+    /// A `[(` row array beneath a call that may compute its elements, or an
+    /// index such as `rows[(1, 2)]`.
+    opaque: bool,
+    /// The line ends inside an array opened beneath an opaque call
+    /// (`check_all(&[`), so the rows on the next lines feed that call.
+    opens_opaque_array: bool,
+}
+
+/// Whether `line` holds a `[(` row array and every one is clean: every
+/// group enclosing it, and the array itself, passes its contents through
+/// ([`group_is_transparent`]). `normalize(&[(10, true)])` hands its rows to a
+/// lowercase call, so `10` is that call's operand, not a row (#17997). A
+/// quoted `"[("` or char literal is masked and never matches. One dirty
+/// array rejects the whole line.
+fn has_row_array(line: &str) -> bool {
+    let scan = scan_row_arrays(line);
+    scan.clean && !scan.opaque
+}
+
+/// A std collection constructor (`HashMap::from([(1, 2)])`,
+/// `Vec::from([..])`) stores its argument's elements; it does not compute
+/// them, so its group passes rows through.
+fn is_collection_from(prefix: &str) -> bool {
+    let prefix = prefix.trim_end();
+    let Some(path) = prefix
+        .strip_suffix("::from")
+        .or_else(|| prefix.strip_suffix("::from_iter"))
+    else {
+        return false;
+    };
+    let ty = path
+        .rsplit(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .next()
+        .unwrap_or_default();
+    matches!(
+        ty,
+        "Vec"
+            | "VecDeque"
+            | "HashMap"
+            | "BTreeMap"
+            | "HashSet"
+            | "BTreeSet"
+            | "BinaryHeap"
+            | "LinkedList"
+    ) && !path[..path.len() - ty.len()].trim_end().ends_with('.')
+}
+
+fn scan_row_arrays(line: &str) -> RowArrayScan {
+    let structure = structural_bytes(line);
+    // One entry per open group: whether it passes its contents through, and
+    // its opener.
+    let mut open: Vec<(bool, u8)> = Vec::new();
+    let mut opaque = 0usize;
+    let mut scan = RowArrayScan::default();
+    for (pos, byte) in structure.iter().enumerate() {
+        match byte {
+            b'(' | b'[' | b'{' => {
+                let prefix = line.get(..pos).unwrap_or_default();
+                // `for x in [(1, 2)]` iterates the rows: `in` is no callee.
+                let transparent = group_is_transparent(prefix, *byte)
+                    || is_collection_from(prefix)
+                    || prefix
+                        .trim_end()
+                        .strip_suffix("in")
+                        .is_some_and(|rest| rest.ends_with(char::is_whitespace));
+                if *byte == b'[' && structure.get(pos + 1) == Some(&b'(') {
+                    if opaque > 0 || !transparent {
+                        scan.opaque = true;
+                    } else {
+                        scan.clean = true;
+                    }
+                }
+                opaque += usize::from(!transparent);
+                open.push((transparent, *byte));
+            }
+            b')' | b']' | b'}' => {
+                if let Some((transparent, _)) = open.pop() {
+                    opaque -= usize::from(!transparent);
+                }
+            }
+            _ => {}
+        }
+    }
+    scan.opens_opaque_array = open.last().is_some_and(|(_, opener)| *opener == b'[')
+        && open.iter().any(|(transparent, _)| !transparent);
+    scan
+}
+
+/// Groups opened minus closed on `line`, for following a multi-line array.
+fn net_open_groups(line: &str) -> isize {
+    structural_bytes(line)
+        .into_iter()
+        .fold(0isize, |net, byte| match byte {
+            b'(' | b'[' | b'{' => net + 1,
+            b')' | b']' | b'}' => net - 1,
+            _ => net,
+        })
 }
 
 /// The spelled shape of a builder-style setter line, recognised before
@@ -12069,8 +14887,19 @@ fn looks_like_builder_method(line: &str) -> bool {
     BuilderPattern::of(line).is_some()
 }
 
+mod earlier_exit;
+mod unread_argument;
+pub(in crate::analysis) use unread_argument::definite_unread_argument_reason;
+
 #[cfg(test)]
 mod method_hop_rows;
+#[cfg(test)]
+mod receiver_boundary;
+
+mod moved_threshold;
+
+#[cfg(test)]
+mod moved_threshold_tests;
 
 #[cfg(test)]
 mod rebinding_scan;

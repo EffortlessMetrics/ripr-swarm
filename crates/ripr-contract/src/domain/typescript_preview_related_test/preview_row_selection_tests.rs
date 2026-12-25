@@ -1,4 +1,7 @@
-use super::{observed_call_matches_missing_check, typescript_script_preview_related_test};
+use super::{
+    observed_call_matches_missing_check, typescript_headline_related_test,
+    typescript_script_preview_related_test,
+};
 use crate::domain::{
     ActivationEvidence, AnalysisScope, Confidence, DeltaKind, DiscriminatorShape, ExposureClass,
     Finding, LanguageId, MissingDiscriminatorFact, OracleKind, OracleStrength, Probe, ProbeFamily,
@@ -103,6 +106,7 @@ fn finding(related_tests: Vec<RelatedTest>, evidence: &[&str]) -> Finding {
         observed_sink: None,
         oracle_alignment: None,
         alignment_reason: None,
+        superseded_alignment_reason: None,
         source_currentness: SourceCurrentness::CandidateCurrent,
         base_line: None,
     }
@@ -139,6 +143,37 @@ fn the_strongest_family_relevant_row_wins_and_ties_keep_the_first_listed() {
         &[],
     );
     assert_eq!(selected(&subject), Some("first_medium"));
+}
+
+#[test]
+fn a_stronger_oracle_for_the_other_family_never_wins_the_preview() {
+    // The producer normally projects an inapplicable assertion as unknown.
+    // Retain its raw strength here so ranking by strength alone would fail.
+    for (family, wrong, relevant) in [
+        (
+            ProbeFamily::ReturnValue,
+            OracleKind::ExactErrorVariant,
+            OracleKind::RelationalCheck,
+        ),
+        (
+            ProbeFamily::ErrorPath,
+            OracleKind::ExactValue,
+            OracleKind::BroadError,
+        ),
+    ] {
+        let mut subject = finding(
+            vec![
+                row("wrong", 15, wrong, OracleStrength::Strong),
+                row("relevant", 25, relevant, OracleStrength::Weak),
+            ],
+            &[REF_LINE_20],
+        );
+        subject.probe.family = family;
+        subject.activation.missing_discriminators.clear();
+        assert_eq!(selected(&subject), Some("relevant"));
+        subject.related_tests.reverse();
+        assert_eq!(selected(&subject), Some("relevant"));
+    }
 }
 
 #[test]
@@ -294,4 +329,53 @@ fn an_observed_argument_named_in_the_missing_check_matches_it() {
         "amount > 3"
     ));
     assert!(observed_call_matches_missing_check("same(1, 2)", "x == x"));
+}
+
+fn headline(finding: &Finding) -> Option<(&str, usize)> {
+    typescript_headline_related_test(finding).map(|test| (test.name.as_str(), test.line))
+}
+
+#[test]
+fn an_exposed_headline_abstains_only_when_distinct_rows_tie_on_rank() {
+    let exposed = |rows: Vec<RelatedTest>| {
+        let mut subject = finding(rows, &[]);
+        subject.class = ExposureClass::Exposed;
+        subject
+    };
+    let strong = || OracleStrength::Strong;
+
+    // Two equally strong family rows: neither can be named the observer.
+    let tie = exposed(vec![
+        exact("checks_low", 5, strong()),
+        exact("checks_high", 9, strong()),
+    ]);
+    assert_eq!(headline(&tie), None);
+    // The same tie when the rows differ only by line (one parameterized
+    // test name reported at two cases) still abstains.
+    let same_name = exposed(vec![
+        exact("checks", 5, strong()),
+        exact("checks", 9, strong()),
+    ]);
+    assert_eq!(headline(&same_name), None);
+
+    // A lone row is never in a tie with itself.
+    let lone = exposed(vec![exact("checks_low", 5, strong())]);
+    assert_eq!(headline(&lone), Some(("checks_low", 5)));
+    // A strictly stronger row is not tied with a weaker one.
+    let ranked = exposed(vec![
+        exact("checks_low", 5, OracleStrength::Medium),
+        exact("checks_high", 9, strong()),
+    ]);
+    assert_eq!(headline(&ranked), Some(("checks_high", 9)));
+    // Below `exposed` the tie keeps the first listed row as the place to
+    // add the missing check.
+    let weak = finding(
+        vec![
+            exact("checks_low", 5, strong()),
+            exact("checks_high", 9, strong()),
+        ],
+        &[],
+    );
+    assert_eq!(weak.class, ExposureClass::WeaklyExposed);
+    assert_eq!(headline(&weak), Some(("checks_low", 5)));
 }

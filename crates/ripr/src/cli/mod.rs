@@ -31,6 +31,8 @@ pub(crate) use suggest::unknown_argument;
 
 #[doc(hidden)]
 pub use commands::impacted_evidence_command::run_impacted_evidence_at;
+#[doc(hidden)]
+pub use commands_context::{CLOSED_PIPE_MARKERS, is_closed_stdout_error};
 
 /// The command completed. Shared by `Ok(())` paths and by the
 /// `help --json` exit contract (`docs/EXIT_CODES.md`).
@@ -140,6 +142,8 @@ fn run_with_policy(args: Vec<String>, interrupt_handling: bool) -> Result<(), Co
     // nothing unless the existing opt-in trace family is enabled, so the
     // default stdout JSON and default stderr stay byte-identical.
     crate::analysis::resource_cost::emit_run_resource_cost();
+    // #17484: real-parse counts for the per-change parse budget, same gate.
+    crate::analysis::work_counts::emit_run_work_counts();
     outcome
 }
 
@@ -222,6 +226,7 @@ fn run_command(mut args: Vec<String>, interrupt_handling: bool) -> Result<(), Co
     } else {
         match (parse::parse_args(args)?, interrupt_handling) {
             (command::CliCommand::Check(args), true) => interrupt::check(&args)?,
+            (command::CliCommand::Doctor(args), true) => interrupt::doctor(&args)?,
             (command, _) => execute::execute(command)?,
         }
     }
@@ -345,7 +350,7 @@ fn drive_before_phase_inner(
     // and `--seam-id gap:...` keeps its translating behaviour untouched.
     // #15249: a missing or non-directory `--root` is the shared root refusal,
     // not a git failure from the seam translation or the workflow lock below.
-    commands_context::ensure_command_root(&options.root, "agent repair --phase before")?;
+    commands_context::ensure_command_root_noted(&options.root, "agent repair --phase before")?;
     if let Some(gap_id) = options.gap_id.clone() {
         options.seam_id = Some(gap_id);
     } else if let Some(seam_id) = options.seam_id.clone() {
@@ -650,12 +655,13 @@ fn persist_before_repair_attempt(
     } else {
         root.join(WORKFLOW_AGENT_PACKET_ARTIFACT)
     };
-    let packet_bytes = crate::bounded_input::read(&agent_packet).map_err(|error| {
-        format!(
-            "read {} failed: {error}; rerun the before phase to regenerate the packet",
-            agent_packet.display()
-        )
-    })?;
+    let packet_bytes =
+        crate::bounded_input::read_regular_bytes(&agent_packet).map_err(|error| {
+            format!(
+                "read {} failed: {error}; rerun the before phase to regenerate the packet",
+                agent_packet.display()
+            )
+        })?;
     let packet_text = String::from_utf8(packet_bytes.clone()).map_err(|error| {
         format!(
             "agent packet is not UTF-8: {error}; rerun the before phase to regenerate the packet"
@@ -926,6 +932,10 @@ fn persist_before_repair_attempt(
         // guidance matches the seam-bound one except for the committed test.
         let edit = if first_packet.and_then(existing_python_repair_test).is_some() {
             "strengthen the named existing test in the packet's test file and commit it"
+        } else if policy.external_test_file_target {
+            // #17030: a Rust test-file cage admits only newly inserted test
+            // functions, so "strengthen" an existing test fails the attempt.
+            "add one new focused test function to the packet's test file, leave existing tests unchanged, and commit it"
         } else {
             "add or strengthen one focused test in the packet's test file and commit it"
         };
@@ -942,6 +952,13 @@ fn persist_before_repair_attempt(
             "ripr: repair started. Next: add one new focused test function inside the existing `#[cfg(test)]` module of {} (leave production code, the module declaration, and existing tests unchanged), then run the command printed below. Any other edit fails the attempt.",
             policy.selected_target.path()
         );
+    } else if policy.external_test_file_target {
+        // #17030: the external Rust test-file cage admits only a pure
+        // insertion of new test functions (#8710).
+        eprintln!(
+            "ripr: repair started. Next: add one new focused test function to {} (leave production code and existing tests unchanged), then run the command printed below. Any other edit fails the attempt.",
+            policy.selected_target.path()
+        );
     } else {
         eprintln!(
             "ripr: repair started. Next: add or strengthen one focused test (leave production code unchanged), then run the command printed below. Editing any file outside that test file fails the attempt."
@@ -952,17 +969,12 @@ fn persist_before_repair_attempt(
     } else {
         "target/ripr/workflow/agent-packet.json"
     };
+    let redirect_guidance = "ripr: write this command's output outside the repo to avoid counting a log as an edit. Only the before phase supports redirecting under target/ripr/. For `ripr continue`, keep stdout and stderr outside the repo. For example, from the repository root, use fresh files in its parent (`> ../ripr-continue.out 2> ../ripr-continue.err`).";
     if stdout_owns_start {
         // The stdout summary already names the packet path.
-        eprintln!(
-            "ripr: write this command's output outside the repo (for example under target/ripr/): a file inside it (such as `> packet.json` or `2> before.err`) counts as an edit and fails the repair. The same applies to the next step."
-        );
+        eprintln!("{redirect_guidance}");
     } else {
-        eprintln!(
-            "ripr: write this command's output outside the repo (for example under target/ripr/): a file inside it (such as `> packet.json` or `2> before.err`) counts as an edit and fails the repair. The packet is already at {packet_location}. The same applies to the next step."
-        );
-    }
-    if !stdout_owns_start {
+        eprintln!("{redirect_guidance} The packet is already at {packet_location}.");
         // With `--json` (or an unreadable or ambiguous summary) stderr keeps
         // the protocol-bearing attempt lines; otherwise stdout's
         // `Next, after the test edit:` line is the one copy, and the

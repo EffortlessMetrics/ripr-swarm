@@ -1,13 +1,10 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::seam_cache"))]
 use super::*;
 use crate::analysis::syntax::RustSyntaxAdapter as _;
 
 fn isolated_dir(label: &str) -> PathBuf {
-    use std::time::{SystemTime, UNIX_EPOCH};
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    std::env::temp_dir().join(format!("ripr-cache-gen-{label}-{nanos}"))
+    let suffix = crate::testing::unique_temp_suffix();
+    std::env::temp_dir().join(format!("ripr-cache-gen-{label}-{suffix}"))
 }
 
 fn cfg_test_helper_source() -> &'static str {
@@ -133,7 +130,7 @@ fn classified_generation_before_parser_backed_shadow_facts_is_a_miss() -> Result
     let mut current_key = previous_key.clone();
     current_key.schema_version = CACHE_SCHEMA_VERSION.to_string();
     assert_ne!(previous_key.schema_version, current_key.schema_version);
-    match cache.load_classified_seams_with_fallback(&current_key) {
+    match cache.load_classified_seams_with_fallback(&current_key)? {
         CacheLoad::Miss => {}
         other => {
             return Err(format!(
@@ -141,7 +138,7 @@ fn classified_generation_before_parser_backed_shadow_facts_is_a_miss() -> Result
             ));
         }
     }
-    match cache.load_classified_seams_with_fallback(&previous_key) {
+    match cache.load_classified_seams_with_fallback(&previous_key)? {
         CacheLoad::Hit(_) => {}
         other => {
             return Err(format!(
@@ -284,15 +281,6 @@ fn generation_law_follows_env_relocation_and_sharded_paths() -> Result<(), Strin
         full.sharded_dir
     );
 
-    let compact = RepoSeamFactCache::at_compact_classified(Path::new("/ws"));
-    assert!(
-        compact
-            .dir
-            .ends_with(COMPACT_CLASSIFIED_SEAM_CACHE_SCHEMA_VERSION),
-        "compact cache directory must be generation-scoped: {:?}",
-        compact.dir
-    );
-
     let file_facts = RepoFileFactCache::at(Path::new("/ws"));
     assert!(
         file_facts.dir.ends_with(FILE_FACT_CACHE_SCHEMA_VERSION),
@@ -306,9 +294,8 @@ fn generation_law_follows_env_relocation_and_sharded_paths() -> Result<(), Strin
 fn production_entry_dirs_match_every_production_cache_constructor() {
     let root = Path::new("/ws");
     let full = RepoSeamFactCache::at(root);
-    let compact = RepoSeamFactCache::at_compact_classified(root);
-    // Independent expectation, hand-written here: only the two
-    // sharded caches create subdirectories (a per-key directory and
+    // Independent expectation, hand-written here: only the seam-facts
+    // sharded cache creates subdirectories (a per-key directory and
     // a generation directory under `sharded_dir`); the single-entry,
     // corpus-fingerprint and file-fact caches write files directly
     // in their entry directory. Production derives its flags from
@@ -318,8 +305,6 @@ fn production_entry_dirs_match_every_production_cache_constructor() {
     let mut expected = vec![
         (full.dir.clone(), false),
         (full.sharded_dir.clone(), true),
-        (compact.dir.clone(), false),
-        (compact.sharded_dir.clone(), true),
         (RepoCorpusFingerprintCache::at(root).dir, false),
         (RepoFileFactCache::at(root).dir, false),
     ];
@@ -335,6 +320,10 @@ fn production_entry_dirs_match_every_production_cache_constructor() {
     ));
     expected.extend([
         (RepoModuleTreeScanCache::at(root).dir, false),
+        (
+            cache_base_dir(root).join("repo-macro-site-scans/0.1"),
+            false,
+        ),
         (RepoScopedInventoryCache::at(root).dir, false),
     ]);
     assert_eq!(production_entry_dirs(&cache_base_dir(root)), expected);
@@ -343,7 +332,6 @@ fn production_entry_dirs_match_every_production_cache_constructor() {
     // alone (without touching `production_entry_dirs`) also fails.
     let mut constructed = Vec::new();
     constructed.extend(full.entry_dirs());
-    constructed.extend(compact.entry_dirs());
     constructed.push(RepoCorpusFingerprintCache::at(root).entry_dir());
     constructed.push(RepoFileFactCache::at(root).entry_dir());
     #[cfg(feature = "lang-typescript")]
@@ -351,6 +339,7 @@ fn production_entry_dirs_match_every_production_cache_constructor() {
     #[cfg(feature = "lang-python")]
     constructed.push(PythonFileFactStore::at(root).entry_dir());
     constructed.push(RepoModuleTreeScanCache::at(root).entry_dir());
+    constructed.push(RepoMacroSiteScanCache::at(root).entry_dir());
     constructed.push(RepoScopedInventoryCache::at(root).entry_dir());
     assert_eq!(constructed, expected);
 }
@@ -420,6 +409,7 @@ fn file_facts_written_by_another_build_of_this_version_are_a_miss() -> Result<()
 #[test]
 fn classified_seams_written_by_another_build_of_this_version_are_a_miss() -> Result<(), String> {
     let current_key = WorkspaceKeyContext {
+        rust_config: &Default::default(),
         workspace_root: Path::new("/ws"),
         cfg_features: None,
         config_text: None,
@@ -441,7 +431,7 @@ fn classified_seams_written_by_another_build_of_this_version_are_a_miss() -> Res
             None,
             CLASSIFIED_SEAM_CACHE_STORE_LIMIT,
         )?;
-        match cache.load_classified_seams_with_fallback(&other_build_key) {
+        match cache.load_classified_seams_with_fallback(&other_build_key)? {
             CacheLoad::Hit(_) => {}
             other => {
                 return Err(format!(
@@ -449,7 +439,7 @@ fn classified_seams_written_by_another_build_of_this_version_are_a_miss() -> Res
                 ));
             }
         }
-        match cache.load_classified_seams_with_fallback(&current_key) {
+        match cache.load_classified_seams_with_fallback(&current_key)? {
             CacheLoad::Miss => {}
             other => {
                 return Err(format!(

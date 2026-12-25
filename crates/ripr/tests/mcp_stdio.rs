@@ -9,6 +9,38 @@ use std::time::{Duration, Instant};
 mod common;
 use common::fixture_git::fixture_git_ok;
 
+#[cfg(feature = "lang-typescript")]
+#[path = "support/typescript_related_rows.rs"]
+mod typescript_related_rows;
+
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn typescript_rows_reach_mcp_gap_evidence() -> Result<(), String> {
+    let dir = typescript_related_rows::workspace(false)?;
+    let findings = typescript_related_rows::findings(dir.path())?;
+    let mut session = SequentialStdio::spawn(dir.path())?;
+    let timeout = Duration::from_mins(3);
+    session.call("discover", "server/discover", json!({}), timeout)?;
+    let refresh = session.call_tool("refresh", "ripr_refresh", json!({}), timeout)?;
+    let refreshed = structured_tool_success(&refresh, "TypeScript refresh")?;
+    assert_eq!(refreshed["attempt"]["state"], "completed");
+    for (index, finding) in findings.iter().enumerate() {
+        let id = finding["id"].as_str().ok_or("missing finding id")?;
+        let response = session.call_tool(
+            &format!("finding-{index}"),
+            "ripr_get_gap",
+            json!({"canonical_id": id}),
+            timeout,
+        )?;
+        let gap = structured_tool_success(&response, "TypeScript gap")?;
+        typescript_related_rows::verify_rows(
+            &finding["related_tests"],
+            &gap["item"]["related_tests"],
+        )?;
+    }
+    Ok(())
+}
+
 #[path = "support/mcp_stdio_observation.rs"]
 mod process_observation;
 
@@ -383,6 +415,18 @@ fn require_invalid_argument(response: &Value, label: &str) -> Result<(), String>
     {
         return Err(format!(
             "{label} must be an invalid_argument tool result: {response}"
+        ));
+    }
+    // The text form is two sentences: the detail ends with a stop before the
+    // recovery starts, never "...non-empty string Recovery: ..." (#19449).
+    let text = response
+        .pointer("/result/content/0/text")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let cause = text.split(" Recovery: ").next().unwrap_or_default();
+    if cause == text || !cause.ends_with(['.', '!', '?']) {
+        return Err(format!(
+            "{label} text must close the detail before `Recovery:`: {text}"
         ));
     }
     Ok(())
@@ -1102,6 +1146,27 @@ fn default_tools_list_is_slim_and_full_is_the_opt_in() -> Result<(), String> {
     if wire.len() > DEFAULT_TOOLS_LIST_WIRE_BUDGET {
         return Err(format!(
             "default tools/list line is {} bytes, over {DEFAULT_TOOLS_LIST_WIRE_BUDGET}",
+            wire.len()
+        ));
+    }
+    // The quickstart quotes the whole default reply line in rounded decimal KB.
+    // Descriptor edits within that range do not change the published guidance.
+    let quickstart = std::fs::read_to_string(root.join("docs/AGENT_QUICKSTART.md"))
+        .map_err(|error| format!("read AGENT_QUICKSTART.md: {error}"))?;
+    let quickstart = quickstart.replace("\r\n", "\n");
+    let cost = quickstart
+        .split("\n\n")
+        .map(|paragraph| paragraph.split_whitespace().collect::<Vec<_>>().join(" "))
+        .find(|paragraph| paragraph.contains("default MCP tool list"))
+        .ok_or("AGENT_QUICKSTART.md is missing the default MCP tool list cost")?;
+    let rounded_kb = (wire.len() + 500) / 1000;
+    let numbers: Vec<_> = cost
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if numbers != [rounded_kb.to_string()] || !cost.contains(&format!("about {rounded_kb} KB")) {
+        return Err(format!(
+            "AGENT_QUICKSTART.md should quote about {rounded_kb} KB for a {}-byte default reply, without a byte-exact count: {cost}",
             wire.len()
         ));
     }
@@ -3528,7 +3593,9 @@ fn empty_gap_pages_keep_structured_outcomes_at_the_response_bound() -> Result<()
 /// (tool and resource) and the catalog answer at once, a repeated refresh is
 /// refused `analysis_in_flight` without starting a second analysis, and a
 /// snapshot read written during the refresh is answered after it, bound to the
-/// snapshot it committed, ahead of the status call written behind it.
+/// snapshot it committed. Input is read past one held read (#17790): status
+/// and the catalog behind it answer during the refresh, a cancelled held read is
+/// never answered, and a second held read stops input until the release.
 ///
 /// The refresh is held inside its own `git diff` by a PATH shim until every
 /// during-refresh reply has been read, so each reply below was produced while
@@ -3536,6 +3603,19 @@ fn empty_gap_pages_keep_structured_outcomes_at_the_response_bound() -> Result<()
 #[cfg(unix)]
 #[test]
 fn running_refresh_answers_status_and_orders_snapshot_reads() -> Result<(), String> {
+    held_refresh_orders_stdio(json!({ "source": "committed" }), "diff")
+}
+
+/// Pause the default-source probe itself. A later explicit refresh must be
+/// refused while the first caller still has no resolved source.
+#[cfg(unix)]
+#[test]
+fn omitted_source_claims_refresh_before_its_probe() -> Result<(), String> {
+    held_refresh_orders_stdio(json!({}), "status")
+}
+
+#[cfg(unix)]
+fn held_refresh_orders_stdio(arguments: Value, held_git_command: &str) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     let timeout = Duration::from_secs(30);
     let root = install_gap_filter_fixture()?;
@@ -3554,12 +3634,18 @@ fn running_refresh_answers_status_and_orders_snapshot_reads() -> Result<(), Stri
         .to_str()
         .filter(|text| !text.contains('\''))
         .ok_or("git executable cannot be quoted in the shim")?;
-    // Only the first `git diff` after `armed` exists is held, so discovery,
-    // startup status and the default-source probe are never the held call.
+    // Arm after discovery and hold only the first matching Git command.
     // The loop also ends when the control directory is removed, so a failed
     // run leaves no polling shim behind.
     let shim = format!(
-        "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = diff ] && [ -e \"$RIPR_REFRESH_HOLD/armed\" ] && mkdir \"$RIPR_REFRESH_HOLD/held\" 2>/dev/null; then\n    while [ -d \"$RIPR_REFRESH_HOLD\" ] && [ ! -e \"$RIPR_REFRESH_HOLD/release\" ]; do sleep 0.05; done\n  fi\ndone\nexec '{git}' \"$@\"\n"
+        r#"#!/bin/sh
+for arg in "$@"; do
+  if [ "$arg" = "{held_git_command}" ] && [ -e "$RIPR_REFRESH_HOLD/armed" ] && mkdir "$RIPR_REFRESH_HOLD/held" 2>/dev/null; then
+    while [ -d "$RIPR_REFRESH_HOLD" ] && [ ! -e "$RIPR_REFRESH_HOLD/release" ]; do sleep 0.05; done
+  fi
+done
+exec '{git}' "$@"
+"#
     );
     std::fs::write(control.join("git"), shim).map_err(|error| error.to_string())?;
     std::fs::set_permissions(control.join("git"), std::fs::Permissions::from_mode(0o700))
@@ -3582,6 +3668,23 @@ fn running_refresh_answers_status_and_orders_snapshot_reads() -> Result<(), Stri
     if discovery.get("result").is_none() {
         return Err(format!("discovery failed: {discovery}"));
     }
+    let defaulted = arguments.get("source").is_none();
+    if defaulted {
+        // A prior worktree snapshot stays available in status, but its source
+        // must not be reported as the still-unresolved input of this attempt.
+        let prior = session.call_tool(
+            "prior-worktree",
+            "ripr_refresh",
+            json!({ "source": "worktree" }),
+            timeout,
+        )?;
+        structured_tool_success(&prior, "prior worktree refresh")?;
+        std::fs::write(
+            root.join("src/uncovered.rs"),
+            "pub fn accepts() -> bool { true }\n",
+        )
+        .map_err(|error| error.to_string())?;
+    }
     std::fs::write(control.join("armed"), b"").map_err(|error| error.to_string())?;
     let tool_line = |id: &str, name: &str, arguments: Value| {
         line(json!({
@@ -3589,17 +3692,30 @@ fn running_refresh_answers_status_and_orders_snapshot_reads() -> Result<(), Stri
             "params": { "name": name, "arguments": arguments, "_meta": current_meta() }
         }))
     };
-    session.send_raw(&tool_line(
-        "held-refresh",
-        "ripr_refresh",
-        json!({ "source": "committed" }),
-    )?)?;
+    session.send_raw(&tool_line("held-refresh", "ripr_refresh", arguments)?)?;
     let deadline = Instant::now() + timeout;
     while !control.join("held").is_dir() {
         if Instant::now() > deadline {
-            return Err("the refresh never reached its held git diff".into());
+            return Err(format!(
+                "the refresh never reached its held git {held_git_command}"
+            ));
         }
         std::thread::sleep(Duration::from_millis(10));
+    }
+
+    let repeated = session.call_tool(
+        "refresh-repeated",
+        "ripr_refresh",
+        json!({ "source": "committed" }),
+        timeout,
+    )?;
+    if repeated.pointer("/result/isError") != Some(&json!(true))
+        || repeated.pointer("/result/structuredContent/failure/code")
+            != Some(&json!("analysis_in_flight"))
+    {
+        return Err(format!(
+            "a repeated refresh was not refused in flight: {repeated}"
+        ));
     }
 
     let status = session.call_tool("status-during", "ripr_workspace_status", json!({}), timeout)?;
@@ -3607,6 +3723,17 @@ fn running_refresh_answers_status_and_orders_snapshot_reads() -> Result<(), Stri
     if status.pointer("/session/attempt_state") != Some(&json!("in_flight")) {
         return Err(format!(
             "status during a refresh is not in_flight: {status}"
+        ));
+    }
+    if defaulted
+        && (status
+            .pointer("/session/current_desired_input/source")
+            .is_some()
+            || status.pointer("/session/last_completed_snapshot/source")
+                != Some(&json!("worktree")))
+    {
+        return Err(format!(
+            "status confused pending and captured sources: {status}"
         ));
     }
     let resource = session.call(
@@ -3638,31 +3765,40 @@ fn running_refresh_answers_status_and_orders_snapshot_reads() -> Result<(), Stri
             "tools/list was not answered during a refresh: {catalog}"
         ));
     }
-    let repeated = session.call_tool(
-        "refresh-repeated",
-        "ripr_refresh",
-        json!({ "source": "committed" }),
-        timeout,
-    )?;
-    if repeated.pointer("/result/isError") != Some(&json!(true))
-        || repeated.pointer("/result/structuredContent/failure/code")
-            != Some(&json!("analysis_in_flight"))
-    {
+    // #17790: a cancelled held read is dropped unanswered, and one held read
+    // does not stop input: status and the catalog written behind it answer
+    // while the refresh runs. Before the fix the status below never arrived
+    // until the release (the cancelled read also kept the held slot).
+    session.send_raw(&tool_line("list-cancelled", "ripr_list_gaps", json!({}))?)?;
+    session.send_raw(&line(json!({
+        "jsonrpc": "2.0", "method": "notifications/cancelled",
+        "params": { "requestId": "list-cancelled", "reason": "client timeout" }
+    }))?)?;
+    session.send_raw(&tool_line("list-behind", "ripr_list_gaps", json!({}))?)?;
+    let beside = session.call_tool("status-behind", "ripr_workspace_status", json!({}), timeout)?;
+    let beside = structured_tool_success(&beside, "status behind a held read")?;
+    if beside.pointer("/session/attempt_state") != Some(&json!("in_flight")) {
         return Err(format!(
-            "a repeated refresh was not refused in flight: {repeated}"
+            "status behind a held read was not answered in flight: {beside}"
         ));
     }
-
-    // A snapshot read waits for the refresh, and nothing behind it is read.
-    session.send_raw(&tool_line("list-behind", "ripr_list_gaps", json!({}))?)?;
+    let catalog = session.call("catalog-behind", "tools/list", json!({}), timeout)?;
+    if catalog.pointer("/result/tools/0/name").is_none() {
+        return Err(format!(
+            "tools/list behind a held read was not answered: {catalog}"
+        ));
+    }
+    // The bound: a second held read stops input, so nothing behind it is
+    // answered before the refresh ends.
+    session.send_raw(&tool_line("list-behind-2", "ripr_list_gaps", json!({}))?)?;
     session.send_raw(&tool_line(
-        "status-behind",
+        "status-blocked",
         "ripr_workspace_status",
         json!({}),
     )?)?;
     if let Ok(early) = session.next_reply(Duration::from_millis(500)) {
         return Err(format!(
-            "a reply arrived while the refresh was still held: {early}"
+            "a reply arrived behind two held reads while the refresh was still held: {early}"
         ));
     }
     std::fs::write(control.join("release"), b"").map_err(|error| error.to_string())?;
@@ -3674,23 +3810,37 @@ fn running_refresh_answers_status_and_orders_snapshot_reads() -> Result<(), Stri
         ));
     }
     let refresh = structured_tool_success(&refresh, "held refresh")?;
+    if defaulted
+        && (refresh.get("requested_source") != Some(&json!("default"))
+            || refresh.get("captured_source") != Some(&json!("worktree")))
+    {
+        return Err(format!(
+            "the first caller lost its default worktree input: {refresh}"
+        ));
+    }
     let snapshot = refresh
         .pointer("/snapshot/snapshot_id")
         .and_then(Value::as_str)
         .ok_or_else(|| format!("the held refresh committed no snapshot: {refresh}"))?
         .to_owned();
-    let list = session.next_reply(timeout)?;
-    if list.get("id") != Some(&json!("list-behind")) {
-        return Err(format!("the held read was not answered next: {list}"));
-    }
-    let list = structured_tool_success(&list, "list behind refresh")?;
-    if list.pointer("/snapshot_id") != Some(&json!(snapshot)) {
-        return Err(format!("the held read did not bind {snapshot}: {list}"));
+    for held in ["list-behind", "list-behind-2"] {
+        let list = session.next_reply(timeout)?;
+        if list.get("id") != Some(&json!(held)) {
+            return Err(format!(
+                "the held read {held} was not answered in order: {list}"
+            ));
+        }
+        let list = structured_tool_success(&list, "list behind refresh")?;
+        if list.pointer("/snapshot_id") != Some(&json!(snapshot)) {
+            return Err(format!(
+                "the held read {held} did not bind {snapshot}: {list}"
+            ));
+        }
     }
     let after = session.next_reply(timeout)?;
-    if after.get("id") != Some(&json!("status-behind")) {
+    if after.get("id") != Some(&json!("status-blocked")) {
         return Err(format!(
-            "the status behind the held read was not last: {after}"
+            "the status behind the held reads was not last: {after}"
         ));
     }
     let after = structured_tool_success(&after, "status behind refresh")?;
@@ -3700,6 +3850,10 @@ fn running_refresh_answers_status_and_orders_snapshot_reads() -> Result<(), Stri
         return Err(format!(
             "status after the refresh is not completed on {snapshot}: {after}"
         ));
+    }
+    // The cancelled held read is never answered.
+    if let Ok(late) = session.next_reply(Duration::from_millis(500)) {
+        return Err(format!("a cancelled held read was answered: {late}"));
     }
     Ok(())
 }
@@ -4034,7 +4188,8 @@ fn structured_tool_success(reply: &Value, context: &str) -> Result<Value, String
     // be true exactly then (#11571). Every other success must be isError:false.
     let failed_refresh = result.pointer("/structuredContent/attempt/state")
         == Some(&json!("failed"))
-        && result.pointer("/structuredContent/verify").is_some();
+        && result.pointer("/structuredContent/schema_version")
+            == Some(&json!("ripr-mcp-refresh-v1"));
     let is_error = result
         .pointer("/isError")
         .and_then(Value::as_bool)
@@ -5990,6 +6145,215 @@ fn unwritable_stderr_does_not_abort_unusable_root_session() -> Result<(), String
     Ok(())
 }
 
+/// #17007: a failed refresh after a good one must not present the retained
+/// snapshot and scope as the answer to the failed request.
+#[cfg(feature = "lang-rust")]
+#[test]
+fn failed_refresh_marks_retained_snapshot_and_scope_stale() -> Result<(), String> {
+    let root = install_b4_repair_ready_fixture()?;
+    let _cleanup = FixtureGuard { root: root.clone() };
+    fixture_git_ok(&root, &["branch", "-m", "main", "trunk"])?;
+    let mut session = SequentialStdio::spawn(&root)?;
+    let timeout = Duration::from_mins(3);
+    session.call("discover", "server/discover", json!({}), timeout)?;
+
+    let good = session.call_tool("good", "ripr_refresh", json!({ "base": "trunk" }), timeout)?;
+    let good = structured_tool_success(&good, "good ripr_refresh")?;
+    if good.pointer("/attempt/state").and_then(Value::as_str) != Some("completed")
+        || good.pointer("/snapshot/stale").is_some()
+        || good.pointer("/scope/stale").is_some()
+    {
+        return Err(format!("a good refresh must carry no stale marker: {good}"));
+    }
+
+    let bad = session.call_tool(
+        "bad",
+        "ripr_refresh",
+        json!({ "base": "no-such-base-17007" }),
+        timeout,
+    )?;
+    let bad = structured_tool_success(&bad, "failed ripr_refresh")?;
+    if bad.pointer("/attempt/state").and_then(Value::as_str) != Some("failed") {
+        return Err(format!("the bad-base refresh must fail: {bad}"));
+    }
+    for pointer in ["/snapshot", "/scope"] {
+        let value = bad.pointer(pointer).unwrap_or(&Value::Null);
+        if value.is_null() && pointer == "/scope" {
+            continue;
+        }
+        if value.get("stale") != Some(&json!(true))
+            || value.get("freshness_state") != Some(&json!("stale_after_failed_attempt"))
+            || value.get("retained_from") != Some(&json!("last_good"))
+            || value.get("failed_request_base") != Some(&json!("no-such-base-17007"))
+        {
+            return Err(format!(
+                "{pointer} must be marked stale after failure: {bad}"
+            ));
+        }
+    }
+    // #18296: the reads served from the same retained snapshot carry the
+    // same marker at their document root, so none looks fresher than status.
+    let item = marked_snapshot_reads(&mut session, timeout, Some("no-such-base-17007"))?;
+    let status = session.call_tool("status", "ripr_workspace_status", json!({}), timeout)?;
+    let status = structured_tool_success(&status, "ripr_workspace_status")?;
+    if status.pointer("/session/last_completed_snapshot/stale") != Some(&json!(true))
+        || status.pointer("/session/last_completed_snapshot/retained_from")
+            != Some(&json!("last_good"))
+        || status.pointer("/session/scope/stale") != Some(&json!(true))
+        || status.pointer("/session/scope/retained_from") != Some(&json!("last_good"))
+    {
+        return Err(format!(
+            "status must mark the retained snapshot and scope stale: {status}"
+        ));
+    }
+
+    // The issue's main scenario: a DEFAULT-base request fails after an
+    // explicit-base snapshot. The marker must name the failed request's base
+    // as `default` even though no base was passed.
+    let default_bad = session.call_tool("default-bad", "ripr_refresh", json!({}), timeout)?;
+    let default_bad = structured_tool_success(&default_bad, "default-base ripr_refresh")?;
+    if default_bad
+        .pointer("/attempt/state")
+        .and_then(Value::as_str)
+        != Some("failed")
+        || default_bad.pointer("/snapshot/stale") != Some(&json!(true))
+        || default_bad.pointer("/snapshot/failed_request_base") != Some(&json!("default"))
+        || default_bad.pointer("/snapshot/retained_from") != Some(&json!("last_good"))
+    {
+        return Err(format!(
+            "a failed default-base request must be marked failed_request_base default: {default_bad}"
+        ));
+    }
+
+    // Recovery: a good refresh clears every marker key.
+    let recovered = session.call_tool(
+        "recovered",
+        "ripr_refresh",
+        json!({ "base": "trunk" }),
+        timeout,
+    )?;
+    let recovered = structured_tool_success(&recovered, "recovered ripr_refresh")?;
+    for pointer in ["/snapshot", "/scope"] {
+        let value = recovered.pointer(pointer).unwrap_or(&Value::Null);
+        for key in [
+            "stale",
+            "freshness_state",
+            "retained_from",
+            "failed_request_base",
+        ] {
+            if value.get(key).is_some() {
+                return Err(format!("{pointer} kept {key} after recovery: {recovered}"));
+            }
+        }
+    }
+    let recovered_item = marked_snapshot_reads(&mut session, timeout, None)?;
+    if recovered_item != item {
+        return Err(format!(
+            "the recovered snapshot must serve the same item: {item} vs {recovered_item}"
+        ));
+    }
+    let status = session.call_tool("status-2", "ripr_workspace_status", json!({}), timeout)?;
+    let status = structured_tool_success(&status, "recovered ripr_workspace_status")?;
+    if status
+        .pointer("/session/last_completed_snapshot/stale")
+        .is_some()
+        || status.pointer("/session/scope/stale").is_some()
+    {
+        return Err(format!(
+            "status kept the stale marker after recovery: {status}"
+        ));
+    }
+    Ok(())
+}
+
+/// #18296: reads the gap list, the first item's gap and repair card, and the
+/// snapshot resource. With `failed_base` each must carry the stale marker
+/// naming that base; without it none may carry any marker key. Returns the
+/// item read.
+#[cfg(feature = "lang-rust")]
+fn marked_snapshot_reads(
+    session: &mut SequentialStdio,
+    timeout: Duration,
+    failed_base: Option<&str>,
+) -> Result<String, String> {
+    let tag = failed_base.unwrap_or("recovered");
+    let list = session.call_tool(&format!("{tag}-list"), "ripr_list_gaps", json!({}), timeout)?;
+    let list = structured_tool_success(&list, "ripr_list_gaps")?;
+    let item = list
+        .pointer("/items/0/canonical_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("the fixture must list an item: {list}"))?
+        .to_string();
+    let snapshot_id = list
+        .get("snapshot_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("the gap list lost snapshot_id: {list}"))?
+        .to_string();
+    let gap = session.call_tool(
+        &format!("{tag}-gap"),
+        "ripr_get_gap",
+        json!({ "canonical_id": item }),
+        timeout,
+    )?;
+    let gap = structured_tool_success(&gap, "ripr_get_gap")?;
+    let card = session.call_tool(
+        &format!("{tag}-card"),
+        "ripr_get_repair_card",
+        json!({ "canonical_id": item }),
+        timeout,
+    )?;
+    let card = structured_tool_success(&card, "ripr_get_repair_card")?;
+    let resource = session.call(
+        &format!("{tag}-snapshot"),
+        "resources/read",
+        json!({ "uri": format!("ripr://snapshot/{snapshot_id}") }),
+        timeout,
+    )?;
+    let snapshot = resource
+        .pointer("/result/contents/0/text")
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("the snapshot resource returned no text: {resource}"))
+        .and_then(|text| {
+            serde_json::from_str::<Value>(text)
+                .map_err(|error| format!("snapshot resource text is not JSON: {error}"))
+        })?;
+    for (surface, document) in [
+        ("ripr_list_gaps", &list),
+        ("ripr_get_gap", &gap),
+        ("ripr_get_repair_card", &card),
+        ("ripr://snapshot", &snapshot),
+    ] {
+        match failed_base {
+            Some(base) => {
+                if document.get("stale") != Some(&json!(true))
+                    || document.get("freshness_state") != Some(&json!("stale_after_failed_attempt"))
+                    || document.get("retained_from") != Some(&json!("last_good"))
+                    || document.get("failed_request_base") != Some(&json!(base))
+                {
+                    return Err(format!(
+                        "{surface} after a failed refresh must carry the stale marker: {document}"
+                    ));
+                }
+            }
+            None => {
+                for key in [
+                    "stale",
+                    "freshness_state",
+                    "retained_from",
+                    "failed_request_base",
+                ] {
+                    if document.get(key).is_some() {
+                        return Err(format!(
+                            "{surface} kept {key} after a good refresh: {document}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    Ok(item)
+}
+
 /// Cold-agent recovery journey for a repository whose default branch is
 /// `trunk` (no main/master/origin): the failed refresh must name a route the
 /// MCP session can take, and that route must work. `ripr mcp` has no `--base`
@@ -6847,7 +7211,25 @@ fn failed_refresh_is_an_error_and_refresh_states_freshness_and_verify_route() ->
     }
     // #13273 removal control: deriving the retained hint from the request's
     // base again names `no-such-ref-for-the-audit` here and fails this check.
-    if failed["snapshot"] != good_snapshot {
+    // #17007: the retained summary is unchanged except for the additive
+    // stale marker that says it does not answer the failed request.
+    let mut failed_snapshot = failed["snapshot"].clone();
+    if failed_snapshot["stale"] != json!(true) {
+        return Err(format!(
+            "the retained snapshot must be marked stale: {failed}"
+        ));
+    }
+    if let Some(object) = failed_snapshot.as_object_mut() {
+        for key in [
+            "stale",
+            "freshness_state",
+            "retained_from",
+            "failed_request_base",
+        ] {
+            object.remove(key);
+        }
+    }
+    if failed_snapshot != good_snapshot {
         return Err(format!(
             "a failed attempt must never replace the retained snapshot object: {failed}"
         ));
@@ -6879,10 +7261,27 @@ fn failed_refresh_is_an_error_and_refresh_states_freshness_and_verify_route() ->
         .pointer("/result/structuredContent")
         .cloned()
         .ok_or("config_invalid refresh omitted structuredContent")?;
+    let mut invalid_snapshot = invalid["snapshot"].clone();
+    if let Some(object) = invalid_snapshot.as_object_mut() {
+        for key in [
+            "stale",
+            "freshness_state",
+            "retained_from",
+            "failed_request_base",
+        ] {
+            object.remove(key);
+        }
+    }
+    if invalid_snapshot != good_snapshot {
+        return Err(format!(
+            "a config_invalid attempt must never replace the retained snapshot object: {invalid}"
+        ));
+    }
     if invalid.pointer("/attempt/failure/code") != Some(&json!("config_invalid"))
         || invalid.get("requested_base") != Some(&json!("HEAD~1"))
         || invalid.pointer("/last_known_good/snapshot_id") != Some(&snapshot_id)
-        || invalid["snapshot"] != good_snapshot
+        || invalid["snapshot"]["stale"] != json!(true)
+        || invalid["snapshot"]["failed_request_base"] != json!("HEAD~1")
         || invalid.get("empty_scope_hint") != good.get("empty_scope_hint")
     {
         return Err(format!(
@@ -6898,6 +7297,8 @@ fn failed_refresh_is_an_error_and_refresh_states_freshness_and_verify_route() ->
         || recovered.pointer("/snapshot/outcome_kind") != Some(&json!("no_scope"))
         || recovered.get("empty_scope_hint") != good.get("empty_scope_hint")
         || recovered.get("requested_base").is_some()
+        || recovered.pointer("/snapshot/stale").is_some()
+        || recovered.pointer("/snapshot/retained_from").is_some()
     {
         return Err(format!(
             "the recovered default-base refresh must keep the original no-scope identity and hint: {recovered}"
@@ -8573,8 +8974,10 @@ fn prepare_repair_refuses_source_changed_after_the_snapshot() -> Result<(), Stri
             {
                 return Err(format!("stale first prepare must refuse: {stale}"));
             }
-            require_no_attempt(&mut session, "first-mint-after")?;
+            // The gap read refuses the changed bytes too (#17439), so the
+            // attempt link is re-read once the bytes are restored.
             std::fs::write(&path, &original).map_err(|error| error.to_string())?;
+            require_no_attempt(&mut session, "first-mint-after")?;
         }
         // Negative control: the unchanged tree still prepares.
         let control = session.call_tool(
@@ -8618,9 +9021,14 @@ fn prepare_repair_refuses_source_changed_after_the_snapshot() -> Result<(), Stri
             }
             None => std::fs::remove_file(&path).map_err(|error| error.to_string())?,
         }
+        // #17439: the evidence reads refuse the same drift, so an agent that
+        // edited a test and skipped the refresh is never served the old
+        // "missing discriminator" evidence as current.
         for (tool, call_id) in [
             ("ripr_get_repair_card", "card"),
             ("ripr_prepare_repair", "prepare"),
+            ("ripr_get_gap", "gap"),
+            ("ripr_get_top_limitation", "limitation"),
         ] {
             let reply = session.call_tool(
                 &format!("{label}-{call_id}"),
@@ -9594,5 +10002,271 @@ fn uncommitted_inline_target_refuses_every_surface_and_names_the_commit() -> Res
             "card refusal must name the commit step: {card_text}"
         ));
     }
+    Ok(())
+}
+
+/// A ready packet carries the route that closes its item: the card's test
+/// goal, the worktree re-check with the snapshot's base, and a close-out on
+/// the same canonical id. After that re-check the session attempt reads
+/// `superseded`, and its data routes to the gap read instead of only to a
+/// fresh prepare, so an agent that follows the packet reaches the moved gap.
+#[test]
+fn ready_packet_routes_the_test_edit_to_a_gap_close_out() -> Result<(), String> {
+    const REFRESH_TIMEOUT: Duration = Duration::from_mins(3);
+    const REPLY_TIMEOUT: Duration = Duration::from_mins(1);
+    let changed = ERRVAR_BASE.replace("Err(E::Empty)", "Err(E::TooLong)");
+    let root = install_inline_fixture("errvar-close-out", ERRVAR_BASE, &changed)?;
+    let _guard = FixtureGuard { root: root.clone() };
+    let mut session = SequentialStdio::spawn(&root)?;
+    session.call("discover", "server/discover", json!({}), REPLY_TIMEOUT)?;
+    let refresh = session.call_tool(
+        "refresh",
+        "ripr_refresh",
+        json!({ "base": "main" }),
+        REFRESH_TIMEOUT,
+    )?;
+    structured_tool_success(&refresh, "ripr_refresh")?;
+    let list = session.call_tool("list", "ripr_list_gaps", json!({}), REPLY_TIMEOUT)?;
+    let list = structured_tool_success(&list, "ripr_list_gaps")?;
+    let before = list
+        .pointer("/items")
+        .and_then(Value::as_array)
+        .and_then(|items| {
+            items.iter().find(|item| {
+                item.pointer("/canonical_id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| id.contains("err_e_toolong"))
+            })
+        })
+        .ok_or_else(|| format!("no err_e_toolong item: {list}"))?
+        .clone();
+    let canonical_id = before
+        .pointer("/canonical_id")
+        .and_then(Value::as_str)
+        .ok_or("item omitted canonical_id")?
+        .to_string();
+    let prepare = session.call_tool(
+        "prepare",
+        "ripr_prepare_repair",
+        json!({ "canonical_id": canonical_id }),
+        REPLY_TIMEOUT,
+    )?;
+    let packet = structured_prepare_document(&prepare, "ripr_prepare_repair")?;
+    if packet["repair_packet_ready"] != true {
+        return Err(format!("the fixture item must be ready: {packet}"));
+    }
+    let card = session.call_tool(
+        "card",
+        "ripr_get_repair_card",
+        json!({ "canonical_id": canonical_id }),
+        REPLY_TIMEOUT,
+    )?;
+    let card = card
+        .pointer("/result/structuredContent/card")
+        .ok_or_else(|| format!("card missing: {card}"))?
+        .clone();
+    let next = packet.pointer("/next").ok_or("ready packet omitted next")?;
+    let goal = next.pointer("/test_goal").ok_or("next omitted test_goal")?;
+    // The packet names the card's own goal, and a real one: the fixture's
+    // weak `is_err()` test is missing the variant discriminator.
+    let blocker = goal["missing_discriminator"].as_str().unwrap_or_default();
+    if next["kind"] != "edit_focused_test"
+        || card["exact_blocker"].as_str() != Some(blocker)
+        || !blocker.contains("TooLong")
+        || goal["suggested_assertion"] != card["assertion_goal_detail"]
+    {
+        return Err(format!(
+            "packet goal must be the card's: {goal} card {card}"
+        ));
+    }
+    if next.pointer("/after_editing_tests/mcp")
+        != Some(
+            &json!({ "tool": "ripr_refresh", "arguments": { "source": "worktree", "base": "main" } }),
+        )
+        || next.pointer("/close_out/mcp")
+            != Some(
+                &json!({ "tool": "ripr_get_gap", "arguments": { "canonical_id": canonical_id } }),
+            )
+    {
+        return Err(format!("next must name the re-check and close-out: {next}"));
+    }
+    // No stop condition may tell the agent to prepare again after its own
+    // re-check; the move away from the snapshot it names excludes the edit.
+    let stops = packet["stop_conditions"].to_string();
+    if !stops.contains("close_out") || stops.contains("and prepare a fresh transaction") {
+        return Err(format!("stop conditions contradict the close-out: {stops}"));
+    }
+    let attempt_id = packet
+        .pointer("/attempt/attempt_id")
+        .and_then(Value::as_str)
+        .ok_or("ready packet omitted attempt_id")?
+        .to_string();
+
+    // The agent's edit: pin the changed variant.
+    let edited = changed.replace(
+        "    #[test]\n    fn ok_len()",
+        "    #[test]\n    fn empty_is_too_long() { assert_eq!(check(\"\"), Err(E::TooLong)); }\n    #[test]\n    fn ok_len()",
+    );
+    if edited == changed {
+        return Err("the fixture edit did not apply".to_string());
+    }
+    std::fs::write(root.join("src/lib.rs"), edited).map_err(|error| error.to_string())?;
+    let recheck = session.call_tool(
+        "recheck",
+        "ripr_refresh",
+        next.pointer("/after_editing_tests/mcp/arguments")
+            .cloned()
+            .unwrap_or(Value::Null),
+        REFRESH_TIMEOUT,
+    )?;
+    structured_tool_success(&recheck, "ripr_refresh worktree")?;
+    let attempt = session.call_tool(
+        "attempt",
+        "ripr_get_repair_attempt",
+        json!({ "attempt_id": attempt_id }),
+        REPLY_TIMEOUT,
+    )?;
+    let receipt = session.call_tool(
+        "receipt",
+        "ripr_get_receipt_status",
+        json!({ "receipt_id": attempt_id }),
+        REPLY_TIMEOUT,
+    )?;
+    // Both reads of the superseded session attempt route to the close-out,
+    // in data and in the recovery text a text-only host reads.
+    let close_out =
+        json!({ "tool": "ripr_get_gap", "arguments": { "canonical_id": canonical_id } });
+    for (label, reply) in [("attempt", &attempt), ("receipt", &receipt)] {
+        let failure = reply
+            .pointer("/result/structuredContent/failure")
+            .ok_or_else(|| format!("the session {label} must read superseded: {reply}"))?;
+        let recovery = failure["recovery"].as_str().unwrap_or_default();
+        if failure["code"] != "superseded"
+            || failure.pointer("/data/next/close_out") != Some(&close_out)
+            || !recovery.contains("ripr_get_gap")
+            || recovery.contains("and prepare a fresh transaction")
+        {
+            return Err(format!(
+                "superseded {label} must route to the close-out: {reply}"
+            ));
+        }
+    }
+    let gap = session.call_tool(
+        "gap",
+        "ripr_get_gap",
+        next.pointer("/close_out/mcp/arguments")
+            .cloned()
+            .unwrap_or(Value::Null),
+        REPLY_TIMEOUT,
+    )?;
+    let gap = structured_tool_success(&gap, "ripr_get_gap close-out")?;
+    let class_before = before.pointer("/class").cloned().unwrap_or(Value::Null);
+    let class_after = gap.pointer("/item/class").cloned().unwrap_or(Value::Null);
+    if class_after != json!("exposed") || class_before == class_after {
+        return Err(format!(
+            "the close-out must show the moved gap: before {class_before} after {gap}"
+        ));
+    }
+    Ok(())
+}
+
+/// #10760: the whole-row Vitest boundary that fails in the native control
+/// must yield the same producer decision in the digest, JSON and MCP.
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn vitest_for_projects_the_boundary_through_check_and_mcp() -> Result<(), String> {
+    let dir = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let root = dir.path();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/vitest_for_boundary");
+    for path in [
+        "src/tier.ts",
+        "tests/tier.test.ts",
+        "package.json",
+        "ripr.toml",
+    ] {
+        let dest = root.join(path);
+        std::fs::create_dir_all(dest.parent().ok_or("missing fixture parent")?)
+            .and_then(|()| std::fs::copy(fixture.join(path), &dest))
+            .map_err(|error| format!("install {path}: {error}"))?;
+    }
+    fixture_git_ok(root, &["init", "-q", "-b", "main"])?;
+    commit_fixture(root, "Vitest boundary before the owner edit")?;
+    let patch = fixture.join("change.patch");
+    fixture_git_ok(
+        root,
+        &["apply", patch.to_str().ok_or("non-UTF-8 fixture path")?],
+    )?;
+
+    let render = |format| -> Result<String, String> {
+        let output = worktree_ripr()
+            .args([
+                "check",
+                "--worktree",
+                "--base",
+                "HEAD",
+                "--format",
+                format,
+                "--root",
+            ])
+            .arg(root)
+            .output()
+            .map_err(|error| error.to_string())?;
+        if !output.status.success() {
+            return Err(String::from_utf8_lossy(&output.stderr).into_owned());
+        }
+        String::from_utf8(output.stdout).map_err(|error| error.to_string())
+    };
+    let human = render("human")?;
+    assert!(human.contains("Static exposure: exposed"), "{human}");
+    assert!(
+        human.contains("Related test: tests/tier.test.ts:4 tier %i"),
+        "{human}"
+    );
+    let json: Value = serde_json::from_str(&render("json")?).map_err(|error| error.to_string())?;
+    let [finding] = json["findings"].as_array().ok_or("no findings")?.as_slice() else {
+        return Err(format!("expected one changed owner in {json}"));
+    };
+    assert_eq!(finding["classification"], "exposed");
+    assert_eq!(finding["probe"]["owner"], "typescript:src/tier.ts::tier");
+    assert_eq!(finding["probe"]["line"], 2);
+    assert_eq!(finding["related_tests"][0]["oracle_kind"], "exact_value");
+    assert_eq!(
+        finding["related_tests"][0]["relation_reason"],
+        "direct_owner_call"
+    );
+
+    let timeout = Duration::from_secs(90);
+    let mut session = SequentialStdio::spawn(root)?;
+    let mut read = |id, tool, args| {
+        let reply = session.call_tool(id, tool, args, timeout)?;
+        structured_tool_success(&reply, tool)
+    };
+    read(
+        "refresh",
+        "ripr_refresh",
+        json!({"source":"worktree","base":"HEAD"}),
+    )?;
+    let list = read("list", "ripr_list_gaps", json!({}))?;
+    let detail = read(
+        "detail",
+        "ripr_get_gap",
+        json!({"canonical_id": finding["id"]}),
+    )?;
+    let item = &detail["item"];
+    assert_eq!(list["snapshot_id"], detail["snapshot_id"]);
+    assert_eq!(list["items"][0]["canonical_id"], finding["id"]);
+    assert_eq!(list["items"][0]["class"], finding["classification"]);
+    assert_eq!(item["finding_id"], finding["id"]);
+    assert_eq!(item["class"], finding["classification"]);
+    assert_eq!(item["location"]["file"], finding["probe"]["file"]);
+    assert_eq!(item["location"]["line"], finding["probe"]["line"]);
+    assert_eq!(item["related_tests_total"], 1);
+    for key in ["name", "file", "line", "relation_reason", "oracle_kind"] {
+        assert_eq!(
+            item["related_tests"][0][key], finding["related_tests"][0][key],
+            "{key}"
+        );
+    }
+    assert_eq!(item["readiness"]["repair_packet_ready"], false);
     Ok(())
 }

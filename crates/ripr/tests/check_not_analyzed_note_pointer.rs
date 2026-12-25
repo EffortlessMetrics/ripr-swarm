@@ -144,6 +144,35 @@ fn rust_switched_off_prints_its_recovery_instead_of_a_pointer() -> Result<(), St
     require_no_dangling_pointer(&screen)
 }
 
+/// A `ripr.toml` written only to tune another setting has no language list,
+/// so the Python this root detects stays enabled: adding the file must not
+/// silently narrow what `ripr check` analyzed with no file. The explicit
+/// Rust-only list is the alternate that still switches Python off.
+#[test]
+fn a_config_without_a_language_list_keeps_detected_python() -> Result<(), String> {
+    let repo = Repo::create()?;
+    repo.write(
+        "ripr.toml",
+        "[severity.findings]\nweakly_exposed = \"note\"\n",
+    )?;
+    repo.write("over.py", NEW_PYTHON)?;
+    let screen = repo.check_change()?;
+    require(&screen, "Changed file(s) by language: python = 1\n", true)?;
+    require(&screen, "1 changed behavior checked", true)?;
+    require(&screen, "  Not analyzed: ", false)?;
+    require(&screen, PYTHON_NOTE, false)?;
+
+    let explicit = Repo::create()?;
+    explicit.write(
+        "ripr.toml",
+        "[severity.findings]\nweakly_exposed = \"note\"\n\n[languages]\nenabled = [\"rust\"]\n",
+    )?;
+    explicit.write("over.py", NEW_PYTHON)?;
+    let screen = explicit.check_change()?;
+    require(&screen, "0 changed behaviors checked", true)?;
+    require(&screen, PYTHON_NOTE, true)
+}
+
 #[test]
 fn a_preview_language_keeps_the_pointer_and_its_note() -> Result<(), String> {
     let repo = Repo::create()?;
@@ -447,11 +476,11 @@ fn check_table_edit(before: &str, hint: &str, key: &str, prepend: bool) -> Resul
     let repo = Repo::create()?;
     repo.git(&["rm", "-q", "over.py"])?;
     repo.write("ripr.toml", before)?;
-    std::fs::create_dir_all(repo.0.join("scripts/nested")).map_err(|e| e.to_string())?;
-    repo.write("scripts/nested/tool.ts", OLD_TS)?;
+    std::fs::create_dir_all(repo.0.join("tools/nested")).map_err(|e| e.to_string())?;
+    repo.write("tools/nested/tool.ts", OLD_TS)?;
     repo.git(&["add", "-A"])?;
     repo.git(&["commit", "-q", "--no-gpg-sign", "-m", "base"])?;
-    repo.write("scripts/nested/tool.ts", NEW_TS)?;
+    repo.write("tools/nested/tool.ts", NEW_TS)?;
     let screen = repo.check_change()?;
     let (_, block) = screen
         .split_once(hint)
@@ -464,7 +493,7 @@ fn check_table_edit(before: &str, hint: &str, key: &str, prepend: bool) -> Resul
     };
     repo.write("ripr.toml", &edited)?;
     let after = validate_and_check(&repo)?;
-    require(&after, "File: scripts/nested/tool.ts:1", true)?;
+    require(&after, "File: tools/nested/tool.ts:1", true)?;
     require(&after, "Language: typescript", true)
 }
 

@@ -201,17 +201,21 @@ export function finalizeHostRun(input: {
   artifactRoot: string;
   userDataDir: string;
   error?: unknown;
+  /** Use bounded text on stderr for downloads. Inspecting the original object
+   * can print credentials and all nested connection errors. */
+  downloadFailure?: string;
   /** Set immediately before launching the isolated real-matrix host. */
   matrix?: { userDataDir: string; receiptPath: string };
 }): { exitCode: number; retention: RetainHostDiagnosticsResult } {
+  const error = input.error === undefined ? input.downloadFailure : input.error;
   let retention: RetainHostDiagnosticsResult;
   try {
     retention = retainHostDiagnostics({
       artifactRoot: input.artifactRoot,
       userDataDir: input.userDataDir,
       matrix: input.matrix,
-      failed: input.error !== undefined,
-      error: input.error
+      failed: error !== undefined,
+      error
     });
   } catch (retainErr) {
     console.error('Failed to retain VS Code test host diagnostics:', retainErr);
@@ -223,8 +227,8 @@ export function finalizeHostRun(input: {
       copiedFiles: []
     };
   }
-  if (input.error !== undefined) {
-    console.error('Failed to run tests:', input.error);
+  if (error !== undefined) {
+    console.error('Failed to run tests:', input.downloadFailure ?? error);
     return { exitCode: 1, retention };
   }
   return { exitCode: 0, retention };
