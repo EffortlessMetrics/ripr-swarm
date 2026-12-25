@@ -11838,13 +11838,7 @@ pub(crate) fn repo_exposure_latency_report_impl() -> Result<(), String> {
     // `RIPR_REPO_EXPOSURE_LATENCY_BINARY` names an already built `ripr` (for
     // example to run the report against a small fixture root); otherwise the
     // workspace debug binary is built and used.
-    let binary = match std::env::var_os("RIPR_REPO_EXPOSURE_LATENCY_BINARY") {
-        Some(path) => PathBuf::from(path),
-        None => {
-            run("cargo", &["build", "-p", "ripr"])?;
-            ripr_debug_binary()
-        }
-    };
+    let binary = prepare_report_binary(std::env::var_os("RIPR_REPO_EXPOSURE_LATENCY_BINARY"))?;
     write_repo_exposure_latency_report(
         &binary,
         timeout_ms,
@@ -11938,6 +11932,32 @@ fn repo_exposure_latency_timeout_ms() -> u64 {
         .and_then(|value| value.parse::<u64>().ok())
         .filter(|value| *value > 0)
         .unwrap_or(REPO_EXPOSURE_LATENCY_DEFAULT_TIMEOUT_MS)
+}
+
+fn prepare_report_binary(selected: Option<std::ffi::OsString>) -> Result<PathBuf, String> {
+    #[cfg(test)]
+    if let Some(binary) = test_binary::packed_ripr_binary()? {
+        return Ok(binary.into());
+    }
+    if let Some(path) = selected {
+        return Ok(path.into());
+    }
+    run("cargo", &["build", "-p", "ripr"])?;
+    Ok(ripr_debug_binary())
+}
+
+fn run_report_ripr(args: &[String]) -> Result<String, String> {
+    #[cfg(test)]
+    if let Some(binary) = test_binary::packed_ripr_binary()? {
+        let (cargo, cli) = args.split_at_checked(5).ok_or("missing report command")?;
+        if cargo != ["run", "-p", "ripr", "--quiet", "--"]
+            && cargo != ["run", "--quiet", "-p", "ripr", "--"]
+        {
+            return Err("unexpected report command".into());
+        }
+        return run_output_owned(&binary, cli);
+    }
+    run_output_owned("cargo", args)
 }
 
 fn ripr_debug_binary() -> PathBuf {
@@ -13057,7 +13077,7 @@ fn latency_markdown_cell(value: &str) -> String {
 pub(crate) fn agent_seam_packets_report_impl(root: Option<&String>) -> Result<(), String> {
     let root = root.map_or(".", String::as_str);
     let json_args = repo_seam_inventory_command_args_for_root("agent-seam-packets-json", root);
-    let json_output = run_output_owned("cargo", &json_args)?;
+    let json_output = run_report_ripr(&json_args)?;
     write_report("agent-seam-packets.json", &json_output)
 }
 

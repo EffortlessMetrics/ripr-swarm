@@ -1,5 +1,6 @@
 use super::super::{
     PACKET_COMMON_COMMAND, PACKET_COMMON_SUBJECTS, PACKET_NATIVE_COMMAND, PACKET_NATIVE_SUBJECTS,
+    selector_package,
 };
 use super::prepared::is_probe;
 use super::*;
@@ -67,15 +68,13 @@ fn windows_prefixes_are_rooted_before_inspection() -> Result<(), String> {
     Ok(())
 }
 
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
 #[cfg(unix)]
 #[test]
-fn fifo_without_writer_is_refused_before_open() -> Result<(), String> {
-    if std::env::var("RIPR_NATIVE_FIFO_GUARD_CHILD")
-        .ok()
-        .as_deref()
-        == Some("1")
-    {
-        let name = std::env::var("RIPR_NATIVE_FIFO_GUARD_PATH").map_err(|e| e.to_string())?;
+fn fifo_without_writer_is_refused_before_open() -> TestResult {
+    if std::env::var("RIPR_NATIVE_FIFO_GUARD_CHILD").as_deref() == Ok("1") {
+        let name = std::env::var("RIPR_NATIVE_FIFO_GUARD_PATH")?;
         let error = read_input(Path::new(&name))
             .err()
             .ok_or("FIFO was accepted")?;
@@ -83,19 +82,13 @@ fn fifo_without_writer_is_refused_before_open() -> Result<(), String> {
         println!("native FIFO refused before open");
         return Ok(());
     }
-    let root = crate::tests::temp_dir("ripr-native-fifo");
-    let root = fs::canonicalize(&root).map_err(|e| e.to_string())?;
+    let root = fs::canonicalize(crate::tests::temp_dir("ripr-native-fifo"))?;
     let fifo = root.join("receipt");
     let name = fifo.to_str().ok_or("non-UTF-8 FIFO path")?;
     bounded_probe("mkfifo", &[name], Duration::from_secs(2))?;
     use std::os::unix::fs::FileTypeExt;
-    assert!(
-        fs::symlink_metadata(&fifo)
-            .map_err(|e| e.to_string())?
-            .file_type()
-            .is_fifo()
-    );
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    assert!(fs::symlink_metadata(&fifo)?.file_type().is_fifo());
+    let exe = std::env::current_exe()?;
     let args = [
         "--exact".to_string(),
         "policy::file_policy::native_receipt::tests::fifo_without_writer_is_refused_before_open"
@@ -124,105 +117,94 @@ fn fifo_without_writer_is_refused_before_open() -> Result<(), String> {
     );
     assert!(String::from_utf8_lossy(&output.stdout).contains("native FIFO refused before open"));
     let regular = root.join("regular");
-    fs::write(&regular, "ok").map_err(|e| e.to_string())?;
+    fs::write(&regular, "ok")?;
     assert_eq!(read_input(&regular)?, b"ok");
     let link = root.join("link");
-    std::os::unix::fs::symlink(&regular, &link).map_err(|e| e.to_string())?;
+    std::os::unix::fs::symlink(&regular, &link)?;
     let error = read_input(&link).err().ok_or("symlink input accepted")?;
     assert!(error.contains("symlink"), "{error}");
-    fs::remove_file(&link).map_err(|e| e.to_string())?;
-    fs::remove_file(&regular).map_err(|e| e.to_string())?;
-    fs::remove_file(&fifo).map_err(|e| e.to_string())?;
-    fs::remove_dir(&root).map_err(|e| e.to_string())?;
+    fs::remove_file(&link)?;
+    fs::remove_file(&regular)?;
+    fs::remove_file(&fifo)?;
+    fs::remove_dir(&root)?;
     Ok(())
 }
 
 #[cfg(unix)]
 #[test]
-fn symlink_output_parent_preserves_unrelated_sentinel() -> Result<(), String> {
-    let root = crate::tests::temp_dir("native-output-parent");
-    let root = fs::canonicalize(&root).map_err(|e| e.to_string())?;
+fn symlink_output_parent_preserves_unrelated_sentinel() -> TestResult {
+    let root = fs::canonicalize(crate::tests::temp_dir("native-output-parent"))?;
     let outside = root.join("outside");
-    fs::create_dir(&outside).map_err(|e| e.to_string())?;
+    fs::create_dir(&outside)?;
     let sentinel = outside.join(RECEIPT_NAME);
-    fs::write(&sentinel, "do not replace").map_err(|e| e.to_string())?;
+    fs::write(&sentinel, "do not replace")?;
     let link = root.join("output-link");
-    std::os::unix::fs::symlink(&outside, &link).map_err(|e| e.to_string())?;
+    std::os::unix::fs::symlink(&outside, &link)?;
     let output = link.join(RECEIPT_NAME);
     let error = prepare_output(&output)
         .err()
         .ok_or("symlink parent accepted")?;
     assert!(error.contains("symlink"), "{error}");
-    let error = publish_receipt_with(&output, b"new", |file, bytes| file.write_all(bytes))
+    let error = publish_receipt_with(&output, b"new", Write::write_all)
         .err()
         .ok_or("symlink parent published")?;
     assert!(error.contains("symlink"), "{error}");
-    assert_eq!(
-        fs::read_to_string(&sentinel).map_err(|e| e.to_string())?,
-        "do not replace"
-    );
+    assert_eq!(fs::read_to_string(&sentinel)?, "do not replace");
     let missing_output = root.join("new/deep").join(RECEIPT_NAME);
     prepare_output(&missing_output)?;
-    publish_receipt_with(&missing_output, b"new", |file, bytes| file.write_all(bytes))?;
-    assert_eq!(
-        fs::read(&missing_output).map_err(|e| e.to_string())?,
-        b"new"
-    );
-    fs::remove_dir_all(&root).map_err(|e| e.to_string())?;
+    publish_receipt_with(&missing_output, b"new", Write::write_all)?;
+    assert_eq!(fs::read(&missing_output)?, b"new");
+    fs::remove_dir_all(&root)?;
     Ok(())
 }
 
 #[test]
-fn overlapping_publications_keep_distinct_temporary_files() -> Result<(), String> {
-    let root = crate::tests::temp_dir("native-overlapping-publication");
-    let root = fs::canonicalize(&root).map_err(|e| e.to_string())?;
-    let first = root.join(RECEIPT_NAME);
-    let second = root.join("other-receipt.json");
-    publish_receipt_with(&first, b"first", |file, bytes| {
-        // The outer temporary file is still open when the inner publication
-        // starts. A PID-only name deterministically refuses here.
-        publish_receipt_with(&second, b"second", |inner, body| inner.write_all(body))
-            .map_err(std::io::Error::other)?;
-        file.write_all(bytes)
-    })?;
-    assert_eq!(fs::read(&first).map_err(|e| e.to_string())?, b"first");
-    assert_eq!(fs::read(&second).map_err(|e| e.to_string())?, b"second");
-    assert_eq!(fs::read_dir(&root).map_err(|e| e.to_string())?.count(), 2);
-    fs::remove_file(&first).map_err(|e| e.to_string())?;
-    fs::remove_file(&second).map_err(|e| e.to_string())?;
-    fs::remove_dir(&root).map_err(|e| e.to_string())?;
-    Ok(())
+fn overlapping_publications_keep_distinct_temporary_files() -> TestResult {
+    overlap("native-overlapping-publication", false)
 }
 
 #[test]
-fn overlapping_write_failure_cleans_only_its_owned_temporary() -> Result<(), String> {
-    let root = crate::tests::temp_dir("native-overlapping-failure");
-    let root = fs::canonicalize(&root).map_err(|e| e.to_string())?;
+fn overlapping_write_failure_cleans_only_its_owned_temporary() -> TestResult {
+    overlap("native-overlapping-failure", true)
+}
+
+fn overlap(label: &str, fail: bool) -> TestResult {
+    let root = fs::canonicalize(crate::tests::temp_dir(label))?;
     let first = root.join(RECEIPT_NAME);
     let second = root.join("other-receipt.json");
-    let error = publish_receipt_with(&first, b"first", |file, bytes| {
-        publish_receipt_with(&second, b"second", |inner, body| inner.write_all(body))
+    // Publish while the first temporary is open to detect a PID-only name.
+    let result = publish_receipt_with(&first, b"first", |file, bytes| {
+        publish_receipt_with(&second, b"second", Write::write_all)
             .map_err(std::io::Error::other)?;
         file.write_all(bytes)?;
-        Err(std::io::Error::other("injected outer write failure"))
-    })
-    .err()
-    .ok_or("failed outer write was accepted")?;
-    assert!(error.contains("injected outer write failure"), "{error}");
-    assert!(!first.exists());
-    assert_eq!(fs::read(&second).map_err(|e| e.to_string())?, b"second");
-    assert_eq!(fs::read_dir(&root).map_err(|e| e.to_string())?.count(), 1);
-    fs::remove_file(&second).map_err(|e| e.to_string())?;
-    fs::remove_dir(&root).map_err(|e| e.to_string())?;
+        if fail {
+            return Err(std::io::Error::other("injected outer write failure"));
+        }
+        Ok(())
+    });
+    if fail {
+        let error = result.err().ok_or("failed outer write was accepted")?;
+        assert!(error.contains("injected outer write failure"), "{error}");
+        assert!(!first.exists());
+    } else {
+        result?;
+        assert_eq!(fs::read(&first)?, b"first");
+    }
+    assert_eq!(fs::read(&second)?, b"second");
+    assert_eq!(fs::read_dir(&root)?.count(), if fail { 1 } else { 2 });
+    if !fail {
+        fs::remove_file(&first)?;
+    }
+    fs::remove_file(&second)?;
+    fs::remove_dir(&root)?;
     Ok(())
 }
 
 #[test]
-fn encoded_receipt_is_bounded_before_the_writer_runs() -> Result<(), String> {
-    let root = crate::tests::temp_dir("ripr-native-size");
-    let root = fs::canonicalize(root).map_err(|e| e.to_string())?;
+fn encoded_receipt_is_bounded_before_the_writer_runs() -> TestResult {
+    let root = fs::canonicalize(crate::tests::temp_dir("ripr-native-size"))?;
     let output = root.join(RECEIPT_NAME);
-    let limit = usize::try_from(INPUT_LIMIT).map_err(|e| e.to_string())?;
+    let limit = usize::try_from(INPUT_LIMIT)?;
     let mut encoded = vec![b' '; limit + 1];
     encoded[..2].copy_from_slice(b"{}");
     encoded[limit] = b'\n';
@@ -237,21 +219,20 @@ fn encoded_receipt_is_bounded_before_the_writer_runs() -> Result<(), String> {
     );
     let error = rejected.err().ok_or("oversized inventory accepted")?;
     assert!(error.contains("exceeds input budget"), "{error}");
-    assert_eq!(fs::read_dir(&root).map_err(|e| e.to_string())?.count(), 0);
+    assert_eq!(fs::read_dir(&root)?.count(), 0);
     publish_receipt_with(&output, &encoded[..limit], |file, bytes| {
         assert_eq!(bytes.len(), limit);
         file.write_all(b"boundary admitted")
     })?;
     assert_eq!(read_input(&output)?, b"boundary admitted");
-    fs::remove_file(&output).map_err(|e| e.to_string())?;
-    fs::remove_dir(&root).map_err(|e| e.to_string())?;
+    fs::remove_file(&output)?;
+    fs::remove_dir(&root)?;
     Ok(())
 }
 
 #[test]
-fn partial_write_failure_never_publishes_receipt() -> Result<(), String> {
-    let root = crate::tests::temp_dir("ripr-native-atomic");
-    let root = fs::canonicalize(&root).map_err(|e| e.to_string())?;
+fn partial_write_failure_never_publishes_receipt() -> TestResult {
+    let root = fs::canonicalize(crate::tests::temp_dir("ripr-native-atomic"))?;
     let output = root.join(RECEIPT_NAME);
     let result = publish_receipt_with(&output, b"complete", |file, _| {
         file.write_all(b"partial")?;
@@ -260,11 +241,11 @@ fn partial_write_failure_never_publishes_receipt() -> Result<(), String> {
     let error = result.err().ok_or("partial write accepted")?;
     assert!(error.contains("injected write failure"), "{error}");
     assert!(!output.exists());
-    assert_eq!(fs::read_dir(&root).map_err(|e| e.to_string())?.count(), 0);
-    publish_receipt_with(&output, b"complete", |file, bytes| file.write_all(bytes))?;
-    assert_eq!(fs::read(&output).map_err(|e| e.to_string())?, b"complete");
-    fs::remove_file(&output).map_err(|e| e.to_string())?;
-    fs::remove_dir(&root).map_err(|e| e.to_string())?;
+    assert_eq!(fs::read_dir(&root)?.count(), 0);
+    publish_receipt_with(&output, b"complete", Write::write_all)?;
+    assert_eq!(fs::read(&output)?, b"complete");
+    fs::remove_file(&output)?;
+    fs::remove_dir(&root)?;
     Ok(())
 }
 
@@ -277,29 +258,15 @@ fn selector(line: usize, command: &str, host: Option<FilePolicyHost>) -> FilePol
 }
 
 fn ledger() -> Vec<FilePolicyTestCommand> {
+    use FilePolicyHost::{Linux, Unix, Windows};
+    let consumer = "cargo test -p ripr --test npm_consumer";
     vec![
         selector(1, PACKET_COMMON_COMMAND, None),
-        selector(2, PACKET_NATIVE_COMMAND, Some(FilePolicyHost::Unix)),
-        selector(
-            3,
-            "cargo test -p xtask --example example",
-            Some(FilePolicyHost::Linux),
-        ),
-        selector(
-            4,
-            "cargo test -p ripr --test skipped",
-            Some(FilePolicyHost::Windows),
-        ),
-        selector(
-            5,
-            "cargo test -p ripr --test npm_consumer",
-            Some(FilePolicyHost::Unix),
-        ),
-        selector(
-            6,
-            "cargo test -p ripr --test npm_consumer",
-            Some(FilePolicyHost::Unix),
-        ),
+        selector(2, PACKET_NATIVE_COMMAND, Some(Unix)),
+        selector(3, "cargo test -p xtask --example example", Some(Linux)),
+        selector(4, "cargo test -p ripr --test skipped", Some(Windows)),
+        selector(5, consumer, Some(Unix)),
+        selector(6, consumer, Some(Unix)),
         selector(7, "cargo test -p ripr --doc", None),
     ]
 }
@@ -338,10 +305,7 @@ fn current_linux_ledger_is_exhaustive_and_disjoint() -> Result<(), String> {
     assert_eq!(split.gate.len() + split.ripr.len(), commands.len());
     let mut targets = BTreeSet::new();
     for selector in &split.ripr {
-        assert_eq!(
-            super::super::selector_package(&selector.command),
-            Some("ripr")
-        );
+        assert_eq!(selector_package(&selector.command), Some("ripr"));
         let argv = super::super::covered_by_listing_args(LEDGER, selector)?;
         targets.insert(ripr_target(&argv).ok_or("unhandled RIPR target")?);
     }
@@ -364,17 +328,21 @@ fn current_linux_ledger_is_exhaustive_and_disjoint() -> Result<(), String> {
             "missing {target}"
         );
     }
+    for package in ["repo-policy", "xtask"] {
+        assert!(
+            split
+                .gate
+                .iter()
+                .any(|s| selector_package(&s.command) == Some(package))
+        );
+    }
     assert!(
         split
             .gate
             .iter()
-            .any(|s| s.command.contains("-p repo-policy "))
+            .all(|s| selector_package(&s.command) != Some("ripr")
+                || s.host.is_some_and(|h| !h.applies_to(FilePolicyHost::Linux)))
     );
-    assert!(split.gate.iter().any(|s| s.command.contains("-p xtask ")));
-    assert!(split.gate.iter().all(
-        |s| super::super::selector_package(&s.command) != Some("ripr")
-            || s.host.is_some_and(|h| !h.applies_to(FilePolicyHost::Linux))
-    ));
     Ok(())
 }
 
@@ -423,37 +391,29 @@ fn every_declaration_has_one_exact_host_and_native_subject() -> Result<(), Strin
         let observed = listed(selectors);
         let complete = rows(side, selectors, &observed)?;
         assert_eq!(complete.len(), selectors.len());
+        let mutations: [fn(&mut TestCoverageObservation); 8] = [
+            |row| row.selector.command.push_str(" neighbor"),
+            |row| row.host = FilePolicyHost::Macos,
+            |row| row.selected = Some(vec![]),
+            |row| row.selected = Some(vec!["duplicate".into(), "duplicate".into()]),
+            |row| row.selected = Some(vec![String::new()]),
+            |row| row.package_unreached = true,
+            |row| row.resolved_in_source = true,
+            |row| row.listing = row.listing.is_none().then(String::new),
+        ];
         for i in 0..selectors.len() {
             let mut partial = listed(selectors);
             partial.remove(i);
             refused(rows(side, selectors, &partial));
-            let mut changed = listed(selectors);
-            changed[i].selector.command.push_str(" neighbor");
-            refused(rows(side, selectors, &changed));
-            let mut foreign = listed(selectors);
-            foreign[i].host = FilePolicyHost::Macos;
-            refused(rows(side, selectors, &foreign));
-            for selected in [
-                Some(vec![]),
-                Some(vec!["duplicate".into(), "duplicate".into()]),
-                Some(vec![String::new()]),
-            ] {
-                let mut wrong = listed(selectors);
-                wrong[i].selected = selected;
-                refused(rows(side, selectors, &wrong));
+            for change in mutations {
+                let mut bad = listed(selectors);
+                change(&mut bad[i]);
+                refused(rows(side, selectors, &bad));
             }
         }
-        let mutations: [fn(&mut TestCoverageObservation); 4] = [
-            |row| row.listing = None,
-            |row| row.selected = Some(vec!["similar_case".into()]),
-            |row| row.package_unreached = true,
-            |row| row.resolved_in_source = true,
-        ];
-        for change in mutations {
-            let mut bad = listed(selectors);
-            change(&mut bad[0]);
-            refused(rows(side, selectors, &bad));
-        }
+        let mut neighbor = listed(selectors);
+        neighbor[0].selected = Some(vec!["similar_case".into()]);
+        refused(rows(side, selectors, &neighbor));
     }
     commands.push(commands[2].clone());
     refused(partition(&commands));
