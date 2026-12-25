@@ -156,6 +156,11 @@ pub(crate) struct CallIdentityMemos {
     /// assertion), and each ask read and walked the whole test file.
     pub(in crate::analysis) test_file_root_bindings:
         crate::analysis::sync_memo::SyncMemo<BTreeMap<(PathBuf, String), TestFileRootBinding>>,
+    /// #20645: where production code constructs each enum variant asked about,
+    /// by variant name. Only a guard whose error a test pins exactly asks.
+    pub(in crate::analysis) error_variant_sites: crate::analysis::sync_memo::SyncMemo<
+        BTreeMap<String, std::sync::Arc<crate::analysis::test_grip_evidence::VariantSites>>,
+    >,
     pub(super) bound_integer_names_by_file:
         crate::analysis::sync_memo::SyncMemo<BTreeMap<PathBuf, Vec<&'static str>>>,
     /// #13577: [`super::owner_uses_rebound_integer_name`] per owner, keyed by

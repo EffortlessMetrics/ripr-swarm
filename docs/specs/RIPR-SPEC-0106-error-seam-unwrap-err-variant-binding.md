@@ -14,6 +14,7 @@ Linked issues:
 - #18691 (shared enum qualifier observes no family, Part B)
 - #6904 (ReturnExpr enclosure: skip closure / async / nested-fn returns)
 - #18664 (`Err(..)` payload shape independent of the error type's name)
+- #20645 (exact error pin on the guard that returns it, Part H)
 
 Linked PRs:
 
@@ -424,6 +425,32 @@ missing-discriminator fact (as Part D). The guarded `match` form and repo mode
 (which reads only the current source and has no old text) are unchanged. The same line's `return_value` finding reads the same pin under the same
 conditions, so the swap reads `exposed` on every finding of the line, as a
 pin of the new variant does (#20036).
+
+### Part H — a guard that returns the pinned error (#20645)
+
+In repo mode a `predicate_boundary` seam accepts value assertions only, so an
+exact error pin never graded one. A guard whose arm only returns an error
+(`if grams > 30_000 { return Err(QuoteError::TooHeavy); }`) could then not be
+closed by the boundary test the repair asks for. An `ExactErrorVariant`
+assertion now discriminates such a seam, and shows that the change reaches the
+returned value, when all of these hold:
+
+- the changed comparison is the whole condition of exactly one `if` in the
+  owner, outside any loop, closure or `async` block;
+- one arm of that `if` only returns `Err(Type::Variant ..)` or `Err` of a plain
+  string literal, by `return` or as the owner's tail;
+- the assertion names that variant with the same string payload, or that
+  message, and offers no alternative (`Err(E::V) | Ok(_)`);
+- the owner cannot return the same error without the guard: every other exit is
+  a written-out `Ok(..)` or an `Err` of another variant or message, with no `?`
+  and no macro; or the variant is declared once in the workspace, the guard is
+  its only construction outside test code, and the owner is not re-entered.
+
+FAIL-CLOSED rule: a constant or a constructor function in place of the variant,
+a macro that names it, a renamed import, a `#[from]` or other generating
+attribute on it, or a production file that does not parse refuses the pin. The
+seam's kind rule is unchanged, and the asserted call must still use the boundary
+input (the same-test pairing). Diff mode is unchanged.
 
 ## Non-Goals
 
