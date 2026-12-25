@@ -145,6 +145,11 @@ also reads required results from earlier groups. A confirmed stale ref or
 failed predecessor stops admission before formatting or allocating Rust,
 documentation or extension jobs. Admission refuses a checkout that remains
 shallow after fetching history, even when the download reports success.
+A single eight-minute deadline starts before the initial checkout. Resolution
+shares the remaining seconds across history, pull refs, retries and API calls
+for every constituent. An invalid or exhausted deadline fails admission. The
+ten-minute job keeps about two minutes for the remaining checks. The timer
+does not apply to the separate product jobs or to ordinary PR requests.
 
 Hosted gate and shard jobs recheck their own exact native queue ref before
 their next expensive phase (#16731). The shared `queue-group-current` action

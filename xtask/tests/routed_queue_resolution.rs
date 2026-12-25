@@ -294,6 +294,15 @@ esac
         ))
         .collect::<Vec<_>>();
     let head_ref = format!("refs/heads/gh-readonly-queue/main/pr-{PR}-{}", run.ref_sha);
+    let timer = Command::new("python3")
+        .args([
+            "-I",
+            "-c",
+            "import time; print(int(time.monotonic()) + 480)",
+        ])
+        .output()
+        .map_err(|e| e.to_string())?;
+    let deadline = String::from_utf8_lossy(&timer.stdout).trim().to_owned();
     let output = Command::new("bash")
         .arg("-e")
         .arg(&script)
@@ -309,6 +318,7 @@ esac
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GH_TOKEN", "fixture")
         .env("EVENT_NAME", "merge_group")
+        .env("QUEUE_RESOLUTION_DEADLINE", &deadline)
         .env("REPOSITORY", REPOSITORY)
         .env("PR_NUMBER", "")
         .env("PR_HEAD_SHA", "")
@@ -462,6 +472,7 @@ git() {
   fi
   command git "$@"
 }
+export -f git
 "#;
     let outcome = run_resolve(&world, &format!("{stub}\n{shell}"), &run)?;
     assert_refused(&outcome, "queue history remains shallow");
