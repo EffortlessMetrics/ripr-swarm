@@ -2495,9 +2495,8 @@ pub(in crate::analysis) fn every_owner_call_casts_an_argument(
         // but not comment-aware, so a quote inside a comment can make a real
         // cast look like string text. A test body holding any comment keeps
         // the raw reading. So does one holding a quote character literal
-        // (`'"'`, `b'"'`, `'\"'`): the splits read its quote as opening a
-        // string and can cut an argument mid-string, and the cut fragments'
-        // quotes can pair up around a real cast.
+        // (`'"'`, `b'"'`, `'\"'`). The splits now read those literals whole
+        // (#7990), so these two markers are only a conservative backstop.
         let commented = ["//", "/*", "'\"", "'\\\""]
             .iter()
             .any(|marker| test.body.contains(marker));

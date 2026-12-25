@@ -6919,6 +6919,10 @@ fn split_top_level_args_keeps_char_literals_whole_and_leaves_lifetimes() {
             vec![r#"'"'"#, r#"'\''"#, r#"'\\'"#, r#"'\u{2C}'"#, "1"],
         ),
         (
+            r#"'\u{0_0_0_0_0_0_0_2C}', 1"#,
+            vec![r#"'\u{0_0_0_0_0_0_0_2C}'"#, "1"],
+        ),
+        (
             "x as &'a str, Held::<'static>(y), z",
             vec!["x as &'a str", "Held::<'static>(y)", "z"],
         ),

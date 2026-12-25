@@ -22,7 +22,11 @@ fn delimited_contents_at_reads_char_literals_as_one_unit_and_leaves_lifetimes() 
         (r#"check(')', "a")"#, r#"')', "a""#),
         (r#"check(b'(', "a")"#, r#"b'(', "a""#),
         (r#"check('"', '\'', ')')"#, r#"'"', '\'', ')'"#),
-        ("check(Held::<'a>(x), y)", "Held::<'a>(x), y"),
+        // Two lifetimes: pairing their apostrophes would swallow a paren.
+        (
+            "check(wrap(Held::<'a>), Held::<'a>(y))",
+            "wrap(Held::<'a>), Held::<'a>(y)",
+        ),
     ] {
         let contents = delimited_contents_at(text, "check".len());
 
