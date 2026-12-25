@@ -37,6 +37,15 @@ fn a_store_no_result_carries_is_read_with_its_slot() -> Result<(), String> {
     let source = "LOG = {}\n\n\ndef put(n):\n    LOG[\"a\"] = n\n    return n\n";
     let read = store(source, 5, "    LOG[\"a\"] = None")?.ok_or("the module store must be read")?;
     assert_eq!(read.root, Root::Module);
+
+    // The owner itself wrote the number the line adds to.
+    let source = "def put(d, n):\n    x = 1\n    x += n + 1\n    return n\n";
+    let read = store(source, 3, "    x += n")?.ok_or("the number must be read")?;
+    assert_eq!(read.root, Root::Local);
+    // A parameter must be handed a number instead.
+    let source = "def put(d, n):\n    d += 2\n    return n\n";
+    let read = store(source, 2, "    d += 1")?.ok_or("the parameter must be read")?;
+    assert_eq!(read.numeric, vec!["d"]);
     Ok(())
 }
 
@@ -48,6 +57,24 @@ fn a_store_that_may_reach_a_result_is_not_read() -> Result<(), String> {
             "def put(d, n):\n    d[\"a\"] = 2\n    return d\n",
             2,
             "    d[\"a\"] = 1",
+        ),
+        (
+            "an in-place addition may reach the object through a local",
+            "def put(d, n):\n    x = d\n    x += 2\n    return d\n",
+            3,
+            "    x += 1",
+        ),
+        (
+            "one of two bindings is no number",
+            "def put(d, n):\n    x = 0\n    if n > 0:\n        x = d\n    x += 2\n    return n\n",
+            5,
+            "    x += 1",
+        ),
+        (
+            "the frame hands out the local",
+            "def put(d, n):\n    x = 2\n    return sys._getframe().f_locals\n",
+            2,
+            "    x = 1",
         ),
         (
             "the container is handed on",

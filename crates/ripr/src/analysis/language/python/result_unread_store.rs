@@ -21,6 +21,12 @@
 //! numbers, which each test must pass (`n` to `n + 1` under `put({}, "x")`
 //! raises on the new code, so that test does notice it).
 //!
+//! `d["a"] += n` changes the held object in place when that object defines
+//! `__iadd__` (an array, a list), and then every other name of the object sees
+//! the change. An augmented store is read only when the value it adds to is a
+//! number on every call: one the owner assigned itself, or one the test wrote
+//! into the object it hands over.
+//!
 //! The reading holds only when no test can see the store
 //! ([`UnreadStore::unseen_by`]). A dict, list or plain namespace the test
 //! builds for the call is followed by name; for any other object nothing
@@ -59,6 +65,9 @@ pub(super) struct UnreadStore {
     /// The top-level string keys the two versions store under; empty when
     /// the store is not under a string key.
     keys: Vec<String>,
+    /// For an augmented store (`d["a"] += n`), the steps to the value it adds
+    /// to, which must be a number in the object each call hands over.
+    added_to: Option<Vec<Step>>,
     /// The attribute written directly on the root (`d.a`).
     attribute: Option<String>,
     /// The store goes through an object the root holds (`d["a"]["b"]`).
@@ -165,7 +174,7 @@ impl UnreadStore {
         let bound = body_bound_names(&body)?;
         let is_bound = |name: &str| bound.iter().any(|other| other == name);
         let is_parameter = |name: &str| owner.parameters.iter().any(|p| p.name == name);
-        let numeric = values_raise_alike(
+        let mut numeric = values_raise_alike(
             &old_store,
             &new_store,
             matches!(steps.last(), Some(Step::Slice(_))),
@@ -210,14 +219,30 @@ impl UnreadStore {
         } else {
             return None;
         };
-        if root == Root::Module
-            && (owner.owner_kind != Some(OwnerKind::Function)
-                || !module_binds_plain_object(source, &name, declared_global, owner))
-        {
-            return None;
-        }
-        if root == Root::Module && names_elsewhere(source, &name) {
-            return None;
+        let augmented = new_store.operator.is_some();
+        match root {
+            Root::Module => {
+                if owner.owner_kind != Some(OwnerKind::Function) || names_elsewhere(source, &name) {
+                    return None;
+                }
+                let value = module_plain_object(source, &name, declared_global, owner)?;
+                if augmented && !slot_is_number(&value, &steps) {
+                    return None;
+                }
+            }
+            Root::Local if augmented => {
+                let bindings = bound.iter().filter(|other| **other == name).count();
+                if is_parameter(&name) && bindings == 1 {
+                    // Only the changed line rebinds the parameter.
+                    numeric.push(name.clone());
+                } else if is_parameter(&name)
+                    || bindings < 2
+                    || number_assignments(&body, &name) + 1 != bindings
+                {
+                    return None;
+                }
+            }
+            Root::Local | Root::Parameter => {}
         }
         let rest = Rest {
             body: &body,
@@ -236,6 +261,7 @@ impl UnreadStore {
             name,
             target: new_store.target_text(line_text),
             keys,
+            added_to: augmented.then(|| steps.clone()),
             attribute: match steps.first() {
                 Some(Step::Attribute(attribute)) => Some(attribute.clone()),
                 _ => None,
@@ -273,13 +299,23 @@ impl UnreadStore {
         tests: &[PythonTest],
         owner: &PythonOwner,
     ) -> bool {
+        let mentions = super::module_constants::mentions_identifier;
+        // In the test's own body or in a same-file helper it calls.
         let names = |test: &PythonTest, name: &str| {
-            super::module_constants::mentions_identifier(&test.body_text, name)
+            mentions(&test.body_text, name)
+                || test
+                    .replacing_helpers
+                    .iter()
+                    .any(|helper| mentions(helper, name))
         };
         // Nothing reads an unused local, whoever calls the owner.
         let elsewhere = self.root != Root::Local
             && tests.iter().any(|test| {
-                self.callers.iter().any(|caller| names(test, caller))
+                // A helper that calls the owner may read the object itself.
+                test.replacing_helpers
+                    .iter()
+                    .any(|helper| mentions(helper, &owner.name))
+                    || self.callers.iter().any(|caller| names(test, caller))
                     || (self.root == Root::Module && names(test, &self.name))
             });
         !elsewhere
@@ -361,17 +397,26 @@ impl UnreadStore {
             }
             Root::Parameter => calls
                 .iter()
-                .all(|call| self.argument_unread(call, &view))
+                .all(|call| self.argument_unread(call, &view, owner))
                 .then_some(()),
         }
     }
 
     /// Whether the object `call` hands over for the stored-into parameter is
     /// read by nothing else in the test.
-    fn argument_unread(&self, call: &OwnerCall, view: &TestView<'_>) -> bool {
+    fn argument_unread(&self, call: &OwnerCall, view: &TestView<'_>, owner: &PythonOwner) -> bool {
         let Some(Argument::Given(argument)) = call.argument(&self.name) else {
             return false;
         };
+        if let Some(steps) = &self.added_to {
+            let handed_over = match argument {
+                Expr::Name(name) => view.single_binding(name.id.as_str()),
+                other => Some(other),
+            };
+            if !handed_over.is_some_and(|value| slot_is_number(value, steps)) {
+                return false;
+            }
+        }
         if self.builds_unshared(argument) {
             return true;
         }
@@ -390,7 +435,11 @@ impl UnreadStore {
             return true;
         }
         // An object this test did not visibly build may be shared: nothing
-        // after the call may run code or read it.
+        // after the call may run code or read it. Its slot may no longer hold
+        // the number it was built with, either.
+        if self.added_to.is_some() {
+            return false;
+        }
         let own = match argument {
             Expr::Name(name) => {
                 let name = name.id.as_str();
@@ -407,7 +456,7 @@ impl UnreadStore {
             _ => false,
         };
         own && self.isolated
-            && !self.runs_code_on_store(argument, view)
+            && !self.runs_code_on_store(argument, view, owner)
             && view.nothing_reads_after(call, local)
     }
 
@@ -498,7 +547,12 @@ impl UnreadStore {
 
     /// Whether storing on the object `argument` builds may run code of its
     /// class (a property setter, `__setattr__`, `__setitem__`).
-    fn runs_code_on_store(&self, argument: &Expr, view: &TestView<'_>) -> bool {
+    fn runs_code_on_store(
+        &self,
+        argument: &Expr,
+        view: &TestView<'_>,
+        owner: &PythonOwner,
+    ) -> bool {
         let built = match argument {
             Expr::Name(name) => view.single_binding(name.id.as_str()),
             other => Some(other),
@@ -525,22 +579,26 @@ impl UnreadStore {
             .find(|known| known.name == class)
             .map(|known| known.intercepted.as_slice())
             .or_else(|| {
-                self.classes
+                // The owner module's class only when the test takes the name
+                // from that module.
+                view.test
+                    .imports
+                    .iter()
+                    .any(|import| {
+                        (import.imported == "*" || import.imported == class)
+                            && super::related_tests::import_source_module_matches_owner(
+                                import,
+                                owner,
+                                &view.test.file,
+                            )
+                    })
+                    .then_some(&self.classes)?
                     .iter()
                     .find(|(name, _)| *name == class)
                     .map(|(_, intercepted)| intercepted.as_slice())
             });
-        match known {
-            Some(attributes) => intercepts(attributes),
-            // A star import hides which classes the test module defines
-            // (`module_classes` is empty then); any other class whose body
-            // is not read here may run code.
-            None => !view
-                .test
-                .imports
-                .iter()
-                .any(|import| import.imported == "*"),
-        }
+        // A class whose body is not read here may run code.
+        known.is_none_or(intercepts)
     }
 }
 
@@ -684,11 +742,21 @@ impl Rest<'_> {
                 Expr::Name(name) => {
                     opaque |= matches!(
                         name.id.as_str(),
-                        "locals" | "vars" | "globals" | "eval" | "exec"
+                        "locals"
+                            | "vars"
+                            | "globals"
+                            | "eval"
+                            | "exec"
+                            | "_getframe"
+                            | "currentframe"
                     );
                     if name.id.as_str() == self.name {
                         mentions.push(name.range());
                     }
+                }
+                // A frame hands out its locals.
+                Expr::Attribute(attribute) => {
+                    opaque |= matches!(attribute.attr.as_str(), "_getframe" | "currentframe");
                 }
                 Expr::Lambda(_) => opaque = true,
                 // `len(d)` is the same after either store to one slot.
@@ -888,15 +956,15 @@ fn rebinds_len(source: &str) -> bool {
         .any(|spelling| source.contains(spelling))
 }
 
-/// Whether the module binds `name` exactly once at its top level, to a new
-/// builtin container or, for a name the owner declares `global`, to a plain
-/// literal.
-fn module_binds_plain_object(
+/// The value of `name` when the module binds it exactly once at its top level,
+/// to a new builtin container or, for a name the owner declares `global`, to a
+/// plain literal.
+fn module_plain_object(
     source: &str,
     name: &str,
     declared_global: bool,
     owner: &PythonOwner,
-) -> bool {
+) -> Option<Expr> {
     if !declared_global
         && owner
             .class_facts
@@ -904,13 +972,13 @@ fn module_binds_plain_object(
             .iter()
             .any(|rebound| rebound == name || rebound == "*")
     {
-        return false;
+        return None;
     }
     let Ok(module) = super::module_parse::parse_module_shared(Path::new("<module>"), source) else {
-        return false;
+        return None;
     };
     let Mod::Module(module) = module.as_ref() else {
-        return false;
+        return None;
     };
     let mut values = Vec::new();
     for statement in &module.body {
@@ -927,9 +995,9 @@ fn module_binds_plain_object(
         }
     }
     let [Some(value)] = values[..] else {
-        return false;
+        return None;
     };
-    match value {
+    let plain = match value {
         Expr::Dict(_) | Expr::List(_) => true,
         Expr::Call(call) => {
             matches!(
@@ -938,6 +1006,78 @@ fn module_binds_plain_object(
             )
         }
         other => declared_global && is_plain_literal(other),
+    };
+    plain.then(|| value.clone())
+}
+
+/// How many statements of the body assign a number literal to `name`.
+fn number_assignments(body: &[Stmt], name: &str) -> usize {
+    let mut count = 0;
+    visit_statements(body, &mut |statement| {
+        let (target, value) = match statement {
+            Stmt::Assign(stmt) => match &stmt.targets[..] {
+                [target] => (target, Some(stmt.value.as_ref())),
+                _ => return,
+            },
+            Stmt::AnnAssign(stmt) => (stmt.target.as_ref(), stmt.value.as_deref()),
+            _ => return,
+        };
+        count += usize::from(
+            matches!(target, Expr::Name(bound) if bound.id.as_str() == name)
+                && value.is_some_and(is_number),
+        );
+    });
+    count
+}
+
+/// Whether the slot `steps` lead to in a freshly written `value` holds a
+/// number (`["a"]` in `{"a": 0}`). An index of a list or a computed key of a
+/// dict may be any element, so each must be one.
+fn slot_is_number(value: &Expr, steps: &[Step]) -> bool {
+    let Some((step, rest)) = steps.split_first() else {
+        return is_number(value);
+    };
+    let every = |values: &[Expr]| {
+        !values.is_empty() && values.iter().all(|value| slot_is_number(value, rest))
+    };
+    match (value, step) {
+        (Expr::List(list), Step::Index(_)) => every(&list.elts),
+        (Expr::Dict(dict), Step::Key(_) | Step::Index(_)) => {
+            dict.keys
+                .iter()
+                .all(|key| matches!(key, Some(Expr::Constant(_))))
+                && match step {
+                    // The last of two equal keys wins.
+                    Step::Key(stored) => dict
+                        .keys
+                        .iter()
+                        .zip(&dict.values)
+                        .rfind(|(key, _)| {
+                            matches!(key, Some(Expr::Constant(key))
+                                if matches!(&key.value, Constant::Str(text) if text == stored))
+                        })
+                        .is_some_and(|(_, value)| slot_is_number(value, rest)),
+                    _ => every(&dict.values),
+                }
+        }
+        (Expr::Call(call), Step::Key(stored) | Step::Attribute(stored)) => {
+            let builder = dotted(&call.func);
+            let builds_slot = match step {
+                Step::Key(_) => builder.as_deref() == Some("dict"),
+                _ => matches!(
+                    builder.as_deref(),
+                    Some("SimpleNamespace" | "types.SimpleNamespace")
+                ),
+            };
+            builds_slot
+                && call.args.is_empty()
+                && call
+                    .keywords
+                    .iter()
+                    .find(|keyword| keyword.arg.as_deref() == Some(stored.as_str()))
+                    .is_some_and(|keyword| slot_is_number(&keyword.value, rest))
+        }
+        _ => false,
     }
 }
 
@@ -1274,14 +1414,15 @@ fn names_in(expr: &Expr, names: &mut Vec<String>) {
 fn values_raise_alike(old: &Store, new: &Store, into_slice: bool) -> Option<Vec<String>> {
     let (old_shape, new_shape) = (shape(&old.value, false)?, shape(&new.value, false)?);
     let mut numeric = Vec::new();
-    if old_shape == new_shape {
-        return Some(numeric);
-    }
     if new.operator.is_some() {
-        // `+=` on a number and on a string raise for different slots.
+        // `+=` on a number and on a string raise for different slots, and an
+        // operand that is no number may leave one behind for the next call.
         for value in [&old.value, &new.value] {
             needs_number(value, &mut numeric)?;
         }
+        return Some(numeric);
+    }
+    if old_shape == new_shape {
         return Some(numeric);
     }
     if into_slice {

@@ -1530,12 +1530,15 @@ the stored slot back, so it earns no result credit (#17962). The proof fails
 open to the existing credit: the store is one one-line statement of the owner's
 own body, both versions store to the same slot (or to two string keys of one
 dict), neither value calls code, and an operator only one version applies has
-number operands in every related call. Every related test that runs the owner
+number operands in every related call. An augmented store (`d["a"] += n`)
+also needs the value it adds to to be a number, written by the owner or in the
+object the test hands over, because `+=` on any other object may change it in
+place under its other names. Every related test that runs the owner
 must also be unable to see the store: it hands over an object it builds in
 place and reads no more than other keys of it, or nothing after the call runs
-code or names it. A test naming a same-module caller of the owner, an object
-whose class intercepts the store, or any other reader of the module object
-keeps the credit. Its missing-check text names the slot to read after the
+code or names it. A test naming a same-module caller of the owner, a same-file
+test helper that calls the owner, an object whose class intercepts the store or
+is not read, or any other reader of the module object keeps the credit. Its missing-check text names the slot to read after the
 call. A free-function owner's identity, delta-token and
 effect-channel credit need module identity. An empty owner or changed-sink token
 set does not itself establish observation. All owners, including `<module>` and

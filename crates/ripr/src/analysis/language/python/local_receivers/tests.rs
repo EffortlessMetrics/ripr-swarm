@@ -161,13 +161,29 @@ fn a_test_double_that_may_delegate_to_the_owner_keeps_the_relation() -> Result<(
         )
     );
     assert_eq!(relation(&inert, "test_inline")?, None);
-    // A star import can bind the owner's class under any name.
+    // A star import can bind the owner's class under any name, so no method
+    // of the class is trusted; the class itself stays known, unless a later
+    // star import may rebind its name.
     let star = FAKE_CLIENT.replace(
         "from app.views import StatusView\n",
         "from app.views import *\n",
     );
+    let tests = extract_tests(Path::new("tests/test_api.py"), &star);
     assert!(
-        extract_tests(Path::new("tests/test_api.py"), &star)[0]
+        tests[0]
+            .module_classes
+            .iter()
+            .any(|class| class.name == "FakeClient")
+    );
+    assert!(
+        tests[0]
+            .module_classes
+            .iter()
+            .all(|class| class.methods.is_empty())
+    );
+    let rebound = "class Box:\n    pass\n\n\nfrom app.views import *\n\n\ndef test_box():\n    assert put(Box(), 3) == 3\n";
+    assert!(
+        extract_tests(Path::new("tests/test_api.py"), rebound)[0]
             .module_classes
             .is_empty()
     );

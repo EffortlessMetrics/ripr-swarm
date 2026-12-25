@@ -14,7 +14,8 @@
 //! make no call other than a builtin (`len`, `dict`, ...) or the construction
 //! of a module class that defines no method, and name nothing the module
 //! imports, defines as a function or assigns at module level. A module with a
-//! star import records no class at all.
+//! star import records no method, and only the classes written after it, whose
+//! names it cannot rebind.
 
 use super::module_constants::visit_exprs_in_statements;
 use rustpython_parser::ast::{Expr, Stmt};
@@ -40,11 +41,14 @@ impl TestModuleClass {
 /// The plain module-level classes in `statements` (see the module docs).
 pub(super) fn plain_module_classes(statements: &[Stmt]) -> Vec<TestModuleClass> {
     let mut classes = Vec::new();
-    let Some(delegate_names) = module_delegate_names(statements) else {
-        return classes;
-    };
+    let delegate_names = module_delegate_names(statements);
+    // Whatever an earlier statement bound, a class after it takes the name.
+    let after_star = statements
+        .iter()
+        .rposition(has_star_import)
+        .map_or(statements, |index| &statements[index + 1..]);
     let inert = inert_module_classes(statements);
-    for statement in statements {
+    for statement in after_star {
         let Stmt::ClassDef(class) = statement else {
             continue;
         };
@@ -56,7 +60,7 @@ pub(super) fn plain_module_classes(statements: &[Stmt]) -> Vec<TestModuleClass> 
         if !class.decorator_list.is_empty()
             || !class.keywords.is_empty()
             || !only_object_base
-            || module_binds_name_elsewhere(statements, name, statement)
+            || module_binds_name_elsewhere(after_star, name, statement)
         {
             continue;
         }
@@ -75,16 +79,18 @@ pub(super) fn plain_module_classes(statements: &[Stmt]) -> Vec<TestModuleClass> 
             .collect();
         // One method that may reach the owner (directly, or through `self`)
         // makes every method of the class a possible path to it.
-        let methods = if defined
-            .iter()
-            .any(|(_, body)| may_delegate(body, &delegate_names, &inert))
-        {
-            Vec::new()
-        } else {
-            defined
-                .iter()
-                .map(|(method, _)| method.to_string())
-                .collect()
+        let methods = match &delegate_names {
+            Some(delegate_names)
+                if !defined
+                    .iter()
+                    .any(|(_, body)| may_delegate(body, delegate_names, &inert)) =>
+            {
+                defined
+                    .iter()
+                    .map(|(method, _)| method.to_string())
+                    .collect()
+            }
+            _ => Vec::new(),
         };
         classes.push(TestModuleClass {
             name: name.to_string(),
@@ -93,6 +99,16 @@ pub(super) fn plain_module_classes(statements: &[Stmt]) -> Vec<TestModuleClass> 
         });
     }
     classes
+}
+
+/// Whether `statement` is or holds `from x import *`.
+fn has_star_import(statement: &Stmt) -> bool {
+    let mut star = false;
+    super::module_constants::visit_statements(std::slice::from_ref(statement), &mut |inner| {
+        star |= matches!(inner, Stmt::ImportFrom(import)
+            if import.names.iter().any(|alias| alias.name.as_str() == "*"));
+    });
+    star
 }
 
 /// The attributes whose store on an instance runs code of the class: a
