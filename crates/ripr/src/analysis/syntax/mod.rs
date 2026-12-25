@@ -5,6 +5,7 @@ mod constant_return;
 pub(crate) mod external_docs;
 mod fn_cfg_gates;
 pub(crate) mod fn_signature;
+mod function_locals;
 mod generated_owner_macros;
 pub(crate) mod lexical;
 mod library_modules;
@@ -123,6 +124,7 @@ pub(crate) use ra::fn_name_binding_count_before;
 #[cfg(test)]
 pub(crate) use ra::production_owner_module_path;
 pub(crate) use ra::rust_include_directives;
+pub(in crate::analysis) use ra::text_as_read;
 pub(crate) use ra::{
     EnclosingScopeKind, ForwardedCallbackParam, GovernedCfgTestModule, InvokedCallbackParam,
     LendableNames, ModuleItemScopes, ModuleStaticsByFn, block_module_declarations,
