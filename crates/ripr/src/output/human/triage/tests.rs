@@ -167,6 +167,8 @@ fn limited_journey_hidden_rows_name_kind_and_reason() {
     hidden.probe.location = SourceLocation::new("src/lib.rs", 42, 1);
     hidden.class = ExposureClass::InfectionUnknown;
     hidden.missing = vec!["No detected boundary input for the changed predicate".to_string()];
+    // With nothing omitted on current code, each row keeps its reason (#21212).
+    hidden.source_currentness = SourceCurrentness::UnresolvedSubject;
     let mut output = test_output(vec![top, hidden]);
     output.summary.probes = 2;
     output.summary.findings = 2;
@@ -1346,10 +1348,6 @@ fn hidden_bullets_label_currentness_when_categories_mix() {
     // its clause so a base-side row is not mistaken for an outranked
     // candidate.
     let top = super::super::tests::sample_finding();
-    let mut candidate = super::super::tests::sample_finding();
-    candidate.id = "finding:candidate".to_string();
-    candidate.probe.id = ProbeId("finding:candidate".to_string());
-    candidate.probe.location = SourceLocation::new("src/lib.rs", 21, 1);
     let mut base_side = super::super::tests::sample_finding();
     base_side.id = "finding:base".to_string();
     base_side.probe.id = ProbeId("finding:base".to_string());
@@ -1360,14 +1358,9 @@ fn hidden_bullets_label_currentness_when_categories_mix() {
     unresolved.probe.id = ProbeId("finding:unresolved".to_string());
     unresolved.probe.location = SourceLocation::new("src/lib.rs", 31, 1);
     unresolved.source_currentness = SourceCurrentness::UnresolvedSubject;
-    let output = super::super::tests::bounded_output_with_findings(vec![
-        top, candidate, base_side, unresolved,
-    ]);
+    let output =
+        super::super::tests::bounded_output_with_findings(vec![top, base_side, unresolved]);
     let rendered = super::super::render(&output);
-    assert!(
-        rendered.contains("    - src/sample.rs:7 (weak, lower-priority candidate); kind:"),
-        "{rendered}"
-    );
     assert!(
         rendered.contains("    - src/lib.rs:26 (weak, base-side); kind:"),
         "{rendered}"
@@ -1434,16 +1427,10 @@ fn start_here_prefers_exposed_production_over_unknown_test_file() {
     assert!(out.contains("src/lib.rs"), "{out}");
 }
 
-const TOP_GAP_POINTER: &str =
-    "  Safe next action: follow the Next step below; this is static advisory evidence only";
 const TOP_GAP_NO_POINTER: &str = "  Safe next action: look at the reason and related test below before changing a test; this is static advisory evidence only";
 
-/// #14173: a selected gap whose digest prints a `Next step` gets an action
-/// line that points at it; the old internal phrase is gone.
-#[test]
-fn top_gap_action_points_at_the_next_step_the_digest_prints() {
-    let mut gap = finding_at("finding:gap", "src/lib.rs", ExposureClass::WeaklyExposed);
-    gap.recommended_next_step = Some("Add an exact assertion for the changed value".to_string());
+/// Render `Start here` for one selected gap finding.
+fn render_top_gap(gap: Finding) -> String {
     let output = test_output(vec![gap]);
     let triage = select_human_triage(&output, &RiprConfig::default());
     assert_eq!(triage.state, HumanTriageState::TopGap);
@@ -1456,42 +1443,49 @@ fn top_gap_action_points_at_the_next_step_the_digest_prints() {
         None,
         CheckDiffProvenance::CommittedHistory,
     );
-    assert!(digest_prints_next_step(&out), "{out}");
-    assert_eq!(
-        out.lines()
-            .find(|line| line.starts_with("  Safe next action: ")),
-        Some(TOP_GAP_POINTER),
-        "{out}"
-    );
+    out
+}
+
+/// #20589: a selected gap's `Next step` is the action line. It sits directly
+/// under `State:`, above `File:`, it is printed once, and no line points at
+/// an instruction further down.
+#[test]
+fn top_gap_next_step_is_the_action_line_and_is_printed_once() {
+    const STEP: &str = "  Next step: Add an exact assertion for the changed value";
+    let mut gap = finding_at("finding:gap", "src/lib.rs", ExposureClass::WeaklyExposed);
+    gap.recommended_next_step = Some("Add an exact assertion for the changed value".to_string());
+    let out = render_top_gap(gap);
+    let lines: Vec<&str> = out.lines().collect();
+    let state = lines.iter().position(|line| line.starts_with("  State: "));
+    let step = lines.iter().position(|line| *line == STEP);
+    let file = lines.iter().position(|line| line.starts_with("  File: "));
+    assert!(state.is_some() && file.is_some(), "{out}");
+    assert_eq!(step, state.map(|index| index + 1), "{out}");
+    assert!(step < file, "{out}");
+    assert_eq!(out.matches("Next step").count(), 1, "{out}");
+    assert!(!out.contains("Safe next action"), "{out}");
     assert!(!out.contains("non-exposed"), "{out}");
 }
 
-/// #14173 negative control: the pointer wording is chosen from the
-/// rendered digest, so a digest with no `Next step` line never gets it,
-/// and either prefix form of the line counts.
+/// #14173, #20589 negative control: a gap whose digest prints no `Next step`
+/// keeps the action line that names the lines to read, and gains no
+/// `Next step` line.
 #[test]
-fn top_gap_action_never_points_at_an_absent_next_step() {
+fn top_gap_without_a_next_step_keeps_the_look_at_action_line() {
+    let mut gap = finding_at("finding:gap", "src/lib.rs", ExposureClass::WeaklyExposed);
+    gap.recommended_next_step = None;
+    let out = render_top_gap(gap);
+    assert!(!out.contains("Next step"), "{out}");
     assert_eq!(
-        top_gap_safe_action_line(false).trim_end_matches('\n'),
+        out.lines()
+            .find(|line| line.starts_with("  Safe next action: ")),
+        Some(TOP_GAP_NO_POINTER),
+        "{out}"
+    );
+    assert_eq!(
+        top_gap_action::NO_NEXT_STEP_LINE.trim_end_matches('\n'),
         TOP_GAP_NO_POINTER
     );
-    assert_eq!(
-        top_gap_safe_action_line(true).trim_end_matches('\n'),
-        TOP_GAP_POINTER
-    );
-    assert!(!digest_prints_next_step(
-        "  File: ./src/lib.rs:2\n  Related test: tests/a.rs:4 t\n  Evidence: reach yes\n"
-    ));
-    // A `Next step` mention inside another line is not the line itself.
-    assert!(!digest_prints_next_step(
-        "  no repair start offered: follow the Next step above\n"
-    ));
-    assert!(digest_prints_next_step(
-        "  File: ./src/lib.rs:2\n  Next step: Add an exact assertion\n"
-    ));
-    assert!(digest_prints_next_step(
-        "  Next step — Static limit: inspect the helper\n"
-    ));
 }
 
 /// #14080: a complete-with-findings outcome for `finding_count` findings.
@@ -1597,8 +1591,7 @@ fn summary_agrees_with_state_and_names_shared_candidate_lines() -> Result<(), St
         "shared line must be named; got: {line}"
     );
     assert!(
-        line.contains("No test gap: 2 listed, 0 suppressed by your settings")
-            && !line.contains("found"),
+        line.ends_with(". No test gap") && !line.contains("found"),
         "all-clear Summary must not say found; got: {line}"
     );
     // Preview language: every finding reads noticed, but State keeps its
@@ -1612,7 +1605,7 @@ fn summary_agrees_with_state_and_names_shared_candidate_lines() -> Result<(), St
     assert_ne!(state, ALL_CLEAR_STATE);
     let line = summary_of(&preview);
     assert!(
-        line.contains("2 found, 0 suppressed by your settings") && !line.contains("No test gap"),
+        line.ends_with(": 2 appear noticed by tests"),
         "preview Summary must not claim the all-clear State withholds; got: {line}"
     );
     // Gap: the same shape with one finding not noticed keeps `found` and
@@ -1636,8 +1629,9 @@ fn summary_agrees_with_state_and_names_shared_candidate_lines() -> Result<(), St
     let line = summary_of(&gap);
     assert!(
         line.starts_with("Summary: 2 changed behaviors checked: ")
-            && line.contains("2 found, 0 suppressed by your settings"),
-        "gap Summary keeps `found` and omits the line note; got: {line}"
+            && line.contains(": 1 appear noticed by tests, 1 partly noticed")
+            && !line.contains("No test gap"),
+        "gap Summary omits the all-clear words and the line note; got: {line}"
     );
     Ok(())
 }
@@ -3052,16 +3046,14 @@ fn hidden_rows_name_the_old_line_of_removed_code() {
         finding.base_line = Some(old);
         finding
     };
-    let mut current = test_finding("finding:current");
-    current.probe.family = ProbeFamily::Predicate;
-    current.probe.location = SourceLocation::new("src/lib.rs", 42, 1);
-    current.class = ExposureClass::InfectionUnknown;
-    current.missing = vec!["No detected boundary input for the changed predicate".to_string()];
+    let mut unresolved = test_finding("finding:unresolved");
+    unresolved.probe.location = SourceLocation::new("src/lib.rs", 42, 1);
+    unresolved.source_currentness = SourceCurrentness::UnresolvedSubject;
     let mut output = test_output(vec![
         top,
         removed("finding:old-67", 67),
         removed("finding:old-74", 74),
-        current,
+        unresolved,
     ]);
     output.summary.probes = 4;
     output.summary.findings = 4;

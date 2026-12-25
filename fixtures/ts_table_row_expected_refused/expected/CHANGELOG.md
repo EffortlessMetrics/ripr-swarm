@@ -217,3 +217,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — ts_table_row_expected_refused (20)
+
+Reason:
+RIPR-SPEC-0122: the Hidden block names other possible gaps by file and class and counts the rest (#21212)
+
+Command:
+`cargo xtask goldens bless ts_table_row_expected_refused --reason "..."`
+
+Updated:
+- `expected/human.txt`

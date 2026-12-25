@@ -493,9 +493,21 @@ fn next_step_parity_blocked_packet_all_surfaces_disclose() {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
+    // #20589: the action line carries the disclosure, with its reason and the
+    // commands that refuse, so the Next step no longer repeats it.
+    for disclosure in [
+        "Safe next action: this TypeScript preview finding's repair packet is not ready (",
+        "`ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it",
+    ] {
+        assert_eq!(
+            human.matches(disclosure).count(),
+            1,
+            "human surface must preserve blocked-case disclosure for incomplete packet.\nHuman output: {human}"
+        );
+    }
     assert!(
-        human.contains("no actionable repair packet is emitted"),
-        "human surface must preserve blocked-case disclosure for incomplete packet.\nHuman output: {human}"
+        !human.contains("no actionable repair packet is emitted"),
+        "{human}"
     );
 
     // JSON surface

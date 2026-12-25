@@ -22,6 +22,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+mod hidden_block;
+mod human_compaction;
+mod next_step_lift;
 mod observation_tail_return;
 mod preparation;
 mod shared_lines;
@@ -396,7 +399,10 @@ pub(crate) fn goldens_check_failure_message(
         let actual_text = read_text_lossy(Path::new(&entry.actual));
         if let (Ok(expected_text), Ok(actual_text)) = (expected_text, actual_text)
             && let Some(hint) = first_line_difference(
-                &normalize_golden_text(&expected_text),
+                &wording_migrations::in_current_wording(
+                    &entry.surface,
+                    &normalize_golden_text(&expected_text),
+                ),
                 &normalize_golden_text(&actual_text),
             )
         {
@@ -2074,7 +2080,14 @@ fn compare_golden_with(
                     &normalized_expected,
                     &normalized_actual,
                 )),
-        first_difference: first_line_difference(&normalized_expected, &normalized_actual),
+        first_difference: if allow_wording_migrations {
+            first_line_difference(
+                &wording_migrations::in_current_wording(surface, &normalized_expected),
+                &normalized_actual,
+            )
+        } else {
+            first_line_difference(&normalized_expected, &normalized_actual)
+        },
     })
 }
 
