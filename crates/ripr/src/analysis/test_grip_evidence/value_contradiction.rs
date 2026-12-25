@@ -5753,7 +5753,7 @@ pub(in crate::analysis) fn compared_owner_call_arguments(
 ) -> Option<Vec<String>> {
     match spell_owner_bare(owner, oracle_text, qualified_owner_path, test) {
         Some((oracle, body)) => single_compared_owner_call_in(owner, &oracle, &body, false),
-        None => single_compared_owner_call(owner, oracle_text, test, false),
+        None => single_compared_owner_call_in(owner, oracle_text, test.body.as_str(), false),
     }
 }
 
