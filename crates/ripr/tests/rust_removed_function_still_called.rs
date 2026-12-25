@@ -121,6 +121,32 @@ fn another_function_of_the_name_is_not_a_leftover_call() -> Result<(), String> {
             "",
             "use shop::*;\n\n#[test]\nfn taxed() {\n    assert_eq!(cart().tax(70), 70);\n}\n",
         ),
+        // The test binds the name, or only spells the call.
+        (
+            "",
+            "use shop::*;\n\n#[test]\nfn taxed() {\n    let r = [keep].map(|tax| tax(70));\n    assert_eq!(r, [70]);\n}\n",
+        ),
+        (
+            "",
+            "use shop::*;\n\n#[test]\nfn taxed() {\n    struct tax(i32);\n    assert_eq!(tax(70).0, 70);\n}\n",
+        ),
+        (
+            "",
+            "use shop::*;\n\n#[test]\nfn taxed() {\n    assert_eq!(stringify!(tax(70)), \"tax(70)\");\n}\n",
+        ),
+        // The function of a type, or one a macro or an included file defines.
+        (
+            "",
+            "use shop::Rate;\n\n#[test]\nfn taxed() {\n    assert_eq!(Rate::tax(70), 70);\n}\n",
+        ),
+        (
+            "",
+            "use shop::*;\nmk!(tax);\n\n#[test]\nfn taxed() {\n    assert_eq!(tax(70), 70);\n}\n",
+        ),
+        (
+            "",
+            "use shop::*;\ninclude!(\"gen.rs\");\n\n#[test]\nfn taxed() {\n    assert_eq!(tax(70), 70);\n}\n",
+        ),
         // Only a comment or a string has the name.
         (
             "",

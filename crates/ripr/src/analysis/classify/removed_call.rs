@@ -81,10 +81,10 @@ fn removed_function_at(line: usize, changed: &ChangedFile, index: &RustIndex) ->
             .added_lines
             .iter()
             .any(|line| words(&line.text).any(|word| word == function.name))
-        && !index
-            .files()
-            .values()
-            .any(|file| reexports(&file.source, &function.name));
+        && !index.files().values().any(|file| {
+            reexports(&file.source, &function.name)
+                || may_define_unseen(&file.source, &function.name)
+        });
     gone.then_some(function.name)
 }
 
@@ -122,13 +122,76 @@ fn free_functions(source: &str) -> Vec<RemovedFunction> {
         .collect()
 }
 
+/// Whether `source` may define `name` where no reader sees it: through an
+/// included file, or an item macro that is given the name.
+fn may_define_unseen(source: &str, name: &str) -> bool {
+    use ra_ap_syntax::{AstNode, Edition, SourceFile, SyntaxKind, ast};
+    if source.contains("include!") && mask_comments_and_strings(source).contains("include!") {
+        return true;
+    }
+    source.contains(name)
+        && source.contains('!')
+        && SourceFile::parse(source, Edition::CURRENT)
+            .tree()
+            .syntax()
+            .descendants()
+            .filter_map(ast::MacroCall::cast)
+            .filter(|call| {
+                call.syntax().parent().is_some_and(|parent| {
+                    matches!(
+                        parent.kind(),
+                        SyntaxKind::SOURCE_FILE
+                            | SyntaxKind::ITEM_LIST
+                            | SyntaxKind::MACRO_STMTS
+                            | SyntaxKind::STMT_LIST
+                    )
+                })
+            })
+            .any(|call| {
+                words(&mask_comments_and_strings(
+                    &call.syntax().text().to_string(),
+                ))
+                .any(|word| word == name)
+            })
+}
+
 /// Whether `test` calls a free function `name` that it does not bind itself.
 /// A method call is another function.
 fn calls(test: &TestFact, name: &str) -> bool {
     test.body.contains(name)
         && !test.let_bindings.iter().any(|binding| binding.name == name)
+        && !test.body.contains("stringify!")
         && !call_paths(&test.body, name).is_empty()
 }
+
+/// Whether `code` spells `name` anywhere but in front of `(` or in a `use`.
+/// That covers every local binding of the name: a closure parameter, a
+/// pattern, a `const`, a macro argument. A tuple struct or a nested function
+/// is written in front of `(` and is told by the keyword.
+fn binds_or_passes(code: &str, name: &str) -> bool {
+    code.split_inclusive(';').any(|statement| {
+        let in_use = words(statement)
+            .find(|word| !word.is_empty())
+            .is_some_and(|word| word == "use");
+        !in_use
+            && statement.match_indices(name).any(|(at, _)| {
+                let before = statement.get(..at).unwrap_or_default();
+                let after = statement.get(at + name.len()..).unwrap_or_default();
+                let whole_word = !before.ends_with(is_word) && !after.starts_with(is_word);
+                let keyword = before
+                    .trim_end()
+                    .rsplit(|ch: char| !is_word(ch))
+                    .next()
+                    .unwrap_or_default();
+                whole_word
+                    && (!after.trim_start().starts_with('(') || matches!(keyword, "struct" | "fn"))
+            })
+    })
+}
+
+/// Functions every file has without an import. A glob import of the removed
+/// function hid them, and its removal gives the call back to them.
+const PRELUDE_FUNCTIONS: [&str; 5] = ["align_of", "align_of_val", "drop", "size_of", "size_of_val"];
 
 /// The path in front of each `name(` call in `body`: empty for a bare call,
 /// `["billing", "tax"]`-style leading segments for a qualified one.
@@ -190,6 +253,23 @@ fn names_workspace_function(test: &TestFact, name: &str, index: &RustIndex) -> b
         })
         .collect();
     let from_own = |import: &str| words(import).find(|word| !word.is_empty()).is_some_and(own);
+    // `Config::default()` calls the type's function, not a free one.
+    let modules = |path: &[String]| {
+        path.iter()
+            .all(|segment| !segment.starts_with(char::is_uppercase))
+    };
+    let renames_a_type = |import: &&str, word: &str| {
+        let words: Vec<&str> = words(import).filter(|word| !word.is_empty()).collect();
+        words.windows(3).any(|part| {
+            part[1] == "as" && part[2] == word && part[0].starts_with(char::is_uppercase)
+        })
+    };
+    let bound_beside = binds_or_passes(&mask_comments_and_strings(&test.body), name)
+        || words(&masked)
+            .filter(|word| !word.is_empty())
+            .collect::<Vec<_>>()
+            .windows(2)
+            .any(|pair| matches!(pair[0], "const" | "static" | "struct") && pair[1] == name);
     let imported = |word: &str| {
         let mut naming = imports
             .iter()
@@ -198,14 +278,17 @@ fn names_workspace_function(test: &TestFact, name: &str, index: &RustIndex) -> b
         naming
             .peek()
             .is_some()
-            .then(|| naming.all(|import| from_own(import)))
+            .then(|| naming.all(|import| from_own(import) && !renames_a_type(import, word)))
     };
     call_paths(&test.body, name)
         .iter()
         .any(|path| match path.first() {
-            Some(first) => own(first) || imported(first) == Some(true),
-            None => imported(name)
-                .unwrap_or_else(|| imports.iter().any(|i| i.contains('*') && from_own(i))),
+            Some(first) => modules(path) && (own(first) || imported(first) == Some(true)),
+            None if bound_beside => false,
+            None => imported(name).unwrap_or_else(|| {
+                !PRELUDE_FUNCTIONS.contains(&name)
+                    && imports.iter().any(|i| i.contains('*') && from_own(i))
+            }),
         })
 }
 

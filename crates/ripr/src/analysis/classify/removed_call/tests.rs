@@ -1,5 +1,5 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::classify::removed_call"))]
-use super::{call_paths, free_functions, reexports};
+use super::{binds_or_passes, call_paths, free_functions, may_define_unseen, reexports};
 
 #[test]
 fn only_free_calls_of_the_name_count() {
@@ -54,4 +54,45 @@ fn a_reexport_or_another_definition_keeps_the_name_alive() {
         "tax"
     ));
     assert!(!reexports("use other::rate;\nlet x = tax(7);\n", "tax"));
+}
+
+#[test]
+fn a_name_the_test_binds_itself_is_told_from_a_call() {
+    for plain in [
+        "fn t() { assert_eq!(tax(70), 10); }",
+        "fn t() { use shop::tax; assert_eq!(tax (70), surtax); }",
+    ] {
+        assert!(!binds_or_passes(plain, "tax"), "{plain}");
+    }
+    for bound in [
+        "let r = [f].map(|tax| tax(70));",
+        "for tax in [f] { tax(70); }",
+        "if let Some(tax) = f { tax(70); }",
+        "match f { tax => tax(70) }",
+        "const tax: fn(i32) -> i32 = f; tax(70);",
+        "struct tax(i32); tax(70);",
+        "mk!(tax); tax(70);",
+        "fn tax(x: i32) -> i32 { x } tax(70);",
+    ] {
+        assert!(binds_or_passes(bound, "tax"), "{bound}");
+    }
+}
+
+#[test]
+fn an_included_file_or_an_item_macro_may_define_the_name() {
+    for source in [
+        "include!(\"gen.rs\");\n",
+        "mk!(tax);\n",
+        "mod m { mk! { u32, tax } }\n",
+    ] {
+        assert!(may_define_unseen(source, "tax"), "{source}");
+    }
+    for source in [
+        "fn t() { assert_eq!(tax(70), 10); }\n",
+        "mk!(taxes);\n",
+        "mk!(\"tax\");\n",
+        "// include!(tax)\n",
+    ] {
+        assert!(!may_define_unseen(source, "tax"), "{source}");
+    }
 }
