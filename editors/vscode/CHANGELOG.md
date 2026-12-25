@@ -70,6 +70,8 @@ shows through its diagnostics and commands, are in the
 
 ### Fixed
 
+- After a failed first analysis the status no longer says that earlier evidence is retained, because there is none. The next step now fits the repository: for example commit once, or set `ripr.baseRef` to `HEAD` when there is no `main` (#21109).
+- `ripr: Refresh Full Analysis` names `ripr: Restart Server` when the server has stopped after repeated crashes (#21109).
 - Start or Continue Repair and Copy Repair Packet at Cursor say why the line
   has no repair instead of only "no repair gap". If a finding is there, they
   point at its hover and Quick Fix. If the actionable profile hides the line's

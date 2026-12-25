@@ -149,6 +149,7 @@ pub(crate) use diff::{
     working_tree_has_tracked_changes, working_tree_has_uncommitted_changes,
     worktree_tracked_content_matches_commit,
 };
+pub(crate) use diff::{editor_next_step_for_unresolved_base, editor_next_step_outside_git};
 /// Shared RIPR-SPEC-0084 default-base authority and pinned analysis-range
 /// diff assembly (#4003): the one named owner for badge input base/diff,
 /// consumed by the analysis route and the xtask badge route alike. Neither

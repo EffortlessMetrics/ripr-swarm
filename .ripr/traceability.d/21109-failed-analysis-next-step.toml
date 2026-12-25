@@ -1,0 +1,12 @@
+[[extend]]
+id = "RIPR-SPEC-0069"
+tests = [
+  "crates/ripr/src/analysis/diff/load/editor_next_step/tests.rs::a_single_odd_branch_is_told_to_use_head_not_main",
+  "crates/ripr/src/analysis/diff/load/editor_next_step/tests.rs::a_repository_without_commits_is_told_to_commit",
+  "crates/ripr/src/analysis/diff/load/editor_next_step/tests.rs::a_wrong_editor_base_names_the_default_base_that_resolves",
+  "crates/ripr/src/analysis/diff/load/editor_next_step/tests.rs::a_wrong_repository_base_names_ripr_toml",
+  "crates/ripr/src/analysis/diff/load/editor_next_step/tests.rs::a_repository_gets_no_outside_git_step",
+]
+code = [
+  "crates/ripr/src/analysis/diff/load/editor_next_step.rs",
+]
