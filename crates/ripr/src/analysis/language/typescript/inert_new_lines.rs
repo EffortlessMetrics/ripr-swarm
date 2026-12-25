@@ -45,6 +45,7 @@ pub(crate) fn inert_new_lines(
             erases_types: !file_has_decorators,
             root_line: None,
             spans: Vec::new(),
+            kept_lines: BTreeSet::new(),
         };
         reader.visit_program(&parsed.program);
         let comments = parsed.program.comments.iter();
@@ -61,6 +62,7 @@ struct InertSpans<'n> {
     /// First line of the new element whose static parts are being read.
     root_line: Option<usize>,
     spans: Vec<Span>,
+    kept_lines: BTreeSet<usize>,
 }
 
 impl InertSpans<'_> {
@@ -72,6 +74,22 @@ impl InertSpans<'_> {
     fn erase_type(&mut self, span: Span) {
         if self.erases_types {
             self.spans.push(span);
+        }
+    }
+
+    /// A default value that spans lines keeps every line of its signature, the
+    /// closing one too: the rule for new signatures cannot tell it from the
+    /// parameters around it (`new_declaration_tests`,
+    /// `wrapped_signature_with_a_wrapped_default_value_keeps_probes`).
+    fn keep_line_after_wrapped_default(&mut self, parameters: &FormalParameters<'_>) {
+        let wrapped = parameters.items.iter().any(|parameter| {
+            parameter
+                .initializer
+                .as_ref()
+                .is_some_and(|value| self.line(value.span().start) < self.line(value.span().end))
+        });
+        if wrapped {
+            self.kept_lines.insert(self.line(parameters.span.end));
         }
     }
 
@@ -131,6 +149,7 @@ impl InertSpans<'_> {
             .iter()
             .enumerate()
             .filter(|(index, _)| self.new_lines.contains(&(index + 1)))
+            .filter(|(index, _)| !self.kept_lines.contains(&(index + 1)))
             .filter(|(index, rest)| {
                 is_brackets(rest) || (opens_next_line(rest) && opens_new_code(*index))
             })
@@ -182,12 +201,14 @@ impl<'a> Visit<'a> for InertSpans<'_> {
         if function.body.is_none() {
             self.erase_type(function.span);
         }
+        self.keep_line_after_wrapped_default(&function.params);
         let markup = self.root_line.take();
         walk::walk_function(self, function, flags);
         self.root_line = markup;
     }
 
     fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
+        self.keep_line_after_wrapped_default(&arrow.params);
         let markup = self.root_line.take();
         walk::walk_arrow_function_expression(self, arrow);
         self.root_line = markup;

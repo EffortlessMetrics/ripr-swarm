@@ -225,3 +225,17 @@ fn an_empty_value_is_not_an_opening_line() {
         assert_eq!(inert("a.ts", &marked), Vec::<String>::new(), "{value}");
     }
 }
+
+/// The line that closes a wrapped signature is only punctuation, but it stays
+/// when a default value spans lines, as the other lines of that signature do.
+#[test]
+fn a_wrapped_default_value_keeps_the_closing_line_of_the_signature() {
+    let wrapped = "+export function f(\n+  a: number,\n+  b = [\n+    1,\n+  ],\n+): number {\n+  return a + b[0];\n+}\n";
+    assert_eq!(inert("a.ts", wrapped), ["],", "}"]);
+    let arrow =
+        "+export const f = (\n+  b = [\n+    1,\n+  ],\n+): number => {\n+  return b[0];\n+};\n";
+    assert!(!inert("a.ts", arrow).contains(&"): number => {".to_string()));
+    let one_line =
+        "+export function f(\n+  a: number,\n+  b = 1,\n+): number {\n+  return a + b;\n+}\n";
+    assert_eq!(inert("a.ts", one_line), ["): number {", "}"]);
+}
