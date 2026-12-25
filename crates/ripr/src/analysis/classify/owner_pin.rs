@@ -11869,6 +11869,21 @@ fn module_declaration_cfg_gated(
     declaration: &str,
     line: usize,
 ) -> bool {
+    module_declaration_is(index, parent, declaration, line, |module| {
+        has_cfg_that_may_drop(module)
+    })
+}
+
+/// Whether `gated` holds for the out-of-line `mod` that `declaration` names
+/// on `line` of `parent`. An unreadable parent or declaration, or no such
+/// declaration on that line, answers yes.
+fn module_declaration_is(
+    index: &RustIndex,
+    parent: &Path,
+    declaration: &str,
+    line: usize,
+    gated: impl Fn(&ast::Module) -> bool,
+) -> bool {
     let name = declaration
         .split_whitespace()
         .skip_while(|word| *word != "mod")
@@ -11902,10 +11917,7 @@ fn module_declaration_cfg_gated(
                 })
         })
         .peekable();
-    on_line.peek().is_none()
-        || on_line.any(|module| {
-            has_cfg_that_may_drop(&module) || free_module_path::path_attribute_is_unusual(&module)
-        })
+    on_line.peek().is_none() || on_line.any(|module| gated(&module))
 }
 
 /// #7082: whether `node` carries an attribute that may drop or relocate it
@@ -11918,10 +11930,7 @@ fn has_cfg_that_may_drop(node: &impl ast::HasAttrs) -> bool {
         Some(ast::Meta::CfgAttrMeta(meta)) => {
             cfg_attr_payload_may_drop(&meta.syntax().text().to_string())
         }
-        // `#[r#cfg(..)]` is `cfg` too (#21350 review).
-        _ => attr
-            .path()
-            .is_some_and(|path| path.syntax().text().to_string().starts_with("r#cfg")),
+        _ => false,
     })
 }
 

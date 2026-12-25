@@ -11,8 +11,8 @@
 use super::{
     FreeOwnerBinding, ModuleScope, OwnerPinSyntax, ScopeContext, composed_root,
     declared_module_names, file_renames_to, file_use_statements, flattened_use_paths,
-    partition_name_uses, split_binding_use, split_glob_prefix, test_crate_binds_root,
-    use_statement_binds_name, whole_word_offsets,
+    module_declaration_is, partition_name_uses, split_binding_use, split_glob_prefix,
+    test_crate_binds_root, use_statement_binds_name, whole_word_offsets,
 };
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::rust_index::{RustIndex, TestSummary};
@@ -35,6 +35,16 @@ pub(super) fn path_attribute_is_unusual(module: &ast::Module) -> bool {
         attribute.simple_name().as_deref() == Some("path")
             && !(raw.starts_with("#[") && plain_path_value(&text))
             || (attribute.simple_name().is_none() && text.contains("path"))
+    })
+}
+
+/// Whether `node` carries an attribute named with a raw identifier.
+/// `#[r#cfg(..)]` is `cfg`, and the shared cfg reading does not see it.
+fn has_raw_attribute(node: &impl ast::HasAttrs) -> bool {
+    node.attrs().any(|attribute| {
+        attribute
+            .path()
+            .is_some_and(|path| path.syntax().text().to_string().contains("r#"))
     })
 }
 
@@ -79,13 +89,35 @@ impl FreeOwnerBinding<'_> {
                 !start.starts_with("#!") || start.starts_with("#![")
             })
         };
+        let plain_attributes = |file: &Path| {
+            // `#[r#cfg(..)]` is `cfg`, and the shared cfg reading does not
+            // see it.
+            index.files().get(file).is_some_and(|facts| {
+                let source: &str = &facts.data().source;
+                !mask_comments_and_strings(source).contains("r#cfg")
+            })
+        };
         let parents_plain = index
             .execution_context(self.owner_file)
-            .is_some_and(|context| context.edges.iter().all(|edge| plain_start(&edge.parent)));
+            .is_some_and(|context| {
+                context.edges.iter().all(|edge| {
+                    plain_start(&edge.parent)
+                        && plain_attributes(&edge.parent)
+                        && !module_declaration_is(
+                            index,
+                            &edge.parent,
+                            &edge.declaration,
+                            edge.line,
+                            |module| has_raw_attribute(module) || path_attribute_is_unusual(module),
+                        )
+                })
+            });
         !self.follow
             && index.doctest_source(test).is_none()
             && plain_start(&test.file)
             && plain_start(self.owner_file)
+            && plain_attributes(self.owner_file)
+            && plain_attributes(&test.file)
             && parents_plain
             && syntax.file_scopes(index, &test.file).is_some_and(|scopes| {
                 scopes
