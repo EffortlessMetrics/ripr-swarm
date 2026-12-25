@@ -731,3 +731,43 @@ fn pure_short_conjunct_edits_keep_exact_current_and_historical_identities() -> R
     );
     Ok(())
 }
+
+/// #17226: seeding a file of N replaced bare literals builds the file's
+/// pairing map a fixed number of times, not once per added line per removed
+/// literal. Each replaced tail literal is still judged by its replacement's
+/// probe alone (#14325).
+#[test]
+fn replaced_literals_do_not_rebuild_the_pairing_map_per_line() -> Result<(), String> {
+    let owners = |count: usize, value: u8| -> String {
+        (0..count)
+            .map(|index| format!("pub fn f{index}() -> u8 {{\n    {value}\n}}\n"))
+            .collect()
+    };
+    let mut builds = Vec::new();
+    for count in [4usize, 16] {
+        let before = ChangedFile::replacement_run_builds();
+        let probes = git_probes(&owners(count, 0), &owners(count, 1))?;
+        builds.push(ChangedFile::replacement_run_builds() - before);
+        let paired = probes
+            .iter()
+            .filter(|seeded| {
+                seeded.probe.family != ProbeFamily::StaticUnknown
+                    && seeded.probe.before.as_deref() == Some("0")
+            })
+            .count();
+        assert_eq!(paired, count, "one modeled probe per replaced literal");
+        assert!(
+            probes
+                .iter()
+                .all(|seeded| seeded.probe.family != ProbeFamily::StaticUnknown),
+            "no removed-side twin: {probes:?}"
+        );
+    }
+    assert_eq!(builds.len(), 2);
+    assert_eq!(
+        builds.first(),
+        builds.last(),
+        "pairing-map builds must not grow with the number of replaced literals"
+    );
+    Ok(())
+}
