@@ -504,13 +504,13 @@ the pre-edit comparison of the same two operands:
   that name whose whole body is such a literal, `Self { limit, used: 0 }`. The
   field is given an integer literal or a constructor parameter. Every other
   field and argument is a literal, `None`, a parameter or a name the test binds
-  once to a literal, so building the receiver cannot panic. A `..base`, a computed or clamped field, a statement
-  in the constructor, and an attribute that could rewrite or drop the item
-  (`cfg`, an attribute macro) decline.
+  once to a literal, so building the receiver cannot panic. A `..base`, a
+  computed or clamped field, a statement in the constructor, and an attribute
+  that could rewrite or drop the item (`cfg`, an attribute macro) decline.
 - The receiver may be a name that the test's own block binds once, with
   `let quota = Quota::new(10);`. A `mut` binding, a second binding of the name
-  (an import in an inner block that mentions it may be one), a pattern, and an attribute on the
-  statement decline.
+  (an import in an inner block that mentions it may be one), a pattern, and an
+  attribute on the statement decline.
 - The other operand may be one of the owner's integer parameters,
   `n > self.limit`. The call's argument at that position is the boundary. Every
   argument of the call is an integer literal, or a name the test binds once to
@@ -530,9 +530,11 @@ constants. The two syntax trees must agree on:
   type or in a trait;
 - every import that mentions a name in play, every glob import from outside the
   standard library, every item macro call except `thread_local!`, and every
-  `impl` for the type of a trait that is neither in the file nor a common
-  standard one. In a module that holds neither the owner, the type nor a
-  constructor, only the re-exports and the `impl`s count;
+  `impl` for the type of a trait that may have a method called like the owner: a
+  trait that is not a common standard one, and that either no workspace file
+  declares or a file that has such a method does. In a module that holds
+  neither the owner, the type nor a constructor, only the re-exports and the
+  `impl`s count;
 - every constant or static whose name the test spells, outside a `#[cfg(test)]`
   module;
 - the file's own attributes.

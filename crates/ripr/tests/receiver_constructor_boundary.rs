@@ -1059,6 +1059,15 @@ fn an_old_method_import_or_macro_that_gave_another_answer_is_not_overlooked() ->
             "pub mod api { pub use super::Legacy as Quota; }",
             false,
         ),
+        // An `impl` for every `Pool` leaves `Quota` alone; one for every type may not.
+        (
+            format!(
+                "impl<T> Outside for Pool<T> {{ fn put(&self) {{}} }}\npub struct Pool<T>(pub T);\n{literal}"
+            ),
+            "",
+            true,
+        ),
+        (format!("impl<T> Outside for T {{}}\n{literal}"), "", false),
         // A getter with the field's name is no part of the comparison.
         (
             format!("impl Quota {{ pub fn limit(&self) -> u64 {{ self.limit }} }}\n{literal}"),

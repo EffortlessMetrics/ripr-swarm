@@ -8,7 +8,7 @@
 //! declaration has no line in the new file at all.
 //!
 //! What counts is the value the receiver stores, the boundary, and that the call
-//! runs the owner, and no constant the test names. A changed function the test
+//! runs the owner, and every constant the test names. A changed function the test
 //! calls besides is not looked at, here as for any other owner.
 
 use super::RustIndex;
@@ -98,8 +98,8 @@ impl ReceiverSides {
             .filter_map(|function| name_of(&function))
             .collect();
         Some(Self {
-            new: Side::read(&new, &new_owner, self_ty),
-            old: Side::read(&old, &old_owner, self_ty),
+            new: Side::read(&new, &new_owner, self_ty, index),
+            old: Side::read(&old, &old_owner, self_ty, index),
             names,
             owner: owner.name.clone(),
             constructors,
@@ -180,14 +180,13 @@ impl Declaration {
                         .as_ref()
                         .is_none_or(|target| !target.is_disjoint(names))
             }
-
             Kind::InScope { any_name } => *any_name || !self.identifiers.is_disjoint(names),
         }
     }
 }
 
 impl Side {
-    fn read(file: &ast::SourceFile, owner: &ast::Fn, self_ty: &str) -> Self {
+    fn read(file: &ast::SourceFile, owner: &ast::Fn, self_ty: &str, index: &RustIndex) -> Self {
         let mut anchors = vec![owner.syntax().clone()];
         let mut local_traits = Names::new();
         let mut spellings = Names::from([self_ty.to_string()]);
@@ -213,6 +212,8 @@ impl Side {
         let mut reader = SideReader {
             anchors,
             self_ty,
+            owner: name_of(owner).unwrap_or_default(),
+            index,
             local_traits,
             spellings,
             apart: false,
@@ -248,6 +249,8 @@ struct SideReader<'a> {
     /// The owner, the type and the type's functions without a receiver.
     anchors: Vec<SyntaxNode>,
     self_ty: &'a str,
+    owner: String,
+    index: &'a RustIndex,
     local_traits: Names,
     /// The type's name and its aliases in the file.
     spellings: Names,
@@ -358,16 +361,12 @@ impl SideReader<'_> {
             ast::Item::Enum(item) => name_of(item),
             ast::Item::Union(item) => name_of(item),
             ast::Item::TypeAlias(item) => name_of(item),
-            // The readers take a constant only from a plain value.
-            ast::Item::Const(_) | ast::Item::Static(_) => {
-                let name = match item {
-                    ast::Item::Const(item) => name_of(item),
-                    ast::Item::Static(item) => name_of(item),
-                    _ => None,
-                };
-                if let Some(name) = name {
-                    self.push(node, Kind::Named(name), tokens(node), Names::new());
-                }
+            ast::Item::Const(item) => {
+                self.read_constant(node, name_of(item));
+                return;
+            }
+            ast::Item::Static(item) => {
+                self.read_constant(node, name_of(item));
                 return;
             }
             ast::Item::MacroRules(item) => name_of(item),
@@ -384,6 +383,13 @@ impl SideReader<'_> {
         };
         if let Some(name) = name {
             self.push(node, Kind::Named(name), tokens(node), all_names());
+        }
+    }
+
+    /// A constant brings no name in: the readers take only a plain value.
+    fn read_constant(&mut self, node: &SyntaxNode, name: Option<String>) {
+        if let Some(name) = name {
+            self.push(node, Kind::Named(name), tokens(node), Names::new());
         }
     }
 
@@ -422,6 +428,23 @@ impl SideReader<'_> {
         Some(target)
     }
 
+    /// Whether a trait declared in another file may have a method called like
+    /// the owner. One the workspace does not declare may.
+    fn may_declare_the_owner(&self, name: &str) -> bool {
+        let declaration = format!("trait {name}");
+        let method = format!("fn {}", self.owner);
+        let mut declared = false;
+        for facts in self.index.files().values() {
+            if facts.source.contains(&declaration) {
+                if facts.source.contains(&method) {
+                    return true;
+                }
+                declared = true;
+            }
+        }
+        !declared
+    }
+
     fn read_impl(&mut self, block: &ast::Impl) {
         let node = block.syntax();
         if let Some(implemented) = block.trait_() {
@@ -432,8 +455,9 @@ impl SideReader<'_> {
                 let name = trait_name(&implemented).unwrap_or_default();
                 if self.local_traits.contains(&name) {
                     self.push(node, Kind::TraitImpl(name), head_of(node), Names::new());
-                } else if !STANDARD_TRAITS.contains(&name.as_str()) {
-                    // The trait's own methods are out of sight.
+                } else if !STANDARD_TRAITS.contains(&name.as_str())
+                    && self.may_declare_the_owner(&name)
+                {
                     let kind = Kind::InScope { any_name: true };
                     self.push(node, kind, head_of(node), Names::new());
                 }
@@ -447,11 +471,18 @@ impl SideReader<'_> {
 
 /// Standard traits whose methods a test does not reach by the name of an
 /// inherent method of the type.
-const STANDARD_TRAITS: [&str; 43] = [
+const STANDARD_TRAITS: [&str; 68] = [
     "Add",
     "AddAssign",
     "AsMut",
     "AsRef",
+    "Binary",
+    "BitAnd",
+    "BitAndAssign",
+    "BitOr",
+    "BitOrAssign",
+    "BitXor",
+    "BitXorAssign",
     "Borrow",
     "BorrowMut",
     "Clone",
@@ -462,34 +493,52 @@ const STANDARD_TRAITS: [&str; 43] = [
     "Display",
     "Div",
     "DivAssign",
+    "DoubleEndedIterator",
     "Drop",
     "Eq",
     "Error",
+    "ExactSizeIterator",
+    "Extend",
     "From",
     "FromIterator",
     "FromStr",
     "Hash",
+    "Hasher",
     "Index",
     "IndexMut",
     "Into",
     "IntoIterator",
     "Iterator",
+    "LowerExp",
+    "LowerHex",
     "Mul",
     "MulAssign",
     "Neg",
     "Not",
+    "Octal",
     "Ord",
     "PartialEq",
     "PartialOrd",
+    "Product",
+    "Read",
     "Rem",
     "RemAssign",
+    "Send",
     "Serialize",
+    "Shl",
+    "ShlAssign",
+    "Shr",
+    "ShrAssign",
     "Sub",
     "SubAssign",
     "Sum",
+    "Sync",
     "ToString",
     "TryFrom",
     "TryInto",
+    "Unpin",
+    "UpperExp",
+    "UpperHex",
     "Write",
 ];
 
@@ -502,13 +551,21 @@ fn trait_name(implemented: &ast::Type) -> Option<String> {
     Some(plain(segment.text()))
 }
 
-/// The names an `impl`'s type is spelled with, or `None` for an `impl` with
-/// type parameters, which may cover any type.
+/// The names an `impl`'s type is spelled with, or `None` when that type is one
+/// of the `impl`'s own type parameters and so may be any type.
 fn impl_target(block: &ast::Impl) -> Option<Names> {
-    if block.generic_param_list().is_some() {
-        return None;
+    let mut ty = block.self_ty()?;
+    while let ast::Type::RefType(borrowed) = ty {
+        ty = borrowed.ty()?;
     }
-    block.self_ty().map(|ty| identifiers(ty.syntax()).collect())
+    let spelled = tokens(ty.syntax());
+    let is_parameter = block.generic_param_list().is_some_and(|list| {
+        list.generic_params().any(|parameter| {
+            matches!(parameter, ast::GenericParam::TypeParam(parameter)
+                if name_of(&parameter).is_some_and(|name| name == spelled))
+        })
+    });
+    (!is_parameter).then(|| identifiers(ty.syntax()).collect())
 }
 
 /// The names of the constants whose old declaration the new file no longer has.

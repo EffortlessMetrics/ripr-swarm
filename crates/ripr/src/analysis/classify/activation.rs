@@ -787,31 +787,33 @@ fn value_facts_for_test(
 }
 
 /// Provenance marker of a [`receiver_constructor_boundary_facts`] row; same-test
-/// pairing reads it to admit a zero-argument owner call (#17810).
+/// pairing reads it to admit the call the row was read from (#17810, #20375).
 pub(in crate::analysis::classify) const RECEIVER_CONSTRUCTOR_MARKER: &str =
     " | receiver constructor stores ";
 
-/// #17810: a predicate over the receiver's own tuple field
-/// (`self.0 == 0` in `fn is_zero(&self)`) is reached by the value the test's
-/// receiver constructor stores (`ByteSize::b(0).is_zero()`). The receiver is
-/// the owner's input here, not an argument, so no argument row carries it.
+/// #17810, #20375: a predicate over a field of the receiver (`self.0 == 0` in
+/// `fn is_zero(&self)`, `n > self.limit`) is reached by the value the test's
+/// receiver stores in that field (`ByteSize::b(0).is_zero()`,
+/// `Quota { limit: 2 }.over(2)`). The receiver is the owner's input here, not an
+/// argument, so no argument row carries it.
 ///
-/// Fail closed: the owner is an inherent method taking exactly `self` or
-/// `&self`; one side of the comparison is exactly `self.<tuple index>` and the
-/// other a plain decimal literal or a constant the owner's file declares once
-/// with a plain integer value (#9637); the constructed value is read only by the
-/// shared receiver-value authority (a same-crate tuple struct declared once,
-/// and a unique `const fn` constructor whose whole body is the evaluated
-/// `Self(<expr>)`), on a line where every owner call has an own-type
-/// receiver. The comparison (`==`, or since #9637 any of `!=`, `<`, `<=`, `>`,
-/// `>=` whose pre-edit form answers differently at equality) must be the
-/// owner's whole body, because the generic diversion rule declines a one-line
-/// owner. A constructor that
-/// transforms the argument is evaluated, so `kib(1)` stores `1024` and credits
-/// only a `1024` boundary. A fact is recorded only when the stored value
-/// equals the boundary exactly, and only for a line that carries exactly one
-/// owner call: a second owner call on the same physical line (two assertions,
-/// `a || b`) cannot be told apart from the first, so the line is refused.
+/// Fail closed: the owner is an inherent method taking `self` or `&self`; one
+/// side of the comparison is exactly a field of `self`. The other is a plain
+/// decimal literal, a constant the owner's file declares once with a plain
+/// integer value (#9637), or one of the owner's integer parameters, whose
+/// argument every call gives as a plain integer. The stored value is read only
+/// by the shared receiver-value authority: a tuple field from a same-crate tuple
+/// struct declared once or its unique `const fn` constructor, a named field
+/// through [`super::helper_transfer::RecordType`]. The receiver is written in the
+/// call or bound by one immutable `let`. The comparison (`==`, or since #9637 any
+/// of `!=`, `<`, `<=`, `>`, `>=` whose pre-edit form answers differently at
+/// equality) must be the owner's whole body, because the generic diversion rule
+/// declines a one-line owner. A constructor that transforms the argument is
+/// evaluated, so `kib(1)` stores `1024` and credits only a `1024` boundary. A fact
+/// is recorded only when the stored value equals the boundary exactly, and only
+/// for a line that carries exactly one owner call: a second owner call on the
+/// same physical line (two assertions, `a || b`) cannot be told apart from the
+/// first, so the line is refused.
 fn receiver_constructor_boundary_facts(
     owner: &FunctionSummary,
     left: &str,
