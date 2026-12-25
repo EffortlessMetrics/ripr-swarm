@@ -63,7 +63,7 @@ pub(in crate::analysis) fn path_value_is_constant(path: &str) -> bool {
         || qualifier
             .chars()
             .next()
-            .is_some_and(|ch| ch.is_ascii_lowercase())
+            .is_some_and(crate::analysis::starts_value_name)
 }
 
 #[cfg(test)]
@@ -76,7 +76,7 @@ mod tests;
 pub(in crate::analysis) fn plain_enum_variant_path(text: &str) -> Option<(&str, &str)> {
     let (owner, variant) = text.trim().split_once("::")?;
     let plain = |segment: &str| {
-        segment.starts_with(|ch: char| ch.is_ascii_alphabetic())
+        segment.starts_with(char::is_alphabetic)
             && segment
                 .chars()
                 .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')

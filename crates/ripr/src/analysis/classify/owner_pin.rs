@@ -21837,7 +21837,7 @@ impl FileNameBindings {
             // does not rebind them here, so `use mycrate::*;` beside
             // `std::path::Path` stays foreign.
             None if matches!(name, "std" | "core" | "alloc") => true,
-            None => name.starts_with(|c: char| c.is_ascii_lowercase()) && !self.has_glob,
+            None => name.starts_with(crate::analysis::starts_value_name) && !self.has_glob,
         }
     }
 }

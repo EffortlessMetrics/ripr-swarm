@@ -37,6 +37,15 @@ pub(crate) fn is_name_letter(ch: impl Borrow<char>) -> bool {
             | '\u{FE20}'..='\u{FE2F}')
 }
 
+/// Whether `ch` starts a name that Rust's casing lints expect of a value.
+///
+/// A local, parameter or function starts with a lowercase letter, or with a
+/// letter of a script that has no case. A type or constant starts with an
+/// uppercase one. `_` is the caller's to add.
+pub(crate) fn starts_value_name(ch: char) -> bool {
+    ch.is_alphabetic() && !ch.is_uppercase()
+}
+
 /// Whether byte `at` of a text's `bytes` belongs to a letter of a name or `_`.
 ///
 /// Most byte readers may take every byte outside ASCII for a letter, which

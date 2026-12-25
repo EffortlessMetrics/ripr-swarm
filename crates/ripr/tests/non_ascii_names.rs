@@ -9,6 +9,7 @@ use std::process::Command;
 /// Fixture, renamed name. Each of these read differently before #21281.
 const CASES: &[(&str, &str)] = &[
     ("err_selected_payload_coincident", "check"),
+    ("owner_result_rebound_index_write", "amount"),
     ("rust_lossy_post_operation_pin", "scale"),
     ("return_value_helper_guard_unentered", "api"),
     ("invisible_change_tuple_agreeing_component", "pair"),

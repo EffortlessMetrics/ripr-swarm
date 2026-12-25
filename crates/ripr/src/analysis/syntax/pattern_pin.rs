@@ -371,7 +371,7 @@ fn panicking_transcriber(
             if binding.pat().is_none()
                 && binding.name().is_some_and(|name| {
                     name.text()
-                        .starts_with(|ch: char| ch.is_ascii_lowercase() || ch == '_')
+                        .starts_with(|ch: char| crate::analysis::starts_value_name(ch) || ch == '_')
                 }) => {}
         _ => return None,
     }

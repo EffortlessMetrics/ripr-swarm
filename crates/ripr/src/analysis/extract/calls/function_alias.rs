@@ -336,7 +336,7 @@ fn simple_fn_path_target(path: &str) -> Option<&str> {
         }
         last = segment;
     }
-    last.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+    last.starts_with(|c: char| crate::analysis::starts_value_name(c) || c == '_')
         .then_some(last)
 }
 

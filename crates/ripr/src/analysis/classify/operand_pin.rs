@@ -352,7 +352,7 @@ fn call_callee(expr: &str) -> Option<CallCallee<'_>> {
             if path.split("::").all(|segment| {
                 segment
                     .trim()
-                    .starts_with(|ch: char| ch.is_ascii_lowercase())
+                    .starts_with(crate::analysis::starts_value_name)
             }) =>
         {
             name
@@ -906,7 +906,7 @@ fn is_bare_owner_call(value: &str, owner_name: &str) -> bool {
                 && path.split("::").all(|segment| {
                     segment
                         .trim()
-                        .starts_with(|ch: char| ch.is_ascii_lowercase())
+                        .starts_with(crate::analysis::starts_value_name)
                 })
         })
 }

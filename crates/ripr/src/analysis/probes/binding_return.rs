@@ -318,7 +318,7 @@ fn is_type_name(text: &str) -> bool {
 }
 
 fn is_field_name(text: &str) -> bool {
-    text.starts_with(|ch: char| ch.is_ascii_lowercase() || ch == '_')
+    text.starts_with(|ch: char| crate::analysis::starts_value_name(ch) || ch == '_')
         && text
             .chars()
             .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')

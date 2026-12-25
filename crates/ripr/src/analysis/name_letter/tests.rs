@@ -1,5 +1,5 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::name_letter"))]
-use super::{is_name_byte_at, is_name_letter};
+use super::{is_name_byte_at, is_name_letter, starts_value_name};
 
 #[test]
 fn letters_digits_and_accents_of_every_script_continue_a_name() {
@@ -23,6 +23,12 @@ fn punctuation_and_spaces_end_a_name() {
     for ch in " _$.-(\u{a0}\u{2028}\u{3000}→“’…、。«".chars() {
         assert!(!is_name_letter(ch), "{ch:?}");
     }
+}
+
+#[test]
+fn a_value_name_starts_with_a_letter_that_is_not_uppercase() {
+    assert!("aéπя日ह".chars().all(starts_value_name));
+    assert!(!"AÉΠЯ1_ (".chars().any(starts_value_name));
 }
 
 #[test]

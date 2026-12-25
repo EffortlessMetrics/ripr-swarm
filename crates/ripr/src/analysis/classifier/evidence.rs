@@ -4376,7 +4376,7 @@ fn call_names_function(
         match (&callee_type, segments.last()) {
             (Some(ty), Some(last)) => *last == ty.as_str() || (*last == "Self" && same_impl()),
             (None, Some(last)) => {
-                last.starts_with(|c: char| c.is_ascii_lowercase())
+                last.starts_with(crate::analysis::starts_value_name)
                     && segments
                         .first()
                         .is_some_and(|root| !FOREIGN_PATH_ROOTS.contains(root))

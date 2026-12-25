@@ -689,7 +689,7 @@ fn type_argument_list(inner: &str) -> bool {
                 index = text.len() - after_vis.len();
                 continue;
             }
-            if ident.starts_with(|ch: char| ch.is_ascii_lowercase())
+            if ident.starts_with(crate::analysis::starts_value_name)
                 && !TYPE_ARGUMENT_WORDS.contains(&ident)
             {
                 let rest = text[index + ident.len()..].trim_start();

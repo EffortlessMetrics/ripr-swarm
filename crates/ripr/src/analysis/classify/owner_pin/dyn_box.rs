@@ -1410,7 +1410,7 @@ fn only_read_as_a_value(masked: &str, original: &str, name: &str) -> bool {
                 })
                 .map_or(0, |(position, character)| position + character.len_utf8());
             let segment = &callee[segment_start..];
-            segment.starts_with(|character: char| character.is_ascii_lowercase())
+            segment.starts_with(crate::analysis::starts_value_name)
                 && callee[..segment_start].ends_with("::")
                 && !in_pattern(original, offset)
         })

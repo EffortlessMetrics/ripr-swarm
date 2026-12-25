@@ -1579,10 +1579,10 @@ fn bare_name_returned_tail(
     let is_identifier = name
         .chars()
         .next()
-        .is_some_and(|ch| ch == '_' || ch.is_ascii_lowercase())
+        .is_some_and(|ch| ch == '_' || crate::analysis::starts_value_name(ch))
         && name
             .chars()
-            .all(|ch| ch == '_' || ch.is_ascii_lowercase() || ch.is_ascii_digit())
+            .all(|ch| ch == '_' || crate::analysis::is_name_letter(ch) && !ch.is_uppercase())
         && !matches!(name.as_str(), "_" | "self" | "true" | "false");
     if !is_identifier || probe.after.as_deref().map(code).as_deref() != Some(name.as_str()) {
         return None;

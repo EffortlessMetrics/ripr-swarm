@@ -248,10 +248,10 @@ fn bare_binding(pattern: &str) -> Option<String> {
     let mut characters = name.chars();
     let first = characters.next()?;
     (name != "_"
-        && (first.is_ascii_lowercase() || first == '_')
+        && (crate::analysis::starts_value_name(first) || first == '_')
         && name
             .chars()
-            .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '_')
+            .all(|ch| crate::analysis::is_name_letter(ch) && !ch.is_uppercase() || ch == '_')
         && !matches!(
             name,
             "true" | "false" | "self" | "ref" | "mut" | "box" | "r#"

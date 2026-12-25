@@ -571,7 +571,7 @@ fn pattern_bindings(pattern: &str) -> Vec<String> {
             let call = masked[index..].trim_start().starts_with(['(', '{', '!']);
             if !path_segment
                 && !call
-                && name.starts_with(|ch: char| ch.is_ascii_lowercase() || ch == '_')
+                && name.starts_with(|ch: char| crate::analysis::starts_value_name(ch) || ch == '_')
                 && !matches!(name, "ref" | "mut" | "box" | "true" | "false" | "_")
             {
                 names.push(name.to_string());
@@ -783,7 +783,7 @@ fn is_binding(text: &str) -> bool {
         && name
             .chars()
             .next()
-            .is_some_and(|ch| ch.is_ascii_lowercase() || ch == '_')
+            .is_some_and(|ch| crate::analysis::starts_value_name(ch) || ch == '_')
         && name
             .chars()
             .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_')

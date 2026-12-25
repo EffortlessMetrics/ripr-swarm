@@ -10389,7 +10389,9 @@ fn receiver_derived_bindings(body: &str, receiver: &str, owner_call: &str) -> Ve
                 for name in pattern.split(|ch: char| !is_ident(ch)) {
                     if !name.is_empty()
                         && name != "mut"
-                        && name.starts_with(|ch: char| ch.is_ascii_lowercase() || ch == '_')
+                        && name.starts_with(|ch: char| {
+                            crate::analysis::starts_value_name(ch) || ch == '_'
+                        })
                         && !tainted.iter().any(|known| known == name)
                     {
                         tainted.push(name.to_string());
@@ -12193,7 +12195,7 @@ fn pattern_bindings(pattern: &str) -> Vec<String> {
     pattern
         .split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
         .filter(|word| {
-            word.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+            word.starts_with(|c: char| crate::analysis::starts_value_name(c) || c == '_')
                 && !matches!(*word, "_" | "ref" | "mut" | "self" | "crate" | "super")
         })
         .map(str::to_string)

@@ -368,7 +368,8 @@ fn normalize_bindings(pattern: &str) -> String {
             let before = pattern[..index].trim_end();
             let after = pattern[end..].trim_start();
             let member = before.ends_with('.') || before.ends_with("::");
-            let lowercase = word.starts_with(|c: char| c.is_ascii_lowercase() || c == '_');
+            let lowercase =
+                word.starts_with(|c: char| crate::analysis::starts_value_name(c) || c == '_');
             let binding = lowercase
                 && !member
                 && !matches!(
@@ -466,7 +467,7 @@ fn scrutinee_value_words(masked: &str) -> Vec<String> {
             && !after.starts_with("::")
             && !after.starts_with('!')
             && !matches!(word, "as" | "in" | "if" | "match" | "mut" | "ref" | "move")
-            && word.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+            && word.starts_with(|c: char| crate::analysis::starts_value_name(c) || c == '_')
         {
             words.push(word.to_string());
         }
@@ -569,7 +570,7 @@ fn owner_input_bindings(masked_body: &str, inputs: Vec<String>) -> Vec<String> {
         pattern
             .split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
             .filter(|word| {
-                word.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+                word.starts_with(|c: char| crate::analysis::starts_value_name(c) || c == '_')
                     && !matches!(*word, "_" | "ref" | "mut" | "if" | "true" | "false")
             })
             .map(str::to_string)
@@ -3242,7 +3243,7 @@ fn catch_all_binding(alternative: &str) -> Option<&str> {
         .trim();
     (binding == "_"
         || is_identifier(binding)
-            && binding.starts_with(|ch: char| ch.is_ascii_lowercase() || ch == '_')
+            && binding.starts_with(|ch: char| crate::analysis::starts_value_name(ch) || ch == '_')
             && !matches!(binding, "true" | "false" | "self"))
     .then_some(binding)
 }
@@ -4014,7 +4015,7 @@ fn payload_is_irrefutable(payload: &str) -> bool {
         // `true`/`false` are literals, and a path (`limits::MAX`) is a
         // constant, not a binding: both refute.
         let is_binding = is_identifier(binding)
-            && binding.starts_with(|ch: char| ch.is_ascii_lowercase())
+            && binding.starts_with(crate::analysis::starts_value_name)
             && !matches!(binding, "true" | "false");
         !entry.contains("::")
             && (binding.is_empty() || binding == "_" || binding == ".." || is_binding)

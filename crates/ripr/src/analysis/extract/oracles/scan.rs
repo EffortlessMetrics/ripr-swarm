@@ -1024,10 +1024,9 @@ fn err_arm_binding_identifier(pattern_proper: &str) -> Option<&str> {
     let is_binding = candidate
         .chars()
         .all(|character| crate::analysis::is_name_letter(character) || character == '_')
-        && candidate
-            .chars()
-            .next()
-            .is_some_and(|character| character.is_ascii_lowercase() || character == '_');
+        && candidate.chars().next().is_some_and(|character| {
+            crate::analysis::starts_value_name(character) || character == '_'
+        });
     is_binding.then_some(candidate)
 }
 
@@ -1714,10 +1713,9 @@ fn let_binding_name(head: &str) -> Option<String> {
         && name
             .chars()
             .all(|character| crate::analysis::is_name_letter(character) || character == '_')
-        && name
-            .chars()
-            .next()
-            .is_some_and(|character| character.is_ascii_lowercase() || character == '_');
+        && name.chars().next().is_some_and(|character| {
+            crate::analysis::starts_value_name(character) || character == '_'
+        });
     is_name.then(|| name.to_string())
 }
 
