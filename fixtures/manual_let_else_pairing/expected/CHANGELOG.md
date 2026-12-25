@@ -214,3 +214,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — manual_let_else_pairing (20)
+
+Reason:
+RIPR-SPEC-0197: joined reading after main's guarded bare assert rule (#20110)
+
+Command:
+`cargo xtask goldens bless manual_let_else_pairing --reason "..."`
+
+Updated:
+- `expected/check.json`
