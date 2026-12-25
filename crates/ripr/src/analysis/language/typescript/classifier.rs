@@ -10970,6 +10970,9 @@ pub(crate) struct OwnerLineContext<'a> {
     /// `MAX_CROSS_MODULE_ENTRIES`, so none were followed (#13592); a
     /// `no_static_path` finding says so.
     pub(crate) cross_module_fan_in_limited: bool,
+    /// Exports that call the owner and that a test asserts on, when other
+    /// tests call the owner itself (`tested_callers`).
+    pub(crate) tested_callers: Vec<String>,
     /// #18940: the owner read once as a lookup collection, for the rows that
     /// name a member no source spells.
     pub(crate) collection_member_scan: CollectionMemberScan,
@@ -11005,6 +11008,15 @@ pub(crate) fn owner_line_context<'a>(
         relation_index,
     );
     let mock_paths = mock_paths_from_candidates(&related_candidates);
+    let tested_callers = tested_callers(
+        owner,
+        &related_candidates,
+        all_tests,
+        workspace_root,
+        reexport_index,
+        alias_map,
+        relation_index,
+    );
     // One relation-index enumeration feeds both named-limitation scans
     // (#10925); each used to enumerate the same candidates itself.
     let index_candidates = relation_index.candidates(owner, all_tests);
@@ -11034,6 +11046,7 @@ pub(crate) fn owner_line_context<'a>(
         single_owner_replacement: false,
         removed_throw_candidates: Vec::new(),
         cross_module_fan_in_limited: false,
+        tested_callers,
         collection_member_scan: CollectionMemberScan::default(),
         computed_module_load: None,
         changed_paths: Vec::new(),
@@ -12959,6 +12972,28 @@ fn classify_resolved_owner_once(
             change,
         )];
     }
+    // The rules above judge the tests that call the owner. A test of one of
+    // its callers can notice the edit all the same (`g` returns `f(n) + 1`),
+    // and that reach reads unknown, as it does when it is the only one.
+    // A constant has readers, not callers: the test that pins its new value
+    // keeps the remedy that names it.
+    let is_constant = matches!(owner.owner_kind, OwnerKind::ModuleFunction)
+        && super::probe_shape::module_scalar_constant_literal(line_text).is_some();
+    let tested_caller_unknown = static_limit.is_none()
+        && matches!(verdict.class, ExposureClass::WeaklyExposed)
+        && (ladder_exposed || returned_expression_unexercised || literal_already_expected)
+        && !is_constant
+        && (!context.tested_callers.is_empty() || context.cross_module_fan_in_limited);
+    if tested_caller_unknown {
+        verdict.class = ExposureClass::StaticUnknown;
+        verdict.observe_state = StageState::Unknown;
+        verdict.discriminate_state = StageState::Unknown;
+        verdict.missing = vec![ts_tested_caller_summary(
+            &owner.name,
+            &context.tested_callers,
+            verdict.missing.first().map_or("", String::as_str),
+        )];
+    }
     // RIPR-SPEC-0246 rule 7: a setup hook that calls the owner outside every
     // test body. It reads an actionable gap, never a credit.
     let hook_owner_unknown = !ladder_exposed
@@ -12994,6 +13029,25 @@ fn classify_resolved_owner_once(
         verdict.observe_state = StageState::Weak;
         verdict.discriminate_state = StageState::Weak;
         verdict.missing = vec![unseen];
+    }
+    // The step back for a tested caller, for the rules that read the owner's
+    // own assertions.
+    let callers_may_notice =
+        !context.tested_callers.is_empty() || context.cross_module_fan_in_limited;
+    let own_tests_blind = inputs_hide_change
+        || projected_read_hides_change
+        || !loose_demoted.is_empty()
+        || !binding_demoted.tests.is_empty()
+        || error_facts.reads_moved_error_keys();
+    let mut tested_caller_unknown = tested_caller_unknown;
+    if own_tests_blind
+        && callers_may_notice
+        && !is_constant
+        && static_limit.is_none()
+        && matches!(verdict.class, ExposureClass::WeaklyExposed)
+    {
+        tested_caller_unknown = true;
+        ts_leave_to_tested_callers(&mut verdict, &owner.name, &context.tested_callers);
     }
     // #9874: credit only an exact retry/count witness. All other counted
     // loop shapes continue through the rule 8 abstention below.
@@ -13047,6 +13101,10 @@ fn classify_resolved_owner_once(
         // for both defaults (`slugify("abc")` for a `lower` flag).
         if let Some(unseen) = unseen_by_tested_inputs() {
             verdict.missing = vec![unseen];
+            if callers_may_notice {
+                tested_caller_unknown = true;
+                ts_leave_to_tested_callers(&mut verdict, &owner.name, &context.tested_callers);
+            }
         } else {
             verdict.class = ExposureClass::Exposed;
             verdict.observe_state = StageState::Yes;
@@ -13243,8 +13301,10 @@ fn classify_resolved_owner_once(
                 && weak
                 && context.single_line_replacement
                 && ts_selected_switch_return(&post_ladder_context))
-            // What the tested inputs show is known: both versions were run.
-            && (shape.behavior_neutral || !inputs_hide_change)
+            // What the tested inputs show is known: both versions were run, or
+            // the read drops the difference whether or not the line runs.
+            && (shape.behavior_neutral
+                || !(inputs_hide_change || projected_read_hides_change))
         {
             verdict.class = ExposureClass::InfectionUnknown;
             verdict.observe_state = StageState::Unknown;
@@ -13744,6 +13804,8 @@ fn classify_resolved_owner_once(
         "TypeScript preview adapter: the related tests reach the changed owner only through same-module callers or exported functions of other modules that import and call it; discriminate unknown (RIPR-SPEC-0243).".to_string()
     } else if ladder_entry_unknown {
         "TypeScript preview adapter: the related tests reach the changed owner only through a same-module caller; discriminate unknown (RIPR-SPEC-0027).".to_string()
+    } else if tested_caller_unknown {
+        "TypeScript preview adapter: the tests that call the changed owner do not discriminate the edit, and tests of its callers may; discriminate unknown (RIPR-SPEC-0243).".to_string()
     } else if hook_owner_unknown {
         "TypeScript preview adapter: a synchronous mocha setup hook calls the changed owner outside every test body; discriminate unknown (RIPR-SPEC-0246 rule 7).".to_string()
     } else if private_member_unknown {
@@ -13896,6 +13958,9 @@ fn classify_resolved_owner_once(
         }
         ExposureClass::ReachableUnrevealed if infection.is_some() => {
             "TypeScript preview advisory: no related test call enters the changed branch; add a test input that enters it before strengthening any assertion. No repair packet is emitted.".to_string()
+        }
+        ExposureClass::StaticUnknown if tested_caller_unknown => {
+            "TypeScript preview advisory: tests of a function that calls the changed owner may already notice the edit; check those tests by hand before adding one. No repair packet is emitted.".to_string()
         }
         ExposureClass::StaticUnknown if ladder_entry_unknown && reach_through_closure_entry => {
             "TypeScript preview advisory: the related test reaches the changed owner only through a callback or a value passed between functions, so that evidence cannot show whether a new assertion is needed; check that path by hand. No repair packet is emitted.".to_string()
@@ -14360,6 +14425,19 @@ struct TsLadderVerdict {
     input_not_shown: bool,
 }
 
+/// Reads `verdict` as unknown and names the tested callers before its own
+/// missing line.
+fn ts_leave_to_tested_callers(verdict: &mut TsLadderVerdict, owner: &str, callers: &[String]) {
+    verdict.class = ExposureClass::StaticUnknown;
+    verdict.observe_state = StageState::Unknown;
+    verdict.discriminate_state = StageState::Unknown;
+    verdict.missing = vec![ts_tested_caller_summary(
+        owner,
+        callers,
+        verdict.missing.first().map_or("", String::as_str),
+    )];
+}
+
 /// What the post-ladder rules read besides the verdict.
 struct TsPostLadderContext<'a> {
     single_line_replacement: bool,
@@ -14379,6 +14457,26 @@ struct TsPostLadderContext<'a> {
     reexport_index: &'a ReExportIndex,
     alias_map: Option<&'a TsAliasMap>,
     workspace_root: Option<&'a Path>,
+}
+
+/// Missing-evidence line for an edit the owner's own tests do not notice,
+/// while tests of the functions that call the owner might. `gap` is the line
+/// that says why the owner's own tests do not.
+fn ts_tested_caller_summary(owner: &str, callers: &[String], gap: &str) -> String {
+    const NAMED: usize = 3;
+    let named: Vec<String> = callers
+        .iter()
+        .take(NAMED)
+        .map(|caller| format!("`{caller}`"))
+        .collect();
+    let through = match (named.is_empty(), callers.len().saturating_sub(NAMED)) {
+        (true, _) => "many functions of other modules".to_string(),
+        (false, 0) => named.join(", "),
+        (false, more) => format!("{} and {more} more", named.join(", ")),
+    };
+    format!(
+        "Other tests reach `{owner}` through its callers ({through}), and static evidence cannot confirm whether they notice the change, so it is not established either way. For the tests that call `{owner}` itself: {gap}"
+    )
 }
 
 /// Rules that re-read the ladder verdict, in order:
