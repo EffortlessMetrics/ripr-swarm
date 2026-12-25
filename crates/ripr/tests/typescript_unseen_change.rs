@@ -939,3 +939,62 @@ it("t", () => { expect(f("1a")).toBe("1A") });
         "exposed",
     )
 }
+
+/// A function with a loop that `x` keeps small and a nearby input does not.
+macro_rules! looping {
+    ($body:literal) => {
+        Edit {
+            source: concat!(
+                "export function f(x: number, on = true): any {\n  ",
+                $body,
+                "\n  return x @@ 1000 && on;\n}\n"
+            ),
+            old: ">",
+            new: ">=",
+        }
+    };
+}
+
+/// The reader runs the function itself, so it must end where the function
+/// does not. Such a reading has no answer and the class stays.
+#[test]
+fn a_loop_the_reader_cannot_finish_keeps_the_class() -> Result<(), String> {
+    let doubles =
+        looping!("let a: number[] = [1]; for (let i = 0; i < x * 1e6; i++) a = [...a, ...a];");
+    let copies = looping!("let a: number[] = []; for (let i = 0; i < x * 1e6; i++) a = [...a, i];");
+    let searches = looping!("for (let i = 0; i < x * 1e6; i++) /(a|aa)+$/.test('aaaaaaaaaaaab');");
+    let splits = looping!("for (let i = 0; i < x * 1e6; i++) 'abcdefghi'.repeat(200).split('');");
+    let nests = looping!("let a: any = []; for (let i = 0; i < x * 1e6; i++) a = [a, a];");
+    let calls = looping!("const g = (n: number): number => g(n + x); g(0);");
+    let test =
+        || file("import { f } from \"./m\";\nit(\"t\", () => { expect(f(3)).toBe(false) });\n");
+    assert_class(
+        &[
+            ("a list that doubles", &doubles, test()),
+            ("a list copied to add to it", &copies, test()),
+            ("a slow pattern", &searches, test()),
+            ("a long text split", &splits, test()),
+            ("a list nested in itself", &nests, test()),
+            ("a call that never returns", &calls, test()),
+        ],
+        "exposed",
+    )
+}
+
+/// Each round of `for (let ...)` has its own variable, so callbacks made in
+/// it give different values.
+#[test]
+fn a_callback_keeps_the_variable_of_its_round() -> Result<(), String> {
+    let edit = Edit {
+        source: "export function f(n: number): number[] {\n  const fs: (() => number)[] = [];\n  for (let i = 0; i < n; i++) fs.push(() => i);\n  return fs.map((g) => @@);\n}\n",
+        old: "2",
+        new: "g()",
+    };
+    let test = |expected: &str, n: &str| {
+        file(&format!(
+            "import {{ f }} from \"./m\";\nit(\"t\", () => {{ expect(f({n})).toEqual({expected}) }});\n"
+        ))
+    };
+    assert_class(&[("two rounds", &edit, test("[2, 2]", "2"))], "exposed")?;
+    assert_class(&[("no rounds", &edit, test("[]", "0"))], "weakly_exposed")
+}

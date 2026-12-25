@@ -5,6 +5,8 @@
 //! back-references, named groups and any flag besides `g` and `i` are not
 //! read: [`Pattern::parse`] gives `None` and the caller keeps its verdict.
 
+use super::budget;
+
 /// Work allowed for one search; a pattern that needs more is not read.
 const STEP_LIMIT: usize = 20_000;
 
@@ -36,6 +38,23 @@ impl Set {
         Self {
             negated: false,
             ranges: vec![(byte, byte)],
+        }
+    }
+
+    /// The same set in as few ranges as it takes, so a class that lists a
+    /// character a thousand times costs no more than one that lists it once.
+    fn merged(mut self) -> Self {
+        self.ranges.sort_unstable();
+        let mut merged: Vec<(u8, u8)> = Vec::new();
+        for (from, to) in self.ranges {
+            match merged.last_mut() {
+                Some((_, end)) if from <= end.saturating_add(1) => *end = (*end).max(to),
+                _ => merged.push((from, to)),
+            }
+        }
+        Self {
+            negated: self.negated,
+            ranges: merged,
         }
     }
 
@@ -88,7 +107,9 @@ impl Pattern {
             steps: 0,
         };
         for start in from..=text.len() {
+            let before = run.steps;
             let end = run.any(&self.alternatives, start, &mut |_, end| Some(end));
+            budget::spend(run.steps - before + 1)?;
             if run.steps > STEP_LIMIT {
                 return None;
             }
@@ -194,7 +215,7 @@ impl Reader<'_> {
         }
         loop {
             let low = match self.take()? {
-                b']' => return Some(Node::Set(set)),
+                b']' => return Some(Node::Set(set.merged())),
                 b'\\' => {
                     let escaped = self.take()?;
                     let escaped = if escaped == b'b' {

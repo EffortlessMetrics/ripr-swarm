@@ -113,7 +113,7 @@ impl<'a> TestFile<'a> {
                 }
                 for module in &self.modules {
                     let member = (version.name.to_string(), version.owner.clone());
-                    let whole = Value::Obj(std::rc::Rc::new(vec![member]));
+                    let whole = Value::object(vec![member])?;
                     names.push((module, Binding::Value(whole)));
                 }
             }

@@ -2,6 +2,7 @@
 //! JavaScript applies to them. A conversion that would need more than a
 //! primitive gives `None`, and the reader stops there.
 
+use super::budget;
 use super::pattern::Pattern;
 use std::cmp::Ordering;
 use std::rc::Rc;
@@ -72,16 +73,45 @@ pub(super) fn builtin(path: &str) -> Option<&'static str> {
 }
 
 /// The longest string the reader builds.
-const TEXT_LIMIT: usize = 10_000;
+pub(super) const TEXT_LIMIT: usize = 10_000;
 
 pub(super) fn text<'a>(value: impl AsRef<str>) -> Option<Value<'a>> {
     let value = value.as_ref();
+    budget::spend_letters(value.len())?;
     (value.is_ascii() && value.len() <= TEXT_LIMIT).then(|| Value::Str(Rc::from(value)))
 }
 
 impl<'a> Value<'a> {
-    pub(super) fn array(items: Vec<Value<'a>>) -> Self {
-        Value::Arr(Rc::new(items))
+    /// `None` for a value nested too deeply, or past the budget.
+    pub(super) fn array(items: Vec<Value<'a>>) -> Option<Self> {
+        for item in &items {
+            item.fits(1)?;
+        }
+        Some(Value::Arr(Rc::new(items)))
+    }
+
+    /// As [`Value::array`], for the members of an object.
+    pub(super) fn object(members: Vec<(String, Value<'a>)>) -> Option<Self> {
+        for (_, member) in &members {
+            member.fits(1)?;
+        }
+        Some(Value::Obj(Rc::new(members)))
+    }
+
+    /// Whether the value may be held `depth` levels deep.
+    pub(super) fn fits(&self, depth: usize) -> Option<()> {
+        budget::spend(1)?;
+        if depth >= budget::DEPTH {
+            return None;
+        }
+        match self {
+            Value::Arr(items) => items.iter().try_for_each(|item| item.fits(depth + 1)),
+            Value::Obj(members) => members
+                .iter()
+                .try_for_each(|(_, member)| member.fits(depth + 1)),
+            Value::Promise(value) => value.fits(depth + 1),
+            _ => Some(()),
+        }
     }
 
     pub(super) fn truthy(&self) -> bool {
@@ -125,7 +155,10 @@ impl<'a> Value<'a> {
             Value::Null => "null".to_string(),
             Value::Bool(flag) => flag.to_string(),
             Value::Num(number) => number_text(*number)?,
-            Value::Str(text) => text.to_string(),
+            Value::Str(text) => {
+                budget::spend_letters(text.len())?;
+                text.to_string()
+            }
             _ => return None,
         })
     }
@@ -138,6 +171,7 @@ impl<'a> Value<'a> {
             Value::Bool(flag) => f64::from(u8::from(*flag)),
             Value::Num(number) => *number,
             Value::Str(text) => {
+                budget::spend_letters(text.len())?;
                 let text = text.trim();
                 let digits = text.strip_prefix(['-', '+']).unwrap_or(text);
                 if text.is_empty() {
@@ -164,15 +198,20 @@ impl<'a> Value<'a> {
     }
 
     /// The same value for an equality matcher: `Object.is` on primitives and
-    /// member by member below that.
+    /// member by member below that. Past the budget the answer is no answer.
     pub(super) fn same(&self, other: &Self) -> bool {
+        if budget::spend(1).is_none() {
+            return false;
+        }
         match (self, other) {
             (Value::Undefined, Value::Undefined) | (Value::Null, Value::Null) => true,
             (Value::Bool(a), Value::Bool(b)) => a == b,
             (Value::Num(a), Value::Num(b)) => {
                 (a.is_nan() && b.is_nan()) || a.to_bits() == b.to_bits()
             }
-            (Value::Str(a), Value::Str(b)) => a == b,
+            (Value::Str(a), Value::Str(b)) => {
+                a.len() == b.len() && budget::spend_letters(a.len()).is_some() && a == b
+            }
             (Value::Arr(a), Value::Arr(b)) => {
                 a.len() == b.len() && a.iter().zip(b.iter()).all(|(a, b)| a.same(b))
             }
@@ -199,6 +238,7 @@ impl<'a> Value<'a> {
 
     /// The value as the test author would write it, when it is short.
     pub(super) fn written(&self) -> Option<String> {
+        budget::spend(1)?;
         Some(match self {
             Value::Str(text)
                 if text.len() <= 40 && !text.contains(['\\', '\n', '\r', '\t', '`']) =>
