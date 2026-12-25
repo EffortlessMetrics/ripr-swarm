@@ -71,6 +71,22 @@ struct ModuleNames {
     forwards: Vec<(String, Option<String>, String)>,
     /// `export * from "source"`.
     stars: Vec<String>,
+    supplied: Supplied,
+}
+
+/// How often a file gives a member or a name something to hold: a class
+/// member, an object key, `x.member = ..`, `define(x, "member")`. One beside
+/// the method that is followed may replace it.
+#[derive(Clone, Debug, Default)]
+struct Supplied {
+    members: HashMap<String, usize>,
+    /// Those a class gives its instances: inside a class body, or by
+    /// `Known.prototype.member = ..`.
+    of_classes: HashMap<String, usize>,
+    /// Class bodies around the code being read.
+    depth: usize,
+    /// `Known = ..`.
+    names: BTreeSet<String>,
 }
 
 /// One top-level declaration and the names its code uses.
@@ -222,13 +238,17 @@ impl<'a> CallerReachIndex<'a> {
                     // A test that names the owner itself is the related-test
                     // graph's to read.
                     User::Test(test_file) if !place.owner => {
-                        if !self.replaces(&test_file, &place, &seen) {
+                        if !self.replaces(&test_file, &place, &seen)
+                            && !self.supplies(&test_file, &place, &seen, owner)
+                        {
                             tests.push(test_file);
                         }
                     }
                     User::Test(_) => {}
                     User::Setup(test_file) => {
-                        if !self.replaces(&test_file, &place, &seen) {
+                        if !self.replaces(&test_file, &place, &seen)
+                            && !self.supplies(&test_file, &place, &seen, owner)
+                        {
                             return Some(CallerReach {
                                 caller: shown(&place),
                                 test_file,
@@ -307,6 +327,55 @@ impl<'a> CallerReachIndex<'a> {
             at = seen.get(place).and_then(Option::as_ref);
         }
         false
+    }
+
+    /// Whether a file on the way from a changed method to the test may put
+    /// something else in the place of that method, or of one that calls it: a
+    /// subclass with its own, a field, an assignment, a stub in the test.
+    fn supplies(
+        &self,
+        test_file: &Path,
+        place: &Place,
+        seen: &HashMap<Place, Option<Place>>,
+        owner: &TypeScriptOwner,
+    ) -> bool {
+        if owner.class_name.is_none() {
+            return false;
+        }
+        let mut files: BTreeSet<&Path> = BTreeSet::from([test_file]);
+        let mut members: BTreeSet<(&str, Option<&Path>)> = BTreeSet::new();
+        let mut names: BTreeSet<&str> = BTreeSet::new();
+        let mut at = Some(place);
+        while let Some(step) = at {
+            let file = self
+                .graph
+                .files
+                .get(&step.module)
+                .map(|file| file.as_path());
+            files.extend(file);
+            if let Some(member) = &step.member {
+                members.insert((member, file));
+                names.insert(&step.name);
+            }
+            at = seen.get(step).and_then(Option::as_ref);
+        }
+        files.iter().any(|file| {
+            self.module(file).is_none_or(|module| {
+                let supplied = &module.supplied;
+                // `ky.create = ..` elsewhere is a member of another object.
+                let given = if *file == test_file || *file == owner.file {
+                    &supplied.members
+                } else {
+                    &supplied.of_classes
+                };
+                names.iter().any(|name| supplied.names.contains(*name))
+                    || members.iter().any(|(member, _)| {
+                        let own = members.contains(&(*member, Some(*file)));
+                        *member != CONSTRUCTOR
+                            && given.get(*member).copied().unwrap_or(0) > usize::from(own)
+                    })
+            })
+        })
     }
 
     /// Everything that uses `place` directly.
@@ -519,6 +588,7 @@ fn module_names(file: &Path, source: &str) -> Option<ModuleNames> {
         for statement in &ret.program.body {
             module.read(statement);
         }
+        module.supplied.visit_program(&ret.program);
         Some(module)
     })
     .ok()
@@ -846,6 +916,89 @@ fn declared_class(name: String, class: &Class<'_>) -> Declared {
         uses: rest,
         members: members.into_iter().collect(),
         extends,
+    }
+}
+
+impl Supplied {
+    fn supply(&mut self, member: &str) {
+        *self.members.entry(member.to_string()).or_default() += 1;
+        if self.depth > 0 {
+            *self.of_classes.entry(member.to_string()).or_default() += 1;
+        }
+    }
+}
+
+impl<'a> Visit<'a> for Supplied {
+    fn visit_class(&mut self, class: &Class<'a>) {
+        self.depth += 1;
+        walk::walk_class(self, class);
+        self.depth -= 1;
+    }
+
+    fn visit_class_element(&mut self, element: &ClassElement<'a>) {
+        let key = match element {
+            // An overload has no body.
+            ClassElement::MethodDefinition(method) if method.value.body.is_some() => {
+                method.key.static_name()
+            }
+            ClassElement::PropertyDefinition(field) if !field.r#static => field.key.static_name(),
+            _ => None,
+        };
+        if let Some(key) = key {
+            self.supply(&key);
+        }
+        walk::walk_class_element(self, element);
+    }
+
+    fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {
+        if let Some(key) = property.key.static_name() {
+            self.supply(&key);
+        }
+        walk::walk_object_property(self, property);
+    }
+
+    fn visit_assignment_expression(&mut self, assignment: &AssignmentExpression<'a>) {
+        if let Some(name) = assignment
+            .left
+            .as_member_expression()
+            .and_then(MemberExpression::static_property_name)
+        {
+            let prototype = assignment
+                .left
+                .as_member_expression()
+                .and_then(|member| {
+                    member
+                        .object()
+                        .get_inner_expression()
+                        .as_member_expression()
+                })
+                .and_then(MemberExpression::static_property_name)
+                == Some("prototype");
+            self.depth += usize::from(prototype);
+            self.supply(name);
+            self.depth -= usize::from(prototype);
+        }
+        if let Some(Expression::Identifier(name)) = assignment
+            .left
+            .get_expression()
+            .map(Expression::get_inner_expression)
+        {
+            self.names.insert(name.name.to_string());
+        }
+        if let Some(name) = assignment.left.get_identifier_name() {
+            self.names.insert(name.to_string());
+        }
+        walk::walk_assignment_expression(self, assignment);
+    }
+
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        // `spyOn(x, "member")`, not `describe("member", ..)`.
+        for argument in call.arguments.iter().skip(1) {
+            if let Argument::StringLiteral(name) = argument {
+                self.supply(&name.value);
+            }
+        }
+        walk::walk_call_expression(self, call);
     }
 }
 
