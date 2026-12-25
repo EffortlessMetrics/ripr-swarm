@@ -1168,7 +1168,7 @@ below. Then:
   one immutable `let` in the function holding the call binds to that literal
   (directly or through plain `let` copies). Apart from those copies the
   function may use the name only as arguments of that one call, and it may
-  hold no nested item such as a `fn` or a `const`.
+  hold no nested item such as a `fn` or a `const`, and no glob import.
   The rule runs only on a complete workspace index, and an
   indexed file that spells `include`, carries a `path` attribute, declares
   a `mod` whose file is not indexed beside it, or defines a macro beside a

@@ -381,7 +381,7 @@ fn calls_agree(
             if arguments.len() != parameters.len() {
                 return None;
             }
-            let bound = let_bound_arguments(&file, source, start, &arguments);
+            let bound = let_bound_arguments(&file, source, start, arguments);
             let arguments: Vec<&str> = bound.iter().map(|argument| argument.trim()).collect();
             if old.holds(&parameters, &arguments, largest)?
                 != new.holds(&parameters, &arguments, largest)?
@@ -435,11 +435,13 @@ fn let_bound_arguments(
     };
     // An item nested in the body does not see the body's `let`s.
     let masked = crate::analysis::extract::mask_comments_and_strings(body);
-    let nested_items = masked
-        .split(|ch: char| !is_word(ch))
+    let words = || masked.split(|ch: char| !is_word(ch));
+    let nested_items = words()
         .filter(|word| matches!(*word, "fn" | "mod" | "impl" | "trait" | "const" | "static"))
         .count();
-    if nested_items > 1 {
+    // A glob import can shadow a `let` without spelling its name.
+    let globs = masked.contains('*') && words().any(|word| word == "use");
+    if nested_items > 1 || globs {
         return arguments;
     }
     crate::analysis::test_grip_evidence::with_let_bound_values(body, arguments, &is_literal)

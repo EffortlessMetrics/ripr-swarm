@@ -324,6 +324,26 @@ fn a_let_in_another_test_on_the_same_line_is_not_read() -> Result<(), String> {
 }
 
 #[test]
+fn a_let_a_glob_import_may_shadow_is_not_read() -> Result<(), String> {
+    // The inner block's `flag` is the imported constant, so the call passes
+    // `false` although the function's own `let` says `true`.
+    let class = predicate_class_beside(
+        IF_OWNER,
+        "flag || price > 100",
+        "flag || price >= 100",
+        "assert_eq!(app::cut(100, true), 1);",
+        &[(
+            "tests/u.rs",
+            "#![allow(non_upper_case_globals)]\nmod m {\n    pub const flag: bool = false;\n}\n#[test]\nfn u() {\n    let flag = true;\n    let got = {\n        use crate::m::*;\n        app::cut(100, flag)\n    };\n    assert_eq!(got, 1);\n}\n",
+        )],
+    )?;
+    if class != "exposed" {
+        return Err(format!("expected exposed, found {class}"));
+    }
+    Ok(())
+}
+
+#[test]
 fn a_changed_guard_no_call_tells_apart_is_not_exposed() -> Result<(), String> {
     // The edit moves the guard and the comparison together, and the one
     // call gets the same result from the whole condition before and after.
