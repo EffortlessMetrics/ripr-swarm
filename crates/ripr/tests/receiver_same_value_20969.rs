@@ -297,7 +297,7 @@ fn a_receiver_both_versions_agree_on_is_not_credited() -> Result<(), String> {
     let mut wrong = Vec::new();
     for (index, (reading, .., test)) in ROWS.iter().enumerate() {
         let owner = format!("owner_{index}");
-        let method = format!("C::{owner}");
+        let method = format!("impl C::{owner}");
         let classes: Vec<&str> = findings
             .iter()
             .filter(|finding| {
