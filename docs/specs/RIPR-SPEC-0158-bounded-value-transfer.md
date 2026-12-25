@@ -352,12 +352,14 @@ exercised boundary from a missing one.
   caller. Each caller is resolved on its own, and the chain is the one
   caller a related test reaches (a test calls the caller or a hop above it
   by name). A caller no test reaches contributes nothing. The chain
-  declines, naming the multi-caller edge, when no caller is reached, when
-  two are reached (the tests' own call path to the owner is ambiguous, even
-  through different tests), when a test calls the owner itself, or when the
-  owner has more than eight callers; a reached caller whose hop does not
-  bind carries its own stop. The binding is per chain, not per test, so a
-  second reached caller is a deliberate limit.
+  declines, naming the multi-caller edge, when no caller is reached, when a
+  test calls the owner itself, or when the owner has more than eight
+  callers; a reached caller whose hop does not bind carries its own stop.
+  When tests reach two or more callers (#21212), the owner runs whichever one
+  a test enters through, so the first reached caller in source order stands
+  for reach alone: its hop binds no argument and forwards no result, and the
+  finding reads `weakly_exposed` at most. The binding is per chain, not per
+  test, so values through a second reached caller are a deliberate limit.
 - Asserting entry (#9329): a method hop does not forward the owner's result
   by the tail rule, but its top hop may be a `#[cfg(test)]` helper whose
   whole body is one `assert_eq!`/`assert_ne!` with one operand exactly the

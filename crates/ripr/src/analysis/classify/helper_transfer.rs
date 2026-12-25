@@ -1583,6 +1583,26 @@ fn direct_call_count(text: &str, callee_name: &str) -> usize {
 /// callee with more direct callers declines as before.
 const MAX_MULTI_CALLER_BINDINGS: usize = 8;
 
+/// The chain with hops whose lowest caller comes first in the source, made
+/// reach-only at that caller.
+fn first_bound_chain(chains: &[&HelperChain]) -> Option<HelperChain> {
+    let mut chain = chains
+        .iter()
+        .filter(|chain| !chain.hops.is_empty())
+        .min_by_key(|chain| {
+            chain
+                .hops
+                .first()
+                .map(|hop| (hop.caller.file.clone(), hop.caller.start_line))
+        })
+        .map(|chain| (*chain).clone())?;
+    let lowest = chain.hops.first_mut()?;
+    lowest.multi_site = true;
+    lowest.arguments = Vec::new();
+    lowest.receiver = None;
+    Some(chain)
+}
+
 /// A callee with more than one direct caller (#9329). The chain binds per
 /// resolvable caller: each caller is resolved on its own, and the chain is
 /// the one caller a test actually reaches. A caller no test reaches
@@ -1590,8 +1610,8 @@ const MAX_MULTI_CALLER_BINDINGS: usize = 8;
 /// `to_string_as` neither binds nor blocks.
 ///
 /// Fail closed: the chain declines, with the multi-caller edge named, when
-/// no caller is reached, when two callers are both reached (the tests'
-/// call path to the callee is ambiguous), or when the callee has more than
+/// no caller is reached, when a test calls the callee itself beside a reached
+/// caller (the tests' call path to the callee is ambiguous), or when the callee has more than
 /// [`MAX_MULTI_CALLER_BINDINGS`] callers. A reached caller whose hop does
 /// not bind carries its own stop edge instead of a chain.
 fn resolve_multi_caller(
@@ -1688,6 +1708,17 @@ fn resolve_multi_caller(
             if let Some(first) = non_test.first() {
                 return (*first).clone();
             }
+        }
+        // #21212 (http): `retain` and `take` both call the private `find`, and
+        // tests enter through each. The owner runs either way, so the first
+        // reached chain stands for reach alone: its lowest hop binds no
+        // argument and forwards no result. A test that calls the owner itself
+        // is better evidence, and keeps the callers apart as before.
+        if non_test.len() == reached.len()
+            && visited.is_empty()
+            && let Some(chain) = first_bound_chain(&non_test)
+        {
+            return chain;
         }
     }
     let mut reached: Vec<HelperChain> = reached.into_iter().map(|(chain, _)| chain).collect();

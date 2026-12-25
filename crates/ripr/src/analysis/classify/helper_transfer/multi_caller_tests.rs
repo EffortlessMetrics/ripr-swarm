@@ -76,7 +76,7 @@ fn the_reached_caller_is_chosen_whichever_is_declared_first() -> Result<(), Stri
 }
 
 #[test]
-fn a_test_reaching_a_second_caller_declines_the_chain() -> Result<(), String> {
+fn tests_reaching_two_callers_carry_reach_and_no_value() -> Result<(), String> {
     for body in [
         // One test calls both entries.
         "        check(\"215 B\", ByteSize(215), true);\n        render(&ByteSize(1));",
@@ -84,12 +84,14 @@ fn a_test_reaching_a_second_caller_declines_the_chain() -> Result<(), String> {
         "        check(\"215 B\", ByteSize(215), true);\n    }\n    #[test]\n    fn u() {\n        render(&ByteSize(1));",
     ] {
         let chain = chain_of(&crate_with(OTHER_CALLER, body))?;
-        assert!(chain.hops.is_empty(), "{chain:?}");
+        // #21212: the owner runs whichever caller the test enters through, so
+        // the first one stands for reach. It binds no argument, because the
+        // other caller may pass another.
+        let hop = chain.hops.first().ok_or_else(|| format!("{chain:?}"))?;
+        assert_eq!(hop.caller.name, "to_string_as", "{chain:?}");
+        assert!(hop.reach_only(), "{chain:?}");
         assert!(
-            chain
-                .stop_above
-                .as_deref()
-                .is_some_and(|edge| edge.contains("more than one of them")),
+            hop.arguments.is_empty() && hop.receiver.is_none(),
             "{chain:?}"
         );
     }
