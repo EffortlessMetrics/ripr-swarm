@@ -1400,6 +1400,31 @@ fn finding_for_owner(
     finding
 }
 
+/// #20297: a constant above the changed function has no next step, so it does
+/// not lead the function by line number. A stronger key still decides first.
+#[test]
+fn start_here_prefers_the_equal_finding_with_a_next_step() {
+    let file = "app/fee.py";
+    let constant = finding_for_owner("constant", file, 3, ExposureClass::NoStaticPath, "<module>");
+    let mut function = finding_for_owner("function", file, 9, ExposureClass::NoStaticPath, "fee");
+    function.recommended_next_step = Some("add a test that calls `fee(`".to_string());
+    let output = test_output(vec![constant.clone(), function.clone()]);
+    let triage = select_human_triage(&output, &RiprConfig::default());
+    assert_eq!(
+        triage.selected.map(|finding| finding.id.as_str()),
+        Some("function")
+    );
+
+    let mut surer = constant;
+    surer.confidence = function.confidence + 0.2;
+    let output = test_output(vec![surer, function]);
+    let triage = select_human_triage(&output, &RiprConfig::default());
+    assert_eq!(
+        triage.selected.map(|finding| finding.id.as_str()),
+        Some("constant")
+    );
+}
+
 /// #9346: a decisive production verdict must lead Start here ahead of
 /// an unknown probe seeded by a test-file edit. The unknown is listed
 /// first so insertion order cannot masquerade as ranking.

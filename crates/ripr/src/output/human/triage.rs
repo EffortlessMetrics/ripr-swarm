@@ -2939,6 +2939,10 @@ struct TriageRank<'a> {
     /// gap in `provider_contract/`. The class order breaks that tie before
     /// the path does.
     class: u8,
+    /// #20297: 1 without a next step. `LIMIT = 5` above a changed function led
+    /// it by line number alone, although no test can call the constant and
+    /// ripr had nothing to suggest for it.
+    no_next_step: u8,
     path: &'a std::path::Path,
     line: usize,
 }
@@ -3004,6 +3008,7 @@ fn triage_rank<'a>(
         no_missing_evidence: u8::from(finding.missing.is_empty()),
         negated_confidence: -(finding.confidence * 100.0) as i32,
         class: class_rank,
+        no_next_step: u8::from(finding.recommended_next_step.is_none()),
         path: finding.probe.location.file.as_path(),
         line: finding.probe.location.line,
     }
