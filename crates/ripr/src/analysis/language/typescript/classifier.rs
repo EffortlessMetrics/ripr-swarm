@@ -12311,11 +12311,25 @@ fn classify_resolved_owner_once(
                 related_candidates,
             )
         });
+    // #20851: a constant written to a local inside a branch of a loop is not
+    // shown to reach the asserted result.
+    let loop_flag_write: Option<super::assigned_field_return::LoopLocalWrite> =
+        (strong_oracle_present && probe_shape.family == ProbeFamily::FieldConstruction)
+            .then(|| super::assigned_field_return::loop_local_write(owner, line))
+            .flatten()
+            .filter(|write| {
+                !super::assigned_field_return::loop_local_write_witnessed(
+                    write,
+                    owner,
+                    related_candidates,
+                )
+            });
     let observation_confirmed = strong_oracle_present
         && boundary_witnessed
         && lookup_witnessed
         && literal_arm_unpinned.is_none()
         && assigned_field_unreturned.is_none()
+        && loop_flag_write.is_none()
         && !returned_expression_unexercised
         && !call_argument_field_unobserved
         && unwitnessed_input_class.is_none()
@@ -12610,6 +12624,11 @@ fn classify_resolved_owner_once(
             format!(
                 "The change writes `{parameter}.{field}`, which `{}` does not return; every related assertion checks only the returned value, so it passes on both versions. Assert `{parameter}.{field}` on the object the test passes in.",
                 owner.name
+            )
+        } else if let Some(write) = &loop_flag_write {
+            format!(
+                "The change writes `{}` to `{}`, a local of `{}`, in a branch inside a loop; no related assertion is shown to depend on that write, so it may pass on both versions. Add an input whose result differs only when the branch runs.",
+                write.value, write.target, owner.name
             )
         } else if returned_expression_unexercised {
             // RIPR-SPEC-0246 rule 11: when the same-outcome inputs are a
@@ -13223,13 +13242,15 @@ fn classify_resolved_owner_once(
     // #17417: when the missing evidence is an activating input, the generic
     // changed-value discriminator would ask for another exact assertion on
     // an input that cannot tell the versions apart, so no target shape is
-    // named and the repair packet stays withheld.
+    // named and the repair packet stays withheld. The same holds for a write
+    // in a loop branch (#20851): no test can assert the local itself.
     let missing_discriminators = if matches!(class, ExposureClass::WeaklyExposed)
         && !recursive_boundary_unresolved
         && has_owner_call_evidence
         && static_limit.is_none()
         && boundary_arm_operand.is_none()
         && !input_not_shown
+        && loop_flag_write.is_none()
     {
         let mut facts = typescript_missing_discriminators(
             &probe_shape,
@@ -13573,6 +13594,8 @@ fn classify_resolved_owner_once(
         "TypeScript preview adapter: strong oracle found but every exact assertion expects another arm's result; the changed arm's old result is not pinned.".to_string()
     } else if assigned_field_unreturned.is_some() {
         "TypeScript preview adapter: strong oracle found but the changed field write lands on a parameter the owner does not return; no assertion reads that field.".to_string()
+    } else if loop_flag_write.is_some() {
+        "TypeScript preview adapter: strong oracle found but the changed write sets a local in a branch inside a loop; no assertion is shown to depend on it.".to_string()
     } else if returned_expression_unexercised {
         "TypeScript preview adapter: strong oracle found but its literal inputs give the old and the changed code the same value; the assertion does not discriminate the change.".to_string()
     } else if call_argument_field_unobserved {

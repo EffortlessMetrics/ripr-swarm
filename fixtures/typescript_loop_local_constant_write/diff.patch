@@ -1,0 +1,12 @@
+diff --git a/src/scan.ts b/src/scan.ts
+--- a/src/scan.ts
++++ b/src/scan.ts
+@@ -3,7 +3,7 @@ export function countBeforeClose(text: string): number {
+   let closed = false;
+   for (const ch of text) {
+     if (ch === "]") {
+-      closed = true;
++      closed = false;
+     }
+     if (!closed && ch === ",") {
+       count += 1;
