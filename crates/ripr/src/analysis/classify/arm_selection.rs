@@ -5163,12 +5163,22 @@ fn parameter_may_change_in(body: &str, name: &str, mutable: bool) -> bool {
         if prefix.ends_with("match") && suffix.starts_with('{') {
             return false;
         }
-        mutable
-            || [
-                "let", "mut", "ref", "for", "|", "(", ",", "{", "@", "[", "&",
-            ]
+        // #17328: after an opening delimiter or a comma the name may start
+        // a pattern that rebinds it (`let (d, e) = ..`, `Some(d) =>`). A
+        // name that an arithmetic or comparison operator follows is an
+        // expression operand instead (`Some(d + 1)`, `(d * 2, 0)`): no
+        // pattern spells a binding that way.
+        let opens_operand = ["(", ",", "{", "["]
             .iter()
             .any(|marker| prefix.ends_with(marker))
+            && reads_as_operator_operand(suffix);
+        mutable
+            || (!opens_operand
+                && [
+                    "let", "mut", "ref", "for", "|", "(", ",", "{", "@", "[", "&",
+                ]
+                .iter()
+                .any(|marker| prefix.ends_with(marker)))
             || (prefix.ends_with(':') && !prefix.ends_with("::"))
             || (suffix.starts_with('=') && !suffix.starts_with("=="))
             || [
@@ -5178,6 +5188,22 @@ fn parameter_may_change_in(body: &str, name: &str, mutable: bool) -> bool {
             .any(|marker| suffix.starts_with(marker))
             || (suffix.starts_with(':') && !suffix.starts_with("::"))
     })
+}
+
+/// Whether `suffix` (the text after a name) opens with a binary arithmetic or
+/// comparison operator, so the name is that operator's left operand. An
+/// assignment, a compound assignment, `=>`, `->`, `..`, `|`, `||` and `&`
+/// are not in the list: each can follow a binding or a mutation.
+fn reads_as_operator_operand(suffix: &str) -> bool {
+    let compound = ["+=", "-=", "*=", "/=", "%=", "<<=", ">>="];
+    if compound.iter().any(|marker| suffix.starts_with(marker)) || suffix.starts_with("->") {
+        return false;
+    }
+    [
+        "==", "!=", "<=", ">=", "&&", "+", "-", "*", "/", "%", "<", ">",
+    ]
+    .iter()
+    .any(|marker| suffix.starts_with(marker))
 }
 
 /// Whether a `mut self`/`&mut self`/`self: &mut Self`/`self: Pin<&mut
