@@ -437,7 +437,11 @@ pub(crate) fn build_baseline_delta_report(input: BaselineDeltaInput) -> Baseline
                 }) {
                 Some(index) => MatchResult::Match {
                     index,
-                    matched_by: "canonical_gap_id".to_string(),
+                    matched_by: shared_gap_selector(
+                        &baseline_record.identity,
+                        &current.decisions[index].identity,
+                    )
+                    .to_string(),
                 },
                 None => match_current_decision(&baseline_record.identity, &indexes),
             };
@@ -602,7 +606,9 @@ pub(crate) fn build_baseline_delta_report(input: BaselineDeltaInput) -> Baseline
                     //
                     // A baseline that records no build (every `--from-check`
                     // baseline) cannot show that anything changed, so an
-                    // entry outside the analyzed scope is reported as that.
+                    // entry outside the disclosed scope is reported as that.
+                    // A decision that discloses no scope says nothing about the
+                    // file, so the missing build stays the reason (#7421).
                     let unevaluated = absence_not_evaluated_reason(
                         &absence_scope,
                         baseline_record.path.as_deref(),
@@ -611,7 +617,11 @@ pub(crate) fn build_baseline_delta_report(input: BaselineDeltaInput) -> Baseline
                         baseline.subject_analyzer_version.as_deref(),
                         current.subject_analyzer_version.as_deref(),
                     )
-                    .filter(|versions| versions.baseline.is_some() || unevaluated.is_none());
+                    .filter(|versions| {
+                        versions.baseline.is_some()
+                            || unevaluated.is_none()
+                            || current.analysis_scope.is_none()
+                    });
                     match discontinuity {
                         Some(discontinuity) => {
                             warnings.push(format!(
@@ -1395,6 +1405,19 @@ pub(super) fn covered_shared_gap(
         .find(free)
         .or_else(|| sharing.iter().find(free))
         .copied()
+}
+
+/// The selector that settled a shared canonical id: the seam id when it names
+/// the same gap on both sides, otherwise the canonical id with its entry count.
+fn shared_gap_selector(baseline: &Identity, current: &Identity) -> &'static str {
+    if baseline.seam_id.is_some()
+        && baseline.seam_id == current.seam_id
+        && baseline.canonical_gap_id == current.canonical_gap_id
+    {
+        "seam_id"
+    } else {
+        "canonical_gap_id"
+    }
 }
 
 /// The `old-canonical -> new-canonical` pair when another selector joins two
