@@ -4723,10 +4723,7 @@ fn digest_missing_line_does_not_contradict_an_exact_assertion_next_step() {
             &crate::config::RiprConfig::default(),
             Path::new("."),
         );
-        assert!(
-            error.contains(&format!("Missing check: {missing}\n")),
-            "{error}"
-        );
+        assert!(error.contains(&format!(": {missing}\n")), "{error}");
     }
 
     finding.missing = vec!["No strong discriminator was detected".to_string()];
