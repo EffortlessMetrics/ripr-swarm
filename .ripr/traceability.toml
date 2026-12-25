@@ -5836,7 +5836,10 @@ tests = [
   "crates/ripr/tests/ripr_check_action.rs::a_base_that_looks_like_an_option_is_refused_before_git_or_ripr_run",
   "crates/ripr/tests/ripr_check_action.rs::a_push_to_another_branch_compares_with_the_fetched_default_branch",
   "crates/ripr/tests/ripr_check_action.rs::a_push_to_the_default_branch_compares_with_the_commit_before_the_push",
-  "crates/ripr/tests/ripr_check_action.rs::a_first_push_to_the_default_branch_leaves_the_base_to_ripr",
+  "crates/ripr/tests/ripr_check_action.rs::a_run_with_no_push_on_the_default_branch_compares_with_it_by_name",
+  "crates/ripr/tests/ripr_check_action.rs::a_stale_main_beside_the_default_branch_is_not_the_base",
+  "crates/ripr/tests/ripr_check_action.rs::a_configured_base_ref_is_left_to_ripr_on_the_default_branch",
+  "crates/ripr/tests/ripr_check_action.rs::a_full_branch_ref_base_is_fetched_as_its_remote_branch",
   "crates/ripr/tests/ripr_check_action.rs::the_failure_reason_keeps_the_fix_hint_and_drops_progress_lines",
   "crates/ripr/tests/ripr_check_action.rs::the_action_silences_progress_without_a_flag_a_pinned_release_may_lack",
 ]
