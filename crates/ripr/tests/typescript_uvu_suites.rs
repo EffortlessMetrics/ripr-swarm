@@ -1,0 +1,235 @@
+//! Tests registered through a uvu suite (#11137).
+//!
+//! `const Dates = suite("Date"); Dates("flat", () => { .. }); Dates.run();`
+//! registers and runs a test like uvu's own `test`. Before, such a file read as
+//! if no test called the function. Every case runs `ripr check`, the production
+//! path.
+
+#![cfg(feature = "lang-typescript")]
+
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+struct Workspace(PathBuf);
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn write_file(root: &Path, relative: &str, contents: &str) -> Result<(), String> {
+    let path = root.join(relative);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("mkdir {}: {error}", parent.display()))?;
+    }
+    std::fs::write(&path, contents).map_err(|error| format!("write {}: {error}", path.display()))
+}
+
+/// One edit of `src/m.ts`: `@@` in `source` stands for `old`, then `new`.
+struct Edit {
+    source: &'static str,
+    old: &'static str,
+    new: &'static str,
+}
+
+/// The class of the one finding on the edited line when `src/m.test.ts` is
+/// `test`.
+fn class_of(edit: &Edit, test: &str) -> Result<String, String> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let root = std::env::temp_dir().join(format!(
+        "ripr-ts-uvu-suites-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&root).map_err(|error| format!("mkdir {}: {error}", root.display()))?;
+    let workspace = Workspace(root);
+    let root = &workspace.0;
+    let line = edit
+        .source
+        .lines()
+        .position(|line| line.contains("@@"))
+        .ok_or("the source has no edited line")?;
+    let text = edit.source.lines().nth(line).ok_or("no edited line")?;
+    write_file(root, "ripr.toml", "[languages]\nenabled = ['typescript']\n")?;
+    write_file(root, "src/m.ts", &edit.source.replace("@@", edit.new))?;
+    write_file(root, "src/m.test.ts", test)?;
+    write_file(
+        root,
+        "change.diff",
+        &format!(
+            "diff --git a/src/m.ts b/src/m.ts\n--- a/src/m.ts\n+++ b/src/m.ts\n@@ -{at} +{at} @@\n-{}\n+{}\n",
+            text.replace("@@", edit.old),
+            text.replace("@@", edit.new),
+            at = line + 1,
+        ),
+    )?;
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(root)
+        .args(["check", "--quiet", "--format", "json", "--root"])
+        .arg(root)
+        .arg("--diff")
+        .arg(root.join("change.diff"))
+        .output()
+        .map_err(|error| format!("run ripr: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "ripr check exited with {}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    let report: Value = serde_json::from_slice(&output.stdout)
+        .map_err(|error| format!("check output is not JSON ({error})"))?;
+    // Fixture construction: one finding, on the edited line.
+    let Some([finding]) = report["findings"].as_array().map(Vec::as_slice) else {
+        return Err(format!("expected one finding: {report}"));
+    };
+    if finding["probe"]["line"] != line + 1 {
+        return Err(format!("unexpected finding: {finding}"));
+    }
+    finding["classification"]
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| format!("no class: {finding}"))
+}
+
+/// Every named case reads `expected`.
+fn assert_class(cases: &[(&str, &Edit, String)], expected: &str) -> Result<(), String> {
+    let misses: Vec<String> = cases
+        .iter()
+        .filter_map(|(name, edit, test)| match class_of(edit, test) {
+            Ok(class) if class == expected => None,
+            Ok(class) => Some(format!("{name}: expected {expected}, got {class}")),
+            Err(error) => Some(format!("{name}: {error}")),
+        })
+        .collect();
+    if misses.is_empty() {
+        Ok(())
+    } else {
+        Err(misses.join("\n"))
+    }
+}
+
+/// A returned product.
+const DOUBLE: Edit = Edit {
+    source: r#"export function f(n: number) {
+  return @@;
+}
+"#,
+    old: "n * 2",
+    new: "n * 3",
+};
+
+/// A uvu file with `rest` below its imports.
+fn file(rest: &str) -> String {
+    format!(
+        "import {{ suite, test }} from \"uvu\";\nimport * as assert from \"uvu/assert\";\nimport {{ f }} from \"./m\";\n{rest}"
+    )
+}
+
+/// The suite form reads like the plain `test` form.
+#[test]
+fn a_test_in_a_uvu_suite_reaches_the_owner() -> Result<(), String> {
+    assert_class(
+        &[
+            (
+                "the test import",
+                &DOUBLE,
+                file(
+                    r#"test("a", () => { assert.is(f(2), 4); });
+test.run();
+"#,
+                ),
+            ),
+            (
+                "a suite",
+                &DOUBLE,
+                file(
+                    r#"const A = suite("A");
+A("a", () => { assert.is(f(2), 4); });
+A.run();
+"#,
+                ),
+            ),
+            (
+                "two suites",
+                &DOUBLE,
+                file(
+                    r#"const A = suite("A");
+A("a", () => { assert.is(f(2), 4); });
+A.run();
+const B = suite("B");
+B("b", () => { assert.is(1, 1); });
+B.run();
+"#,
+                ),
+            ),
+            (
+                "a suite beside the test import",
+                &DOUBLE,
+                file(
+                    r#"test("x", () => { assert.is(1, 1); });
+const A = suite("A");
+A("a", () => { assert.is(f(2), 4); });
+A.run();
+test.run();
+"#,
+                ),
+            ),
+            (
+                "a helper that holds the assertion",
+                &DOUBLE,
+                file(
+                    r#"const A = suite("A");
+function same(a: number, b: number) { assert.is(f(a), b); }
+A("a", () => { same(2, 4); });
+A.run();
+"#,
+                ),
+            ),
+        ],
+        "exposed",
+    )
+}
+
+/// uvu runs only what was registered before the suite's `run()`.
+#[test]
+fn a_uvu_suite_that_does_not_run_earns_no_credit() -> Result<(), String> {
+    assert_class(
+        &[
+            (
+                "no run",
+                &DOUBLE,
+                file(
+                    r#"const A = suite("A");
+A("a", () => { assert.is(f(2), 4); });
+"#,
+                ),
+            ),
+            (
+                "a run before the test",
+                &DOUBLE,
+                file(
+                    r#"const A = suite("A");
+A.run();
+A("a", () => { assert.is(f(2), 4); });
+"#,
+                ),
+            ),
+            (
+                "a skipped test",
+                &DOUBLE,
+                file(
+                    r#"const A = suite("A");
+A.skip("a", () => { assert.is(f(2), 4); });
+A.run();
+"#,
+                ),
+            ),
+        ],
+        "no_static_path",
+    )
+}
