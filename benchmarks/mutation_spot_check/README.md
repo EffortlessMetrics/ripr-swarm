@@ -344,7 +344,7 @@ baseline row reads `not_run`, any `reports/mutation` directory already in the
 checkout is ignored, and the receipt names `missing_stryker_report`.
 
 Before scoring, the hosted workflow replays the first, middle and last
-`Survived` edits in source order, once per selected mutant (#17470). It runs
+reported survivor edits in source order, once per selected mutant (#17470). It runs
 the package's own Vitest on a fresh copy for the baseline and each edit.
 A failing test gives `instrument_disagrees`. A failed copy baseline, source
 mismatch, changed test inventory, timeout or other inconclusive run gives
@@ -353,7 +353,7 @@ A package with no reported survivors has no edits to replay. Passing this
 sample cannot establish that every outcome is correct.
 
 The uploaded `stryker-replay/<package>.json` records the probes and the
-raw number killed, total mutants and their ratio, even for excluded packages
+raw caught count, total mutants and their ratio, even for excluded packages
 that reached replay. The Stryker tool record for scored packages includes
 the same counts before scoring exclusions or caps. An empty report has a
 null rate. Local `--stryker-report` reads the supplied data directly and
@@ -454,7 +454,11 @@ receipt records them per repo (`mutation_tool.test_args`, `excluded_tests`,
 `reduced_suite`). A left-out test cannot kill a mutant, so a mutant only it
 would catch reads as missed: the language figure then lists those repos under
 `reduced_suite_repos` and the markdown says it is computed under a reduced
-suite. pytest is pinned in the corpus beside mutmut, and both jobs build xtask
+suite. A file or directory the run left out with `--ignore=<path>` is also
+removed from the scratch copy ripr checks, and listed under
+`mutation_tool.scratch_removed_tests`, so ripr is not scored against tests the
+mutation run never executed (#18926); a `--deselect` node id cannot be removed
+as a file and stays under the reduced-suite note. pytest is pinned in the corpus beside mutmut, and both jobs build xtask
 with the repository's pinned Rust toolchain.
 The recall figure the scoreboard reads is
 `recall_of_missed.by_language.python`: of the runtime-missed mutants with a

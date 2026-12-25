@@ -128,8 +128,8 @@ def main():
     try:
         files = json.loads(opts.report.read_bytes())["files"]
         statuses = [m["status"] for f in files.values() for m in f["mutants"]]
-        killed, total = statuses.count("Killed"), len(statuses)
-        receipt.update(killed=killed, total=total, kill_rate=killed / total if total else None)
+        caught, total = statuses.count("Killed"), len(statuses)
+        receipt.update(caught=caught, total=total, caught_rate=caught / total if total else None)
         status = replay(opts.checkout.resolve(), files, receipt)
     except (OSError, ValueError, TypeError, KeyError, subprocess.TimeoutExpired) as error:
         print(f"Survivor replay incomplete: {error}", file=sys.stderr)

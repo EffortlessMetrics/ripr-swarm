@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::helper_transfer"))]
 //! Multi-caller binding (#9329, RIPR-SPEC-0158): a callee with several
 //! direct callers binds through the one caller a test reaches.
 
@@ -126,11 +127,11 @@ fn no_reached_caller_declines_with_the_multi_caller_edge() -> Result<(), String>
 
 #[test]
 fn a_reached_caller_whose_call_does_not_bind_carries_its_own_stop() -> Result<(), String> {
-    // `to_string_as` splits the owner call over several lines: the hop
-    // cannot split its arguments.
+    // `to_string_as` spells the owner call with a turbofish: no hop shape
+    // splits it, so the reached caller carries its own stop.
     let source = crate_with(OTHER_CALLER, CALLS).replace(
         "fmt_size(self.0, si_unit)\n",
-        "fmt_size(\n            self.0,\n            si_unit,\n        )\n",
+        "fmt_size::<>(self.0, si_unit)\n",
     );
     let chain = chain_of(&source)?;
     assert!(chain.hops.is_empty(), "{chain:?}");
@@ -141,6 +142,21 @@ fn a_reached_caller_whose_call_does_not_bind_carries_its_own_stop() -> Result<()
             .is_some_and(|edge| edge.contains("not statically splittable")),
         "{chain:?}"
     );
+    Ok(())
+}
+
+#[test]
+fn a_reached_caller_with_a_wrapped_call_binds_its_arguments() -> Result<(), String> {
+    // #18009: `to_string_as` splits the owner call over several lines; the
+    // hop reads the wrapped list like the one-line spelling.
+    let source = crate_with(OTHER_CALLER, CALLS).replace(
+        "fmt_size(self.0, si_unit)\n",
+        "fmt_size(\n            self.0,\n            si_unit,\n        )\n",
+    );
+    let chain = chain_of(&source)?;
+    let hop = chain.hops.first().ok_or_else(|| format!("{chain:?}"))?;
+    assert_eq!(hop.caller.name, "to_string_as", "{chain:?}");
+    assert_eq!(hop.arguments, ["self.0", "si_unit"], "{chain:?}");
     Ok(())
 }
 
@@ -167,6 +183,47 @@ fn more_callers_than_the_binding_bound_decline() -> Result<(), String> {
         ));
     }
     let chain = chain_of(&crate_with(&extra, CALLS))?;
+    assert!(chain.hops.is_empty(), "{chain:?}");
+    Ok(())
+}
+
+/// #18589 (heck): `transform` runs inside two `Display::fmt` bodies, each
+/// formatted by its own production function. Tests reach both; the hops
+/// above `fmt` carry reach only, so the first reached chain stands.
+const TWO_DISPLAY_CALLERS: &str = "use std::fmt;\n\
+fn transform(s: &str) -> String {\n    s.to_lowercase()\n}\n\
+pub struct AsKebab<'a>(pub &'a str);\n\
+impl fmt::Display for AsKebab<'_> {\n    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {\n        f.write_str(&transform(self.0))\n    }\n}\n\
+pub struct AsSnake<'a>(pub &'a str);\n\
+impl fmt::Display for AsSnake<'_> {\n    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {\n        f.write_str(&transform(self.0))\n    }\n}\n\
+pub fn to_kebab(s: &str) -> String {\n    AsKebab(s).to_string()\n}\n\
+pub fn to_snake(s: &str) -> String {\n    AsSnake(s).to_string()\n}\n";
+
+fn display_crate(tests_body: &str) -> String {
+    format!(
+        "{TWO_DISPLAY_CALLERS}#[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn t() {{\n{tests_body}\n    }}\n}}\n"
+    )
+}
+
+#[test]
+fn reach_only_chains_through_several_display_callers_keep_the_first() -> Result<(), String> {
+    let source = display_crate(
+        "        assert_eq!(to_kebab(\"A\"), \"a\");\n        assert_eq!(to_snake(\"A\"), \"a\");",
+    );
+    let chain = resolve_chain("transform", &index_of(&source)?, true, &[]);
+    assert_eq!(callers(&chain), vec!["fmt", "to_kebab"], "{chain:?}");
+    assert!(chain.hops.iter().any(HelperHop::reach_only), "{chain:?}");
+    Ok(())
+}
+
+#[test]
+fn a_binding_chain_among_several_reached_callers_keeps_the_decline() -> Result<(), String> {
+    // `render` calls `fmt_size` directly and binds its arguments, so which
+    // caller a test enters through still decides a value.
+    let chain = chain_of(&crate_with(
+        OTHER_CALLER,
+        "        check(\"215 B\", ByteSize(215), true);\n        render(&ByteSize(1));",
+    ))?;
     assert!(chain.hops.is_empty(), "{chain:?}");
     Ok(())
 }

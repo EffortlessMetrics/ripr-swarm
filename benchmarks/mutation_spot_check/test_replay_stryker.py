@@ -110,7 +110,7 @@ class ReplayTests(unittest.TestCase):
             self.assertEqual(MOD.main(), MOD.UNVERIFIED)
         saved = json.loads(receipt.read_text())
         self.assertEqual(saved["status"], "instrument_replay_failed")
-        self.assertEqual(saved["kill_rate"], 0.5)
+        self.assertEqual(saved["caught_rate"], 0.5)
 
 
 if __name__ == "__main__":
