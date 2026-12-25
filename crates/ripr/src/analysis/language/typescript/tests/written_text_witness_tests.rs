@@ -190,11 +190,11 @@ fn only_a_changed_piece_of_a_written_value_is_read() {
 
 /// The texts named by an edit of the condition in `OLD`'s place.
 fn switched(source: &str, old: &str, new: &str) -> Result<Option<Vec<String>>, String> {
-    let source = source.replacen("OLD", new, 1);
-    let index = source
-        .lines()
-        .position(|line| line.contains(new))
+    let (before, _) = source
+        .split_once("OLD")
         .ok_or("the source holds the edited condition")?;
+    let index = before.matches('\n').count();
+    let source = source.replacen("OLD", new, 1);
     let now = source
         .lines()
         .nth(index)
