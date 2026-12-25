@@ -464,6 +464,21 @@ fn boundary_evidence_from_test_calls(
             _ => constructor_unread = !strong.is_empty(),
         }
     }
+    // #21435: a method reads a field its class's constructor stored from the
+    // test's build of the receiver (`Account(100).can_withdraw(100)`).
+    if !constructor_dunder && let (Some(source), Some((left, right))) = (owner_source, &operands) {
+        let fields: Vec<&str> = [left, right]
+            .into_iter()
+            .filter_map(|operand| operand_name(operand).strip_prefix("self."))
+            .filter(|field| is_bare_name(field))
+            .collect();
+        if !fields.is_empty() {
+            let strong = strong_candidates(related_candidates, focus);
+            constructor_rows::bind_receiver_fields(
+                owner, source, &constants, &strong, &mut rows, &fields,
+            );
+        }
+    }
     // A call the runner makes outside the related test bodies (module scope,
     // `setUp`, a fixture, a helper) is an input no row reads (#18246): the
     // rows alone cannot show that no call reaches the boundary.

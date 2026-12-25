@@ -1,0 +1,274 @@
+//! A field the constructor stores, read by a method through `self` (#21435).
+//!
+//! `Account(100).can_withdraw(100)` reaches `self.balance >= amount` with
+//! `self.balance` set to the constructor's `balance` argument, so the call
+//! sits on the boundary. The method's own call rows bind only `amount`, and
+//! the gate read the boundary input as unknown. This pass adds the
+//! `self.<field>` binding to a method's rows from the test's construction of
+//! the receiver, and only when that value is the one the method reads:
+//!
+//! - the owner is a plain method (`self` first, no decorator) of a top-level
+//!   class whose `__init__` stores the parameter unchanged as the field
+//!   (the constructor rows' own reading, [`init_inputs`]);
+//! - no other method of the class stores the field, lets `self` escape, or
+//!   the class binds the field at class scope (a class attribute, property
+//!   or descriptor), and the module names no `setattr`, `__dict__` or
+//!   `vars(`;
+//! - the test builds the class exactly once, with arguments the constructor
+//!   rows read whole, and every call of the method in the test is on that
+//!   object: inline (`Account(100).can_withdraw(..)`) or through one local
+//!   bound once to it and used nowhere else (no attribute read or write, no
+//!   other method call, no argument passing);
+//! - the test holds no nested function, lambda or class.
+//!
+//! Any other shape leaves the rows as they were, so the gate keeps its
+//! reading. A receiver supplied by a fixture or a setup hook is not read.
+
+use super::super::{CallRow, PythonModuleConstant, PythonOwner, PythonRelatedCandidate};
+use super::{
+    candidate_call_rows, class_definition, class_scope_bindings, collect_stores,
+    file_names_class_outside_tests, imports_class_from_elsewhere, init_inputs, may_build_otherwise,
+    owner_call_names, reads_value_built_elsewhere, self_escapes,
+};
+use crate::analysis::language::python::OwnerKind;
+use crate::analysis::language::python::bool_oracle::count_bindings;
+use crate::analysis::language::python::module_constants::visit_exprs_in_statements;
+use crate::analysis::language::python::related_tests::import_source_module_matches_owner;
+use crate::analysis::language::python::sink_alignment::parse_test_function_scope;
+use crate::analysis::language::python::source_facts::{extract_source_facts, parse_module_result};
+use rustpython_parser::ast::{Expr, Stmt};
+
+/// Adds a `self.<field>` binding to each of `rows` whose test builds the
+/// owner's receiver in a way this module reads. `fields` are the attribute
+/// names the changed comparison reads through `self`.
+pub(in crate::analysis::language::python) fn bind_receiver_fields(
+    owner: &PythonOwner,
+    owner_source: &str,
+    constants: &[PythonModuleConstant],
+    strong_candidates: &[&PythonRelatedCandidate<'_>],
+    rows: &mut [CallRow],
+    fields: &[&str],
+) {
+    if fields.is_empty()
+        || owner.owner_kind != Some(OwnerKind::Method)
+        || owner.class_path.is_empty()
+        || owner.class_path.contains('.')
+        || owner.name.starts_with("__")
+        || !owner.decorators.is_empty()
+        || owner.parameters.first().map(|p| p.name.as_str()) != Some("self")
+    {
+        return;
+    }
+    let class = owner.class_path.as_str();
+    let Some(init) = extract_source_facts(&owner.file, owner_source)
+        .owners
+        .into_iter()
+        .find(|candidate| {
+            candidate.qualified_name == format!("{class}.__init__")
+                && candidate.owner_kind == Some(OwnerKind::Method)
+        })
+    else {
+        return;
+    };
+    let Some((parameters, aliases)) = init_inputs(&init, owner_source, class) else {
+        return;
+    };
+    let mut field_parameters = Vec::new();
+    for field in fields {
+        let attribute = format!("self.{field}");
+        let Some((parameter, _)) = aliases.iter().find(|(_, alias)| *alias == attribute) else {
+            return;
+        };
+        if !class_leaves_field_alone(owner, owner_source, class, field) {
+            return;
+        }
+        field_parameters.push((attribute, parameter.clone()));
+    }
+    let mut stand_in = init.clone();
+    stand_in.name = class.to_string();
+    stand_in.qualified_name = class.to_string();
+    stand_in.owner_kind = Some(OwnerKind::Function);
+    stand_in.class_path = String::new();
+    stand_in.parameters = parameters;
+    for candidate in strong_candidates {
+        let test = candidate.test;
+        let names = owner_call_names(&stand_in, test, false);
+        if names.is_empty()
+            || may_build_otherwise(test, &names)
+            || reads_value_built_elsewhere(test, &names)
+            || file_names_class_outside_tests(test, class, &names)
+            || imports_class_from_elsewhere(test, &stand_in, class)
+            || !imports_class_from_owner_module(test, &stand_in, class)
+            || !calls_only_on_the_one_build(&test.body_text, &names, &owner.name)
+        {
+            continue;
+        }
+        let (built, gaps, unread) =
+            candidate_call_rows(&stand_in, constants, candidate, false, 0, false);
+        let [build] = built.as_slice() else {
+            continue;
+        };
+        if gaps || unread {
+            continue;
+        }
+        let values: Vec<(String, super::super::Binding)> = field_parameters
+            .iter()
+            .filter_map(|(attribute, parameter)| {
+                build
+                    .bindings
+                    .get(parameter)
+                    .map(|binding| (attribute.clone(), binding.clone()))
+            })
+            .collect();
+        if values.len() != field_parameters.len() {
+            continue;
+        }
+        let last_line = test.line + test.body_text.lines().count();
+        for row in rows
+            .iter_mut()
+            .filter(|row| row.file == test.file && (test.line..=last_line).contains(&row.line))
+        {
+            for (attribute, binding) in &values {
+                row.bindings.insert(attribute.clone(), binding.clone());
+            }
+        }
+    }
+}
+
+/// Whether the test imports the class by name from the owner's module. A
+/// related test can build a same-named class of another module, whose
+/// constructor says nothing about this one's field.
+fn imports_class_from_owner_module(
+    test: &crate::analysis::language::python::PythonTest,
+    stand_in: &PythonOwner,
+    class: &str,
+) -> bool {
+    test.imports.iter().any(|import| {
+        import.imported == class && import_source_module_matches_owner(import, stand_in, &test.file)
+    })
+}
+
+/// Whether only `__init__` writes `self.<field>`: no other method of the
+/// class stores it or lets `self` escape, and the class scope does not bind
+/// the name.
+fn class_leaves_field_alone(
+    owner: &PythonOwner,
+    owner_source: &str,
+    class: &str,
+    field: &str,
+) -> bool {
+    let Ok(module) = parse_module_result(&owner.file, owner_source) else {
+        return false;
+    };
+    let Some(definition) = class_definition(&module, class) else {
+        return false;
+    };
+    if ["setattr", "__dict__", "vars("]
+        .iter()
+        .any(|marker| owner_source.contains(marker))
+        || class_scope_bindings(&module, class, field) != 0
+    {
+        return false;
+    }
+    let attribute = format!("self.{field}");
+    for statement in &definition.body {
+        let (name, body) = match statement {
+            Stmt::FunctionDef(function) => (function.name.as_str(), &function.body),
+            Stmt::AsyncFunctionDef(function) => (function.name.as_str(), &function.body),
+            _ => continue,
+        };
+        if name == "__init__" {
+            continue;
+        }
+        let mut stored = Vec::new();
+        if collect_stores(body, &mut stored).is_none()
+            || stored
+                .iter()
+                .any(|target| *target == attribute || target == "self")
+            || self_escapes(body)
+        {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether the test body builds the class once (a call through one of
+/// `names`) and calls `method` only on that object, inline or through one
+/// local bound to it and used for nothing else.
+fn calls_only_on_the_one_build(body_text: &str, names: &[String], method: &str) -> bool {
+    let Some((_, body)) = parse_test_function_scope(body_text) else {
+        return false;
+    };
+    let is_build = |expression: &Expr| {
+        matches!(expression, Expr::Call(call) if matches!(
+            call.func.as_ref(),
+            Expr::Name(name) if names.iter().any(|spelling| spelling == name.id.as_str())
+        ))
+    };
+    let mut builds = 0usize;
+    let mut nested = false;
+    visit_exprs_in_statements(&body, &mut |expression| {
+        builds += usize::from(is_build(expression));
+        nested |= matches!(expression, Expr::Lambda(_));
+    });
+    let mut nested_statement = false;
+    crate::analysis::language::python::module_constants::visit_statements(
+        &body,
+        &mut |statement| {
+            nested_statement |= matches!(
+                statement,
+                Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) | Stmt::ClassDef(_)
+            );
+        },
+    );
+    if builds != 1 || nested || nested_statement {
+        return false;
+    }
+    // The one local bound to the build, if any: `acct = Account(100)` at the
+    // top level of the body.
+    let local = body.iter().find_map(|statement| match statement {
+        Stmt::Assign(assign) if is_build(&assign.value) => match assign.targets.as_slice() {
+            [Expr::Name(name)] => Some(name.id.to_string()),
+            _ => None,
+        },
+        _ => None,
+    });
+    if let Some(local) = &local
+        && count_bindings(&body, local) != 1
+    {
+        return false;
+    }
+    let mut method_calls = 0usize;
+    let mut on_build = 0usize;
+    let mut local_loads = 0usize;
+    let mut local_receivers = 0usize;
+    visit_exprs_in_statements(&body, &mut |expression| {
+        if let Expr::Name(name) = expression
+            && local.as_deref() == Some(name.id.as_str())
+            && matches!(name.ctx, rustpython_parser::ast::ExprContext::Load)
+        {
+            local_loads += 1;
+        }
+        let Expr::Call(call) = expression else {
+            return;
+        };
+        let Expr::Attribute(attribute) = call.func.as_ref() else {
+            return;
+        };
+        if attribute.attr.as_str() != method {
+            return;
+        }
+        method_calls += 1;
+        let receiver = attribute.value.as_ref();
+        if is_build(receiver) {
+            on_build += 1;
+        } else if let Expr::Name(name) = receiver
+            && local.as_deref() == Some(name.id.as_str())
+        {
+            on_build += 1;
+            local_receivers += 1;
+        }
+    });
+    method_calls > 0 && on_build == method_calls && local_loads == local_receivers
+}
