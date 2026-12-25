@@ -1,0 +1,11 @@
+# A re-entry the closed subset missed behind a name collision keeps the row
+# (#19630): a generic parameter named like a primitive, an item a statement
+# macro declares, and a `use super::*` inside the owner's body.
+[[extend]]
+id = "RIPR-SPEC-0164"
+tests = [
+  "crates/ripr/tests/rust_relational_boundary_earlier_return.rs::a_generic_parameter_named_like_a_primitive_keeps_the_row",
+  "crates/ripr/tests/rust_relational_boundary_earlier_return.rs::an_item_a_statement_macro_declares_keeps_the_row",
+  "crates/ripr/tests/rust_relational_boundary_earlier_return.rs::a_super_glob_inside_the_owners_body_keeps_the_row",
+]
+code = ["crates/ripr/src/analysis/classify/activation/earlier_exit.rs"]
