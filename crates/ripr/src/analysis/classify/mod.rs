@@ -332,8 +332,7 @@ pub(in crate::analysis) use reveal::{
 };
 pub(in crate::analysis) use reveal::{
     assertion_shares_only_constant_names, file_imports_foreign_callee_name_in_test_file,
-    file_use_statements, only_proximity_oracles, reveal_outcome, test_body_shadows_owner,
-    use_statement_binds_name,
+    file_use_statements, only_proximity_oracles, reveal_outcome, use_statement_binds_name,
 };
 pub(in crate::analysis) use slice_boundary::refine_slice_boundary;
 pub(in crate::analysis) use slice_counter_boundary::refine_slice_counter_boundary;
@@ -359,6 +358,7 @@ pub(in crate::analysis) use transitive_reach::{
     transitive_reach_witness_pointer,
 };
 
+pub(in crate::analysis) use arm_selection::test_shadows_owner;
 pub(in crate::analysis) use helper_transfer::owner_is_unique_beside_tests;
 
 pub(in crate::analysis) use targeted_calls::{TargetedCallShape, TargetedCallSyntax};

@@ -5224,7 +5224,7 @@ fn analyze_related_assertions(
             let name = path.rsplit("::").next().unwrap_or(path);
             !same_name_import_defeats(test, name)
                 && !cross_package_name_defeats(test, name)
-                && (path != name || !test_body_shadows_owner(test, name))
+                && (path != name || !super::arm_selection::test_shadows_owner(test, name))
                 && (return_admission.closed_constant_call)(test, assertion, path)
         };
         // Only a test tied to the owner by a call, helper chain or other
@@ -5344,7 +5344,7 @@ fn analyze_related_assertions(
             }),
             owner_shadowed: match_context
                 .owner_callee
-                .is_some_and(|owner| test_body_shadows_owner(test, owner)),
+                .is_some_and(|owner| super::arm_selection::test_shadows_owner(test, owner)),
             proximity_token_withheld,
             ..match_context
         };
@@ -6878,8 +6878,7 @@ fn has_word(text: &str, word: &str) -> bool {
 /// parameters and `for`/`match` binders are not read here.
 pub(in crate::analysis) fn test_body_shadows_owner(test: &TestSummary, owner: &str) -> bool {
     use crate::analysis::extract::ShadowAuthority;
-    let body = super::arm_selection::body_without_own_name(test, owner);
-    let masked = crate::analysis::extract::mask_comments_and_strings(&body);
+    let masked = crate::analysis::extract::mask_comments_and_strings(&test.body);
     ShadowAuthority::LexicalMaskedBody.body_shadows_callee_at_line(&masked, owner, usize::MAX)
         || ShadowAuthority::ParserBodyFacts {
             nested_fn_names: &test.nested_fn_names,

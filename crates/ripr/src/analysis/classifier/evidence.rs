@@ -2102,7 +2102,7 @@ impl ClassifiedProbeEvidence {
                     .owner_fn
                     .zip(owner_return_pin.as_ref())
                     .is_some_and(|(owner, pin)| {
-                        if crate::analysis::classify::test_body_shadows_owner(test, &owner.name) {
+                        if crate::analysis::classify::test_shadows_owner(test, &owner.name) {
                             return false;
                         }
                         let Some(qualified_owner_path) =

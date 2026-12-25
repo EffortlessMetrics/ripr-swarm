@@ -2550,10 +2550,8 @@ impl ArmSelector {
         }
         // A nested `fn` of the owner's name is what a bare call runs. The
         // tokens of a `stringify!` define nothing.
-        let quoted = super::call_identity::stringify_ranges(&body);
         if mentions.iter().any(|offset| {
-            masked[..*offset].trim_end().ends_with("fn")
-                && !quoted.iter().any(|range| range.contains(offset))
+            masked[..*offset].trim_end().ends_with("fn") && !inside_stringify(&masked, *offset)
         }) {
             return None;
         }
@@ -5302,6 +5300,45 @@ fn receiver_may_change(owner: &FunctionSummary) -> bool {
         let suffix = body[offset + "self".len()..].trim_start();
         !(prefix.ends_with("match") && suffix.starts_with('{'))
     })
+}
+
+/// Whether `offset` of `masked`, a text with its comments and strings masked,
+/// lies in the token tree of a `stringify!`, whose tokens never run.
+fn inside_stringify(masked: &str, offset: usize) -> bool {
+    let mut closed = 0usize;
+    for (at, byte) in masked[..offset].bytes().enumerate().rev() {
+        match byte {
+            b')' | b']' | b'}' => closed += 1,
+            b'(' | b'[' | b'{' if closed > 0 => closed -= 1,
+            b'(' | b'[' | b'{' => {
+                let quotes = masked[..at]
+                    .trim_end()
+                    .strip_suffix('!')
+                    .and_then(|head| head.trim_end().strip_suffix("stringify"))
+                    .is_some_and(|head| !head.ends_with(|c: char| c.is_alphanumeric() || c == '_'));
+                if quotes {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// [`super::reveal::test_body_shadows_owner`] for a test that may be named
+/// like `owner`: its own signature shadows nothing (#20458).
+pub(in crate::analysis) fn test_shadows_owner(test: &TestSummary, owner: &str) -> bool {
+    match body_without_own_name(test, owner) {
+        std::borrow::Cow::Borrowed(_) => super::reveal::test_body_shadows_owner(test, owner),
+        std::borrow::Cow::Owned(body) => {
+            let unnamed = TestSummary {
+                body: body.into(),
+                ..test.clone()
+            };
+            super::reveal::test_body_shadows_owner(&unnamed, owner)
+        }
+    }
 }
 
 /// The test's text with its own name blanked in its signature when it is
