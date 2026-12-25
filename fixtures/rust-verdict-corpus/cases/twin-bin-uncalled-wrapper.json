@@ -18,21 +18,6 @@
     "mutants": [
       {
         "replacement": "String::new()",
-        "mutated_line": "String::new()",
-        "outcome": "tests_passed",
-        "failing_test": null,
-        "equivalence_review": "not equivalent: the edited function returns a different value"
-      },
-      {
-        "replacement": "\"A\".to_string()",
-        "mutated_line": "\"A\".to_string()",
-        "outcome": "tests_passed",
-        "failing_test": null,
-        "equivalence_review": "not equivalent: the edited function returns a different value"
-      },
-      {
-        "replacement": "text.to_string()",
-        "mutated_line": "text.to_string()",
         "outcome": "tests_passed",
         "failing_test": null,
         "equivalence_review": "not equivalent: the edited function returns a different value"
@@ -46,5 +31,13 @@
       "limited"
     ]
   },
-  "reasoning": "No test calls wasm::shout. The package has a library and a binary root, and the library's test module invokes an item macro; that macro expands inside the module, so the library still owns src/wasm.rs and the bare shout(..) calls bind the crate-root function. Issue #20729."
+  "reasoning": "No test calls wasm::shout. The package has a library and a binary root, and the library's test module invokes an item macro; that macro expands inside the module, so the library still owns src/wasm.rs and the bare shout(..) calls bind the crate-root function. Issue #20729.",
+  "labeling_observation": {
+    "ripr_commit": "d94b24e",
+    "full_checkout_verdict": "limited",
+    "full_checkout_classifications": [
+      "static_unknown"
+    ],
+    "excerpt_parity": "matched"
+  }
 }
