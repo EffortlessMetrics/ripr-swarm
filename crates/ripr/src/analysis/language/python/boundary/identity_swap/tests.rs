@@ -2,7 +2,7 @@
 //! #20843: `==` swapped for `is` is observed only by a value that equals the
 //! other operand and is another object.
 
-use super::super::super::classify::classify_change_with_source;
+use super::super::super::classify::{PythonNoBehaviorContext, classify_change_with_context};
 use super::super::super::owners_tests::{extract_owners, extract_tests};
 use crate::domain::ExposureClass;
 use std::path::Path;
@@ -33,13 +33,17 @@ fn classify_run(source: &str, body: &str, warning_may_fail: bool) -> Result<Expo
     for test in &mut tests {
         test.warning_may_fail = warning_may_fail;
     }
-    classify_change_with_source(
+    classify_change_with_context(
         file,
         index + 1,
         new,
         Some(&old),
         &owners,
         &tests,
+        PythonNoBehaviorContext {
+            sole_line_replacement: true,
+            ..PythonNoBehaviorContext::default()
+        },
         Some(source),
     )
     .map(|finding| finding.class)
