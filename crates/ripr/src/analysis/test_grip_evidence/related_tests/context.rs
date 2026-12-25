@@ -3446,9 +3446,9 @@ fn use_statement_alias_names(import: &str) -> Vec<String> {
 pub(in crate::analysis::test_grip_evidence) fn direct_owner_import_aliases_by_file(
     index: &RustIndex,
 ) -> ScopedDirectFunctionImportAliasesByFile {
-    let files: Vec<_> = index.files().iter().collect();
-    files
-        .into_par_iter()
+    index
+        .files()
+        .iter()
         .filter_map(|(file, facts)| {
             let aliases = direct_owner_import_aliases(&facts.source);
             (!aliases.is_empty()).then_some((file.clone(), aliases))
