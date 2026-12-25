@@ -27,8 +27,8 @@
 
 use super::{
     Path, TsAliasMap, TypeScriptAssertion, TypeScriptOwner, TypeScriptRelatedCandidate,
-    TypeScriptTest, assertion_observed_use_offsets, changed_return_expressions,
-    declaration_scope_binds, innermost_scope_containing, is_ident_byte, literal_eval,
+    TypeScriptTest, changed_return_expressions, declaration_scope_binds,
+    innermost_scope_containing, is_ident_byte, literal_eval,
     local_identifier_declared_in_test_body, observed_without_comments, scan_body_lexical_facts,
     single_local_initializer, ts_mask_literals_and_comments, ts_test_local_is_mutated,
     unshadowed_owner_namespace_receivers,
@@ -244,12 +244,9 @@ fn observed_local_initializer(
     if ts_test_local_is_mutated(test, ident) {
         return None;
     }
-    let uses = assertion_observed_use_offsets(test, assertion, ident, &scan)?;
+    let observed_at = only_use_on_assertion_line(test, assertion, ident, init.name_start)?;
     let scope = innermost_scope_containing(&scan.scopes, init.name_start);
-    if !uses
-        .iter()
-        .all(|use_offset| declaration_scope_binds(scope, *use_offset))
-    {
+    if !declaration_scope_binds(scope, observed_at) {
         return None;
     }
     let initializer = observed_without_comments(&init.initializer);
@@ -260,4 +257,28 @@ fn observed_local_initializer(
             .map_or(initializer, str::trim)
             .to_string(),
     )
+}
+
+/// Where the assertion's own line reads `ident`, its declaration aside.
+/// `None` unless the line reads it exactly once.
+fn only_use_on_assertion_line(
+    test: &TypeScriptTest,
+    assertion: &TypeScriptAssertion,
+    ident: &str,
+    declared_at: usize,
+) -> Option<usize> {
+    let body = test.body_text.as_str();
+    let code = ts_mask_literals_and_comments(body);
+    if code.len() != body.len() {
+        return None;
+    }
+    let line = assertion.line.checked_sub(test.line)?;
+    let start: usize = body.split_inclusive('\n').take(line).map(str::len).sum();
+    let end = start + body.split('\n').nth(line)?.len();
+    let mut uses = identifier_offsets(code.get(start..end)?, ident)
+        .into_iter()
+        .map(|at| start + at)
+        .filter(|&at| at != declared_at);
+    let only = uses.next()?;
+    uses.next().is_none().then_some(only)
 }
