@@ -6,16 +6,70 @@ any workflow migration. The implementation lives in
 meaning and applicability without selecting a runner, invoking a provider, or
 changing required-check routing.
 
+For the implementation sequence, source owners and acceptance boundaries, see
+[Implement the CI replacement](CI_REPLACEMENT.md). The current pure plan is a
+starting point for that work; it is not yet the operational allocation or Result
+authority described there.
+
 The shared authority can be compiled independently of the RIPR product.
 `xtask/src/product_gate_plan.rs` re-exports it for the existing parity and
 workflow consumers. Pure plan tests live in `repo-policy`; workflow, nextest,
 and documentation checks remain in xtask. This extraction is a prefix of
 #13514 under #8197 and does not activate a workflow or change the gate inventory.
 
+## Hosted qualification plan
+
+The `qualification-plan` command stages the allocation contract for #8197.
+Run it in a clean checkout of the accepted controller at protected main.
+Supply a separate complete Git history containing that commit, the native
+event base and the exact integration. A bare, blobless history suffices.
+The command reads committed objects offline and never executes the candidate.
+
+```bash
+cargo run --locked -q -p repo-policy -- qualification-plan \
+  --source "$HISTORY" --protected-main "$PROTECTED_MAIN" \
+  --event-base "$EVENT_BASE" --head "$GITHUB_SHA" \
+  --constituents "$CONSTITUENTS" --labels "$LABELS" \
+  --reason "$ADMISSION_REASON" --out "$RUNNER_TEMP/plan.json" >> "$GITHUB_OUTPUT"
+```
+
+Use the admitted event's reason, comma-separated labels and ordered members.
+Admission authenticates the live PR heads and queue entry IDs for the event.
+The planner checks their count and order against the squash commits. Earlier
+pending groups contribute each commit, PR number and changed path through
+the event base. They still need their own live eligibility and required
+results. The protected checkout supplies policy even when the event base is
+an unmerged predecessor. PR previews use their admitted first parent and
+also retain the source-head delta. Manual qualification uses the requested
+main commit as its own event base. Both non-queue events pass `[]` as members.
+
+The compact `plan-v1` JSON includes repository, controller source and compiler,
+event, run, attempt, exact commit and tree, configuration blobs, ordered
+history and the complete obligation list. Each row names its producer,
+build domain, dependencies, result key and reason to execute or omit it.
+No previous result can satisfy an execute row. Application of the plan
+requires an independently trusted caller and finalizer. A digest only binds
+the bytes.
+
+The projected `rust`, `docs_only`, `docs_markdown`, `docs_capability` and
+`vscode` outputs and the `expected_results` job map come from those same
+rows. `plan_identity` binds the repository, controller commit, integration
+commit and tree, run, attempt and SHA-256 of the entire file. The planner
+requires a new destination and emits no selections on refusal. Substitute
+`--verify` for `--out` to recompute and compare every byte before projecting
+the same outputs again. A new attempt requires a new plan.
+
+An empty or opaque scope selects general Rust proof. A documentation tip
+cannot hide a pending Rust or editor change, even if another pending
+commit reverts it. A history import always selects Rust proof. A verified
+mechanical relocation requires an isolated composition. An unreadable
+history, missing build configuration or contradictory membership refuses
+allocation. Workflow activation and native verification remain with #14500.
+
 ## Current producer inventory
 
-The current producer is `.github/workflows/rust-gates.yml`, called by the
-CX43, CPX42, CX53, and GitHub-hosted routes in `routed-rust.yml`. The required
+The hosted route in `routed-rust.yml` calls `.github/workflows/rust-gates.yml`
+and `.github/workflows/rust-test-shards.yml`. The required
 predicates are shared across routes. `ci-policy` owns dependency, process and
 network policy once; standalone leaves remain available for local reruns.
 Runner identity and matrix shape do not change product obligations.
@@ -55,7 +109,8 @@ intentionally dual:
 | --- | --- | --- | --- |
 | lib, bin, integration, and example test binaries | `cargo nextest run --workspace --profile ci` | default | fresh `junit.xml` naming at least one test, plus `run-context.txt` with checkout SHA, tool versions, and blob identities of `Cargo.lock`, `.config/nextest.toml`, and `rust-gates.yml` |
 | Rust doctests | `cargo test --workspace --doc` | default | job log only |
-| `lang-perl` and other non-default-feature tests | compiled and linted (not run) by `cargo clippy -p ripr --all-targets --all-features -- -D warnings`, and the Rust-only library by `cargo clippy -p ripr --lib --locked --no-default-features --features lang-rust -- -D warnings`; not executed in the required lane | all / perl / no-default | advisory Test Analytics, the `Perl and release proof` job, and the Windows advisory feature matrix |
+| Perl adapter library tests | `cargo test -p ripr --lib --locked --features lang-perl -- perl` | default plus lang-perl | required job log |
+| Feature-specific lint | `cargo clippy -p ripr --all-targets --all-features -- -D warnings` and `cargo clippy -p ripr --lib --locked --no-default-features --features lang-rust -- -D warnings` | all / Rust-only | required job logs |
 
 Nextest cannot execute doctests, so a green nextest row never stands in for the
 doctest row, and neither row claims non-default-feature subjects. The `ci`
