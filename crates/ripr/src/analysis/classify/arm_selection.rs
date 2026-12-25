@@ -1166,6 +1166,13 @@ enum PatternHead {
         start: Option<i128>,
         end: Option<i128>,
     },
+    /// #20460: a char range with literal bounds (`'a'..='f'`), as scalar
+    /// values, both inclusive (`'a'..'g'` is stored as `'a'..='f'`); an open
+    /// side is `None`.
+    CharRange {
+        start: Option<u32>,
+        end: Option<u32>,
+    },
     /// A tuple/struct/unit variant. `irrefutable` is true when the payload
     /// (if any) is made only of `_`, `..` and plain bindings, so the
     /// variant name alone decides selection. `bare` is true for one name
@@ -2907,6 +2914,25 @@ fn judge_alternative(alternative: &PatternHead, input: &PatternHead) -> ArmSelec
                 ArmSelection::SelectsOther
             }
         }
+        (
+            PatternHead::CharRange { start, end },
+            PatternHead::Literal(LiteralValue::Char(value)),
+        ) => {
+            let mut chars = value.chars();
+            match (chars.next(), chars.next()) {
+                (Some(ch), None) => {
+                    let value = u32::from(ch);
+                    if start.is_none_or(|start| value >= start)
+                        && end.is_none_or(|end| value <= end)
+                    {
+                        ArmSelection::Selects
+                    } else {
+                        ArmSelection::SelectsOther
+                    }
+                }
+                _ => ArmSelection::Unknown,
+            }
+        }
         (PatternHead::Tuple(patterns), PatternHead::Tuple(inputs)) => {
             tuple_scrutinee::judge_tuple(patterns, inputs)
         }
@@ -3056,6 +3082,9 @@ fn pattern_head(alternative: &str) -> PatternHead {
     if let Some(range) = integer_range(alternative) {
         return range;
     }
+    if let Some(range) = char_range(alternative) {
+        return range;
+    }
     if let Some(binding) = catch_all_binding(alternative) {
         return if binding == "_" {
             PatternHead::CatchAll
@@ -3107,6 +3136,37 @@ fn variant_head(
             literals,
         },
     }
+}
+
+/// #20460: a char range pattern with char-literal bounds (`'a'..='f'`,
+/// `'a'..'g'`, `..='f'`, `'a'..`). Any other bound is not one.
+fn char_range(alternative: &str) -> Option<PatternHead> {
+    let text = alternative.trim();
+    let (start, end, inclusive) = match text.split_once("..=") {
+        Some((start, end)) => (start, end, true),
+        None => {
+            let (start, end) = text.split_once("..")?;
+            (start, end, false)
+        }
+    };
+    let bound = |text: &str| -> Option<u32> {
+        let inner = text.strip_prefix('\'')?.strip_suffix('\'')?;
+        decoded_char_literal_inner(inner).map(u32::from)
+    };
+    let (start, end) = (start.trim(), end.trim());
+    let start = match start {
+        "" => None,
+        start => Some(bound(start)?),
+    };
+    let end = match end {
+        "" if inclusive => return None,
+        "" => None,
+        end => {
+            let end = bound(end)?;
+            Some(if inclusive { end } else { end.checked_sub(1)? })
+        }
+    };
+    (start.is_some() || end.is_some()).then_some(PatternHead::CharRange { start, end })
 }
 
 /// An integer range pattern with literal bounds (`1..=9`, `0..10`,
