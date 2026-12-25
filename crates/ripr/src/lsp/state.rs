@@ -4,7 +4,7 @@ use super::gap_artifacts::{GapArtifactRejection, ValidatedGapArtifact};
 use super::input_identity::LspAnalysisInputIdentity;
 use super::uri::{
     RelativeKeyProjector, file_uri_is_lexically_non_rust, file_uri_relative_to_root,
-    file_uris_match, path_from_file_uri, paths_equal_or_below_on,
+    file_uris_match, path_from_file_uri,
 };
 use crate::analysis::language_outcome::{LanguageCompletenessView, LanguageDisclosure};
 use crate::analysis::{ClassifiedSeam, PreviewLanguageAdvisory};
@@ -20,8 +20,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 use tower_lsp_server::ls_types::{
     Diagnostic, DidChangeTextDocumentParams, DidCloseTextDocumentParams, DidOpenTextDocumentParams,
-    FileChangeType, FileEvent, Position, PositionEncodingKind, TextDocumentContentChangeEvent, Uri,
-    WorkspaceFolder,
+    Position, PositionEncodingKind, TextDocumentContentChangeEvent, Uri, WorkspaceFolder,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -2077,10 +2076,6 @@ pub(super) struct DocumentState {
     /// stale, says nothing about which side is newer, so it keeps the
     /// fail-closed divergent-buffer reason and its save route.
     pub(super) saved_after_analysis: bool,
-    /// True from a watched deletion that left no file behind this buffer
-    /// until a file is there again (#20452). See
-    /// [`DocumentStore::note_watched_file_presence`].
-    pub(super) file_gone: bool,
     pub(super) quarantine: Option<DocumentQuarantine>,
 }
 
@@ -2103,7 +2098,6 @@ impl DocumentState {
             buffer_authority_unknown: false,
             store_limit_refused: false,
             saved_after_analysis: false,
-            file_gone: false,
             quarantine: None,
         }
     }
@@ -3055,7 +3049,6 @@ impl DocumentStore {
         let Some(mut state) = self.documents.get_mut(uri) else {
             return QuarantineTransition::Unchanged;
         };
-        state.file_gone = false;
         if !state.buffer_authority_unknown
             && text
                 .as_ref()
@@ -3173,36 +3166,6 @@ impl DocumentStore {
         edges
     }
 
-    /// Follow watched-file events that take away, or bring back, the file
-    /// behind an open document (#20452). Returns whether one came back.
-    ///
-    /// Document sync reports neither. A client sends no `didSave` for a
-    /// buffer that is not dirty, so a file restored with the same bytes
-    /// (`git checkout`) would keep the result of the analysis that ran
-    /// without it. A save clears the record, so the watcher echo of an editor
-    /// that saves the buffer again schedules nothing.
-    pub(super) fn note_watched_file_presence(&mut self, changes: &[FileEvent]) -> bool {
-        let case_insensitive = crate::output::path::host_paths_case_insensitive();
-        let mut restored = false;
-        for change in changes {
-            let Some(path) = path_from_file_uri(&change.uri) else {
-                continue;
-            };
-            let deleted = change.typ == FileChangeType::DELETED;
-            self.documents.for_each_mut(|_, state| {
-                // A folder deleted as one entry names the folder, not the
-                // files it held.
-                let named = deleted != state.file_gone
-                    && paths_equal_or_below_on(&path, &state.path, case_insensitive);
-                if named && std::fs::symlink_metadata(&state.path).is_err() == deleted {
-                    state.file_gone = deleted;
-                    restored |= !deleted;
-                }
-            });
-        }
-        restored
-    }
-
     pub(super) fn close(&mut self, params: DidCloseTextDocumentParams) {
         self.rust_index_keys.remove(&params.text_document.uri);
         self.documents.remove(&params.text_document.uri);
@@ -3269,7 +3232,6 @@ impl DocumentStore {
             buffer_authority_unknown: true,
             store_limit_refused: true,
             saved_after_analysis: false,
-            file_gone: false,
             quarantine: None,
         };
         state.refresh_quarantine();

@@ -18,7 +18,6 @@ fn clean_document_state(uri: &Uri, saved_text: &str) -> DocumentState {
         buffer_authority_unknown: false,
         store_limit_refused: false,
         saved_after_analysis: false,
-        file_gone: false,
         quarantine: None,
     }
 }

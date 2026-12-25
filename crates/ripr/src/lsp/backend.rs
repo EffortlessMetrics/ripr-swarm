@@ -3382,14 +3382,6 @@ impl Backend {
         }
         kinds.python_doctest_input_changed = self.python_doctest_event(changes);
         kinds.diagnostics_input_changed |= self.watched_events_drift_committed_sources(changes);
-        // #20452: an open document whose deleted file is back. The drift rules
-        // above leave a creation over an open document to document sync, and
-        // nothing is synced for a buffer that is not dirty.
-        kinds.diagnostics_input_changed |= self
-            .quarantine
-            .documents
-            .lock()
-            .is_ok_and(|mut documents| documents.note_watched_file_presence(changes));
         if !kinds.config_changed
             && let Some(root) = self.effective_root()
         {
@@ -3403,10 +3395,10 @@ impl Backend {
     }
 
     /// #14099: whether a watched-file event names a source the committed
-    /// snapshot analyzed and no longer holds the bytes that snapshot consumed
-    /// (deleted, renamed away or rewritten outside the editor). A rewrite of
-    /// an open document is left to document sync; its deletion is not. Such an
-    /// event has no document-sync path, so without a refresh the committed rows stay on a file that is gone or predates the rewrite.
+    /// snapshot analyzed, is not open, and no longer holds the bytes that
+    /// snapshot consumed (deleted, renamed away or rewritten outside the
+    /// editor). Such an event has no document-sync path, so without a refresh
+    /// the committed rows stay on a file that is gone or predates the rewrite.
     fn watched_events_drift_committed_sources(&self, changes: &[FileEvent]) -> bool {
         let Some(snapshot) = self
             .latest_analysis
