@@ -120,7 +120,7 @@ pub(super) fn module_name_bound_once(name: &str, source: &str) -> bool {
     bound
 }
 
-fn forwarding_definition_in(decorator: &str, owner_source: &str) -> bool {
+pub(super) fn forwarding_definition_in(decorator: &str, owner_source: &str) -> bool {
     let Ok(Mod::Module(module)) = parse_module_result(Path::new("<owner>"), owner_source) else {
         return false;
     };
@@ -148,7 +148,7 @@ fn forwarding_definition_in(decorator: &str, owner_source: &str) -> bool {
 /// the whole bare expression `@name` (so `@name(...)`, `@(name)(...)`,
 /// `@name.attr` and `@wrap(name)` all count). File-wide and lexical on
 /// purpose: it is fail-closed and costs only credit.
-fn decorated_by_call(source: &str, decorator: &str) -> bool {
+pub(super) fn decorated_by_call(source: &str, decorator: &str) -> bool {
     source.lines().any(|line| {
         let Some(expression) = line.trim_start().strip_prefix('@') else {
             return false;
