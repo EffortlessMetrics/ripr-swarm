@@ -4468,11 +4468,14 @@ hand-written function with the same tails does.
   Rust file, or more than 200,000 walked entries, leaves it incomplete, so
   the exception degrades to the conservative refusal on such checkouts
   rather than crediting from a partial inventory. A symlink is inert for the
-  inventory only when it links a directory whose canonical path lies inside
-  the root, outside any `.git`, and no listed manifest directory or Rust file
-  lies at or below it (#17451: ripgrep's `HomebrewFormula -> pkg/brew`). A
-  file link is never inert, because its own name decides what Cargo reads
-  through it (`sub/Cargo.toml -> ../tmpl/sub.toml` is a manifest). A declared `[lib] path` whose `..` steps
+  inventory only when its canonical target lies inside the root, outside any
+  `.git`, and one of two holds. It links a directory, and no listed manifest
+  directory or Rust file lies at or below it (#17451: ripgrep's
+  `HomebrewFormula -> pkg/brew`). Or it links a regular file, and neither the
+  link nor the target is named `Cargo.toml` or `*.rs`, ASCII case ignored
+  (#20685: rust-url's `url/LICENSE-MIT -> ../LICENSE-MIT`). The names matter
+  because a file link's own name decides what Cargo reads through it
+  (`sub/Cargo.toml -> ../tmpl/sub.toml` is a manifest). A declared `[lib] path` whose `..` steps
   back out of a symlink leaves the library-root inventory incomplete, since
   its lexical spelling would name another file than the one Cargo opens. A composition (`#[path]`, `include!`)
   of a withheld binary from any admitted file, nested packages included,
