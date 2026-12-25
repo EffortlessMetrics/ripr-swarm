@@ -76,7 +76,6 @@ pub(in crate::analysis::classify) use value_collapse::changed_part_may_collapse;
 
 use super::super::rust_index::{FunctionSummary, OracleFact, RustIndex, TestSummary};
 use super::call_identity::{CallTarget, ConstantTable, OwnerCallIdentity};
-use super::related_tests::item_receiver::{ItemReceiver, is_anchored_item_path, item_receiver};
 use super::reveal::{
     UsePath, assertion_comparison_operands, contains_as_whole_word,
     file_imports_foreign_callee_name, file_imports_own_item, file_use_statements,
@@ -6393,8 +6392,9 @@ impl OwnerReturnPin {
         call_text: Option<&str>,
         index: &RustIndex,
     ) -> bool {
-        let Some(mut item) = item_receiver(index, test, receiver)
-            .or_else(|| local_item_receiver(index, test, receiver))
+        let Some(mut item) =
+            super::related_tests::item_receiver::item_receiver(index, test, receiver)
+                .or_else(|| local_item_receiver(index, test, receiver))
         else {
             return false;
         };
@@ -11161,7 +11161,9 @@ fn owner_call_shape<'a>(operand: &'a str, name: &str) -> Option<CallShape<'a>> {
         }
         let constructed = if is_plain_identifier(receiver) {
             false
-        } else if inline_method_receiver(receiver) || is_anchored_item_path(receiver) {
+        } else if inline_method_receiver(receiver)
+            || super::related_tests::item_receiver::is_anchored_item_path(receiver)
+        {
             true
         } else {
             return None;
@@ -17778,11 +17780,15 @@ fn local_item_receiver(
     index: &RustIndex,
     test: &TestSummary,
     receiver: &str,
-) -> Option<ItemReceiver> {
+) -> Option<super::related_tests::item_receiver::ItemReceiver> {
     let bindings = receiver_let_bindings(test, receiver)?;
-    let mut item = bindings
-        .iter()
-        .find_map(|binding| item_receiver(index, test, binding.trim().strip_prefix('=')?.trim()))?;
+    let mut item = bindings.iter().find_map(|binding| {
+        super::related_tests::item_receiver::item_receiver(
+            index,
+            test,
+            binding.trim().strip_prefix('=')?.trim(),
+        )
+    })?;
     if bindings.len() > 1 {
         item.initializer = None;
     }
@@ -20968,7 +20974,8 @@ fn binding_type(
     }
     // #20378: a `const` or `static` item is typed by its declaration, as a
     // `let receiver: T = NAME;` annotation would type it.
-    if let Some(item) = item_receiver(index, test, initializer) {
+    if let Some(item) = super::related_tests::item_receiver::item_receiver(index, test, initializer)
+    {
         return named_or_slice(
             &item.type_name,
             test,
