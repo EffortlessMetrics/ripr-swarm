@@ -620,7 +620,7 @@ TRANSFERS = {
 
 
 class IssuedPlanTests(WorkflowFixture):
-    def qualification(self, docs=False):
+    def qualification(self, docs=False, *, fresh=True):
         fixture = runpy.run_path(str(Path(__file__).with_name("test_qualification_result.py")))
         plan, jobs, env = fixture["packet"](docs)
         if not docs:
@@ -664,7 +664,7 @@ class IssuedPlanTests(WorkflowFixture):
                    TESTS="skipped" if docs else "success", PRODUCER="", ONE="", TWO="", VERIFIED="", EVIDENCE="")
         env.update(CLI_BINDING="", GATE_RECEIPT="", RIPR_RECEIPT="", GATE_UPLOAD="", RIPR_UPLOAD="", NATIVE_DOWNLOAD="skipped")
         if not docs:
-            fixture["inventories"](root, env)
+            fixture["inventories"](root, env, fresh=fresh)
             producer = env["PRODUCER"]
             env.update(PRODUCER=producer, ONE="11", TWO="12", EVIDENCE="produced",
                        VERIFIED=f"verified-v1:{repo}:{HEAD}:123:1:{sha}:{producer}:11:12:13")
@@ -693,6 +693,10 @@ class IssuedPlanTests(WorkflowFixture):
                 self.assertNotEqual(execute(script, {**env, key: value})[0], 0)
         path = Path(env["RUNNER_TEMP"]) / ".admission-trusted/.github/actions/pr-candidate-admission"
         (path / "qualification_result.py").write_bytes(b"raise SystemExit(0)\n")
+        self.assertNotEqual(execute(script, env)[0], 0)
+
+    def test_rehashed_worker_cannot_change_package_freshness(self):
+        script, env = self.qualification(fresh=False)
         self.assertNotEqual(execute(script, env)[0], 0)
 
     def test_qualified_rust_requires_all_observed_transfer_steps(self):

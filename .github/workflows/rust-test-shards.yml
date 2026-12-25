@@ -62,8 +62,7 @@ jobs:
       shard-2-id: ${{ steps.partition-two-upload.outputs.artifact-id }}
     name: Rust tests packed workspace
     runs-on: ubuntu-latest
-    # Preserve the 45-minute compiler and 40-minute test hang guards. Perl
-    # and Rust-only lint follow both readers on the same worker.
+    # Include Perl and Rust-only lint after both readers. Keep the separate step limits.
     timeout-minutes: 90
     permissions:
       contents: read
@@ -312,8 +311,7 @@ jobs:
           PACKAGE_ID: ${{ steps.locate.outputs.id }}
         run: python3 -I tools/ci/packed-nextest.py join-package
 
-      # Preserve the Clippy-exception ledger and list the distinct
-      # file-policy selectors using only this fresh workspace preparation.
+      # Use the prepared workspace for the ledger and file-policy listings.
       - name: Check covered-by with the prepared workspace binary
         id: native-policy
         timeout-minutes: 20
@@ -534,8 +532,7 @@ jobs:
             echo 'The packed producer was withheld by the native queue supersession guard before the required test step; missing shard artifacts are not a shard-cover failure.' >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      # Reject empty or ambiguous IDs before download-artifact sees its inputs.
-      # The action parses decimal IDs as JavaScript numbers.
+      # download-artifact requires unambiguous IDs within JavaScript's safe integer range.
       - name: Validate partition upload IDs
         if: ${{ steps.shards-never-started.outputs.state != 'never_started' }}
         run: |

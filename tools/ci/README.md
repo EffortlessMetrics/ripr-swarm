@@ -4,7 +4,8 @@
 Each `read` and `verify-product` checks `PACKED_PRODUCER` without compiling. The gate fetches locked dependencies,
 runs `cargo build --locked --offline -p ripr --bin ripr` and uploads the CLI, native library identities and receipt for one day.
 The worker verifies source, workspace, receipt, libraries and bytes on one same-attempt download by ID.
-Result requires both transfer steps, the upload ID and matching digests. Missing or stale input blocks execution.
+Result requires both transfers and reconstructs the gate receipt from the worker's CLI, Cargo units and linked libraries.
+A mismatched receipt, upload ID or executable digest blocks acceptance. Only an empty, unaliased preparation directory is reusable.
 Count preparation, compression, upload, wait, download and validation separately.
 SARIF, mixed-language, pilot, report, scoreboard and both portable Guide compiles use this CLI. Outside the job Cargo selects it.
 

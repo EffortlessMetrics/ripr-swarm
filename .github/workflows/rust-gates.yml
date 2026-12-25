@@ -182,8 +182,7 @@ jobs:
     env:
       CARGO_BUILD_JOBS: ${{ inputs.cargo-build-jobs }}
       CARGO_TERM_COLOR: always
-      # Cargo distinguishes empty from absent for rerun-if-env-changed.
-      # Keep the full library selection stable after native inventory.
+      # Preserve empty vs unset across inventory and later Cargo builds (#20328).
       RIPR_LIB_TEST_AREAS: ''
       RIPR_PACKED_TESTS_ROOT: ${{ inputs.test-shards == 2 && format('{0}/crates/ripr', github.workspace) || '' }}
     steps:
@@ -560,9 +559,7 @@ jobs:
       # a lost runner. It only adds memory: every target and pass stays as it
       # is. The scratch route keeps its own configured capacity.
       #
-      # Five #19714 groups lost a runner building the RIPR lib test during
-      # policy preflight. The packed worker now owns those compatible
-      # listings. Keep swap before the separate policy builds and lint.
+      # The packed worker lists the RIPR tests. Retain swap here for policy and lint (#19714).
       - name: Add swap headroom for the memory-heavy builds
         if: ${{ !inputs.use-scratch }}
         run: |

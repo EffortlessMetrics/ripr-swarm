@@ -1850,16 +1850,16 @@ jobs:
           if [[ "$DOCS_ONLY" = false ]]; then
             [[ "$PRODUCER" =~ ^[0-9a-f]{64}$ ]]
             combined="${VERIFIED##*:}"
-            for id in "$ONE" "$TWO" "$combined"; do
-              [[ "$id" =~ ^[1-9][0-9]{0,15}$ && "$id" -le 9007199254740991 && "$id" != "$ARTIFACT_ID" ]]
-            done
-            [[ "$ONE" != "$TWO" && "$ONE" != "$combined" && "$TWO" != "$combined" ]]
             test "$VERIFIED" = "verified-v1:$GITHUB_REPOSITORY:$GITHUB_SHA:$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT:$PLAN_SHA:$PRODUCER:$ONE:$TWO:$combined"
             if [[ "$ADMISSION_REASON" = candidate_current_unique_bounded ]]; then test "$EVIDENCE" = produced; fi
             test "$NATIVE_DOWNLOAD" = success
+            inventory=.github/actions/pr-candidate-admission/qualification_inventory.py
+            [[ -f "$trusted/$inventory" && ! -L "$trusted/$inventory" ]]
+            test "$(git -C "$trusted" rev-parse "HEAD:$inventory")" = "$(git hash-object --no-filters "$trusted/$inventory")"
+            python3 -I "$trusted/$inventory" "$RUNNER_TEMP/issued/ledger.toml" "$RUNNER_TEMP/policy"
             # Require the transfer itself in the same complete Jobs API frame.
-            python3 -I - "$trusted/$path" "$RUNNER_TEMP/jobs.json" <<'PY'
-          import json, runpy, sys
+            python3 -I - "$trusted/$path" "$RUNNER_TEMP/jobs.json" "$combined" <<'PY'
+          import hashlib, json, os, re, runpy, sys
           from pathlib import Path
           reader = runpy.run_path(sys.argv[1])
           jobs = {j["name"]: j for j in json.loads(Path(sys.argv[2]).read_bytes())["jobs"]}
@@ -1871,18 +1871,23 @@ jobs:
           }.items():
               for step in steps:
                   reader["require_step"](jobs[reader[role]], step)
+          # Rebuild the gate receipt from the worker's exact product and linked libraries.
+          worker = json.loads((Path(os.environ["RUNNER_TEMP"]) / "policy/producer.json").read_bytes())
+          cli = worker["package_cli"]
+          transfer, paths = cli.pop("transfer"), cli.pop("library_paths", None)
+          require = reader["require"]
+          require(worker["subject"]["job"] == "rust-test-shard" and type(paths) is list and paths == sorted(set(paths))
+                  and set(paths) <= set(worker["native_libraries"]), "wrong package inputs")
+          gate = dict(subject=dict(worker["subject"], job="rust-gates"), product=cli,
+                      libraries={p: worker["files"][p] for p in paths})
+          digest = hashlib.sha256(json.dumps(gate, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+          cli_id, receipt, image = os.environ["CLI_BINDING"].split(":")
+          ids = [os.environ[k] for k in ("ARTIFACT_ID", "ONE", "TWO", "GATE_UPLOAD", "RIPR_UPLOAD")] + [cli_id, sys.argv[3]]
+          require(len(set(ids)) == 7 and all(re.fullmatch("[1-9][0-9]{0,15}", i) and int(i) < 2**53 for i in ids),
+                  "invalid or overlapping qualification artifacts")
+          require(transfer == cli_id + ":" + digest and digest == receipt and re.fullmatch("[0-9a-f]{64}", image)
+                  and image == cli["sha256"], "package claims differ from the gate receipt")
           PY
-            [[ "$CLI_BINDING" =~ ^[1-9][0-9]{0,15}:[0-9a-f]{64}:[0-9a-f]{64}$ ]]
-            cli_id="${CLI_BINDING%%:*}"
-            [[ "$cli_id" -le 9007199254740991 ]]
-            for id in "$ARTIFACT_ID" "$ONE" "$TWO" "$combined" "$GATE_UPLOAD" "$RIPR_UPLOAD"; do
-              test "$id" != "$cli_id"
-            done
-            path=.github/actions/pr-candidate-admission/qualification_inventory.py
-            [[ -f "$trusted/$path" && ! -L "$trusted/$path" ]]
-            test "$(git -C "$trusted" rev-parse "HEAD:$path")" = "$(git hash-object --no-filters "$trusted/$path")"
-            python3 -I "$trusted/$path" "$RUNNER_TEMP/issued/ledger.toml" "$RUNNER_TEMP/policy"
-            jq -e '.package_cli | (.transfer + ":" + .sha256) == env.CLI_BINDING' "$RUNNER_TEMP/policy/producer.json" >/dev/null
           else
             test "$DOCS_ONLY" = true
             [[ -z "$PRODUCER$ONE$TWO$VERIFIED$EVIDENCE" ]]

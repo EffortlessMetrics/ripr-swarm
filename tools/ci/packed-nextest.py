@@ -238,7 +238,9 @@ def produce():
     checkout_id()
     require(output("cargo-nextest", "nextest", "--version").split()[:2] == ["cargo-nextest", "0.9.149"],
             "unexpected Nextest producer version")
-    ROOT.mkdir(parents=True, exist_ok=False)
+    require(ROOT.resolve() == Path.cwd() / ROOT, "aliased preparation directory")
+    ROOT.mkdir(parents=True, exist_ok=True)
+    require(not any(ROOT.iterdir()), "refusing to reuse existing preparation inputs")
     cargo = shutil.which("cargo")
     require(cargo, "missing Cargo")
     # Preserve the exact graph, Cargo exit status and native JSON stream.
@@ -397,6 +399,7 @@ def join_package():
     require(libraries == doc["libraries"] and all(p in manifest["native_libraries"]
             and manifest["files"][p] == meta for p, meta in libraries.items()), "different package runtime")
     package["transfer"] = artifact + ":" + hashlib.sha256(raw).hexdigest()
+    package["library_paths"] = sorted(libraries)
     manifest["package_cli"] = package
     MANIFEST.write_text(json.dumps(manifest, sort_keys=True, separators=(",", ":")))
     with open(os.environ["GITHUB_OUTPUT"], "a") as out:
@@ -507,30 +510,18 @@ def read(partition, operation):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest="mode", required=True)
-    modes.add_parser("check-source")
-    modes.add_parser("produce")
-    modes.add_parser("package")
-    modes.add_parser("locate")
-    modes.add_parser("join-package")
-    modes.add_parser("verify-product")
-    modes.add_parser("select-guide")
+    commands = {
+        "check-source": lambda: print(checkout_id()), "select-guide": lambda: print(select_guide()),
+        "produce": produce, "package": package, "locate": locate,
+        "join-package": join_package, "verify-product": validate_product,
+    }
+    for name in commands:
+        modes.add_parser(name)
     reader = modes.add_parser("read")
     reader.add_argument("partition", choices=["1", "2"])
     reader.add_argument("operation", choices=["list", "all", "run"])
     args = parser.parse_args()
-    if args.mode == "check-source":
-        print(checkout_id())
-    elif args.mode == "produce":
-        produce()
-    elif args.mode == "package":
-        package()
-    elif args.mode == "locate":
-        locate()
-    elif args.mode == "join-package":
-        join_package()
-    elif args.mode == "select-guide":
-        print(select_guide())
-    elif args.mode == "verify-product":
-        validate_product()
-    else:
+    if args.mode == "read":
         read(args.partition, args.operation)
+    else:
+        commands[args.mode]()

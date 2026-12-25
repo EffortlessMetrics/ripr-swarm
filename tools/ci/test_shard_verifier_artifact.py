@@ -490,22 +490,18 @@ class PackedNextest(unittest.TestCase):
             subprocess.run(["git", *args], cwd=self.cwd, env=self.env, check=True)
         self.env["GITHUB_SHA"] = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.cwd, text=True).strip()
         (root / "event").write_text(json.dumps({"merge_group": {"head_sha": self.env["GITHUB_SHA"]}}))
+        package_id = "path+" + (self.cwd / "crates/ripr").as_uri() + "#0.1.0"
         graph = dict(workspace_root=str(self.cwd), target_directory=str(target),
-                     packages=[dict(id="pkg", name="ripr", manifest_path=str(self.cwd / "crates/ripr/Cargo.toml"))])
-        units = [dict(reason="build-script-executed", package_id="pkg", cfgs=[])]
+                     packages=[dict(id=package_id, name="ripr", manifest_path=str(self.cwd / "crates/ripr/Cargo.toml"))])
+        units = [dict(reason="build-script-executed", package_id=package_id, cfgs=[])]
         for kind, path in (("lib", target / "debug/test"), ("bin", cli)):
-            units.append(dict(reason="compiler-artifact", package_id="pkg", executable=str(path), fresh=True,
+            units.append(dict(reason="compiler-artifact", package_id=package_id, executable=str(path), fresh=True,
                               profile=dict(test=kind == "lib"), target=dict(kind=[kind], name="ripr"),
                               features=["default", "lang-python", "lang-rust", "lang-typescript"]))
-        bins = {"rust-binaries":{"ripr":{"binary-id":"ripr", "binary-path":str(target / "debug/test"), "package-id":"pkg"}},
+        bins = {"rust-binaries":{"ripr":{"binary-id":"ripr", "binary-path":str(target / "debug/test"), "package-id":package_id}},
                 "rust-build-meta":{"target-directory":str(target), "build-script-out-dirs":{}, "linked-paths":{},
-                                   "non-test-binaries":{"pkg":[{"kind":"bin-exe", "path":f"debug/{bin}"}
+                                   "non-test-binaries":{package_id:[{"kind":"bin-exe", "path":f"debug/{bin}"}
                                                                for bin in ("ripr", "xtask")]}}}
-        package_id = "path+" + (self.cwd / "crates/ripr").as_uri() + "#0.1.0"
-        graph["packages"][0]["id"] = package_id
-        bins["rust-binaries"]["ripr"]["package-id"] = package_id
-        for unit in units:
-            unit["package_id"] = package_id
         units[-1]["target"].update(crate_types=["bin"], src_path=str(self.cwd / "crates/ripr/src/main.rs"))
         units[-1]["profile"].update(opt_level="0", debuginfo=0, debug_assertions=True, overflow_checks=True)
         units[-1]["filenames"] = [str(cli)]
@@ -551,6 +547,17 @@ esac
                                 cwd=self.cwd, env={**self.env, **env}, capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode == 0, ok, result.stderr)
         return result.stdout
+
+    def refuse_changed(self, path, *args):
+        data, stamp = path.read_bytes(), path.stat()
+        def write(body):
+            path.chmod(stamp.st_mode | stat.S_IWUSR)
+            path.write_bytes(body)
+            path.chmod(stamp.st_mode)
+            os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        write(data + b"!")
+        self.invoke(*args, ok=False)
+        write(data)
 
     def prepare_pair(self, join=True):
         root = self.calls.parent
@@ -666,15 +673,7 @@ esac
         manifest.write_bytes(initial)
         (self.tools / "ldd").write_text("#!/bin/sh\nexit 0\n")
         for path in [self.cwd / "Cargo.lock", self.prepared / "cargo.json", package]:
-            original, stamp = path.read_bytes(), path.stat()
-            path.chmod(0o700)
-            path.write_bytes(original + b"!")
-            path.chmod(stamp.st_mode)
-            os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
-            self.invoke("select-guide", ok=False)
-            path.chmod(0o700)
-            path.write_bytes(original)
-            path.chmod(stamp.st_mode)
+            self.refuse_changed(path, "select-guide")
         package.unlink()
         self.invoke("select-guide", ok=False)
         self.assertEqual(self.calls.read_bytes(), calls)
@@ -698,7 +697,19 @@ esac
         self.invoke("package", ok=False, GITHUB_JOB="rust-gates")
         self.assertFalse((self.prepared / "producer.json").exists())
 
+    def test_stale_or_aliased_preparation_directory_refuses_before_build(self):
+        empty = self.prepared.with_name("empty")
+        empty.mkdir(parents=True)
+        self.prepared.symlink_to(empty, target_is_directory=True)
+        self.invoke("produce", ok=False)
+        self.prepared.unlink()
+        self.prepared.mkdir()
+        (self.prepared / "stale").touch()
+        self.invoke("produce", ok=False)
+        self.assertFalse(self.calls.read_bytes())
+
     def test_one_build_per_domain_then_only_pinned_reads(self):
+        self.prepared.mkdir(parents=True)  # Restored empty by rust-cache.
         self.prepare_pair()
         self.env["PACKED_PRODUCER"] = Path(self.env["GITHUB_OUTPUT"]).read_text().strip().removeprefix("producer=")
         self.invoke("verify-product")
@@ -738,14 +749,7 @@ esac
         for rel in ["producer.json", "binaries.json", "compiler-artifacts.json", "cargo.json", "ripr",
                     "../../../debug/xtask", "../../../debug/test", "../../../../Cargo.lock"]:
             with self.subTest(path=rel):
-                path = self.prepared / rel
-                data = path.read_bytes()
-                mode = path.stat().st_mode
-                path.chmod(mode | stat.S_IWUSR)
-                path.write_bytes(data + b" ")
-                self.invoke("read", "2", "run", ok=False)
-                path.write_bytes(data)
-                path.chmod(mode)
+                self.refuse_changed(self.prepared / rel, "read", "2", "run")
         self.invoke("verify-product")
         self.assertEqual(self.calls.read_text().splitlines(), calls)
 
@@ -769,12 +773,9 @@ class PackedPartitionReceipts(unittest.TestCase):
         ]:
             with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
-                repo = root / "checkout"
-                bin_dir = root / "bin"
-                repo.mkdir()
-                bin_dir.mkdir()
-                runner = root / "runner"
-                runner.mkdir()
+                repo, bin_dir, runner = root / "checkout", root / "bin", root / "runner"
+                for directory in (repo, bin_dir, runner):
+                    directory.mkdir()
                 sibling = repo / "target/ripr-partition-1.unrelated"
                 sibling.mkdir(parents=True)
                 (sibling / "keep").touch()

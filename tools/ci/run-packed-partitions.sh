@@ -222,12 +222,7 @@ done
   fi
   exit "$test_exit"
 ) &
-pid=$!
-if wait "$pid"; then
-  :
-else
-  finish=1
-fi
+wait "$!" || finish=1
 for file in target/nextest/ci/{junit.xml,run-context.txt,shard-*.status,list-*.txt,native-argv-*.bin,nextest-list-tool-config.toml}; do
   if [ -f "$file" ]; then cp -- "$file" "$stage/nextest/ci/"; fi
 done

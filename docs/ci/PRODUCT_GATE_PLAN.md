@@ -66,11 +66,9 @@ mechanical relocation requires an isolated composition. An unreadable
 history, missing build configuration or contradictory membership refuses
 allocation.
 
-Admission issues the checked plan from the landed controller. Result verifies
-the artifact ID, bytes and admission inputs. `qualification_result.py` checks
-the complete current-attempt Actions job listing for every selected step on
-the expected hosted job and checkout, including preparation and both uploads.
-Independent workflow publisher enforcement remains open in #4834.
+Result binds the landed controller's plan to the upload ID, bytes and admission inputs.
+`qualification_result.py` checks all selected steps against current-attempt jobs and checkout,
+including preparation and both uploads. Independent publisher enforcement remains open in #4834.
 
 ## Current producer inventory
 
