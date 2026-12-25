@@ -142,18 +142,28 @@ fn assert_no_default_credit(items: &str, statements: &[&str]) -> Result<(), Stri
     Ok(())
 }
 
+/// A call that runs the default relates to it as a direct owner call, never as
+/// an override. The assertion on it reads `exposed` where the receiver is typed
+/// by its constructor.
 fn assert_default_credit(items: &str, statements: &[&str]) -> Result<(), String> {
+    assert_default_class(items, statements, "exposed")
+}
+
+/// #17712: on the public history join a unit-struct value whose name the file
+/// also spells as a type is not read as a receiver of that type, so the
+/// #12010 identity gate keeps the row weak (swarm main: `exposed`).
+fn assert_default_under_credit(items: &str, statements: &[&str]) -> Result<(), String> {
+    assert_default_class(items, statements, "weakly_exposed")
+}
+
+fn assert_default_class(items: &str, statements: &[&str], expected: &str) -> Result<(), String> {
     let (class, reasons) = finding(items, statements)?;
-    // #17712: on the public history join the #12010 identity gate has no
-    // route for a dot call on a receiver, so a call that runs the default
-    // reads weakly_exposed (swarm main: exposed). The relation still tells
-    // the default (direct_owner_call) from an override.
-    if class != "weakly_exposed"
+    if class != expected
         || reasons.is_empty()
         || reasons.iter().any(|reason| reason != "direct_owner_call")
     {
         return Err(format!(
-            "{statements:?}: a call that runs the default must keep credit: {class} {reasons:?}"
+            "{statements:?}: a call that runs the default must read {expected}: {class} {reasons:?}"
         ));
     }
     Ok(())
@@ -216,11 +226,11 @@ fn receivers_that_run_an_override_get_no_default_credit() -> Result<(), String> 
 
 #[test]
 fn receivers_that_keep_the_default_keep_credit() -> Result<(), String> {
-    assert_default_credit(
+    assert_default_under_credit(
         "",
         &["assert_eq!(A.size(100), 1);", "assert_eq!(A.size(101), 2);"],
     )?;
-    assert_default_credit(
+    assert_default_under_credit(
         "",
         &[
             "let s = A;",
@@ -228,7 +238,7 @@ fn receivers_that_keep_the_default_keep_credit() -> Result<(), String> {
             "assert_eq!(s.size(101), 2);",
         ],
     )?;
-    assert_default_credit(
+    assert_default_under_credit(
         "",
         &[
             "let a = A;",
@@ -237,7 +247,7 @@ fn receivers_that_keep_the_default_keep_credit() -> Result<(), String> {
             "assert_eq!(s.size(101), 2);",
         ],
     )?;
-    assert_default_credit(
+    assert_default_under_credit(
         "",
         &[
             "let a = A::new();",
@@ -269,7 +279,7 @@ fn receivers_that_keep_the_default_keep_credit() -> Result<(), String> {
             "assert_eq!(s.size(101), 2);",
         ],
     )?;
-    assert_default_credit(
+    assert_default_under_credit(
         FAKE,
         &[
             "let s = A;",
@@ -277,7 +287,7 @@ fn receivers_that_keep_the_default_keep_credit() -> Result<(), String> {
             "assert_eq!(s.size(101), 2);",
         ],
     )?;
-    assert_default_credit(
+    assert_default_under_credit(
         FAKE,
         &[
             "let f = Fake;",

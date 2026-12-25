@@ -147,14 +147,11 @@ fn a_test_rebinding_import_a_native_host_may_compile_keeps_the_refusal() -> Resu
     Ok(())
 }
 
-/// The pin is a `&self` method call, which this composed tree's identity gate
-/// keeps at `weakly_exposed` (under-credit tracked in #17712; every row here is
-/// `exposed` without it). The rows still require the macro to change nothing.
 #[test]
 fn a_wasm_only_item_macro_splices_nothing_into_a_native_host_test_file() -> Result<(), String> {
     assert_eq!(
         class_with("", METHOD_PIN, METHOD_DIFF, None)?,
-        ExposureClass::WeaklyExposed,
+        ExposureClass::Exposed,
         "the test file with no macro is the control"
     );
     for header in [
@@ -165,7 +162,7 @@ fn a_wasm_only_item_macro_splices_nothing_into_a_native_host_test_file() -> Resu
     ] {
         assert_eq!(
             class_with(&header, METHOD_PIN, METHOD_DIFF, None)?,
-            ExposureClass::WeaklyExposed,
+            ExposureClass::Exposed,
             "a native host build does not expand this macro: {header:?}"
         );
     }

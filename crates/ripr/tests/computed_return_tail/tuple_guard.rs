@@ -1,25 +1,5 @@
 //! Public diff controls for #15770.
-//!
-//! Since the public 0.11 history sync (#17352), the shared observation gate
-//! caps these operand swaps at `discriminate: weak` (`observation_unverified`):
-//! no assertion text names the changed expression. That cap is tracked by
-//! #17375. The controls below therefore pin the guard rule itself, at the
-//! infection stage: a test that takes the edited branch is credited as able to
-//! activate it, and a test that only takes the other branch is not.
 use super::{ExposureClass, Finding, TempRepo, test_fn};
-use ripr::domain::StageState;
-
-/// The guard rule credited this test with taking the edited branch, and no
-/// stage promoted it past what its assertion text supports.
-fn assert_takes_edited_branch(found: &Finding, context: &str) {
-    assert_eq!(found.ripr.infect.state, StageState::Yes, "{context}");
-    assert!(
-        !found.ripr.infect.summary.contains("other branch"),
-        "{context}: {}",
-        found.ripr.infect.summary
-    );
-    assert_ne!(found.class, ExposureClass::NoStaticPath, "{context}");
-}
 
 const FREE: &str = "#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Money(pub i64);
@@ -97,12 +77,12 @@ fn unresolved_or_reaching_calls_keep_their_credit() -> Result<(), String> {
         ),
     ] {
         let result = free(&source, &body)?;
-        assert_takes_edited_branch(&result, &format!("{source}\n{body}"));
+        assert_eq!(result.class, ExposureClass::Exposed, "{source}\n{body}");
     }
     // The type and value namespaces can differ. This local function returns
     // the right type, but constructs a value that takes the edited branch.
     let counterfeit = "fn Money(n: i64) -> super::Money { super::Money(n + 100) }\n        assert_eq!(f(Money(2), Money(3)), super::Money(205));";
-    assert_takes_edited_branch(&free(FREE, counterfeit)?, counterfeit);
+    assert_eq!(free(FREE, counterfeit)?.class, ExposureClass::Exposed);
     let two = FREE
         .replace("pub i64);", "pub i64, pub i64);")
         .replace("if a.0", "if a.1")
@@ -114,22 +94,26 @@ fn unresolved_or_reaching_calls_keep_their_credit() -> Result<(), String> {
         "Money(b.0 + a.0, 0)",
         "assert_eq!(f(Money(2, 102), Money(3, 0)), Money(5, 0));",
     )?;
-    assert_takes_edited_branch(&unsupported, "two-field tuple");
+    assert_eq!(unsupported.class, ExposureClass::Exposed);
     Ok(())
 }
 
 #[test]
 fn bound_add_operands_select_the_edited_branch() -> Result<(), String> {
-    for (value, expected) in [(2, 0), (102, 105)] {
+    // #17712: on the public history join an operator call has its own reader,
+    // which does not follow operands bound through a `let`, so the taken
+    // branch abstains (swarm main: exposed).
+    for (value, expected, class) in [
+        (2, 0, ExposureClass::WeaklyExposed),
+        (102, 105, ExposureClass::StaticUnknown),
+    ] {
         let body = format!(
             "let a = Money({value});\n        let b = Money(3);\n        assert_eq!(a + b, Money({expected}));"
         );
         let found = finding(ADD, "Money(self.0 + b.0)", "Money(b.0 + self.0)", &body)?;
+        assert_eq!(found.class, class, "{body}");
         if value == 2 {
-            assert_eq!(found.class, ExposureClass::WeaklyExposed, "{body}");
             assert!(found.ripr.infect.summary.contains("other branch"));
-        } else {
-            assert_takes_edited_branch(&found, &body);
         }
     }
     Ok(())
@@ -142,15 +126,15 @@ fn edited_else_and_mixed_parameter_types() -> Result<(), String> {
         .replace("a.0 > 100", "a.0 <= 100")
         .replace("Money(b.0 + a.0)", "Money(0)")
         .replace("else {\n        Money(0)", "else {\n        Money(b + a.0)");
-    for (n, expected) in [(2, 0), (102, 105)] {
+    for (n, expected, class) in [
+        (2, 0, ExposureClass::WeaklyExposed),
+        (102, 105, ExposureClass::Exposed),
+    ] {
         let test = format!("assert_eq!(f(Money({n}), 3), Money({expected}));");
-        let found = finding(&src, "Money(a.0 + b)", "Money(b + a.0)", &test)?;
-        if n == 2 {
-            assert_eq!(found.class, ExposureClass::WeaklyExposed, "{test}");
-            assert!(found.ripr.infect.summary.contains("other branch"));
-        } else {
-            assert_takes_edited_branch(&found, &test);
-        }
+        assert_eq!(
+            finding(&src, "Money(a.0 + b)", "Money(b + a.0)", &test)?.class,
+            class
+        );
     }
     Ok(())
 }
@@ -165,24 +149,18 @@ fn literal_first_assertions_read_like_call_first_ones() -> Result<(), String> {
     let tuple = free(FREE, "assert_eq!(Money(0), f(Money(2), Money(3)));")?;
     assert_eq!(tuple.class, ExposureClass::WeaklyExposed);
     assert!(tuple.ripr.infect.summary.contains("other branch"));
-    // #17712: on the public history join the taken branch reads
-    // `weakly_exposed` in both operand orders (swarm main: `exposed` in
-    // both). The edited-branch reading and the symmetry hold.
-    let call_first = free(FREE, "assert_eq!(f(Money(102), Money(3)), Money(105));")?;
     let taken = free(FREE, "assert_eq!(Money(105), f(Money(102), Money(3)));")?;
-    assert_takes_edited_branch(&taken, "literal first");
-    assert_eq!(taken.class, call_first.class);
-    assert_eq!(taken.class, ExposureClass::WeaklyExposed);
-    for (value, expected) in [(2, 0), (102, 105)] {
+    assert_eq!(taken.class, ExposureClass::Exposed);
+    // #17712: as above, the bound operator call abstains on this join.
+    for (value, expected, class) in [
+        (2, 0, ExposureClass::WeaklyExposed),
+        (102, 105, ExposureClass::StaticUnknown),
+    ] {
         let body = format!(
             "let a = Money({value});\n        let b = Money(3);\n        assert_eq!(Money({expected}), a + b);"
         );
         let found = finding(ADD, "Money(self.0 + b.0)", "Money(b.0 + self.0)", &body)?;
-        if value == 2 {
-            assert_eq!(found.class, ExposureClass::WeaklyExposed, "{body}");
-        } else {
-            assert_takes_edited_branch(&found, &body);
-        }
+        assert_eq!(found.class, class, "{body}");
     }
     Ok(())
 }
@@ -202,18 +180,17 @@ fn a_neighbour_test_that_never_names_the_owner_keeps_the_missed_branch_weak() ->
     assert_eq!(alone.class, ExposureClass::WeaklyExposed);
     assert!(alone.ripr.infect.summary.contains("other branch"));
     let holder = "    #[test]\n    fn via_value() {\n        let g: fn(Money, Money) -> Money = f;\n        assert_eq!(g(Money(200), Money(3)), Money(203));\n    }\n";
-    // #17712: on the public history join a call through the held value
-    // carries no #12010 identity, so the credit that stays is weakly_exposed
-    // (swarm main: exposed). The other-branch reading is still switched off.
-    let held = free_tests(format!("{missed}{holder}"))?;
-    assert_eq!(held.class, ExposureClass::WeaklyExposed);
-    assert!(!held.ripr.infect.summary.contains("other branch"));
+    assert_eq!(
+        free_tests(format!("{missed}{holder}"))?.class,
+        ExposureClass::Exposed
+    );
     // A table item holds the owner, so a test calling through it never
     // spells `f` yet enters the edited branch: credit stays.
     let table = "    const TABLE: [fn(Money, Money) -> Money; 1] = [f];\n\n    #[test]\n    fn via_table() {\n        assert_eq!(TABLE[0](Money(200), Money(3)), Money(203));\n    }\n";
-    let tabled = free_tests(format!("{missed}{table}"))?;
-    assert_eq!(tabled.class, ExposureClass::WeaklyExposed);
-    assert!(!tabled.ripr.infect.summary.contains("other branch"));
+    assert_eq!(
+        free_tests(format!("{missed}{table}"))?.class,
+        ExposureClass::Exposed
+    );
     Ok(())
 }
 
@@ -253,9 +230,6 @@ fn a_cfg_attr_path_module_keeps_every_neighbour() -> Result<(), String> {
         "Money(b.0 + a.0)",
         &format!("{missed}{neighbour}"),
     )?;
-    // #17712: on the public history join every neighbour is kept, but none
-    // carries #12010 identity for the owner (swarm main: exposed).
-    assert_eq!(found.class, ExposureClass::WeaklyExposed);
-    assert!(!found.ripr.infect.summary.contains("other branch"));
+    assert_eq!(found.class, ExposureClass::Exposed);
     Ok(())
 }

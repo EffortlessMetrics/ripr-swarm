@@ -1,0 +1,25 @@
+{
+  "id": "17712-rust-method-owner-call-beside-sibling-assertion",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/rust_method_owner_call_beside_sibling_assertion",
+  "vector": "an_owner_call_beside_an_assertion_on_a_sibling_receiver_supplies_no_identity",
+  "probe_family": "predicate",
+  "control": "must_stay_weakly_exposed",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

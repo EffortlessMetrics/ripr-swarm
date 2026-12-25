@@ -76,10 +76,9 @@ fn assert_credited(label: &str, body: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// A shape that does read the owner's result, but that this composed tree's
-/// owner-return pin does not follow: it stays `weakly_exposed` (under-credit
-/// tracked in #17712; `exposed` without that pin requirement). Until it is
-/// restored, the refusals beside such a row are not isolated by it.
+/// A shape that does read the owner's result, but through a `mut` local, which
+/// the composed tree's identity reader does not follow: it stays
+/// `weakly_exposed` (under-credit tracked in #17712).
 fn assert_under_credited(label: &str, body: &str) -> Result<(), String> {
     assert_eq!(class_of(body)?, "weakly_exposed", "{label}: #17712");
     Ok(())
@@ -163,11 +162,11 @@ fn nested_match_first_arm_binding_rebinds_the_name() -> Result<(), String> {
 /// `=>` must not read as the name being a pattern binding (#18365).
 #[test]
 fn name_in_a_non_final_arm_body_keeps_owner_result_credit() -> Result<(), String> {
-    assert_under_credited(
+    assert_credited(
         "arm body before another arm",
         "        let amount = tax(100);\n        assert_eq!(amount, 90);\n        match Some(1) {\n            Some(_) => drop(amount),\n            None => {}\n        }",
     )?;
-    assert_under_credited(
+    assert_credited(
         "block arm body before another arm",
         "        let amount = tax(100);\n        assert_eq!(amount, 90);\n        match Some(1) {\n            Some(_) => {\n                drop(amount);\n            }\n            None => {}\n        }",
     )
@@ -187,7 +186,7 @@ fn index_write_rebinds_the_name() -> Result<(), String> {
     // The owner result itself is bound (no array initializer), so a name
     // rewritten through an index is what stops the credit. Positive controls
     // first: the same owner shape, with the indexed read and no rewrite.
-    assert_under_credited(
+    assert_credited(
         "indexed read of the owner result",
         "        let amount = tax(100);\n        assert_eq!(amount[0], 90);",
     )?;

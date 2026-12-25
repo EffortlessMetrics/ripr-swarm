@@ -2,7 +2,7 @@ ripr static RIPR exposure analysis
 mode: fast
 root: fixtures/receiver_factory_root_plain_import/input
 
-Summary: 1 changed behavior checked: 0 appear noticed by tests, 1 partly noticed, 0 reached but not noticed, 0 no test path. 1 found, 0 suppressed by your settings
+Summary: 1 changed behavior checked: 1 appear noticed by tests, 0 partly noticed, 0 reached but not noticed, 0 no test path. No test gap: 1 listed, 0 suppressed by your settings
 
 Analysis outcome: findings below (analysis complete)
   Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
@@ -20,17 +20,14 @@ Analysis outcome: findings below (analysis complete)
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
 
 Start here:
-  State: a test gap to inspect or repair
-  Safe next action: follow the Next step below; this is static advisory evidence only
+  State: no test gap found
+  Safe next action: none needed; tests appear to notice every changed behavior ripr checked. This is a static reading of the code, not a test run
   File: ./src/lib.rs:14
-  Static exposure: weak (severity: warning, confidence 0.92)
-  Why weak: a related test reaches this change but does not observe the exact changed value
+  Static exposure: exposed (severity: info, confidence 1.00)
   Gap ID (for scripts): gap:rust:src/lib.rs:impl Sender<T>::send:predicate_boundary:predicate:price==100
   Changed behavior: price >= 100
-  Missing check: No strong assertion was detected
   Related test: tests/sends.rs:4 sends
-  Next step: Add boundary tests for below, equal, and above the changed threshold with exact assertions
-  Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak
+  Evidence: reach yes · infection yes · propagation yes · observation yes · assertion yes
     - reach yes: Related tests appear to reach send: sends
     - infection yes: Detected related test input at the changed boundary
     - 8 more detail line(s) in --format human-full
@@ -39,9 +36,7 @@ Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/receiver_factory_root_plain_import/input --diff <cwd>/fixtures/receiver_factory_root_plain_import/diff.patch --mode fast probe:src_lib.rs:predicate:60e398c8
   ripr context --root <cwd>/fixtures/receiver_factory_root_plain_import/input --diff <cwd>/fixtures/receiver_factory_root_plain_import/diff.patch --mode fast --at probe:src_lib.rs:predicate:60e398c8
-  no repair start offered: ripr cannot build a repair packet for this finding yet because it is still missing: a test assertion that pins the changed boundary value exactly; follow the Next step above, then rerun `ripr check`
-No test stub here: the owner's impl has type or const generics (its own parameters or its self type's arguments) the stub cannot choose; lifetime-only generics are supported
-Write this test by hand: call the function with an input just below, exactly on, and just above the changed limit, and assert the exact result each time; then rerun `ripr check`.
+  no repair start offered: nothing to repair here; the related tests already notice this change (exposed)
 
 More:
   Full evidence: rerun with --format human-full

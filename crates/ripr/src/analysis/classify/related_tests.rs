@@ -14,6 +14,7 @@ mod fmt_option_branch;
 use super::super::rust_index::{
     FunctionSummary, RustIndex, TestSummary, extract_identifier_tokens,
 };
+use super::owner_value_sink::CarriedValue;
 use super::text::is_rust_whitespace;
 use crate::analysis::extract::{
     ShadowAuthority, direct_call_start_offset_in_body, mask_comments_and_strings,
@@ -8123,7 +8124,7 @@ fn inherent_receiver_call_resolves_with(
     index: Option<&RustIndex>,
     owner: Option<&FunctionSummary>,
     trust_unplaced_standard_root: bool,
-    assertion: Option<&OracleFact>,
+    assertion: Option<AssertionCalls<'_>>,
 ) -> bool {
     inherent_receiver_call_resolves_with_method_return_proof(
         test,
@@ -8179,7 +8180,7 @@ fn inherent_receiver_call_resolves_with_method_return_proof(
     index: Option<&RustIndex>,
     owner: Option<&FunctionSummary>,
     trust_unplaced_standard_root: bool,
-    assertion: Option<&OracleFact>,
+    assertion: Option<AssertionCalls<'_>>,
     method_return_types: bool,
     method_return_proof: Option<&std::cell::RefCell<Option<MethodReturnReceiverProof>>>,
 ) -> bool {
@@ -8405,7 +8406,12 @@ fn inherent_receiver_call_resolves_with_method_return_proof(
     };
     let resolves = |node, scope: Option<&SyntaxNode>| resolve(node, scope, &unit_variant);
     if let Some(assertion) = assertion {
-        assertion_calls_resolve(test, assertion, method, index, pin_syntax, &resolves)
+        match assertion {
+            AssertionCalls::EveryNamed(assertion) => {
+                assertion_calls_resolve(test, assertion, method, index, pin_syntax, &resolves)
+            }
+            AssertionCalls::Read(read) => read(&resolves),
+        }
     } else {
         executable_call_resolves(
             test,
@@ -8537,6 +8543,87 @@ pub(in crate::analysis) fn free_helper_call_resolves(
     })
 }
 
+/// Whether one call resolves: `(call, scope)`, where `scope` anchors a call
+/// parsed out of macro tokens.
+type CallResolver<'a> = &'a dyn Fn(SyntaxNode, Option<&SyntaxNode>) -> bool;
+
+/// Which calls of one assertion the inherent receiver authority answers for.
+#[derive(Clone, Copy)]
+enum AssertionCalls<'a> {
+    /// Every call of the method's name in the assertion must resolve.
+    EveryNamed(&'a OracleFact),
+    /// The reader asks about the calls it meets, one at a time (#17712).
+    Read(&'a dyn Fn(CallResolver<'_>) -> bool),
+}
+
+/// Whether an operand's text spells `method`, or names a local whose visible
+/// `let` initializer does (followed through four bindings). A text reading
+/// that only refuses: a spelling in a nested macro or a comment refuses too.
+fn operand_may_carry_method_value(
+    operand: &str,
+    method: &str,
+    anchor: &SyntaxNode,
+    depth: usize,
+) -> bool {
+    let masked = mask_comments_and_strings(operand);
+    let mut words = masked
+        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+        .filter(|word| !word.is_empty());
+    if depth > 4 {
+        return true;
+    }
+    words.any(|word| {
+        word == method
+            || instantiation_sibling::visible_let(word, anchor).is_some_and(|binding| {
+                let carries = |value: &str, scope: &SyntaxNode| {
+                    operand_may_carry_method_value(value, method, scope, depth + 1)
+                };
+                binding.initializer().is_none_or(|value| {
+                    carries(&value.syntax().text().to_string(), binding.syntax())
+                })
+                    // `let mut total = 0; total += owner(1);`
+                    // or `seen.push(owner(1));`
+                    || values_assigned_to(word, anchor)
+                        .iter()
+                        .any(|value| {
+                            // The local's own earlier value is asked above.
+                            let text = mask_comments_and_strings(&value.text().to_string());
+                            let others = text
+                                .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                                .filter(|other| *other != word)
+                                .collect::<Vec<_>>()
+                                .join(" ");
+                            carries(&others, value)
+                        })
+            })
+    })
+}
+
+/// What the test writes into the local `name`: the right side of every
+/// assignment to it, and the arguments of every method called on it
+/// (`seen.push(owner(1))`).
+fn values_assigned_to(name: &str, anchor: &SyntaxNode) -> Vec<SyntaxNode> {
+    let Some(root) = anchor.ancestors().last() else {
+        return Vec::new();
+    };
+    let is_name =
+        |target: Option<ast::Expr>| target.is_some_and(|target| target.syntax().text() == name);
+    let assigned = root
+        .descendants()
+        .filter_map(ast::BinExpr::cast)
+        .filter(|binary| matches!(binary.op_kind(), Some(ast::BinaryOp::Assignment { .. })))
+        .filter(|binary| is_name(binary.lhs()))
+        .filter_map(|binary| binary.rhs())
+        .map(|value| value.syntax().clone());
+    let handed_in = root
+        .descendants()
+        .filter_map(ast::MethodCallExpr::cast)
+        .filter(|call| is_name(call.receiver()))
+        .filter_map(|call| call.arg_list())
+        .map(|arguments| arguments.syntax().clone());
+    assigned.chain(handed_in).collect()
+}
+
 /// All calls of `method` in this exact assertion must bind the candidate.
 /// Another call elsewhere in the test supplies no assertion-local authority.
 /// Generated, ambiguous or unmapped facts preserve uncertainty.
@@ -8548,16 +8635,25 @@ fn assertion_calls_resolve(
     pin_syntax: &super::OwnerPinSyntax,
     resolves: &dyn Fn(SyntaxNode, Option<&SyntaxNode>) -> bool,
 ) -> bool {
-    let Some(index) = index else {
+    let Some(call) = assertion_macro_call(test, assertion, index, pin_syntax) else {
         return false;
     };
-    let Some(parse) = index.source_syntax.parse_fragment(&test.body) else {
-        return false;
-    };
+    assertion_arguments_resolve_with(&call, index, false, Some(method), resolves)
+}
+
+/// The one executable macro invocation of `test` that is `assertion`, when
+/// its macro path binds unambiguously. Generated, duplicated or unmapped
+/// facts yield `None`.
+fn assertion_macro_call(
+    test: &TestSummary,
+    assertion: &OracleFact,
+    index: Option<&RustIndex>,
+    pin_syntax: &super::OwnerPinSyntax,
+) -> Option<ast::MacroCall> {
+    let index = index?;
+    let parse = index.source_syntax.parse_fragment(&test.body)?;
     let syntax = parse.tree().syntax().clone();
-    let Some(function) = syntax.children().find_map(ast::Fn::cast) else {
-        return false;
-    };
+    let function = syntax.children().find_map(ast::Fn::cast)?;
     let file_for_block_on = test_module_syntax(index, test);
     let mut matching = syntax
         .descendants()
@@ -8581,16 +8677,18 @@ fn assertion_calls_resolve(
                         .trim()
         });
     let (Some(call), None) = (matching.next(), matching.next()) else {
-        return false;
+        return None;
     };
-    call.path().is_some_and(|path| {
-        pin_syntax.targeted_macro_binding_is_unambiguous(
-            test,
-            assertion.line,
-            &path.syntax().text().to_string(),
-            index,
-        )
-    }) && assertion_arguments_resolve_with(&call, Some(index), false, Some(method), resolves)
+    call.path()
+        .is_some_and(|path| {
+            pin_syntax.targeted_macro_binding_is_unambiguous(
+                test,
+                assertion.line,
+                &path.syntax().text().to_string(),
+                index,
+            )
+        })
+        .then_some(call)
 }
 
 /// Negative oracle authority needs the whole evaluated value, not merely one
@@ -9050,23 +9148,23 @@ fn assertion_arguments_resolve(
     assertion_arguments_resolve_with(call, index, trust_unplaced_standard_root, None, resolves)
 }
 
-fn assertion_arguments_resolve_with(
+/// The top-level arguments of a recognised assertion invocation and how many
+/// of them, from the first, it evaluates as compared operands. `None` for an
+/// unsupported macro, a macro name a local `macro_rules!` rebinds, or
+/// arguments that do not split.
+fn assertion_evaluated_operands(
     call: &ast::MacroCall,
     index: Option<&RustIndex>,
     trust_unplaced_standard_root: bool,
-    all_named_calls: Option<&str>,
-    resolves: &dyn Fn(SyntaxNode, Option<&SyntaxNode>) -> bool,
-) -> bool {
-    let Some(path) = call.path() else {
-        return false;
-    };
+) -> Option<(Vec<String>, usize)> {
+    let path = call.path()?;
     let name = path.syntax().text().to_string();
     // A qualified `std`/`core`/drop-in assertion evaluates the same operands.
     // Its root and binding were verified by the caller's macro-binding gate
     // when an index is present; without an index there is nothing to verify.
     let qualified = crate::analysis::syntax::ra::drop_in_assertion_leaf(name.trim());
     if qualified.is_some() && index.is_none() {
-        return false;
+        return None;
     }
     let operands = match qualified.unwrap_or(name.trim()) {
         "assert_eq" | "assert_ne" | "debug_assert_eq" | "debug_assert_ne" => 2,
@@ -9084,7 +9182,7 @@ fn assertion_arguments_resolve_with(
         {
             1
         }
-        _ => return false,
+        _ => return None,
     };
     if qualified.is_none()
         && call.syntax().ancestors().any(|scope| {
@@ -9098,16 +9196,31 @@ fn assertion_arguments_resolve_with(
             })
         })
     {
-        return false;
+        return None;
     }
-    let Some(tree) = call.token_tree() else {
-        return false;
-    };
+    let tree = call.token_tree()?;
     let text = tree.syntax().text().to_string();
-    let Some(arguments) = text.get(1..text.len().saturating_sub(1)) else {
-        return false;
-    };
-    let Some(arguments) = super::reveal::split_top_level_arguments(arguments) else {
+    let arguments = text.get(1..text.len().saturating_sub(1))?;
+    let arguments = super::reveal::split_top_level_arguments(arguments)?;
+    Some((
+        arguments
+            .into_iter()
+            .map(|argument| argument.to_string())
+            .collect(),
+        operands,
+    ))
+}
+
+fn assertion_arguments_resolve_with(
+    call: &ast::MacroCall,
+    index: Option<&RustIndex>,
+    trust_unplaced_standard_root: bool,
+    all_named_calls: Option<&str>,
+    resolves: &dyn Fn(SyntaxNode, Option<&SyntaxNode>) -> bool,
+) -> bool {
+    let Some((arguments, operands)) =
+        assertion_evaluated_operands(call, index, trust_unplaced_standard_root)
+    else {
         return false;
     };
     if all_named_calls.is_some() && arguments.len() < operands {
@@ -11310,8 +11423,348 @@ pub(in crate::analysis::classify) fn assertion_inherent_owner_calls_resolve(
             Some(index),
             Some(owner),
             false,
-            Some(assertion),
+            Some(AssertionCalls::EveryNamed(assertion)),
         )
+}
+
+/// What [`assertion_carries_owner_value`] is asked about one assertion.
+#[derive(Clone, Copy, Debug, Default)]
+pub(in crate::analysis) struct CarriedRead<'a> {
+    /// The one field of the returned record the change sets, when known.
+    pub(in crate::analysis) kept_field: Option<&'a str>,
+    /// Whether the test's file imports the owner's bare name in a way the
+    /// relation could not settle.
+    pub(in crate::analysis) import_is_open: bool,
+    /// Whether the edit changes an error the owner returns.
+    pub(in crate::analysis) changes_an_error: bool,
+}
+
+/// #17712: whether a compared operand of this exact assertion holds the value
+/// of a call that resolves to `owner`: the #12010 sink identity.
+///
+/// The relation that credits a direct owner call answers for the test as a
+/// whole, so a call of the owner beside an assertion on another function
+/// relates the test without naming what the assertion reads. Here the operand
+/// itself must carry the call's value ([`CarriedValue`]), and that call must
+/// resolve on its own:
+///
+/// - a free function by its bare name, or by the one path the test spells;
+/// - a method by its receiver's type, under the complete receiver gates (type
+///   shadows, foreign imports, sibling instantiations, unit values,
+///   factories). A trait impl method also needs that nothing else on the type
+///   takes the call, and a trait default a type whose impl keeps it;
+/// - an associated function by the impl's own type, or the one path spelled.
+///
+/// The other operand must not hold a value of the same name: both sides would
+/// then move with the change.
+pub(in crate::analysis) fn assertion_carries_owner_value(
+    test: &TestSummary,
+    assertion: &OracleFact,
+    owner: &FunctionSummary,
+    read_as: CarriedRead<'_>,
+    default_receivers: &std::cell::OnceCell<Vec<String>>,
+    index: &RustIndex,
+) -> bool {
+    let name = owner.name.as_str();
+    // Another item of the owner's name is imported here, or the import could
+    // not be read. Only the free owner that import certainly names counts.
+    if read_as.import_is_open
+        && !(matches!(owner.item.container, FunctionContainer::Free)
+            && super::call_identity::every_call_is_bare(&test.body, name)
+            && super::owner_pin::targeted_free_call_reaches_owner(
+                test,
+                owner,
+                None,
+                index,
+                &index.call_identity_memos.receiver_pin_syntax,
+            ))
+    {
+        return false;
+    }
+    compared_in_test(test, assertion, index)
+        .iter()
+        .any(|(anchor, compared)| {
+            operand_carries_owner_value(
+                test,
+                (anchor, compared),
+                owner,
+                read_as,
+                default_receivers,
+                index,
+            )
+        })
+}
+
+fn test_file_computes_constant(test: &TestSummary, name: &str, index: &RustIndex) -> bool {
+    index
+        .source_syntax
+        .get(index, &test.file)
+        .and_then(|snapshot| snapshot.tree())
+        .is_none_or(|tree| super::owner_value_sink::file_computes_constant(tree.syntax(), name))
+}
+
+fn operand_carries_owner_value(
+    test: &TestSummary,
+    (anchor, compared): (&SyntaxNode, &[String]),
+    owner: &FunctionSummary,
+    read_as: CarriedRead<'_>,
+    default_receivers: &std::cell::OnceCell<Vec<String>>,
+    index: &RustIndex,
+) -> bool {
+    let name = owner.name.as_str();
+    let helper_forwards = |helper: &str| {
+        index.files().get(&test.file).is_some_and(|facts| {
+            super::owner_value_sink::helper_forwards_its_argument(
+                facts.data().source.as_ref(),
+                helper,
+                &test.name,
+            )
+        })
+    };
+    let rebinds = |name: &str| {
+        index
+            .functions()
+            .iter()
+            .any(|function| function.name == name)
+            || index
+                .source_syntax
+                .get(index, &test.file)
+                .and_then(|snapshot| snapshot.tree())
+                .is_none_or(|tree| super::owner_value_sink::file_rebinds(tree.syntax(), name))
+    };
+    let has_receiver = owner.item.has_self_param;
+    let implicit = only_implicit_site(test, owner);
+    let read = |resolves: CallResolver<'_>| {
+        compared.iter().enumerate().any(|(position, operand)| {
+            // `assert_eq!(matches!(owner(1), 7), false)` holds on both.
+            if compared.len() > 1 && operand.contains("matches!") {
+                return false;
+            }
+            compared.iter().enumerate().all(|(other, text)| {
+                other == position || !operand_may_carry_method_value(text, name, anchor, 0)
+            }) && CarriedValue {
+                test,
+                owner: name,
+                kept_field: read_as.kept_field,
+                changes_an_error: read_as.changes_an_error,
+                anchor,
+                resolves,
+                rebinds: &rebinds,
+                computes_constant: &|name| test_file_computes_constant(test, name, index),
+                helper_forwards: &helper_forwards,
+                implicit,
+                scope: std::cell::RefCell::new(anchor.clone()),
+                limit: std::cell::RefCell::new(None),
+            }
+            .reaches(operand)
+        })
+    };
+    let on_receiver = |impl_type: &str, owner: Option<&FunctionSummary>| {
+        inherent_receiver_call_resolves_with(
+            test,
+            name,
+            impl_type,
+            Some(index),
+            owner,
+            false,
+            Some(AssertionCalls::Read(&read)),
+        )
+    };
+    // The relation is a direct owner call and the body has one site that can
+    // be it.
+    if implicit.is_some() {
+        return read(&|_, _| false);
+    }
+    match &owner.item.container {
+        FunctionContainer::Free => {
+            !body_imports_name_in_a_block(anchor, name)
+                && read(&|node, _| {
+                    ast::CallExpr::cast(node).is_some_and(|call| {
+                        let text = call.syntax().text().to_string();
+                        let path = match call.expr() {
+                            Some(ast::Expr::PathExpr(callee)) => callee.path(),
+                            _ => None,
+                        };
+                        path.is_some_and(|path| {
+                            path.qualifier().is_none()
+                                && path
+                                    .segment()
+                                    .is_some_and(|segment| segment.generic_arg_list().is_none())
+                        }) || super::call_identity::operand_is_the_only_spelled_path_call(
+                            &text, &test.body, name,
+                        )
+                    })
+                })
+        }
+        // The type name the relation itself reads a receiver against: the
+        // impl's self type without its generic arguments, which the
+        // instantiation gate then tells apart (#17959).
+        // A spelled `Type::from(..)` has its own reader, which also asks for
+        // the standard dispatch, the result's `==` and a literal expectation.
+        FunctionContainer::TraitImpl { trait_path, .. }
+            if name == "from" && impl_trait_name_from_path(trait_path) == "From" =>
+        {
+            false
+        }
+        FunctionContainer::Inherent { .. } | FunctionContainer::TraitImpl { .. }
+            if !has_receiver =>
+        {
+            impl_self_type_name(&owner.id.0).is_some_and(|impl_type| {
+                read(&|node, _| {
+                    let text = node.text().to_string();
+                    ast::CallExpr::can_cast(node.kind())
+                        && (super::owner_pin::is_whole_impl_owner_call(&text, name, &impl_type)
+                            || super::call_identity::operand_is_the_only_spelled_path_call(
+                                &text, &test.body, name,
+                            )
+                            || calls_through_the_owners_trait(&node, owner, &impl_type)
+                                && !rebinds(&impl_type)
+                                && super::call_identity::mentions(&test.body, name) == 1)
+                })
+            })
+        }
+        FunctionContainer::Inherent { .. } => {
+            impl_self_type_name(&owner.id.0).is_some_and(|impl_type| {
+                inherent_owner_call_resolves(test, owner, index)
+                    && on_receiver(&impl_type, Some(owner))
+            })
+        }
+        FunctionContainer::TraitImpl { .. } => {
+            impl_self_type_name(&owner.id.0).is_some_and(|impl_type| {
+                trait_receiver::method_call_on_type_runs_trait_impl(test, owner, &impl_type, index)
+                    && on_receiver(&impl_type, Some(owner))
+            })
+        }
+        FunctionContainer::Trait { trait_name } if has_receiver => default_receivers
+            .get_or_init(|| trait_receiver::types_keeping_the_default(owner, trait_name, index))
+            .iter()
+            .any(|ty| on_receiver(ty, None)),
+        _ => false,
+    }
+}
+
+/// Whether `node` is `<Type as Trait>::name(..)` for the owner's own impl.
+fn calls_through_the_owners_trait(
+    node: &SyntaxNode,
+    owner: &FunctionSummary,
+    impl_type: &str,
+) -> bool {
+    let FunctionContainer::TraitImpl { trait_path, .. } = &owner.item.container else {
+        return false;
+    };
+    let Some(ast::Expr::PathExpr(callee)) =
+        ast::CallExpr::cast(node.clone()).and_then(|call| call.expr())
+    else {
+        return false;
+    };
+    let spelled = callee.syntax().text().to_string();
+    let spelled = spelled.split_whitespace().collect::<Vec<_>>().join(" ");
+    spelled
+        == format!(
+            "<{impl_type} as {}>::{}",
+            impl_trait_name_from_path(trait_path),
+            owner.name
+        )
+}
+
+/// What `assertion` compares, read in the test: the operands of an assertion
+/// the test spells, or the arguments a same-file helper's equality compares,
+/// with the node they stand at, once per call of the helper. A callback argument is read as the value it
+/// returns.
+fn compared_in_test(
+    test: &TestSummary,
+    assertion: &OracleFact,
+    index: &RustIndex,
+) -> Vec<(SyntaxNode, Vec<String>)> {
+    if (test.start_line..=test.end_line).contains(&assertion.line) {
+        let pin_syntax = &index.call_identity_memos.receiver_pin_syntax;
+        let Some(call) = assertion_macro_call(test, assertion, Some(index), pin_syntax) else {
+            return Vec::new();
+        };
+        return match assertion_evaluated_operands(&call, Some(index), false) {
+            Some((mut compared, operands)) if compared.len() >= operands => {
+                compared.truncate(operands);
+                vec![(call.syntax().clone(), compared)]
+            }
+            _ => Vec::new(),
+        };
+    }
+    let Some(helper) =
+        crate::analysis::rust_index::find_owner_function(index, &test.file, assertion.line)
+    else {
+        return Vec::new();
+    };
+    super::boundary_pairing::test_helper_call_arguments(test, &helper.name, index)
+        .into_iter()
+        .map(|(call, arguments)| {
+            let compared =
+                super::boundary_pairing::compared_helper_arguments(helper, assertion, &arguments)
+                    .into_iter()
+                    .map(|argument| {
+                        let argument = argument.trim();
+                        argument
+                            .strip_prefix("||")
+                            .unwrap_or(argument)
+                            .trim()
+                            .to_string()
+                    })
+                    .collect();
+            (call.syntax().clone(), compared)
+        })
+        .collect()
+}
+
+/// The method that is the test body's one call of `owner` without its name:
+/// `parse` in `"1.2".parse::<Version>()` for a `from_str`, `into` in
+/// `x.into()` for a `from`. `None` when the body spells the name, or holds the
+/// method twice, since the relation then does not say which one calls the
+/// owner. An operator (`a + b`) is left to its own observer (RIPR-SPEC-0240),
+/// which also reads the operands, the result's `==` and its destructor.
+fn only_implicit_site(test: &TestSummary, owner: &FunctionSummary) -> Option<&'static str> {
+    let FunctionContainer::TraitImpl { trait_path, .. } = &owner.item.container else {
+        return None;
+    };
+    let name = owner.name.as_str();
+    let method = match (impl_trait_name_from_path(trait_path), name) {
+        ("FromStr", "from_str") => "parse",
+        ("From", "from") => "into",
+        _ => return None,
+    };
+    let body = mask_comments_and_strings(&test.body);
+    let words = |word: &str| {
+        body.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+            .filter(|found| *found == word)
+            .count()
+    };
+    (words(method) == 1 && words(name) == 0).then_some(method)
+}
+
+/// Whether a block inside the test, not the test's own statement list, holds a
+/// `use` that is a glob or binds `name`. A bare call of the name then means
+/// one function there and another outside it, and the relation reads the test
+/// as a whole.
+fn body_imports_name_in_a_block(anchor: &SyntaxNode, name: &str) -> bool {
+    let Some(root) = anchor.ancestors().last() else {
+        return true;
+    };
+    root.descendants().filter_map(ast::Use::cast).any(|item| {
+        item.syntax()
+            .ancestors()
+            .filter(|scope| ast::BlockExpr::can_cast(scope.kind()))
+            .count()
+            > 1
+            && item
+                .syntax()
+                .descendants()
+                .filter_map(ast::UseTree::cast)
+                .any(|tree| {
+                    tree.star_token().is_some()
+                        || super::reveal::contains_as_whole_word(
+                            &tree.syntax().text().to_string(),
+                            name,
+                        )
+                })
+    })
 }
 
 /// Whether `caller`'s call of `owner` is a direct call of the production

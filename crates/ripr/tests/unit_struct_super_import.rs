@@ -80,7 +80,11 @@ fn lib(import: &str) -> String {
 }
 
 fn classes(import: &str, diff: &str, line: usize) -> Result<Vec<ExposureClass>, String> {
-    let found: Vec<ExposureClass> = TempRepo::create(&lib(import), diff)?
+    classes_in_source(&lib(import), diff, line)
+}
+
+fn classes_in_source(source: &str, diff: &str, line: usize) -> Result<Vec<ExposureClass>, String> {
+    let found: Vec<ExposureClass> = TempRepo::create(source, diff)?
         .findings()?
         .into_iter()
         .filter(|finding| finding.probe.location.line == line)
@@ -94,18 +98,19 @@ fn classes(import: &str, diff: &str, line: usize) -> Result<Vec<ExposureClass>, 
 
 #[test]
 fn a_unit_struct_imported_by_name_from_super_is_the_receiver() -> Result<(), String> {
-    // #17712: in the tree composed with the public ripr import, the #12010
-    // identity gate does not yet credit the unit-struct value receiver
-    // `Large.size(100)` that owner-pin admits (#17538), with either import
-    // spelling, so the strong oracle stays weakly_exposed. This is
-    // conservative under-credit, pinned until the identity route reads that
-    // receiver too; the sibling test still refuses credit to `Small::size`.
-    for import in ["use super::Large;", "use super::*;"] {
+    // #17712: `Large.size(100)` is the assertion's compared operand and its
+    // receiver is the owner's unit value, so the #12010 identity gate credits
+    // it. The relative-import reader resolves a re-export and a braced
+    // import to the same item (each kills the change when run).
+    for import in [
+        "use super::Large;",
+        "use super::*;",
+        "pub use super::Large;",
+        "use super::{Large};",
+    ] {
         let found = classes(import, LARGE_DIFF, 7)?;
-        if found != [ExposureClass::WeaklyExposed] {
-            return Err(format!(
-                "{import}: composed reading must stay weakly_exposed (#17712): {found:?}"
-            ));
+        if found != [ExposureClass::Exposed] {
+            return Err(format!("{import}: Large::size must be exposed: {found:?}"));
         }
     }
     Ok(())
@@ -125,16 +130,38 @@ fn the_other_types_method_is_not_credited() -> Result<(), String> {
 }
 
 #[test]
-fn a_re_export_or_longer_path_still_refuses_the_name() -> Result<(), String> {
-    for import in [
-        "pub use super::Large;",
-        "use super::Large as Large;",
-        "use crate::Large;",
-        "use super::{Large};",
-    ] {
+fn a_rename_or_crate_path_still_refuses_the_name() -> Result<(), String> {
+    for import in ["use super::Large as Large;", "use crate::Large;"] {
         let found = classes(import, LARGE_DIFF, 7)?;
         if found.contains(&ExposureClass::Exposed) {
             return Err(format!("{import}: must stay unresolved: {found:?}"));
+        }
+    }
+    Ok(())
+}
+
+/// #17712: a call on the owner's receiver beside an assertion on the other
+/// type's receiver relates the test and supplies no identity. Each body
+/// passes on both sides of the change when run.
+#[test]
+fn a_call_beside_an_assertion_that_does_not_compare_it_supplies_no_identity() -> Result<(), String>
+{
+    for body in [
+        "let _ = Large.size(100);\n        assert_eq!(Small.size(100), 1);",
+        // The owner's call is an argument of the compared expression, not
+        // the compared value.
+        "assert_eq!(Small.size(Large.size(100)), 1);",
+        "assert_eq!(Large.size(100) * 0, 0);",
+    ] {
+        let source = lib("use super::*;").replace("assert_eq!(Large.size(100), 2);", body);
+        if !source.contains(body) {
+            return Err("premise: the test body was replaced".to_string());
+        }
+        let found = classes_in_source(&source, LARGE_DIFF, 7)?;
+        if found.contains(&ExposureClass::Exposed) {
+            return Err(format!(
+                "{body}: only another value was asserted: {found:?}"
+            ));
         }
     }
     Ok(())

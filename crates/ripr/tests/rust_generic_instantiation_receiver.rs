@@ -141,11 +141,7 @@ fn assert_no_owner_credit(lib: &str, statements: &[&str]) -> Result<(), String> 
 
 fn assert_owner_credit(lib: &str, statements: &[&str]) -> Result<(), String> {
     let (class, reasons) = finding(lib, statements)?;
-    // #17712: on the public history join the #12010 identity gate has no
-    // route for a dot call on a receiver, so an owner call reads
-    // weakly_exposed (swarm main: exposed). The relation still tells the
-    // owner's instantiation (direct_owner_call) from a sibling's.
-    if class != "weakly_exposed"
+    if class != "exposed"
         || reasons.is_empty()
         || reasons.iter().any(|reason| reason != "direct_owner_call")
     {

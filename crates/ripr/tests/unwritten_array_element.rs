@@ -106,16 +106,15 @@ fn an_array_element_reads_like_its_tuple_twin() -> Result<(), String> {
 #[test]
 fn the_owners_own_element_keeps_its_credit() -> Result<(), String> {
     // Control: element 0 holds the owner's value at the boundary.
-    // History-sync join (#17712): the joined oracle-identity gate does not
-    // resolve an indexed element, so both rows read weakly exposed here. Main
-    // reads them exposed.
     for body in [
         "let p = [owner(100, 100), 7];\n    assert_eq!(p[0], 90);",
         "assert_eq!([7, owner(100, 100)][1], 90);",
     ] {
         let class = predicate_class(body)?;
-        if class != "weakly_exposed" {
-            return Err(format!("{body}: pinned under-credit; got {class}"));
+        if class != "exposed" {
+            return Err(format!(
+                "{body}: the boundary element pins the change; got {class}"
+            ));
         }
     }
     Ok(())

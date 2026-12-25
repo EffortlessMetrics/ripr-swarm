@@ -2205,6 +2205,7 @@ impl ClassifiedProbeEvidence {
             .and_then(|(owner, old_line)| {
                 crate::analysis::classify::ArmFloatChange::read(context.probe, owner, old_line)
             });
+        let default_receivers = std::cell::OnceCell::new();
         let helper_ignores_argument = |test: &TestSummary, name: &str| {
             context.index.files().get(&test.file).is_some_and(|facts| {
                 crate::analysis::classify::helper_ignores_its_argument(
@@ -2480,6 +2481,18 @@ impl ClassifiedProbeEvidence {
                             .is_some_and(|(owner, receiver)| {
                                 receiver.admits(owner, context.index, test, assertion, pin_syntax)
                             })
+                },
+                carries_owner_value: &|test, assertion, read_as| {
+                    context.owner_fn.is_some_and(|owner| {
+                        crate::analysis::classify::assertion_carries_owner_value(
+                            test,
+                            assertion,
+                            owner,
+                            read_as,
+                            &default_receivers,
+                            context.index,
+                        )
+                    })
                 },
                 value_observer_identity: &|test, assertion| {
                     context.workspace_complete
