@@ -67,6 +67,38 @@ impl ShadowAuthority<'_> {
     }
 
     /// [`Self::body_shadows_callee_at_line`] for a caller that knows only the
+    /// call's line but holds the scanned body. On the line where the binding
+    /// `let` ends, the body tells an initializer (`let owner = owner(1);`,
+    /// which calls the outer function, #20199) from a call after the `;`
+    /// (`{ let owner = |..| 7; owner(1) }`, #20192). `body` is unmasked.
+    pub(crate) fn body_shadows_callee_on_line_of(
+        self,
+        body: &str,
+        callee: &str,
+        body_line: usize,
+    ) -> bool {
+        match self {
+            Self::LexicalMaskedBody => {
+                let masked = super::mask_comments_and_strings(body);
+                body_shadows_callee_at_line(&masked, callee, body_line)
+            }
+            Self::ParserBodyFacts {
+                nested_fn_names,
+                let_bindings,
+            } => {
+                fact_body_shadows_callee_at_line(nested_fn_names, let_bindings, callee, body_line)
+                    && (fact_body_defines_callee_fn(nested_fn_names, callee)
+                        || !own_let_line_calls_precede_shadow(
+                            let_bindings,
+                            body,
+                            callee,
+                            body_line,
+                        ))
+            }
+        }
+    }
+
+    /// [`Self::body_shadows_callee_at_line`] for a caller that knows only the
     /// call's line and must not credit a shadowed call: a `let` that ends on
     /// the call's own line counts too, because the call may follow it
     /// (`let f = |a| a; f(1)`). A call in that `let`'s initializer loses
@@ -197,10 +229,73 @@ pub(crate) fn fact_body_shadows_callee_at_line(
     };
     // Without the call's offset, a call on the binding's own line may be
     // the initializer (`let owner = owner(1);`) or come after the `;`
-    // (`{ let owner = |..| 7; owner(1) }`). Which one is unknown, so the
+    // (`{ let owner = |..| 7; owner(1) }`). Which one is unknown here, so the
     // binding's own line fails closed and the call reads as shadowed
-    // (#20192): a call here never earns credit by being guessed live.
+    // (#20192). A caller that holds the body asks
+    // [`ShadowAuthority::body_shadows_callee_on_line_of`], which can tell.
     body_line >= line
+}
+
+/// Whether `body_line` is the first line a `let` of `callee` ends on and
+/// every call of the name there starts before that `let` takes effect. A
+/// call after the `;`, a line with no readable call and a condition
+/// (`if let owner = f { owner(1) }`, whose binding holds before any `;`) are
+/// all `false`, so the caller keeps the line shadowed.
+fn own_let_line_calls_precede_shadow(
+    let_bindings: &[LetBindingFact],
+    body: &str,
+    callee: &str,
+    body_line: usize,
+) -> bool {
+    let bindings = || let_bindings.iter().filter(|binding| binding.name == callee);
+    if bindings().any(|binding| binding.line < body_line || binding.shadow_after_offset == 0) {
+        return false;
+    }
+    let Some(shadow_after) = fact_body_let_shadow_line(let_bindings, callee) else {
+        return false;
+    };
+    let masked = super::mask_comments_and_strings(body);
+    let Some((line_start, line)) = masked
+        .split_inclusive('\n')
+        .scan(0usize, |start, line| {
+            let at = *start;
+            *start += line.len();
+            Some((at, line))
+        })
+        .nth(body_line)
+    else {
+        return false;
+    };
+    let word_starts = |word: &'static str| {
+        line.match_indices(word).filter(move |(at, _)| {
+            !line[..*at].ends_with(is_name_char)
+                && !line[at + word.len()..].starts_with(is_name_char)
+        })
+    };
+    if word_starts("let").any(|(at, _)| {
+        let before = line[..at].trim_end();
+        ["if", "while", "&&"]
+            .iter()
+            .any(|condition| before.ends_with(condition))
+    }) {
+        return false;
+    }
+    let mut calls = line
+        .match_indices(callee)
+        .filter(|(at, _)| {
+            !line[..*at].ends_with(is_name_char)
+                && masked
+                    .get(line_start + at + callee.len()..)
+                    .map(str::trim_start)
+                    .is_some_and(|rest| rest.starts_with('(') || rest.starts_with("::"))
+        })
+        .map(|(at, _)| line_start + at)
+        .peekable();
+    calls.peek().is_some() && calls.all(|at| at < shadow_after)
+}
+
+fn is_name_char(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_'
 }
 
 /// Byte offset in `body` of a direct `callee(` on `body_line`, preferring
