@@ -1608,10 +1608,10 @@ fn push_first_useful_action(lines: &mut Vec<String>, first_action: &FirstUsefulA
         lines.push(format!("- related test: {}", code_span(related_test)));
     }
     if let Some(verify) = &first_action.verify_command {
-        lines.push(format!("- verify: {}", code_span(verify)));
+        lines.push(format!("- verify: {}", verify.hover_text()));
     }
     if let Some(receipt) = &first_action.receipt_command {
-        lines.push(format!("- receipt: {}", code_span(receipt)));
+        lines.push(format!("- receipt: {}", receipt.hover_text()));
     }
 }
 
@@ -1751,8 +1751,38 @@ struct FirstUsefulActionHover {
     missing_discriminator: Option<String>,
     target: Option<String>,
     related_test: Option<String>,
-    verify_command: Option<String>,
-    receipt_command: Option<String>,
+    verify_command: Option<FirstActionCommand>,
+    receipt_command: Option<FirstActionCommand>,
+}
+
+/// A command the first-useful-action report recorded, as the hover may show
+/// it (#4001). The report is a repository file and records portable
+/// `--root .` commands; a command copied from the editor runs wherever it is
+/// pasted, so it is shown only once it names the selected workspace root.
+#[derive(Debug, Clone, Eq, PartialEq)]
+enum FirstActionCommand {
+    /// Safe payload, bound to the selected workspace root.
+    Bound(String),
+    /// Recorded, but not a safe payload or not bindable to this root.
+    Withheld,
+}
+
+impl FirstActionCommand {
+    fn bind(root: &Path, recorded: &str) -> Self {
+        super::gap_artifacts::command_payload_is_safe(root, recorded)
+            .then(|| super::gap_artifacts::bind_portable_command(root, recorded))
+            .flatten()
+            .map_or(Self::Withheld, Self::Bound)
+    }
+
+    fn hover_text(&self) -> String {
+        match self {
+            Self::Bound(command) => code_span(command),
+            Self::Withheld => {
+                "not shown: the recorded command cannot be bound to this workspace root".to_string()
+            }
+        }
+    }
 }
 
 fn first_useful_action_for_seam(root: &Path, seam_id: &str) -> Option<FirstUsefulActionHover> {
@@ -1804,11 +1834,11 @@ fn first_useful_action_for_seam(root: &Path, seam_id: &str) -> Option<FirstUsefu
         verify_command: commands
             .and_then(|commands| commands.get("verify"))
             .and_then(string_value)
-            .map(ToOwned::to_owned),
+            .map(|recorded| FirstActionCommand::bind(root, recorded)),
         receipt_command: commands
             .and_then(|commands| commands.get("receipt"))
             .and_then(string_value)
-            .map(ToOwned::to_owned),
+            .map(|recorded| FirstActionCommand::bind(root, recorded)),
     })
 }
 
