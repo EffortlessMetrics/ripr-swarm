@@ -818,6 +818,10 @@ struct PythonOwner {
     foreign_writes: module_value::ForeignWrites,
     /// Owner admitted through a decided interpreter-version condition.
     version_conditional: bool,
+    /// Whether a module-level `if` or `try` decides which definition this
+    /// owner's name is bound to (`conditional_defs.rs`, #20409).
+    #[serde(default)]
+    conditional: conditional_defs::ConditionalDefinition,
     /// The click group this top-level function is registered on as a
     /// subcommand, and the name a test passes to the group to reach it
     /// (`cli_subcommand.rs`, #9226). `None` unless the file proves it.
@@ -1041,6 +1045,11 @@ struct PythonTest {
     /// and so never run (#19498). Named by the repair card and next step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     taken_exit: Option<oracles::taken_exit::TakenExit>,
+    /// Something outside the body may skip or wrap this test (#20409). Set by
+    /// the workspace pass, and only for a test that spells the name of a
+    /// changed definition that may not exist.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    may_be_skipped: bool,
 }
 
 impl PythonTest {
@@ -2523,7 +2532,20 @@ impl PythonAdapter {
                     .collect(),
                 );
             }
-            conditional_defs::retain_workspace_certain(&mut all_owners, &changed.path, &foreign);
+            conditional_defs::retain_workspace_certain(
+                &mut all_owners,
+                &changed.path,
+                &foreign,
+                type_checking_block::workspace_may_shadow_typing(workspace_read.sources.keys()),
+            );
+            conditional_defs::mark_tests_that_may_be_skipped(
+                &mut all_tests,
+                &all_owners,
+                &changed.path,
+                &workspace_read.sources,
+                &fixture_side_by_file,
+                unreadable_conftest,
+            );
             for owner in all_owners
                 .iter_mut()
                 .filter(|owner| owner.is_module_owner() && owner.file == changed.path)

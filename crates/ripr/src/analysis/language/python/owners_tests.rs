@@ -1,6 +1,9 @@
 use super::PythonFramework;
 use super::admission::{PythonAdmissionContext, PythonTestFunction, assertion_admission};
-use super::conditional_defs::live_conditional_functions;
+use super::conditional_defs::{
+    ConditionalDefinition, conditional_definitions, drop_call_edges,
+    drop_calls_out_of_the_definition, live_conditional_functions,
+};
 use super::module_constants::{
     PythonModuleConstant, PythonModuleNames, constants_visible_in_function, python_test_rebinding,
 };
@@ -75,6 +78,8 @@ pub(super) fn collect_owners_from_statements(
     };
     // A definition under a statically decided module-level `if` runs on every
     // interpreter, so it is an owner like a top-level one (#9423).
+    let mut decided: Vec<&Stmt> = Vec::new();
+    let mut conditional = Vec::new();
     if class_context.is_none() && function_context.is_none() {
         for stmt in live_conditional_functions(source, statements) {
             let first = out.len();
@@ -82,10 +87,40 @@ pub(super) fn collect_owners_from_statements(
             for owner in &mut out[first..] {
                 owner.version_conditional = true;
             }
+            decided.push(stmt);
         }
+        // The other definitions under a module-level `if` or `try` (#20409).
+        conditional = conditional_definitions(source, statements);
     }
     for stmt in statements {
+        let first = out.len();
         match stmt {
+            Stmt::If(_) | Stmt::Try(_) | Stmt::TryStar(_)
+                if class_context.is_none() && function_context.is_none() =>
+            {
+                let range = stmt.range();
+                for (inner, binding) in &conditional {
+                    let inner_range = inner.range();
+                    if inner_range.start() < range.start()
+                        || inner_range.end() > range.end()
+                        || decided.iter().any(|live| std::ptr::eq(*live, *inner))
+                    {
+                        continue;
+                    }
+                    let first = out.len();
+                    collect_owners_from_statements(
+                        file,
+                        source,
+                        std::slice::from_ref(*inner),
+                        None,
+                        None,
+                        imports,
+                        module_constants,
+                        out,
+                    );
+                    mark_conditional(&mut out[first..], binding);
+                }
+            }
             Stmt::FunctionDef(function) => {
                 push_function_owner(stmt, owner_context, out);
                 if let Some(parent) = function_context {
@@ -206,6 +241,24 @@ pub(super) fn collect_owners_from_statements(
                     &class.decorator_list,
                 ));
             }
+            _ => {}
+        }
+        // A top-level definition a later block may replace.
+        if let Some((_, binding)) = conditional
+            .iter()
+            .find(|(other, _)| std::ptr::eq(*other, stmt))
+        {
+            mark_conditional(&mut out[first..], binding);
+        }
+    }
+}
+
+fn mark_conditional(owners: &mut [PythonOwner], binding: &ConditionalDefinition) {
+    for owner in owners {
+        owner.conditional = binding.clone();
+        match binding {
+            ConditionalDefinition::Unestablished { .. } => drop_call_edges(owner),
+            ConditionalDefinition::Sole => drop_calls_out_of_the_definition(owner),
             _ => {}
         }
     }
@@ -859,6 +912,7 @@ fn owner_from_function(
         },
         foreign_writes: Default::default(),
         version_conditional: false,
+        conditional: Default::default(),
         cli_subcommand: None,
         nested_called_by_parent: false,
         nested_result_discarded: false,
@@ -1006,6 +1060,7 @@ fn owner_from_class(
         class_facts: Default::default(),
         foreign_writes: Default::default(),
         version_conditional: false,
+        conditional: Default::default(),
         cli_subcommand: None,
         nested_called_by_parent: false,
         nested_result_discarded: false,
@@ -1064,6 +1119,7 @@ pub(super) fn module_owner(
         class_facts: Default::default(),
         foreign_writes: Default::default(),
         version_conditional: false,
+        conditional: Default::default(),
         cli_subcommand: None,
         nested_called_by_parent: false,
         nested_result_discarded: false,
@@ -1554,6 +1610,7 @@ pub(super) fn collect_tests_from_statements(
                         &text_for_range(source, function.range),
                     ),
                     taken_exit,
+                    may_be_skipped: false,
                 });
             }
             Stmt::AsyncFunctionDef(function) if function.name.as_str().starts_with("test") => {
@@ -1750,6 +1807,7 @@ pub(super) fn collect_tests_from_statements(
                         &text_for_range(source, function.range),
                     ),
                     taken_exit,
+                    may_be_skipped: false,
                 });
             }
             Stmt::ClassDef(class) if local_classes.is_last_definition(class) => {

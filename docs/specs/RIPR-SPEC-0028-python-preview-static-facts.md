@@ -1450,7 +1450,9 @@ binding (including walrus replacements), and no module-source write or
 uncertainty may replace `sys.version_info`, including an annotated attribute
 target. A definition in the dead arm stays with the `<module>` abstention.
 The workspace pass also withholds conditional-derived owners when another file
-may replace the callable or `sys.version_info`. Physical continuation indentation
+may replace the callable or `sys.version_info`. Definitions
+under other module-level conditions follow the Conditional Definition
+Amendment (#20409). Physical continuation indentation
 never makes a trailing `return` safe before the asserted value read; ordinary
 multiline setup remains eligible. A generator test lends no executed-body credit.
 Formatted strings remain uncertain in this bounded admission because their
@@ -3222,6 +3224,26 @@ cannot settle with no other key matching, leaves the call unread. The key and
 both fallbacks must be literals other than f-strings, and the two fallbacks
 must differ in value.
 
+Two edits of an `argparse` command are read closed as well (#20394). The
+function must build one local parser with a plain `argparse.ArgumentParser(..)`
+and use it only for `add_argument`, `parse_args`, `parse_known_args`, `error`
+and `exit`, and every path a test takes to the function must be a direct call
+in a test. A closing `if __name__ == "__main__":` block is set aside unless a
+test names `runpy`, `subprocess` or `__main__`.
+
+- An edit of only the `default=` value of an option reads `weakly_exposed` when
+  every strong related call passes the option in a written argument list
+  (`["--maxkb", "9"]`, `["--maxkb=9"]`) before any `--` and none asks for the
+  help text. The missing discriminator names an argument list without the
+  option. `append`, `extend` and `count` start from the default, and a custom
+  action may, so they are not read; nor is a parser that also uses
+  `REMAINDER`, or a function that reads its argument parameter anywhere else.
+- An edit of only the string in `parser.error("..")` reads `weakly_exposed`
+  when no related test may read standard error: none names a capture fixture,
+  a standard stream, a patch or `ArgumentParser`, or requests a fixture ripr
+  does not know. The missing discriminator names the new text on standard
+  error.
+
 Tests: `call_variant_tests.rs::inputs_without_trailing_whitespace_do_not_expose_strip_to_lstrip`,
 `call_variant_tests.rs::an_input_with_trailing_whitespace_keeps_strip_to_lstrip_exposed`,
 `call_variant_tests.rs::inputs_within_the_smaller_digit_count_do_not_expose_a_round_change`,
@@ -3804,3 +3826,67 @@ input. The exception repair also retains its exception type and message check.
 The diagnosis requires direct, enumerable calls. A call that enters the
 branch, an unreadable argument or unresolved indirect reach withholds it.
 Assertion strength and the suggested test location keep their existing rules.
+
+## Conditional Definition Amendment (#20409)
+
+A `def` or `class` nested in a module-level `if` or `try` (at any depth of
+those two) is its own owner, as are the methods and nested functions it holds,
+instead of falling to the `<module>` owner. Such a definition is graded like a
+top-level one only while which definition runs is established:
+
+- its name has exactly one module-scope binding, counted over the module
+  without the arms a decided test never runs. Plain, augmented and annotated
+  assignment, `del`, a second `def`, `class` or `import`, `for`, `with ... as`
+  and `except ... as` targets, walrus, `global`, attribute writes, star
+  imports, dynamic namespace writers and a module `__getattr__` all leave it
+  unestablished;
+- no method of the class is assigned as an attribute in the module;
+- no other workspace file may rebind the name;
+- it is not under an `if` that compares `__name__`.
+
+A test is decided when it is a literal constant, `not` of a decided test, the
+Python 2/3 version shapes above, or `typing.TYPE_CHECKING`, read by the same
+closed recognizer as the type-checking-only blocks, so the `else` arm is the
+one that runs. A definition chosen by a flag or version test is withdrawn when
+another file may write `TYPE_CHECKING` or `version_info`, or the workspace holds
+its own `typing` module. The workspace checks run in diff analysis; repo
+evidence applies only the file's own checks. Definitions in
+an arm a decided test never runs are not named; their lines keep the
+`<module>` owner. Other version comparisons, platform tests and import
+fallbacks are not decided: which interpreter runs the tests is unknown.
+
+A sole definition under an undecided `if`, or in the body, a handler or the
+`else` of a `try`, may not exist at all where the tests run. It earns `exposed`
+only from a test that fails without its name. Such a test reads the name in
+straight-line code: every statement is an assignment, expression, assertion or
+import, or a `with` whose one context is `pytest.raises` or `assertRaises` for
+a single built-in exception other than `Exception`, `BaseException`,
+`NameError`, `AttributeError` and `ImportError` (and their subclasses). An
+`if`, `try`, loop, `return`, other context manager or skip call refuses the
+test, as does reading the name only where it may be left out (`hasattr(m, "f")
+and m.f(3)`), through a parameter or a local of the same name, or when the name
+is a built-in's.
+
+What runs outside the body can end such a test as well: `setUp`, a fixture, a
+`conftest.py`, a helper, or a skip at the top of the file. The rule is closed. A
+test does not count when its module, a `conftest.py` above it, or a workspace
+module those import, transitively, that names `pytest`, `unittest` or
+`testtools`, uses a name that contains `skip`, `xfail` or `require`, or
+`pytest_plugins`. Skip and `xfail` marks written as decorators, in `pytestmark`
+or in a module-level name used as a decorator are left to the activation reader.
+A test does not count either when it or its class has a decorator that is not a
+mark, or when a `conftest.py` above it was not read.
+
+Without such a test, an otherwise `exposed` finding reads
+`static_unknown` and says that the definition may be missing. The calls that
+leave such a definition relate no test to the functions it calls. A definition
+in a `finally`, or under a constant test that holds, is graded like a top-level
+one.
+
+A top-level definition that a later `if` or `try` block may replace is also
+unestablished. An unestablished owner's findings read `static_unknown` with the
+`unsupported_syntax` limit naming the definition, with reach, observation and
+discrimination unknown, and its calls relate no test to the functions it calls.
+
+`with`, `for`, `while` and `match` blocks, and conditions inside a class body,
+keep their previous owners.

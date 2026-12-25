@@ -62,6 +62,7 @@ pub(in crate::analysis::language::python) fn owner_with(
         class_facts: Default::default(),
         foreign_writes: Default::default(),
         version_conditional: false,
+        conditional: Default::default(),
         cli_subcommand: None,
         nested_called_by_parent: false,
         nested_result_discarded: false,

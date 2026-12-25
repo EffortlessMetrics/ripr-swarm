@@ -1,0 +1,122 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/python_argparse_error_text_pinned/input",
+  "config_path": "<cwd>/fixtures/python_argparse_error_text_pinned/input/ripr.toml",
+  "summary": {"changed_rust_files":0,"probes":1,"findings":1,"exposed":1,"weakly_exposed":0,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"python","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:22d926b58d6300e8","base_revision":null,"input_identity":"sha256:f0d602ce6f4dbc407b366154181ba31d132a53e9d6643a4198fa90d5889947ed","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:tool.py:python_preview:v1-fbb1b7dd",
+      "canonical_gap_id": "gap:python:tool.py:main:call_or_output_effect:side_effect:parser.error--ext_needs_a_non-empty_argument",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:python:tool.py:main:call_or_output_effect:side_effect:parser.error--ext_needs_a_non-empty_argument",
+        "language": "python",
+        "file": "tool.py",
+        "owner": "main",
+        "behavior_kind": "call_or_output_effect",
+        "probe_kind": "side_effect",
+        "normalized_discriminator": "parser.error--ext_needs_a_non-empty_argument"
+
+      },
+      "classification": "exposed",
+      "severity": "info",
+      "confidence": 0.60,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution. Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:tool.py:python_preview:v1-fbb1b7dd",
+        "family": "side_effect",
+        "delta": "effect",
+        "file": "tool.py",
+        "line": 10,
+        "expression": "        parser.error(\"--ext needs a non-empty argument\")",
+        "owner": "python:tool.py::main"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"low","summary":"2 related Python test(s) found for owner `main`"},
+        "infect": {"state":"yes","confidence":"low","summary":"Changed Python call or output effect can alter observable side effects: `parser.error(\"--ext needs a non-empty argument\")`"},
+        "propagate": {"state":"weak","confidence":"low","summary":"Changed Python call/output behavior can propagate through side effects; runtime target resolution is not inferred."},
+        "observe": {"state":"yes","confidence":"low","summary":"Strongest extracted Python oracle kind: `exact_value` (rank 5)"},
+        "discriminate": {"state":"yes","confidence":"low","summary":"Related Python test uses an `exact_value` oracle; static evidence suggests the changed behavior is discriminated."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"yes","confidence":"low"},
+        {"stage":"propagate","state":"weak","confidence":"low"},
+        {"stage":"observe","state":"yes","confidence":"low"},
+        {"stage":"discriminate","state":"yes","confidence":"low"}
+      ],
+      "evidence_path": ["reach yes: 2 related Python test(s) found for owner `main`", "infection yes: Changed Python call or output effect can alter observable side effects: `parser.error(\"--ext needs a non-empty argument\")`", "propagation weak: Changed Python call/output behavior can propagate through side effects; runtime target resolution is not inferred.", "observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator yes: Related Python test uses an `exact_value` oracle; static evidence suggests the changed behavior is discriminated.", "local flow reaches call effect: parser.error(\"--ext needs a non-empty argument\") (line 10)", "related test tests/test_tool.py:5 test_empty uses strong exact value oracle: assert excinfo.value.code == 2", "related test tests/test_tool.py:12 test_match uses strong exact value oracle: assert main([\"--ext\", \".md\", \"a.md\"]) == 1"],
+      "flow_sinks": [
+        {"kind":"call_effect","text":"parser.error(\"--ext needs a non-empty argument\")","line":10}
+      ],
+      "evidence": ["owner: main", "owner_kind: function", "related_test_observer: tests/test_tool.py:12", "test_framework: pytest (test_empty)", "test_fixtures: capsys (test_empty)", "test_verify_command: python -m pytest tests/test_tool.py::test_empty (test_empty)", "related_test_relation: syntactic_call (test_empty)", "test_oracle: exact_value strong (test_empty)", "test_oracle_shape: exception_assertion (test_empty)", "test_framework: pytest (test_match)", "test_verify_command: python -m pytest tests/test_tool.py::test_match (test_match)", "related_test_relation: syntactic_call (test_match)", "test_oracle: exact_value strong (test_match)"],
+      "missing": ["Related Python test reaches `main` with an `exact_value` oracle. Static evidence suggests the changed behavior is observed under an exact-value check."],
+      "assertion_texts": {
+      },
+      "activation": {
+        "observed_values": [
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 2,
+      "related_tests": [
+        {
+          "name": "test_empty",
+          "file": "tests/test_tool.py",
+          "line": 5,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert excinfo.value.code == 2"
+        },
+        {
+          "name": "test_match",
+          "file": "tests/test_tool.py",
+          "line": 12,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert main([\"--ext\", \".md\", \"a.md\"]) == 1"
+        }
+      ],
+      "stop_reasons": [],
+      "oracle_kind": "exact_value",
+      "oracle_strength": "strong",
+      "recommended_next_step": "Python preview: changed behavior is observed under a strong oracle; verify the assertion targets the changed behavior.",
+      "suggested_next_action": "Python preview: changed behavior is observed under a strong oracle; verify the assertion targets the changed behavior.",
+      "language": "python",
+      "language_status": "preview",
+      "owner_kind": "function",
+      "changed_sink": "parser, error, ext, needs, non, empty, argument, --ext needs a non-empty argument",
+      "observed_sink": "assert main([\"--ext\", \".md\", \"a.md\"]) == 1",
+      "oracle_alignment": "direct",
+      "alignment_reason": "strong_oracle_observes_owner_name",
+      "source_currentness": "candidate_current"
+    }
+  ],
+  "preview_languages": [
+    {
+      "language": "python",
+      "file_count": 1,
+      "sample_paths": ["tool.py"],
+      "enabled": true,
+      "analyzed": true,
+      "category": "preview_language_advisory",
+      "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
+    }
+  ],
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"tool.py","digest":"sha256:0f13ec859efcd504554937403079ac5bb4be6df2a3435579680be11bd45fe2cd"}]}
+}

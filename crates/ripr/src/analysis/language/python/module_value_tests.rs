@@ -6,7 +6,7 @@ use super::classify::{PythonNoBehaviorContext, classify_change_with_context};
 use super::owners_tests::{extract_owners, extract_tests};
 use super::{PythonOwner, PythonTest};
 use crate::domain::{ExposureClass, Finding};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 type Check = Result<(), String>;
 
@@ -49,6 +49,19 @@ fn classify_edit(
                 .map(|(_, source)| *source)
         }
     });
+    // As in the workspace pass, a skip outside a test's body is read first.
+    let sources = test_files
+        .iter()
+        .map(|(file, text)| (PathBuf::from(file), (*text).to_string()))
+        .collect();
+    super::conditional_defs::mark_tests_that_may_be_skipped(
+        &mut tests,
+        &owners,
+        Path::new("hostile/settings.py"),
+        &sources,
+        &std::collections::BTreeMap::new(),
+        |_| false,
+    );
     let context = PythonNoBehaviorContext {
         sole_line_replacement: sole,
         // This unit fixture declares its one flat module and all consumers;
@@ -1043,7 +1056,7 @@ fn unreferenced_malformed_modules_do_not_erase_exact_credit() -> Check {
             .map(|(file, source)| (Path::new(file), *source)),
         false,
     );
-    super::conditional_defs::retain_workspace_certain(&mut owners, file, &foreign);
+    super::conditional_defs::retain_workspace_certain(&mut owners, file, &foreign, false);
     assert_eq!(
         owners
             .iter()
@@ -1321,7 +1334,16 @@ fn review_9861_replaced_version_guard_or_callable_keeps_module_abstention() -> C
             &[("tests/test_settings.py", test)],
             true,
         )?;
-        assert_abstains(&finding);
+        // Neither arm is certain, so both are owners that name the
+        // ambiguity (#20409) instead of the module-level abstention.
+        assert_eq!(finding.class, ExposureClass::StaticUnknown, "{finding:?}");
+        assert!(
+            finding.evidence.iter().any(
+                |line| line.contains("which definition of `versioned` runs is not established")
+            ),
+            "{:?}",
+            finding.evidence
+        );
     }
     Ok(())
 }
@@ -1395,7 +1417,7 @@ fn foreign_conditional_bindings_are_not_certain_owners() -> Check {
             [(Path::new("app.py"), writer)].into_iter(),
             false,
         );
-        super::conditional_defs::retain_workspace_certain(&mut owners, file, &foreign);
+        super::conditional_defs::retain_workspace_certain(&mut owners, file, &foreign, false);
         assert!(owners.iter().all(|owner| !owner.version_conditional));
     }
     let mut owners = owners_of(source);
@@ -1405,7 +1427,7 @@ fn foreign_conditional_bindings_are_not_certain_owners() -> Check {
         [(Path::new("app.py"), read)].into_iter(),
         false,
     );
-    super::conditional_defs::retain_workspace_certain(&mut owners, file, &foreign);
+    super::conditional_defs::retain_workspace_certain(&mut owners, file, &foreign, false);
     assert_eq!(
         owners
             .iter()
@@ -3536,4 +3558,56 @@ fn package_init_prefilter_ignores_non_init_files() {
     assert!(shadows.is_empty(), "{shadows:?}");
     assert!(!opaque);
     assert!(!parsed);
+}
+
+#[test]
+fn a_definition_that_may_be_missing_is_credited_only_by_a_test_that_needs_it() -> Check {
+    let platform =
+        "import sys\n\nif sys.platform == 'zz':\n    def scale(x):\n        return x * 3\n";
+    let optional = "try:\n    import nope_\n    def scale(x):\n        return x * 3\nexcept ImportError:\n    pass\n";
+    let read = |source: &str, test: &str| -> Result<Finding, String> {
+        let line = source
+            .lines()
+            .position(|line| line.contains("return x * 3"))
+            .ok_or("changed return must be present")?
+            + 1;
+        classify_edit(
+            source,
+            line,
+            "        return x * 3",
+            "        return x * 2",
+            &[("tests/test_settings.py", test)],
+            true,
+        )
+    };
+    let direct =
+        "from hostile import settings\n\ndef test_it():\n    assert settings.scale(3) == 9\n";
+    for source in [platform, optional] {
+        let finding = read(source, direct)?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+        for test in [
+            // The name is looked up first.
+            "from hostile import settings\n\ndef test_it():\n    if hasattr(settings, 'scale'):\n        assert settings.scale(3) == 9\n",
+            "from hostile import settings\n\ndef test_it():\n    try:\n        assert settings.scale(3) == 9\n    except AttributeError:\n        pass\n",
+            // The test repeats the platform guard.
+            "import sys\nfrom hostile import settings\n\ndef test_it():\n    if sys.platform == 'zz':\n        assert settings.scale(3) == 9\n",
+            // Something outside the test skips it on another platform.
+            "import sys, pytest\nfrom hostile import settings\n\ndef setup_module():\n    if sys.platform != 'zz':\n        pytest.skip('zz only')\n\ndef test_it():\n    assert settings.scale(3) == 9\n",
+            "import sys, pytest\nfrom hostile import settings\n\ndef on_zz():\n    if sys.platform != 'zz':\n        pytest.skip('zz only')\n\ndef test_it():\n    on_zz()\n    assert settings.scale(3) == 9\n",
+        ] {
+            let finding = read(source, test)?;
+            assert_eq!(
+                finding.class,
+                ExposureClass::StaticUnknown,
+                "{test}: {finding:?}"
+            );
+        }
+    }
+    // A built-in of the same name answers where the definition is missing.
+    let finding = read(
+        &platform.replace("scale", "abs"),
+        "from hostile.settings import *\n\ndef test_it():\n    assert abs(9) == 9\n",
+    )?;
+    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
 }
