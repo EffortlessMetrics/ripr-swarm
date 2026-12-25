@@ -1,0 +1,484 @@
+{
+  "artifact_currentness": "historical_before_current_after",
+  "changed_seams": [
+    {
+      "activate_delta": {
+        "after_confidence": "medium",
+        "after_state": "yes",
+        "after_summary": "Observed 2 concrete activation value(s) for seam `amount >= threshold`",
+        "before_confidence": "medium",
+        "before_state": "yes",
+        "before_summary": "Observed 1 concrete activation value(s) for seam `amount >= threshold`"
+      },
+      "after": "strongly_gripped",
+      "after_discriminate_state": "yes",
+      "after_missing_discriminators": [],
+      "after_open_legs": [],
+      "before": "weakly_gripped",
+      "change": "improved",
+      "discriminate_delta": {
+        "after_confidence": "medium",
+        "after_state": "yes",
+        "after_summary": "Strongest oracle for seam kind `predicate_boundary` is `strong` (kind-match true)",
+        "before_confidence": "medium",
+        "before_state": "weak",
+        "before_summary": "Strongest oracle for seam kind `predicate_boundary` is `weak` (kind-match true)"
+      },
+      "evidence_delta": [
+        "grip class moved from weakly_gripped to strongly_gripped",
+        "reach evidence stayed yes; only its summary changed",
+        "activate evidence stayed yes; only its summary changed",
+        "discriminate evidence moved from weak to yes",
+        "missing discriminator no longer reported: threshold (equality boundary) (observed values do not include the equality-boundary case for this predicate)",
+        "new observed value: 100",
+        "stronger related oracle visible: weak -> strong",
+        "related test count increased by 1"
+      ],
+      "evidence_source": "evidence_record",
+      "file": "src/lib.rs",
+      "gap_movement": "closed",
+      "line": 2,
+      "missing_discriminators_reopened": [],
+      "missing_discriminators_resolved": [
+        "threshold (equality boundary) (observed values do not include the equality-boundary case for this predicate)"
+      ],
+      "no_movement_reason": null,
+      "observe_delta": null,
+      "observed_values_added": [
+        "100"
+      ],
+      "observed_values_removed": [],
+      "oracle_strength_delta": "weak -> strong",
+      "propagate_delta": null,
+      "reach_delta": {
+        "after_confidence": "medium",
+        "after_state": "yes",
+        "after_summary": "Related tests appear to reach `src/lib.rs::discounted_total`: at_threshold, big_amount_gets_discount",
+        "before_confidence": "medium",
+        "before_state": "yes",
+        "before_summary": "Related tests appear to reach `src/lib.rs::discounted_total`: big_amount_gets_discount"
+      },
+      "related_test_delta": 1,
+      "seam_id": "67f9714ba37b3967",
+      "seam_kind": "predicate_boundary"
+    },
+    {
+      "activate_delta": {
+        "after_confidence": "medium",
+        "after_state": "yes",
+        "after_summary": "Observed 3 concrete activation value(s) for seam `amount - 10`",
+        "before_confidence": "medium",
+        "before_state": "yes",
+        "before_summary": "Observed 2 concrete activation value(s) for seam `amount - 10`"
+      },
+      "after": "strongly_gripped",
+      "after_discriminate_state": "yes",
+      "after_missing_discriminators": [],
+      "after_open_legs": [],
+      "before": "weakly_gripped",
+      "change": "improved",
+      "discriminate_delta": {
+        "after_confidence": "medium",
+        "after_state": "yes",
+        "after_summary": "Strongest oracle for seam kind `return_value` is `strong` (kind-match true)",
+        "before_confidence": "medium",
+        "before_state": "weak",
+        "before_summary": "Strongest oracle for seam kind `return_value` is `weak` (kind-match true)"
+      },
+      "evidence_delta": [
+        "grip class moved from weakly_gripped to strongly_gripped",
+        "reach evidence stayed yes; only its summary changed",
+        "activate evidence stayed yes; only its summary changed",
+        "discriminate evidence moved from weak to yes",
+        "missing discriminator no longer reported: amount - 10 (no related test asserts the exact changed return value)",
+        "stronger related oracle visible: weak -> strong",
+        "related test count increased by 1"
+      ],
+      "evidence_source": "evidence_record",
+      "file": "src/lib.rs",
+      "gap_movement": "closed",
+      "line": 3,
+      "missing_discriminators_reopened": [],
+      "missing_discriminators_resolved": [
+        "amount - 10 (no related test asserts the exact changed return value)"
+      ],
+      "no_movement_reason": null,
+      "observe_delta": null,
+      "observed_values_added": [],
+      "observed_values_removed": [],
+      "oracle_strength_delta": "weak -> strong",
+      "propagate_delta": null,
+      "reach_delta": {
+        "after_confidence": "medium",
+        "after_state": "yes",
+        "after_summary": "Related tests appear to reach `src/lib.rs::discounted_total`: at_threshold, big_amount_gets_discount",
+        "before_confidence": "medium",
+        "before_state": "yes",
+        "before_summary": "Related tests appear to reach `src/lib.rs::discounted_total`: big_amount_gets_discount"
+      },
+      "related_test_delta": 1,
+      "seam_id": "ffa6ae3291d91a00",
+      "seam_kind": "return_value"
+    },
+    {
+      "activate_delta": {
+        "after_confidence": "medium",
+        "after_state": "yes",
+        "after_summary": "Observed 1 concrete activation value(s) for seam `amount < 20`",
+        "before_confidence": "medium",
+        "before_state": "yes",
+        "before_summary": "Observed 3 concrete activation value(s) for seam `amount < 20`"
+      },
+      "after": "reachable_unrevealed",
+      "after_discriminate_state": "no",
+      "after_missing_discriminators": [],
+      "after_open_legs": [
+        "propagate (unknown)",
+        "observe (no)",
+        "discriminate (no)"
+      ],
+      "before": "strongly_gripped",
+      "change": "regressed",
+      "discriminate_delta": {
+        "after_confidence": "medium",
+        "after_state": "no",
+        "after_summary": "Strongest oracle for seam kind `return_value` is `none` (kind-match false)",
+        "before_confidence": "medium",
+        "before_state": "yes",
+        "before_summary": "Strongest oracle for seam kind `return_value` is `strong` (kind-match true)"
+      },
+      "evidence_delta": [
+        "grip class moved from strongly_gripped to reachable_unrevealed",
+        "activate evidence stayed yes; only its summary changed",
+        "propagate evidence moved from yes to unknown",
+        "observe evidence moved from yes to no",
+        "discriminate evidence moved from yes to no",
+        "previous observed value absent: 20",
+        "previous observed value absent: 5",
+        "related oracle strength decreased: strong -> none"
+      ],
+      "evidence_source": "evidence_record",
+      "file": "src/lib.rs",
+      "gap_movement": "opened",
+      "line": 10,
+      "missing_discriminators_reopened": [],
+      "missing_discriminators_resolved": [],
+      "no_movement_reason": null,
+      "observe_delta": {
+        "after_confidence": "medium",
+        "after_state": "no",
+        "after_summary": "Observation evidence is `no`",
+        "before_confidence": "medium",
+        "before_state": "yes",
+        "before_summary": "Observation evidence is `yes`"
+      },
+      "observed_values_added": [],
+      "observed_values_removed": [
+        "20",
+        "5"
+      ],
+      "oracle_strength_delta": "strong -> none",
+      "propagate_delta": {
+        "after_confidence": "low",
+        "after_state": "unknown",
+        "after_summary": "Static propagation to `return_value` sink is unknown",
+        "before_confidence": "low",
+        "before_state": "yes",
+        "before_summary": "Static propagation to `return_value` sink is yes"
+      },
+      "reach_delta": null,
+      "related_test_delta": 0,
+      "seam_id": "54c9ea10fda6c3e3",
+      "seam_kind": "return_value"
+    },
+    {
+      "activate_delta": {
+        "after_confidence": "medium",
+        "after_state": "yes",
+        "after_summary": "Observed 1 concrete activation value(s) for seam `amount < 20`",
+        "before_confidence": "medium",
+        "before_state": "yes",
+        "before_summary": "Observed 3 concrete activation value(s) for seam `amount < 20`"
+      },
+      "after": "reachable_unrevealed",
+      "after_discriminate_state": "no",
+      "after_missing_discriminators": [
+        "20 (equality boundary) (observed values do not include the equality-boundary case for this predicate)"
+      ],
+      "after_open_legs": [
+        "propagate (unknown)",
+        "observe (no)",
+        "discriminate (no)"
+      ],
+      "before": "strongly_gripped",
+      "change": "regressed",
+      "discriminate_delta": {
+        "after_confidence": "medium",
+        "after_state": "no",
+        "after_summary": "Strongest oracle for seam kind `predicate_boundary` is `none` (kind-match false)",
+        "before_confidence": "medium",
+        "before_state": "yes",
+        "before_summary": "Strongest oracle for seam kind `predicate_boundary` is `strong` (kind-match true)"
+      },
+      "evidence_delta": [
+        "grip class moved from strongly_gripped to reachable_unrevealed",
+        "activate evidence stayed yes; only its summary changed",
+        "propagate evidence moved from yes to unknown",
+        "observe evidence moved from yes to no",
+        "discriminate evidence moved from yes to no",
+        "new missing discriminator reported: 20 (equality boundary) (observed values do not include the equality-boundary case for this predicate)",
+        "previous observed value absent: 20",
+        "previous observed value absent: 5",
+        "related oracle strength decreased: strong -> none"
+      ],
+      "evidence_source": "evidence_record",
+      "file": "src/lib.rs",
+      "gap_movement": "opened",
+      "line": 10,
+      "missing_discriminators_reopened": [
+        "20 (equality boundary) (observed values do not include the equality-boundary case for this predicate)"
+      ],
+      "missing_discriminators_resolved": [],
+      "no_movement_reason": null,
+      "observe_delta": {
+        "after_confidence": "medium",
+        "after_state": "no",
+        "after_summary": "Observation evidence is `no`",
+        "before_confidence": "medium",
+        "before_state": "yes",
+        "before_summary": "Observation evidence is `yes`"
+      },
+      "observed_values_added": [],
+      "observed_values_removed": [
+        "20",
+        "5"
+      ],
+      "oracle_strength_delta": "strong -> none",
+      "propagate_delta": {
+        "after_confidence": "low",
+        "after_state": "unknown",
+        "after_summary": "Static propagation to `return_value` sink is unknown",
+        "before_confidence": "low",
+        "before_state": "yes",
+        "before_summary": "Static propagation to `return_value` sink is yes"
+      },
+      "reach_delta": null,
+      "related_test_delta": 0,
+      "seam_id": "fc2c886b256b2b9f",
+      "seam_kind": "predicate_boundary"
+    }
+  ],
+  "inputs": {
+    "after": "snaps/after.json",
+    "after_content_sha256": "sha256:63a5be99aac0172f50bbc22b4a22955ccf9c686b5c2a30ddf818fa25e00549c9",
+    "before": "snaps/before.json",
+    "before_content_sha256": "sha256:63c3b879cd5eae3d5d8775e947f62849c332657dfb2d5b5ac94c7bdc06b74807"
+  },
+  "new_gaps": [
+    {
+      "change": "new",
+      "file": "src/lib.rs",
+      "grip_class": "weakly_gripped",
+      "line": 18,
+      "seam_id": "04409673a0247fbb",
+      "seam_kind": "predicate_boundary"
+    },
+    {
+      "change": "new",
+      "file": "src/lib.rs",
+      "grip_class": "weakly_gripped",
+      "line": 18,
+      "seam_id": "d98849f8a306a1fb",
+      "seam_kind": "return_value"
+    }
+  ],
+  "resolved_gaps": [
+    {
+      "change": "resolved",
+      "file": "src/lib.rs",
+      "grip_class": "weakly_gripped",
+      "line": 18,
+      "seam_id": "0bf6132604ceee8c",
+      "seam_kind": "return_value"
+    },
+    {
+      "change": "resolved",
+      "file": "src/lib.rs",
+      "grip_class": "weakly_gripped",
+      "line": 18,
+      "seam_id": "9a6099a20dec57e0",
+      "seam_kind": "predicate_boundary"
+    }
+  ],
+  "schema_version": "0.3",
+  "status": "advisory",
+  "summary": {
+    "changed": 0,
+    "gap_movement": {
+      "changed": 0,
+      "closed": 2,
+      "new": 2,
+      "opened": 2,
+      "removed": 2,
+      "strengthened": 0,
+      "unchanged": 3,
+      "weakened": 0
+    },
+    "improved": 2,
+    "new": 2,
+    "regressed": 2,
+    "resolved": 2,
+    "unchanged": 3
+  },
+  "tool": "ripr",
+  "unchanged_seams": [
+    {
+      "activate_delta": {
+        "after_confidence": "medium",
+        "after_state": "yes",
+        "after_summary": "Observed 3 concrete activation value(s) for seam `amount > 50`",
+        "before_confidence": "medium",
+        "before_state": "yes",
+        "before_summary": "Observed 1 concrete activation value(s) for seam `amount > 50`"
+      },
+      "after": "weakly_gripped",
+      "after_discriminate_state": "weak",
+      "after_missing_discriminators": [
+        "amount > 50 (no related test asserts the exact changed return value)"
+      ],
+      "after_open_legs": [
+        "discriminate (weak)"
+      ],
+      "before": "weakly_gripped",
+      "change": "unchanged",
+      "discriminate_delta": null,
+      "evidence_delta": [
+        "activate evidence stayed yes; only its summary changed",
+        "new observed value: 10",
+        "new observed value: 70"
+      ],
+      "evidence_source": "evidence_record",
+      "file": "src/lib.rs",
+      "gap_movement": "unchanged",
+      "line": 14,
+      "missing_discriminators_reopened": [],
+      "missing_discriminators_resolved": [],
+      "no_movement_reason": null,
+      "observe_delta": null,
+      "observed_values_added": [
+        "10",
+        "70"
+      ],
+      "observed_values_removed": [],
+      "oracle_strength_delta": null,
+      "propagate_delta": null,
+      "reach_delta": null,
+      "related_test_delta": 0,
+      "seam_id": "3009bb87f1547d14",
+      "seam_kind": "return_value"
+    },
+    {
+      "activate_delta": {
+        "after_confidence": "medium",
+        "after_state": "yes",
+        "after_summary": "Observed 3 concrete activation value(s) for seam `amount > 50`",
+        "before_confidence": "medium",
+        "before_state": "yes",
+        "before_summary": "Observed 1 concrete activation value(s) for seam `amount > 50`"
+      },
+      "after": "weakly_gripped",
+      "after_discriminate_state": "weak",
+      "after_missing_discriminators": [
+        "50 (equality boundary) (observed values do not include the equality-boundary case for this predicate)"
+      ],
+      "after_open_legs": [
+        "discriminate (weak)"
+      ],
+      "before": "weakly_gripped",
+      "change": "unchanged",
+      "discriminate_delta": null,
+      "evidence_delta": [
+        "activate evidence stayed yes; only its summary changed",
+        "new observed value: 10",
+        "new observed value: 70"
+      ],
+      "evidence_source": "evidence_record",
+      "file": "src/lib.rs",
+      "gap_movement": "unchanged",
+      "line": 14,
+      "missing_discriminators_reopened": [],
+      "missing_discriminators_resolved": [],
+      "no_movement_reason": null,
+      "observe_delta": null,
+      "observed_values_added": [
+        "10",
+        "70"
+      ],
+      "observed_values_removed": [],
+      "oracle_strength_delta": null,
+      "propagate_delta": null,
+      "reach_delta": null,
+      "related_test_delta": 0,
+      "seam_id": "60ecf546be42a14c",
+      "seam_kind": "predicate_boundary"
+    },
+    {
+      "activate_delta": {
+        "after_confidence": "medium",
+        "after_state": "yes",
+        "after_summary": "Observed 3 concrete activation value(s) for seam `amount`",
+        "before_confidence": "medium",
+        "before_state": "yes",
+        "before_summary": "Observed 2 concrete activation value(s) for seam `amount`"
+      },
+      "after": "weakly_gripped",
+      "after_discriminate_state": "weak",
+      "after_missing_discriminators": [
+        "amount (no related test asserts the exact changed return value)"
+      ],
+      "after_open_legs": [
+        "discriminate (weak)"
+      ],
+      "before": "weakly_gripped",
+      "change": "unchanged",
+      "discriminate_delta": {
+        "after_confidence": "medium",
+        "after_state": "weak",
+        "after_summary": "Strongest oracle for seam kind `return_value` is `weak` (kind matches; the call does not reach the seam's branch)",
+        "before_confidence": "medium",
+        "before_state": "weak",
+        "before_summary": "Strongest oracle for seam kind `return_value` is `weak` (kind-match true)"
+      },
+      "evidence_delta": [
+        "reach evidence stayed yes; only its summary changed",
+        "activate evidence stayed yes; only its summary changed",
+        "discriminate evidence stayed weak; only its summary changed",
+        "related oracle kind changed: relational_check -> exact_value",
+        "related test count increased by 1"
+      ],
+      "evidence_source": "evidence_record",
+      "file": "src/lib.rs",
+      "gap_movement": "unchanged",
+      "line": 5,
+      "missing_discriminators_reopened": [],
+      "missing_discriminators_resolved": [],
+      "no_movement_reason": null,
+      "observe_delta": null,
+      "observed_values_added": [],
+      "observed_values_removed": [],
+      "oracle_strength_delta": null,
+      "propagate_delta": null,
+      "reach_delta": {
+        "after_confidence": "medium",
+        "after_state": "yes",
+        "after_summary": "Related tests appear to reach `src/lib.rs::discounted_total`: at_threshold, big_amount_gets_discount",
+        "before_confidence": "medium",
+        "before_state": "yes",
+        "before_summary": "Related tests appear to reach `src/lib.rs::discounted_total`: big_amount_gets_discount"
+      },
+      "related_test_delta": 1,
+      "seam_id": "879b81edfbfd1b5c",
+      "seam_kind": "return_value"
+    }
+  ]
+}
