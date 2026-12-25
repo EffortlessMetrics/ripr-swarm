@@ -85,6 +85,12 @@ const CASES: &[Case] = &[
         test: "#[test]\nfn t() {\n    assert_eq!(app::flag_flipped(false), 101);\n}\n",
         seams: &[("101", true)],
     },
+    Case {
+        owner: "flag_flipped_in_parens",
+        source: "pub fn flag_flipped_in_parens(mut flag: bool) -> u32 {\n    (flag).flip();\n    if flag {\n        111\n    } else {\n        112\n    }\n}\n",
+        test: "#[test]\nfn t() {\n    assert_eq!(app::flag_flipped_in_parens(false), 111);\n}\n",
+        seams: &[("111", true)],
+    },
 ];
 
 fn write(path: &Path, text: &str) -> Result<(), String> {

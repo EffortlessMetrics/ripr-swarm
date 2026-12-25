@@ -59,14 +59,17 @@ struct Enclosing {
     condition: Option<String>,
 }
 
-/// Whether `block` calls a method on the local `name`.
+/// Whether `block` calls a method on the local `name`, also as `(name)`.
 fn calls_a_method_on(block: &ast::BlockExpr, name: &str) -> bool {
     block
         .syntax()
         .descendants()
         .filter_map(ast::MethodCallExpr::cast)
         .filter_map(|call| call.receiver())
-        .any(|receiver| receiver.syntax().text() == name)
+        .any(|receiver| {
+            let text = receiver.syntax().text().to_string();
+            text.trim_matches(|ch: char| ch.is_whitespace() || matches!(ch, '(' | ')')) == name
+        })
 }
 
 impl BranchIndex {
