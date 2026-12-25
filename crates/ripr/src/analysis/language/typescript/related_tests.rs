@@ -677,6 +677,7 @@ impl ReExportIndex {
                             chain_names: names.iter().cloned().collect(),
                         }),
                         closure: frame.closure,
+                        product: false,
                         commonjs_whole: false,
                         object_property: None,
                         exported_class: exported.exported_class.clone(),
@@ -862,6 +863,7 @@ impl ReExportIndex {
                             chain_names: Vec::new(),
                         }),
                         closure: false,
+                        product: false,
                         commonjs_whole: false,
                         object_property: None,
                         exported_class: None,
@@ -4301,6 +4303,10 @@ fn reaching_module_entry_positions(
                     workspace_root,
                 )
                 .map(|_| position);
+            }
+            // Building a function does not run it (#21371).
+            if entry.product && super::returned_product::test_only_builds(test, &entry.name) {
+                return None;
             }
             owner_call_relation(test, stand_in, reexport_index, alias_map, workspace_root)
                 .is_some_and(TypeScriptRelationKind::uses_oracle)

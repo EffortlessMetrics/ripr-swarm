@@ -1,0 +1,10 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_returned_function_reach.rs::a_test_that_may_run_the_returned_function_reaches_the_helper",
+  "crates/ripr/tests/typescript_returned_function_reach.rs::a_test_that_never_runs_the_returned_function_does_not_reach_the_helper",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/module_entries.rs",
+  "crates/ripr/src/analysis/language/typescript/returned_product.rs",
+]

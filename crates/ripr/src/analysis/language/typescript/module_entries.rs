@@ -17,7 +17,8 @@
 //! relation layer can relate tests of those entries to the owner. The graph is
 //! syntax-only and fail-closed: an edge exists only for a bare call to a
 //! top-level declaration name whose every mention in the enclosing function is
-//! a bare call, a function's own edges exclude the functions it returns, and a
+//! a bare call, a function's own call edges exclude the functions it returns
+//! (what those reference is a closure edge, never more than unknown), and a
 //! factory product reaches only what the factory's directly returned function
 //! calls. Reach through an entry is weaker than a direct owner call: it is
 //! admitted only when no test calls the owner itself, and the classifier never
@@ -107,6 +108,11 @@ pub(crate) struct TypeScriptModuleEntry {
     /// modeled, so such reach is never more than unknown.
     #[serde(default)]
     pub(crate) closure: bool,
+    /// `true` for a closure entry whose every path to the owner starts in a
+    /// function the entry returns (#21371): calling the entry alone runs none
+    /// of it, so a test that only builds the function does not reach the owner.
+    #[serde(default)]
+    pub(crate) product: bool,
     /// `true` when the entry is the module's CommonJS whole export
     /// (`module.exports = other`, `export = other`, #16369): a test binds it
     /// with `const other = require(...)`, so its stand-in is a CommonJS whole
@@ -262,11 +268,13 @@ struct ModuleNode<'s> {
     /// callbacks, or the whole initializer of a call-built constant (its
     /// callee included), minus every name the code binds itself. A reference
     /// to another top-level declaration is a closure edge: the value may run
-    /// whenever this code runs, but when (or whether) is not modeled. A
-    /// function's directly returned functions are left out, as for its calls.
+    /// whenever this code runs, but when (or whether) is not modeled. What a
+    /// function's directly returned functions reference is kept apart, in
+    /// `returned_references`.
     references: Vec<&'s str>,
     /// References of the functions this declaration returns directly: closure
-    /// edges of a value it builds (`const p = f()`), never its own.
+    /// edges of the declaration, whose caller may run them, and of a value it
+    /// builds (`const p = f()`).
     returned_references: Vec<&'s str>,
 }
 
@@ -365,6 +373,30 @@ pub(crate) fn module_entries_and_outbound<'a>(
             &mut module_values,
             &mut exported_values,
         );
+    }
+    // `export const persist = persistImpl as unknown as Persist` exports the
+    // function `persistImpl` (#17395, #21371). The entry keeps the function's
+    // own name: the re-export index resolves every import of `persist`,
+    // through a barrel too, to `persistImpl`.
+    let mut stable = super::export_value_alias::StableBindings::default();
+    for statement in statements {
+        let Statement::ExportNamedDeclaration(export) = statement else {
+            continue;
+        };
+        let Some(Declaration::VariableDeclaration(declaration)) = &export.declaration else {
+            continue;
+        };
+        for declarator in &declaration.declarations {
+            if let Some((_, local)) = super::export_value_alias::exported_const_value_alias(
+                statements,
+                &mut stable,
+                declaration.kind,
+                declarator,
+            ) && nodes.contains_key(local)
+            {
+                record_export(&mut exports, local, local);
+            }
+        }
     }
     // CommonJS export writes are entries too (#16369). They never become
     // outbound edges: cross-module reach stays with ES exports.
@@ -681,6 +713,10 @@ pub(crate) fn module_entries_and_outbound<'a>(
         .iter()
         .map(|(name, node)| {
             let calls = callees.get(name);
+            // Calling this declaration hands out the functions it returns
+            // directly. The test, or the module it passes them to, may run
+            // them (`run(2)()`, a store built from middleware), so what they
+            // reference is a closure edge too (#21371).
             // A built value also reaches what its factory's returned
             // functions reference.
             // A factory the module reassigns may no longer be the declared
@@ -694,6 +730,7 @@ pub(crate) fn module_entries_and_outbound<'a>(
             let targets: BTreeSet<&str> = node
                 .references
                 .iter()
+                .chain(&node.returned_references)
                 .chain(built)
                 .copied()
                 .filter(|target| {
@@ -761,7 +798,16 @@ pub(crate) fn module_entries_and_outbound<'a>(
     // an entry of their own, marked so it reads unknown and never chains
     // like a call (#13592).
     for (local, exported) in &exports {
-        for (reached, hops) in reachable_through_closures(local, &callees, &closure_callees) {
+        let through = |own: &dyn Fn(&str) -> bool| {
+            reachable_through_closures(local, &callees, &closure_callees, own)
+        };
+        let reached_through_closures = through(&|_| true);
+        // What the export reaches without the functions it returns directly.
+        let without_product = nodes
+            .get(local.as_str())
+            .filter(|node| !node.returned_references.is_empty())
+            .map(|node| through(&|target| node.references.contains(&target)));
+        for (reached, hops) in reached_through_closures {
             if reached == local.as_str() {
                 continue;
             }
@@ -769,10 +815,15 @@ pub(crate) fn module_entries_and_outbound<'a>(
             // export already reaches by calls, and each export is visited
             // once, so no entry here duplicates another.
             let owner_entries = entries.entry(reached.to_string()).or_default();
-            owner_entries.extend(exported.iter().map(|entry| TypeScriptModuleEntry {
-                hops: u8::try_from(hops).unwrap_or(u8::MAX),
-                closure: true,
-                ..entry.clone()
+            owner_entries.extend(exported.iter().map(|entry| {
+                TypeScriptModuleEntry {
+                    hops: u8::try_from(hops).unwrap_or(u8::MAX),
+                    closure: true,
+                    product: without_product
+                        .as_ref()
+                        .is_some_and(|others| !others.contains_key(reached)),
+                    ..entry.clone()
+                }
             }));
         }
     }
@@ -1074,6 +1125,7 @@ pub(super) fn export_entry(exported: &str) -> TypeScriptModuleEntry {
         hops: 0,
         cross_module: None,
         closure: false,
+        product: false,
         commonjs_whole: false,
         object_property: None,
         exported_class: None,
@@ -2081,11 +2133,13 @@ pub(super) fn every_mention_is_a_bare_call(scope: &str, name: &str) -> bool {
 /// such distance. A path may begin with bare calls (at most
 /// [`MODULE_ENTRY_MAX_HOPS`] of them before its first closure edge) and mix
 /// both kinds after it. Names the bare-call graph alone reaches within its
-/// own bound are left out: their call entry already stands.
+/// own bound are left out: their call entry already stands. `own` picks which
+/// of the closure edges of `start` itself are followed.
 fn reachable_through_closures<'n>(
     start: &'n str,
     callees: &BTreeMap<&'n str, BTreeSet<&'n str>>,
     closure_callees: &BTreeMap<&'n str, BTreeSet<&'n str>>,
+    own: &dyn Fn(&str) -> bool,
 ) -> BTreeMap<&'n str, usize> {
     let by_call = reachable_within_hops(start, callees);
     // States are (name, took a closure edge yet).
@@ -2111,6 +2165,7 @@ fn reachable_through_closures<'n>(
             .get(name)
             .into_iter()
             .flatten()
+            .filter(|callee| name != start || own(callee))
             .map(|callee| (*callee, true));
         for state in next_calls.chain(next_closures).collect::<Vec<_>>() {
             if seen.insert(state) {

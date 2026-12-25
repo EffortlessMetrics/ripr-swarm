@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript: a helper that runs only inside the function an exported function returns (`export const run = (x) => () => inner(x)`, middleware such as zustand's `persist`) no longer reads as having no test path when a test may run that function. The finding now says that ripr cannot tell whether the test notices the change. A test that only checks what the returned function is (`typeof run(2)`) still does not count (#21371).

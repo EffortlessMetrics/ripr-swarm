@@ -1940,9 +1940,17 @@ Candidates come from the first non-empty tier:
    closure edges: a reference to another top-level declaration that is not a
    recorded bare call, read from the AST of the declaration's code (a
    function with its nested callbacks, or the whole initializer of a
-   call-built constant, callee included). As for calls, a function's directly
-   returned functions are not its own code: calling a factory does not run
-   them, so only a value the factory builds reaches what they reference. This covers a function passed as
+   call-built constant, callee included). A function's directly returned
+   functions are not part of its calls, because calling a factory does not run
+   them, but what they reference is a closure edge of the function (#21371):
+   the caller may run them (`run(2)()`, `create(persist(..))`). When every path
+   from an entry to the owner starts in a function the entry returns, a test
+   that only looks at that function reaches nothing: every entry call in its
+   body is the operand of `typeof`, the whole subject of an `expect(..)` with
+   `toBeDefined`, `toBeInstanceOf`, `toBeTruthy`, `toBeTypeOf` or
+   `toEqual(expect.any(..))`, or bound to a `const` used only so. A returned
+   generator function gives no edge. `export const name = local as T` makes
+   `local` an entry here too, imported directly or through a re-export. This covers a function passed as
    a value (`JSON.parse(text, reviver)`, `setTimeout(tick)`; a synchronous
    array callback such as `keys.sort(compare)` is a call edge above, so
    it is no closure edge), a call-built

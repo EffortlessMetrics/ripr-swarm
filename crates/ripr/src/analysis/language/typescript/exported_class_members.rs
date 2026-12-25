@@ -191,6 +191,7 @@ pub(super) fn exported_class_members<'s>(
                     hops: 0,
                     cross_module: None,
                     closure: false,
+                    product: false,
                     commonjs_whole: false,
                     exported_class: Some(TypeScriptExportedClassMember {
                         class_name: class_name.to_string(),
