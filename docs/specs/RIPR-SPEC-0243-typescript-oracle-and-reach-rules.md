@@ -3371,7 +3371,13 @@ selects the removed arm where both arms agree, says nothing about the change.
 The condition's truthiness is read from a literal argument (a non-empty string,
 a non-zero number or `true`); a condition, argument, return position behind a
 guard, or enclosing expression the evaluator cannot decide is no witness, so
-the rule fails closed. It only withdraws credit; it never adds any.
+the rule fails closed. It only withdraws credit; it never adds any. The
+missing evidence names the removed arm only when the change is shown to be that
+one line: the file's whole diff is the one replacement, or the owner holds one
+aligned replacement and every other edit in the file is an aligned replacement
+outside it. Otherwise the arm may have moved to another changed line (a guard
+above the `return`), so the line keeps its withheld credit and says that other
+lines changed, without naming a removed arm or an input (#20257).
 
 ### Static limits
 
