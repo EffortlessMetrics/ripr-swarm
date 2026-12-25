@@ -245,9 +245,9 @@ pub(crate) fn classify_probe_shape_detail(line_text: &str) -> TypeScriptProbeSha
         && !leading.starts_with("throw")
     {
         let lhs = &leading[..eq_idx];
-        let looks_like_assignment = lhs
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '[' || c == ']');
+        let looks_like_assignment = lhs.chars().all(|c| {
+            crate::analysis::is_name_letter(c) || c == '_' || c == '.' || c == '[' || c == ']'
+        });
         let looks_like_declaration =
             lhs.starts_with("const ") || lhs.starts_with("let ") || lhs.starts_with("var ");
         if looks_like_assignment && !looks_like_declaration {
@@ -397,7 +397,7 @@ pub(crate) fn is_typescript_plain_value_declaration(line_text: &str) -> bool {
             let annotation = annotation.trim();
             let clean = !annotation.is_empty()
                 && annotation.chars().all(|ch| {
-                    ch.is_ascii_alphanumeric()
+                    crate::analysis::is_name_letter(ch)
                         || matches!(
                             ch,
                             '_' | '$' | '.' | '[' | ']' | '<' | '>' | ',' | '|' | ' '
@@ -413,10 +413,10 @@ pub(crate) fn is_typescript_plain_value_declaration(line_text: &str) -> bool {
     let is_identifier = target
         .chars()
         .next()
-        .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_' || ch == '$')
+        .is_some_and(|ch| ch.is_alphabetic() || ch == '_' || ch == '$')
         && target
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$');
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_' || ch == '$');
     if !is_identifier {
         return false;
     }
@@ -579,7 +579,7 @@ fn is_object_literal_field_line(line_text: &str) -> bool {
             .is_empty()
         && key
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$')
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_' || ch == '$')
 }
 
 pub(crate) fn typescript_flow_sink_for(
@@ -776,7 +776,9 @@ fn typeof_kind_test(expression: &str, idx: usize, operator: &str) -> Option<Opti
         .strip_prefix("typeof ")
         .map(|rest| {
             let end = rest
-                .find(|ch: char| !(ch.is_ascii_alphanumeric() || matches!(ch, '_' | '$' | '.')))
+                .find(|ch: char| {
+                    !(crate::analysis::is_name_letter(ch) || matches!(ch, '_' | '$' | '.'))
+                })
                 .unwrap_or(rest.len());
             rest.get(..end).unwrap_or("")
         })
@@ -943,7 +945,7 @@ pub(super) fn returned_expression(leading: &str) -> Option<&str> {
         !parameters.is_empty()
             && parameters
                 .chars()
-                .all(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '$'))
+                .all(|ch| crate::analysis::is_name_letter(ch) || matches!(ch, '_' | '$'))
     };
     if !own_arrow {
         return None;
@@ -1000,7 +1002,7 @@ pub(crate) fn module_scalar_constant_literal(line_text: &str) -> Option<&str> {
         || name.starts_with(|c: char| c.is_ascii_digit())
         || !name
             .chars()
-            .all(|c| c == '_' || c == '$' || c.is_alphanumeric())
+            .all(|c| c == '_' || c == '$' || crate::analysis::is_name_letter(c))
         || head.contains(['(', '{', '[', ',', '='])
     {
         return None;
@@ -1124,7 +1126,7 @@ fn starts_with_arrow_head(text: &str) -> bool {
         return false;
     }
     let ident_len = text
-        .find(|ch: char| !(ch.is_alphanumeric() || matches!(ch, '_' | '$')))
+        .find(|ch: char| !(crate::analysis::is_name_letter(ch) || matches!(ch, '_' | '$')))
         .unwrap_or(text.len());
     ident_len > 0
         && text
@@ -1606,7 +1608,7 @@ fn ends_computed_operand(prefix: &str) -> bool {
 /// (`-1 < n` reads `-1`, #17329). `None` when the operand is part of a larger
 /// expression (`b - 1 < n`, `2 * n < 10`, `f(x) < n`): naming only its last
 /// token would name an input the guard never compares.
-fn comparison_operand_before(expression: &str, operator_start: usize) -> Option<String> {
+pub(super) fn comparison_operand_before(expression: &str, operator_start: usize) -> Option<String> {
     let left = expression.get(..operator_start)?.trim_end();
     // A quoted literal is one operand whatever it holds; splitting it at an
     // embedded `-` or space would name a truncated value (#11256).
@@ -1620,8 +1622,8 @@ fn comparison_operand_before(expression: &str, operator_start: usize) -> Option<
         return Some(literal.to_string());
     }
     let start = left
-        .rfind(is_comparison_operand_delimiter)
-        .map_or(0, |idx| idx + 1);
+        .trim_end_matches(|ch| !is_comparison_operand_delimiter(ch))
+        .len();
     let operand = left.get(start..)?.trim();
     if operand.is_empty() {
         return None;
@@ -1674,11 +1676,11 @@ fn typescript_minus_is_unary(before: &str) -> bool {
     match before.chars().next_back() {
         None => true,
         Some(ch)
-            if ch.is_alphanumeric()
+            if crate::analysis::is_name_letter(ch)
                 || matches!(ch, '_' | '$' | ')' | ']' | '}' | '.' | '"' | '\'' | '`') =>
         {
             let word = before
-                .rsplit(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '$'))
+                .rsplit(|ch: char| !(crate::analysis::is_name_letter(ch) || ch == '_' || ch == '$'))
                 .next()
                 .unwrap_or("");
             // `foo.delete - 1` subtracts from a property that shares a
@@ -1715,16 +1717,16 @@ fn unsigned_operand(value: &str) -> &str {
 fn is_simple_typescript_discriminator_operand(value: &str) -> bool {
     oxc_syntax::identifier::is_identifier_name(value)
         || (!value.is_empty()
-            && value
-                .chars()
-                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | '"' | '\'')))
+            && value.chars().all(|ch| {
+                crate::analysis::is_name_letter(ch) || matches!(ch, '_' | '.' | '"' | '\'')
+            }))
 }
 
 fn is_simple_typescript_object_key(value: &str) -> bool {
     !value.is_empty()
         && value
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$')
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_' || ch == '$')
 }
 
 fn operand_looks_like_call(value: &str) -> bool {
@@ -1748,7 +1750,7 @@ pub(super) fn typescript_call_parts(line_text: &str) -> Option<(String, String)>
     if callee.is_empty()
         || !callee
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '$' || ch == '.')
+            .all(|ch| crate::analysis::is_name_letter(ch) || ch == '_' || ch == '$' || ch == '.')
     {
         return None;
     }

@@ -154,7 +154,17 @@ fn plain_read_statements_are_a_closed_allow_list() {
     assert!(has_fstring("s = f'{d}'"));
     assert!(has_fstring("print(Rf\"{d}\")"));
     assert!(!has_fstring("s = 'if'") && !has_fstring("buf = b'a'"));
-    assert!(has_unicode_name("\u{ff58} = 0") && !has_unicode_name("x = 'a'"));
+    for (text, name, aliases) in [
+        ("\u{ff58} = 0", "x", true),
+        ("x = 'a'", "x", false),
+        ("\u{e9}tage(None)", "x", false),
+        ("\u{e9}tage(None)", "e\u{301}tage", true),
+        ("e\u{301}tage(None)", "e\u{301}tage", false),
+        ("日付(None)", "日付", false),
+        ("\u{fb01}t(None)", "fit", true),
+    ] {
+        assert_eq!(unicode_name_may_alias(text, name), aliases, "{text} {name}");
+    }
     assert!(calls_through_a_result("RUNNERS[0](0)"));
     assert!(calls_through_a_result("make()(0)"));
     assert!(!calls_through_a_result("assert pick(1)[0] == 1"));

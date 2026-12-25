@@ -104,7 +104,7 @@ fn names_something(term: &str) -> bool {
     let mut previous = ' ';
     masked.chars().any(|c| {
         let starts = (c.is_alphabetic() || c == '_' || c == '$')
-            && !(previous.is_alphanumeric() || previous == '_' || previous == '$');
+            && !(crate::analysis::is_name_letter(previous) || previous == '_' || previous == '$');
         previous = c;
         starts
     })
@@ -168,7 +168,7 @@ fn is_additive_operand(term: &str) -> bool {
                 depth = next;
             }
             _ if depth > 0 => {}
-            c if c.is_alphanumeric() || c.is_whitespace() => {}
+            c if crate::analysis::is_name_letter(c) || c.is_whitespace() => {}
             '_' | '$' | '.' | '"' | '\'' | '`' | '+' | '-' | '*' | '/' | '%' => {}
             _ => return false,
         }
@@ -189,7 +189,7 @@ fn ends_with_keyword(text: &str) -> bool {
             !head
                 .chars()
                 .next_back()
-                .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '$' | '.'))
+                .is_some_and(|c| crate::analysis::is_name_letter(c) || matches!(c, '_' | '$' | '.'))
         })
     })
 }
@@ -199,7 +199,8 @@ fn ends_operand(before: &str) -> bool {
     let trimmed = before.trim_end();
     !ends_with_keyword(trimmed)
         && trimmed.chars().next_back().is_some_and(|c| {
-            c.is_alphanumeric() || matches!(c, '_' | '$' | ')' | ']' | '"' | '\'' | '`')
+            crate::analysis::is_name_letter(c)
+                || matches!(c, '_' | '$' | ')' | ']' | '"' | '\'' | '`')
         })
 }
 
@@ -215,7 +216,7 @@ fn opens_term(before: &str) -> bool {
         !head
             .chars()
             .next_back()
-            .is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '$' | '.'))
+            .is_some_and(|c| crate::analysis::is_name_letter(c) || matches!(c, '_' | '$' | '.'))
     }) {
         return true;
     }
@@ -230,7 +231,7 @@ fn opens_term(before: &str) -> bool {
 /// The text after a leading term starts an operand.
 fn starts_operand(after: &str) -> bool {
     after.trim_start().chars().next().is_some_and(|c| {
-        c.is_alphanumeric() || matches!(c, '_' | '$' | '(' | '[' | '"' | '\'' | '`')
+        crate::analysis::is_name_letter(c) || matches!(c, '_' | '$' | '(' | '[' | '"' | '\'' | '`')
     })
 }
 
@@ -861,7 +862,7 @@ fn bindings_for_constant_operands(function: &str) -> Vec<String> {
     let Some(body) = masked_owner_body(&format!("function x{function}")) else {
         return Vec::new();
     };
-    body.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '$'))
+    body.split(|c: char| !(crate::analysis::is_name_letter(c) || c == '_' || c == '$'))
         .filter(|word| is_constant_shaped_operand(word))
         .map(str::to_string)
         .collect()
@@ -881,7 +882,7 @@ fn ternary_return_branches(body: &str) -> Option<(String, String, String)> {
         .map(str::trim)
         .find(|line| line.starts_with("return ") && line.contains('?'))?;
     let expression = line.strip_prefix("return ")?.trim_end_matches(';').trim();
-    let masked = ts_mask_literals_and_comments(expression);
+    let masked = super::classifier::ts_mask_keeping_byte_offsets(expression);
     if masked.len() != expression.len() {
         return None;
     }
