@@ -30,7 +30,10 @@ Common inputs:
 
 - `target/ripr/reports/gate-decision.json`
 - `target/ripr/reports/baseline-debt-delta.json`
-- `target/ripr/reports/waiver-aging.json`, from `ripr policy waiver-aging`
+- `target/ripr/reports/waiver-aging.json`, from
+  `ripr policy waiver-aging --ledger target/ripr/reports/pr-evidence-ledger.json`
+  (write the ledger first with `ripr pr-ledger record`; without it the status is
+  `incomplete`, which blocks the stricter modes)
 - `target/ripr/reports/suppression-health.json`, from
   `ripr policy suppression-health`
 - `target/ripr/reports/recommendation-calibration.json`
@@ -81,7 +84,7 @@ Read `policy-operations.md` as the first-screen answer:
 | --- | --- | --- |
 | Current ceiling | The strictest policy posture the current inputs support. | Treat it as a ceiling, not a rollout command. |
 | Next safe action | The first repair or review step before stricter policy. | Do this before editing config. |
-| Can promote to | Target modes that are at or below the current ceiling. | Generate a promotion packet before changing anything. |
+| Can promote to | Target modes at or below the current ceiling whose own input checks (such as waiver aging and baseline delta) also pass. | Generate a promotion packet before changing anything. |
 | Cannot promote to | Target modes blocked by readiness or input health. | Read blockers and repair ledgers first. |
 | Top Blockers | Baseline, waiver, suppression, calibration, preview, or input issues that block stricter modes. | Fix the highest-severity blocker first. |
 | Input artifacts | Which supplied files were read, missing, or malformed. | Regenerate missing or malformed inputs before trusting the packet. |
@@ -101,7 +104,7 @@ or decaying.
 ripr policy history \
   --current target/ripr/reports/policy-operations.json \
   --history .ripr/policy-history.jsonl \
-  --commit HEAD \
+  --commit "$(git rev-parse HEAD)" \
   --pr-number 123 \
   --out target/ripr/reports/policy-history.json \
   --out-md target/ripr/reports/policy-history.md \
@@ -150,7 +153,7 @@ Read the packet this way:
 
 | Field | Meaning |
 | --- | --- |
-| `allowed_now` | Whether the target mode is at or below the current operations ceiling. |
+| `allowed_now` | Whether the target mode is at or below the current operations ceiling and its own input checks pass. |
 | `why_or_why_not` | Reviewable explanation for the decision. |
 | `required_repairs` | Work that should happen before promotion. |
 | `required_receipts` | Artifacts reviewers should inspect before changing policy. |
@@ -167,6 +170,10 @@ mode. A maintainer must make any policy change manually after review.
 
 Use when the team wants policy decisions visible in reports and summaries
 without requiring acknowledgement or baseline membership.
+
+On a new repository this needs a gate decision first: run `ripr gate check
+--base <base> --mode visible-only` and pass `--gate-decision` to readiness and
+operations. Without it the ceiling stays `advisory_only`.
 
 Expected packet:
 
