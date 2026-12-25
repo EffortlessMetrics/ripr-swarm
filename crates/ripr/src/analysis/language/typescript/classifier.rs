@@ -12856,15 +12856,6 @@ fn classify_resolved_owner_once(
         workspace_root,
     };
     ts_apply_post_ladder_rules(&mut verdict, &mut static_limit, &post_ladder_context);
-    if matches!(verdict.class, ExposureClass::Exposed)
-        && let Some(missing) = ts_render_unseen(&post_ladder_context)
-    {
-        verdict.class = ExposureClass::WeaklyExposed;
-        verdict.discriminate_state = StageState::Weak;
-        verdict.missing = vec![missing];
-        verdict.next_step = Some(ts_render_unseen_next_step(owner));
-        verdict.input_not_shown = true;
-    }
     // #18936: every related assertion already expects the returned literal. A
     // rule above that names the exact input to add (a collapsed conditional, a
     // dropped operand, an unentered arm) keeps its own text, still without a
@@ -12880,6 +12871,15 @@ fn classify_resolved_owner_once(
             &owner.name,
             change,
         )];
+    }
+    if matches!(verdict.class, ExposureClass::Exposed)
+        && let Some(missing) = ts_render_unseen(&post_ladder_context)
+    {
+        verdict.class = ExposureClass::WeaklyExposed;
+        verdict.discriminate_state = StageState::Weak;
+        verdict.missing = vec![missing];
+        verdict.next_step = Some(ts_render_unseen_next_step(owner));
+        verdict.input_not_shown = true;
     }
     // RIPR-SPEC-0246 rule 7: a setup hook that calls the owner outside every
     // test body. It reads an actionable gap, never a credit.
