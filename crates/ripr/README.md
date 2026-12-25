@@ -82,7 +82,8 @@ In a development build, `agent repair` prepares and records a supported
 before/edit/after attempt. The human or external agent writes the test.
 The receipt records static evidence movement, separately from any test execution.
 
-Probe IDs from `check` are not the seam IDs accepted by `agent repair`. Follow
+`agent repair` resolves a `probe:` ID from `check` to its seam, and may refuse
+if that seam is not repair-eligible. Follow
 [Repair a gap](https://github.com/EffortlessMetrics/ripr-swarm/blob/main/docs/QUICKSTART.md#agent-or-reviewer-first-hour)
 from selection through completion; do not skip the preparation step.
 
@@ -104,10 +105,10 @@ Rust analysis and bounded repair are `usable alpha`. A valid repair route is
 required; ordinary real-repository route yield and success remain unestablished.
 Python analysis is `preview`, with selected pytest/unittest repair routes at
 `usable alpha`. TypeScript and JavaScript are `preview` analysis, auto-enabled
-for detected TypeScript projects when no `ripr.toml` exists (opt out with
-`enabled = ["rust"]`). Perl requires a `lang-perl` build and the unpublished
-`perl-ripr-facts` exporter; it is not usable from a released build/exporter
-combination.
+for detected TypeScript projects unless `ripr.toml` sets a
+`[languages] enabled` list (opt out with `enabled = ["rust"]`). Perl requires a
+`lang-perl` build and the unpublished `perl-ripr-facts` exporter; it is not
+usable from a released build/exporter combination.
 
 No findings does not mean the tests are complete. Opaque fixtures, generated
 code, and unsupported flows can limit static analysis. See
