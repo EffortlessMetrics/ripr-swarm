@@ -19,6 +19,7 @@ use changed_constant::{
 
 mod never_reached;
 mod nullish_param_guard;
+mod projected_read;
 
 // ── Observation guard (RIPR-SPEC-0098) ───────────────────────────────────────
 
@@ -11969,6 +11970,26 @@ fn classify_resolved_owner_once(
         loose_rebound = ts_rebind_loose_literal_demotions(related_candidates, &loose_demoted);
         &loose_rebound
     };
+    // #20322, #20323: an assertion whose two sides are the same owner call,
+    // or whose asserted name is a nearer declaration, reads weak.
+    let binding_demoted = asserted_binding_demotions(
+        owner,
+        related_candidates,
+        line,
+        line_text,
+        old_line_text,
+        context.single_line_replacement,
+        alias_map,
+        workspace_root,
+    );
+    let binding_rebound: Vec<TypeScriptRelatedCandidate<'_>>;
+    let related_candidates = if binding_demoted.tests.is_empty() {
+        related_candidates
+    } else {
+        binding_rebound =
+            ts_rebind_loose_literal_demotions(related_candidates, &binding_demoted.tests);
+        &binding_rebound
+    };
     // The changed line's probe family selects which assertion of each
     // related test the public row shows (#5525, RIPR-SPEC-0224): the same
     // `ts_oracle_kind_matches_seam` filter that `strongest_family_matching_oracle`
@@ -12489,6 +12510,26 @@ fn classify_resolved_owner_once(
             .as_ref()
             .map(|_| owner.source_start_line()),
     );
+    // #20319: only a `rejects.toMatchObject` payload asks which properties of
+    // the thrown error the edit moves.
+    let matches_rejected_object = context.single_line_replacement
+        && related_candidates.iter().any(|candidate| {
+            candidate.test.assertions.iter().any(|assertion| {
+                assertion.error_payload.as_ref().is_some_and(|payload| {
+                    payload.kind == TypeScriptErrorPayloadKind::RejectsMatchObject
+                })
+            })
+        });
+    let error_facts = if matches_rejected_object {
+        error_facts.with_moved_error_keys(&owner.file, old_line_text, line_text, || {
+            crate::analysis::committed_source::read_source_bytes(workspace_root?, &owner.file)
+                .ok()
+                .flatten()
+                .and_then(super::decode_source_bytes)
+        })
+    } else {
+        error_facts
+    };
     // RIPR-SPEC-0247 rule 1 reads the owner body only when an effect seam
     // has a related mock payload to credit.
     let reads_mock_payload = matches!(
@@ -12931,6 +12972,22 @@ fn classify_resolved_owner_once(
             !pin_facts.is_empty() || lookup_change.is_some(),
             context.single_line_replacement,
         );
+    // #20317: the owner call returns another value after the edit, but every
+    // strong assertion reads it through a part read, a rounding or a clamp
+    // that gives the same value on both versions.
+    let projected_read_hides_change = strong_oracle_present
+        && !returned_expression_unexercised
+        && !shape_has_its_own_rule
+        && projected_read::ts_projected_read_hides_change(
+            line,
+            line_text,
+            old_line_text,
+            owner,
+            related_candidates,
+            alias_map,
+            workspace_root,
+            !pin_facts.is_empty() || lookup_change.is_some(),
+        );
     // #18978: past the boundary readers above, a changed constant's label
     // and missing-discriminator readers name the discriminating comparison
     // (or none), not the edited line's own comparison.
@@ -13019,6 +13076,7 @@ fn classify_resolved_owner_once(
         && assigned_field_unreturned.is_none()
         && unmatched_offset.is_none()
         && !returned_expression_unexercised
+        && !projected_read_hides_change
         && !call_argument_field_unobserved
         && unwitnessed_input_class.is_none()
         && (field_update_witnessed
@@ -13405,6 +13463,11 @@ fn classify_resolved_owner_once(
         } else if call_argument_field_unobserved {
             format!(
                 "The changed field is part of an argument passed to a call outside the project, not part of what `{}` returns; an exact assertion on its result passes on both versions when that call is stubbed. Assert the argument the call receives, for example with `toHaveBeenCalledWith`.",
+                owner.name
+            )
+        } else if projected_read_hides_change {
+            format!(
+                "Every related assertion reads the result of `{}` through a part read, a rounding or a clamp that gives the same value for the old and the changed code on its literal inputs, so it passes on both versions. Assert the whole returned value, or use an input on which the read part differs.",
                 owner.name
             )
         } else if recursive_boundary_unresolved {
@@ -14093,6 +14156,7 @@ fn classify_resolved_owner_once(
     }
     if !matches!(class, ExposureClass::Exposed) {
         missing.extend(ts_loose_literal_demotion_missing(&loose_demoted));
+        missing.extend(binding_demoted.missing(&owner.name));
     }
 
     // #17779: a strictness flip whose guarded branch returns a compared
@@ -14541,6 +14605,8 @@ fn classify_resolved_owner_once(
         "TypeScript preview adapter: strong oracle found but its literal inputs give the old and the changed code the same value; the assertion does not discriminate the change.".to_string()
     } else if call_argument_field_unobserved {
         "TypeScript preview adapter: strong oracle found but the changed field is passed to a call outside the project; no assertion observes that argument.".to_string()
+    } else if projected_read_hides_change {
+        "TypeScript preview adapter: strong oracle found but what it reads of the result is the same for the old and the changed code; the assertion does not discriminate the change.".to_string()
     } else if strongest_strength >= OracleStrength::Strong.rank() {
         // RIPR-SPEC-0098: strong oracle exists but observation guard failed.
         "TypeScript preview adapter: strong oracle found but no assertion's observed_expression flows from the changed sub-expression; observation_unverified — discriminate unknown.".to_string()
