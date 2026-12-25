@@ -930,31 +930,21 @@ fn rerun_gap(
         } else {
             crate::analysis::DiffScopedCacheStatsAttribution::Preparation
         };
-        let inventory = if let Some(prepared) = shared_rust_preparation.as_ref() {
-            crate::analysis::evaluate_diff_scoped_classified_seams_from_prepared(
-                prepared,
-                crate::analysis::PreparedDiffScopedEvaluationInput::canonical_gap_rerun_scope(
-                    &changed_files,
-                    &changed_owner_names,
-                    absent_changed_files,
-                    cache_stats,
-                ),
-            )?
-        } else {
-            let prepared =
-                crate::analysis::prepare_diff_scoped_classified_workspace(root, config, None)?;
-            let inventory = crate::analysis::evaluate_diff_scoped_classified_seams_from_prepared(
-                &prepared,
-                crate::analysis::PreparedDiffScopedEvaluationInput::canonical_gap_rerun_scope(
-                    &changed_files,
-                    &changed_owner_names,
-                    absent_changed_files,
-                    cache_stats,
-                ),
-            )?;
-            shared_rust_preparation = Some(prepared);
-            inventory
+        let prepared = match &mut shared_rust_preparation {
+            Some(prepared) => prepared,
+            slot @ None => slot.insert(crate::analysis::prepare_diff_scoped_classified_workspace(
+                root, config, None,
+            )?),
         };
+        let inventory = crate::analysis::evaluate_diff_scoped_classified_seams_from_prepared(
+            prepared,
+            crate::analysis::PreparedDiffScopedEvaluationInput::canonical_gap_rerun_scope(
+                &changed_files,
+                &changed_owner_names,
+                absent_changed_files,
+                cache_stats,
+            ),
+        )?;
         // A failed evidence warm leaves opaque stand-ins for every seam; a gap
         // must not be selected from them (#13340).
         inventory.require_complete_evidence("scoped gap rerun")?;
@@ -965,6 +955,7 @@ fn rerun_gap(
         input_fingerprint
             .get_or_insert_with(|| input_fingerprint_for(root, &inventory.workspace_cache_key));
         let scoped_record_seam_ids = seam_ids_for_scope(&records, &scope);
+        let owner_matches = prepared.gap_owner_filter(&scope.file, scope.owner.as_deref());
         let scope_seams = inventory
             .classified
             .iter()
@@ -976,6 +967,7 @@ fn rerun_gap(
                     &scoped_record_seam_ids,
                 )
             })
+            .filter(|entry| owner_matches(&entry.seam))
             .collect::<Vec<_>>();
         if scope_seams.is_empty() {
             push_scope_unresolved(&mut scope_limitations, &records, &scope, canonical_gap_id);
