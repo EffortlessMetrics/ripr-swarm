@@ -301,6 +301,7 @@ mod static_class_receivers;
 mod static_limit;
 mod static_method_imports;
 mod static_require_binding;
+mod string_argument;
 mod switch_return_witness;
 mod symbol_key_clone_guard;
 #[cfg(test)]
