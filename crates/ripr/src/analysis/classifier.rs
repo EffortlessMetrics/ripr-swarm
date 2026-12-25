@@ -760,10 +760,19 @@ fn classify_with_owner(
         && changed_file.zip(owner_fn).is_some_and(|(changed, owner)| {
             probe.location.line > owner.start_line
                 && super::classify::changes_whole_body_tail(probe, owner)
-                && changed.removed_lines.iter().any(|removed| {
-                    removed.new_side_line > owner.start_line
-                        && removed.new_side_line <= owner.end_line
-                })
+                && {
+                    let removed: Vec<&str> = changed
+                        .removed_lines
+                        .iter()
+                        .filter(|removed| {
+                            removed.new_side_line > owner.start_line
+                                && removed.new_side_line <= owner.end_line
+                        })
+                        .map(|removed| removed.text.as_str())
+                        .collect();
+                    !removed.is_empty()
+                        && !super::classify::removes_only_inert_lines(&removed, &owner.body)
+                }
         });
     let reveal_expression = parser_expression_for_probe(
         index,

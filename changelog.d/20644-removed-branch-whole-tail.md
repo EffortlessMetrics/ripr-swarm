@@ -3,4 +3,5 @@
   no longer reads `exposed` when the same diff deletes an early return or a
   `let` from that function. The old function may have returned the same
   value at the test's input, so the finding now reads `propagation_unknown`
-  and says why (#20644).
+  and says why. A deleted comment, blank line, print or unused `let` keeps
+  the credit, and so does a wrapped tail put on one line (#20644).

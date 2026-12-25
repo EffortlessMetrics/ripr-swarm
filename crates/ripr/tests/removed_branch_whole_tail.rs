@@ -64,6 +64,77 @@ const TAIL_ONLY: &str = "diff --git a/src/lib.rs b/src/lib.rs
 +        self.0 >= 10
 ";
 
+/// Removed lines that cannot decide the return: a comment, a blank line, the
+/// old tail wrapped over two lines, a print and a `let` the old tail does not
+/// read. The test fails on the old version.
+const REMOVED_INERT_LINES: [(&str, &str); 5] = [
+    (
+        "removed blank line",
+        "diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -3,4 +3,3 @@ impl N {
+     pub fn big(&self) -> bool {
+-
+-        self.0 > 10
++        self.0 >= 10
+     }
+",
+    ),
+    (
+        "unwrapped tail",
+        "diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -3,4 +3,3 @@ impl N {
+     pub fn big(&self) -> bool {
+-        self.0
+-            > 10
++        self.0 >= 10
+     }
+",
+    ),
+    (
+        "removed comment",
+        "diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -3,4 +3,3 @@ impl N {
+     pub fn big(&self) -> bool {
+-        // More than ten.
+-        self.0 > 10
++        self.0 >= 10
+     }
+",
+    ),
+    (
+        "removed print",
+        "diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -3,4 +3,3 @@ impl N {
+     pub fn big(&self) -> bool {
+-        println!(\"checking {}\", self.0);
+-        self.0 > 10
++        self.0 >= 10
+     }
+",
+    ),
+    (
+        "removed unused let",
+        "diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -3,4 +3,3 @@ impl N {
+     pub fn big(&self) -> bool {
+-        let _limit = 10;
+-        self.0 > 10
++        self.0 >= 10
+     }
+",
+    ),
+];
+
 struct TempRepo {
     root: PathBuf,
 }
@@ -154,5 +225,18 @@ fn a_tail_change_beside_a_removed_early_return_or_let_is_not_exposed() -> Result
 fn a_tail_only_change_keeps_its_exposed_reading() -> Result<(), String> {
     let (class, finding) = class_of(TAIL_ONLY)?;
     assert_eq!(class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_tail_change_beside_removed_lines_that_cannot_return_keeps_its_credit() -> Result<(), String> {
+    for (label, patch) in REMOVED_INERT_LINES {
+        let (class, finding) = class_of(patch)?;
+        assert_eq!(
+            class,
+            ExposureClass::Exposed,
+            "{label}: the old owner returned its old tail: {finding:?}"
+        );
+    }
     Ok(())
 }
