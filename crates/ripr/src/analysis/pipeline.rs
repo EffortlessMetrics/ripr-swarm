@@ -2330,23 +2330,27 @@ fn run_pipeline_for_diff_text_with_language_config(
         let (recovery_kind, recovery) = match skip_class {
             PreviewSkipClass::ExcludedDirectory => (
                 AnalysisRecoveryKind::DeclareHandwrittenFiles,
-                format!(
-                    "Not analyzed by the {name} preview adapter: {listed}. It skips \
-                     {skipped_kinds}; if one of these is hand-written, declare its exact \
-                     repository-relative path in `[{config_section}] handwritten_files` \
-                     and re-run the analysis.",
-                    skipped_kinds = excluded_path_skip_kinds(language),
-                ),
+                limitation_text_with_listing(&skipped, |listed| {
+                    format!(
+                        "Not analyzed by the {name} preview adapter: {listed}. It skips \
+                         {skipped_kinds}; if one of these is hand-written, declare its exact \
+                         repository-relative path in `[{config_section}] handwritten_files` \
+                         and re-run the analysis.",
+                        skipped_kinds = excluded_path_skip_kinds(language),
+                    )
+                }),
             ),
             PreviewSkipClass::GeneratedName => (
                 AnalysisRecoveryKind::RenameGeneratedMarkedSource,
-                format!(
-                    "Not analyzed by the {name} preview adapter: {listed}. Its file name \
-                     marks it as generated, and generated-name skips have no configuration \
-                     override — declaring the path in `[{config_section}] handwritten_files` \
-                     cannot admit it; if it is actually hand-written, rename it so the name \
-                     no longer marks it generated and re-run the analysis."
-                ),
+                limitation_text_with_listing(&skipped, |listed| {
+                    format!(
+                        "Not analyzed by the {name} preview adapter: {listed}. Its file name \
+                         marks it as generated, and generated-name skips have no configuration \
+                         override — declaring the path in `[{config_section}] handwritten_files` \
+                         cannot admit it; if it is actually hand-written, rename it so the name \
+                         no longer marks it generated and re-run the analysis."
+                    )
+                }),
             ),
             PreviewSkipClass::ConfiguredPattern => (
                 AnalysisRecoveryKind::DeclarePreviewExcludedPatterns,
@@ -3567,13 +3571,38 @@ pub(crate) fn bounded_path_listing(paths: &[String]) -> String {
     } else {
         shown
     };
-    if listed.chars().count() > 160 {
-        let kept = listed.chars().take(159).collect::<String>();
-        // A cut must not leave half of a `\n` escape behind.
-        format!("{}…", kept.trim_end_matches('\\'))
-    } else {
-        listed
+    shortened_listing(listed, 160)
+}
+
+/// `listed` cut to at most `max` characters, ending in `…` when cut.
+fn shortened_listing(listed: String, max: usize) -> String {
+    if listed.chars().count() <= max {
+        return listed;
     }
+    let kept = listed
+        .chars()
+        .take(max.saturating_sub(1))
+        .collect::<String>();
+    // A cut must not leave half of a `\n` escape behind.
+    format!("{}…", kept.trim_end_matches('\\'))
+}
+
+/// A limitation text around the listing of `paths`, never longer than a
+/// limitation accepts (#20741). Long names shorten the listing, so the
+/// instruction around it stays whole and the run keeps its findings.
+fn limitation_text_with_listing(paths: &[String], text: impl Fn(&str) -> String) -> String {
+    const MAX: usize = crate::analysis_outcome::MAX_ANALYSIS_LIMITATION_DETAIL_CHARS;
+    let listed = bounded_path_listing(paths);
+    let whole = text(&listed);
+    let excess = whole.chars().count().saturating_sub(MAX);
+    if excess == 0 {
+        return whole;
+    }
+    let room = listed.chars().count().saturating_sub(excess);
+    text(&shortened_listing(listed, room))
+        .chars()
+        .take(MAX)
+        .collect()
 }
 
 /// The stderr line naming the ripr-artifact files the intake dropped from
