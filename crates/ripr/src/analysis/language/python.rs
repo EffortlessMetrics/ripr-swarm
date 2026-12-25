@@ -2111,6 +2111,7 @@ impl PythonAdapter {
         fixtures::record_bare_sibling_imports(&mut all_tests, |path| {
             crate::analysis::disk_spelling::exists_exactly(&options.root.join(path))
         });
+        module_constants::attach_conftests(&mut all_tests, &workspace_read.sources);
         module_constants::apply_foreign_module_attribute_writes(
             &mut all_tests,
             &module_attribute_writes,

@@ -18,6 +18,7 @@ use rustpython_parser::ast::{self, Constant, Expr, Stmt};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod builtins;
+mod shared;
 mod witness;
 
 pub(super) use witness::{WitnessSite, separating_assertion};
@@ -195,6 +196,8 @@ struct Module<'a> {
     /// Names the module binds once, to an expression.
     constants: BTreeMap<&'a str, &'a Expr>,
     names: ModuleBindingFacts,
+    /// Names whose list or dict the module may change after defining it.
+    changeable: BTreeSet<String>,
 }
 
 impl<'a> Module<'a> {
@@ -230,6 +233,7 @@ impl<'a> Module<'a> {
         Self {
             functions,
             constants,
+            changeable: shared::changeable_names(body, &names),
             names,
         }
     }
@@ -252,6 +256,8 @@ struct Run<'m, 'a> {
     /// The constants, functions and built-ins read so far; the caller asks
     /// whether a test changes one.
     read: BTreeSet<String>,
+    /// The ones of these that hold a list or dict.
+    changeable: BTreeSet<String>,
     /// In a test's run, the changed function.
     subject: Option<witness::Subject<'m, 'a>>,
 }
@@ -264,6 +270,7 @@ impl<'m, 'a> Run<'m, 'a> {
             calls: 0,
             nesting: 0,
             read: BTreeSet::new(),
+            changeable: BTreeSet::new(),
             subject,
         }
     }
@@ -424,7 +431,17 @@ impl<'m, 'a> Run<'m, 'a> {
                 }
                 let constant = *self.module.constants.get(name)?;
                 self.read.insert(name.to_string());
-                self.value(constant, &Names::new())
+                let value = self.value(constant, &Names::new())?;
+                if shared::holds_changeable(&value) {
+                    return None;
+                }
+                if shared::is_changeable(&value) {
+                    if self.module.changeable.contains(name) {
+                        return None;
+                    }
+                    self.changeable.insert(name.to_string());
+                }
+                Some(value)
             }
             Expr::List(list) => self.values(&list.elts, names).map(Value::List),
             Expr::Tuple(tuple) => self.values(&tuple.elts, names).map(Value::Tuple),
@@ -570,8 +587,9 @@ impl<'m, 'a> Run<'m, 'a> {
         {
             let positional = self.values(&call.args, names)?;
             let keywords = self.keywords(call, names)?;
-            let (value, read) = subject.answer(positional, keywords)?;
+            let (value, read, changeable) = subject.answer(positional, keywords)?;
             self.read.extend(read);
+            self.changeable.extend(changeable);
             return Some(value);
         }
         match call.func.as_ref() {
