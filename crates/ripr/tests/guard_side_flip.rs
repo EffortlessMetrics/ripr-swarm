@@ -281,3 +281,164 @@ fn keeps_gap(lib: &str, diff: &str, families: &[ProbeFamily], label: &str) -> Re
     }
     Ok(())
 }
+
+/// The class of the one predicate finding on `if <guard> {`, line 7, where
+/// `check(n: i64)` returns `Err` when the guard holds and `Ok(n)` otherwise.
+fn edge_class(old: &str, new: &str, assertions: &[String]) -> Result<ExposureClass, String> {
+    let lib = format!(
+        "#[derive(Debug, PartialEq)]
+pub enum E {{
+    TooLong,
+}}
+
+pub fn check(n: i64) -> Result<i64, E> {{
+    if {new} {{
+        return Err(E::TooLong);
+    }}
+    Ok(n)
+}}
+
+pub fn other(n: i64) -> Result<i64, E> {{
+    if n == 0 {{ Err(E::TooLong) }} else {{ Ok(n) }}
+}}
+
+#[cfg(test)]
+mod tests {{
+    use super::*;
+
+    #[test]
+    fn edge() {{
+        {}
+    }}
+}}
+",
+        assertions.join("\n        ")
+    );
+    let diff = format!(
+        "diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -7,1 +7,1 @@
+-    if {old} {{
++    if {new} {{
+"
+    );
+    let findings = TempRepo::create(&lib, &diff)?.findings()?;
+    match findings.as_slice() {
+        [finding]
+            if finding.probe.family == ProbeFamily::Predicate
+                && finding.probe.location.line == 7 =>
+        {
+            Ok(finding.class.clone())
+        }
+        _ => Err(format!(
+            "premise: one predicate finding on `{new}`: {findings:?}"
+        )),
+    }
+}
+
+fn err(input: i64) -> String {
+    format!("assert!(check({input}).is_err());")
+}
+
+fn ok(input: i64) -> String {
+    format!("assert!(check({input}).is_ok());")
+}
+
+#[test]
+fn both_sides_expose_every_operator_whatever_the_size_of_the_literal() -> Result<(), String> {
+    for limit in [5, -5, 10, 256] {
+        for (operator, moved, taken, untaken) in [
+            (">", ">=", limit + 1, limit),
+            (">=", ">", limit, limit - 1),
+            ("<", "<=", limit - 1, limit),
+            ("<=", "<", limit, limit + 1),
+        ] {
+            let new = format!("n {operator} {limit}");
+            let old = format!("n {moved} {limit}");
+            assert_eq!(
+                edge_class(&old, &new, &[err(taken), ok(untaken)])?,
+                ExposureClass::Exposed,
+                "{new}: Err at {taken}, Ok at {untaken}"
+            );
+            // One input further out agrees with the guard and misses the edge.
+            let past = taken + (taken - untaken);
+            assert_eq!(
+                edge_class(&old, &new, &[err(past), ok(untaken)])?,
+                ExposureClass::WeaklyExposed,
+                "{new}: Err at {past}, Ok at {untaken}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_second_side_assertion_keeps_the_weak_reading_of_the_first() -> Result<(), String> {
+    for limit in [10, 256] {
+        let class = |assertions: &[String]| {
+            edge_class(
+                &format!("n > {limit}"),
+                &format!("n >= {limit}"),
+                assertions,
+            )
+        };
+        for (label, assertions) in [
+            ("one Err", vec![err(limit)]),
+            ("two Err", vec![err(limit), err(limit + 5)]),
+            ("one Ok", vec![ok(limit - 1)]),
+            ("two Ok", vec![ok(limit - 1), ok(limit - 5)]),
+        ] {
+            assert_eq!(
+                class(&assertions)?,
+                ExposureClass::WeaklyExposed,
+                "{label} at {limit}"
+            );
+        }
+        // Neither assertion reads what `check` returned.
+        assert_eq!(
+            class(&[
+                format!("let _ = check({limit});"),
+                "assert!(other(0).is_err());".to_string(),
+                "assert!(other(1).is_ok());".to_string(),
+            ])?,
+            ExposureClass::ReachableUnrevealed,
+            "another function's result at {limit}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn an_exact_assertion_away_from_the_edge_keeps_the_side_flip() -> Result<(), String> {
+    let both = [err(256), ok(255)];
+    for (label, sides, extra, class) in [
+        (
+            "Ok value below the edge",
+            &both[..],
+            "assert_eq!(check(3), Ok(3));",
+            ExposureClass::Exposed,
+        ),
+        (
+            "Err value past the edge",
+            &both[..],
+            "assert_eq!(check(300), Err(E::TooLong));",
+            ExposureClass::Exposed,
+        ),
+        (
+            "one side only",
+            &both[1..],
+            "assert_eq!(check(3), Ok(3));",
+            ExposureClass::WeaklyExposed,
+        ),
+    ] {
+        let mut assertions = sides.to_vec();
+        assertions.push(extra.to_string());
+        assert_eq!(
+            edge_class("n > 256", "n >= 256", &assertions)?,
+            class,
+            "{label}"
+        );
+    }
+    Ok(())
+}

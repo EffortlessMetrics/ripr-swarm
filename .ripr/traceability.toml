@@ -19417,6 +19417,9 @@ tests = [
   "crates/ripr/tests/guard_side_flip.rs::err_and_ok_on_both_sides_of_the_edge_expose_the_guard",
   "crates/ripr/tests/guard_side_flip.rs::an_oracle_short_of_both_sides_keeps_the_gap",
   "crates/ripr/tests/guard_side_flip.rs::a_changed_error_or_an_unreadable_guard_keeps_the_gap",
+  "crates/ripr/tests/guard_side_flip.rs::both_sides_expose_every_operator_whatever_the_size_of_the_literal",
+  "crates/ripr/tests/guard_side_flip.rs::a_second_side_assertion_keeps_the_weak_reading_of_the_first",
+  "crates/ripr/tests/guard_side_flip.rs::an_exact_assertion_away_from_the_edge_keeps_the_side_flip",
 ]
 fixtures = []
 code = [

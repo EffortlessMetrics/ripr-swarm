@@ -127,6 +127,12 @@ side reads `smoke_only`. Both are weak for every case below except rules 3 and
 3b. A bare `unwrap_err()` and `should_panic` produce the oracle instead of
 nothing.
 
+A result-side oracle that reads the owner's result observes a changed
+`predicate` of that owner. Neither the changed text nor the number of
+assertions in the test decides this: `check(10).is_err()` observes
+`n >= 10` as `check(100).is_err()` observes `n >= 100`. A result-side oracle
+on another function's result adds no observation.
+
 ### Rule 1: variants and values
 
 A result-side oracle never confirms a changed error variant (`Err(E::A)` to
@@ -192,6 +198,8 @@ edge itself rather than one input on it:
 - Both sides are required. An `Err` oracle on the edge alone cannot tell
   the guard from one that also takes the input below it (example 2: the
   verdict corpus shows `len >= 255` surviving `check(256).is_err()`).
+  Another assertion in the test, such as `assert_eq!(check(3), Ok(3))`,
+  takes nothing away from the pair.
   The two inputs pin the edge against moving either way, which covers
   the boundary mutants (`>=` to `>`, a shifted literal) and the inverted
   operators; a replacement that keeps both inputs' sides, such as `>=` to
@@ -470,7 +478,9 @@ Source: `check` as in Problem.
   examples 2-4, a non-literal input, a disagreeing assertion, a changed
   error with or without a moved edge and a later `Err` path do not). The
   positive case also fails without the evidence stage's #4828 pairing
-  bypass. Corpus: `spec0227-check-guard-same-test-flip`
+  bypass. `both_sides_expose_every_operator_whatever_the_size_of_the_literal`
+  covers `<`, `<=`, `>` and `>=` over one-, two- and three-digit limits and a
+  negative one, each with a far-input control. Corpus: `spec0227-check-guard-same-test-flip`
   (example 1) reads `credited`; examples 2-4 keep their gap.
 
 ## Implementation Mapping

@@ -93,7 +93,7 @@ pub(in crate::analysis::classifier::evidence) fn discrimination(
 ) -> Option<StageEvidence> {
     if context.probe.family != ProbeFamily::Predicate
         || observe.state != StageState::Yes
-        || current.state != StageState::Weak
+        || !matches!(current.state, StageState::Weak | StageState::Yes)
         || !context.workspace_complete
     {
         return None;

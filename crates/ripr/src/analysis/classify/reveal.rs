@@ -5595,7 +5595,27 @@ fn analyze_related_assertions(
             // #17875: the owner's name on a value of another type is that
             // type's method. Its result says nothing about the owner, so the
             // shared name neither matches nor confirms.
-            let matched = matched
+            // RIPR-SPEC-0227, #21130: `assert!(f(10).is_err())` observes which side the
+            // owner returned, whatever the changed line spells. Without this
+            // it matched only as the test's sole assertion, or when the
+            // assertion repeated a literal long enough to be a token, so the
+            // guard `n >= 10` lost the reading `n >= 100` kept. The oracle
+            // stays weak: only the side-flip rules can credit it further.
+            let owner_side_read = predicate_family
+                && matches!(
+                    assertion.kind,
+                    OracleKind::BroadError | OracleKind::SmokeOnly
+                )
+                && !match_context.owner_shadowed
+                && !import_defeats_owner
+                && !cross_package_defeats_owner
+                && super::literal_assertion::reads_owner_result(
+                    &test.body,
+                    assertion,
+                    match_context.owner_callee,
+                    return_admission.owner_is_free_function,
+                );
+            let matched = (matched || owner_side_read)
                 && !(return_admission.assertion_reads_other_receiver_method)(test, assertion);
             has_token_match &= matched;
             // A read of the written field collection matches the probe even

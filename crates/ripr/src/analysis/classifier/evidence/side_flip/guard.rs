@@ -29,6 +29,9 @@ use ra_ap_syntax::AstToken;
 
 pub(super) const GUARD_SIDE_FLIP: &str = "Result-side oracles observe the guard's side flip: one test asserts the owner returns `Err` on one side of this guard's edge and `Ok` on the other (RIPR-SPEC-0227 rule 3)";
 
+/// A `yes` before this rule comes from a strong assertion that may sit away
+/// from the edge (`assert_eq!(check(3), Ok(3))`). The same-test pairing would
+/// refuse it, so the rule still reads the two sides (#21130).
 pub(in crate::analysis::classifier::evidence) fn discrimination(
     context: &ProbeContext<'_>,
     observe: &StageEvidence,
@@ -38,7 +41,7 @@ pub(in crate::analysis::classifier::evidence) fn discrimination(
         context.probe.family,
         ProbeFamily::Predicate | ProbeFamily::ErrorPath
     ) || observe.state != StageState::Yes
-        || current.state != StageState::Weak
+        || !matches!(current.state, StageState::Weak | StageState::Yes)
         || !context.workspace_complete
     {
         return None;
