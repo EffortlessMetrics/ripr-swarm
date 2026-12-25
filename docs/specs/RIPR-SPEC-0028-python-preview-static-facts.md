@@ -1751,6 +1751,18 @@ It must derive this from AST string-expression spans in both source versions,
 not from triple-quote text alone. Assigned strings, f-strings, and a behavioral
 line replaced by a newly introduced docstring remain analyzable.
 
+A line of a module's `__all__` is read the same way when the edit only lists
+more names (#20256). On both sides every `__all__` binding must be a top-level
+literal list or tuple of strings, or a `+=` of one, on lines of its own, and a
+list may not be added to a tuple, which raises. Every old name must still be
+listed after the last of them, and an annotation must stay as it was. The file
+may not name `__all__` anywhere else, comments and strings included, because
+code that reads the list can act on a new entry. A removed or renamed entry, a
+computed list, and the first `__all__` of a file that already had code keep
+their findings, since each can change what `from module import *` binds. Other
+code removed where a quiet line now stands keeps its own finding. The reading
+does not check that a newly listed name exists in the module.
+
 The adapter must not emit a probe for the one-line `def` header of a new
 function (no removed counterpart) whose body holds another added behavior
 line: the body lines carry its behavior. A header with a default value, a
@@ -2074,6 +2086,44 @@ an unrebound parameter. An owner with a `match`, `try`, import, `del`, nested
 `def` or `class`, `global` or `nonlocal` statement, a call that takes the
 guard, or a parameter value that is not a readable literal keeps the
 limitation.
+
+A rebinding below the changed condition does not count either (#20255): when
+the owner's first statement below any docstring is an `if` and the changed line
+belongs to its condition (`if value <= floor: value = floor`), the comparison
+read the call's argument. Any statement above it keeps the limitation, because
+it may leave, raise or change the other operand. So does a condition that holds
+anything but names, constants, attributes, operators, comparisons, subscripts,
+tuple, list or set displays and calls: a walrus binds, and a lambda or a
+comprehension may read the operand later.
+
+A condition that is exactly one `<`, `<=`, `>` or `>=` between `len(name)` and
+an integer literal is placed by the number of items each strong call passes
+(#20255). The name is a parameter, or a local bound once as an earlier
+statement of the owner body to a same-length copy of one: a comprehension with
+one loop and no filter, `list(p)`, `tuple(p)` or `sorted(p)`. The call's
+argument must be a list or tuple display without a starred item, or a plain
+string literal. A parametrize row's list counts only when the test body names
+its argname once. A call in a test that holds a `with` or `try`
+block or a `raises` check is read only when nothing above the condition can
+raise: a docstring, a readable length condition, or a plain, `str`, `list` or
+`tuple` copy. Every mention of the name up to the condition must be `len`,
+one of those copies, a subscript read, a loop or comprehension iterable, or a
+truth test, so nothing the owner does can change the length first. The name in a string or a
+trailing comment there is not told apart from a use and refuses too. An
+`async def` owner is not read. Only `if`
+arms may enclose the condition. Each enclosing arm, each earlier arm of its
+chain and each earlier `if` that returns or raises must test the same length
+(`not items`, `len(items) == 1`), and a call one of them keeps from getting
+there is no witness. An owner that can leave earlier in any other way (another
+condition, an `else` or nested arm, an `assert`, a loop that returns) or that
+yields is not read. On a changed line,
+whose old condition must have the same shape over the same name, a call is a
+witness when the two comparisons give its length different results. An added
+condition needs the length at the bound, unless an earlier arm takes it, and one
+that enters the new arm: the bound alone may never run it. The first length still
+missing is named (`len(items) == 5`) unless a strong call passes an input the
+reader cannot see, or code outside the tests names the owner. Any other shape
+keeps the existing reading.
 
 For a changed `if` or `elif len(sequence) == N` threshold, a single
 `assert owner(*args) == expected` (either operand order) can establish an

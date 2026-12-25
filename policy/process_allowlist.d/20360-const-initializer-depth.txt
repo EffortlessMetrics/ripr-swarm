@@ -1,0 +1,2 @@
+crates/ripr/tests/const_initializer_depth.rs|Command::new|1|cli-tests|#20360: built-binary witness that `ripr check --diff` finishes on a changed constant whose initializer is deeply nested or a long operator chain, instead of a stack-overflow abort in the const value-flow reader. One spawn of CARGO_BIN_EXE_ripr per shape against an isolated temp crate; no shell, network, or user-repository mutation.
+crates/ripr/tests/const_initializer_depth.rs|use std::process::Command|1|cli-tests|#20360: import for the single built-binary spawn above.
