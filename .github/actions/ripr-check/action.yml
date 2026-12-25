@@ -25,9 +25,10 @@ inputs:
       Base ref for the diff. Empty (default) uses the pull request base branch
       on pull_request events; the commit a merge queue group was built on
       for a merge_group event; the commit before the push on a push to the
-      default branch; the default branch for a run on any other ref (a push,
-      a manual or scheduled run); and ripr's own
-      default-branch detection elsewhere. A shallow checkout is
+      default branch; otherwise the default branch (so a manual, scheduled
+      or first-push run on it reports an empty diff, unless ripr.toml sets
+      `analysis.base_ref`, which ripr then uses); and ripr's own
+      detection where the event names no default branch. A shallow checkout is
       fetched and deepened until it meets a branch or full-SHA base. A value
       starting with '-' is refused.
     required: false
@@ -193,7 +194,8 @@ runs:
           elif [[ "$base" == origin/* && "${base#origin/}" =~ $safe ]]; then
             refspec="+refs/heads/${base#origin/}:refs/remotes/$base"
           elif [[ "$base" =~ $safe ]] && ! git rev-parse --verify --quiet "$base^{commit}" >/dev/null; then
-            refspec="+refs/heads/$base:refs/remotes/origin/$base"; bare="$base"; base="origin/$base"
+            bare="$base"; base="origin/${base#refs/heads/}" # refs/heads/<name> is <name> (#20408)
+            refspec="+refs/heads/${base#origin/}:refs/remotes/$base"
           fi
         elif [ -n "${GITHUB_BASE_REF:-}" ]; then
           base="origin/$GITHUB_BASE_REF"; what="pull request base branch '$GITHUB_BASE_REF'"
@@ -205,16 +207,14 @@ runs:
           # target already had.
           base="$RIPR_MERGE_GROUP_BASE"; refspec="$base"; what="commit this merge queue group was built on"
         elif [ -n "${GITHUB_REF:-}" ] && [[ "${RIPR_DEFAULT_BRANCH:-}" =~ $safe ]]; then
-          # No base branch. A push to the default branch compares with the
-          # commit before the push (comparing the branch with itself finds
-          # nothing). A run on any other ref (a push to another branch, a
-          # manual or scheduled run there) compares with the default branch,
-          # which a default checkout has not fetched.
+          # No base branch. A push to the default branch compares with the commit
+          # before the push. Every other run compares with the default branch by
+          # name (an empty diff on it): ripr detects only main/master (#20395).
           if [ "$GITHUB_REF" = "refs/heads/$RIPR_DEFAULT_BRANCH" ]; then
             if [ "${GITHUB_EVENT_NAME:-}" = push ] && [[ "${RIPR_EVENT_BEFORE:-}" =~ ^[0-9a-f]{40}$ && ! "$RIPR_EVENT_BEFORE" =~ ^0+$ ]]; then
               base="$RIPR_EVENT_BEFORE"; refspec="$base"; what="commit before this push"
-            elif [ "${RIPR_FETCH_BASE:-}" = true ]; then
-              # A manual run: the caller's ripr commands name the default branch, which a one-commit checkout lacks.
+            elif [ "${RIPR_FETCH_BASE:-}" = true ] || ! grep -Eqs '^[^#]*base_ref.?[[:space:]]*=' ripr.toml; then
+              # ripr resolves a configured `analysis.base_ref`; `fetch-base` callers need the default branch fetched.
               base="origin/$RIPR_DEFAULT_BRANCH"; what="default branch '$RIPR_DEFAULT_BRANCH'"; refspec="+refs/heads/$RIPR_DEFAULT_BRANCH:refs/remotes/$base"
             fi
           else
