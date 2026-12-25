@@ -258,7 +258,7 @@ const PINS: &[Pin] = &[
         "v2",
         "d1527c8f67ef9af357290475d4af4b0fab8f12e0",
         None,
-        2, // Docs gate and the H-only policy preflight (#17438), read-only.
+        1, // Only Docs restores the product cache. H builds source policy cold (#17709).
     ),
     (
         "routed-rust.yml",
@@ -456,8 +456,8 @@ fn burn_down_pins_preserve_step_local_tool_selections() -> Result<(), String> {
         total += count;
     }
     assert_eq!(
-        total, 57,
-        "57 reviewed action steps retain their explicit selections"
+        total, 56,
+        "56 reviewed action steps retain their explicit selections"
     );
     Ok(())
 }
