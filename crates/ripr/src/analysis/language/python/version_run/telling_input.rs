@@ -16,9 +16,13 @@ use rustpython_parser::{Mode, Tok, lexer::lex};
 const MAX_STARTS: usize = 8;
 const MAX_RUNS: usize = 2000;
 /// Calls that may give no answer: a loop that never ends costs a whole run.
-const MAX_UNREAD: usize = 60;
+const MAX_UNREAD: usize = 150;
 /// Lists inside lists that are varied.
 const MAX_DEPTH: usize = 3;
+/// Items of one list or dict that are varied.
+const MAX_ITEMS: usize = 4;
+/// Values one of these items takes.
+const MAX_VALUES: usize = 40;
 /// Values one argument takes while another is varied.
 const MAX_PAIRED: usize = 8;
 /// Places looked at where the answer changes between two numbers.
@@ -329,7 +333,8 @@ fn nearby(tested: &Value, literals: &[Value], depth: usize) -> Vec<Value> {
         return Vec::new();
     };
     let mut values = match tested {
-        Value::None => Vec::new(),
+        // Of the kinds the code may take, all but the right one are not read.
+        Value::None => unseen(literals),
         Value::Bool(value) => vec![Value::Bool(!value)],
         Value::Int(value) => integers(*value, literals),
         Value::Float(value) => {
@@ -361,7 +366,10 @@ fn nearby(tested: &Value, literals: &[Value], depth: usize) -> Vec<Value> {
             .into_iter()
             .map(Value::Tuple)
             .collect(),
-        Value::Dict(_) => vec![Value::Dict(Vec::new())],
+        Value::Dict(entries) => dicts(entries, literals, inside)
+            .into_iter()
+            .map(Value::Dict)
+            .collect(),
     };
     values.retain(|value| value.equals(tested) != Some(true));
     values
@@ -406,17 +414,6 @@ fn texts(text: &str, literals: &[Value]) -> Vec<String> {
                 format!("x{part}y{part}z"),
                 part.to_ascii_uppercase(),
             ]),
-            // A length limit.
-            Value::Int(length @ 0..=40) => {
-                for length in [*length, length + 1] {
-                    texts.extend(
-                        usize::try_from(length)
-                            .ok()
-                            .and_then(|length| LETTERS.get(..length))
-                            .map(str::to_string),
-                    );
-                }
-            }
             _ => {}
         }
     }
@@ -433,6 +430,8 @@ fn texts(text: &str, literals: &[Value]) -> Vec<String> {
         "A b".to_string(),
         "1".to_string(),
     ]);
+    let lengths = lengths(literals).into_iter();
+    texts.extend(lengths.filter_map(|length| LETTERS.get(..length).map(str::to_string)));
     texts
 }
 
@@ -440,23 +439,83 @@ const LETTERS: &str = "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz";
 
 fn lists(items: &[Value], literals: &[Value], depth: usize) -> Vec<Vec<Value>> {
     let mut lists = vec![Vec::new()];
-    if let Some(first) = items.first() {
-        let others = nearby(first, literals, depth);
-        lists.push([items, std::slice::from_ref(first)].concat());
-        lists.extend(others.iter().map(|other| vec![other.clone()]));
-        lists.extend(
-            others
-                .iter()
-                .map(|other| [items, std::slice::from_ref(other)].concat()),
-        );
-        lists.extend(
-            others
-                .iter()
-                .map(|other| [std::slice::from_ref(other), items].concat()),
-        );
+    let others = match items.first() {
+        Some(first) => nearby(first, literals, depth),
+        None => unseen(literals),
+    };
+    for (at, item) in items.iter().enumerate().take(MAX_ITEMS) {
+        let (before, after) = (items.get(..at), items.get(at + 1..));
+        let around = before.zip(after);
+        lists.extend(around.iter().flat_map(|(before, after)| {
+            nearby(item, literals, depth)
+                .into_iter()
+                .take(MAX_VALUES)
+                .map(|other| [before, std::slice::from_ref(&other), after].concat())
+        }));
     }
-    let mut reversed = items.to_vec();
-    reversed.reverse();
-    lists.push(reversed);
+    lists.extend(others.iter().map(|other| vec![other.clone()]));
+    for other in items.first().into_iter().chain(&others) {
+        lists.push([items, std::slice::from_ref(other)].concat());
+        lists.push([std::slice::from_ref(other), items].concat());
+    }
+    lists.push(items.iter().rev().cloned().collect());
+    // Limits on the length.
+    let repeated = if items.is_empty() { &others } else { items };
+    let of_length = |length| repeated.iter().cycle().take(length).cloned().collect();
+    lists.extend(lengths(literals).into_iter().map(of_length));
     lists
+}
+
+fn dicts(entries: &[(Value, Value)], literals: &[Value], depth: usize) -> Vec<Vec<(Value, Value)>> {
+    let mut dicts = vec![Vec::new()];
+    for (at, (key, value)) in entries.iter().enumerate().take(MAX_ITEMS) {
+        let mut without = entries.to_vec();
+        without.remove(at);
+        dicts.push(without);
+        for other in nearby(value, literals, depth).into_iter().take(MAX_VALUES) {
+            let mut changed = entries.to_vec();
+            if let Some(entry) = changed.get_mut(at) {
+                *entry = (key.clone(), other);
+            }
+            dicts.push(changed);
+        }
+    }
+    // A key the changed line names.
+    for key in literals {
+        if matches!(key, Value::Str(_))
+            && entries
+                .iter()
+                .all(|(known, _)| known.equals(key) != Some(true))
+        {
+            for value in unseen(&[]) {
+                dicts.push([entries, &[(key.clone(), value)]].concat());
+            }
+        }
+    }
+    dicts
+}
+
+/// Values for a place that shows none.
+fn unseen(literals: &[Value]) -> Vec<Value> {
+    let plain = [
+        Value::Int(1),
+        Value::Int(2),
+        Value::Str("a".to_string()),
+        Value::Bool(true),
+    ];
+    plain.into_iter().chain(literals.iter().cloned()).collect()
+}
+
+/// The lengths near a limit the changed line names, then the short ones.
+fn lengths(literals: &[Value]) -> Vec<usize> {
+    let mut lengths: Vec<usize> = literals
+        .iter()
+        .filter_map(|literal| match literal {
+            Value::Int(length @ 0..=40) => usize::try_from(*length).ok(),
+            _ => None,
+        })
+        .flat_map(|length| [length, length + 1, length.saturating_sub(1)])
+        .collect();
+    lengths.extend(1..=12);
+    lengths
 }

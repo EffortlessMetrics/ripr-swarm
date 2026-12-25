@@ -413,6 +413,37 @@ fn an_edit_that_changes_no_result_keeps_the_credit() -> Result<(), String> {
 /// change two arguments.
 #[test]
 fn an_input_no_literal_names_is_found() -> Result<(), String> {
+    // The parts of lists and dicts vary too, and their length.
+    let rows = [
+        (
+            RETURN,
+            "len(n) > 3",
+            "len(n) >= 3",
+            "assert f([1, 2, 3, 4, 5]) is True",
+        ),
+        (
+            RETURN,
+            "[x * 2 for x in n]",
+            "[x * 3 for x in n]",
+            "assert f([]) == []",
+        ),
+        (
+            RETURN,
+            "n[\"a\"] > 9",
+            "n[\"a\"] >= 9",
+            "assert f({\"a\": 1}) is False",
+        ),
+        (
+            RETURN,
+            "n.get(\"a\", 1)",
+            "n.get(\"a\", 2)",
+            "assert f({\"a\": 5}) == 5",
+        ),
+    ];
+    assert_eq!(
+        other_than(ExposureClass::WeaklyExposed, &rows)?,
+        Vec::<String>::new()
+    );
     for (source, new, assertion, input) in [
         (
             "def f(x):\n    return 2 * x EDIT\n",
