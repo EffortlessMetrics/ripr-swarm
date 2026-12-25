@@ -10,7 +10,7 @@ const MANIFEST: &str = "[package]\nname='demo'\nversion='0.1.0'\nedition='2021'\
 
 fn fixture(name: &str, extra: &[(&str, &str)]) -> Result<(PathBuf, Vec<PathBuf>), String> {
     let stamp = crate::testing::unique_temp_suffix();
-    let root = std::env::temp_dir().join(format!("ripr-stray-{name}-{stamp}"));
+    let root = crate::testing::checkout_temp_dir().join(format!("ripr-stray-{name}-{stamp}"));
     let mut files = Vec::new();
     let mut manifest = MANIFEST.to_string();
     let mut sources: Vec<(&str, &str)> = vec![

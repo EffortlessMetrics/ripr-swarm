@@ -4,6 +4,8 @@
 //! or eviction. There is no ordinary automatic writer. An already-selected
 //! manual main qualification may save; cache absence never skips compilation or
 //! tests. This source contract does not claim a hit, persistence or cold timing.
+//! The reusable gate also disables incremental compilation for every route:
+//! the self-hosted scratch route does not run rust-cache's environment setup.
 const CALLER: &str = include_str!("../../../../.github/workflows/routed-rust.yml");
 const GATES: &str = include_str!("../../../../.github/workflows/rust-gates.yml");
 const SHARDS: &str = include_str!("../../../../.github/workflows/rust-test-shards.yml");
@@ -29,6 +31,50 @@ fn block<'a>(source: &'a str, name: &str, indent: usize) -> Option<&'a str> {
         offset += line.len();
     }
     Some(tail)
+}
+
+fn producer_disables_incremental_compilation(producer: &str) -> bool {
+    block(producer, "jobs", 0)
+        .and_then(|jobs| block(jobs, "rust-gates", 2))
+        .and_then(|job| block(job, "env", 4))
+        .is_some_and(|env| {
+            env.lines()
+                .any(|line| line.trim() == "CARGO_INCREMENTAL: \"0\"")
+        })
+}
+
+#[test]
+fn reusable_gate_disables_incremental_compilation_for_every_route() {
+    assert!(
+        producer_disables_incremental_compilation(GATES),
+        "the reusable gate must disable incremental compilation before either cache route"
+    );
+}
+
+#[test]
+fn incremental_setting_must_apply_to_the_reusable_job() {
+    let setting = "      CARGO_INCREMENTAL: \"0\"\n";
+    let missing = GATES.replacen(setting, "", 1);
+    assert_ne!(missing, GATES, "control must remove the actual setting");
+    let hosted_only = missing.replacen(
+        "      - name: Restore hosted Rust cache\n",
+        "      - name: Restore hosted Rust cache\n        env:\n          CARGO_INCREMENTAL: \"0\"\n",
+        1,
+    );
+    assert_ne!(
+        hosted_only, missing,
+        "hosted-step control must change scope"
+    );
+    for changed in [
+        missing,
+        GATES.replacen(setting, "      CARGO_INCREMENTAL: \"1\"\n", 1),
+        hosted_only,
+    ] {
+        assert!(
+            !producer_disables_incremental_compilation(&changed),
+            "missing, enabled, or hosted-step-only settings must not cover the scratch route"
+        );
+    }
 }
 
 fn step<'a>(source: &'a str, name: &str) -> &'a str {
