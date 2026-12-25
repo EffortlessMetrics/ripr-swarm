@@ -496,6 +496,7 @@ pub(crate) use source_facts::{detect_python_test_framework, detect_python_test_f
 use source_facts::{
     extract_source_facts, extract_workspace_source_facts, source_fact_snapshot_observation,
 };
+pub(crate) use verify_interpreter::src_layout_import_unestablished;
 mod source_utils;
 mod suppress_binding;
 /// The adapter's test-file authority, for partial-diff ordering (#17396).
