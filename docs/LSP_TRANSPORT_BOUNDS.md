@@ -159,8 +159,18 @@ These bounds compose with, and do not duplicate, the existing authorities:
 - **Duplicate `Content-Length` headers are last-wins** in the vendored codec;
   `BoundedStdinReader` mirrors last-wins so both layers agree on which value
   governs the cap.
-- **Unknown extra headers are warn-only** inside the vendored codec; the
-  header-block byte cap bounds their cost.
+- **Header spellings the protocol allows are normalized (#20778).** The
+  vendored codec matches header names case-sensitively, accepts a
+  `Content-Type` charset only when spelled exactly `utf-8` or `utf8`
+  (refusing one with no charset), and has room for two header lines, so a
+  lowercase `content-length`, `charset=UTF-8`, a bare `Content-Type` or a
+  third header ended the session. For a frame whose boundary is intact,
+  `lsp/frame_recovery/headers.rs` hands the codec its `Content-Length`
+  header only: names in any case, an absent or any-case UTF-8 charset and
+  unknown headers are accepted. A conformant header block passes byte for
+  byte; a line that is not `name: value`, a non-UTF-8 header line or a
+  charset other than UTF-8 keeps its bytes and is refused as before. The
+  header-block byte cap bounds the cost of extra headers.
 - **`initialize.processId` is accepted but not monitored** (#2030). A dead
   client holding stdin open with output pending now trips the write-stall
   deadline; a fully idle half-open session is still only terminated by
