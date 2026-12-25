@@ -1,0 +1,20 @@
+{
+  "id": "python_unused_fallback_used_control",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_unused_fallback_used_control",
+  "vector": "fallback_an_observed_input_uses_keeps_exposed",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    },
+    {
+      "type": "must_not_report_clean"
+    }
+  ]
+}

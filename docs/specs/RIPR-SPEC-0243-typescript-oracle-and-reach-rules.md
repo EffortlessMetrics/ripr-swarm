@@ -499,6 +499,34 @@ runners disagree. A file that imports `node:test` keeps its reading: that
 runner honours `only` just under `--test-only`. A member named `only` on
 any other object is not a focus.
 
+Amended 2026-12-24 (#17986, files a Vitest config leaves out): Vitest runs
+the files its `test.include` patterns match (by default
+`**/*.{test,spec}.?(c|m)[jt]s?(x)`) minus those its `test.exclude` patterns
+match, relative to the config's directory. A test file that imports `vitest`
+and that the one readable config above it leaves out is read under this rule
+with that selection as its guard: indexed for reach, no assertion kept, and
+the limitation says the file is outside what the config runs. The config is
+read only when it is the single `vitest.config.*` (or, without one, the
+single `vite.config.*`) of the nearest directory that has one, no directory
+above holds another, no workspace file is named like a second Vitest setup,
+its default export is an object literal or one `defineConfig` call around
+one, and its `include` and `exclude` are arrays of string literals in a glob
+dialect read exactly (`*`, `?`, whole-segment `**`; `include` also brace and
+`?(..)` / `@(..)` groups). A spread, `extends`, `mergeConfig`, a moved
+`root` or `dir`, `projects`, `workspace`, `includeSource`, `typecheck`, a
+negated or non-literal pattern, a `package.json` script that runs `vitest`
+with a file filter, `--config`, `--root`, `--dir` or `--project` or after a
+`cd`, a path
+segment that starts with `.`, or another workspace file that loads the test
+file keeps the earlier reading. So does a project where the `package.json`
+beside the config does not run `vitest` in a plain form, or where another
+`package.json` between the file and the root runs it: Vitest's root is the
+directory it is started in, and it looks for its config from there upward,
+so only a script beside the config is known to read it with these patterns.
+Title filters (`testNamePattern`), files
+that use Vitest globals without importing it, and Jest configs are not read
+by this rule.
+
 **Rule 21. A test registered in a loop over data static analysis cannot enumerate is reached, never credited (#10501).**
 A `test` / `it` call (or a `describe` holding them) inside a `for...of`,
 `for...in` or `.forEach` callback whose iterable is not a known non-empty
@@ -967,7 +995,10 @@ Each assertion expression is tried in this order; the first match wins:
 3. execution-context receiver `<first param>.<method>(...)`, only when
    the callback has a first parameter that does not shadow an imported
    assertion binding;
-4. `node:assert` or chai `assert` through an imported binding.
+4. `node:assert` or chai `assert` through an imported binding. A value
+   import of the `assert` export of `vitest` is chai's `assert` (Vitest
+   re-exports it, #20504); a type-only import, a re-export and another
+   export under that name are not.
 
    An un-awaited, un-returned statement `expect(..).resolves|rejects..`
    collects nothing and reads `static_unknown` (#11535): the promise settles
@@ -3516,6 +3547,14 @@ another way are refused on purpose: `require.main === module`, UMD
 `process.mainModule` all make `module.exports` unknowable, as do
 `arguments`, a `require` that is not called directly (`const r = require`,
 `require['main']`), bracket access on `process` and the string `'module'`.
+Two reads are not routes to the module object and are read as blank by the
+gate, by their parsed spans (#20506). An `arguments` reference inside a
+non-arrow function is that function's own object, not the CommonJS wrapper's,
+so only module-level `arguments` (and arrows there) refuses; a file that names
+`callee` or `caller` keeps the refusal for every `arguments`, since sloppy
+`arguments.callee.caller.arguments` walks back to the wrapper. `module.exports`
+passed whole as a call argument (`populate(module.exports, codes)`) hands the
+callee the exported value, which it can decorate but not replace.
 The gate must hold on two masks, the regex-aware one and a division-only one,
 so a `/` the regex heuristic misreads (`t! / 2`, `a = {} / 2`) cannot hide a
 write. A named import or member of a function export (`const { triple } =

@@ -23,6 +23,7 @@ Linked issues:
 - #9450 (ux(check): formatting-only rewraps and reindents seed probes and lead Start-here)
 - #14760 (Start here picks a line that only uses a table renamed in the diff)
 - #15931 (writing `Self` for the implementing type is reported as changed behavior)
+- #20250 (one call added to a method chain reported every line of the chain)
 
 Linked PRs:
 
@@ -200,6 +201,53 @@ all of these hold on each side:
 Non-claim: a type declared in another file than its `impl` is not read, so
 its respelling stays probed.
 
+### Rule 6: a statement the edit also re-wraps probes only its edited lines
+
+Adding one call to `a.chars().filter(..).collect()` makes rustfmt split the
+chain, so the diff holds every line of the statement. Inside one uneven
+replacement block, an added or removed line that holds only tokens both
+sides share seeds no probe. For code added or edited in place, that is what
+Git would show had the old statement already been wrapped. A pure insertion
+changes no old token, so its removed lines seed nothing and the added line
+carries the edit.
+`crates/ripr/src/analysis/probes/rewrapped_statement.rs` owns the decision
+and reads both files with the syntax parser:
+
+- both files parse without error and the block sits in a function body on
+  both sides;
+- when both sides hold the same number of whole statements, they are compared
+  pair by pair by position; otherwise the block is compared as one run of
+  tokens;
+- shared tokens are those before the first and after the last difference. A
+  line between two edits of one statement keeps its probe;
+- when equal neighbouring tokens allow several readings of one insertion
+  (`.b().c()`), the reading on the fewest lines is used;
+- comments and a trailing comma before a closing delimiter are not
+  differences. A one-element tuple's comma is, and so is one inside a macro;
+- every line that holds a changed token keeps its probe;
+- an edit that leaves fewer tokens than it replaced, such as a call removed
+  from a chain, has no new line that stands for the removed code. When a
+  statement is joined onto fewer lines and code is only added, the added code
+  shares its line with code that did not change. In both cases the whole
+  statement is left as it was;
+- limit: when one edit removes a call and adds at least as many tokens
+  elsewhere in the same statement, only the lines between and around those
+  tokens are reported, and the removed call is not named on its own;
+- when the edit sits in a match arm, on another line than the arm's `=>`, the
+  line with that `=>` keeps its probe too: it carries the arm's finding and its
+  `after:` row (RIPR-SPEC-0122);
+- a line shared by two statements is left out only when neither changed on
+  it;
+- when a changed token sits in an attribute or a `use`, or the changed tokens
+  sit only on lines that seed nothing themselves (`} else {`, a line of
+  closers), the whole block is left as it was, so the edit cannot lose its
+  last finding;
+- a statement with a line inside a position-observing, token-observing or
+  custom macro is left as it was.
+
+`MAX_REWRAP_LINES` does not bound this rule: a longer statement whose tokens
+all match is a pure re-wrap.
+
 ## Required Evidence
 
 - Unit: `is_behavior_neutral_rewrap` accepts `["let a = b;"]` against
@@ -216,7 +264,8 @@ its respelling stays probed.
 
 - No change to probe classification, exposure states, or Start-here ranking.
 - No whole-file formatting detection; only the diff block already judged.
-- Blocks beyond `MAX_REWRAP_LINES` stay probed.
+- Blocks beyond `MAX_REWRAP_LINES` stay probed unless Rule 6 reads them.
+- Rule 6 does not change how the remaining line is classified.
 
 ## Acceptance Examples
 
@@ -243,6 +292,13 @@ its respelling stays probed.
    `impl`, for a type declared with generic parameters, behind an alias or
    an import, or in another file, or as the bare value `Shell(n)` where no
    tuple or unit `struct` beside the `impl` owns the name: still probed.
+
+10. `.flat_map(char::to_lowercase)` added to a one-line chain that rustfmt
+    then splits over five lines: one finding, on the added call. Two such
+    statements side by side: one finding each.
+11. A call removed from a chain while it is split or joined, alone or beside
+    a second edit, and a call added while the chain is joined: the statement
+    keeps every probe it had without this rule.
 
 ## Test Mapping
 
@@ -280,6 +336,21 @@ its respelling stays probed.
   `a_name_the_scope_does_not_declare_as_a_plain_type_stays_probed` and
   `a_bare_value_path_needs_the_struct_that_owns_the_name` (example 9).
 
+- `crates/ripr/src/analysis/probes/rewrapped_statement/tests.rs` (Rule 6):
+  `a_call_added_to_a_rewrapped_chain_keeps_only_its_line` and
+  `neighbouring_statements_are_compared_one_by_one` (example 10),
+  `a_removed_call_leaves_its_statement_whole` and
+  `code_added_while_joining_lines_leaves_its_statement_whole` (example 11),
+  `an_edit_in_a_wrapped_match_arm_keeps_the_arm_head`,
+  `a_trailing_comma_from_wrapping_is_no_edit_but_a_tuple_comma_is`,
+  `an_edit_that_seeds_nothing_itself_leaves_its_statement_whole`,
+  `a_line_two_statements_share_is_kept_when_either_changed`,
+  `a_long_run_of_equal_tokens_is_cut_once`,
+  `what_the_parser_cannot_settle_stays_probed`.
+- `crates/ripr/tests/rewrapped_statement.rs` (Rule 6, real Git fixtures):
+  `a_rewrapped_edit_reports_what_the_already_wrapped_edit_reports` (example
+  10) and `a_rewrapped_edit_keeps_a_finding` (example 11).
+
 ## Implementation Mapping
 
 - `crates/ripr/src/analysis/probes/diff.rs`: `is_behavior_neutral_rewrap`
@@ -293,6 +364,10 @@ its respelling stays probed.
 - `crates/ripr/src/analysis/probes/self_type_respelling.rs`:
   `self_type_respelled_lines` (Rule 5), applied in
   `probes_for_file_with_relations` after the rename filter.
+
+- `crates/ripr/src/analysis/probes/rewrapped_statement.rs`:
+  `unchanged_statement_lines` (Rule 6), applied in
+  `probes_for_file_with_relations` after the block re-wrap filter.
 
 ## Metrics
 
