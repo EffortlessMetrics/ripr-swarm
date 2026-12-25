@@ -1,0 +1,8 @@
+diff --git a/src/ten.ts b/src/ten.ts
+--- a/src/ten.ts
++++ b/src/ten.ts
+@@ -1,3 +1,3 @@
+ export function ten(): number {
+-  return 10;
++  return 12;
+ }
