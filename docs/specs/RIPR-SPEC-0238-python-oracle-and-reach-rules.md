@@ -1460,6 +1460,15 @@ This order is the existing behavior and is normative:
      stand-in, the replaced callee and the name the owner cannot reach) do not
      clear a fixture, hook or setup that substitutes around the test
      (#20841).
+   - A fixture, a `pytest_*` hook, a module setup hook or top-level code
+     whose only substitutions are `Imported.attr = value` stores does not
+     keep the limit when the owner cannot reach any of them (#20401). The
+     owner must be a function that runs only code of its own file, builtins
+     and methods of builtin values, called with literals. No stored attribute
+     may be a name that file binds, a builtin, a part of the owner's import
+     path, `__code__` or another function internal, or a name the test
+     mentions. When the limit stays because of a store, it names the file and
+     line of the store.
 
 ### Sink alignment
 

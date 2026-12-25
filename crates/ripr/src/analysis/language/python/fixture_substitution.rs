@@ -25,6 +25,7 @@
 //! their credit. A helper a fixture calls that itself substitutes is not
 //! followed (a limit of this read, not a claim of absence).
 
+use super::attribute_store::{AttributeStore, without_attribute_stores};
 use super::fixtures::conftest_chain;
 use super::module_constants::mentions_identifier;
 use super::owners_tests::decorator_names;
@@ -71,6 +72,10 @@ pub(super) struct SubstitutionFixture {
     autouse: bool,
     /// Its text uses a substitution form.
     patches: bool,
+    /// The attribute stores it makes, when it substitutes in no other way;
+    /// `patches` is then set as well.
+    #[serde(default)]
+    stores: Vec<AttributeStore>,
     /// Fixtures it requests, by parameter or `usefixtures`.
     requests: Vec<String>,
 }
@@ -97,9 +102,43 @@ pub(super) struct SubstitutionScope {
     /// Top-level code, a module setup hook or a `pytest_*` hook substitutes:
     /// every test of this file, or below this conftest, runs under it.
     ambient: bool,
+    /// The attribute stores such code makes, where it substitutes in no
+    /// other way.
+    #[serde(default)]
+    ambient_stores: Vec<AttributeStore>,
+    /// Whether such code substitutes in another way.
+    #[serde(default)]
+    ambient_other: bool,
     /// Classes whose decorators or setup hooks substitute.
     patching_classes: Vec<String>,
     marks: Vec<UseFixturesMark>,
+}
+
+impl SubstitutionScope {
+    /// Record ambient code that substitutes: through `stores` alone, or in
+    /// some other way when there are none.
+    fn add_ambient(&mut self, stores: Vec<AttributeStore>) {
+        self.ambient = true;
+        self.ambient_other |= stores.is_empty();
+        self.ambient_stores.extend(stores);
+    }
+}
+
+/// The attribute stores that substituting code makes, or none when it also
+/// substitutes in another way.
+fn only_attribute_stores(
+    ctx: &ReadContext<'_>,
+    decorators: &[String],
+    text: &str,
+    base: usize,
+    body: &[Stmt],
+) -> Vec<AttributeStore> {
+    let (stores, rest) = without_attribute_stores(ctx.source, text, base, body, ctx.imports);
+    if text_substitutes(decorators, &rest, ctx.imports) {
+        Vec::new()
+    } else {
+        stores
+    }
 }
 
 /// Read one file's fixtures, hooks and marks.
@@ -131,6 +170,7 @@ pub(super) fn collect_substitution_scope(
                     range: stmt.range(),
                     name: function.name.as_str(),
                     decorators: &function.decorator_list,
+                    body: &function.body,
                     args: &function.args,
                 },
                 None,
@@ -142,6 +182,7 @@ pub(super) fn collect_substitution_scope(
                     range: stmt.range(),
                     name: function.name.as_str(),
                     decorators: &function.decorator_list,
+                    body: &function.body,
                     args: &function.args,
                 },
                 None,
@@ -172,6 +213,7 @@ pub(super) fn collect_substitution_scope(
                                 range: member.range(),
                                 name: function.name.as_str(),
                                 decorators: &function.decorator_list,
+                                body: &function.body,
                                 args: &function.args,
                             },
                             Some(&name),
@@ -183,6 +225,7 @@ pub(super) fn collect_substitution_scope(
                                 range: member.range(),
                                 name: function.name.as_str(),
                                 decorators: &function.decorator_list,
+                                body: &function.body,
                                 args: &function.args,
                             },
                             Some(&name),
@@ -210,11 +253,20 @@ pub(super) fn collect_substitution_scope(
                 // substitution forms count as ambient here.
                 let spelled =
                     !is_conftest && spelled_standin_assignment(other, &defs, module_imports);
-                scope.ambient |= if spelled {
+                let substitutes = if spelled {
                     text_substitutes_except_attribute(&text, module_imports)
                 } else {
                     text_substitutes(&[], &text, module_imports)
                 };
+                if substitutes {
+                    scope.add_ambient(only_attribute_stores(
+                        &ctx,
+                        &[],
+                        &text,
+                        usize::from(other.range().start()),
+                        std::slice::from_ref(other),
+                    ));
+                }
             }
         }
     }
@@ -244,6 +296,7 @@ struct FunctionShape<'a> {
     range: TextRange,
     name: &'a str,
     decorators: &'a [Expr],
+    body: &'a [Stmt],
     args: &'a rustpython_parser::ast::Arguments,
 }
 
@@ -262,6 +315,7 @@ fn read_function(
         range,
         name,
         decorators,
+        body,
         args,
     } = function;
     // A def's range starts at `def`; its decorators come first.
@@ -298,6 +352,11 @@ fn read_function(
             autouse: decorator_text.contains("autouse=")
                 && !decorator_text.contains("autouse=False"),
             patches,
+            stores: if patches {
+                only_attribute_stores(ctx, &names, &text, usize::from(start), body)
+            } else {
+                Vec::new()
+            },
             requests,
         });
         return;
@@ -321,7 +380,13 @@ fn read_function(
             // A `pytest_*` hook can run around every test below a conftest;
             // a module setup hook around every test of the file.
             if patches && (name.starts_with("pytest_") || MODULE_SETUP_HOOKS.contains(&name)) {
-                scope.ambient = true;
+                scope.add_ambient(only_attribute_stores(
+                    ctx,
+                    &names,
+                    &text,
+                    usize::from(start),
+                    body,
+                ));
             }
         }
     }
@@ -525,28 +590,60 @@ pub(super) fn apply_fixture_substitution(
         let unread = conftest_chain(&test.file).any(|conftest| is_unreadable_conftest(&conftest));
         // An inherited test runs under the module that writes its body and
         // under the one that collects it (`imported_mixins.rs`, #17852).
-        test.constant_rebinding.fixture_substitution = unread
-            || (!scopes.is_empty()
-                && std::iter::once(&test.file)
-                    .chain(&test.collected_from)
-                    .any(|file| test_runs_under_substitution(test, file, scopes)));
+        let mut reach = Substitution {
+            other: unread,
+            ..Substitution::default()
+        };
+        if !scopes.is_empty() {
+            for file in std::iter::once(&test.file).chain(&test.collected_from) {
+                read_substitution(test, file, scopes, &mut reach);
+            }
+        }
+        let rebinding = &mut test.constant_rebinding;
+        rebinding.fixture_substitution = reach.other || !reach.stores.is_empty();
+        rebinding.attribute_stores = if reach.other {
+            Vec::new()
+        } else {
+            reach.stores
+        };
     }
 }
 
-fn test_runs_under_substitution(
+/// What the fixtures, hooks and setup a test runs under substitute.
+#[derive(Default)]
+struct Substitution {
+    /// Anything that is not an attribute store.
+    other: bool,
+    stores: Vec<(PathBuf, AttributeStore)>,
+}
+
+impl Substitution {
+    fn add(&mut self, file: &Path, stores: &[AttributeStore]) {
+        self.other |= stores.is_empty();
+        self.stores.extend(
+            stores
+                .iter()
+                .map(|store| (file.to_path_buf(), store.clone())),
+        );
+    }
+}
+
+fn read_substitution(
     test: &PythonTest,
     file: &Path,
     scopes: &BTreeMap<PathBuf, SubstitutionScope>,
-) -> bool {
-    let chain: Vec<&SubstitutionScope> = std::iter::once(file.to_path_buf())
-        .chain(conftest_chain(file))
-        .filter_map(|file| scopes.get(&file))
-        .collect();
-    if chain.is_empty() {
-        return false;
-    }
-    if chain.iter().any(|scope| scope.ambient) {
-        return true;
+    reach: &mut Substitution,
+) {
+    let (files, chain): (Vec<PathBuf>, Vec<&SubstitutionScope>) =
+        std::iter::once(file.to_path_buf())
+            .chain(conftest_chain(file))
+            .filter_map(|file| scopes.get(&file).map(|scope| (file, scope)))
+            .unzip();
+    for (file, scope) in files.iter().zip(&chain) {
+        reach.other |= scope.ambient_other;
+        if scope.ambient {
+            reach.add(file, &scope.ambient_stores);
+        }
     }
     let class = test
         .qualified_name
@@ -559,7 +656,10 @@ fn test_runs_under_substitution(
             .iter()
             .any(|patching| patching == class)
     {
-        return true;
+        reach.other = true;
+    }
+    if reach.other {
+        return;
     }
     // Fixtures the test is built on: autouse ones in reach, its parameters
     // and the `usefixtures` marks that apply to it.
@@ -614,11 +714,10 @@ fn test_runs_under_substitution(
                     continue;
                 }
                 if fixture.patches {
-                    return true;
+                    reach.add(&files[index], &fixture.stores);
                 }
                 wanted.extend(fixture.requests.iter().cloned());
             }
         }
     }
-    false
 }

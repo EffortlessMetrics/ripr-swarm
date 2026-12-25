@@ -5,7 +5,8 @@
 //! names `config`, so comparing names cannot see that. This read credits an
 //! owner only when nothing in it, or in the functions of its file that it
 //! names, can leave the file: a call must be of such a function or of a
-//! builtin. An attribute, an imported name, a decorator, a `with`, a nested
+//! builtin, or a method that only the builtin value types have here
+//! (`text.strip()`, #20401). Any other attribute, an imported name, a decorator, a `with`, a nested
 //! definition and any other shape refuse.
 //!
 //! Builtins and operators also run code a value brings along: `map(fs, [x])`
@@ -68,6 +69,61 @@ const BUILTINS: &[&str] = &[
     "tuple",
     "zip",
 ];
+
+/// Methods of `str`, `list`, `dict` and the other builtin values that call
+/// nothing they are given. Every value here starts as a literal, so the
+/// receiver is one of those types.
+const VALUE_METHODS: &[&str] = &[
+    "append",
+    "capitalize",
+    "casefold",
+    "copy",
+    "count",
+    "endswith",
+    "extend",
+    "find",
+    "get",
+    "index",
+    "isalnum",
+    "isalpha",
+    "isdigit",
+    "islower",
+    "isspace",
+    "isupper",
+    "items",
+    "join",
+    "keys",
+    "lower",
+    "lstrip",
+    "partition",
+    "pop",
+    "replace",
+    "rfind",
+    "rpartition",
+    "rsplit",
+    "rstrip",
+    "split",
+    "splitlines",
+    "startswith",
+    "strip",
+    "swapcase",
+    "title",
+    "upper",
+    "values",
+    "zfill",
+];
+
+/// Whether `name` is one that code of the owner's file can look up: a name
+/// the file binds in any scope, or a builtin. A file this cannot read answers
+/// yes.
+pub(super) fn names(owner: &PythonOwner, source: &str, name: &str) -> bool {
+    let Ok(ast::Mod::Module(module)) = parse_module_result(&owner.file, source) else {
+        return true;
+    };
+    File::read(&module.body).is_none_or(|file| {
+        file.bound.contains_key(name) || BUILTINS.contains(&name) || file.is_builtin(name)
+    })
+}
 
 /// Whether `owner`, a function at the top level of `source`, runs only code
 /// written in `source` and builtins, on values the file itself writes. A test
@@ -295,8 +351,13 @@ impl<'a> File<'a> {
                     let name = func.id.as_str();
                     self.functions.contains_key(name) || self.is_builtin(name)
                 }
+                // Judged as an attribute, below.
+                Expr::Attribute(_) => true,
                 _ => false,
             },
+            Expr::Attribute(node) => {
+                node.ctx == ExprContext::Load && VALUE_METHODS.contains(&node.attr.as_str())
+            }
             Expr::Name(node) if node.ctx == ExprContext::Load => {
                 let name = node.id.as_str();
                 if self.functions.contains_key(name) {
@@ -307,7 +368,7 @@ impl<'a> File<'a> {
                     || self.is_builtin(name)
             }
             Expr::Lambda(node) => defaults(&node.args).all(is_literal),
-            Expr::Attribute(_) | Expr::Await(_) | Expr::Yield(_) | Expr::YieldFrom(_) => false,
+            Expr::Await(_) | Expr::Yield(_) | Expr::YieldFrom(_) => false,
             _ => true,
         }
     }

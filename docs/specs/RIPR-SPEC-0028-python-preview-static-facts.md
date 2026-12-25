@@ -1798,7 +1798,8 @@ values defined in RIPR-SPEC-0026:
   module stem is not this limit for that owner (#9098), when the owner is an
   undecorated top-level function that runs only code of its own file: every
   call in it, and in the functions of that file it names, is of such a
-  function or of a value builtin, and it reads no attribute or imported name.
+  function, of a value builtin or of a method the builtin values have
+  (`text.strip()`, #20401), and it reads no other attribute and no imported name.
   The values it works on are literals too: the test calls the owner by name
   with literal arguments, defaults are literals, and a module variable it reads
   is bound once, at the top level, to an immutable literal. Any other value can

@@ -14,7 +14,7 @@
 
 mod own_file;
 
-use super::module_constants::visit_exprs_in_statements;
+use super::module_constants::{mentions_identifier, visit_exprs_in_statements};
 use super::related_tests::is_python_identifier_char;
 use super::source_facts::parse_module_result;
 use super::{PythonOwner, PythonTest, expr_full_name};
@@ -113,6 +113,50 @@ pub(super) fn unrelated_literal_patch(
             && !segments
                 .iter()
                 .any(|segment| owner_names.contains(*segment))
+    }) && own_file::called_with_literals(owner, test, &module.body)
+        && own_file::stays_in_own_file(owner, owner_source, test)
+}
+
+/// Attributes that change what a function runs when they are replaced.
+const FUNCTION_INTERNALS: &[&str] = &["__builtins__", "__code__", "__defaults__", "__kwdefaults__"];
+
+/// Whether no attribute stored around `test` (`attribute_store.rs`) is one the
+/// owner or the test's own check can reach (#20401). The owner must run only
+/// code of its own file on literals ([`own_file`]). A store then matters only
+/// when its attribute is a name that file binds, a builtin, part of the
+/// owner's import path, a function's internals, or a name the test mentions.
+pub(super) fn attribute_stores_miss_owner(
+    test: &PythonTest,
+    owner: &PythonOwner,
+    owner_source: &str,
+) -> bool {
+    let stores = &test.constant_rebinding.attribute_stores;
+    if stores.is_empty() || owner_source.is_empty() {
+        return false;
+    }
+    let Ok(rustpython_parser::ast::Mod::Module(module)) =
+        parse_module_result(Path::new("t.py"), &test.body_text)
+    else {
+        return false;
+    };
+    let mut path_names: BTreeSet<String> = owner
+        .file
+        .with_extension("")
+        .iter()
+        .map(|part| part.to_string_lossy().into_owned())
+        .collect();
+    for module in std::iter::once(owner.qualified_name.as_str())
+        .chain(owner.reexport_modules.iter().map(String::as_str))
+        .chain(owner.class_reexport_modules.iter().map(String::as_str))
+    {
+        path_names.extend(module.split('.').map(str::to_string));
+    }
+    stores.iter().all(|(_, store)| {
+        let attribute = store.target.rsplit('.').next().unwrap_or_default();
+        !FUNCTION_INTERNALS.contains(&attribute)
+            && !path_names.contains(attribute)
+            && !mentions_identifier(&test.body_text, attribute)
+            && !own_file::names(owner, owner_source, attribute)
     }) && own_file::called_with_literals(owner, test, &module.body)
         && own_file::stays_in_own_file(owner, owner_source, test)
 }
