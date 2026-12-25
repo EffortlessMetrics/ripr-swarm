@@ -37,7 +37,7 @@ Use these states consistently:
 | PR #14471 | LANDED | Maintained claim/result/CI/maintenance contracts under `docs/formal-verification/` | Documentation is policy and design authority; it does not execute a verifier or establish a claim. |
 | PR #14469 | LANDED | Existing Kani lane requires complete positive cover evidence and keeps missing or ambiguous cover evidence fail-closed | The source census is not a registered assurance denominator. |
 | PR #12581 / #12579 | LANDED (2026-12-14) | Pre-run `cargo kani --version` availability probe bounded by a native child deadline | It bounds the probe only; it is not live byte capture or claim evidence. |
-| PR #14545 / #14472 | LANDED | Run-owned `ripr.kani-observation.v1` JSON/Markdown Journal with exact selected-source inventory and explicit non-promotion | The producer intentionally emits observations, not registered claim assurance. Its current output has no authority to mint `ESTABLISHED`. |
+| PR #14545 (contribution to #14472; the issue stays open) | LANDED | Run-owned `ripr.kani-observation.v1` JSON/Markdown Journal with exact selected-source inventory and explicit non-promotion | The producer intentionally emits observations, not registered claim assurance. Its current output has no authority to mint `ESTABLISHED`. |
 
 These four results are the current `main` authority. All downstream work must
 extend them rather than reintroducing a second Kani executor, parser, registry,
@@ -59,24 +59,26 @@ State and source ancestry were read from the pull requests on 2026-12-24;
 | ---: | --- | --- | --- | --- |
 | 1 | PR #14602 | DRAFT; conflicts with `main`; its #12581 prerequisite has landed | No other row; targets `main` | Land a private, non-deserializable live byte-capture capability that settles owned descendants and refuses incomplete capture. Passive files must not be able to impersonate this capability. |
 | 2 | PR #14478 | DRAFT; conflicts with `main` | Base of the #14542 and #14549 stacks | Land the offline evidence/document auditor and its fail-closed admission predicates. An auditor success means the documents are internally consistent, not that the verifier ran. |
-| 3 | PR #14542 | DRAFT | Contains #14478 | Land the critical-claim planner and its refusal for plans with no critical claim or incomplete dependencies. |
-| 4 | PR #14556 / issue #14473 | OPEN | Targets the #14542 branch but does not contain its current head | Land the governed claim registry, generation transitions, index, and scoreboard. Keep every missing/stale/unestablished claim visible and keep the Kani source census separate. |
-| 5 | PR #14549 | DRAFT | Contains #14478 | Land the versioned native-execution declaration and exact provider/profile/tool/configuration contract. |
-| 6 | PR #14551 and PR #14575 | DRAFT stack | #14551 contains #14549; #14575 contains #14551 | Land one native Kani result interpreter with unambiguous result-block attribution, exact cover admission, and schema-valid machine output. Do not retain two parser authorities. |
-| 7 | PR #14577 | DRAFT | Targets the #14575 branch but does not contain its current head | Land passive source-input closure with exact file-set equality, duplicate rejection, supported include discovery, and fail-closed handling of unsupported nested input forms. |
+| 3 | PR #14542 | DRAFT; conflicts with `main` | Contains #14478 | Land the critical-claim planner and its refusal for plans with no critical claim or incomplete dependencies. |
+| 4 | PR #14556 / issue #14473 | OPEN; conflicts with `main` | Targets the #14542 branch but does not contain its current head | Land the governed claim registry, generation transitions, index, and scoreboard. Keep every missing/stale/unestablished claim visible and keep the Kani source census separate. |
+| 5 | PR #14549 | DRAFT; conflicts with `main` | Contains #14478 | Land the versioned native-execution declaration and exact provider/profile/tool/configuration contract. |
+| 6 | PR #14551 and PR #14575 | DRAFT stack; each conflicts with `main` | #14551 contains #14549; #14575 contains #14551 | Land one native Kani result interpreter with unambiguous result-block attribution, exact cover admission, and schema-valid machine output. Do not retain two parser authorities. |
+| 7 | PR #14577 | DRAFT; conflicts with `main` | Targets the #14575 branch but does not contain its current head | Land passive source-input closure with exact file-set equality, duplicate rejection, supported include discovery, and fail-closed handling of unsupported nested input forms. |
 | 8 | PR #14588, PR #14597 and PR #14625 | DRAFT; each conflicts with `main` | No other row; each targets `main` | Land command-error, selector-domain and terminal-escape proof repairs so enum/domain drift is a compile-time or explicit coverage failure rather than a silent reduction of the proof domain. |
 | 9 | #14473 integration | NOT YET AUTHORITATIVE | - | Join the landed observation producer, live capture, declaration, source/configuration commitments, registry identity, parser result, required covers, and negative-control state into a local result. Replayed or supplied evidence alone must leave claims `NOT_ESTABLISHED`. |
 | 10 | #6452, #6456, #5224 | NOT IMPLEMENTED | - | Compare base/head verification authority and preserve applicable base protection until a typed replacement or retirement is accepted. |
-| 11 | #14474 / #12904 | DEFERRED | - | Add conservative affected-critical selection and advisory CI; required-check admission is a separate measured decision after authority-transition protection. |
+| 11 | #14474 / #12904 | DEFERRED; the #14474 planner is Draft #14542 (row 3), and PR #13955 (always-reported Kani Result context, #12904) is open | - | Add conservative affected-critical selection and advisory CI; required-check admission is a separate measured decision after authority-transition protection. |
 
 ## Qualified composition checkpoint
 
 The contribution branch
 `contrib/14473-native-producer-prerequisites` at
-`cd0531ae2838e8a17779bb2f8cde434ffac8fa2d` is the current integration
-checkpoint for the unlanded prerequisite stack. Retained qualification records
-show focused canonical-library and process/Journal test graphs plus mutation
-controls.
+`cd0531ae2838e8a17779bb2f8cde434ffac8fa2d` is the latest integration
+checkpoint for the unlanded prerequisite stack. It dates from 2026-11-13 and
+predates later repairs: it does not contain the current heads of #14551,
+#14575, #14588 or #14625. Its qualification records, as retained by the
+contributing lane, show focused canonical-library and process/Journal test
+graphs plus mutation controls for that composition only.
 
 This branch is **not** repository authority and must not be merged wholesale
 onto a newer `main`. It contains a useful exact composition, but current-base
