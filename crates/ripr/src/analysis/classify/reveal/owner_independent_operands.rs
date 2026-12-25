@@ -34,6 +34,53 @@ pub(super) fn compares_only_owner_independent_values(text: &str, body: &str) -> 
     let body = Body {
         raw: body,
         masked: mask_comments_and_strings(body),
+        externals: Vec::new(),
+    };
+    let assertion = mask_comments_and_strings(text);
+    [left, right]
+        .into_iter()
+        .all(|operand| body.independent(operand, &assertion, 0))
+}
+
+/// #20024: the same reading for an assertion inside the one same-file
+/// helper the test calls. A helper parameter reads as owner-independent
+/// only when every call passes an owner-independent argument at its
+/// position (read in the test body, so `&other` follows `other`'s one
+/// fresh `let`); the operands are then read in the helper body, whose own
+/// fresh locals count the same way. Only withholding: a wrong reading can
+/// lower credit but never raise it.
+pub(super) fn compares_only_owner_independent_values_via_helper(
+    text: &str,
+    test_body: &str,
+    callee_bodies: &dyn Fn(&str) -> Vec<String>,
+) -> bool {
+    let Some([left, right]) = assertion_comparison_operands(text) else {
+        return false;
+    };
+    let Some((helper_body, parameters)) =
+        super::helper_literal_argument::same_file_helper_parameters(text, test_body, callee_bodies)
+    else {
+        return false;
+    };
+    let test = Body {
+        raw: test_body,
+        masked: mask_comments_and_strings(test_body),
+        externals: Vec::new(),
+    };
+    let externals = parameters
+        .into_iter()
+        .map(|(name, arguments)| {
+            let independent = !arguments.is_empty()
+                && arguments
+                    .iter()
+                    .all(|argument| test.independent(argument.trim(), argument.trim(), 0));
+            (name, independent)
+        })
+        .collect();
+    let body = Body {
+        raw: &helper_body,
+        masked: mask_comments_and_strings(&helper_body),
+        externals,
     };
     let assertion = mask_comments_and_strings(text);
     [left, right]
@@ -45,6 +92,9 @@ pub(super) fn compares_only_owner_independent_values(text: &str, body: &str) -> 
 struct Body<'a> {
     raw: &'a str,
     masked: String,
+    /// Names read as already judged owner-independent (`true`) or not
+    /// (`false`): helper parameters resolved at their call sites (#20024).
+    externals: Vec<(String, bool)>,
 }
 
 impl Body<'_> {
@@ -121,6 +171,10 @@ impl Body<'_> {
     fn fresh_binding(&self, name: &str, reading: &str, depth: usize) -> bool {
         if depth >= MAX_BINDING_DEPTH || matches!(name, "self" | "mut" | "ref" | "as" | "move") {
             return false;
+        }
+        if let Some((_, independent)) = self.externals.iter().find(|(external, _)| external == name)
+        {
+            return *independent;
         }
         if word_count(&self.masked, name) != 1 + word_count(reading, name) {
             return false;

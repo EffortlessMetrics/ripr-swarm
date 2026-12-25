@@ -63,6 +63,7 @@ mod admission_tests;
 mod annotation_only;
 #[cfg(test)]
 mod annotation_only_tests;
+mod argument_boundary;
 mod assert_strict_equality;
 #[cfg(test)]
 mod assert_strict_equality_tests;
@@ -137,11 +138,14 @@ mod fast_check_tests;
 mod named_object_calls;
 mod passed_closure_guard;
 mod push_argument_guard;
+#[cfg(test)]
+mod signed_literal_boundary_input_tests;
 mod spy_test_file_names;
 mod tap;
 pub(crate) use fact_store::TypeScriptFileFactStore;
 mod comment_whitespace_only;
 type MultilineRanges = (Vec<(usize, usize)>, Vec<(usize, usize)>);
+mod collection_member_hint;
 #[cfg(test)]
 mod comment_whitespace_only_tests;
 mod exported_class_members;
@@ -157,6 +161,9 @@ mod free_function_whole_call_tests;
 mod function_replacement;
 mod gap_reach;
 mod getter_query_guard;
+mod guard_decided_guard;
+#[cfg(test)]
+mod guard_decided_guard_tests;
 mod guard_entry_guard;
 mod helper_inline;
 #[cfg(test)]
@@ -229,6 +236,14 @@ mod owners;
 mod package;
 #[cfg(test)]
 mod predicate_activation_tests;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "policy:6435-projection-slice: command and LSP consumers follow in #6367"
+    )
+)]
+mod project_facts;
 mod prototype_methods;
 #[cfg(test)]
 mod prototype_methods_tests;
@@ -247,6 +262,7 @@ mod conditional_assertion_tests;
 mod loop_count_credit;
 mod loop_count_guard;
 mod loop_rows;
+mod loop_scale_guard;
 mod module_siblings;
 mod parse;
 mod paths;
@@ -262,6 +278,7 @@ mod replaced_block_tests;
 mod repo;
 #[cfg(test)]
 mod repo_tests;
+mod returned_closure_count;
 mod returned_option_guard;
 mod returned_state_guard;
 mod rounding_mode_guard;
@@ -363,6 +380,7 @@ pub(crate) use class_entries::*;
 pub(crate) use classifier::*;
 pub(crate) use close_to_guard::*;
 pub(crate) use collapsed_ternary_guard::*;
+pub(crate) use collection_member_hint::*;
 pub(crate) use committed_snapshot::*;
 pub(crate) use comparison_edit_guard::*;
 pub(crate) use custom_matcher_guard::*;
@@ -536,6 +554,13 @@ fn changed_owner_line_context<'a>(
         owner,
         &context.related_candidates,
         &context.mock_paths,
+        module_graph,
+    );
+    // #18083: a runner setup mock limits only an owner that uses its module.
+    offpath_mocks::add_inherited_owner_mocks(
+        &mut context.mock_paths,
+        owner,
+        &context.related_candidates,
         module_graph,
     );
     context
@@ -813,6 +838,11 @@ impl TypeScriptAdapter {
             excluded_file_patterns,
             &changed_sources,
         );
+        let workspace_walk_complete = ts_workspace_walk_is_complete(
+            workspace_scan.truncated,
+            workspace_scan.skipped_links,
+            workspace_scan.unlisted_entries,
+        );
         let mut workspace_files = workspace_scan.files;
         if workspace_scan.truncated {
             // #11767: a cut-short walk may never reach a file the diff itself
@@ -913,6 +943,10 @@ impl TypeScriptAdapter {
             skipped_files += 1;
             read_failures.push(TypeScriptReadFailure { file, error });
         }
+        // #18940: a member can be said to be spelled nowhere only when
+        // the walk reached every source and every source was read.
+        let workspace_read_complete =
+            workspace_walk_complete && read_limits.is_empty() && read_failures.is_empty();
         // Build tsconfig.json alias map unless explicitly opted out (RIPR-SPEC-0099).
         // fail-closed: None when the flag is explicitly set false, when tsconfig is absent, when extends/
         // references are present, or when any other parse/resolution failure occurs.
@@ -1346,7 +1380,7 @@ impl TypeScriptAdapter {
         // (RIPR-SPEC-0095). The index enables crediting tests that reach the owner
         // through `export { N } from` / `export * from` barrel chains.
         // Sources come from the Phase-1 cache so each file is read once per run.
-        let reexport_index = ReExportIndex::build_with_known_facts(
+        let mut reexport_index = ReExportIndex::build_with_known_facts(
             &workspace_files,
             &source_cache,
             &options.root,
@@ -1356,14 +1390,15 @@ impl TypeScriptAdapter {
             &export_facts_by_file,
         );
 
-        // A mock a runner setup file registers applies to every test the
-        // config governs, exactly like a mock in the test's own file.
-        setup_file_mocks::apply_setup_file_mocks(
+        // Setup mocks affect module resolution for every test under their config.
+        // Track local registrations separately for finding-level guidance.
+        let local_mock_counts = setup_file_mocks::apply_setup_file_mocks(
             &options.root,
             &workspace_files,
             &source_cache,
             &mut all_tests,
         );
+        reexport_index.index_default_spies(&all_tests, &source_cache, alias_map_ref, &options.root);
 
         // A prototype member a loaded module replaces on a class it imports
         // is replaced for every test of the loading file, exactly like a
@@ -1493,7 +1528,8 @@ impl TypeScriptAdapter {
         // (pass-1 candidates, module-entry union, the two named-limitation
         // passes) pre-filter by body-name / import-shape / re-export-exposure
         // keys instead of scanning every workspace test per owner.
-        let relation_index = relation_index::RelationIndex::build(&all_tests, &reexport_index);
+        let mut relation_index = relation_index::RelationIndex::build(&all_tests, &reexport_index);
+        relation_index.local_mock_counts = local_mock_counts;
 
         // Phase 2: for each accepted changed file, classify each changed
         // line that falls inside an owner.
@@ -1537,6 +1573,8 @@ impl TypeScriptAdapter {
                     added.line,
                     &added.text,
                     &all_tests,
+                    &options.root,
+                    None,
                 ) {
                     test_index_consumed = true;
                     cross_language_consumed = true;
@@ -1758,6 +1796,14 @@ impl TypeScriptAdapter {
                 counterparts.retain(|added_line, _| !codeless.contains(added_line));
             }
             let counterparts = counterparts;
+            // #18988 evaluates one owner before and after its guard changes.
+            // Other owners may change independently, but no insertion,
+            // deletion or ambiguous pairing may move the owner's lines.
+            let replacements_only = counterparts.len() == changed.added_lines.len()
+                && counterparts.len() == changed.removed_lines.len()
+                && counterparts
+                    .iter()
+                    .all(|(&line, removed)| line == removed.line);
             let mut multiline_lines: Option<Option<MultilineRanges>> = None;
             // #11250: one facts lookup and one line-table build per
             // changed file, not per added line. `file_facts_cached`
@@ -1927,6 +1973,13 @@ impl TypeScriptAdapter {
                                 (changed.added_lines.as_slice(), changed.removed_lines.as_slice()),
                                 ([added], [removed]) if added.line == removed.new_side_line
                             );
+                            context.single_owner_replacement = replacements_only
+                                && owner.start_line <= owner.end_line
+                                && counterparts
+                                    .range(owner.start_line..=owner.end_line)
+                                    .take(2)
+                                    .count()
+                                    == 1;
                             context.named_object_sites = named_object_calls::sites_for(
                                 &named_object_sites,
                                 owner,
@@ -1935,6 +1988,8 @@ impl TypeScriptAdapter {
                             context
                                 .removed_throw_candidates
                                 .clone_from(&removed_throw_candidates);
+                            context.collection_member_scan.workspace_read_complete =
+                                workspace_read_complete;
                             context
                         });
                         classify_resolved_owner(
@@ -2038,6 +2093,15 @@ impl TypeScriptAdapter {
                         }),
                         None => None,
                     };
+                    // #17346: ripr cannot confirm that a bare `node --test`
+                    // loads a `.tsx`/`.jsx` file, so no command is printed;
+                    // say why instead of leaving the gap unexplained.
+                    let extension_blocked = inferred_cmd.is_none()
+                        && verify_discovery.is_some_and(|discovery| {
+                            best_test.as_ref().is_some_and(|(file, _)| {
+                                package::node_test_extension_blocks_verify(discovery, file)
+                            })
+                        });
                     if let Some(cmd) = inferred_cmd {
                         finding
                             .evidence
@@ -2057,6 +2121,26 @@ impl TypeScriptAdapter {
                             }
                         }
                         finding.evidence.retain(|ev| !ev.is_empty());
+                    } else if extension_blocked {
+                        finding.evidence.push(format!(
+                            "typescript_package_limitation: {}",
+                            package::NODE_TEST_EXTENSION_UNLOADABLE
+                        ));
+                        // Name the one missing field the user can act on in
+                        // place of the generic packet-contract reason.
+                        const GENERIC: &str = "why_not_actionable: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract";
+                        let reason = format!(
+                            "why_not_actionable: no verify command is printed for `{}`: a bare `node --test` has no JSX or `.tsx` loader and runs such a file only in a CommonJS package with no JSX or TypeScript syntax, which ripr does not check",
+                            best_test
+                                .as_ref()
+                                .map(|(file, _)| file.to_string_lossy().replace('\\', "/"))
+                                .unwrap_or_default()
+                        );
+                        for ev in &mut finding.evidence {
+                            if ev == GENERIC {
+                                ev.clone_from(&reason);
+                            }
+                        }
                     } else if let Some(discovery) = verify_discovery.or(test_package.as_ref())
                         && discovery.framework_hint.is_none()
                         && discovery.runner_hint.is_none()
@@ -2154,6 +2238,8 @@ impl TypeScriptAdapter {
                         context
                             .removed_throw_candidates
                             .clone_from(&removed_throw_candidates);
+                        context.collection_member_scan.workspace_read_complete =
+                            workspace_read_complete;
                         context
                     });
                     classify_resolved_owner(

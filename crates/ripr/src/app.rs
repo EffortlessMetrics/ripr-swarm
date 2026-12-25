@@ -27,6 +27,11 @@ pub(crate) mod feedback;
 /// Shared PR-evidence summary projection used by the `ripr` binary and the
 /// compatibility `xtask` route.
 pub mod pr_summary;
+pub(crate) mod provider_receipt_projection;
+pub use provider_receipt_projection::{
+    ProductionProviderBindings, ProductionRiprAnalysisDisposition, ProductionRiprAnalysisResult,
+    project_production_ripr_analysis_receipt,
+};
 pub(crate) mod python_repair_binding;
 pub(crate) mod python_repair_verification;
 pub(crate) mod receipt;
@@ -132,7 +137,7 @@ pub(crate) use navigation::{
 };
 pub(crate) use progress::{
     AnalysisProgressEvent, AnalysisProgressScope, AnalysisProgressSink, AnalysisProgressStage,
-    repo_inventory_with_progress,
+    ProgressRun, repo_inventory_with_progress,
 };
 
 use crate::analysis::{AnalysisMode, PreviewLanguageAdvisory};

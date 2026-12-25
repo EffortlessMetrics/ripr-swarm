@@ -588,44 +588,56 @@ const REACH_ONLY_MISSING: &str = "ripr can see the test reach this code only by 
 
 const REACH_ONLY_NEXT_STEP: &str = "Check whether a test formats a value whose input runs the changed line and asserts the formatted text; if none does, add an input that takes this path.";
 
-/// A change inside `fmt` sits behind a width branch the test never takes: a
-/// helper value must read as if it were not there.
+/// A change inside `fmt`: a helper value must read as if it were not there.
+/// Behind a width branch the test never takes, main relates no test even for a
+/// struct literal (#20090); in the branch plain formatting takes, the literal
+/// relates the test and the helper value still does not.
 #[test]
 fn a_change_inside_fmt_is_not_related_through_a_helper_value() -> Result<(), String> {
-    let lib = LIB.replace(
-        "        let len = digits(self.major);\n        write!(formatter, \"{}:{}\", len, self.major)\n",
-        "        if formatter.width().is_none() {
-            write!(formatter, \"{}\", self.major)
-        } else {
-            let len = digits(self.major)
+    let changed = "            let len = digits(self.major)
                 - 1;
             write!(formatter, \"{}:{}\", len, self.major)
+";
+    let plain = "            write!(formatter, \"{}\", self.major)\n";
+    for (without_width, with_width, literal_related) in [
+        (plain, changed, Vec::new()),
+        (changed, plain, vec![TEST_NAME.to_string()]),
+    ] {
+        let lib = LIB.replace(
+            "        let len = digits(self.major);\n        write!(formatter, \"{}:{}\", len, self.major)\n",
+            &format!(
+                "        if formatter.width().is_none() {{\n{without_width}        }} else {{\n{with_width}        }}\n"
+            ),
+        );
+        for body in NO_WIDTH_FORMS {
+            let findings = read(
+                &lib,
+                "                + 1;\n",
+                "                - 1;\n",
+                body,
+            )?;
+            assert!(
+                !findings.is_empty()
+                    && findings.iter().all(|(class, related)| {
+                        *class != ExposureClass::Exposed && related.is_empty()
+                    }),
+                "{body}: {findings:?}"
+            );
         }
-",
-    );
-    for body in NO_WIDTH_FORMS {
-        let findings = read(
+        let literal = read(
             &lib,
             "                + 1;\n",
             "                - 1;\n",
-            body,
+            &literal_form(NO_WIDTH_FORMS[2]),
         )?;
-        assert_eq!(
-            findings,
-            vec![(ExposureClass::StaticUnknown, Vec::new())],
-            "{body}"
+        assert!(
+            !literal.is_empty()
+                && literal
+                    .iter()
+                    .all(|(_, related)| related == &literal_related),
+            "premise: what a struct literal relates: {literal:?}"
         );
     }
-    let literal = read(
-        &lib,
-        "                + 1;\n",
-        "                - 1;\n",
-        &literal_form(NO_WIDTH_FORMS[2]),
-    )?;
-    assert!(
-        literal.iter().all(|(_, related)| related == &[TEST_NAME]),
-        "premise: a struct literal relates the test: {literal:?}"
-    );
     Ok(())
 }
 

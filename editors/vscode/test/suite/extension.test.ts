@@ -1,6 +1,7 @@
 import * as assert from 'assert';
 import { createHash } from 'crypto';
 import { promises as fs } from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import {
@@ -348,12 +349,50 @@ suite('Extension Smoke', () => {
     }
   });
 
-  test('defaults-first check mode is draft', () => {
+  test('ripr.toml-decided settings default to inherit, distinct from every concrete value', async () => {
+    // The Settings editor removes a selection equal to the manifest default.
+    // A concrete default (draft, true, actionable) therefore could not be
+    // held against an opposing ripr.toml value (#15930). The default must be
+    // `inherit`, and every concrete value must be a selectable choice.
     const config = vscode.workspace.getConfiguration('ripr');
-    assert.strictEqual(config.inspect('check.mode')?.defaultValue, 'draft');
-    assert.strictEqual(config.inspect('includeUnchangedTests')?.defaultValue, true);
-    assert.strictEqual(config.inspect('seamDiagnostics')?.defaultValue, true);
-    assert.strictEqual(config.inspect('diagnosticProfile')?.defaultValue, 'actionable');
+    const manifest = JSON.parse(
+      await fs.readFile(path.join(__dirname, '..', '..', '..', 'package.json'), 'utf8')
+    ) as { contributes: { configuration: { properties: Record<string, { default: unknown; enum?: unknown[] }> } } };
+    const properties = manifest.contributes.configuration.properties;
+    const concrete: Record<string, unknown[]> = {
+      'check.mode': ['instant', 'draft', 'fast', 'deep', 'ready'],
+      includeUnchangedTests: [true, false],
+      seamDiagnostics: [true, false],
+      diagnosticProfile: ['actionable', 'full']
+    };
+    for (const [key, values] of Object.entries(concrete)) {
+      assert.strictEqual(config.inspect(key)?.defaultValue, 'inherit', key);
+      assert.deepStrictEqual(properties[`ripr.${key}`].enum, ['inherit', ...values], key);
+      for (const value of values) {
+        assert.notStrictEqual(value, config.inspect(key)?.defaultValue, `${key}=${String(value)}`);
+      }
+    }
+  });
+
+  test('inherit at the most specific layer leaves the key to ripr.toml', () => {
+    const layers = (inspected: Record<string, unknown>) =>
+      ({ inspect: () => ({ key: 'ripr.check.mode', defaultValue: 'inherit', ...inspected }) }) as unknown as vscode.WorkspaceConfiguration;
+    // The manifest default alone is not a user choice.
+    assert.strictEqual(explicitSetting<string>(layers({}), 'check.mode'), undefined);
+    // A concrete value equal to ripr's built-in default is still forwarded,
+    // so it holds against an opposing ripr.toml.
+    assert.strictEqual(explicitSetting<string>(layers({ workspaceValue: 'draft' }), 'check.mode'), 'draft');
+    assert.strictEqual(explicitSetting<boolean>(layers({ globalValue: true }), 'seamDiagnostics'), true);
+    // A folder that chooses inherit uses ripr.toml even under a broader value.
+    assert.strictEqual(
+      explicitSetting<string>(layers({ globalValue: 'deep', workspaceFolderValue: 'inherit' }), 'check.mode'),
+      undefined
+    );
+    // A broader inherit does not hide a narrower concrete choice.
+    assert.strictEqual(
+      explicitSetting<boolean>(layers({ globalValue: 'inherit', workspaceValue: false }), 'seamDiagnostics'),
+      false
+    );
   });
 
   test('forwards seam diagnostic settings through LSP initialization options', async () => {
@@ -463,7 +502,7 @@ suite('Extension Smoke', () => {
         .update('includeUnchangedTests', value, vscode.ConfigurationTarget.Workspace);
     try {
       await update(undefined);
-      assert.strictEqual(inspect()?.defaultValue, true);
+      assert.strictEqual(inspect()?.defaultValue, 'inherit');
       assert.strictEqual(getConfig(uri).includeUnchangedTests, inspect()?.globalValue);
       await update(false);
       assert.strictEqual(getConfig(uri).includeUnchangedTests, false);
@@ -476,6 +515,11 @@ suite('Extension Smoke', () => {
       assert.strictEqual(pulled().includeUnchangedTests, false);
       await update(true);
       assert.strictEqual(pulled().includeUnchangedTests, true);
+      // Choosing inherit in the Settings editor resets the key; written
+      // explicitly, it still sends nothing, so ripr.toml decides (#15930).
+      await update('inherit');
+      assert.strictEqual(getConfig(uri).includeUnchangedTests, undefined);
+      assert.strictEqual('includeUnchangedTests' in pulled(), false);
       await update(undefined);
       assert.strictEqual(pulled().includeUnchangedTests, inspect()?.globalValue);
       assert.strictEqual('includeUnchangedTests' in pulled(), inspect()?.globalValue !== undefined);
@@ -1639,6 +1683,7 @@ suite('Extension Smoke', () => {
       const openedRelatedTests: unknown[] = [];
       context.controller.openRelatedTest = async (target) => {
         openedRelatedTests.push(target);
+        return true;
       };
       const relativePath = 'src/start-shared-repair.rs';
       const uri = workspaceFileUri(relativePath);
@@ -1892,6 +1937,97 @@ suite('Extension Smoke', () => {
         await context.dispose();
         await vscode.commands.executeCommand('workbench.action.closeAllEditors');
         await removeWorkspacePath(relativePath);
+      }
+    });
+  }
+
+  for (const { mode, title } of [
+    { mode: 'auto', title: 'says why it opened the related test when nothing can be started (#18817)' },
+    { mode: 'packet', title: 'adds no related-test note when it runs a repair packet' },
+    { mode: 'refused', title: 'adds no related-test note when the open is refused (#18817)' },
+  ]) {
+    test(`startCurrentRepair ${title}`, async function (this: Mocha.Context) {
+      skipUnlessTrustedTestHost(this);
+      const packetOnly = mode === 'packet';
+      const relativePath = `src/start-related-only-${mode}.rs`;
+      const testPath = `tests/start-related-only-${mode}.rs`;
+      const uri = workspaceFileUri(relativePath);
+      // A target outside the workspace is one `ripr.openRelatedTest` refuses.
+      const testUri = mode === 'refused'
+        ? vscode.Uri.file(path.join(os.tmpdir(), 'ripr-outside-workspace', 'refused.rs'))
+        : workspaceFileUri(testPath);
+      const context = createControllerTestContext({ lspResult: [] });
+      const collection = vscode.languages.createDiagnosticCollection('ripr-start-related-only');
+      let provider: vscode.Disposable | undefined;
+      try {
+        await writeWorkspaceFile(relativePath, 'pub fn near() {}\n');
+        await writeWorkspaceFile(testPath, '#[test]\nfn test_wildcard() {}\n');
+        const document = await vscode.workspace.openTextDocument(uri);
+        const editor = await vscode.window.showTextDocument(document);
+        editor.selection = new vscode.Selection(new vscode.Position(0, 2), new vscode.Position(0, 2));
+        const diagnostic = new vscode.Diagnostic(
+          new vscode.Range(new vscode.Position(0, 0), new vscode.Position(0, 12)),
+          'ripr cannot tell whether a test runs this with a changed value',
+          vscode.DiagnosticSeverity.Warning
+        );
+        diagnostic.source = 'ripr';
+        diagnostic.code = 'ripr-seam-activation-unknown';
+        (diagnostic as vscode.Diagnostic & { data?: unknown }).data = { seam_id: '3c35d9148e6ed04c' };
+        collection.set(uri, [diagnostic]);
+        provider = vscode.languages.registerCodeActionsProvider(
+          { language: 'rust', scheme: 'file' },
+          {
+            provideCodeActions() {
+              const open = new vscode.CodeAction('Write targeted test: open best related test', vscode.CodeActionKind.QuickFix);
+              open.command = {
+                title: 'Write targeted test: open best related test',
+                command: 'ripr.openRelatedTest',
+                arguments: [{ uri: testUri.toString(), line: 2, test_name: 'test_wildcard' }],
+              };
+              if (!packetOnly) {
+                return [open];
+              }
+              const packet = new vscode.CodeAction('Copy repair instructions for an AI agent', vscode.CodeActionKind.QuickFix);
+              packet.command = {
+                title: 'Copy repair instructions for an AI agent',
+                command: 'ripr.copyContext',
+                arguments: [{ label: 'first_repair_packet', packet: 'related-only repair packet' }],
+              };
+              return [packet];
+            },
+          }
+        );
+
+        await context.controller.start();
+        await waitForCodeAction(uri, diagnostic.range, (action) =>
+          action.title === (packetOnly ? 'Copy repair instructions for an AI agent' : 'Write targeted test: open best related test'));
+        await context.controller.startCurrentRepair();
+
+        const explained = context.infoMessages.filter((message) => message.startsWith('ripr has no repair to start for this spot'));
+        if (packetOnly) {
+          assert.strictEqual(
+            await waitForClipboardText((text) => text === 'related-only repair packet'),
+            'related-only repair packet'
+          );
+          assert.deepStrictEqual(explained, [], context.infoMessages.join(' | '));
+        } else if (mode === 'refused') {
+          const active = vscode.window.activeTextEditor?.document.uri.toString();
+          assert.strictEqual(active, uri.toString(), 'a refused open leaves the source editor active');
+          assert.deepStrictEqual(explained, [], 'the note must not claim a test was opened');
+        } else {
+          const active = vscode.window.activeTextEditor?.document.uri.toString();
+          assert.strictEqual(active, testUri.toString(), 'the related test is still what opens');
+          assert.deepStrictEqual(explained, [
+            'ripr has no repair to start for this spot, so it opened the closest related test, test_wildcard. '
+              + 'Check whether that test runs the changed code before adding a test.',
+          ]);
+        }
+      } finally {
+        provider?.dispose();
+        collection.dispose();
+        await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+        await removeWorkspacePath(relativePath);
+        await removeWorkspacePath(testPath);
       }
     });
   }
@@ -2239,7 +2375,7 @@ suite('Extension Smoke', () => {
       assert.ok(tooltip.includes('Evidence freshness: current saved-workspace status'), tooltip);
       // The editor setting wins over ripr.toml, so the TOML route is
       // qualified, and no hover route is promised.
-      assert.ok(tooltip.includes('applies only when the ripr.diagnosticProfile editor setting is not set'), tooltip);
+      assert.ok(tooltip.includes('applies only when the ripr.diagnosticProfile editor setting is inherit or not set'), tooltip);
       assert.ok(!tooltip.includes('hover a changed line'), tooltip);
     } finally {
       await context.dispose();
@@ -6570,11 +6706,11 @@ suite('Extension Smoke', () => {
       context.client.emitNotification('window/logMessage', {
         message: 'ripr analysis refresh completed in 42 ms: generation=7, diagnostics=1, files=1, findings=1, seam_diagnostics=1, enabled_languages=1, enabled_language_names=rust'
       });
-      await context.controller.openRelatedTest({
+      assert.strictEqual(await context.controller.openRelatedTest({
         uri: uri.toString(),
         line: 4,
         test_name: 'below_threshold_has_no_discount'
-      });
+      }), true);
 
       assert.strictEqual(vscode.window.activeTextEditor?.document.uri.toString(), uri.toString());
       assert.strictEqual(vscode.window.activeTextEditor?.selection.active.line, 3);
@@ -6592,45 +6728,45 @@ suite('Extension Smoke', () => {
       context.client.emitNotification('window/logMessage', {
         message: 'ripr analysis refresh completed in 42 ms: generation=8, diagnostics=0, files=1, findings=0, seam_diagnostics=0, enabled_languages=0, enabled_language_names='
       });
-      await context.controller.openRelatedTest({
+      assert.strictEqual(await context.controller.openRelatedTest({
         uri: workspaceFileUri('tests/pricing.rs').toString(),
         line: 4,
         test_name: 'below_threshold_has_no_discount'
-      });
+      }), false);
       assert.ok(context.infoMessages.at(-1)?.includes('language is disabled'));
 
       context.client.emitNotification('window/logMessage', {
         message: 'ripr analysis refresh completed in 42 ms: generation=9, diagnostics=1, files=1, findings=1, seam_diagnostics=1, enabled_languages=1, enabled_language_names=rust'
       });
-      await context.controller.openRelatedTest({
+      assert.strictEqual(await context.controller.openRelatedTest({
         uri: workspaceFileUri('Cargo.toml').toString(),
         line: 1,
         test_name: 'manifest'
-      });
+      }), false);
       assert.ok(context.infoMessages.at(-1)?.includes('Rust, TypeScript/JavaScript, or Python file'));
 
       const outsideUri = vscode.Uri.file(path.join(folder.uri.fsPath, '..', 'outside.rs'));
-      await context.controller.openRelatedTest({
+      assert.strictEqual(await context.controller.openRelatedTest({
         uri: outsideUri.toString(),
         line: 1,
         test_name: 'outside'
-      });
+      }), false);
       assert.ok(context.infoMessages.at(-1)?.includes('inside the current workspace'));
 
-      await context.controller.openRelatedTest({
+      assert.strictEqual(await context.controller.openRelatedTest({
         uri: 'untitled:preview.py',
         line: 1,
         test_name: 'scratch'
-      });
+      }), false);
       assert.ok(context.infoMessages.at(-1)?.includes('requires a file URI'));
 
       const routedDocument = textDocument('rust', workspaceFileUri('tests/pricing.rs'));
       context.controller.markWorkspaceStale(routedDocument);
-      await context.controller.openRelatedTest({
+      assert.strictEqual(await context.controller.openRelatedTest({
         uri: routedDocument.uri.toString(),
         line: 4,
         test_name: 'below_threshold_has_no_discount'
-      });
+      }), false);
       assert.ok(context.infoMessages.at(-1)?.includes('current saved-workspace analysis'));
     } finally {
       await context.dispose();

@@ -2176,6 +2176,20 @@ fn test_may_use_local_name(
     text.split(|c: char| !is_word(c))
         .filter(|word| !word.is_empty() && *word != test.name)
         .any(|word| {
+            if test
+                .constant_rebinding
+                .module_approx_bands
+                .iter()
+                .any(|constant| constant.name == word)
+                || test.value_helpers.iter().any(|helper| {
+                    helper.name == word
+                        && super::approx_behind_name::value_helper_returns_explicit_approx_band(
+                            helper, test,
+                        )
+                })
+            {
+                return false;
+            }
             local.contains(word) || DYNAMIC_LOOKUPS.contains(&word) || mangled_local(word, local)
         })
 }
@@ -2670,7 +2684,7 @@ pub(super) fn module_helpers_wired(source: &str, statements: &[Stmt]) -> bool {
 /// Non-dunder members of `unittest.TestCase` and `IsolatedAsyncioTestCase`
 /// that a subclass method can override, setup and teardown hooks aside,
 /// including the runner internals of Python 3.8 to 3.10.
-const UNITTEST_MEMBERS: &[&str] = &[
+pub(super) const UNITTEST_MEMBERS: &[&str] = &[
     "_addDuration",
     "_addExpectedFailure",
     "_addSkip",

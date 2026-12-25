@@ -45,6 +45,38 @@ index 1111111..2222222 100644
 ",
 };
 
+/// The two versions agree at 2 and differ elsewhere.
+const SUM_TO_PRODUCT: Owner = Owner {
+    changed: "pub fn dbl(qty: u32) -> u32 {\n    qty * 2\n}\n",
+    original: "pub fn dbl(qty: u32) -> u32 {\n    qty + 2\n}\n",
+    diff: "diff --git a/src/lib.rs b/src/lib.rs
+index 1111111..2222222 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,3 +1,3 @@
+ pub fn dbl(qty: u32) -> u32 {
+-    qty + 2
++    qty * 2
+ }
+",
+};
+
+/// The two versions agree below 9.
+const CAP: Owner = Owner {
+    changed: "pub fn cap(qty: u32) -> u32 {\n    qty.min(8)\n}\n",
+    original: "pub fn cap(qty: u32) -> u32 {\n    qty.min(9)\n}\n",
+    diff: "diff --git a/src/lib.rs b/src/lib.rs
+index 1111111..2222222 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,3 +1,3 @@
+ pub fn cap(qty: u32) -> u32 {
+-    qty.min(9)
++    qty.min(8)
+ }
+",
+};
+
 const OVER2: Owner = Owner {
     changed: "pub fn over2(a: u32, b: u32) -> bool {\n    a >= 10 && b > 10\n}\n",
     original: "pub fn over2(a: u32, b: u32) -> bool {\n    a > 10 && b > 10\n}\n",
@@ -96,6 +128,17 @@ const OTHER_TOP: &str =
 
 const FINISH: &str = "    fn finish(_: u32) -> bool {\n        std::process::exit(0)\n    }\n";
 
+/// The exiting helper beside functions that return an `Option` and a
+/// `Result`, whose `map` runs its closure at once.
+const OPTIONAL_EXIT: &str = "    fn finish(_: u32) -> bool {\n        std::process::exit(0)\n    }\n    fn opt() -> Option<u32> {\n        Some(1)\n    }\n    fn res() -> Result<u32, u32> {\n        Ok(1)\n    }\n";
+
+/// The exiting helper beside a type whose own `iter` and `map` are eager.
+const OWN_MAP_EXIT: &str = "    fn finish(_: u32) -> bool {\n        std::process::exit(0)\n    }\n    struct W;\n    impl W {\n        fn new() -> W {\n            W\n        }\n        fn iter(&self) -> W {\n            W\n        }\n        fn map(&self, f: impl Fn(u32) -> bool) -> bool {\n            f(1)\n        }\n    }\n";
+
+/// A library type whose `iter` returns an `Option` and whose `bytes` returns
+/// an array, so `map` and `filter` run their closure at once.
+const LIBRARY_ITER: &str = "\npub struct Library;\nimpl Library {\n    pub fn iter(&self) -> Option<u32> {\n        Some(1)\n    }\n    pub fn bytes(&self) -> [u32; 1] {\n        [1]\n    }\n}\n";
+
 /// The exiting helper declared in the parent module of the tests.
 const FINISH_TOP: &str = "\nfn finish(_: u32) -> bool {\n    std::process::exit(0)\n}\n";
 
@@ -118,6 +161,16 @@ const ONE_BRANCH_EXITS: &str = "    fn halt(x: u32) {\n        if x > 5 {\n     
 const MATCH_ARM_RETURNS: &str = "    fn halt(x: u32) {\n        match x {\n            0 => std::process::exit(0),\n            _ => return,\n        }\n    }\n";
 const CLOSURE_RETURN_BEFORE_EXIT: &str = "    fn halt() {\n        let g = |y: u32| {\n            if y > 5 {\n                return;\n            }\n        };\n        g(1);\n        std::process::exit(0)\n    }\n";
 const LOOP_EXIT_AFTER_INNER_BREAK: &str = "    fn halt() {\n        loop {\n            for i in 0..3 {\n                if i > 1 {\n                    break;\n                }\n            }\n            std::process::exit(0)\n        }\n    }\n";
+/// #19988: a helper whose every path exits or calls itself again; controls
+/// return on one path, yield a value on one path, call a quiet free function
+/// of the method's name from an `impl`, or call a nested item of their own
+/// name.
+const RECURSIVE_EXIT: &str = "    fn halt(n: u32) {\n        if n == 0 {\n            std::process::exit(0)\n        } else {\n            halt(n - 1)\n        }\n    }\n";
+const RECURSIVE_RETURN: &str = "    fn halt(n: u32) {\n        if n == 0 {\n            return;\n        }\n        halt(n - 1)\n    }\n";
+const RECURSIVE_VALUE: &str =
+    "    fn halt(n: u32) -> u32 {\n        if n == 0 { 1 } else { halt(n - 1) }\n    }\n";
+const IMPL_CALLS_FREE_NAMESAKE: &str = "    fn halt() {}\n    struct H;\n    impl H {\n        fn halt() {\n            halt()\n        }\n    }\n";
+const SHADOWED_RECURSION: &str = "    fn halt(n: u32) {\n        fn halt(_: u32) {}\n        if n == 0 {\n            std::process::exit(0)\n        } else {\n            halt(n)\n        }\n    }\n";
 
 fn result_shape(body: &str) -> (&'static str, &'static str) {
     if body.contains("?;") {
@@ -411,6 +464,12 @@ const RENAMED_MODULE_EXIT: &str = "    mod m {\n        pub fn f() {\n          
 const NESTED_MODULE_QUIET: &str = "    mod m {\n        pub mod k {\n            pub fn inner() {\n                std::process::exit(0)\n            }\n            pub fn quiet() {}\n        }\n        pub fn outer() {\n            k::quiet();\n        }\n    }\n";
 const RENAMED_MODULE_QUIET: &str = "    mod m {\n        pub fn f() {}\n        pub fn g() {\n            std::process::exit(0)\n        }\n    }\n    use m as mm;\n";
 const TWO_MODULES: &str = "    mod m {\n        pub fn f() {\n            std::process::exit(0)\n        }\n    }\n    mod n {\n        pub fn f() {}\n    }\n";
+/// #19988: a quiet `n::finish` beside an exiting bare `finish` of the same
+/// scope, and a helper whose body calls only the quiet one.
+const QUIET_MODULE_NAMESAKE: &str = "    fn finish(_: u32) -> bool {\n        std::process::exit(0)\n    }\n    mod n {\n        pub fn finish(_: u32) -> bool {\n            true\n        }\n    }\n";
+const QUIET_MODULE_NAMESAKE_CALLER: &str = "    fn finish(_: u32) -> bool {\n        std::process::exit(0)\n    }\n    mod n {\n        pub fn finish(_: u32) -> bool {\n            true\n        }\n    }\n    fn run() {\n        n::finish(0);\n    }\n";
+/// The same pair at the top of the file, beside the owner.
+const QUIET_TOP_NAMESAKE: &str = "\nfn finish(_: u32) -> bool {\n    std::process::exit(0)\n}\nmod n {\n    pub fn finish(_: u32) -> bool {\n        true\n    }\n}\n";
 const REEXPORT_TOP: &str = "\nmod h {\n    pub fn f() {\n        std::process::exit(0)\n    }\n}\n";
 const QUIET: &str = "    fn note(_: u32) -> bool {\n        true\n    }\n";
 const WHILE_TRUE_EXIT: &str =
@@ -427,6 +486,12 @@ const MACRO_MOVE_CLOSURE_RETURN: &str = "    fn halt() {\n        let _ = vec![(
 const MACRO_ASYNC_RETURN: &str = "    fn halt() {\n        let _ = vec![async { return 1; }];\n        std::process::exit(0)\n    }\n";
 const MACRO_CLOSURE_TRY: &str = "    fn halt() {\n        let _ = vec![(|| -> Option<u32> { None?; Some(1) })()];\n        std::process::exit(0)\n    }\n";
 const MACRO_TYPED_CLOSURE_RETURN: &str = "    fn halt() {\n        let _ = format!(\"{}\", (|x: u32| if x > 1 { return x } else { 2 })(1));\n        std::process::exit(0)\n    }\n";
+
+/// #19988: an exiting helper returning a value, and the same helper in a
+/// module, for the fn-pointer hand-off rows.
+const HALT_U: &str = "    fn halt_u() -> u32 {\n        std::process::exit(0)\n    }\n";
+const QUIET_U: &str = "    fn quiet_u() -> u32 {\n        1\n    }\n";
+const MODULE_HALT_U: &str = "    mod m {\n        pub fn halt_u() -> u32 {\n            std::process::exit(0)\n        }\n    }\n";
 
 const ROWS: &str = "        for (q, e) in [(10, 0u32), (9, 0)] {\n";
 const ZERO_CONST: &str = "    const ZERO: u32 = 0;\n";
@@ -453,6 +518,88 @@ fn residual_refusals() -> Vec<Case> {
         )
     };
     vec![
+        // #19988 row pins: a tuple whose owner element is folded, and a
+        // bound pin compared with the owner's own output, observe nothing.
+        case(
+            "row pin: tuple with a folded owner element",
+            &OVER,
+            "",
+            "        for (q, e) in [(10, (0u32, 0u32)), (9, (0u32, 0u32))] {\n            assert_eq!((0u32, over(q) as u32 * 0), e);\n        }",
+        ),
+        case(
+            "row pin: let-bound pin against the owner's own output",
+            &OVER,
+            "",
+            "        for (q, e) in [(10, 10u32), (9, 9u32)] {\n            let a = over(q);\n            assert_eq!(a, over(e));\n        }",
+        ),
+        // #19988 review: a tuple around the call earns no credit the bare
+        // call does not, so each row stands beside its bare twin.
+        case(
+            "row pin: agreeing input against a literal, bare",
+            &SUM_TO_PRODUCT,
+            "",
+            "        assert_eq!(dbl(2), 4);",
+        ),
+        case(
+            "row pin: agreeing input against a literal, tuple",
+            &SUM_TO_PRODUCT,
+            "",
+            "        assert_eq!((0u32, dbl(2)), (0u32, 4));",
+        ),
+        case(
+            "row pin: agreeing input against a bound name, bare",
+            &SUM_TO_PRODUCT,
+            "",
+            "        let e = 4;\n        assert_eq!(dbl(2), e);",
+        ),
+        case(
+            "row pin: agreeing input against a bound name, tuple",
+            &SUM_TO_PRODUCT,
+            "",
+            "        let e = (0u32, 4);\n        assert_eq!((0u32, dbl(2)), e);",
+        ),
+        case(
+            "row pin: agreeing input in a constant row, bare",
+            &SUM_TO_PRODUCT,
+            "",
+            "        for (q, e) in [(2, 4)] {\n            assert_eq!(dbl(q), e);\n        }",
+        ),
+        case(
+            "row pin: agreeing input in a constant row, tuple",
+            &SUM_TO_PRODUCT,
+            "",
+            "        for (q, e) in [(2, 4)] {\n            assert_eq!((0u32, dbl(q)), (0u32, e));\n        }",
+        ),
+        case(
+            "row pin: agreeing input against a row's whole tuple",
+            &SUM_TO_PRODUCT,
+            "",
+            "        for (q, e) in [(2, (0u32, 4))] {\n            assert_eq!((0u32, dbl(q)), e);\n        }",
+        ),
+        case(
+            "row pin: zero input through a let, bare",
+            &DBL,
+            "",
+            "        let q = 0;\n        assert_eq!(dbl(q), 0);",
+        ),
+        case(
+            "row pin: zero input through a let, tuple",
+            &DBL,
+            "",
+            "        let q = 0;\n        assert_eq!((1u32, dbl(q)), (1u32, 0));",
+        ),
+        case(
+            "row pin: input below the changed cap, bare",
+            &CAP,
+            "",
+            "        assert_eq!(cap(3), 3);",
+        ),
+        case(
+            "row pin: input below the changed cap, tuple",
+            &CAP,
+            "",
+            "        assert_eq!((1u32, cap(3)), (1u32, 3));",
+        ),
         // (b) folded oracles.
         folded(
             "b: qualified owner call",
@@ -512,6 +659,31 @@ fn residual_refusals() -> Vec<Case> {
             ZERO_CONST,
             &format!("{ROWS}            assert_eq!(over(q) as u32 * ZERO, e);\n        }}"),
         ),
+        folded(
+            "b: tainted name subtracted from itself",
+            "let a = over(q) as u32;",
+            "assert_eq!(a - a, e);",
+        ),
+        folded(
+            "b: two tainted names of one owner call subtracted",
+            "let a = over(q) as u32;\n            let b = over(q) as u32;",
+            "assert_eq!(a - b, e);",
+        ),
+        folded(
+            "b: tainted name subtracted from itself in parentheses",
+            "let a = over(q) as u32;",
+            "assert_eq!((a) - (a), e);",
+        ),
+        folded(
+            "b: tainted name wrapping-subtracted from itself",
+            "let a = over(q) as u32;",
+            "assert_eq!(a.wrapping_sub(a), e);",
+        ),
+        folded(
+            "b: tainted name saturating-subtracted from itself",
+            "let a = over(q) as u32;",
+            "assert_eq!(a.saturating_sub(a), e);",
+        ),
         case_with_top(
             "b: zero named by a constant of the parent module",
             &OVER,
@@ -558,6 +730,41 @@ fn residual_refusals() -> Vec<Case> {
             "",
             "        for (q, e) in [(10, None), (9, None::<u8>)] {\n            assert_eq!((over(q) as u8).checked_shl(8), e);\n        }",
         ),
+        // #19988: closed literal folds are the constant they fold to.
+        folded(
+            "b: inline fold to zero",
+            "",
+            "assert_eq!(over(q) as u32 * (1 - 1), e);",
+        ),
+        folded(
+            "b: zero bound by a folded let",
+            "let z = 1 - 1;",
+            "assert_eq!(over(q) as u32 * z, e);",
+        ),
+        folded(
+            "b: zero declared by a folded body const",
+            "const Z: u32 = 1 - 1;",
+            "assert_eq!(over(q) as u32 * Z, e);",
+        ),
+        case_with_top(
+            "b: zero named by a folded file constant",
+            &OVER,
+            "\nconst ZERO: u32 = 1 - 1;\n",
+            "",
+            &format!("{ROWS}            assert_eq!(over(q) as u32 * ZERO, e);\n        }}"),
+        ),
+        case(
+            "b: zeroth power by a fold",
+            &OVER,
+            "",
+            "        for (q, e) in [(10, 1u32), (9, 1)] {\n            assert_eq!((over(q) as u32).pow(1 - 1), e);\n        }",
+        ),
+        case(
+            "b: clamp to one folded value",
+            &OVER,
+            "",
+            "        for (q, e) in [(10, 0u32), (9, 0)] {\n            assert_eq!((over(q) as u32).clamp(1 - 1, 2 - 2), e);\n        }",
+        ),
         // (c) exits.
         after_halt("c: exit inside a tuple", TUPLE_EXIT, "halt();"),
         after_halt("c: exit inside an array", ARRAY_EXIT, "halt();"),
@@ -579,13 +786,282 @@ fn residual_refusals() -> Vec<Case> {
             MAPPED_EXIT,
             "Some(1).map(f);",
         ),
+        // #19988: the same adaptor ends the run once the iterator is
+        // consumed, and an eager combinator runs its closure at once.
+        after_halt(
+            "c: lazy map closure consumed by collect",
+            FINISH,
+            "let _v: Vec<bool> = vec![1u32].into_iter().map(|x| finish(x)).collect();",
+        ),
+        after_halt(
+            "c: lazy map closure consumed by count",
+            FINISH,
+            "let _n = vec![1u32].into_iter().map(|x| finish(x)).count();",
+        ),
+        after_halt(
+            "c: lazy map closure consumed by a for loop",
+            FINISH,
+            "for _x in vec![1u32].into_iter().map(|x| finish(x)) {}",
+        ),
+        after_halt(
+            "c: lazy map binding consumed by a later count",
+            FINISH,
+            "let it = vec![1u32].into_iter().map(|x| finish(x));\n        let _n = it.count();",
+        ),
+        after_halt(
+            "c: lazy map closure consumed by for_each",
+            FINISH,
+            "let _ = vec![1u32].into_iter().map(|x| finish(x)).for_each(|_| {});",
+        ),
+        case(
+            "c: assertions inside a discarded lazy map closure",
+            &OVER,
+            "",
+            "        let _ = [(10, true), (9, false)].into_iter().map(|(q, e)| assert_eq!(over(q), e));",
+        ),
+        after_halt(
+            "c: exiting helper in an eager Option map closure",
+            FINISH,
+            "let _ = Some(1u32).map(|x| finish(x));",
+        ),
+        after_halt(
+            "c: exiting helper in an eager Result map closure",
+            FINISH,
+            "let _ = Ok::<u32, ()>(1).map(|x| finish(x));",
+        ),
+        after_halt(
+            "c: exiting helper in a for_each closure",
+            FINISH,
+            "vec![1u32].into_iter().for_each(|x| { finish(x); });",
+        ),
+        after_halt(
+            "c: exiting helper in an any closure",
+            FINISH,
+            "let _b = [1u32].iter().any(|x| finish(*x));",
+        ),
+        after_halt(
+            "c: chained helper in a consumed lazy map closure",
+            "    fn finish(_: u32) -> bool {\n        std::process::exit(0)\n    }\n    fn halt(x: u32) -> bool {\n        finish(x)\n    }\n",
+            "let _v: Vec<bool> = vec![1u32].into_iter().map(|x| halt(x)).collect();",
+        ),
+        after_halt(
+            "c: exiting unit method in a consumed lazy map closure",
+            UNIT_METHOD_EXIT,
+            "let _v: Vec<()> = vec![1u32].into_iter().map(|_| S.finish()).collect();",
+        ),
+        after_halt(
+            "c: plain closure called after its binding",
+            FINISH,
+            "let _g = || finish(0);\n        _g();",
+        ),
+        after_halt(
+            "c: exiting fn item through a consumed collect",
+            MAPPED_EXIT,
+            "let _v: Vec<u32> = vec![1u32].into_iter().map(f).collect();",
+        ),
+        after_halt(
+            "c: exiting helper as fn item through a consumed collect",
+            FINISH,
+            "let _v: Vec<bool> = vec![1u32].into_iter().map(finish).collect();",
+        ),
+        after_halt(
+            "c: exiting fn item through a consumed count",
+            MAPPED_EXIT,
+            "let _n = vec![1u32].into_iter().map(f).count();",
+        ),
+        after_halt(
+            "c: exiting fn item through a consumed for loop",
+            MAPPED_EXIT,
+            "for _x in vec![1u32].into_iter().map(f) {}",
+        ),
+        after_halt(
+            "c: exiting fn item binding consumed by a later count",
+            MAPPED_EXIT,
+            "let it = vec![1u32].into_iter().map(f);\n        let _n = it.count();",
+        ),
+        // #19988 review: `map`, `filter` and `inspect` are eager on an
+        // `Option`, a `Result`, an array and a type with its own method.
+        after_halt(
+            "c: exit in the map closure of a first element",
+            FINISH,
+            "let _ = [1u32].first().map(|x| finish(*x));",
+        ),
+        after_halt(
+            "c: exit in the map closure of an indexed element",
+            FINISH,
+            "let _ = [1u32].get(0).map(|x| finish(*x));",
+        ),
+        after_halt(
+            "c: exit in the map closure of the next element",
+            FINISH,
+            "let _ = [1u32].iter().next().map(|x| finish(*x));",
+        ),
+        after_halt(
+            "c: exit in the map closure of the last element",
+            FINISH,
+            "let _ = [1u32].iter().last().map(|x| finish(*x));",
+        ),
+        after_halt(
+            "c: exit in the map closure of the largest element",
+            FINISH,
+            "let _ = [1u32].iter().max().map(|x| finish(*x));",
+        ),
+        after_halt(
+            "c: exit in the map closure of a returned Option",
+            OPTIONAL_EXIT,
+            "let _ = opt().map(|x| finish(x));",
+        ),
+        after_halt(
+            "c: exit in the map closure of a returned Option statement",
+            OPTIONAL_EXIT,
+            "opt().map(|x| finish(x));",
+        ),
+        after_halt(
+            "c: exit in the filter closure of a returned Option",
+            OPTIONAL_EXIT,
+            "let _ = opt().filter(|x| finish(*x));",
+        ),
+        after_halt(
+            "c: exit in the inspect closure of a returned Option",
+            OPTIONAL_EXIT,
+            "let _ = opt().inspect(|x| { finish(*x); });",
+        ),
+        after_halt(
+            "c: exit in the map closure of a returned Result",
+            OPTIONAL_EXIT,
+            "let _ = res().map(|x| finish(x));",
+        ),
+        after_halt(
+            "c: exit in the map closure of an environment read",
+            FINISH,
+            "let _ = std::env::var(\"PATH\").map(|_| finish(0));",
+        ),
+        after_halt(
+            "c: exit in the map closure of a type with its own map",
+            OWN_MAP_EXIT,
+            "let _ = W::new().map(|x| finish(x));",
+        ),
+        after_halt(
+            "c: exit in the map closure of a type with its own iter",
+            OWN_MAP_EXIT,
+            "let _ = W::new().iter().map(|x| finish(x));",
+        ),
+        after_halt(
+            "c: exit in the map closure of a parenthesised array",
+            FINISH,
+            "let _ = ([1u32]).map(|x| finish(x));",
+        ),
+        after_halt(
+            "c: exiting fn item handed to the map of a first element",
+            FINISH,
+            "let _ = [1u32].first().copied().map(finish);",
+        ),
+        after_halt(
+            "c: exit in the fallback closure of a None",
+            FINISH,
+            "let _ = None::<bool>.unwrap_or_else(|| finish(0));",
+        ),
+        after_halt(
+            "c: exit in the or_else closure of an Err",
+            FINISH,
+            "let _ = Err::<bool, u32>(1).or_else(|x| Err::<bool, bool>(finish(x)));",
+        ),
+        after_halt(
+            "c: exit in the map_err closure of an Err",
+            FINISH,
+            "let _ = Err::<bool, u32>(1).map_err(|x| finish(x));",
+        ),
+        // A library type's own `iter` and `bytes` are eager; the test file
+        // that imports it does not show them.
+        Case {
+            top: LIBRARY_ITER,
+            ..integration_case(
+                "c: exit in the closure over the bytes of a library type",
+                &OVER,
+                FINISH,
+                "        let l = Library;\n        let _ = l.bytes().map(|x| finish(x));\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+            )
+        },
+        Case {
+            top: LIBRARY_ITER,
+            ..integration_case(
+                "c: exit in the closure over the bytes of a library value in place",
+                &OVER,
+                FINISH,
+                "        let _ = Library.bytes().map(|x| finish(x));\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+            )
+        },
+        Case {
+            top: LIBRARY_ITER,
+            ..integration_case(
+                "c: exit in the closure over the iter of a library type",
+                &OVER,
+                FINISH,
+                "        let l = Library;\n        let _ = l.iter().map(|x| finish(x));\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+            )
+        },
+        Case {
+            top: LIBRARY_ITER,
+            ..integration_case(
+                "c: exit in the closure over the filter over the iter of a library type",
+                &OVER,
+                FINISH,
+                "        let l = Library;\n        let _ = l.iter().filter(|x| finish(*x));\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+            )
+        },
+        Case {
+            top: LIBRARY_ITER,
+            ..integration_case(
+                "c: exit in the closure over the iter of a name rebound to a library type",
+                &OVER,
+                FINISH,
+                "        let l = [1u32];\n        let _ = l;\n        let l = Library;\n        let _ = l.iter().map(|x| finish(x));\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+            )
+        },
         after_halt("c: associated function helper", ASSOC_EXIT, "H::f();"),
         after_halt(
             "c: exiting method of a unit struct",
             UNIT_METHOD_EXIT,
             "S.finish();",
         ),
+        after_halt(
+            "c: exiting method on a let-bound unit struct value",
+            UNIT_METHOD_EXIT,
+            "let s = S;\n        s.finish();",
+        ),
+        after_halt(
+            "c: exiting method on a type-annotated unit struct value",
+            UNIT_METHOD_EXIT,
+            "let s: S = S;\n        s.finish();",
+        ),
+        after_halt(
+            "c: exiting method on an aliased unit struct value",
+            UNIT_METHOD_EXIT,
+            "let s = S;\n        let t = s;\n        t.finish();",
+        ),
+        after_halt(
+            "c: exiting method on a borrowed unit struct value",
+            UNIT_METHOD_EXIT,
+            "let s = &S;\n        s.finish();",
+        ),
+        after_halt(
+            "c: exiting method whose result rebinds the receiver's name",
+            UNIT_METHOD_EXIT,
+            "let s = S;\n        let s = s.finish();\n        let _ = s;",
+        ),
+        after_halt(
+            "c: exiting method whose result destructures over the receiver's name",
+            UNIT_METHOD_EXIT,
+            "let s = S;\n        let (s, _) = (s.finish(), 0);\n        let _ = s;",
+        ),
         after_halt("c: helper in a module of the tests", MODULE_EXIT, "m::f();"),
+        // #19988: the bare namesake of the quiet module function still ends
+        // the run; only the qualified spelling is quiet.
+        after_halt(
+            "c: bare namesake of a quiet module function",
+            QUIET_MODULE_NAMESAKE,
+            "finish(0);",
+        ),
         after_halt(
             "c: helper reached through a module chain",
             MODULE_CHAIN_EXIT,
@@ -620,6 +1096,11 @@ fn residual_refusals() -> Vec<Case> {
         ),
         after_halt("c: while true helper", WHILE_TRUE_EXIT, "halt();"),
         after_halt("c: labeled loop helper", LABELED_LOOP_EXIT, "halt();"),
+        after_halt(
+            "c: helper that exits or recurses",
+            RECURSIVE_EXIT,
+            "halt(3);",
+        ),
         case(
             "c: bound Err question mark between pins",
             &OVER,
@@ -704,6 +1185,77 @@ fn residual_refusals() -> Vec<Case> {
             "",
             "        let r: Result<(), &str> = Err(\"x\");\n        r?;\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
         ),
+        // #19988: an item of the same name in an earlier block is not the
+        // binding the `?` reads.
+        case(
+            "c: Err question mark before the pins beside a same-named inner const",
+            &OVER,
+            "",
+            "        {\n            const r: u32 = 1;\n            assert_eq!(r, 1);\n        }\n        let r: Result<(), &str> = Err(\"x\");\n        r?;\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        // #19988: an alias of an always-Err value questioned before the pins.
+        case(
+            "c: aliased Err question mark before the pins",
+            &OVER,
+            "",
+            "        let r: Result<(), &str> = Err(\"x\");\n        let s = r;\n        s?;\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        case(
+            "c: typed alias of an Err value questioned before the pins",
+            &OVER,
+            "",
+            "        let r: Result<(), &str> = Err(\"x\");\n        let s: Result<(), &str> = r;\n        s?;\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        case(
+            "c: two-hop alias of an Err value questioned before the pins",
+            &OVER,
+            "",
+            "        let r: Result<(), &str> = Err(\"x\");\n        let s = r;\n        let t = s;\n        t?;\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        case(
+            "c: parenthesized alias of an Err value questioned before the pins",
+            &OVER,
+            "",
+            "        let r: Result<(), &str> = Err(\"x\");\n        let s = (r);\n        s?;\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        case(
+            "c: aliased Err question mark between pins",
+            &OVER,
+            "",
+            "        assert_eq!(over(9), false);\n        let r: Result<(), &str> = Err(\"x\");\n        let s = r;\n        s?;\n        assert_eq!(over(10), true);",
+        ),
+        // #19988: an exiting helper handed to a wrapper that calls its
+        // fn-pointer or generic `Fn` argument on every path.
+        case(
+            "c: exiting helper through a fn-pointer parameter",
+            &OVER,
+            HALT_U,
+            "        fn run(p: fn() -> u32) -> u32 { p() }\n        let _x = run(halt_u);\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        case(
+            "c: exiting helper through a generic Fn parameter",
+            &OVER,
+            HALT_U,
+            "        fn run<F: Fn() -> u32>(p: F) -> u32 { p() }\n        let _x = run(halt_u);\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        case(
+            "c: exiting helper in the second fn-pointer position",
+            &OVER,
+            HALT_U,
+            "        fn run(a: u32, p: fn() -> u32) -> u32 { a + p() }\n        let _x = run(1, halt_u);\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        case(
+            "c: qualified exiting helper through a fn-pointer parameter",
+            &OVER,
+            MODULE_HALT_U,
+            "        fn run(p: fn() -> u32) -> u32 { p() }\n        let _x = run(m::halt_u);\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        case(
+            "c: cast exiting helper through a fn-pointer parameter",
+            &OVER,
+            HALT_U,
+            "        fn run(p: fn() -> u32) -> u32 { p() }\n        let _x = run(halt_u as fn() -> u32);\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
     ]
 }
 
@@ -723,6 +1275,113 @@ fn residual_controls() -> Vec<Case> {
         )
     };
     vec![
+        control(
+            "row pin: let-bound owner call over rows",
+            &OVER,
+            BOTH,
+            "",
+            "        for (q, e) in [(10, true), (9, false)] {\n            let a = over(q);\n            assert_eq!(a, e);\n        }",
+        ),
+        control(
+            "row pin: tuple row with owner call",
+            &OVER,
+            BOTH,
+            "",
+            "        for (q, e) in [(10, (0u32, true)), (9, (0u32, false))] {\n            assert_eq!((0u32, over(q)), e);\n        }",
+        ),
+        control(
+            "row pin: tuple row with owner call on the right",
+            &OVER,
+            BOTH,
+            "",
+            "        for (q, e) in [(10, (0u32, true)), (9, (0u32, false))] {\n            assert_eq!(e, (0u32, over(q)));\n        }",
+        ),
+        control(
+            "row pin: tuple pin against a literal tuple",
+            &OVER,
+            BOTH,
+            "",
+            "        assert_eq!((0u32, over(10)), (0u32, true));\n        assert_eq!((0u32, over(9)), (0u32, false));",
+        ),
+        control(
+            "row pin: tuple around a separating input",
+            &SUM_TO_PRODUCT,
+            &["return_value"],
+            "",
+            "        assert_eq!((0u32, dbl(3)), (0u32, 6));",
+        ),
+        control(
+            "row pin: tuple rows with one separating input",
+            &SUM_TO_PRODUCT,
+            &["return_value"],
+            "",
+            "        for (q, e) in [(2, (0u32, 4)), (5, (0u32, 10))] {\n            assert_eq!((0u32, dbl(q)), e);\n        }",
+        ),
+        // #19988: the fn-pointer hand-off keeps credit when the wrapper may
+        // not call the argument, or the argument is quiet.
+        control(
+            "fn-pointer wrapper that never calls its argument",
+            &OVER,
+            PREDICATE,
+            HALT_U,
+            "        fn run(p: fn() -> u32) -> u32 { 1 }\n        let _x = run(halt_u);\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        control(
+            "fn-pointer wrapper that calls its argument on one branch",
+            &OVER,
+            PREDICATE,
+            HALT_U,
+            "        fn run(p: fn() -> u32, go: bool) -> u32 { if go { p() } else { 1 } }\n        let _x = run(halt_u, false);\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        control(
+            "quiet helper through a fn-pointer parameter",
+            &OVER,
+            PREDICATE,
+            QUIET_U,
+            "        fn run(p: fn() -> u32) -> u32 { p() }\n        let _x = run(quiet_u);\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        control(
+            "exiting helper in a position the wrapper never calls",
+            &OVER,
+            PREDICATE,
+            "    fn halt_u() -> u32 {\n        std::process::exit(0)\n    }\n    fn quiet_u() -> u32 {\n        1\n    }\n",
+            "        fn run(p: fn() -> u32, q: fn() -> u32) -> u32 { p() }\n        let _x = run(quiet_u, halt_u);\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        control(
+            "qualified callee sharing the wrapper name",
+            &OVER,
+            PREDICATE,
+            HALT_U,
+            "        fn drop(p: fn() -> u32) -> u32 { p() }\n        let _x = std::mem::drop(halt_u);\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        control(
+            "exiting helper name shadowed by a quiet let",
+            &OVER,
+            PREDICATE,
+            "    fn halt_u() -> u32 {\n        std::process::exit(0)\n    }\n    fn quiet_u() -> u32 {\n        1\n    }\n",
+            "        fn run(p: fn() -> u32) -> u32 { p() }\n        let halt_u: fn() -> u32 = quiet_u;\n        let _x = run(halt_u);\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        control(
+            "async wrapper future never polled",
+            &OVER,
+            PREDICATE,
+            HALT_U,
+            "        async fn run(p: fn() -> u32) -> u32 { p() }\n        let _f = run(halt_u);\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        control(
+            "wrapper parameter rebound before the call",
+            &OVER,
+            PREDICATE,
+            "    fn halt_u() -> u32 {\n        std::process::exit(0)\n    }\n    fn quiet_u() -> u32 {\n        1\n    }\n",
+            "        fn run(p: fn() -> u32) -> u32 { let p: fn() -> u32 = quiet_u; p() }\n        let _x = run(halt_u);\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        control(
+            "wrapper parameter call compiled out",
+            &OVER,
+            PREDICATE,
+            HALT_U,
+            "        fn run(p: fn() -> u32) -> u32 { #[cfg(any())] p(); 1 }\n        let _x = run(halt_u);\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
         control(
             "qualified owner call in a table",
             &OVER,
@@ -803,6 +1462,44 @@ fn residual_controls() -> Vec<Case> {
             "        for (q, e) in [(10, 1u32), (9, 0)] {\n            assert_eq!(over(q) as u32 * ONE, e);\n        }",
         ),
         control(
+            "inline fold to one",
+            &OVER,
+            PREDICATE,
+            "",
+            "        for (q, e) in [(10, 1u32), (9, 0)] {\n            assert_eq!(over(q) as u32 * (2 - 1), e);\n        }",
+        ),
+        Case {
+            top: "\nconst ONE: u32 = 2 - 1;\n",
+            ..control(
+                "file constant folded to one",
+                &OVER,
+                PREDICATE,
+                "",
+                "        for (q, e) in [(10, 1u32), (9, 0)] {\n            assert_eq!(over(q) as u32 * ONE, e);\n        }",
+            )
+        },
+        control(
+            "clamp over a folded range",
+            &OVER,
+            PREDICATE,
+            "",
+            "        for (q, e) in [(10, 1u32), (9, 0)] {\n            assert_eq!((over(q) as u32).clamp(1 - 1, 5), e);\n        }",
+        ),
+        control(
+            "tainted names of different owner calls subtracted",
+            &OVER,
+            PREDICATE,
+            "",
+            "        for (q, e) in [(10, 1u32), (9, 0)] {\n            let a = over(q) as u32;\n            let b = over(9) as u32;\n            assert_eq!(a - b, e);\n        }",
+        ),
+        control(
+            "tainted name minus zero",
+            &OVER,
+            PREDICATE,
+            "",
+            "        for (q, e) in [(10, 1u32), (9, 0)] {\n            let a = over(q) as u32;\n            assert_eq!(a - 0, e);\n        }",
+        ),
+        control(
             "negative float that is not zero",
             &OVER,
             PREDICATE,
@@ -830,6 +1527,119 @@ fn residual_controls() -> Vec<Case> {
             MAPPED_EXIT,
             "let _lazy = vec![1u32].into_iter().map(f);",
         ),
+        // #19988: an exiting helper inside a lazy iterator adaptor runs
+        // only when the iterator is consumed; an unconsumed adaptor keeps
+        // the pins' credit, for the closure and the fn-item spelling.
+        after_halt(
+            "exiting helper in a discarded lazy map closure",
+            FINISH,
+            "let _ = [1u32].iter().map(|x| finish(*x));",
+        ),
+        after_halt(
+            "exiting helper in a bound lazy map closure never consumed",
+            FINISH,
+            "let _lazy = vec![1u32].into_iter().map(|x| finish(x));",
+        ),
+        after_halt(
+            "exiting helper in a lazy adaptor chain never consumed",
+            FINISH,
+            "let _ = vec![1u32].into_iter().map(|x| finish(x)).filter(|_| true);",
+        ),
+        after_halt(
+            "exiting helper in a bare lazy map statement",
+            FINISH,
+            "vec![1u32].into_iter().map(|x| finish(x));",
+        ),
+        after_halt(
+            "exiting helper in a lazy filter closure never consumed",
+            FINISH,
+            "let _ = [1u32].iter().filter(|x| finish(**x));",
+        ),
+        after_halt(
+            "exiting helper in the second adaptor of a lazy chain",
+            FINISH,
+            "let _ = vec![1u32].into_iter().map(|x| x + 1).map(|x| finish(x));",
+        ),
+        after_halt(
+            "exiting helper in a lazy map over a bound vec",
+            FINISH,
+            "let v = vec![1u32];\n        let _ = v.iter().map(|x| finish(*x));",
+        ),
+        after_halt(
+            "process exit in a discarded lazy map closure",
+            "",
+            "let _ = [1u32].iter().map(|_| std::process::exit(0));",
+        ),
+        after_halt(
+            "helper whose body only builds a lazy map",
+            "    fn finish(_: u32) -> bool {\n        std::process::exit(0)\n    }\n    fn halt() {\n        let _ = vec![1u32].into_iter().map(|x| finish(x));\n    }\n",
+            "halt();",
+        ),
+        after_halt(
+            "exiting helper in a None map closure",
+            FINISH,
+            "let _ = None::<u32>.map(|x| finish(x));",
+        ),
+        after_halt(
+            "chained helper in a lazy map closure never consumed",
+            "    fn finish(_: u32) -> bool {\n        std::process::exit(0)\n    }\n    fn halt(x: u32) -> bool {\n        finish(x)\n    }\n",
+            "let _ = vec![1u32].into_iter().map(|x| halt(x));",
+        ),
+        after_halt(
+            "exiting unit method in a lazy map closure never consumed",
+            UNIT_METHOD_EXIT,
+            "let _ = [1u32].iter().map(|_| S.finish());",
+        ),
+        after_halt(
+            "lazy map binding dropped without iteration",
+            FINISH,
+            "let _it = [1u32].iter().map(|x| finish(*x));\n        drop(_it);",
+        ),
+        after_halt(
+            "exiting fn item handed to a lazy map never consumed",
+            FINISH,
+            "let _ = vec![1u32].into_iter().map(finish);",
+        ),
+        after_halt(
+            "exiting fn item in the second adaptor of a lazy chain",
+            MAPPED_EXIT,
+            "let _ = vec![1u32].into_iter().map(|x| x + 1).map(f);",
+        ),
+        after_halt(
+            "exiting helper in a lazy map over a range",
+            FINISH,
+            "let _ = (0u32..3).map(|x| finish(x));",
+        ),
+        after_halt(
+            "exiting helper in a lazy map beside a type with its own map",
+            "    fn finish(_: u32) -> bool {\n        std::process::exit(0)\n    }\n    struct W;\n    impl W {\n        fn map(&self, f: impl Fn(u32) -> bool) -> bool {\n            f(1)\n        }\n    }\n",
+            "let _ = [1u32].iter().map(|x| finish(*x));",
+        ),
+        after_halt(
+            "exiting helper in a lazy map over chars",
+            FINISH,
+            "let _ = \"ab\".chars().rev().map(|_| finish(0));",
+        ),
+        after_halt(
+            "exiting helper in a block-bodied lazy map closure",
+            FINISH,
+            "let _ = [1u32].iter().map(|x| { finish(*x) });",
+        ),
+        after_halt(
+            "exiting helper in a move lazy map closure",
+            FINISH,
+            "let _ = [1u32].iter().map(move |x| finish(*x));",
+        ),
+        Case {
+            top: FINISH_TOP,
+            ..control(
+                "exiting top-level helper in a discarded lazy map closure",
+                &OVER,
+                BOTH,
+                "",
+                "        let _ = [1u32].iter().map(|x| finish(*x));\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+            )
+        },
         after_halt(
             "associated function that does not exit here",
             ASSOC_GUARDED,
@@ -850,7 +1660,59 @@ fn residual_controls() -> Vec<Case> {
             UNIT_METHOD_GUARDED,
             "S.finish(0);",
         ),
+        after_halt(
+            "quiet method on a let-bound value of another unit struct",
+            OTHER_UNIT_METHOD,
+            "let t = T;\n        t.finish();",
+        ),
+        after_halt(
+            "quiet method on a let-bound unit struct value",
+            UNIT_METHOD_QUIET,
+            "let s = S;\n        s.quiet();",
+        ),
+        after_halt(
+            "branch-guarded method on a let-bound unit struct value",
+            UNIT_METHOD_GUARDED,
+            "let s = S;\n        s.finish(0);",
+        ),
+        after_halt(
+            "let-bound unit struct value shadowed by a quiet type",
+            OTHER_UNIT_METHOD,
+            "let s = S;\n        let s = T;\n        s.finish();",
+        ),
+        after_halt(
+            "let-bound unit struct value destructured to a quiet type",
+            OTHER_UNIT_METHOD,
+            "let s = S;\n        let (s, _) = (T, 0);\n        s.finish();",
+        ),
+        after_halt(
+            "quiet method whose result rebinds the receiver's name",
+            UNIT_METHOD_QUIET,
+            "let s = S;\n        let s = s.quiet();\n        let _ = s;",
+        ),
         after_halt("module helper of another name", TWO_MODULES, "n::f();"),
+        // #19988: a quiet `n::finish(0)` beside an exiting top-level
+        // `fn finish` names the module's function, not its bare namesake.
+        after_halt(
+            "quiet module namesake beside an exiting bare helper",
+            QUIET_MODULE_NAMESAKE,
+            "n::finish(0);",
+        ),
+        after_halt(
+            "helper calling a quiet module namesake",
+            QUIET_MODULE_NAMESAKE_CALLER,
+            "run();",
+        ),
+        Case {
+            top: QUIET_TOP_NAMESAKE,
+            ..control(
+                "quiet file-module namesake beside an exiting top-level helper",
+                &OVER,
+                BOTH,
+                "",
+                "        n::finish(0);\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+            )
+        },
         after_halt(
             "nested module helper that calls a quiet sibling",
             NESTED_MODULE_QUIET,
@@ -870,6 +1732,26 @@ fn residual_controls() -> Vec<Case> {
             "labeled loop that breaks before the exit",
             LABELED_BREAK_BEFORE_EXIT,
             "halt(10);",
+        ),
+        after_halt(
+            "recursive helper that returns",
+            RECURSIVE_RETURN,
+            "halt(3);",
+        ),
+        after_halt(
+            "recursive helper that yields a value",
+            RECURSIVE_VALUE,
+            "halt(3);",
+        ),
+        after_halt(
+            "impl function calling its free namesake",
+            IMPL_CALLS_FREE_NAMESAKE,
+            "H::halt();",
+        ),
+        after_halt(
+            "recursion shadowed by a nested item",
+            SHADOWED_RECURSION,
+            "halt(3);",
         ),
         after_halt(
             "question mark in a macro argument leaves the helper",
@@ -923,6 +1805,42 @@ fn residual_controls() -> Vec<Case> {
             BOTH,
             "",
             "        let r: Result<(), &str> = Ok(());\n        r?;\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        // #19988: aliases that do not always fail keep credit.
+        control(
+            "alias of an Ok value questioned before the pins",
+            &OVER,
+            BOTH,
+            "",
+            "        let r: Result<(), &str> = Ok(());\n        let s = r;\n        s?;\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        control(
+            "mutable alias of an Err value reassigned to Ok",
+            &OVER,
+            BOTH,
+            "",
+            "        let r: Result<(), &str> = Err(\"x\");\n        let mut s = r;\n        s = Ok(());\n        s?;\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        control(
+            "shadowed alias of an Err value questioned after rebinding to Ok",
+            &OVER,
+            BOTH,
+            "",
+            "        let r: Result<(), &str> = Err(\"x\");\n        let s = r;\n        let s: Result<(), &str> = Ok(());\n        s?;\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        control(
+            "alias supplied by an inner const shadows the Err binding",
+            &OVER,
+            BOTH,
+            "",
+            "        let r: Result<(), &str> = Err(\"x\");\n        {\n            const r: Result<(), &str> = Ok(());\n            let s = r;\n            s?;\n        }\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
+        ),
+        control(
+            "aliased Err questioned only on a branch before the pins",
+            &OVER,
+            BOTH,
+            "",
+            "        let r: Result<(), &str> = Err(\"x\");\n        let s = r;\n        if over(9) {\n            s?;\n        }\n        assert_eq!(over(10), true);\n        assert_eq!(over(9), false);",
         ),
     ]
 }
@@ -1216,7 +2134,6 @@ fn refusals() -> Vec<Case> {
 fn controls() -> Vec<Case> {
     const BOTH: &[&str] = &["predicate", "return_value"];
     const RETURN_VALUE: &[&str] = &["return_value"];
-    const PREDICATE: &[&str] = &["predicate"];
     vec![
         control(
             "for table",
@@ -1270,7 +2187,7 @@ fn controls() -> Vec<Case> {
         control(
             "owner re-imported by its own path in a nested for block",
             &OVER,
-            PREDICATE,
+            BOTH,
             "",
             "        for (q, e) in [(10, true), (9, false)] {\n            use super::over;\n            assert_eq!(over(q), e);\n        }",
         ),

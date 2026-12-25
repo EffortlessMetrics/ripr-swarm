@@ -237,8 +237,20 @@ rustc loads: beside the declaring file when no inline module encloses the
 block, and below `<module directory>/<inline modules>/` when inline modules
 do, where the module directory is the one the file's default `mod name;`
 children live in (#19984). A block below an inline module that carries a
-`#[path]` of its own is not placed and records nothing. A block-level
-declaration removes no credit from a file libtest certainly runs (#19985).
+`#[path]` of its own is not placed and records nothing. A block in an
+`include!`d fragment that is not an indexed Rust file (`include!("frag.inc")`)
+loads its file the same way: the target gets a block-level edge from the
+including file, a literal outside inline modules resolving beside the
+fragment and one inside them below the includer's module directory or the
+fragment's own directory, and every module walk follows such a nested block
+too (#20044). A production file only such a block loads therefore keeps its
+finding, and because the fragment is part of its includer's compilation
+unit, a call the fragment spells counts as a naming of the called function
+for unseen-reach, exactly as if the fragment were written in the includer:
+the file reads as it does when the same block is written directly in the
+including file.
+A block-level declaration removes no credit from a file libtest certainly
+runs (#19985).
 Within one source file, a block naming a file that an item-level
 declaration of that source file also loads records nothing: the two are
 compared by the file they name, not by their spelling, and an item-level
@@ -801,7 +813,7 @@ refusal controls also run in a plain child, so an ambient coverage wrapper canno
 satisfy their negative assertions. Production provider admission and #11545's remaining
 source/configuration and corpus scope are unchanged.
 
-`analysis/workspace/source_role.rs` unit tests pin the layout rules,
+`crates/ripr/src/analysis/workspace/source_role/tests.rs` unit tests pin the layout rules,
 Cargo-autodiscovery shapes, override priority, windows normalization,
 the seeding/evidence partition, and the cargo-fuzz harness test-evidence
 rule (`cargo_fuzz_harness_is_test_evidence_even_when_declared_as_a_bin`). `analysis/workspace/cargo_targets.rs`

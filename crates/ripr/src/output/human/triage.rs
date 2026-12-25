@@ -2383,6 +2383,11 @@ fn complete_packet_preview_safe_action(
     let (Some(target_file), Some(verify)) = (target_file, verify) else {
         return generic();
     };
+    // #18019: a nested package's command runs from its package directory.
+    let verify = crate::output::python_repair_card::rooted_verify_display(
+        record.verify_cwd.as_deref(),
+        verify,
+    );
     // The action is the packet's own instruction and carries the concrete
     // assertion shape, so it is collapsed to one line but not truncated.
     let action = repair_route
@@ -2627,8 +2632,16 @@ fn python_no_repair_card_reason_and_step(finding: &Finding) -> (String, &'static
                 "add or strengthen a test by hand",
             )
         } else {
+            // #19532: the new sentence is for a finding whose digest line
+            // reads "Missing check"; text printed as an analyzer limit is
+            // not a named check and keeps the old line.
+            let named: &[String] = if super::sections::digest_prints_missing_check(finding) {
+                &finding.missing
+            } else {
+                &[]
+            };
             (
-                "static evidence names no concrete missing check".to_string(),
+                python_no_card_generic_reason(named).to_string(),
                 "add or strengthen a test by hand",
             )
         }

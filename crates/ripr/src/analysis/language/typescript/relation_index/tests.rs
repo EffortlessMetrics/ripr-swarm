@@ -66,6 +66,7 @@ fn owner(name: &str) -> TypeScriptOwner {
         default_object_unsafe_siblings: Vec::new(),
         commonjs_default_export: false,
         commonjs_whole_function: false,
+        rebound_export_slots: Vec::new(),
         constructor_callback: false,
         module_entries: Vec::new(),
         arity: None,

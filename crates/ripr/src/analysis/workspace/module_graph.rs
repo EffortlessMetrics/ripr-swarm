@@ -897,6 +897,20 @@ impl EscapingReach {
                     RustModuleTreeEdge::Path(target) => {
                         roots.push((lexical(&directory.join(target)), ChildAnchor::Directory));
                     }
+                    RustModuleTreeEdge::InlinePath { inline, path } => {
+                        // An item-level loader's target is one file: seed
+                        // the base the declaring file's layout names
+                        // (#19984), not both, or a decoy at the other base
+                        // would block every orphan verdict for it.
+                        let anchor = if inline.is_empty() {
+                            ChildAnchor::Directory
+                        } else {
+                            inline_seed_anchor(file)
+                        };
+                        for target in block_path_targets(file, &directory, anchor, &inline, &path) {
+                            roots.push((target, ChildAnchor::Directory));
+                        }
+                    }
                     RustModuleTreeEdge::BlockPath { inline, path } => {
                         // This scan does not know how the file is loaded, so
                         // a block inside an inline module seeds both places
@@ -2422,11 +2436,22 @@ impl PackageWalk {
                 RustModuleTreeEdge::BlockPath { inline, path } => {
                     self.seen_load_edge = true;
                     // A block inside an inline module of an `include!`d
-                    // fragment reaches nothing here. The fragment need not
-                    // be an indexed Rust file, and then no declaration fact
-                    // marks the load as block-level; reaching the target
-                    // would read its tests as an ordinary module's, which
-                    // libtest never runs (#19984).
+                    // fragment reaches its target below the including
+                    // module's directory, which this walk does not know, so
+                    // both bases are followed. Role composition marks the
+                    // load as block-level for an unindexed fragment too, so
+                    // reaching the target no longer credits its tests
+                    // (#19984, #20044).
+                    for target in block_path_targets(&file, &directory, anchor, &inline, &path) {
+                        pending.push((target, ChildAnchor::Directory));
+                    }
+                }
+                RustModuleTreeEdge::InlinePath { inline, path } => {
+                    self.seen_load_edge = true;
+                    // An item-level `#[path]` inside an inline module of
+                    // an `include!`d fragment resolves against the
+                    // including module, which this walk does not place, so
+                    // it reaches nothing here (as `BlockPath` above).
                     if anchor == ChildAnchor::Included && !inline.is_empty() {
                         continue;
                     }
@@ -2650,8 +2675,9 @@ fn shared_plain_prefix_len(left: &[u8], right: &[u8]) -> usize {
     shared
 }
 
-/// The files a block-level `#[path = "<path>"] mod` in `file` can load
-/// (#19984). Outside an inline module the path is read beside the file.
+/// The files a block-level or inline-module `#[path = "<path>"] mod` in
+/// `file` can load (#19984). Outside an inline module the path is read
+/// beside the file.
 /// Inside `mod a { mod b { .. } }` rustc reads it below the directory those
 /// modules own, `<module directory>/a/b/`, where the module directory is the
 /// one the file's default children live in. An `include!`d fragment has two
@@ -2673,6 +2699,35 @@ fn block_path_targets(
             lexical(&base.join(path))
         })
         .collect()
+}
+
+/// The anchor the escaping scan seeds an `InlinePath` edge of `file`
+/// from. That scan does not know how the file is loaded, so it reads the
+/// layout: a crate root, a `mod.rs`, a `src/bin` file or a file directly
+/// in a target directory owns its directory, and an ordinary module file
+/// owns its stem directory (#19984). A `#[path]`-loaded file looks
+/// ordinary here and seeds the stem base; a package walk that loads such
+/// a file still resolves its beside-file target with the right anchor.
+fn inline_seed_anchor(file: &Path) -> ChildAnchor {
+    let file_name = file.file_name().and_then(|name| name.to_str());
+    if matches!(
+        file_name,
+        Some("mod.rs" | "lib.rs" | "main.rs" | "build.rs")
+    ) {
+        return ChildAnchor::Directory;
+    }
+    let parent = file.parent().unwrap_or_else(|| Path::new(""));
+    let parent_name = parent.file_name().and_then(|name| name.to_str());
+    let grandparent_name = parent
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(|name| name.to_str());
+    if matches!(parent_name, Some("tests" | "benches" | "examples"))
+        || (parent_name == Some("bin") && grandparent_name == Some("src"))
+    {
+        return ChildAnchor::Directory;
+    }
+    ChildAnchor::Stem
 }
 
 /// The directories a file's default `mod name;` children resolve under.

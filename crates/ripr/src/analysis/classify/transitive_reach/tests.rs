@@ -2040,7 +2040,7 @@ fn test_may_reach_owner_by_name_unknown_call_or_implicit_dispatch() {
     // #6297: `from_str` has no path to `seconds`, so a test calling only
     // it and a constructor cannot run the owner; a wrapper, an unindexed
     // lower-case call, or an owner behind `Display::fmt` (reached through
-    // `format!` with no call fact) may.
+    // `format!` with no call fact, #20090: when the test can run it) may.
     let plain = index_with(
         vec![
             make_fn("seconds", vec![]),
@@ -2143,10 +2143,22 @@ fn test_may_reach_owner_by_name_unknown_call_or_implicit_dispatch() {
                 &make_test("t", Vec::new())
             )
     );
+    // #20090: an owner behind `Display::fmt` runs only when the test can run
+    // that `fmt`. A test that names no impl self type and calls nothing does
+    // not; one that formats a `Unit` may.
+    assert!(
+        !TransitiveReachIndex::new(&trait_only)
+            .owner_reach("seconds")
+            .test_may_reach(&make_test("t", Vec::new()))
+    );
+    let mut formats_unit = make_test("t", Vec::new());
+    formats_unit.body = "let u = Unit(3);\nlet _ = format!(\"{}\", u);"
+        .to_string()
+        .into();
     assert!(
         TransitiveReachIndex::new(&trait_only)
             .owner_reach("seconds")
-            .test_may_reach(&make_test("t", Vec::new()))
+            .test_may_reach(&formats_unit)
     );
 }
 
@@ -3395,4 +3407,56 @@ fn a_direct_blanket_call_beside_a_nested_helper_still_establishes_reach() -> Res
         return Err("executable blanket call beside nested helper must still reach".to_string());
     }
     Ok(())
+}
+
+#[test]
+fn fmt_dispatch_types_follow_use_and_type_aliases() {
+    // #20090: a test that names an alias of the impl type formats it too.
+    let types = with_type_aliases(
+        vec!["Version".to_string()],
+        &[
+            "mod a { use super::Version as V; }",
+            "mod b { use crate::{Other, Version as W}; }",
+            "pub type X<'a> = &'a crate::Version;",
+            "type Y = X<'static>;",
+            "type Z = Vec<Version>; use super::Versions as Q;",
+        ],
+    );
+    assert_eq!(types, ["Version", "V", "W", "X", "Y"]);
+}
+
+#[test]
+fn a_capitalized_name_outside_the_prelude_may_hold_a_dispatch_value() {
+    // #20090 review: consts, statics, glob-imported variants and type paths.
+    for body in [
+        "assert_eq!(\"x\", format!(\"{}\", BIG));",
+        "assert_eq!(\"x\", format!(\"{BIG}\"));",
+        "assert_eq!(\"high\", format!(\"{}\", High));",
+        "let c = Config::default(); let _ = format!(\"{}\", c);",
+    ] {
+        assert!(super::names_capitalized_item(body), "{body}");
+    }
+    for body in [
+        "assert_eq!(\"5\", format!(\"{}\", 5));",
+        "let v: Option<u8> = Some(5); assert_eq!(v, None);",
+        "let s = String::from(\"x\"); assert!(s.len() > 0);",
+    ] {
+        assert!(!super::names_capitalized_item(body), "{body}");
+    }
+}
+
+#[test]
+fn every_const_or_static_item_name_may_hold_a_dispatch_value() {
+    // #20090 review: a lowercase `static big_one: Version` is a value name
+    // that the capitalized-name rule does not see.
+    let types = super::with_value_item_names(
+        vec!["Version".to_string()],
+        &[
+            "#[allow(non_upper_case_globals)] static big_one: Version = Version { major: 2 };",
+            "const small: super::Version = Version { major: 1 }; static mut cell: u8 = 0;",
+            "const fn make() -> u8 { 0 } const _: () = (); fn f(s: &'static str) {}",
+            "let x = <T as Trait>::CONST; impl Trait for T { const LIMIT: u8 = 3; }",
+        ],
+    );
+    assert_eq!(types, ["Version", "big_one", "small", "cell", "LIMIT"]);
 }

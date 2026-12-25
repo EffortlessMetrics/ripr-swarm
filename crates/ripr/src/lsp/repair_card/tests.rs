@@ -53,7 +53,7 @@ fn digest_fixture_card() -> RepairCardV1 {
         },
         stop_conditions: Vec::new(),
         next_action: Some(crate::domain::RepairCardCommandRef {
-            command_id: "ripr:agent:packet".to_string(),
+            command_id: crate::testing::fixture_command_id("ripr:agent:packet"),
             role: "inspection".to_string(),
             display: "ripr agent packet --root . --seam-id seam:demo --json".to_string(),
         }),

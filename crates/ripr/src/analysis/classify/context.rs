@@ -144,6 +144,11 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// new owner, so a removed arm or early return may have built the pinned
     /// error at the test's input too.
     pub owner_removes_unpaired: bool,
+    /// #20124 review: the owner file's source and every line the diff
+    /// removes from it hold only attributes that rewrite no function body
+    /// ([`super::attributes_inert`]), so a float literal the owner returns
+    /// is the value a call returns in both versions.
+    pub owner_file_attributes_inert: bool,
 }
 
 impl<'a> ProbeContext<'a> {
@@ -197,6 +202,7 @@ impl<'a> ProbeContext<'a> {
             byte_peek_change: None,
             bare_name_tail_unpaired: false,
             owner_removes_unpaired: false,
+            owner_file_attributes_inert: false,
         }
     }
 
@@ -313,7 +319,34 @@ impl<'a> ProbeContext<'a> {
         // #7985: a macro in the test file that may define an item of the
         // name rebinds it just as a foreign import does.
         memo.imports_foreign_callee_name(file, source, callee, &names)
-            || memo.macro_may_define_callee_name(file, source, callee)
+            || memo.macro_may_define_callee_name(
+                file,
+                source,
+                callee,
+                self.generated_owner_invocation(file, source, callee),
+            )
+    }
+
+    /// The start of the owner-macro invocation in `file` that generates the
+    /// owner named `callee` (RIPR-SPEC-0197, #9478), so the #7985 gate does
+    /// not read the owner's own definition site as a rival definer. Only a
+    /// one-line owner in the same file can be generated; anything else, or
+    /// an invocation that is not the bounded owner-macro shape, reads `None`
+    /// and every macro still counts.
+    fn generated_owner_invocation(
+        &self,
+        file: &std::path::Path,
+        source: &str,
+        callee: &str,
+    ) -> Option<u32> {
+        let owner = self.owner_fn?;
+        if owner.name != callee || owner.file != file || owner.start_line != owner.end_line {
+            return None;
+        }
+        let memo = self
+            .file_use_statements
+            .unwrap_or(&self.index.call_identity_memos.file_use_statements);
+        memo.generated_owner_invocation(file, source, callee, owner.start_line)
     }
 
     fn own_crate_names(

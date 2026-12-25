@@ -81,7 +81,7 @@
             "line": 6,
             "value": "n == 11",
             "context": "function_argument",
-            "provenance": "assert limit(11) == True | n = 11; literal operand 11"
+            "provenance": "assert limit(11) == True | n = 11"
           }
         ],
         "missing_discriminators": [
@@ -102,7 +102,7 @@
           "line": 6,
           "value": "n == 11",
           "context": "function_argument",
-          "provenance": "assert limit(11) == True | n = 11; literal operand 11"
+          "provenance": "assert limit(11) == True | n = 11"
         }
       ],
       "missing_discriminators": [
