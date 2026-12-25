@@ -299,8 +299,8 @@ class Bundle(unittest.TestCase):
         self.assertIn("TRUSTED_ADMISSION_SHA: " + PIN, admission)
         self.assertEqual(admission.count("uses: ./.admission-trusted/" + ACTION), 2)
         # #14932: the commit the bundle was checked out at reaches the action on
-        # every arm, so the packet and declaration are read from the judged tree's
-        # base and there is exactly one identity per run.
+        # every arm, so the packet and declaration are read from the pinned trusted
+        # source and there is exactly one identity per run.
         self.assertIn("trusted-sha: " + PIN, admission)
         check = step(workflow, "Select trusted admission source")
         self.assertIsNotNone(check)
@@ -319,14 +319,15 @@ class Bundle(unittest.TestCase):
 
     def assert_constituent_reads_are_pinned(self, constituent):
         self.assertIsNotNone(constituent)
+        self.assertIn("CONTROL_SHA: " + PIN, constituent)
         script = shell(constituent)
-        for read in ("git/commits/${GROUP_BASE_SHA}",
-                     "contents/${packet_path}?ref=${GROUP_BASE_SHA}",
-                     "contents/.gitattributes?ref=${GROUP_BASE_SHA}"):
+        for read in ("git/commits/${CONTROL_SHA}",
+                     "contents/${packet_path}?ref=${CONTROL_SHA}",
+                     "contents/.gitattributes?ref=${CONTROL_SHA}"):
             self.assertIn(read, script)
-            self.assertNotIn(read.replace("${GROUP_BASE_SHA}", "${base_sha}"), script)
+            self.assertNotIn(read.replace("${CONTROL_SHA}", "${base_sha}"), script)
 
-    def test_constituent_reads_use_group_base_and_keep_live_checks(self):
+    def test_constituent_reads_use_protected_control_and_keep_live_checks(self):
         workflow = (ROOT / ".github/workflows/routed-rust.yml").read_text(encoding="utf-8")
         constituent = step(workflow, "Admit additional merge-group constituents")
         self.assert_constituent_reads_are_pinned(constituent)
@@ -340,12 +341,12 @@ class Bundle(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/routed-rust.yml").read_text(encoding="utf-8")
         constituent = step(workflow, "Admit additional merge-group constituents")
         self.assertIsNotNone(constituent)
-        for read in ("git/commits/${GROUP_BASE_SHA}",
-                     "contents/${packet_path}?ref=${GROUP_BASE_SHA}",
-                     "contents/.gitattributes?ref=${GROUP_BASE_SHA}"):
+        for read in ("git/commits/${CONTROL_SHA}",
+                     "contents/${packet_path}?ref=${CONTROL_SHA}",
+                     "contents/.gitattributes?ref=${CONTROL_SHA}"):
             with self.subTest(read=read):
                 self.assertEqual(constituent.count(read), 1)
-                mutant = constituent.replace(read, read.replace("${GROUP_BASE_SHA}", "${base_sha}"))
+                mutant = constituent.replace(read, read.replace("${CONTROL_SHA}", "${base_sha}"))
                 with self.assertRaises(AssertionError):
                     self.assert_constituent_reads_are_pinned(mutant)
 
@@ -413,7 +414,7 @@ class Bundle(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="ripr-admission-source-") as temporary:
             output = Path(temporary) / "outputs"
             for event, field, expected in [("pull_request", "EVENT_SHA", "b"),
-                                            ("merge_group", "GROUP_BASE_SHA", "c"),
+                                            ("merge_group", "GROUP_BASE_SHA", "b"),
                                             ("push", "EVENT_SHA", "a"),
                                             ("workflow_dispatch", "EVENT_SHA", "a")]:
                 for missing in (False, True):
@@ -422,6 +423,11 @@ class Bundle(unittest.TestCase):
                                    EVENT_NAME=event, PARENTS=f'{"a"*40} {"b"*40} {"d"*40}',
                                    EXPECTED_BASE="b"*40, EXPECTED_HEAD="d"*40,
                                    GROUP_BASE_SHA="c"*40, EVENT_SHA="a"*40)
+                        if event == "merge_group":
+                            # Main b is landed. The queue base c is still provisional.
+                            env.update(COMPARE_PATH=f'refs/heads/main...{"c"*40}?per_page=1',
+                                       COMPARE_STATUS=json.dumps(dict(status="ahead",
+                                           base_commit=dict(sha="b"*40), merge_base_commit=dict(sha="b"*40))))
                         if missing:
                             env[field] = ""
                         output.write_text("", encoding="utf-8")
