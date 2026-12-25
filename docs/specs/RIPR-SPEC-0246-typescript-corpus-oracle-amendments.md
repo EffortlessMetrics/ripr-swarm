@@ -647,14 +647,19 @@ and only the operator changes, the missing line says how they must relate
 on its line or the line above. A comparison that runs to the end of a line it
 does not open (`return ok && a >= 18` without a semicolon) is read when the
 line below opens with one of the #19444 closers, or the owner ends there.
+Restating one comparison is not such an edit and keeps the ladder result:
+its sides swapped (`age >= 18` to `18 <= age`), or its number replaced by a
+module constant that holds the same number.
 
 The same amendment covers what every rule that closes the test file accepts:
 a `describe` title that is the owner's name, as a string, `owner.name` or
 `owner`, is not a reference to the owner. The observed-call reading fails open
 when another test of the same file names the owner but is not related to it,
-since that test may pass an input through an alias. Still not read: a call
-through an instance (`new C().f(3, 5)`), a table row's cells, and a callback
-parameter.
+since that test may pass an input through an alias. An inline literal
+`it.each` table gives one call per row. A method is read through `C`,
+`new C(..)`, or a local that is only `const c = new C(..)` and the receiver of
+member reads; any other receiver or a computed member call keeps the ladder
+result. Still not read: a comparison on a callback parameter.
 
 **Rule 12. A closure the owner only hands to another call needs a test in
 which that call runs it.** (Added 2026-12-09, #18457.) When the innermost

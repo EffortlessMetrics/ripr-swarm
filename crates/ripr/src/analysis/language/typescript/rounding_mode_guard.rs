@@ -267,6 +267,18 @@ fn owner_may_reenter(owner: &TypeScriptOwner, source: &str, root: &Path) -> bool
             })
             .count()
     };
+    // A method is called as a member (`this.total(..)` in a sibling method),
+    // and no declaration is written that way.
+    if matches!(owner.owner_kind, OwnerKind::ClassMethod | OwnerKind::Method) {
+        let masked = ts_mask_literals_and_comments(&file);
+        let member_read = |at: usize| masked[..at].trim_end().ends_with('.');
+        if member_and_plain_mentions(&masked, &owner.name)
+            .into_iter()
+            .any(member_read)
+        {
+            return true;
+        }
+    }
     // The owner's own text holds its declaration; any further call-like
     // mention in the file is another caller.
     calls(&file) > calls(source)
@@ -307,6 +319,103 @@ pub(crate) fn observed_numeric_calls(
     )
 }
 
+/// `classes` plus the receivers in `body` that hold an instance of one of
+/// them: the text before the dot in `new C().total(..)` (read as empty) and a
+/// local whose one mention that is no member read is `const c = new C(..)`.
+/// `None` when some mention of the method `name` has any other receiver, or
+/// a computed member call could be the method.
+fn class_and_instance_receivers(
+    body: &str,
+    masked: &str,
+    name: &str,
+    classes: Vec<String>,
+) -> Option<Vec<String>> {
+    if masked.len() != body.len() || masked.contains("](") {
+        return None;
+    }
+    let mut receivers = classes.clone();
+    for at in member_and_plain_mentions(masked, name) {
+        let before = masked[..at].trim_end().strip_suffix('.')?.trim_end();
+        let receiver = if before.ends_with(')') {
+            let opened = opening_parenthesis(before)?;
+            constructs_one_of(before[..opened].trim_end(), &classes).then(String::new)?
+        } else {
+            let start = before
+                .rfind(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '$')))
+                .map_or(0, |at| at + 1);
+            let local = &before[start..];
+            if before[..start].trim_end().ends_with('.')
+                || !(classes.iter().any(|class| class == local)
+                    || holds_one_instance(masked, local, &classes))
+            {
+                return None;
+            }
+            local.to_string()
+        };
+        if !receivers.contains(&receiver) {
+            receivers.push(receiver);
+        }
+    }
+    Some(receivers)
+}
+
+/// Byte offsets of `name` as a whole word of `masked`, member reads included.
+fn member_and_plain_mentions(masked: &str, name: &str) -> Vec<usize> {
+    let part = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
+    masked
+        .match_indices(name)
+        .filter(|(at, _)| {
+            !masked[..*at].ends_with(part) && !masked[at + name.len()..].starts_with(part)
+        })
+        .map(|(at, _)| at)
+        .collect()
+}
+
+/// The offset of the `(` that the final `)` of `masked` closes.
+fn opening_parenthesis(masked: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    masked.char_indices().rev().find_map(|(at, c)| {
+        match c {
+            ')' => depth += 1,
+            '(' => depth -= 1,
+            _ => {}
+        }
+        (depth == 0).then_some(at)
+    })
+}
+
+/// Whether `head`, the text before a constructor's `(`, ends in `new <class>`.
+fn constructs_one_of(head: &str, classes: &[String]) -> bool {
+    classes.iter().any(|class| {
+        head.strip_suffix(class.as_str())
+            .filter(|rest| rest.ends_with(char::is_whitespace))
+            .and_then(|rest| rest.trim_end().strip_suffix("new"))
+            .is_some_and(|rest| !rest.ends_with(|c: char| c.is_alphanumeric() || "_$.".contains(c)))
+    })
+}
+
+/// Whether `local` is only ever `const <local> = new <class>(..)` and the
+/// receiver of member reads, so nothing else can hold or replace it.
+fn holds_one_instance(masked: &str, local: &str, classes: &[String]) -> bool {
+    let mut declared = 0;
+    let reads_only = super::mock_payload_guard::identifier_offsets(masked, local)
+        .into_iter()
+        .all(|at| {
+            let after = masked[at + local.len()..].trim_start();
+            if after.starts_with('.') && !after.starts_with("..") {
+                return true;
+            }
+            declared += 1;
+            masked[..at].trim_end().ends_with("const")
+                && after.strip_prefix('=').is_some_and(|value| {
+                    value
+                        .find('(')
+                        .is_some_and(|open| constructs_one_of(value[..open].trim_end(), classes))
+                })
+        });
+    reads_only && declared == 1
+}
+
 /// The written arguments of every owner call in every related test, one list
 /// per call (after test-scope constant substitution and loop-row expansion).
 /// `None` under the same refusals as [`observed_numeric_calls`]: an unmapped
@@ -321,6 +430,7 @@ pub(crate) fn observed_call_arguments(
 ) -> Option<Vec<Vec<String>>> {
     let root = workspace_root?;
     let source = owner.source_text.as_deref()?;
+    let is_method = matches!(owner.owner_kind, OwnerKind::ClassMethod | OwnerKind::Method);
     if candidates.is_empty()
         || !matches!(
             owner.owner_kind,
@@ -328,7 +438,10 @@ pub(crate) fn observed_call_arguments(
                 | OwnerKind::ArrowFunction
                 | OwnerKind::ModuleFunction
                 | OwnerKind::ClassMethod
+                | OwnerKind::Method
         )
+        // A decorator can hand the method other arguments.
+        || is_method && owner.decorated
         || owner.params.is_empty()
         || owner
             .params
@@ -353,23 +466,22 @@ pub(crate) fn observed_call_arguments(
         }
         // The names the test calls the owner by, and the receivers a member
         // call through them must start from.
-        let (names, receivers): (Vec<String>, Vec<String>) =
-            if owner.owner_kind == OwnerKind::ClassMethod {
-                let classes =
-                    class_names_for_class_method_owner(test, owner, alias_map, workspace_root);
-                if classes.is_empty() {
-                    return None;
-                }
-                (vec![owner.name.clone()], classes)
-            } else {
-                let receivers =
-                    unshadowed_owner_namespace_receivers(test, owner, alias_map, workspace_root);
-                let names = ts_owner_call_names(candidate, owner, alias_map, workspace_root)
-                    .into_iter()
-                    .map(str::to_string)
-                    .collect();
-                (names, receivers)
-            };
+        let (names, receivers): (Vec<String>, Vec<String>) = if is_method {
+            let classes =
+                class_names_for_class_method_owner(test, owner, alias_map, workspace_root);
+            if classes.is_empty() {
+                return None;
+            }
+            (vec![owner.name.clone()], classes)
+        } else {
+            let receivers =
+                unshadowed_owner_namespace_receivers(test, owner, alias_map, workspace_root);
+            let names = ts_owner_call_names(candidate, owner, alias_map, workspace_root)
+                .into_iter()
+                .map(str::to_string)
+                .collect();
+            (names, receivers)
+        };
         let file_names: Vec<&str> = names
             .iter()
             .map(String::as_str)
@@ -399,7 +511,7 @@ pub(crate) fn observed_call_arguments(
                     .any(|known| known.test.body_text == other.body_text)
                 && names.iter().any(|name| {
                     let masked = ts_mask_literals_and_comments(&other.body_text);
-                    !super::mock_payload_guard::identifier_offsets(&masked, name).is_empty()
+                    !member_and_plain_mentions(&masked, name).is_empty()
                 })
         };
         if all_tests.iter().any(read_elsewhere) {
@@ -409,11 +521,36 @@ pub(crate) fn observed_call_arguments(
         // test can execute, including calls through transparent wrappers.
         let body = test.execution_body();
         let masked_body = ts_mask_literals_and_comments(body);
+        // A method is also called on an instance the test builds, and those
+        // calls are read by the receivers that hold one.
+        let receivers = if is_method {
+            class_and_instance_receivers(body, &masked_body, &owner.name, receivers)?
+        } else {
+            receivers
+        };
+        // An inline literal `it.each` table runs the callback once per row.
+        let row_bodies = super::table_rows::each_row_bodies(test.body_text.trim());
         for name in &names {
             if !every_owner_reference_is_a_call(&masked_body, name, &receivers) {
                 return None;
             }
-            for arguments in owner_call_arguments(body, name, &receivers) {
+            let calls = match &row_bodies {
+                Some(rows) => {
+                    // Counted without the title, which may spell a call.
+                    let written = owner_call_arguments(&masked_body, name, &receivers);
+                    let mut calls = Vec::new();
+                    for row in rows {
+                        let row_calls = owner_call_arguments(row, name, &receivers);
+                        if row_calls.len() != written.len() {
+                            return None;
+                        }
+                        calls.extend(row_calls);
+                    }
+                    calls
+                }
+                None => owner_call_arguments(body, name, &receivers),
+            };
+            for arguments in calls {
                 let arguments = substitute_constant_arguments(
                     arguments,
                     test,

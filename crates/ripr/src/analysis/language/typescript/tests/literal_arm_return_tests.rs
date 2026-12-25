@@ -350,10 +350,53 @@ fn finding_at(
         .ok_or_else(|| format!("{label}: expected a finding on the changed line"))
 }
 
+/// A suite whose title is template text, which the entered-guard reading of
+/// the tested calls does not see past, so these tests reach the arm rule.
 fn vitest(body: &str) -> String {
+    vitest_titled("`dir`", body)
+}
+
+fn vitest_titled(title: &str, body: &str) -> String {
     format!(
-        "import {{ describe, it, expect }} from 'vitest';\nimport {{ dir }} from '../src/dir';\n\ndescribe('dir', () => {{\n  it('maps', () => {{\n{body}  }});\n}});\n"
+        "import {{ describe, it, expect }} from 'vitest';\nimport {{ dir }} from '../src/dir';\n\ndescribe({title}, () => {{\n  it('maps', () => {{\n{body}  }});\n}});\n"
     )
+}
+
+/// #17885: a suite titled with the owner's name does not hide the tested
+/// calls. `dir(2)` never enters `case 1`, so that arm's line never runs, also
+/// where the arm rule cannot apply because another arm returns the old value.
+#[test]
+fn a_suite_titled_with_the_owner_shows_the_arm_is_never_entered() -> Result<(), String> {
+    for (label, source) in [
+        ("arm-titled", DIR.to_string()),
+        (
+            "arm-titled-duplicate",
+            DIR.replace("return 'other';", "return 'one';"),
+        ),
+    ] {
+        for (input, expected, class) in [
+            (2, "two", ExposureClass::ReachableUnrevealed),
+            (1, "uno", ExposureClass::Exposed),
+        ] {
+            let finding = finding_at(
+                label,
+                &source,
+                4,
+                "      return 'one';",
+                "      return 'uno';",
+                &vitest_titled(
+                    "'dir'",
+                    &format!("    expect(dir({input})).toBe('{expected}');\n"),
+                ),
+            )?;
+            assert_eq!(
+                finding.class, class,
+                "{label} {input}: {:?}",
+                finding.missing
+            );
+        }
+    }
+    Ok(())
 }
 
 /// geolib `getCompassDirection`: the only exact assertion expects another

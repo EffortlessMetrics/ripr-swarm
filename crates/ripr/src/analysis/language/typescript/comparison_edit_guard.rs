@@ -35,6 +35,17 @@ impl Comparison {
             Self::GreaterOrEqual => matches!(order, Some(Ordering::Greater | Ordering::Equal)),
         }
     }
+
+    /// The comparison that reads the same with its sides swapped.
+    fn mirrored(self) -> Self {
+        match self {
+            Self::Equal | Self::NotEqual => self,
+            Self::Less => Self::Greater,
+            Self::LessOrEqual => Self::GreaterOrEqual,
+            Self::Greater => Self::Less,
+            Self::GreaterOrEqual => Self::LessOrEqual,
+        }
+    }
 }
 
 /// One side of a comparison: a plain number, or a name that a tested call or
@@ -81,6 +92,20 @@ impl Condition {
         let left = self.left.value(value_of).filter(|v| v.is_finite())?;
         let right = self.right.value(value_of).filter(|v| v.is_finite())?;
         Some(self.comparison.holds(left, right))
+    }
+
+    /// Whether the two conditions are one comparison, written alike or with
+    /// its sides swapped (`age >= 18`, `18 <= age`), once `constant` has given
+    /// each name it knows its number. No input tells such a pair apart.
+    fn restates(&self, other: &Self, constant: &impl Fn(&str) -> Option<f64>) -> bool {
+        let known = |side: &Side| match side.value(constant) {
+            Some(number) => Side::Number(number),
+            None => side.clone(),
+        };
+        let own = (known(&self.left), self.comparison, known(&self.right));
+        let (left, right) = (known(&other.left), known(&other.right));
+        own == (left.clone(), other.comparison, right.clone())
+            || own == (right, other.comparison.mirrored(), left)
     }
 }
 
@@ -432,7 +457,10 @@ fn comparison_edit_in(
     let mut differing = old.iter().zip(&new).filter(|((_, _, a), (_, _, b))| a != b);
     let ((old_start, old_end, before), (new_start, new_end, after)) = differing.next()?;
     let subject = before.subject()?;
-    if differing.next().is_some() || after.subject() != Some(subject) {
+    if differing.next().is_some()
+        || after.subject() != Some(subject)
+        || before.restates(after, &|_| None)
+    {
         return None;
     }
     let text = |line: &str, start: usize, end: usize| {
@@ -538,7 +566,10 @@ pub(crate) fn ts_continued_operand_comparison_edit_at(
     };
     // An arrow owner's source stops before the `;` that ends its statement.
     let statement = |line: &str| line.trim().trim_end_matches(';').to_string();
-    if statement(lines.get(at)?) != statement(new_line) {
+    // Its first line starts at the arrow, after `export const f = `.
+    let (held, changed) = (statement(lines.get(at)?), statement(new_line));
+    let before_owner = changed.strip_suffix(&held)?;
+    if held.is_empty() || !(before_owner.is_empty() || at == 0) {
         return None;
     }
     let backticks = |text: &String| text.matches('`').count();
@@ -552,6 +583,7 @@ pub(crate) fn ts_continued_operand_comparison_edit_at(
         // The owner ends with its last line, and so does an operand there.
         Some(lines.get(at + 1).map_or(";", String::as_str)),
     )
+    .filter(|edit| !before_owner.contains(&edit.new_text))
 }
 
 impl ComparisonEdit {
@@ -774,14 +806,21 @@ fn witness_or_keep(
     {
         return None;
     }
+    let constant_value = |name: &str| {
+        let constant = constants.iter().find(|(constant, _)| *constant == name);
+        constant.map(|(_, value)| *value)
+    };
+    // `age >= 18` naming its bound `age >= LIMIT` asks for no new input.
+    if edit.old.restates(&edit.new, &constant_value) {
+        return None;
+    }
     for bindings in observed_numeric_calls(owner, candidates, all_tests, alias_map, workspace_root)?
     {
         let value_of = |name: &str| {
             let argument = bindings.iter().find(|(param, _)| param == name);
-            argument.map(|(_, value)| *value).or_else(|| {
-                let constant = constants.iter().find(|(constant, _)| *constant == name);
-                constant.map(|(_, value)| *value)
-            })
+            argument
+                .map(|(_, value)| *value)
+                .or_else(|| constant_value(name))
         };
         let (old, new) = edit.results_with(&value_of)?;
         if old != new {

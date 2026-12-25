@@ -193,6 +193,25 @@ fn operand_comparison_edit_reads_a_name_on_either_side() {
     }
 }
 
+/// Swapping the sides restates the comparison, so no input can tell the two
+/// lines apart and there is no case to ask for.
+#[test]
+fn a_comparison_with_its_sides_swapped_is_no_edit() {
+    for (old, new) in [
+        ("  return ok && a >= 18;", "  return ok && 18 <= a;"),
+        ("  return ok && 18 < a;", "  return ok && a > 18;"),
+        ("  return ok && a === 18;", "  return ok && 18 === a;"),
+        ("  return ok && v <= t;", "  return ok && t >= v;"),
+    ] {
+        assert_eq!(operand_edit(old, new), None, "{old} -> {new}");
+    }
+    // The boundary moves with the sides.
+    assert_eq!(
+        operand_edit("  return ok && a >= 18;", "  return ok && 18 < a;"),
+        Some(("a".to_string(), "a >= 18".to_string(), "18 < a".to_string()))
+    );
+}
+
 const PLURAL: &str = "export function plural(n: number): string {\n  return `${n} item${n <= 1 ? \"\" : \"s\"}`;\n}\n";
 const PLURAL_OLD: &str = "  return `${n} item${n === 1 ? \"\" : \"s\"}`;";
 const PLURAL_NEW: &str = "  return `${n} item${n <= 1 ? \"\" : \"s\"}`;";

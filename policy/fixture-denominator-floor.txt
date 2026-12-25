@@ -2407,6 +2407,8 @@ golden fixtures/typescript_null_guard_object_argument/expected human-full.txt hu
 golden fixtures/typescript_oracle_helper_gated/expected human.txt
 golden fixtures/typescript_owner_file_match/expected human.txt
 golden fixtures/typescript_owner_kinds/expected human.txt
+golden fixtures/typescript_parameter_comparison_at_boundary/expected human-full.txt human.txt
+golden fixtures/typescript_parameter_comparison_far_input/expected human-full.txt human.txt
 golden fixtures/typescript_parameter_default_setup_hook/expected human-full.txt human.txt
 golden fixtures/typescript_parse_error_unsupported_syntax/expected human.txt
 golden fixtures/typescript_platform_guarded_test/expected human.txt

@@ -46,7 +46,12 @@ fn change_with_tail(body: &str, tail: &str) -> Result<Change, String> {
 
 /// The change that drops the `=` of the module's one `>=` or `<=`.
 fn module_change(old: &str) -> Result<Change, String> {
-    let old = old.to_string();
+    line_change(old, &old.replacen(">=", ">", 1).replacen("<=", "<", 1))
+}
+
+/// The change of the module's one line with `>=` or `<=` to its text in `new`.
+fn line_change(old: &str, new: &str) -> Result<Change, String> {
+    let (old, new) = (old.to_string(), new.to_string());
     let changed: Vec<usize> = old
         .lines()
         .enumerate()
@@ -58,7 +63,6 @@ fn module_change(old: &str) -> Result<Change, String> {
             "the module needs `>=` or `<=` on exactly one line: {old}"
         ));
     };
-    let new = old.replacen(">=", ">", 1).replacen("<=", "<", 1);
     assert_ne!(old, new, "the seeded change must differ");
     let count = old.lines().count();
     let mut diff = format!(
@@ -450,6 +454,94 @@ fn a_suite_titled_with_the_owner_still_reads_the_tested_inputs() -> Result<(), S
     // this reader does not follow.
     let suite = "import { describe, expect, it } from 'vitest';\nimport { f } from '../src/f';\ndescribe('f', () => {\n  it('adult', () => {\n    const g = f;\n    expect(g(true, 18)).toBe(true);\n  });\n  it('works', () => {\n    expect(f(true, 50)).toBe(true);\n  });\n});\n";
     let finding = Workspace::with_test_file(&module_change(module)?, suite)?.finding()?;
+    assert_eq!(class_of(&finding)?, "exposed");
+    Ok(())
+}
+
+#[test]
+fn a_restated_comparison_keeps_the_ladder_result() -> Result<(), String> {
+    let module = "const LIMIT = 18;\nexport function f(ok: boolean, a: number) {\n  return ok && a >= 18;\n}\n";
+    for (new, expected) in [
+        ("18 <= a", "exposed"),
+        ("a >= LIMIT", "exposed"),
+        ("a > LIMIT", "weakly_exposed"),
+    ] {
+        let change = line_change(module, &module.replace("a >= 18", new))?;
+        let finding = Workspace::new(&change, "expect(f(true, 50)).toBe(true);")?.finding()?;
+        assert_eq!(class_of(&finding)?, expected, "{new}");
+    }
+    Ok(())
+}
+
+/// A test file importing `imports` from the changed module, then `body`.
+fn suite(imports: &str, body: &str) -> String {
+    format!(
+        "import {{ describe, expect, it }} from 'vitest';\nimport {{ {imports} }} from '../src/f';\n{body}"
+    )
+}
+
+#[test]
+fn an_inline_table_is_read_row_by_row() -> Result<(), String> {
+    let module = "export function f(v: number, t: number) {\n  return v <= t || 'no';\n}\n";
+    for (rows, expected) in [
+        ("[3, 5, true], [9, 5, 'no']", "weakly_exposed"),
+        ("[3, 5, true], [5, 5, true]", "exposed"),
+        // A cell the table reader cannot read as a literal.
+        ("[3, 5, true], [Number('5'), 5, true]", "exposed"),
+    ] {
+        let body = format!(
+            "it.each([{rows}])('f(%s, %s)', (v, t, want) => {{\n  expect(f(v, t)).toBe(want);\n}});\n"
+        );
+        let finding =
+            Workspace::with_test_file(&module_change(module)?, &suite("f", &body))?.finding()?;
+        assert_eq!(class_of(&finding)?, expected, "{rows}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_method_is_read_through_the_instance_the_test_builds() -> Result<(), String> {
+    let module =
+        "export class C {\n  f(v: number, t: number) {\n    return v <= t || 'no';\n  }\n}\n";
+    let own = "it('works', () => {\n  BODY\n});\n";
+    for (body, expected) in [
+        ("expect(new C().f(3, 5)).toBe(true);", "weakly_exposed"),
+        ("expect(new C().f(5, 5)).toBe(true);", "exposed"),
+        (
+            "const c = new C();\n  expect(c.f(3, 5)).toBe(true);",
+            "weakly_exposed",
+        ),
+        (
+            "const c = new C();\n  expect(c.f(5, 5)).toBe(true);",
+            "exposed",
+        ),
+        // The boundary is reached where this reader cannot follow: through a
+        // second name, a computed member or a subclass.
+        (
+            "const c = new C();\n  const d = c;\n  expect(c.f(3, 5)).toBe(true);\n  expect(d.f(5, 5)).toBe(true);",
+            "exposed",
+        ),
+        (
+            "const c = new C();\n  expect(c.f(3, 5)).toBe(true);\n  expect(c['f'](5, 5)).toBe(true);",
+            "exposed",
+        ),
+        (
+            "class D extends C {\n    f(v: number, t: number) {\n      return super.f(v + 2, t);\n    }\n  }\n  expect(new C().f(3, 5)).toBe(true);\n  expect(new D().f(3, 5)).toBe(true);",
+            "exposed",
+        ),
+    ] {
+        let test = suite("C", &own.replace("BODY", body));
+        let finding = Workspace::with_test_file(&module_change(module)?, &test)?.finding()?;
+        assert_eq!(class_of(&finding)?, expected, "{body}");
+    }
+    // Another method of the class passes the method an input of its own.
+    let module = module.replace(
+        "class C {\n",
+        "class C {\n  same(v: number) {\n    return this.f(v, v);\n  }\n",
+    );
+    let body = "expect(new C().f(3, 5)).toBe(true);\n  expect(new C().same(5)).toBe(true);";
+    let test = suite("C", &own.replace("BODY", body));
+    let finding = Workspace::with_test_file(&module_change(&module)?, &test)?.finding()?;
     assert_eq!(class_of(&finding)?, "exposed");
     Ok(())
 }
