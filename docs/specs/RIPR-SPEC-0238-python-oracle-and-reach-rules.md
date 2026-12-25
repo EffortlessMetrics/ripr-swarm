@@ -1460,6 +1460,23 @@ This order is the existing behavior and is normative:
      stand-in, the replaced callee and the name the owner cannot reach) do not
      clear a fixture, hook or setup that substitutes around the test
      (#20841).
+   - `mocked_module` does not apply to a test whose every substitution, in its
+     body and in the fixtures it runs under, replaces a process input that
+     the owner does not read (#20583). The inputs are `sys.argv`,
+     `sys.platform` and `os.environ`. The forms are `patch("sys.argv", <value>)`,
+     `patch("sys.argv", new=<value>)`, `patch.object(sys, "argv", <value>)`
+     and `monkeypatch.setattr` with either target spelling, where the value is
+     a literal, a name, or a list, tuple or dict of those. Such a patch sets
+     data that the standard library holds, and the code under test runs as
+     written. The owner reads an input when its source spells the attribute
+     (`sys.argv`), a name imported for it, or a function that reads it
+     (`parse_args`, `getenv`, `expanduser` and the like). It then keeps the
+     limit, because the analyzer does not follow the patched value. Any other
+     target, value or form keeps the limit: `sys.modules`, `sys.path` and
+     `sys.stdout`, a function such as `time.time`, `patch.dict`, a patch with
+     no value, a decorator, a setup hook and top-level code.
+   - When a fixture replaces code, or when only fixtures substitute, the limit
+     names the fixture and its file.
 
 ### Sink alignment
 

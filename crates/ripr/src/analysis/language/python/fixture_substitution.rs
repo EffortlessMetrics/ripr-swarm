@@ -26,14 +26,15 @@
 //! followed (a limit of this read, not a claim of absence).
 
 use super::fixtures::conftest_chain;
-use super::module_constants::mentions_identifier;
+use super::input_patch::without_input_patches;
+use super::module_constants::{mentions_identifier, visit_exprs_in_statements};
 use super::owners_tests::decorator_names;
 use super::source_utils::text_for_range;
 use super::static_limits::text_has_mocked_module;
 use super::{PythonImport, PythonTest};
 use rustpython_parser::ast::{Constant, Expr, Ranged, Stmt};
 use rustpython_parser::text_size::TextRange;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// Names a `usefixtures` mark with a non-literal argument may request: every
@@ -71,6 +72,10 @@ pub(super) struct SubstitutionFixture {
     autouse: bool,
     /// Its text uses a substitution form.
     patches: bool,
+    /// The process inputs it patches, when it substitutes nothing else
+    /// (`input_patch.rs`); `patches` is then set as well.
+    #[serde(default)]
+    inputs: Vec<String>,
     /// Fixtures it requests, by parameter or `usefixtures`.
     requests: Vec<String>,
 }
@@ -131,6 +136,7 @@ pub(super) fn collect_substitution_scope(
                     range: stmt.range(),
                     name: function.name.as_str(),
                     decorators: &function.decorator_list,
+                    body: &function.body,
                     args: &function.args,
                 },
                 None,
@@ -142,6 +148,7 @@ pub(super) fn collect_substitution_scope(
                     range: stmt.range(),
                     name: function.name.as_str(),
                     decorators: &function.decorator_list,
+                    body: &function.body,
                     args: &function.args,
                 },
                 None,
@@ -172,6 +179,7 @@ pub(super) fn collect_substitution_scope(
                                 range: member.range(),
                                 name: function.name.as_str(),
                                 decorators: &function.decorator_list,
+                                body: &function.body,
                                 args: &function.args,
                             },
                             Some(&name),
@@ -183,6 +191,7 @@ pub(super) fn collect_substitution_scope(
                                 range: member.range(),
                                 name: function.name.as_str(),
                                 decorators: &function.decorator_list,
+                                body: &function.body,
                                 args: &function.args,
                             },
                             Some(&name),
@@ -244,6 +253,7 @@ struct FunctionShape<'a> {
     range: TextRange,
     name: &'a str,
     decorators: &'a [Expr],
+    body: &'a [Stmt],
     args: &'a rustpython_parser::ast::Arguments,
 }
 
@@ -262,6 +272,7 @@ fn read_function(
         range,
         name,
         decorators,
+        body,
         args,
     } = function;
     // A def's range starts at `def`; its decorators come first.
@@ -290,6 +301,19 @@ fn read_function(
             // fixture answers to every request.
             public.push(ANY_FIXTURE.to_string());
         }
+        let inputs = if patches {
+            let (inputs, rest) =
+                without_input_patches(&text, usize::from(start), module_imports, |visit| {
+                    visit_exprs_in_statements(body, &mut |expr| visit(expr));
+                });
+            if text_substitutes(&names, &rest, module_imports) {
+                Vec::new()
+            } else {
+                inputs
+            }
+        } else {
+            Vec::new()
+        };
         let mut requests = parameter_names(args);
         requests.extend(mark_names);
         scope.fixtures.push(SubstitutionFixture {
@@ -298,6 +322,7 @@ fn read_function(
             autouse: decorator_text.contains("autouse=")
                 && !decorator_text.contains("autouse=False"),
             patches,
+            inputs,
             requests,
         });
         return;
@@ -431,7 +456,11 @@ fn usefixtures_names_in_text(text: &str) -> Vec<String> {
 /// Whether `text` uses a substitution form: the test-body forms the
 /// `mocked_module` limit reads, plus the forms a fixture or hook uses to
 /// replace a module attribute without a mock library.
-fn text_substitutes(decorators: &[String], text: &str, imports: &[PythonImport]) -> bool {
+pub(super) fn text_substitutes(
+    decorators: &[String],
+    text: &str,
+    imports: &[PythonImport],
+) -> bool {
     text_has_mocked_module(decorators, text, imports)
         || ["setattr", "reload"]
             .iter()
@@ -525,28 +554,49 @@ pub(super) fn apply_fixture_substitution(
         let unread = conftest_chain(&test.file).any(|conftest| is_unreadable_conftest(&conftest));
         // An inherited test runs under the module that writes its body and
         // under the one that collects it (`imported_mixins.rs`, #17852).
-        test.constant_rebinding.fixture_substitution = unread
-            || (!scopes.is_empty()
-                && std::iter::once(&test.file)
-                    .chain(&test.collected_from)
-                    .any(|file| test_runs_under_substitution(test, file, scopes)));
+        let mut reach = Substitution::default();
+        if unread {
+            reach.code = true;
+        } else if !scopes.is_empty() {
+            for file in std::iter::once(&test.file).chain(&test.collected_from) {
+                read_substitution(test, file, scopes, &mut reach);
+            }
+        }
+        let rebinding = &mut test.constant_rebinding;
+        rebinding.fixture_substitution = reach.code || !reach.inputs.is_empty();
+        rebinding.patched_inputs = if reach.code {
+            Vec::new()
+        } else {
+            reach.inputs.into_iter().collect()
+        };
+        rebinding.substituting_fixture = reach.fixture;
     }
 }
 
-fn test_runs_under_substitution(
+/// What the fixtures, hooks and setup a test runs under substitute.
+#[derive(Default)]
+struct Substitution {
+    /// Something other than a process input, or a form this read cannot name.
+    code: bool,
+    inputs: BTreeSet<String>,
+    /// The fixture that substitutes, code before inputs.
+    fixture: Option<(String, PathBuf)>,
+}
+
+fn read_substitution(
     test: &PythonTest,
     file: &Path,
     scopes: &BTreeMap<PathBuf, SubstitutionScope>,
-) -> bool {
-    let chain: Vec<&SubstitutionScope> = std::iter::once(file.to_path_buf())
-        .chain(conftest_chain(file))
-        .filter_map(|file| scopes.get(&file))
-        .collect();
-    if chain.is_empty() {
-        return false;
-    }
+    reach: &mut Substitution,
+) {
+    let (files, chain): (Vec<PathBuf>, Vec<&SubstitutionScope>) =
+        std::iter::once(file.to_path_buf())
+            .chain(conftest_chain(file))
+            .filter_map(|file| scopes.get(&file).map(|scope| (file, scope)))
+            .unzip();
     if chain.iter().any(|scope| scope.ambient) {
-        return true;
+        reach.code = true;
+        return;
     }
     let class = test
         .qualified_name
@@ -559,7 +609,8 @@ fn test_runs_under_substitution(
             .iter()
             .any(|patching| patching == class)
     {
-        return true;
+        reach.code = true;
+        return;
     }
     // Fixtures the test is built on: autouse ones in reach, its parameters
     // and the `usefixtures` marks that apply to it.
@@ -614,11 +665,15 @@ fn test_runs_under_substitution(
                     continue;
                 }
                 if fixture.patches {
-                    return true;
+                    let names_code = fixture.inputs.is_empty() && !reach.code;
+                    if names_code || reach.fixture.is_none() {
+                        reach.fixture = Some((fixture.names[0].clone(), files[index].clone()));
+                    }
+                    reach.code |= fixture.inputs.is_empty();
+                    reach.inputs.extend(fixture.inputs.iter().cloned());
                 }
                 wanted.extend(fixture.requests.iter().cloned());
             }
         }
     }
-    false
 }

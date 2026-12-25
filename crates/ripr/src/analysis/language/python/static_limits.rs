@@ -13,6 +13,7 @@ use super::collection_config::{COLLECT_IGNORE, UNEVALUATED_CONFTEST};
 use super::effect_alignment::ChangedEffect;
 use super::fixtures::{inert_tool_fixture, literal_owner_instance_fixture};
 use super::forwarding_decorator::is_forwarding_decorator;
+use super::input_patch::patches_only_unread_inputs;
 use super::literal_patch::{literal_patch_calls, without_calls};
 use super::related_tests::{
     CallScope, HelperOwnerCallCandidate, MAX_CROSS_MODULE_CALLERS, MAX_HELPER_CALLER_DEPTH,
@@ -353,7 +354,7 @@ pub(super) fn static_limit_for_focused_change(
     // A mocked test keeps the limit unless its substitutions are literal
     // zero-argument stand-ins the edit cannot hide behind (`literal_patch`).
     let mut substituted_calls: Vec<String> = Vec::new();
-    let mut mocked = false;
+    let mut mocked = None;
     for candidate in related_candidates
         .iter()
         .filter(|candidate| candidate.relation.uses_oracle())
@@ -362,10 +363,13 @@ pub(super) fn static_limit_for_focused_change(
                 || candidate.test.constant_rebinding.fixture_substitution
         })
     {
+        if patches_only_unread_inputs(candidate.test, owner, owner_source) {
+            continue;
+        }
         // The readings below cover the test's own body. A fixture that
         // substitutes is not in it, so the test keeps the limit (#20841).
         if candidate.test.constant_rebinding.fixture_substitution {
-            mocked = true;
+            mocked = mocked.or(Some(candidate.test));
             continue;
         }
         match literal_patch_calls(
@@ -388,15 +392,30 @@ pub(super) fn static_limit_for_focused_change(
             // A patch of a name the owner cannot reach substitutes
             // nothing the test pins for this owner (#9098).
             None if unrelated_literal_patch(candidate.test, owner, owner_source) => {}
-            None => mocked = true,
+            None => mocked = mocked.or(Some(candidate.test)),
         }
     }
-    if mocked {
+    if let Some(test) = mocked {
+        // A fixture that replaces code is the reason whatever the body
+        // patches; one that only replaces inputs is not when the body also
+        // patches.
+        let rebinding = &test.constant_rebinding;
+        let fixture = rebinding
+            .substituting_fixture
+            .as_ref()
+            .filter(|_| rebinding.patched_inputs.is_empty() || !test_has_mocked_module(test));
         return Some(PythonStaticLimit {
             kind: StaticLimitKind::MockedModule,
             evidence: "static_limit mocked_module: related test uses patch/mock/monkeypatch module syntax"
                 .to_string(),
-            missing: "Static limit `mocked_module`: a related Python test uses patch/mock/monkeypatch module syntax; the preview adapter does not resolve runtime substitution semantics.".to_string(),
+            missing: match fixture {
+                Some((name, file)) => format!(
+                    "Static limit `mocked_module`: fixture `{name}` in `{}`, which related test `{}` runs under, uses patch/mock/monkeypatch module syntax; the preview adapter does not resolve runtime substitution semantics.",
+                    file.display().to_string().replace('\\', "/"),
+                    test.qualified_name
+                ),
+                None => "Static limit `mocked_module`: a related Python test uses patch/mock/monkeypatch module syntax; the preview adapter does not resolve runtime substitution semantics.".to_string(),
+            },
         });
     }
     if related_candidates_have_property_based_test_limit(related_candidates, focus) {

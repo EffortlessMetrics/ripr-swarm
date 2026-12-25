@@ -1,0 +1,13 @@
+diff --git a/src/calc.py b/src/calc.py
+index 2e1ca24..0d6e747 100644
+--- a/src/calc.py
++++ b/src/calc.py
+@@ -2,7 +2,7 @@ import sys
+ 
+ 
+ def price(x):
+-    return x * 2
++    return x * 3
+ 
+ 
+ def main():
