@@ -27,7 +27,6 @@ use super::uri::{file_uri_for_path, file_uris_match};
 use super::{REFRESH_COMMAND, state::AnalysisSnapshot};
 use crate::domain::{ExposureClass, Finding, LanguageStatus, RelatedTest, SymbolId};
 use std::path::Path;
-use std::time::Duration;
 use tower_lsp_server::ls_types::{CodeLens, Command, Position, Range, Uri};
 
 /// Deterministic identity of the *visible* lens set for one committed
@@ -38,10 +37,9 @@ use tower_lsp_server::ls_types::{CodeLens, Command, Position, Range, Uri};
 /// identity changed. The identity is built from structured inputs only:
 /// per-finding (finding id, canonical document URI, lens line, related-test
 /// count, classification class, preview/limitation markers) plus the
-/// snapshot's input identity. Wall-clock fields (snapshot age, the rendered
-/// `· as of Xs ago` title suffix) are deliberately excluded — they change on
-/// every snapshot without changing the semantic lens view, so comparing
-/// rendered titles would falsely trigger a refresh on every commit.
+/// snapshot's input identity. Wall-clock fields (snapshot age, refresh
+/// duration) are deliberately excluded — they change on every snapshot
+/// without changing the semantic lens view.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct LensViewIdentity {
     input_identity: Option<String>,
@@ -168,11 +166,10 @@ pub(super) fn code_lens_response(
     let Some(snapshot) = snapshot else {
         return Vec::new();
     };
-    let age = snapshot.refresh.age();
     let rendered: Vec<(CodeLens, Option<&SymbolId>)> = lens_findings(uri, snapshot)
         .map(|finding| {
             (
-                finding_to_code_lens(snapshot, finding, age, client_features),
+                finding_to_code_lens(snapshot, finding, client_features),
                 finding.probe.owner.as_ref(),
             )
         })
@@ -382,7 +379,6 @@ fn lens_navigation_command(
 fn finding_to_code_lens(
     snapshot: &AnalysisSnapshot,
     finding: &Finding,
-    age: Option<Duration>,
     client_features: &ClientFeatureProfile,
 ) -> CodeLens {
     let line = lens_line(snapshot, finding);
@@ -401,7 +397,7 @@ fn finding_to_code_lens(
             PARSE_FAILED_LENS_TITLE.to_string()
         }
     } else {
-        related_test_lens_title(finding, age)
+        related_test_lens_title(finding)
     };
     let navigation = lens_navigation_test(snapshot, finding).and_then(|test| {
         lens_navigation_command(snapshot, test, client_features).map(|route| (test, route))
@@ -450,22 +446,23 @@ fn finding_matches_uri(finding: &Finding, uri: &Uri, root: &Path) -> bool {
 ///
 /// - Preview tier (`language_status == Some(Preview)`): prefix `preview:`,
 ///   use softened phrasing — the count may be incomplete for preview adapters.
-/// - `NoStaticPath`: `ripr: no static test path found (PLAIN) · static, cached`
+/// - `NoStaticPath`: `ripr: no static test path found (PLAIN) · static`
 ///   regardless of file/name-token overlap in `related_tests` (count is not shown
 ///   as a positive related-test grip).
 /// - N > 0 + discriminating class (`Exposed`):
-///   `ripr: N related test(s) (exposed) · static, cached`
+///   `ripr: N related test(s) (exposed) · static`
 /// - N > 0 + non-discriminating class (anything except `Exposed`):
-///   `ripr: N related test(s), no static check of this change (PLAIN) · static, cached`
-/// - N == 0 (non-`NoStaticPath`): `ripr: no related tests found (PLAIN) · static, cached`
+///   `ripr: N related test(s), no static check of this change (PLAIN) · static`
+/// - N == 0 (non-`NoStaticPath`): `ripr: no related tests found (PLAIN) · static`
 ///   where `PLAIN` is the same plain vocabulary word (`exposed`, `weak`,
 ///   `unrevealed`, `no path`, `unknown`) the `ripr check` summary uses, not
 ///   the schema value (`as_str` stays in JSON / `human-full` / `explain`).
-/// - Appends `· as of Xs ago` when the snapshot age is known.
+/// - No snapshot age: the editor keeps a rendered title until it asks again, so
+///   "as of 0s ago" stayed on screen for minutes. The hover carries the age.
 ///
 /// Vocabulary enforcement: titles must not contain runtime mutation-testing
 /// terms (the gate bans those words in all tracked prose). // ripr-allow: static-language: doc describing the vocabulary constraint, not emitting the terms
-pub(super) fn related_test_lens_title(finding: &Finding, age: Option<Duration>) -> String {
+pub(super) fn related_test_lens_title(finding: &Finding) -> String {
     let is_preview = finding
         .language_status
         .as_ref()
@@ -481,38 +478,32 @@ pub(super) fn related_test_lens_title(finding: &Finding, age: Option<Duration>) 
         }
     };
 
-    let body = if is_preview {
+    if is_preview {
         // Preview tier: count may be incomplete; soften claim.
         if matches!(finding.class, ExposureClass::NoStaticPath) {
-            format!("preview: no static test path found ({class_label}) · static, cached")
+            format!("preview: no static test path found ({class_label}) · static")
         } else if count == 0 {
-            format!("preview: no related tests found ({class_label}) · static, cached")
+            format!("preview: no related tests found ({class_label}) · static")
         } else {
             // #14462: the leading `preview:` already marks the tier.
             format!(
-                "preview: {} ({class_label}) · static, cached",
+                "preview: {} ({class_label}) · static",
                 related_tests_phrase(count)
             )
         }
     } else if matches!(finding.class, ExposureClass::NoStaticPath) {
-        format!("ripr: no static test path found ({class_label}) · static, cached")
+        format!("ripr: no static test path found ({class_label}) · static")
     } else {
         match count {
-            0 => format!("ripr: no related tests found ({class_label}) · static, cached"),
-            n if finding.class == ExposureClass::Exposed => format!(
-                "ripr: {} (exposed) · static, cached",
-                related_tests_phrase(n)
-            ),
+            0 => format!("ripr: no related tests found ({class_label}) · static"),
+            n if finding.class == ExposureClass::Exposed => {
+                format!("ripr: {} (exposed) · static", related_tests_phrase(n))
+            }
             n => format!(
-                "ripr: {}, no static check of this change ({class_label}) · static, cached",
+                "ripr: {}, no static check of this change ({class_label}) · static",
                 related_tests_phrase(n)
             ),
         }
-    };
-
-    match age {
-        Some(d) => format!("{body} · as of {}s ago", d.as_secs()),
-        None => body,
     }
 }
 
