@@ -2510,9 +2510,10 @@ that body; a second guard or assertion after a guard's `return`; and a
 guard in a file that binds the value name `Err`.
 
 For a changed condition no return pin is needed (#21408): there a plain
-`assert!(owner(..) == v)`, or one over a `let` bound from that call, is
-graded as its `assert_eq!` twin, under the same macro admission. It then has
-to pair with a boundary input as the twin does. A guard keeps its grade.
+`assert!(owner(..) == v)` or its guard twin, also over a `let` bound from
+that call, is graded as `assert_eq!(owner(..), v)`, under the same macro
+admission and rule 5. It then has to pair with a boundary input as that
+assertion does.
 
 ### Literal `matches!` pins
 

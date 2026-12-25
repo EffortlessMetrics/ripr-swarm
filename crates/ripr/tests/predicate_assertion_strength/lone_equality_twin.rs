@@ -101,6 +101,21 @@ fn a_lone_equality_is_credited_like_its_assert_eq_twin() -> Result<(), String> {
     Ok(())
 }
 
+/// `if got != 3 { return Err(..) }` in a test that returns a `Result`.
+#[test]
+fn a_terminal_error_guard_is_credited_like_its_twin() -> Result<(), String> {
+    let guarded = |before: &str| {
+        format!(
+            "}}\n{before}\n#[test]\nfn price_guarded() -> Result<(), String> {{\n    let got = price(50);\n    if got != 3 {{\n        return Err(format!(\"got {{got}}\"));\n    }}\n    Ok(())\n}}\nfn end() {{"
+        )
+    };
+    assert_eq!(class_with("", &guarded(""))?, ExposureClass::Exposed);
+    // `Err` of the file is another function, so the guard may pass.
+    let shadow = "fn Err(_: String) -> Result<(), String> {\n    Ok(())\n}";
+    assert_ne!(class_with("", &guarded(shadow))?, ExposureClass::Exposed);
+    Ok(())
+}
+
 #[test]
 fn a_comparison_that_passes_on_both_versions_is_not_credited() -> Result<(), String> {
     for (before, body) in [
@@ -113,6 +128,8 @@ fn a_comparison_that_passes_on_both_versions_is_not_credited() -> Result<(), Str
         ("", "assert!(price(50) == 3 || price(49) == 3);"),
         // Another call holds the boundary value.
         ("", "let _ = price(50);\n    assert!(price(49) == 3);"),
+        // A comparison that leaves nothing to fail.
+        ("", "let _ = price(50) == 3;"),
         // The macro of that name checks nothing.
         (
             "macro_rules! assert {\n    ($($any:tt)*) => {};\n}",

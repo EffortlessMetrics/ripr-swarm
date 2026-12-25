@@ -22,6 +22,7 @@ fn a_lone_equality_is_graded_as_its_assert_eq_twin() -> Result<(), String> {
         "assert!(3 == price(50));",
         "assert!(price(50) == 3, \"price is {}\", 3);",
         "assert!(price(50) == Some(3));",
+        "if price(50) != 3 { return Err(\"other\".into()); }",
     ] {
         let before = read(text);
         assert_eq!(before.kind, OracleKind::RelationalCheck, "premise: {text}");

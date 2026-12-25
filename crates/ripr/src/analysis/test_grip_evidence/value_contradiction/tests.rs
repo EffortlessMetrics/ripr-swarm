@@ -871,9 +871,12 @@ fn integer_methods_fold_on_integer_receivers() {
 
 #[test]
 fn unsupported_methods_floats_and_overflow_stay_not_evaluable() {
-    // Only pow/min/max fold; any other method, a float literal and a
-    // `pow` that overflows the declared width fail the whole fold.
-    assert_eq!(fold_text("fn f(a: u32) -> u32 { a.abs() }", &[1]), None);
+    // A method that the fold does not know, a float literal and a `pow` that
+    // overflows the declared width fail the whole fold.
+    assert_eq!(
+        fold_text("fn f(a: u32) -> u32 { a.count_ones() }", &[1]),
+        None
+    );
     assert_eq!(fold_text("fn f(a: u32) -> u32 { a.pow(-1) }", &[1]), None);
     assert_eq!(fold_text("fn f(a: u32) -> u32 { a * 0.85 }", &[1]), None);
     assert_eq!(fold_text("fn f(a: u32) -> u8 { 3u8.pow(a) }", &[9]), None);

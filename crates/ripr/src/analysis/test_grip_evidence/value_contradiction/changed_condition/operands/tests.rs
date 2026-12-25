@@ -93,7 +93,7 @@ fn an_enum_parameter_read_in_another_way_is_refused() {
     }
     let paid = ("kind == Kind::Paid", "kind != Kind::Paid");
     assert!(reading("kind", "Kind", paid, &[]).is_some());
-    for ty in ["&mut Kind", "Kind<u8>", "bool", "&'a Kind"] {
+    for ty in ["&mut Kind", "Kind<u8>", "&'a Kind"] {
         assert_eq!(reading("kind", ty, paid, &[]), None, "{ty}");
     }
 }

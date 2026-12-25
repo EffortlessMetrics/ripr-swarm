@@ -131,6 +131,6 @@ fn shapes_the_fold_cannot_tie_to_the_owner_are_refused() {
 fn an_operand_reading_a_test_local_does_not_fold() {
     // `limit` is the test's own binding: the fold has no value for it.
     assert_eq!(folded("size(100).max(limit)", 1), None);
-    assert_eq!(folded("size(100).abs()", 1), None);
+    assert_eq!(folded("size(100).count_ones()", 1), None);
     assert_eq!(folded("size(100).to_string().len()", 1), None);
 }

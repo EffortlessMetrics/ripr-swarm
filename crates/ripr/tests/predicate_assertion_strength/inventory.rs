@@ -14,6 +14,7 @@ const ORIGINAL_CASES: &[&str] = &[
 const LATER_CASES: &[&str] = &[
     "lone_equality_twin::a_comparison_that_passes_on_both_versions_is_not_credited",
     "lone_equality_twin::a_lone_equality_is_credited_like_its_assert_eq_twin",
+    "lone_equality_twin::a_terminal_error_guard_is_credited_like_its_twin",
 ];
 
 fn native_cases(ignored_only: bool) -> Result<Vec<String>, Box<dyn std::error::Error>> {

@@ -4,6 +4,7 @@ tests = [
   "crates/ripr/src/analysis/classify/equality_twin/tests.rs::a_lone_equality_is_graded_as_its_assert_eq_twin",
   "crates/ripr/src/analysis/classify/equality_twin/tests.rs::another_condition_keeps_its_grade",
   "crates/ripr/tests/predicate_assertion_strength/lone_equality_twin.rs::a_lone_equality_is_credited_like_its_assert_eq_twin",
+  "crates/ripr/tests/predicate_assertion_strength/lone_equality_twin.rs::a_terminal_error_guard_is_credited_like_its_twin",
   "crates/ripr/tests/predicate_assertion_strength/lone_equality_twin.rs::a_comparison_that_passes_on_both_versions_is_not_credited",
 ]
 code = [
