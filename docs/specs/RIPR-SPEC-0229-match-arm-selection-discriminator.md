@@ -1122,9 +1122,10 @@ The function as it was before the whole diff must also be in the closed form
 and be known to return something else for that input. With two arms swapped,
 putting one line back drops an arm that was there all along. ripr reads that
 old function from the diff, so the line that names the function must be one the
-diff keeps, and the diff must not remove a `cfg` or `mod` line of the file.
-Otherwise the removed lines may be another function's, and an added function may
-have stood elsewhere. A function the diff adds or moves gives no answer.
+diff keeps, and the diff must not remove from its file a line that holds
+`cfg(..)`, `mod`, another `fn` of the same name, or `as` with that name.
+Otherwise the removed lines may be another function's, or the test may have
+called another function. A function the diff adds or moves gives no answer.
 
 Closed form. Outside it the value keeps its ordinary reading:
 
@@ -1155,8 +1156,10 @@ Closed form. Outside it the value keeps its ordinary reading:
   gives no answer.
 
 A glob import of a variant's name that a macro or an unindexed file declares is
-not seen. ripr assumes that the rest of the test passes: a test that fails with both
-versions for a reason not evaluated here can still be credited. So can a test of
-a line whose old text no longer builds. Number types are taken at their std meaning and
-with rustc's overflow lints on: a crate that redefines `u64`, or allows
-`overflowing_literals`, can read differently.
+not seen. ripr assumes that the rest of the test passes: a test that fails with
+both versions for a reason not evaluated here can still be credited. So can a
+test whose call reached another function before, when the diff changes that
+import in another file, and a test of a line whose old text no longer builds.
+Number types are taken at their std meaning and with rustc's overflow lints on:
+a crate that redefines `u64`, or allows `overflowing_literals`, can read
+differently.

@@ -184,7 +184,7 @@ fn std_names_are_rebound(index: &RustIndex) -> bool {
         let mut before = "";
         masked.split(';').any(imports_another_variant)
             || masked
-                .split(|character: char| !is_word(character))
+                .split(is_boundary)
                 // `r#Some` splits into `r` and `Some`.
                 .filter(|word| !word.is_empty() && *word != "r")
                 .any(|word| {
@@ -207,10 +207,9 @@ fn std_names_are_rebound(index: &RustIndex) -> bool {
 fn imports_another_variant(statement: &str) -> bool {
     statement.match_indices("use").any(|(at, keyword)| {
         let tree = &statement[at + keyword.len()..];
-        let mut words = tree
-            .split(|character: char| !is_word(character))
-            .filter(|word| !word.is_empty());
+        let mut words = tree.split(is_boundary).filter(|word| !word.is_empty());
         !statement[..at].ends_with(is_word)
+            && !tree.starts_with(is_word)
             && !tree.contains(['(', '=', '<'])
             && words
                 .clone()
@@ -238,18 +237,31 @@ fn is_word(character: char) -> bool {
     character.is_alphanumeric() || character == '_'
 }
 
+fn is_boundary(character: char) -> bool {
+    !is_word(character)
+}
+
 /// The owner's text before the whole diff, from its signature on. The line
 /// that names the function must be one the diff keeps: the old lines after it
 /// are then this function's, and the caller refuses text that is not one whole
 /// function. When the diff writes the signature too, the lines it removes here
 /// may be another function's, and this function may have stood elsewhere. A
-/// removed `cfg` or `mod` line may have made another function the one compiled
-/// or named.
+/// removed line that holds `cfg(..)`, `mod`, another `fn <owner>` or
+/// `as <owner>` may have made another function the one compiled or named.
 fn before_the_diff(owner: &FunctionSummary, changed: &ChangedFile) -> Option<String> {
     let renames_scope = changed.removed_lines.iter().any(|removed| {
-        mask_comments_and_strings(&removed.text)
-            .split(|character: char| !is_word(character))
-            .any(|word| matches!(word, "cfg" | "cfg_attr" | "cfg_if" | "mod"))
+        let text = mask_comments_and_strings(&removed.text);
+        let words: Vec<&str> = text
+            .split(is_boundary)
+            .filter(|word| !word.is_empty())
+            .collect();
+        words.contains(&"mod")
+            || words
+                .windows(2)
+                .any(|pair| matches!(pair, ["as" | "fn", name] if *name == owner.name))
+            || ["cfg(", "cfg_attr(", "cfg!", "cfg_if!", "cfg_select!"]
+                .iter()
+                .any(|gate| text.contains(gate))
     });
     let signature = format!("fn {}", owner.name);
     let named = owner.start_line
@@ -312,7 +324,7 @@ fn with_line_put_back(
     if counterpart.is_none()
         && (probe.after.is_none()
             || changed.removed_lines.iter().any(|removed| {
-                (owner.start_line..=owner.end_line + 1).contains(&removed.new_side_line)
+                (owner.start_line + 1..=owner.end_line).contains(&removed.new_side_line)
             }))
     {
         return None;

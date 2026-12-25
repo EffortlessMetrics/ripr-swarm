@@ -325,7 +325,8 @@ fn a_value_the_whole_old_function_returned_is_not_noticed() -> Result<(), String
 }
 
 /// The diff writes the function's signature, so the lines it removes there may
-/// be another function's, and the function may have stood elsewhere.
+/// be another function's, and the function may have stood elsewhere. So may a
+/// removed function of the same name.
 #[test]
 fn a_function_the_diff_adds_or_moves_is_not_read() -> Result<(), String> {
     let test = tests_module("assert_eq!(factor(\"m\"), Some(2));");
@@ -348,6 +349,18 @@ fn a_function_the_diff_adds_or_moves_is_not_read() -> Result<(), String> {
          _ => None,
      }
  }
+",
+        ),
+        (
+            "a function of the name removed below",
+            " pub fn factor(unit: &str) -> Option<u64> {
+     match unit {
++        \"m\" => Some(2),
+         _ => None,
+     }
+ }
+-*/
+-pub fn factor(unit: &str) -> Option<u64> { (unit == \"m\").then_some(2) }
 ",
         ),
         (
@@ -374,6 +387,33 @@ fn a_function_the_diff_adds_or_moves_is_not_read() -> Result<(), String> {
             "{name}: {classes:?}"
         );
     }
+    Ok(())
+}
+
+/// Lines removed beside the function are not the function's.
+#[test]
+fn a_removal_outside_the_function_does_not_hide_the_value() -> Result<(), String> {
+    let hunk = "-let_cfg_be!();
+-/// Another unit's factor.
+ pub fn factor(unit: &str) -> Option<u64> {
+     match unit {
++        \"m\" => Some(2),
+         _ => None,
+     }
+ }
+-const UNUSED: u8 = 1;
+";
+    let mut lib: String = hunk
+        .lines()
+        .filter(|line| !line.starts_with('-'))
+        .map(|line| format!("{}\n", &line[1..]))
+        .collect();
+    lib.push_str(&tests_module("assert_eq!(factor(\"m\"), Some(2));"));
+    let classes = classes_of(&lib, hunk)?;
+    assert!(
+        !classes.is_empty() && classes.iter().all(|class| *class == ExposureClass::Exposed),
+        "{classes:?}"
+    );
     Ok(())
 }
 
@@ -442,6 +482,11 @@ fn a_rebound_std_name_is_not_read() -> Result<(), String> {
         "import of another name beside std's",
         &ADDED,
         &nested("use {causes::None, std::fmt::Result}; mod causes { crate::declare!(None); }"),
+    )?;
+    assert_noticed(
+        "field whose name starts with `use`",
+        &ADDED,
+        &nested("fn conf() -> Conf { Conf { user: None } } struct Conf { user: Option<u8> }"),
     )?;
     assert_noticed("method", &ADDED, &nested("fn format() {}"))
 }
