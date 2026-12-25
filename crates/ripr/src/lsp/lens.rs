@@ -46,6 +46,8 @@ use tower_lsp_server::ls_types::{CodeLens, Command, Position, Range, Uri};
 pub(super) struct LensViewIdentity {
     input_identity: Option<String>,
     items: Vec<LensViewItem>,
+    /// The titles lead with the stale marker (#20781).
+    stale: bool,
 }
 
 impl LensViewIdentity {
@@ -55,6 +57,15 @@ impl LensViewIdentity {
         Self {
             input_identity: None,
             items: Vec::new(),
+            stale: false,
+        }
+    }
+
+    /// The same view, marked stale after a refresh that produced no result.
+    pub(super) fn into_stale(self) -> Self {
+        Self {
+            stale: true,
+            ..self
         }
     }
 }
@@ -152,6 +163,7 @@ pub(super) fn lens_view_identity(snapshot: &AnalysisSnapshot) -> LensViewIdentit
     LensViewIdentity {
         input_identity: snapshot.input_identity_id(),
         items,
+        stale: false,
     }
 }
 
