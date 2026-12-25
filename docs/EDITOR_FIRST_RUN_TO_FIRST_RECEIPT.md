@@ -94,16 +94,20 @@ Status is advisory. It does not decide policy or gate eligibility.
 
 ## 4. Inspect One Diagnostic
 
-Open the Problems panel and choose one RIPR diagnostic. Hover before acting.
-The hover should show:
+With default settings, a diagnostic's hover shows the evidence, related tests
+and missing check, and its code actions only copy context or refresh. For the
+repair, brief, verify and receipt actions, set `ripr.diagnosticProfile` to
+`full`, run `ripr: Refresh Full Analysis`, and use the added diagnostic (its
+message starts `Tests only loosely check this` for a weak boundary). Commit the
+source change on your branch before starting a repair.
 
-- language and stable/preview status;
-- static limits, if any;
-- gap state;
-- why the missing observation matters;
-- related test or repair target;
-- verify command;
-- receipt command;
+Open the Problems panel and choose one RIPR diagnostic. Hover before acting.
+On the `full` profile's added diagnostic, the hover shows:
+
+- how well tests check the changed behavior, and why;
+- the missing value or check and the related tests;
+- a suggested test shape;
+- the repair, verify and receipt commands;
 - limits and non-claims.
 
 For preview-language findings, read the static limit before the suggested
@@ -112,12 +116,29 @@ Rust-level confidence and it is not a runtime adequacy claim.
 
 For the first successful loop, prefer a Rust diagnostic with an actionable gap.
 
+The shortest loop for a Rust gap is then:
+
+1. Put the cursor on the line and run `ripr: Start or Continue Repair`. It runs
+   the repair's before phase and records the starting snapshot.
+2. Add the test (step 6) and run it yourself.
+3. Run `ripr: Start or Continue Repair` again. It runs the after phase, which
+   writes the verify result and receipt. It does not run your test.
+
+Steps 5, 7 and 8 describe the same loop with the copy actions. If you use
+those, first create `target/ripr/pilot` and `target/ripr/agent`. Before step 6,
+copy the after-snapshot, verify and receipt commands (the diagnostic can
+disappear once the test is saved), and run the after-snapshot command with the
+output file changed to `target/ripr/pilot/repo-exposure.json`.
+
 ## 5. Open The Test Or Copy The Packet
 
-Use one of the bounded editor actions:
+Use one of the bounded editor actions. The queue and first-PR commands are
+hidden from the Command Palette, so assign them keys in Keyboard Shortcuts.
 
 - `Copy Current Repair Packet` when the actionable-gap queue validates one top
-  repair with identity, repair route, verify command, and receipt command.
+  repair with identity, repair route, verify command, and receipt command. The
+  queue file, `actionable-gaps.json`, is written by the ripr repository's own
+  tooling, so it is normally absent elsewhere.
 - `Copy Repo Gap Map` when you need read-only orientation across actionable,
   report-only, static-limit-only, preview, receipt, and no-action states.
 - `Write targeted test: open best related test` when the path is workspace-local and same-language.
@@ -150,8 +171,12 @@ Save the file so the editor can refresh from the saved workspace.
 
 ## 7. Verify
 
-Run the copied verify command. The typical editor packet uses a saved before
-artifact and a new after snapshot, then writes:
+If you finish with `ripr: Start or Continue Repair` or `ripr continue`, skip
+steps 7 and 8. The copied commands need the before snapshot taken ahead of the
+test edit (see the end of step 4). After the edit, run the after-snapshot
+command as copied, then the copied verify command. Verify
+compares the two snapshots; it captures neither, and it rejects snapshots taken
+with different `--base` values. It then writes:
 
 ```text
 target/ripr/agent/agent-verify.json
@@ -221,6 +246,10 @@ instead of copying repair claims. The common public command is:
 ```bash
 ripr first-pr --root . --base origin/main --head HEAD
 ```
+
+It composes existing artifacts and runs no analysis. If it reports
+`State: missing artifact`, run the regeneration command it prints and rerun it;
+it may then name a further step.
 
 Inside this repository, the compatibility wrapper is:
 
