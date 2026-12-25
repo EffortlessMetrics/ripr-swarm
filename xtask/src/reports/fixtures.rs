@@ -2104,7 +2104,7 @@ fn compare_golden_with(
         matches: aliased
             || normalized_expected == normalized_actual
             || (allow_wording_migrations
-                && wording_migrations::matches_after_migration(
+                && undecided_preview_state::matches_after_migration(
                     surface,
                     &normalized_expected,
                     &normalized_actual,
