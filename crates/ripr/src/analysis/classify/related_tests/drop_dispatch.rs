@@ -154,7 +154,14 @@ pub(super) fn standard_drop_may_be_shadowed(
     index: &RustIndex,
 ) -> bool {
     let masked = mask_comments_and_strings(source);
-    let declared = masked.matches("fn drop").count();
+    // Only `drop` itself: `fn drop_releases_lock` shadows nothing (#10827).
+    let declared = masked
+        .match_indices("fn drop")
+        .filter(|(at, found)| {
+            let next = masked.as_bytes().get(at + found.len());
+            next.is_none_or(|&byte| !is_ident_byte(byte))
+        })
+        .count();
     let impl_methods = index
         .functions()
         .iter()
