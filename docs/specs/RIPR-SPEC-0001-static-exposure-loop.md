@@ -1100,6 +1100,38 @@ operand of `x > 1 || y` may be masked by `y`. The sink establishes
 propagation only. A test that passes only an original arm's literal still
 leaves infection short of `yes`.
 
+Entered inserted guard with a constant bound (#20535): a pure insertion
+whose line is `if <parameter> <op> <CONSTANT>` (in a diff, and every such
+line of a whole-tree check) can take the inserted-guard reading (#12414),
+which needs the constant's integer value from the owner's file to say
+whether a test input enters the guard. When that reading finds a related
+test input that enters the guard, it names no missing input, and the
+constant bound had no reading of its own. Infection is then `weak` ("Related
+tests pass `<parameter>` the values [...], and none is the changed boundary
+<CONSTANT> [<value>]") only when all of these hold for every related test:
+
+- the test calls nothing but the owner (a name followed by `(` or a
+  turbofish, other than the test's own declaration) and uses no macro but
+  `assert!`, `assert_eq!` and `assert_ne!`;
+- every mention of the owner in it is a direct call that passes the guarded
+  parameter an integer literal of its type, or a name the test binds once to
+  one and uses nowhere else;
+- none of those values is the constant's value.
+
+Otherwise this rule does not apply and the earlier reading stands, which is
+`unknown` when no other rule speaks: a constant with no single readable
+value (another file, two declarations), or a related test that calls a
+helper, a wrapper macro or a constructor, or passes a test constant, a
+fixture or a computed argument. Only the guarded parameter's argument is
+compared, so the constant's value passed as another parameter does not count
+as a boundary input. Two limits are shared with the literal spelling and are
+not changed here: a test that is not a related test of the owner (one that
+reaches it only through a helper, a wrapper macro, a function value or a
+property-test macro) is not read at all, and when the inserted-guard reading
+meets a related test it cannot read before one that enters the guard, it
+leaves the guard to the boundary reading above, which may name the equality
+input as missing.
+
 Guarded boundary rule (#13037): a changed comparison joined by top-level
 `&&` to guards that are each a bare owner parameter or its negation
 (`order_cents >= FREE_OVER_CENTS && !express`) compares the parameter with
@@ -1225,6 +1257,12 @@ Output determinism (#14230):
 - `crates/ripr/tests/output_determinism.rs::typescript_check_output_is_byte_identical_across_runs_workers_and_write_order`
 
 Fixture coverage:
+
+- `crates/ripr/tests/whole_tree_constant_boundary.rs` (entered inserted
+  guard with a constant bound: weak and baselined like the literal; an input
+  on the value is not weak; an unreadable constant and a boundary input in a
+  form ripr does not read stay unknown; only the guarded parameter is
+  compared; the diff route names the same gap)
 
 - `crates/ripr/tests/guarded_boundary_13037.rs` (guarded boundary rule: a
   guard-holding boundary pin is exposed; guard-missing rows, no boundary
