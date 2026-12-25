@@ -150,3 +150,70 @@ fn merging_at_or_below_cap_keeps_every_row_and_carried_drops() {
     fresh.merge_from(&merged);
     assert_eq!(fresh, merged);
 }
+
+/// Verbose output stays silent for a run that did no cache work, so each kind
+/// of work must count alone.
+#[test]
+fn every_kind_of_cache_work_is_work() {
+    let idle = FileFactCacheStats::zero_work;
+    let kinds = [
+        ("hit", FileFactCacheStats { hits: 1, ..idle() }),
+        (
+            "miss",
+            FileFactCacheStats {
+                misses: 1,
+                ..idle()
+            },
+        ),
+        (
+            "corrupt entry",
+            FileFactCacheStats {
+                corrupt_ignored: 1,
+                ..idle()
+            },
+        ),
+        (
+            "store",
+            FileFactCacheStats {
+                stores: 1,
+                ..idle()
+            },
+        ),
+    ];
+    for (kind, stats) in kinds {
+        assert!(stats.did_work(), "{kind}");
+    }
+}
+
+#[test]
+fn the_store_failure_message_names_rows_and_drops_only_when_there_are_any() {
+    let row = FileFactStoreFailure {
+        path: PathBuf::from("src/a.rs"),
+        stage: "write",
+        error: String::from("disk full"),
+    };
+    let message = |failures: Vec<FileFactStoreFailure>, dropped: usize| {
+        FileFactCacheStats {
+            store_errors: 3,
+            store_failures: failures,
+            store_failures_dropped: dropped,
+            ..FileFactCacheStats::zero_work()
+        }
+        .store_failure_diagnostic()
+    };
+    assert_eq!(
+        message(Vec::new(), 0).as_deref(),
+        Some("file fact cache store failed 3 time(s)")
+    );
+    assert_eq!(
+        message(vec![row.clone()], 0).as_deref(),
+        Some("file fact cache store failed 3 time(s): src/a.rs at write stage: disk full")
+    );
+    assert_eq!(
+        message(vec![row], 2).as_deref(),
+        Some(
+            "file fact cache store failed 3 time(s): src/a.rs at write stage: disk full \
+             (2 additional failure(s) not shown)"
+        )
+    );
+}
