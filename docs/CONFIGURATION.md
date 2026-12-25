@@ -682,14 +682,7 @@ use:
 ripr config validate --root .
 ```
 
-This looks for `ripr.toml` in the start directory and then its ancestors, as
-analysis does, but it may start somewhere else. Without `--root`, `check`,
-`doctor` and `config show` first move from a subdirectory to the enclosing
-workspace or package; `config validate` stays in the current directory. From a
-subdirectory it can therefore read a closer `ripr.toml` that those commands
-ignore, resolve the file's relative paths against the subdirectory, and miss a
-broken default suppressions manifest. Pass `--root <workspace>` to validate what
-analysis will use. A valid file prints
+This uses the same ancestor-aware loader as analysis. A valid file prints
 `✓ ripr.toml valid (<path>)`, naming the discovered file so an ancestor's
 config cannot silently stand in for a missing local one; a malformed or
 policy-invalid file returns its path-qualified validation error. A missing
@@ -740,12 +733,12 @@ file today is legitimate.
 
 `ripr config show [--root PATH] [--json]` prints what is in effect: the root,
 the config file (or built-in defaults), enabled and detected languages,
-`analysis.mode`, `analysis.include_unchanged_tests`, the oracle strengths,
-finding and seam severities, `lsp.seam_diagnostics`, `lsp.diagnostic_profile`,
-`reports.max_related_tests`, the suppressions path and any load warnings. It
-does not list `analysis.base_ref`, `analysis.production_like_targets`,
-`analysis.test_harnesses`, the `[languages.*]` tables, `[typescript]`, `[perl]`,
-`[profiles]` or `[[overrides]]`. An invalid config exits 2.
+`analysis.mode`, `analysis.include_unchanged_tests`, `analysis.base_ref`, the
+oracle strengths, finding and seam severities, `lsp.seam_diagnostics`,
+`lsp.diagnostic_profile`, `reports.max_related_tests`, the suppressions path,
+`[typescript]` and any load warnings. When the file sets them, it also lists
+`analysis.production_like_targets`, `analysis.test_harnesses`, the
+`[languages.*]` tables, `[perl]`, `[profiles.bun_ub]` and `[[overrides]]`. An invalid config exits 2.
 
 ### `ripr lsp`
 
@@ -1727,12 +1720,11 @@ otherwise the Perl language run is reported as unavailable while other enabled
 languages continue. The accepted managed producer values are
 `perl-ripr-facts`, `perllsp`, and `perl-lsp`.
 
-Setting `producer` runs the exporter even when `languages.enabled` does not
-list `perl`: on `ripr check`, `explain`, `context` and `diff` diff runs, on
-`ripr repair`, `continue` and `agent card`, and on analysis refreshes of the
-language server and the MCP server. If the exporter is missing or fails, a
-`check` run is then `partial_with_limitations`. Remove `producer` unless you
-want Perl analysis.
+An explicit `[languages] enabled` list that leaves `perl` out switches managed
+mode off (#20507): the exporter is not run, the result carries no Perl
+limitation, and `ripr check`, `ripr doctor` and `ripr config validate` warn
+that `[perl] producer` has no effect. Without an explicit list the `producer`
+key is itself the opt-in. `--perl-facts` is not affected.
 
 | Key | Type | Default | Effect |
 | --- | --- | --- | --- |
