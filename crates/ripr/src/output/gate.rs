@@ -1,3 +1,4 @@
+mod baseline_match;
 mod causal;
 mod exception_policy;
 mod input;
@@ -9,9 +10,8 @@ mod structured_acknowledgements;
 use super::gap_decision_ledger::{self, GapRecord};
 use super::review_comments::SUMMARY_REASON_NO_SAFE_PLACEMENT;
 use crate::domain::DeltaAttribution;
+use baseline_match::{BaselineIndex, BaselineMatch, match_baseline};
 use causal::CausalDeltaAuthority;
-#[cfg(test)]
-use input::baseline_index_from_value;
 use model::*;
 pub(crate) use model::{GateEvaluateInput, GateMode};
 pub(crate) use presentation::{
@@ -405,9 +405,11 @@ pub(crate) fn build_gate_decision_report(
     let legacy_acknowledgement_label = acknowledgement_label(&policy, &labels);
     let mut acknowledgement_match_counters = structured_acknowledgements::MatchCounters::default();
     let structured_loaded = structured_acknowledgements.is_some();
+    let baseline_matches = match_baseline(&candidates, &baseline);
     let mut decisions = candidates
         .iter()
-        .map(|candidate| {
+        .zip(&baseline_matches)
+        .map(|(candidate, baseline_match)| {
             gate_decision(
                 candidate,
                 &policy,
@@ -420,7 +422,7 @@ pub(crate) fn build_gate_decision_report(
                 &gate_root,
                 &recommendation_calibration,
                 &mutation_calibration,
-                &baseline,
+                baseline_match,
                 (causal_delta.as_ref(), causal_projection.as_ref()),
             )
         })
@@ -815,6 +817,7 @@ fn candidate_from_guidance_item(source: &str, item: &Value, suppressed: bool) ->
         gap_id: withheld_gap_id,
         gap_kind: None,
         canonical_gap_id: route_facts.canonical_gap_id.clone(),
+        check_gap_id: check_gap_id_from_card(item),
         seam_id: route_facts.seam_id.clone(),
         gap_state: route_facts.gap_state.clone(),
         static_class: route_facts.classification.clone(),
@@ -847,6 +850,17 @@ fn candidate_from_guidance_item(source: &str, item: &Value, suppressed: bool) ->
         gap_ledger_gate_reason: None,
         gap_ledger_safe_gate_predicate: false,
     }
+}
+
+/// A review card carries the seam it was built from, which is what the id
+/// `ripr check` prints is minted from.
+fn check_gap_id_from_card(item: &Value) -> Option<String> {
+    crate::analysis::canonical_gap::check_gap_id_for_seam(
+        item.pointer("/seam/file")?.as_str()?,
+        item.get("owner")?.as_str()?,
+        item.get("kind")?.as_str()?,
+        item.pointer("/seam/expression")?.as_str()?,
+    )
 }
 
 fn candidate_from_gap_record(record: &GapRecord) -> GateCandidate {
@@ -890,6 +904,7 @@ fn candidate_from_gap_record(record: &GapRecord) -> GateCandidate {
         gap_id,
         gap_kind: non_empty_string(&record.kind),
         canonical_gap_id: route_facts.canonical_gap_id.clone(),
+        check_gap_id: None,
         seam_id: route_facts.seam_id.clone(),
         gap_state: route_facts.gap_state.clone(),
         static_class: route_facts.classification.clone(),
@@ -938,7 +953,7 @@ fn gate_decision(
     gate_root: &str,
     recommendation_calibration: &CalibrationIndex,
     mutation_calibration: &CalibrationIndex,
-    baseline: &BaselineIndex,
+    baseline_match: &BaselineMatch,
     causal_inputs: (
         Option<&CausalDeltaAuthority>,
         Option<&crate::app::causal_projection::CausalDeltaArtifact>,
@@ -949,39 +964,15 @@ fn gate_decision(
         calibration_for_candidate(candidate, recommendation_calibration);
     let mutation_calibration = calibration_for_candidate(candidate, mutation_calibration);
     let eligible = candidate_is_policy_eligible(candidate);
-    let identity_candidates = baseline_identity_candidates(candidate);
-    let baseline_identity = identity_candidates.first().cloned();
-    let fallback_identity = baseline_fallback_identity(candidate);
-    let canonical_hit = identity_candidates
-        .iter()
-        .filter(|identity| fallback_identity.as_ref() != Some(*identity))
-        .any(|identity| baseline.identities.contains(identity));
-    // One divergence rule shared with `ripr baseline diff` (issue #1964): a
-    // fallback join through a canonical-bearing baseline entry is stale
-    // evidence when both canonical ids exist and differ.
-    let fallback_hit = fallback_identity.as_ref().is_some_and(|identity| {
-        baseline.identities.contains(identity)
-            || baseline
-                .fallback_canonical
-                .get(identity)
-                .is_some_and(|ids| {
-                    ids.iter().any(|baseline_canonical| {
-                        super::baseline_delta::canonical_identity_divergence(
-                            Some(baseline_canonical),
-                            candidate.canonical_gap_id.as_deref(),
-                        )
-                        .is_none()
-                    })
-                })
-    });
-    let is_baseline_new = !canonical_hit && !fallback_hit;
+    let baseline_identity = baseline_identity(candidate);
+    let is_baseline_new = baseline_match.is_new();
     // DISCLOSE-FIRST (issue #1934, RIPR-SPEC-0014 § Baseline Comparison): a
     // fallback-only match still suppresses blocking during the legacy
     // compatibility window, but it can no longer stay silent — the decision
     // carries `baseline_match_kind` and the report emits a warning (see
     // build_gate_decision_report). Flipping fallback-only matches to
     // `is_baseline_new = true` is the deferred deprecation question.
-    let baseline_match_kind = (!canonical_hit && fallback_hit)
+    let baseline_match_kind = (*baseline_match == BaselineMatch::LegacyFallback)
         .then(|| BASELINE_MATCH_KIND_LEGACY_PATH_LINE_CLASS.to_string());
     let causal_attribution = causal_delta
         .map(|authority| authority.attribution_for(candidate.canonical_gap_id.as_deref()));
@@ -1095,7 +1086,7 @@ fn gate_decision(
             mode: policy.mode,
             decision: &decision,
             eligible,
-            is_baseline_new,
+            baseline_match,
             recommendation_calibration: &recommendation_calibration,
             mutation_calibration: &mutation_calibration,
             acknowledgement_label: acknowledgement_label.as_deref(),
@@ -1123,6 +1114,7 @@ fn gate_decision(
         gap_id: candidate.gap_id.clone(),
         gap_kind: candidate.gap_kind.clone(),
         canonical_gap_id: candidate.canonical_gap_id.clone(),
+        check_gap_id: candidate.check_gap_id.clone(),
         seam_id: candidate.seam_id.clone(),
         gap_state: candidate.gap_state.clone(),
         source_id: candidate.source_id.clone(),
@@ -1243,32 +1235,16 @@ fn has_concrete_guidance(candidate: &GateCandidate) -> bool {
         || candidate.recommended_test.is_some()
 }
 
+/// The identity a decision reports: the canonical domain identity when there is
+/// one, then the legacy selectors.
 fn baseline_identity(candidate: &GateCandidate) -> Option<String> {
-    baseline_identity_candidates(candidate).into_iter().next()
-}
-
-/// Candidate identities are ordered from the canonical domain identity through
-/// legacy selectors. New output prefers the first value, while baseline
-/// comparison accepts any historical selector so adding canonical identity to
-/// a review card does not reclassify existing reviewed debt as new.
-fn baseline_identity_candidates(candidate: &GateCandidate) -> Vec<String> {
-    let mut identities = Vec::new();
-    let fallback = baseline_fallback_identity(candidate);
-    for identity in [
-        candidate.canonical_gap_id.clone(),
-        candidate.gap_id.clone(),
-        candidate.seam_id.clone(),
-        (!candidate.source_id.is_empty()).then(|| candidate.source_id.clone()),
-        fallback,
-    ]
-    .into_iter()
-    .flatten()
-    {
-        if !identities.contains(&identity) {
-            identities.push(identity);
-        }
-    }
-    identities
+    candidate
+        .canonical_gap_id
+        .clone()
+        .or_else(|| candidate.gap_id.clone())
+        .or_else(|| candidate.seam_id.clone())
+        .or_else(|| (!candidate.source_id.is_empty()).then(|| candidate.source_id.clone()))
+        .or_else(|| baseline_fallback_identity(candidate))
 }
 
 /// The legacy `path:line:static_class` baseline selector — the least stable
@@ -1479,15 +1455,21 @@ fn gate_reason(
         "blocking"
             if candidate.source == "gap_decision_ledger"
                 && context.mode == GateMode::BaselineCheck
-                && context.is_baseline_new =>
+                && context.baseline_match.is_new() =>
         {
             format!(
-                "new repairable {} gap blocks under baseline-check from gap decision ledger",
-                candidate.gap_kind.as_deref().unwrap_or("Rust")
+                "new repairable {} gap blocks under baseline-check from gap decision ledger{}",
+                candidate.gap_kind.as_deref().unwrap_or("Rust"),
+                context.baseline_match.reason_suffix().unwrap_or_default()
             )
         }
-        "blocking" if context.mode == GateMode::BaselineCheck && context.is_baseline_new => {
-            "new policy-eligible gap blocks under baseline-check".to_string()
+        "blocking"
+            if context.mode == GateMode::BaselineCheck && context.baseline_match.is_new() =>
+        {
+            format!(
+                "new policy-eligible gap blocks under baseline-check{}",
+                context.baseline_match.reason_suffix().unwrap_or_default()
+            )
         }
         "blocking" if candidate.source == "gap_decision_ledger" => {
             let base = format!(
@@ -1510,7 +1492,7 @@ fn gate_reason(
         _ if context.mode == GateMode::VisibleOnly => {
             "visible-only mode records evidence without blocking".to_string()
         }
-        _ if !context.is_baseline_new => {
+        _ if !context.baseline_match.is_new() => {
             "candidate identity is already present in the explicit baseline".to_string()
         }
         _ if context.recommendation_calibration.available

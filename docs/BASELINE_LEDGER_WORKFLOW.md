@@ -139,9 +139,10 @@ error. Findings removed by a `--suppression-policy` on the producing `ripr check
 are not in the artifact, so they are not baselined. It baselines only the gap classes
 `weakly_exposed`, `reachable_unrevealed` and `no_static_path`; `exposed` and
 `*_unknown` findings are counted under `skipped.other` and never written.
-Entries use the finding's `canonical_gap_id`, the identity `baseline-check`
-joins on; a finding without one is refused rather than baselined by
-path and line. A whole-repository `ripr check` can be slow on a large
+Entries use the finding's `canonical_gap_id`. For a Rust gap that is the readable
+`gap:rust:...` id, which gate decisions repeat as `check_gap_id`, so
+`baseline-check`, `baseline diff` and `baseline update` join on it. A finding
+without one is refused rather than baselined by path and line. A whole-repository `ripr check` can be slow on a large
 repository (see `--timeout`), and it does not carry the producing analyzer
 version, so the command warns that later diffs cannot disclose analyzer-version
 discontinuity. The result is a normal unreviewed `gate_baseline`; review it with
@@ -206,6 +207,11 @@ ripr baseline diff \
 
 The delta report is advisory. It explains movement; it does not decide whether
 CI passes or fails. `ripr gate evaluate` remains the pass/fail authority.
+
+An entry covers the one gap it was reviewed for. If a later pull request changes
+the reviewed condition so that a different value is missing, or adds a second
+gap with the same missing value, `baseline-check` reports it as new and the
+reason says why the entry does not cover it.
 
 Read the buckets this way:
 

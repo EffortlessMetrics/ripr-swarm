@@ -265,6 +265,9 @@ struct BaselineRecord {
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct CurrentDecision {
     identity: Identity,
+    /// The id `ripr check` prints for the same gap. An entry written by
+    /// `ripr baseline create --from-check` names the gap by it (#20363).
+    check_gap_id: Option<String>,
     path: Option<String>,
     line: Option<u64>,
     static_class: Option<String>,
@@ -408,8 +411,37 @@ pub(crate) fn build_baseline_delta_report(input: BaselineDeltaInput) -> Baseline
         push_missing_input_items(&baseline, &current, &mut items);
     } else {
         let indexes = build_current_indexes(&current.decisions);
+        let entries_per_gap = entries_per_canonical_gap(
+            baseline
+                .entries
+                .iter()
+                .map(|record| record.identity.canonical_gap_id.as_deref()),
+        );
         for baseline_record in &baseline.entries {
-            match match_current_decision(&baseline_record.identity, &indexes) {
+            let matched = match baseline_record
+                .identity
+                .canonical_gap_id
+                .as_deref()
+                .and_then(|id| {
+                    covered_shared_gap(
+                        id,
+                        baseline_record
+                            .identity
+                            .seam_id
+                            .as_deref()
+                            .and_then(|seam| indexes.seam_id.get(seam).map(Vec::as_slice)),
+                        &indexes.canonical_gap_id,
+                        &entries_per_gap,
+                        &matched_current,
+                    )
+                }) {
+                Some(index) => MatchResult::Match {
+                    index,
+                    matched_by: "canonical_gap_id".to_string(),
+                },
+                None => match_current_decision(&baseline_record.identity, &indexes),
+            };
+            match matched {
                 MatchResult::Match { index, matched_by } if matched_current.contains(&index) => {
                     let item = stale_item(
                         baseline_record,
@@ -459,6 +491,22 @@ pub(crate) fn build_baseline_delta_report(input: BaselineDeltaInput) -> Baseline
                             ),
                             baseline_record.identity.fallback.clone(),
                             current_decision.identity.canonical_gap_id.clone(),
+                        ));
+                    } else if matched_by != "canonical_gap_id"
+                        && let Some(divergence) =
+                            canonical_divergence(baseline_record, current_decision)
+                    {
+                        // The seam id is minted from a byte offset, so an
+                        // edited predicate can keep it (#20364).
+                        warnings.push(format!(
+                            "baseline entry {} matched current evidence by {matched_by} but canonical identity diverged ({divergence}); treated as stale, not historical",
+                            baseline_record.identity.sort_key()
+                        ));
+                        items.push(stale_item(
+                            baseline_record,
+                            format!(
+                                "Reviewed baseline identity matched current evidence by {matched_by}, but the canonical gap id diverged ({divergence}); refresh the baseline identity instead of treating the current gap as historical."
+                            ),
                         ));
                     } else if matched_by == "fallback"
                         && let Some(roots) =
@@ -551,23 +599,34 @@ pub(crate) fn build_baseline_delta_report(input: BaselineDeltaInput) -> Baseline
                     // a boundary), so the entry keeps the stale-bucket
                     // semantics of the existing fallback-divergence refusal
                     // and carries both sides' builds.
-                    match analyzer_version_discontinuity(
+                    //
+                    // A baseline that records no build (every `--from-check`
+                    // baseline) cannot show that anything changed, so an
+                    // entry outside the analyzed scope is reported as that.
+                    let unevaluated = absence_not_evaluated_reason(
+                        &absence_scope,
+                        baseline_record.path.as_deref(),
+                    );
+                    let discontinuity = analyzer_version_discontinuity(
                         baseline.subject_analyzer_version.as_deref(),
                         current.subject_analyzer_version.as_deref(),
-                    ) {
+                    )
+                    .filter(|versions| versions.baseline.is_some() || unevaluated.is_none());
+                    match discontinuity {
                         Some(discontinuity) => {
                             warnings.push(format!(
-                                "baseline entry {} is absent from current evidence but the producing analyzer build changed (baseline `{}` -> current `{}`); treated as stale identity discontinuity, not resolved debt",
+                                "baseline entry {} is absent from current evidence but {} (baseline `{}` -> current `{}`); treated as stale identity discontinuity, not resolved debt",
                                 baseline_record.identity.sort_key(),
+                                build_comparison_clause(
+                                    discontinuity.baseline.as_deref(),
+                                    discontinuity.current.as_deref(),
+                                ),
                                 disclosed_version(discontinuity.baseline.as_deref()),
                                 disclosed_version(discontinuity.current.as_deref()),
                             ));
                             items.push(identity_discontinuity_item(baseline_record, discontinuity));
                         }
-                        None => match absence_not_evaluated_reason(
-                            &absence_scope,
-                            baseline_record.path.as_deref(),
-                        ) {
+                        None => match unevaluated {
                             // ISSUE #9301 F2: absence outside the analyzed
                             // scope is not evidence of resolution.
                             Some(reason) => {
@@ -1181,6 +1240,7 @@ fn current_decision_from_value(value: &Value) -> Option<CurrentDecision> {
 
     Some(CurrentDecision {
         identity,
+        check_gap_id: check_gap_id_from_value(value),
         path,
         line,
         static_class,
@@ -1225,6 +1285,13 @@ fn build_current_indexes(decisions: &[CurrentDecision]) -> CurrentIndexes {
             decision.identity.canonical_gap_id.as_ref(),
             index,
         );
+        if decision.check_gap_id != decision.identity.canonical_gap_id {
+            push_index(
+                &mut indexes.canonical_gap_id,
+                decision.check_gap_id.as_ref(),
+                index,
+            );
+        }
         push_index(
             &mut indexes.seam_id,
             decision.identity.seam_id.as_ref(),
@@ -1294,8 +1361,44 @@ fn match_current_decision(identity: &Identity, indexes: &CurrentIndexes) -> Matc
     first_ambiguity.unwrap_or(MatchResult::None)
 }
 
-/// The `old-canonical -> new-canonical` pair when a fallback join hides a
-/// canonical identity change (issue #1964). `None` unless both sides carry a
+/// How many baseline entries carry each canonical gap id.
+pub(super) fn entries_per_canonical_gap<'a>(
+    ids: impl Iterator<Item = Option<&'a str>>,
+) -> BTreeMap<&'a str, usize> {
+    let mut counts = BTreeMap::new();
+    for id in ids.flatten() {
+        *counts.entry(id).or_insert(0) += 1;
+    }
+    counts
+}
+
+/// The current decision a baseline entry covers when several gaps share its
+/// canonical id and the baseline has an entry for each of them, as the gate
+/// reads it (#20365). A shared id is otherwise ambiguous and needs a seam id.
+/// The entry's own seam is preferred, then the first one no entry took.
+pub(super) fn covered_shared_gap(
+    canonical_gap_id: &str,
+    seam: Option<&[usize]>,
+    current: &BTreeMap<String, Vec<usize>>,
+    entries_per_gap: &BTreeMap<&str, usize>,
+    taken: &BTreeSet<usize>,
+) -> Option<usize> {
+    let sharing = current.get(canonical_gap_id)?;
+    let entries = entries_per_gap.get(canonical_gap_id).copied()?;
+    if sharing.len() < 2 || sharing.len() > entries {
+        return None;
+    }
+    let free = |index: &&usize| !taken.contains(index);
+    seam.unwrap_or_default()
+        .iter()
+        .filter(|index| sharing.contains(index))
+        .find(free)
+        .or_else(|| sharing.iter().find(free))
+        .copied()
+}
+
+/// The `old-canonical -> new-canonical` pair when another selector joins two
+/// different canonical identities (issues #1964, #20364). `None` unless both sides carry a
 /// canonical gap id and they differ.
 fn canonical_divergence(baseline: &BaselineRecord, current: &CurrentDecision) -> Option<String> {
     canonical_identity_divergence(
@@ -1304,8 +1407,9 @@ fn canonical_divergence(baseline: &BaselineRecord, current: &CurrentDecision) ->
     )
 }
 
-/// The single owner of the fallback-join divergence rule, shared by the delta
-/// and by the gate's baseline comparison so they cannot disagree (issue #1964).
+/// The single owner of the divergence rule for non-canonical joins, shared by
+/// the delta and by the gate's baseline comparison so they cannot disagree
+/// (issue #1964).
 pub(super) fn canonical_identity_divergence(
     baseline: Option<&str>,
     current: Option<&str>,
@@ -1357,6 +1461,19 @@ fn analyzer_version_discontinuity(
     }
 }
 
+/// What the two recorded builds establish. A side that records none does not
+/// show that the build changed (#20363).
+pub(super) fn build_comparison_clause(
+    baseline: Option<&str>,
+    current: Option<&str>,
+) -> &'static str {
+    if baseline.is_some() && current.is_some() {
+        "the producing analyzer build changed"
+    } else {
+        "the producing analyzer builds cannot be compared"
+    }
+}
+
 fn disclosed_version(version: Option<&str>) -> String {
     version.map_or_else(|| "none recorded".to_string(), ToOwned::to_owned)
 }
@@ -1371,7 +1488,11 @@ fn identity_discontinuity_item(
     let mut item = stale_item(
         baseline,
         format!(
-            "Reviewed baseline identity is absent from current gate-decision evidence, but the producing analyzer build changed (baseline `{}` -> current `{}`); the identity may have been invalidated by the upgrade rather than the debt resolved. Re-create the baseline with the current build (`ripr baseline create --from <current gate-decision> --force`) or verify the gap is genuinely fixed before treating it as resolved.",
+            "Reviewed baseline identity is absent from current gate-decision evidence, but {} (baseline `{}` -> current `{}`); the identity may have been invalidated by the upgrade rather than the debt resolved. Re-create the baseline with the current build (`ripr baseline create --from <current gate-decision> --force`) or verify the gap is genuinely fixed before treating it as resolved.",
+            build_comparison_clause(
+                discontinuity.baseline.as_deref(),
+                discontinuity.current.as_deref(),
+            ),
             disclosed_version(discontinuity.baseline.as_deref()),
             disclosed_version(discontinuity.current.as_deref()),
         ),
@@ -2476,6 +2597,11 @@ fn item_headline(item: &DeltaItem) -> String {
         (Some(path), None, None) => path.to_string(),
         _ => item.identity.sort_key(),
     }
+}
+
+/// The current side's `check_gap_id` (#20363).
+pub(super) fn check_gap_id_from_value(value: &Value) -> Option<String> {
+    string_field(value.get("check_gap_id"))
 }
 
 pub(super) fn canonical_gap_id_from_value(value: &Value) -> Option<String> {

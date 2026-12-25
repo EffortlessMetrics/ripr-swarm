@@ -242,6 +242,31 @@ Canonical gap identity is semantic evidence identity, not a new policy mode.
 When present it lets reviewed baseline debt survive line movement and ordinary
 refactors without making generated workflows blocking by default.
 
+Rules 2-4 name where a gap is, not what it is. A seam id is minted from the
+file, owner, kind and byte offset, so an edit to the condition at that offset
+keeps the seam id while the missing value changes. When the baseline entry and
+the candidate both carry a canonical gap id and the ids differ, no other rule
+may join them: the candidate is new, and its reason names both ids (issue
+#20364). The rules still join when either side carries no canonical gap id.
+
+One baseline entry covers one gap. Two conditions in one owner can miss the
+same value and share a canonical gap id. When more current gaps carry an id than
+the baseline has entries for it (issue #20365):
+
+- an entry covers the gap with the same seam id first;
+- a remaining entry covers a gap on unchanged code before a gap on a changed
+  line, and a suppressed gap last;
+- when more gaps of one of those kinds remain than entries, none of them is
+  covered, because the baseline cannot say which one was reviewed. Each is new,
+  and its reason states how many gaps share the id and how many entries exist.
+
+`ripr check` names a Rust gap with a readable `gap:rust:...` id, and
+`ripr baseline create --from-check` records that id. The evaluator derives the
+same id from a guidance card's seam file, owner, kind and expression, records it
+as `check_gap_id`, and treats it as a second spelling of the canonical gap id
+for these rules (issue #20363). `ripr baseline diff` and `ripr baseline update`
+apply the same divergence, one-entry-one-gap and `check_gap_id` rules.
+
 Rule 5 is the legacy fallback selector. It is the least stable identity: a
 stale entry left behind by a source edit, or a genuinely different gap that
 shares the anchor, collides with it. A baseline match that succeeds only via
