@@ -18,6 +18,13 @@ after the edit.
 The finding is `weakly_exposed`, as for a test that checks only the class
 (#20586).
 
+The expected static class per finding (machine-checked against
+`expected/check.json` by `check-fixture-contracts`, #12928):
+
+```expected-classes
+probe:checks.py:python_preview:v1-6c659f1f -> weakly_exposed
+```
+
 ## Must Not
 
 - Read `exposed` from a comparison of the changed message with itself.
