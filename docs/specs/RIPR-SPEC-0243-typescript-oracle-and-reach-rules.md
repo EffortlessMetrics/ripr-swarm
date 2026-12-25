@@ -2008,6 +2008,13 @@ Candidates come from the first non-empty tier:
    owner module, with no shadow (including an enclosing describe-level or
    test-callback binding), mock or comment/string-only mention; it reads at
    most `weakly_exposed`.
+   Amended 2026-12-25 (#20701): for a value built by a call that receives
+   functions, the import may also reach the owner module through the
+   re-export index, unless the test mocks a module on the chain. A plain
+   constant used through a barrel keeps `no_static_path` and the advice to
+   assert it.
+   A `defineComponent({...})` owner is never advised to add an owner call or
+   an assertion on the constant; the advice is to mount the component.
 
    A named exported class can also be the terminal importer (#18519). Calling
    its public static method reaches a named value import that the implementation

@@ -12537,6 +12537,11 @@ fn classify_resolved_owner_once(
                     "Only heuristic TypeScript test links were found for the component `{}`; verify the suggested test location or render `<{} .../>` in a Jest/Vitest test with an exact-value assertion on the rendered output.",
                     owner.name, owner.name
                 )
+            } else if owner.constructor_callback {
+                format!(
+                    "Only heuristic TypeScript test links were found for `{}`: a related test uses the value, but ripr does not follow what the test builds from it. The changed code may run only then (a component when it is mounted, a schema when it parses), so check by hand whether an assertion there observes it.",
+                    owner.name
+                )
             } else {
                 format!(
                     "Only heuristic TypeScript test links were found for `{}`; verify the suggested test location or add a direct Jest/Vitest owner call with an exact-value assertion.",
@@ -13888,6 +13893,12 @@ fn classify_resolved_owner_once(
         }
         _ if !has_oracle_eligible_relation && owner.owner_kind == OwnerKind::Component => {
             "TypeScript preview advisory: related-test proximity is heuristic only; render the component in a test with an input at the changed boundary before treating this as an actionable repair target.".to_string()
+        }
+        _ if !has_oracle_eligible_relation && owner.constructor_callback => {
+            format!(
+                "TypeScript preview advisory: related-test proximity is heuristic only; check that a test builds a value from `{}` and exercises it (mount a component, parse a value with a schema) with an input that reaches the changed line, and asserts the exact result.",
+                owner.name
+            )
         }
         _ if !has_oracle_eligible_relation => {
             "TypeScript preview advisory: related-test proximity is heuristic only; add a direct owner call before treating this as an actionable repair target.".to_string()
@@ -18902,7 +18913,7 @@ pub(crate) fn no_static_path_recommendation(owner: &TypeScriptOwner) -> String {
         }
         OwnerKind::ModuleFunction if owner.constructor_callback => {
             format!(
-                "TypeScript preview advisory: the changed code may run only when a value built from `{}` is used, not at module load; if so, call it through a test that builds a value from `{}` and exercises it (for a schema, parse a value), then assert the result. Keep the finding advisory until a test reaches it.",
+                "TypeScript preview advisory: the changed code may run only when a value built from `{}` is used, not at module load; if so, call it through a test that builds a value from `{}` and exercises it (for a schema, parse a value; for a component, mount it), then assert the result. Keep the finding advisory until a test reaches it.",
                 owner.name, owner.name
             )
         }

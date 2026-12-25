@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript: a change inside a Vue `defineComponent({...})` no longer advises "add a direct owner call" or `expect(IMPORTED_CONST).toBe(...)`, neither of which can reach `setup`; it asks to mount the component and assert the output. Such a component, or another value built by a call that receives functions, now relates when a test uses it through a re-export barrel, instead of reading `no_static_path` (#20701).
