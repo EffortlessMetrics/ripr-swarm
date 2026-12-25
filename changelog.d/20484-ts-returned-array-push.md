@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript: a changed `push` / `unshift` into the array a function returns now reads `exposed` when an exact assertion on a literal-argument call is shown, by evaluating both versions, to pass on only one of them, instead of `weakly_exposed` with a missing "call effect" check. Length-only and partial assertions, inputs that never reach the push and owners outside the bounded evaluator keep their reading (#20484).

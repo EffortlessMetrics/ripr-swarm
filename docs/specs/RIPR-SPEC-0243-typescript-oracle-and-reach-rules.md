@@ -4386,6 +4386,44 @@ the masker.
     the relation readers do not reparse the body. A callback passed by
     reference is not read.
 
+### Push into the returned array (#20484)
+
+A changed `<name>.push(..)` or `<name>.unshift(..)` statement is a call
+effect, so the effect-family observation guard reads an assertion on the
+owner's return value as observing something else. When `<name>` is the array
+the owner returns, that assertion does observe it. The adapter does not infer
+this from the shape alone: it evaluates the old and the new owner body on the
+literal arguments of the asserted call, and confirms the observation only when
+the assertion's literal expected value equals exactly one of the two results.
+
+Required, all together:
+
+- the owner is a free function or a `const` arrow with plain identifier
+  parameters, not `async` and not a generator;
+- the diff replaces one line, the changed statement is a `push` / `unshift`
+  on a top-level `const` array literal, and the body's last statement returns
+  that name;
+- a strong `toEqual`, `toStrictEqual`, `deepStrictEqual` or (for a primitive
+  result) `toBe` assertion reads a call of the owner imported from its module,
+  directly or through a local the test body names only in its declaration and
+  that assertion;
+- every argument and the expected value are literals (ASCII strings, numbers,
+  booleans, `null`, arrays of these);
+- both bodies evaluate completely in the bounded evaluator: locals, `if`,
+  `for...of` over an array, `continue`, `break`, `return`, `push` / `unshift`,
+  the owner's own recursive call and a short list of string and array methods.
+
+Anything else grants nothing: a free name, another call, a callback, a thrown
+or `undefined` value, a spent step or allocation budget, a `.not` /
+`.resolves` / `.rejects` chain or a redefined matcher in the test body, a test
+file that replaces a modeled method, and an owner module that names
+`prototype` / `__proto__` or assigns the owner's name. A changed push that no
+asserted input reaches, a length-only or partial assertion and an edit that
+leaves the returned value alone therefore keep their earlier reading. The
+rule reads only this effect; it does not change the recursive-owner boundary
+guard. Not read: methods of a class, `forEach` and other callbacks, object
+or field results, and module-level constants.
+
 ### Loop-count witness among module siblings (#18313)
 
 The bounded node:test retry-loop count witness reads the exact retry owner
@@ -4853,6 +4891,9 @@ keys); do not take the next number.
 
 ## Test Mapping
 
+- #20484 (push into the returned array):
+  `crates/ripr/tests/typescript_returned_array_push.rs`, fixture
+  `typescript_returned_array_push_unentered`.
 - #17497 (changed join separator): for a synchronous function returning only
   `words.join("-")` or `words.join(joiner ?? "-")` on a `string[]` or
   `readonly string[]` parameter, an edit to the separator
@@ -5983,6 +6024,10 @@ keys); do not take the next number.
   production `check` output.
 
 ## Implementation Mapping
+
+- #20484: `returned_array_effect.rs` owns the bounded evaluator and the
+  credited assertions; `classifier.rs` confirms only those in the
+  effect-family observation guard.
 
 - #10157: `call_removal_guard.rs` owns parsed receiver/order witnesses;
   `classifier.rs` admits only its additional call-deletion credit.
