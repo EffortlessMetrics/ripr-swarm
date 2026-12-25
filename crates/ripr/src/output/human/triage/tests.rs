@@ -1434,16 +1434,10 @@ fn start_here_prefers_exposed_production_over_unknown_test_file() {
     assert!(out.contains("src/lib.rs"), "{out}");
 }
 
-const TOP_GAP_POINTER: &str =
-    "  Safe next action: follow the Next step below; this is static advisory evidence only";
 const TOP_GAP_NO_POINTER: &str = "  Safe next action: look at the reason and related test below before changing a test; this is static advisory evidence only";
 
-/// #14173: a selected gap whose digest prints a `Next step` gets an action
-/// line that points at it; the old internal phrase is gone.
-#[test]
-fn top_gap_action_points_at_the_next_step_the_digest_prints() {
-    let mut gap = finding_at("finding:gap", "src/lib.rs", ExposureClass::WeaklyExposed);
-    gap.recommended_next_step = Some("Add an exact assertion for the changed value".to_string());
+/// Render `Start here` for one selected gap finding.
+fn render_top_gap(gap: Finding) -> String {
     let output = test_output(vec![gap]);
     let triage = select_human_triage(&output, &RiprConfig::default());
     assert_eq!(triage.state, HumanTriageState::TopGap);
@@ -1456,42 +1450,49 @@ fn top_gap_action_points_at_the_next_step_the_digest_prints() {
         None,
         CheckDiffProvenance::CommittedHistory,
     );
-    assert!(digest_prints_next_step(&out), "{out}");
-    assert_eq!(
-        out.lines()
-            .find(|line| line.starts_with("  Safe next action: ")),
-        Some(TOP_GAP_POINTER),
-        "{out}"
-    );
+    out
+}
+
+/// #20589: a selected gap's `Next step` is the action line. It sits directly
+/// under `State:`, above `File:`, it is printed once, and no line points at
+/// an instruction further down.
+#[test]
+fn top_gap_next_step_is_the_action_line_and_is_printed_once() {
+    const STEP: &str = "  Next step: Add an exact assertion for the changed value";
+    let mut gap = finding_at("finding:gap", "src/lib.rs", ExposureClass::WeaklyExposed);
+    gap.recommended_next_step = Some("Add an exact assertion for the changed value".to_string());
+    let out = render_top_gap(gap);
+    let lines: Vec<&str> = out.lines().collect();
+    let state = lines.iter().position(|line| line.starts_with("  State: "));
+    let step = lines.iter().position(|line| *line == STEP);
+    let file = lines.iter().position(|line| line.starts_with("  File: "));
+    assert!(state.is_some() && file.is_some(), "{out}");
+    assert_eq!(step, state.map(|index| index + 1), "{out}");
+    assert!(step < file, "{out}");
+    assert_eq!(out.matches("Next step").count(), 1, "{out}");
+    assert!(!out.contains("Safe next action"), "{out}");
     assert!(!out.contains("non-exposed"), "{out}");
 }
 
-/// #14173 negative control: the pointer wording is chosen from the
-/// rendered digest, so a digest with no `Next step` line never gets it,
-/// and either prefix form of the line counts.
+/// #14173, #20589 negative control: a gap whose digest prints no `Next step`
+/// keeps the action line that names the lines to read, and gains no
+/// `Next step` line.
 #[test]
-fn top_gap_action_never_points_at_an_absent_next_step() {
+fn top_gap_without_a_next_step_keeps_the_look_at_action_line() {
+    let mut gap = finding_at("finding:gap", "src/lib.rs", ExposureClass::WeaklyExposed);
+    gap.recommended_next_step = None;
+    let out = render_top_gap(gap);
+    assert!(!out.contains("Next step"), "{out}");
     assert_eq!(
-        top_gap_safe_action_line(false).trim_end_matches('\n'),
+        out.lines()
+            .find(|line| line.starts_with("  Safe next action: ")),
+        Some(TOP_GAP_NO_POINTER),
+        "{out}"
+    );
+    assert_eq!(
+        top_gap_action::NO_NEXT_STEP_LINE.trim_end_matches('\n'),
         TOP_GAP_NO_POINTER
     );
-    assert_eq!(
-        top_gap_safe_action_line(true).trim_end_matches('\n'),
-        TOP_GAP_POINTER
-    );
-    assert!(!digest_prints_next_step(
-        "  File: ./src/lib.rs:2\n  Related test: tests/a.rs:4 t\n  Evidence: reach yes\n"
-    ));
-    // A `Next step` mention inside another line is not the line itself.
-    assert!(!digest_prints_next_step(
-        "  no repair start offered: follow the Next step above\n"
-    ));
-    assert!(digest_prints_next_step(
-        "  File: ./src/lib.rs:2\n  Next step: Add an exact assertion\n"
-    ));
-    assert!(digest_prints_next_step(
-        "  Next step — Static limit: inspect the helper\n"
-    ));
 }
 
 /// #14080: a complete-with-findings outcome for `finding_count` findings.

@@ -26,6 +26,7 @@ use std::collections::BTreeSet;
 
 mod hidden_row;
 mod removal_action;
+mod top_gap_action;
 
 /// A changed Python predicate that holds several relational comparisons, as
 /// the boundary analysis names it in the Missing check (`The changed predicate
@@ -440,27 +441,6 @@ fn no_diff_finding_safe_action_line(triage: &HumanTriage<'_>, all_noticed: bool)
     )
 }
 
-/// True when a rendered finding digest carries a `Next step` line (either
-/// prefix form the digest uses).
-fn digest_prints_next_step(digest: &str) -> bool {
-    digest
-        .lines()
-        .any(|line| line.starts_with("  Next step: ") || line.starts_with("  Next step — "))
-}
-
-/// The `Safe next action` line for a selected test gap (#14173). The digest
-/// below already states the concrete instruction as `Next step`, so the line
-/// points there instead of repeating the State line in internal words. When
-/// the digest prints no `Next step`, it names the digest lines a reader can
-/// act from (the `Why` reason and the related test). The static advisory boundary stays on both.
-fn top_gap_safe_action_line(digest_has_next_step: bool) -> &'static str {
-    if digest_has_next_step {
-        "  Safe next action: follow the Next step below; this is static advisory evidence only\n"
-    } else {
-        "  Safe next action: look at the reason and related test below before changing a test; this is static advisory evidence only\n"
-    }
-}
-
 /// #18008: the leading `Start here` line for a run whose limitation is
 /// `unresolved_conflict_markers` while Git has a merge, rebase or cherry-pick
 /// in progress at the analysis root. It reuses the operation text the doctor
@@ -563,9 +543,9 @@ pub(crate) fn render_human_triage(
     // disagree about which command is recommended.
     let recommend_start = check_case == NextActionCheckCase::PreviewAdvisory
         && recommends_gap_repair_start(triage.selected, drill_in);
-    // #14173: the digest is rendered once, before the action line, so that
-    // line can point at the `Next step` only when the digest prints one.
-    let digest = triage
+    // #14173, #20589: the digest is rendered once, before the action line,
+    // so a selected gap's `Next step` can take the action line's place.
+    let mut digest = triage
         .selected
         .map(|finding| render_finding_digest_with_config(finding, config, &output.root));
     match check_case {
@@ -576,9 +556,15 @@ pub(crate) fn render_human_triage(
                 "  Safe next action: write a first Rust test for `{owner}`\n"
             ));
         }
-        NextActionCheckCase::TopGap => out.push_str(top_gap_safe_action_line(
-            digest.as_deref().is_some_and(digest_prints_next_step),
-        )),
+        NextActionCheckCase::TopGap => {
+            match digest
+                .as_mut()
+                .and_then(top_gap_action::take_next_step_line)
+            {
+                Some(next_step) => out.push_str(&next_step),
+                None => out.push_str(top_gap_action::NO_NEXT_STEP_LINE),
+            }
+        }
         NextActionCheckCase::CandidateFilterHidAll => {
             // #4320: findings exist but the #3281 candidate filter hid
             // every one — the run is not a policy suppression. Claiming
