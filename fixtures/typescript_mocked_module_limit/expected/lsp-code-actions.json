@@ -10,7 +10,7 @@
         }
       ],
       "command": "ripr.copyContext",
-      "title": "Inspect finding: copy context packet"
+      "title": "Inspect finding: copy details as JSON"
     },
     {
       "arguments": [],

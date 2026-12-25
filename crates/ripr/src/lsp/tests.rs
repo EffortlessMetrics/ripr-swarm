@@ -3128,7 +3128,7 @@ fn discriminator_witness_stays_aligned_across_lsp_surfaces() -> Result<(), Strin
         let CodeActionOrCommand::CodeAction(action) = action else {
             return None;
         };
-        if action.title != "Inspect finding: copy context packet" {
+        if action.title != "Inspect finding: copy details as JSON" {
             return None;
         }
         action
@@ -4432,7 +4432,7 @@ fn code_action_response_keeps_current_commands() -> Result<(), String> {
         titles_kinds_and_commands,
         vec![
             (
-                "Inspect finding: copy context packet",
+                "Inspect finding: copy details as JSON",
                 "quickfix.ripr.inspect",
                 "Inspect finding: copy context",
                 COPY_CONTEXT_COMMAND,
@@ -9883,7 +9883,7 @@ fn seam_code_actions_keep_legacy_finding_context_when_both_diagnostics_are_prese
             "Review result: copy receipt command",
             "Write targeted test: copy suggested assertion",
             "Write targeted test: open best related test",
-            "Inspect finding: copy context packet",
+            "Inspect finding: copy details as JSON",
             "Refresh Analysis - Saved Workspace Check",
         ]
     );
@@ -9944,7 +9944,7 @@ fn snapshot_without_spot_inventory_lists_an_inert_start_naming_the_blocker() -> 
     assert_disabled_action_invariants(start)?;
     assert!(
         literals.iter().any(
-            |action| action.title == "Inspect finding: copy context packet"
+            |action| action.title == "Inspect finding: copy details as JSON"
                 && action.command.is_some()
         ),
         "the context packet stays enabled: {literals:?}"
@@ -11142,6 +11142,41 @@ fn diagnostic_for_finding_attaches_related_test_information() -> Result<(), Stri
     assert_eq!(
         related[0].message,
         "Fix site: related test `discount_boundary_is_exact` has strong exact value oracle: assert_eq!(total, expected)"
+    );
+    Ok(())
+}
+
+/// The test to fix is one row: listing it again as an examined test showed the
+/// same location twice, once as strong and once as unconfirmed.
+#[test]
+fn related_information_lists_the_fix_site_once_with_its_miss_reason() -> Result<(), String> {
+    let mut finding = sample_finding();
+    let test = |name: &str, line| RelatedTest {
+        name: name.to_string(),
+        file: PathBuf::from("tests/pricing.rs"),
+        line,
+        oracle: Some("assert_eq!(total, expected)".to_string()),
+        oracle_kind: OracleKind::ExactValue,
+        oracle_strength: OracleStrength::Strong,
+        relation_reason: None,
+        relation_confidence: None,
+        miss: Some(crate::domain::RelatedTestMiss::AssertionNotObserving),
+        miss_support: None,
+        role: crate::domain::RelatedTestRole::Contributing,
+    };
+    finding.related_tests = vec![test("selected", 12), test("other", 30)];
+    let messages = diagnostic_for_finding(Path::new("/workspace"), &finding)
+        .related_information
+        .ok_or("expected related diagnostic information")?
+        .into_iter()
+        .map(|row| row.message)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        messages,
+        [
+            "Fix site: related test `selected` has strong exact value oracle: assert_eq!(total, expected); misses: asserts, but not on the changed value",
+            "Related test `other` misses: asserts, but not on the changed value",
+        ]
     );
     Ok(())
 }
@@ -19516,6 +19551,25 @@ fn javascript_preview_diagnostic_strips_the_typescript_producer_prefix() {
     );
 }
 
+/// A Problems row ends after about 80 characters. The check the step asks for
+/// must be inside them, not after the generic action.
+#[test]
+fn preview_diagnostic_leads_with_the_missing_check() {
+    let mut finding = sample_finding();
+    finding.language = Some(LanguageId::TypeScript);
+    finding.language_status = Some(LanguageStatus::Preview);
+    finding.recommended_next_step = Some(
+        "TypeScript preview advisory: add or strengthen a focused assertion for the missing check `newOptions.storage == storage`; no actionable repair packet is emitted yet.".to_string(),
+    );
+    let message = diagnostic_for_finding(Path::new("/workspace"), &finding).message;
+    assert!(
+        message.starts_with(
+            "TypeScript preview (advisory): missing check `newOptions.storage == storage`: add or strengthen a focused assertion; no actionable repair packet"
+        ),
+        "{message}"
+    );
+}
+
 #[test]
 fn preview_finding_diagnostic_preserves_language_metadata() -> Result<(), String> {
     let mut finding = sample_finding();
@@ -20128,7 +20182,10 @@ fn preview_finding_code_actions_stay_bounded_to_context_and_refresh() -> Result<
             .map(|(title, command, _)| (title.as_str(), command.as_str()))
             .collect::<Vec<_>>(),
         vec![
-            ("Inspect finding: copy context packet", COPY_CONTEXT_COMMAND),
+            (
+                "Inspect finding: copy details as JSON",
+                COPY_CONTEXT_COMMAND
+            ),
             ("Refresh Analysis - Saved Workspace Check", REFRESH_COMMAND),
         ],
         "preview findings must not expose seam repair, related-test, verify, or receipt actions without validated seam/gap evidence"
@@ -20163,7 +20220,10 @@ fn typescript_preview_code_action_copies_actionability_without_repair_packet() -
             .map(|(title, command, _)| (title.as_str(), command.as_str()))
             .collect::<Vec<_>>(),
         vec![
-            ("Inspect finding: copy context packet", COPY_CONTEXT_COMMAND),
+            (
+                "Inspect finding: copy details as JSON",
+                COPY_CONTEXT_COMMAND
+            ),
             ("Refresh Analysis - Saved Workspace Check", REFRESH_COMMAND),
         ],
         "incomplete TypeScript preview actionability must not expose repair-packet, verify, receipt, or edit actions"
@@ -26899,7 +26959,7 @@ async fn hover_without_evidence_routes_an_unanalyzed_file_to_refresh() -> Result
         other => return Err(format!("expected a markdown hover, got {other:?}")),
     };
     if !text.contains("is not on disk")
-        || !text.contains("save it, then refresh (`ripr.refresh`)")
+        || !text.contains("save it, then run `ripr: Refresh Full Analysis` (`ripr.refresh`)")
         || text.contains("save the file to refresh")
         || text.contains("in this session")
     {
@@ -30240,7 +30300,7 @@ fn framed_push_client_pending_marker_names_the_failure_after_a_failed_first_anal
             // #21109: the bounded detail can lose its remedy, so the marker
             // names the step that works in this repository.
             || !failed_message.contains("`ripr.baseRef`")
-            || !failed_message.contains("Then save a file or run `ripr.refresh`")
+            || !failed_message.contains("Then save a file or run `ripr: Refresh Full Analysis` (`ripr.refresh`)")
             || failed_message.contains("has not analyzed this workspace yet")
         {
             return Err(format!(

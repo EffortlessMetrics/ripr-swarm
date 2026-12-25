@@ -34,7 +34,6 @@ import type { RiprStatusKind, RiprStatusState, FirstUsefulActionStatus } from '.
 import { RiprStatusBarController } from './statusBar';
 import { repairUnavailableMessage } from './repairUnavailableMessage';
 import {
-  REPAIR_COCKPIT_DETAILS_HEADER,
   missingRepairQueueLeadLine,
   noSnapshotWorkspaceStatusLine,
   repairCockpitLeadsStatus,
@@ -3407,8 +3406,8 @@ function statusTooltip(
   const lines = [status.summary];
   // #17414: the cockpit leads only when it carries something the user must
   // see (a saved queue, a fail-closed reason, or a setup blocker). On a normal
-  // first run with no saved gap report it moves to a labelled details section
-  // at the end, and one plain line takes its place here.
+  // first run with no saved gap report one plain line takes its place: every
+  // cockpit field would only repeat that there is no report (#21100).
   const cockpitLines = context ? repairFirstStatusLines(status, firstAction, context) : [];
   const queue = context?.setupStatus.actionableQueue;
   const cockpitLeads = context !== undefined && queue !== undefined
@@ -3449,9 +3448,6 @@ function statusTooltip(
     const firstPrLines = firstPrPacketStatusLines(status, context);
     if (firstPrLines.length > 0) {
       lines.push('', ...firstPrLines);
-    }
-    if (!cockpitLeads) {
-      lines.push('', REPAIR_COCKPIT_DETAILS_HEADER, ...cockpitLines.slice(1));
     }
   }
   return lines.join('\n');
@@ -3783,27 +3779,24 @@ function repairFirstStatusLines(
   context: RiprStatusContext
 ): string[] {
   const queue = context.setupStatus.actionableQueue;
-  const lines = ['Editor repair cockpit:'];
-  lines.push(`Workspace actionable state: ${workspaceActionableState(queue)}`);
-  lines.push(`Current-file actionable state: ${currentFileActionableState(queue, context.activeDocumentRelativePath)}`);
+  const lines = ['Repair:'];
+  lines.push(`Saved gap report: ${workspaceActionableState(queue)}`);
+  lines.push(`This file: ${currentFileActionableState(queue, context.activeDocumentRelativePath)}`);
   if (queue.state === 'topActionableGap') {
-    lines.push(`Top repair item: ${queue.topRepair ?? 'not_available'}`);
+    lines.push(`Repair first: ${queue.topRepair ?? 'not reported'}`);
     const identity = queue.canonicalGapId ?? queue.seamId ?? queue.findingId;
     if (identity) {
       lines.push(`Top repair gap: ${identity}`);
     }
-    lines.push(`Related test or target: ${queue.relatedTest ?? queue.sourceFile ?? 'not_available'}`);
-    lines.push(`Verify command: ${queue.verifyCommand ?? 'not_available'}`);
+    lines.push(`Related test or target: ${queue.relatedTest ?? queue.sourceFile ?? 'not reported'}`);
+    lines.push(`Verify command: ${queue.verifyCommand ?? 'not reported'}`);
     lines.push(`Receipt state: ${receiptStateForRepairFirst(context.setupStatus.receipt, firstAction, queue)}`);
     lines.push('Next safe command: run ripr: Start or Continue Repair.');
   } else {
-    lines.push('Top repair item: not_available');
-    lines.push('Related test or target: not_available');
-    lines.push('Verify command: not_available');
     lines.push(`Receipt state: ${receiptStateForRepairFirst(context.setupStatus.receipt, firstAction, queue)}`);
     lines.push(`Next safe command: ${repairFirstFailClosedCommand(status, queue, context)}`);
   }
-  lines.push('Boundary: advisory static projection only; no source edits, generated tests, provider calls, mutation execution, gate decision, or merge approval.');
+  lines.push('This is advice from reading the code. ripr edits no files and runs no tests here, and this approves nothing.');
   return lines;
 }
 

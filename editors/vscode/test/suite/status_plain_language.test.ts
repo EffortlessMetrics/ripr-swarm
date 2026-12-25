@@ -1,6 +1,5 @@
 import * as assert from 'assert';
 import {
-  REPAIR_COCKPIT_DETAILS_HEADER,
   missingRepairQueueLeadLine,
   noSnapshotWorkspaceStatusLine,
   repairCockpitLeadsStatus,
@@ -12,7 +11,7 @@ import {
 const REFRESH = 'ripr: Refresh Full Analysis';
 
 suite('Show Status plain-language lead (#17414)', () => {
-  test('a missing gap report without a setup blocker moves the cockpit to details', () => {
+  test('a missing gap report without a setup blocker leaves the repair block out', () => {
     assert.strictEqual(repairCockpitLeadsStatus('missing', false), false);
     assert.strictEqual(repairCockpitLeadsStatus('noWorkspace', false), false);
   });
@@ -61,7 +60,6 @@ suite('Show Status plain-language lead (#17414)', () => {
     );
     assert.ok(!line.includes('fail_closed'));
     assert.ok(!line.includes('not_available'));
-    assert.ok(REPAIR_COCKPIT_DETAILS_HEADER.startsWith('Details'));
   });
 });
 

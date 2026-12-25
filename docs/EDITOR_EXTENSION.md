@@ -424,7 +424,7 @@ has a matching analysis snapshot, it returns a JSON context packet directly.
 If the LSP command is unavailable or returns no result, the extension falls
 back to shelling out to the `ripr` CLI (`ripr context --at <selector> --json`).
 
-The code action `Inspect finding: copy context packet` includes `finding_id` and
+The code action `Inspect finding: copy details as JSON` includes `finding_id` and
 `probe_id` from the diagnostic data so the server can resolve the finding
 without re-running workspace analysis.
 

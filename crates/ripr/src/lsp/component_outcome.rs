@@ -342,7 +342,10 @@ pub(super) fn bounded_message(message: &str) -> String {
         .split_whitespace()
         .map(redact_absolute_path_token)
         .collect::<Vec<_>>()
-        .join(" ");
+        .join(" ")
+        // A root field whose whole value was redacted tells the reader
+        // nothing; the CLI keeps it because it prints the path (#21100).
+        .replace(" Root: `<path>`", "");
     if path_safe.chars().count() <= CLIENT_VISIBLE_MESSAGE_CHAR_BOUND {
         return path_safe;
     }

@@ -88,6 +88,10 @@ shows through its diagnostics and commands, are in the
   enabled preview-language file, or `ripr: Refresh Full Analysis`
   ([#18817](https://github.com/EffortlessMetrics/ripr-swarm/issues/18817)).
 
+- `ripr: Show Status` states the saved gap report in words, and leaves the
+  repair block out when there is no report
+  ([#21100](https://github.com/EffortlessMetrics/ripr-swarm/issues/21100)).
+
 - The status bar no longer stays on `ripr: unsaved changes` after an edit is
   undone or reverted. It reads `ripr: nothing to check` when the branch changes
   no file ripr reads, and a full refresh that hides findings under the

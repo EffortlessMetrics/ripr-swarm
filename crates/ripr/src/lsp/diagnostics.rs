@@ -1152,11 +1152,11 @@ pub(super) fn quarantine_withdrawal_diagnostic(reason: DocumentStalenessReason) 
         ),
         DocumentStalenessReason::NoAnalyzedSavedContent => (
             "save_then_refresh",
-            "Save the file if it is new, then refresh (`ripr.refresh`) so ripr can restore them.",
+            "Save the file if it is new, then run `ripr: Refresh Full Analysis` (`ripr.refresh`) so ripr can restore them.",
         ),
         DocumentStalenessReason::SavedContentNotYetAnalyzed => (
             "await_analysis_or_refresh",
-            "They return when ripr analyzes the saved file; run `ripr.refresh` if they do not.",
+            "They return when ripr analyzes the saved file; run `ripr: Refresh Full Analysis` (`ripr.refresh`) if they do not.",
         ),
         DocumentStalenessReason::OutsideAnalyzedRoot => (
             "open_repository_in_own_session",
@@ -1265,12 +1265,16 @@ impl AnalysisPendingRecovery {
 
     fn route_text(&self) -> String {
         let route = match self {
-            Self::SaveOrRefresh => "Save a file or run `ripr.refresh` to start analysis.",
+            Self::SaveOrRefresh => {
+                "Save a file or run `ripr: Refresh Full Analysis` (`ripr.refresh`) to start analysis."
+            }
             Self::AnalysisRunning => "Results replace this marker when it finishes.",
             Self::FixConfiguration => {
-                "Fix the workspace configuration and reload it; analysis cannot start until the configuration is valid."
+                "Fix the workspace configuration, usually `ripr.toml`, and save it; `ripr doctor` names the error. Analysis is paused until the configuration is valid."
             }
-            Self::RootBlocked("refresh") => "Run `ripr.refresh` to analyze the workspace.",
+            Self::RootBlocked("refresh") => {
+                "Run `ripr: Refresh Full Analysis` (`ripr.refresh`) to analyze the workspace."
+            }
             Self::RootBlocked(_) => {
                 "Select a single workspace root and restart the language server."
             }
@@ -1287,10 +1291,10 @@ impl AnalysisPendingRecovery {
                 // server knows works here replaces "that cause" (#21109).
                 return match next_step {
                     Some(step) => format!(
-                        "The last analysis attempt failed: {detail}{separator}{step} Then save a file or run `ripr.refresh` to analyze again."
+                        "The last analysis attempt failed: {detail}{separator}{step} Then save a file or run `ripr: Refresh Full Analysis` (`ripr.refresh`) to analyze again."
                     ),
                     None => format!(
-                        "The last analysis attempt failed: {detail}{separator}Fix that cause, then save a file or run `ripr.refresh` to analyze again."
+                        "The last analysis attempt failed: {detail}{separator}Fix that cause, then save a file or run `ripr: Refresh Full Analysis` (`ripr.refresh`) to analyze again."
                     ),
                 };
             }
@@ -5036,13 +5040,24 @@ fn related_information_for_finding(
     let mut related = fix_site_related_information(root, finding)
         .into_iter()
         .collect::<Vec<_>>();
-    related.extend(examined_test_related_information(root, finding));
+    let mut examined = examined_test_related_information(root, finding);
+    // The test to fix is usually also the first one examined. One row says
+    // both: which test to open, and why it does not notice the change.
+    if let Some(site) = related.first_mut()
+        && let Some(index) = examined
+            .iter()
+            .position(|(row, _)| row.location == site.location)
+    {
+        let (_, reason) = examined.remove(index);
+        site.message = format!("{}; {reason}", site.message);
+    }
+    related.extend(examined.into_iter().map(|(row, _)| row));
     nonempty_related_information(related)
 }
 
 /// Editor rows for the first examined tests that miss the change (#5344), so
 /// a click opens the test the finding is about and the message says why it
-/// does not catch the change.
+/// does not catch the change. Each row comes with that reason on its own.
 const MAX_EXAMINED_TEST_ROWS: usize = 3;
 
 /// Cap matches the seam hover related-test list (`hover.rs` `.take(5)`).
@@ -5051,7 +5066,7 @@ const MAX_SEAM_RELATED_TEST_ROWS: usize = 5;
 fn examined_test_related_information(
     root: &Path,
     finding: &Finding,
-) -> Vec<DiagnosticRelatedInformation> {
+) -> Vec<(DiagnosticRelatedInformation, String)> {
     let mut seen = Vec::new();
     finding
         .related_tests
@@ -5071,16 +5086,17 @@ fn examined_test_related_information(
                 test,
                 &finding.probe.family,
             )?;
+            let reason = format!(
+                "{}: {why}",
+                crate::output::related_test_miss::related_test_miss_label(test)
+            );
             related_information_row(
                 root,
                 &test.file,
                 test.line,
-                format!(
-                    "Related test `{}` {}: {why}",
-                    test.name,
-                    crate::output::related_test_miss::related_test_miss_label(test)
-                ),
+                format!("Related test `{}` {reason}", test.name),
             )
+            .map(|row| (row, reason))
         })
         .take(MAX_EXAMINED_TEST_ROWS)
         .collect()
@@ -5387,6 +5403,7 @@ fn lsp_message(finding: &Finding) -> String {
         .iter()
         .find_map(|prefix| base.strip_prefix(prefix.as_str()))
         .unwrap_or(&base);
+        let step = missing_check_first(step);
         let mut message = format!("{language} preview (advisory): {step}");
         if let Some(static_limit_kind) = &finding.static_limit_kind {
             message.push_str(&format!(" Static limit: {}.", static_limit_kind.as_str()));
@@ -5394,6 +5411,21 @@ fn lsp_message(finding: &Finding) -> String {
         return message;
     }
     base
+}
+
+/// Moves the check a preview step asks for to its front: `<action> for the
+/// missing check `X`; <rest>` reads `missing check `X`: <action>; <rest>`. A
+/// Problems row shows about 80 characters, which ended before the check.
+fn missing_check_first(step: &str) -> std::borrow::Cow<'_, str> {
+    const LINK: &str = " for the missing check `";
+    let split = step.split_once(LINK).and_then(|(action, tail)| {
+        let (check, rest) = tail.split_once('`')?;
+        (!action.is_empty() && !check.is_empty()).then_some((action, check, rest))
+    });
+    match split {
+        Some((action, check, rest)) => format!("missing check `{check}`: {action}{rest}").into(),
+        None => step.into(),
+    }
 }
 
 /// `Missing check: `age == 18`.` for a finding whose witness names its first

@@ -3749,7 +3749,7 @@ impl Backend {
                     unanalyzed_file_hover_route(self.unanalyzed_file_cause(uri))
                 }
                 DocumentStalenessReason::SavedContentNotYetAnalyzed => {
-                    "Saving again cannot change this; the evidence returns when ripr analyzes the saved file. Run `ripr.refresh` if it does not."
+                    "Saving again cannot change this; the evidence returns when ripr analyzes the saved file. Run `ripr: Refresh Full Analysis` (`ripr.refresh`) if it does not."
                 }
                 DocumentStalenessReason::OutsideAnalyzedRoot => {
                     super::diagnostics::OUTSIDE_ANALYZED_ROOT_ROUTE
@@ -5408,7 +5408,7 @@ pub(super) fn refresh_failed_log_message(message: &str, duration: Duration) -> S
 /// The base is a session setting only: `ripr.toml` has no base key (its
 /// `[lsp]` table rejects `base_ref`, and a rejected `ripr.toml` pauses all
 /// analysis), so the route must not name one.
-pub(super) const EMPTY_SCOPE_LSP_RETRY_ROUTE: &str = "Set the analysis base to the revision your change branches from (the `baseRef` initialization option; in VS Code, the `ripr.baseRef` setting) and run ripr.refresh to re-analyze.";
+pub(super) const EMPTY_SCOPE_LSP_RETRY_ROUTE: &str = "Set the analysis base to the revision your change branches from (the `baseRef` initialization option; in VS Code, the `ripr.baseRef` setting) and run `ripr: Refresh Full Analysis` (`ripr.refresh`) to analyze again.";
 
 /// #12416: the not-all-clear scope sentence for an empty-scope snapshot,
 /// `Some` exactly under the MCP `empty_scope_hint` gate: an empty-scope
@@ -5506,8 +5506,7 @@ pub(super) fn deletion_only_scope_disclosure(
 
 /// The recovery for a deletion-only saved diff (#16992): nothing to retry,
 /// the next saved edit to a file ripr reads is analyzed on refresh.
-pub(super) const EMPTY_SCOPE_LSP_DELETION_ROUTE: &str =
-    "Save a change to a file ripr reads and run ripr.refresh to analyze it.";
+pub(super) const EMPTY_SCOPE_LSP_DELETION_ROUTE: &str = "Save a change to a file ripr reads and run `ripr: Refresh Full Analysis` (`ripr.refresh`) to analyze it.";
 
 pub(super) fn deadline_exceeded_log_message(deadline_ms: u64) -> String {
     format!(
@@ -8713,10 +8712,10 @@ fn quarantine_withdrawal_log_message(path: &Path, reason: DocumentStalenessReaso
             "close other open files, then reopen this file so ripr can track it"
         }
         DocumentStalenessReason::NoAnalyzedSavedContent => {
-            "save the file if it is new, then refresh (`ripr.refresh`)"
+            "save the file if it is new, then run `ripr: Refresh Full Analysis` (`ripr.refresh`)"
         }
         DocumentStalenessReason::SavedContentNotYetAnalyzed => {
-            "they return when ripr analyzes the saved file; run `ripr.refresh` if they do not"
+            "they return when ripr analyzes the saved file; run `ripr: Refresh Full Analysis` (`ripr.refresh`) if they do not"
         }
         DocumentStalenessReason::OutsideAnalyzedRoot => {
             "open this file's repository in its own editor window or session; saving or refreshing analyzes only the selected workspace root"
@@ -8983,8 +8982,8 @@ fn lsp_recovery_from_availability_report(
         return language.unavailable_adapter_recovery();
     }
     let mut recovery = format!(
-        "add \"{}\" to [languages] enabled in ripr.toml, then restart the language server \
-         so the enabled adapter is read",
+        "add \"{}\" to [languages] enabled in ripr.toml and save it; the server then \
+         reads the enabled adapter",
         language.as_str()
     );
     if let Some(prerequisite) = language.enable_prerequisite() {

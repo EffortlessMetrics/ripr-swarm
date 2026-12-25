@@ -1651,7 +1651,7 @@ const COMMAND_ROOT: &str = ".";
 
 const INSPECT_GAP_PACKET_TITLE: &str = "Inspect gap: copy repair packet";
 const INSPECT_GAP_PACKET_COMMAND_TITLE: &str = "Inspect gap: copy context";
-const INSPECT_FINDING_CONTEXT_TITLE: &str = "Inspect finding: copy context packet";
+const INSPECT_FINDING_CONTEXT_TITLE: &str = "Inspect finding: copy details as JSON";
 const INSPECT_FINDING_CONTEXT_COMMAND_TITLE: &str = "Inspect finding: copy context";
 const INSPECT_SEAM_PACKET_TITLE: &str = "Inspect Test Gap - Copy Context";
 const TARGETED_TEST_BRIEF_TITLE: &str = "Write targeted test: copy brief";

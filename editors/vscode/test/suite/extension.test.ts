@@ -4063,18 +4063,13 @@ suite('Extension Smoke', () => {
       assert.ok(statusOutput.includes('First PR packet: missing (not created yet; optional); target/ripr/reports/start-here.json was not found.'));
       assert.ok(statusOutput.includes('To create one later: after a repair has verify and receipt results, run ripr first-pr --root . for this workspace.'));
       // #17414: with no saved gap report, Show Status leads with the summary
-      // and one plain repair-queue line; the cockpit internals move to a
-      // labelled details section after the user-facing lines.
+      // and one plain repair-queue line. The repair block has nothing to add
+      // without a report, so it is left out (#21100).
       const plainQueueLine = 'Repair queue: no saved gap report yet (target/ripr/reports/actionable-gaps.json).';
-      const detailsHeader = 'Details - editor repair cockpit (no saved gap report yet):';
       assert.ok(statusOutput.includes(plainQueueLine), statusOutput);
-      assert.ok(!statusOutput.includes('Editor repair cockpit:'), statusOutput);
+      assert.ok(!/^Repair:$/m.test(statusOutput), statusOutput);
+      assert.ok(!/fail_closed|not_available|cockpit/.test(statusOutput), statusOutput);
       assert.ok(statusOutput.indexOf(plainQueueLine) < statusOutput.indexOf('Workspace:'), statusOutput);
-      assert.ok(statusOutput.indexOf('First PR packet:') < statusOutput.indexOf(detailsHeader), statusOutput);
-      assert.ok(
-        statusOutput.indexOf(detailsHeader) < statusOutput.indexOf('Workspace actionable state: fail_closed (missing; target/ripr/reports/actionable-gaps.json)'),
-        statusOutput
-      );
       const diagnosis = await diagnoseSetupReport(context);
       assert.ok(diagnosis.includes('First PR packet: missing (not created yet; optional); target/ripr/reports/start-here.json was not found.'));
       assert.strictEqual(context.runRiprCalls.length, 0);
@@ -4238,13 +4233,13 @@ suite('Extension Smoke', () => {
         await context.controller.start();
         const statusOutput = await showStatusReport(context);
         assert.ok(
-          statusOutput.indexOf('Editor repair cockpit:') < statusOutput.indexOf('Workspace:'),
+          statusOutput.search(/^Repair:$/m) < statusOutput.indexOf('Workspace:'),
           statusOutput
         );
         assertReportIncludes(statusOutput, [
-          'Workspace actionable state: repairable (1 actionable; target/ripr/reports/actionable-gaps.json)',
-          'Current-file actionable state: repairable (src/lib.rs)',
-          'Top repair item: add_boundary_assertion',
+          'Saved gap report: 1 gap ready to repair (target/ripr/reports/actionable-gaps.json)',
+          'This file: has the gap to repair first (src/lib.rs)',
+          'Repair first: add_boundary_assertion',
           'Top repair gap: gap:rust:pricing:discount:threshold-boundary',
           'Related test or target: tests/pricing.rs::premium_customer_gets_discount',
           'Verify command: ripr agent verify --root . --json',
@@ -4286,10 +4281,8 @@ suite('Extension Smoke', () => {
       await context.controller.start();
       const statusOutput = await showStatusReport(context);
       assertReportIncludes(statusOutput, [
-        'Workspace actionable state: no_action (target/ripr/reports/actionable-gaps.json)',
-        'Current-file actionable state: fail_closed (no active workspace file)',
-        'Top repair item: not_available',
-        'Verify command: not_available',
+        'Saved gap report: the report lists nothing to repair (target/ripr/reports/actionable-gaps.json)',
+        'This file: no file is open',
         'Receipt state: missing',
         'Next safe command: ripr actionable gap queue has no actionable gap; no current repair packet is available.'
       ]);
