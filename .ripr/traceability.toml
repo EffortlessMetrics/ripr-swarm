@@ -16821,6 +16821,10 @@ fixtures = [
   "fixtures/err_tuple_payload_call_control",
   "fixtures/guard_return_literal_parameter_tail_exact_pin",
   "fixtures/guard_return_literal_parameter_tail_input_control",
+  "fixtures/err_early_return_converted_tail_exact_pin",
+  "fixtures/err_early_return_converted_same_variant_control",
+  "fixtures/err_early_return_workspace_map_err_control",
+  "fixtures/err_early_return_appended_conversion_control",
   "fixtures/err_tail_if_arm_exact_pin",
   "fixtures/err_tail_if_arm_same_variant_control",
   "fixtures/err_else_if_arm_exact_pin",
@@ -19545,6 +19549,7 @@ tests = [
   "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/tests.rs::comparison_arithmetic_is_held_to_its_operands_width",
   "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/tests.rs::comparison_operand_width_intersects_the_declared_widths",
   "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/owner_fold/tests.rs::comparison_arithmetic_on_a_receiver_field_is_not_folded",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/tests.rs::literal_only_comparison_arithmetic_is_not_read_as_parameter_overflow",
 ]
 fixtures = []
 code = [
