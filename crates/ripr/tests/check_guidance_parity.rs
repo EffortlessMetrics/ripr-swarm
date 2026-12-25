@@ -903,7 +903,7 @@ fn gate_check_guidance_keeps_unsupported_scope_without_adding_comments() -> Resu
         "x >= 1",
     )?;
     let root = &fixture.0;
-    let capture = |base: &str, expect_go: bool| -> Result<Value, String> {
+    let capture = |base: &str, expect_go: bool, expect_rust: bool| -> Result<Value, String> {
         let check = run_ripr(
             root,
             &["check", "--base", base, "--committed", "--format", "json"],
@@ -935,6 +935,28 @@ fn gate_check_guidance_keeps_unsupported_scope_without_adding_comments() -> Resu
             .as_array()
             .ok_or("missing check language rows")?;
         let go = rows.iter().find(|row| row["language"] == "go");
+        let decision = read_json(&root.join(GATE_JSON))?;
+        let gate_markdown =
+            std::fs::read_to_string(root.join(GATE_MD)).map_err(|e| e.to_string())?;
+        let counts = &decision["analysis_scope"]["diff_review_file_counts"];
+        assert_eq!(
+            counts,
+            &guidance["analysis_scope"]["diff_review_file_counts"]
+        );
+        let count_row = |reviewed, unsupported| {
+            serde_json::json!({
+                "reviewed_changed_production_files": reviewed, "unsupported_changed_files": unsupported
+            })
+        };
+        assert_eq!(
+            counts.get("rust"),
+            (expect_rust && expect_go).then(|| count_row(1, 0)).as_ref()
+        );
+        assert_eq!(
+            counts.get("go"),
+            expect_go.then(|| count_row(0, 2)).as_ref()
+        );
+        assert_eq!(gate_markdown.contains("| `go` | 0 | 2 |"), expect_go);
         let excluded = guidance["analysis_scope"].get("excluded_languages");
         if expect_go {
             let row = go.ok_or("fixture did not reach the unsupported Go producer")?;
@@ -942,7 +964,7 @@ fn gate_check_guidance_keeps_unsupported_scope_without_adding_comments() -> Resu
             assert_eq!(row["findings"], 0);
             assert_eq!(
                 row["limitations"],
-                serde_json::json!(["1 changed file(s) in a language with no ripr adapter"])
+                serde_json::json!(["2 changed file(s) in a language with no ripr adapter"])
             );
             assert_eq!(excluded, Some(&serde_json::json!([row])));
         } else {
@@ -956,26 +978,27 @@ fn gate_check_guidance_keeps_unsupported_scope_without_adding_comments() -> Resu
         Ok(guidance)
     };
 
-    let rust = capture("HEAD^", false)?;
+    let rust = capture("HEAD^", false, true)?;
     assert_eq!(rust["summary"]["comments"], 2);
     std::fs::write(
         root.join("check.go"),
         "package edge\nfunc eligible(x int) bool { return x >= 1 }\n",
     )
     .map_err(|err| err.to_string())?;
-    fixture_git_ok(root, &["add", "check.go"])?;
+    std::fs::write(root.join("check_test.go"), "package edge\n").map_err(|e| e.to_string())?;
+    fixture_git_ok(root, &["add", "check.go", "check_test.go"])?;
     commit(root, "add Go source")?;
 
-    let go = capture("HEAD^", true)?;
+    let go = capture("HEAD^", true, false)?;
     for lane in ["comments", "summary_only", "suppressed"] {
         assert_eq!(go[lane], serde_json::json!([]), "{lane}");
     }
-    let mixed = capture("HEAD~2", true)?;
+    let mixed = capture("HEAD~2", true, true)?;
     for lane in ["summary", "comments", "summary_only", "suppressed"] {
         assert_eq!(mixed[lane], rust[lane], "{lane}");
     }
 
-    let empty = capture("HEAD", false)?;
+    let empty = capture("HEAD", false, false)?;
     assert_eq!(
         empty["analysis_scope"]["changed_files"],
         serde_json::json!([])
@@ -1087,7 +1110,7 @@ fn uncompiled_module_recovery_names_the_edit_not_a_failure() -> Result<(), Strin
 
 /// Run the ordinary gate → baseline delta → RIPR Zero route against an
 /// empty reviewed baseline and return the Zero report.
-fn ripr_zero_after_gate(root: &Path, base: &str) -> Result<Value, String> {
+fn ripr_zero_after_gate(root: &Path, base: &str, ledger: Option<&str>) -> Result<Value, String> {
     const BASELINE: &str = "target/ripr/zero-fixture/baseline.json";
     const DECISION: &str = "target/ripr/zero-fixture/decision.json";
     const GUIDANCE: &str = "target/ripr/zero-fixture/guidance.json";
@@ -1099,7 +1122,7 @@ fn ripr_zero_after_gate(root: &Path, base: &str) -> Result<Value, String> {
         r#"{"schema_version":"0.1","tool":"ripr","kind":"gate_baseline","reviewed":true,"entries":[]}"#,
     )
     .map_err(|e| e.to_string())?;
-    let steps: [(&str, Vec<&str>); 3] = [
+    let mut steps = vec![
         (
             "gate check",
             vec![
@@ -1148,6 +1171,27 @@ fn ripr_zero_after_gate(root: &Path, base: &str) -> Result<Value, String> {
             ],
         ),
     ];
+    if let Some(ledger) = ledger {
+        // Evaluate the same diff guidance alongside a separately supplied ledger.
+        steps.insert(
+            1,
+            (
+                "gate evaluate with a ledger",
+                vec![
+                    "gate",
+                    "evaluate",
+                    "--pr-guidance",
+                    GUIDANCE,
+                    "--gap-ledger",
+                    ledger,
+                    "--mode",
+                    "acknowledgeable",
+                    "--out",
+                    DECISION,
+                ],
+            ),
+        );
+    }
     for (label, args) in steps {
         let output = run_ripr(root, &args)?;
         if !output.status.success() {
@@ -1177,7 +1221,7 @@ fn ripr_zero_never_certifies_changed_source_excluded_from_analysis() -> Result<(
     };
 
     // Rust only: visible debt, complete scope.
-    let rust = ripr_zero_after_gate(root, "HEAD^")?;
+    let rust = ripr_zero_after_gate(root, "HEAD^", None)?;
     assert_eq!(rust["ripr_zero"]["state"], "not_yet", "{rust:#}");
     assert_eq!(rust["status"], "advisory", "{rust:#}");
     assert!(!excluded_warning(&rust), "{rust:#}");
@@ -1191,14 +1235,23 @@ fn ripr_zero_never_certifies_changed_source_excluded_from_analysis() -> Result<(
     commit(root, "add Go source")?;
 
     // Go only: nothing analyzed, so zero findings is not a zero claim.
-    let go = ripr_zero_after_gate(root, "HEAD^")?;
+    let go = ripr_zero_after_gate(root, "HEAD^", None)?;
     assert_eq!(go["ripr_zero"]["state"], "unknown", "{go:#}");
     assert_eq!(go["ripr_zero"]["visible_unresolved"], 0, "{go:#}");
     assert_eq!(go["status"], "incomplete", "{go:#}");
     assert!(excluded_warning(&go), "{go:#}");
 
+    // With both inputs the ledger owns candidate counts. Diff guidance still
+    // owns changed-source exclusions, even when the ledger contains no gaps.
+    let empty_ledger = "target/ripr/zero-fixture/ledger.json";
+    std::fs::write(root.join(empty_ledger), r#"{"gap_records":[]}"#).map_err(|e| e.to_string())?;
+    let combined = ripr_zero_after_gate(root, "HEAD^", Some(empty_ledger))?;
+    assert_eq!(combined["ripr_zero"]["state"], "unknown", "{combined:#}");
+    assert_eq!(combined["status"], "incomplete", "{combined:#}");
+    assert!(excluded_warning(&combined), "{combined:#}");
+
     // Rust + Go: the Rust debt signal survives; the Go exclusion is disclosed.
-    let mixed = ripr_zero_after_gate(root, "HEAD~2")?;
+    let mixed = ripr_zero_after_gate(root, "HEAD~2", None)?;
     assert_eq!(mixed["ripr_zero"]["state"], "not_yet", "{mixed:#}");
     assert_eq!(
         mixed["ripr_zero"]["visible_unresolved"], rust["ripr_zero"]["visible_unresolved"],
@@ -1208,9 +1261,14 @@ fn ripr_zero_never_certifies_changed_source_excluded_from_analysis() -> Result<(
     assert!(excluded_warning(&mixed), "{mixed:#}");
 
     // No changed source: the clean control still certifies.
-    let empty = ripr_zero_after_gate(root, "HEAD")?;
+    let empty = ripr_zero_after_gate(root, "HEAD", None)?;
     assert_eq!(empty["ripr_zero"]["state"], "achieved", "{empty:#}");
     assert_eq!(empty["status"], "advisory", "{empty:#}");
     assert!(!excluded_warning(&empty), "{empty:#}");
+    let empty_combined = ripr_zero_after_gate(root, "HEAD", Some(empty_ledger))?;
+    assert_eq!(
+        empty_combined["ripr_zero"]["state"], "achieved",
+        "{empty_combined:#}"
+    );
     Ok(())
 }

@@ -1681,8 +1681,8 @@ fn agreement(family: &str, outcome: &str) -> &'static str {
 /// Identity of the ripr build that produced the static classifications: the
 /// binary's own `--version` line (version plus commit). A binary that cannot
 /// report one fails the run, so a receipt never carries an unidentifiable
-/// build (#5982).
-fn analyzer_version(binary: &Path) -> Result<String, String> {
+/// build (#5982). The verdict corpus records its runs the same way (#6618).
+pub(super) fn analyzer_version(binary: &Path) -> Result<String, String> {
     let output =
         crate::run::run_output_owned(&binary.display().to_string(), &["--version".to_string()])
             .map_err(|err| {

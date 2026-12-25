@@ -68,6 +68,13 @@ pub(super) enum CallVariant {
         old: String,
         new: String,
     },
+    /// `next(it, default)` to `next(it)` (or `next(it, )`): the dropped
+    /// default only matters once `it` is exhausted (#18201).
+    NextDefault {
+        iterator: String,
+        old_call: String,
+        new_call: String,
+    },
 }
 
 pub(super) type Token = (Tok, String);
@@ -83,6 +90,9 @@ pub(super) fn call_variant(old_line: &str, new_line: &str) -> Option<CallVariant
     }
     let old = spellings(old_line)?;
     let new = spellings(new_line)?;
+    if let Some(next) = next_default_variant(&old, &new) {
+        return Some(next);
+    }
     if let Some(sort) = sort_variant(&old, &new) {
         return Some(sort);
     }
@@ -158,6 +168,49 @@ pub(super) fn call_variant(old_line: &str, new_line: &str) -> Option<CallVariant
         }
         _ => None,
     }
+}
+
+/// A whole-line `next(<name>, <scalar>)` statement whose default the edit
+/// drops: `next(<name>)` or `next(<name>, )`.
+fn next_default_variant(old: &[Token], new: &[Token]) -> Option<CallVariant> {
+    let head = |tokens: &[Token]| -> Option<String> {
+        let [
+            (Tok::Name { .. }, call),
+            (Tok::Lpar, _),
+            (Tok::Name { .. }, name),
+            ..,
+        ] = tokens
+        else {
+            return None;
+        };
+        (call == "next").then(|| name.clone())
+    };
+    let iterator = head(old)?;
+    if head(new)? != iterator {
+        return None;
+    }
+    let scalar = |tok: &Tok| {
+        matches!(
+            tok,
+            Tok::Int { .. } | Tok::Float { .. } | Tok::None | Tok::True | Tok::False
+        ) || matches!(tok, Tok::String { kind, .. } if !kind.is_any_fstring())
+    };
+    let [.., (Tok::Comma, _), (default, default_text), (Tok::Rpar, _)] = old else {
+        return None;
+    };
+    if old.len() != 6 || !scalar(default) {
+        return None;
+    }
+    let dropped = match new {
+        [_, _, _, (Tok::Rpar, _)] => format!("next({iterator})"),
+        [_, _, _, (Tok::Comma, _), (Tok::Rpar, _)] => format!("next({iterator}, )"),
+        _ => return None,
+    };
+    Some(CallVariant::NextDefault {
+        old_call: format!("next({iterator}, {default_text})"),
+        iterator,
+        new_call: dropped,
+    })
 }
 
 /// The `round(<param>, [-]<int>)` whose digit count alone the edit changes.
@@ -339,6 +392,22 @@ pub(super) fn python_call_variant_evidence(
         return None;
     }
     let variant = call_variant(old_line, new_line)?;
+    if let CallVariant::NextDefault {
+        iterator,
+        old_call,
+        new_call,
+    } = variant
+    {
+        return next_default_evidence(
+            &iterator,
+            (old_call, new_call),
+            line,
+            owner,
+            owner_source,
+            related_candidates,
+            focus,
+        );
+    }
     // A bare `round` or `sorted` is the builtin only when nothing in the
     // owner's file rebinds the name.
     let builtin = match &variant {
@@ -356,6 +425,7 @@ pub(super) fn python_call_variant_evidence(
         | CallVariant::Round { param, .. }
         | CallVariant::Sort { param, .. }
         | CallVariant::GetFallback { param, .. } => param,
+        CallVariant::NextDefault { .. } => return None,
     };
     if !owner
         .parameters
@@ -440,7 +510,236 @@ pub(super) fn python_call_variant_evidence(
             new_call,
             discriminator: format!("`{param}` holding two or more different elements"),
         },
+        // Returned before this point by `next_default_evidence`.
+        CallVariant::NextDefault { .. } => return None,
     })
+}
+
+/// A dropped `next(it, default)` default differs from the old call only once
+/// `it` is exhausted, so a strong exact oracle that never sees an exhausted
+/// iterator passes on both versions (#18201). Unlike the sibling variants,
+/// which withhold when every call is read to agree, the exhaustion cannot be
+/// assumed from reach plus an oracle: the change stays unwithheld only when
+/// some strong related call provably hands the owner a literal sequence too
+/// short for this `next`. Anything unread (an owner shape this reader does not
+/// follow, an unbound row, a parametrized or non-display input) cannot prove
+/// it and withholds.
+///
+/// The owner shape read is straight-line code at the changed line's own
+/// indentation: `a, b, c = tee(<param>, n)` or `it = iter(<param>)` binding
+/// the iterator, then only `next(<iterator>[, <scalar>])` statements
+/// consuming it, each with a default, before the changed line. The sequence
+/// `<param>` is named once, at the binding.
+fn next_default_evidence(
+    iterator: &str,
+    (old_call, new_call): (String, String),
+    line: usize,
+    owner: &PythonOwner,
+    owner_source: Option<&str>,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    focus: &PythonAssertionFocus,
+) -> Option<PythonCallVariantEvidence> {
+    // `next` and `iter` must still be the builtins.
+    let source =
+        owner_source.filter(|source| builtin_names_intact(owner, source, &["next", "iter"]))?;
+    let consumed = next_consumed_before(iterator, line, owner, source);
+    let discriminator = match &consumed {
+        Some((param, 0)) => format!("an empty `{param}`, so `{iterator}` is exhausted here"),
+        Some((param, count)) => format!(
+            "`{param}` holding at most {count} element{}, so `{iterator}` is exhausted here",
+            if *count == 1 { "" } else { "s" }
+        ),
+        None => format!("an input that exhausts `{iterator}` before this `next`"),
+    };
+    let proven_exhausting = consumed.as_ref().is_some_and(|(param, count)| {
+        let Some(rows) = strong_owner_call_values(owner, related_candidates, focus) else {
+            return false;
+        };
+        rows.iter().any(|row| {
+            !row.text.contains(PARAMETRIZE_ROW_MARKER)
+                && row
+                    .elements
+                    .get(param)
+                    .map(|elements| written_len(elements))
+                    .is_some_and(|len| len <= *count)
+        })
+    });
+    (!proven_exhausting).then_some(PythonCallVariantEvidence {
+        old_call,
+        new_call,
+        discriminator,
+    })
+}
+
+/// The owner parameter an iterator is drawn from and how many `next` calls
+/// consume it before `line`, when the owner is the straight-line shape
+/// [`next_default_evidence`] reads; None for anything else.
+fn next_consumed_before(
+    iterator: &str,
+    line: usize,
+    owner: &PythonOwner,
+    source: &str,
+) -> Option<(String, usize)> {
+    use super::guard_activation::{leading_whitespace, owner_body_start};
+    let lines: Vec<&str> = source.lines().collect();
+    let edited = lines.get(line.checked_sub(1)?)?;
+    let indent = leading_whitespace(edited);
+    let mut param = None;
+    let mut consumed = 0usize;
+    for number in (owner_body_start(source, owner) + 1)..line {
+        let text = lines.get(number.checked_sub(1)?)?;
+        let tokens = spellings(text)?;
+        if tokens.is_empty() {
+            continue;
+        }
+        if leading_whitespace(text) != indent {
+            return None;
+        }
+        let is_next = |tok: &Token| matches!(&tok.0, Tok::Name { .. } if tok.1 == "next");
+        let names_iterator = tokens.iter().any(|tok| tok.1 == iterator);
+        let shape_ok = !tokens.iter().any(|(tok, _)| {
+            matches!(
+                tok,
+                Tok::If
+                    | Tok::Elif
+                    | Tok::Else
+                    | Tok::For
+                    | Tok::While
+                    | Tok::Try
+                    | Tok::With
+                    | Tok::Return
+                    | Tok::Raise
+                    | Tok::Yield
+                    | Tok::Await
+                    | Tok::Break
+                    | Tok::Continue
+                    | Tok::Def
+                    | Tok::Class
+                    | Tok::Async
+                    | Tok::Del
+                    | Tok::Global
+                    | Tok::Nonlocal
+                    | Tok::Assert
+                    | Tok::Lambda
+                    | Tok::Except
+                    | Tok::Finally
+                    | Tok::Match
+                    | Tok::Case
+                    | Tok::Semi
+                    | Tok::ColonEqual
+            )
+        });
+        if !shape_ok {
+            return None;
+        }
+        if !names_iterator {
+            // A line that names the sequence outside its binding could
+            // consume it (`list(<param>)`).
+            if let Some(found) = &param
+                && tokens.iter().any(|tok| &tok.1 == found)
+            {
+                return None;
+            }
+            continue;
+        }
+        if param.is_none() {
+            // The binding line.
+            let sequence = match tokens.as_slice() {
+                [
+                    (Tok::Name { .. }, target),
+                    (Tok::Equal, _),
+                    (Tok::Name { .. }, call),
+                    (Tok::Lpar, _),
+                    (Tok::Name { .. }, sequence),
+                    (Tok::Rpar, _),
+                ] if call == "iter" && target == iterator => Some(sequence.clone()),
+                _ => tee_binding(&tokens, iterator, owner),
+            }?;
+            if !owner
+                .parameters
+                .iter()
+                .any(|parameter| parameter.name == sequence)
+                || !owner.term_facts.is_stable_parameter(&sequence)
+                || owner.term_facts.first_mention_line(&sequence) != Some(number)
+            {
+                return None;
+            }
+            param = Some(sequence);
+        } else {
+            // A consuming `next(<iterator>[, <scalar>])` statement with a
+            // default, so an exhausted iterator does not end the owner here.
+            let [
+                first,
+                _,
+                (Tok::Name { .. }, name),
+                (Tok::Comma, _),
+                _,
+                (Tok::Rpar, _),
+            ] = tokens.as_slice()
+            else {
+                return None;
+            };
+            if !is_next(first) || name != iterator {
+                return None;
+            }
+            consumed += 1;
+        }
+    }
+    Some((param?, consumed))
+}
+
+/// `a, b, c = tee(<param>[, n])` naming `iterator` once among its targets,
+/// where `tee` is `itertools.tee`; the sequence it draws from.
+fn tee_binding(tokens: &[Token], iterator: &str, owner: &PythonOwner) -> Option<String> {
+    let equal = tokens.iter().position(|(tok, _)| *tok == Tok::Equal)?;
+    let (targets, call) = tokens.split_at(equal);
+    let names_only = targets.iter().enumerate().all(|(index, (tok, _))| {
+        if index % 2 == 0 {
+            matches!(tok, Tok::Name { .. })
+        } else {
+            *tok == Tok::Comma
+        }
+    }) && targets.len() % 2 == 1
+        && targets.len() >= 3;
+    let call = call.get(1..)?;
+    let [
+        (Tok::Name { .. }, func),
+        (Tok::Lpar, _),
+        (Tok::Name { .. }, sequence),
+        rest @ ..,
+    ] = call
+    else {
+        return None;
+    };
+    // The unpacking must take exactly the copies `tee` makes (2 when `n` is
+    // omitted), or it raises before the edited `next` runs.
+    let copies = match rest {
+        [(Tok::Rpar, _)] => Some(2),
+        [(Tok::Comma, _), (Tok::Int { .. }, count), (Tok::Rpar, _)]
+            if count.chars().all(|ch| ch.is_ascii_digit()) =>
+        {
+            count.parse::<usize>().ok()
+        }
+        _ => None,
+    };
+    let tail_ok = copies == Some(targets.len().div_ceil(2));
+    let from_itertools = func == "tee"
+        && owner.imports.iter().any(|import| {
+            import.imported == "tee" && import.alias == "tee" && import.source_module == "itertools"
+        });
+    (names_only
+        && tail_ok
+        && from_itertools
+        && targets.iter().filter(|(_, text)| text == iterator).count() == 1)
+        .then(|| sequence.clone())
+}
+
+/// The written element count of a literal display, an upper bound on the
+/// length of an iterator drawn from it: a list or tuple yields every element
+/// (duplicates included) and a set at most that many. Elements are scalar
+/// literals, so a starred element never reaches here.
+fn written_len(elements: &[String]) -> usize {
+    elements.len()
 }
 
 /// Whether sorting the elements either way gives the same list: every
@@ -547,7 +846,9 @@ pub(super) fn variant_agrees(variant: &CallVariant, value: &str) -> Option<bool>
         }
         CallVariant::Round { old, new, .. } => round_agrees(value, *old, *new),
         // A sort or a lookup reads a collection, never a scalar binding.
-        CallVariant::Sort { .. } | CallVariant::GetFallback { .. } => None,
+        CallVariant::Sort { .. }
+        | CallVariant::GetFallback { .. }
+        | CallVariant::NextDefault { .. } => None,
     }
 }
 

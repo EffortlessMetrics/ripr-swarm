@@ -6,9 +6,9 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use crate::corpus_identity::sha256_bytes;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 
 use super::RustJudgedPanelManifest;
 use super::subject::{self, ReplaySubject, RepositoryState};
@@ -1540,10 +1540,6 @@ fn sha256_file(path: &Path) -> Result<String, String> {
     let bytes = fs::read(path)
         .map_err(|error| format!("read digest input `{}`: {error}", path.display()))?;
     Ok(sha256_bytes(&bytes))
-}
-
-fn sha256_bytes(bytes: &[u8]) -> String {
-    format!("sha256:{:x}", Sha256::digest(bytes))
 }
 
 fn safe_relative(value: &str) -> Result<(), String> {

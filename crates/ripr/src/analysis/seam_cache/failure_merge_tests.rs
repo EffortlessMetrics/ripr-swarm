@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::seam_cache"))]
 //! Replay fixtures use the verbose JSON receipt. Capture dates belong to the
 //! fixture, since the production stats are merged in encounter order.
 use super::{FileFactCacheStats, FileFactStoreFailure, MAX_STORE_FAILURE_ROWS};

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! RIPR-SPEC-0028: rebound generator counters and the changed boundary (#9733).
 use super::owners_tests::{extract_owners, extract_tests};
 use super::*;

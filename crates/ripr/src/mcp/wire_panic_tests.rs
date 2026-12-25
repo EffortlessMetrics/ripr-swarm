@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "mcp"))]
 //! #11116: through the real stdio session, a panic in a non-refresh tool
 //! handler is answered as a typed tool failure and the next request on the
 //! same connection is served.

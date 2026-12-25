@@ -156,12 +156,11 @@ fn declaring_module(
 /// Whether a test in `scope` reads the bare `type_name` as the type that
 /// the module `declaring` declares.
 fn scope_takes_type(scope: &ModuleScope, type_name: &str, declaring: &[String]) -> bool {
-    let mentions = |texts: &[String]| {
-        texts
-            .iter()
-            .any(|text| contains_as_whole_word(&mask_comments_and_strings(text), type_name))
-    };
-    if mentions(&scope.macro_args) || mentions(&scope.macro_defs) {
+    let mentions =
+        |text: &String| contains_as_whole_word(&mask_comments_and_strings(text), type_name);
+    if scope.macro_args.iter().any(|(_, text)| mentions(text))
+        || scope.macro_defs.iter().any(mentions)
+    {
         return false;
     }
     let (bindings, globs) = partition_name_uses(&scope.uses, type_name);

@@ -83,6 +83,7 @@ fn tool_dir(root: &Path) -> TestResult<PathBuf> {
         "sha256sum",
         "shasum",
         "tr",
+        "base64",
         "sed",
         "sort",
         "uniq",
@@ -94,6 +95,8 @@ fn tool_dir(root: &Path) -> TestResult<PathBuf> {
         "cat",
         "head",
         "wc",
+        "find",
+        "sleep",
     ] {
         let real = ["/usr/bin", "/bin", "/usr/local/bin"]
             .iter()
@@ -1014,6 +1017,334 @@ fn shallow_clone(root: &Path) -> TestResult<PathBuf> {
     Ok(work)
 }
 
+/// #17925: the checkout the generated workflow makes: one commit of the pull
+/// request head, detached, with no branch fetched and no credential kept.
+/// `tip` names the origin branch whose tip is checked out.
+fn one_commit_checkout(root: &Path, tip: &str) -> TestResult<PathBuf> {
+    // Builds `origin` (three commits on `main`, three on `feature`, then
+    // `main` moves on); its own branch clone is not used.
+    shallow_clone(root)?;
+    let origin = root.join("origin");
+    let work = root.join("head");
+    fs::create_dir_all(&work)?;
+    git(&work, &["init", "-q"])?;
+    let url = format!("file://{}", origin.display());
+    // Fetched by URL before `origin` exists, so no `origin/*` ref is made,
+    // as when `actions/checkout` fetches one commit by id.
+    git(
+        &work,
+        &[
+            "fetch",
+            "-q",
+            "--no-tags",
+            "--depth=1",
+            &url,
+            &format!("refs/heads/{tip}"),
+        ],
+    )?;
+    git(&work, &["remote", "add", "origin", &url])?;
+    git(&work, &["checkout", "-q", "--detach", "FETCH_HEAD"])?;
+    assert!(
+        !git_succeeds(&work, &["rev-parse", "--verify", "--quiet", "HEAD~1"])?,
+        "fixture must start at depth 1"
+    );
+    assert!(
+        !git_succeeds(&work, &["rev-parse", "--verify", "--quiet", "origin/main"])?,
+        "fixture must start without the base branch"
+    );
+    Ok(work)
+}
+
+/// A `git` that records each call's subcommand with the credential header
+/// its environment carries, then runs the host `git`.
+fn recording_git(bin: &Path) -> TestResult {
+    let real_git = real_git()?;
+    stand_in(
+        bin,
+        "git",
+        &format!(
+            "printf '%s|%s|%s\\n' \"$1\" \"${{GIT_CONFIG_KEY_0:-}}\" \"${{GIT_CONFIG_VALUE_0:-}}\" >> \"$PWD/git.env\"; printf '%s|%s|%s|%s\\n' \"$1\" \"${{GIT_CONFIG_COUNT:-}}\" \"${{GIT_CONFIG_KEY_1:-}}\" \"${{GIT_CONFIG_VALUE_1:-}}\" >> \"$PWD/git.env.next\"; exec {real_git} \"$@\""
+        ),
+    )
+}
+
+/// The base step alone, as `install-only` with `fetch-base` runs it.
+fn fetch_base_step(work: &Path, bin: &Path, env: &[(&str, &str)]) -> TestResult<Run> {
+    let mut step_env = vec![
+        ("RIPR_FETCH_BASE", "true"),
+        ("RIPR_FETCH_TOKEN", FETCH_TOKEN),
+        ("GITHUB_SERVER_URL", "https://github.com"),
+    ];
+    step_env.extend_from_slice(env);
+    bash(
+        &run_block(ACTION, "Pick the ripr check base")?,
+        work,
+        bin,
+        &step_env,
+    )
+}
+
+/// A made-up value standing in for the job token.
+const FETCH_TOKEN: &str = "replay-stand-in";
+
+/// The encoded form the step must pass, computed by the host tools so no
+/// credential-shaped literal sits in this file.
+fn fetch_credential(work: &Path, bin: &Path) -> TestResult<String> {
+    let run = bash(
+        &format!("printf 'x-access-token:%s' '{FETCH_TOKEN}' | base64 | tr -d '\\n'"),
+        work,
+        bin,
+        &[],
+    )?;
+    assert!(run.ok(), "{}", run.text());
+    let encoded = run.text().trim().to_string();
+    assert!(!encoded.is_empty() && !encoded.contains(FETCH_TOKEN));
+    Ok(encoded)
+}
+
+#[test]
+fn fetch_base_meets_the_base_from_a_one_commit_head_checkout() -> TestResult {
+    // The step runs under `install-only` only when `fetch-base` asks.
+    assert!(
+        ACTION.contains(
+            "    - name: Pick the ripr check base\n      id: base\n      if: inputs.install-only != 'true' || inputs.fetch-base == 'true'\n"
+        ),
+        "fetch-base must run the base step under install-only"
+    );
+    assert!(
+        ACTION.contains(
+            "        RIPR_FETCH_TOKEN: ${{ inputs.fetch-base == 'true' && github.token || '' }}\n"
+        ),
+        "the token reaches the step only with fetch-base"
+    );
+    let root = scratch("fetch-base")?;
+    let bin = tool_dir(&root)?;
+    recording_git(&bin)?;
+    let work = one_commit_checkout(&root, "feature")?;
+    let encoded = fetch_credential(&root, &bin)?;
+    let run = fetch_base_step(&work, &bin, &[("GITHUB_BASE_REF", "main")])?;
+    assert!(run.ok(), "{}", run.text());
+    assert!(!run.text().contains("::warning"), "{}", run.text());
+    // The range the caller's ripr commands read now resolves, to the
+    // commit where `feature` left `main`.
+    let fork = bash(
+        "test \"$(git merge-base HEAD origin/main)\" = \"$(git rev-parse HEAD~3)\" && git diff --name-only origin/main...HEAD",
+        &work,
+        &bin,
+        &[],
+    )?;
+    assert!(fork.ok(), "{}", fork.text());
+    assert_eq!(fork.text().trim(), "b.txt");
+    // Every fetch carried the job token as a header for this server, from
+    // the environment only: masked, never printed, never written to the
+    // repository's configuration.
+    let calls = fs::read_to_string(work.join("git.env"))?;
+    let fetches: Vec<&str> = calls
+        .lines()
+        .filter(|line| line.starts_with("fetch|"))
+        .collect();
+    assert!(!fetches.is_empty(), "{calls}");
+    for fetch in &fetches {
+        assert_eq!(
+            *fetch,
+            format!("fetch|http.https://github.com/.extraheader|AUTHORIZATION: basic {encoded}"),
+            "{calls}"
+        );
+    }
+    assert!(
+        run.text().contains(&format!("::add-mask::{encoded}")),
+        "{}",
+        run.text()
+    );
+    assert!(!run.text().contains(FETCH_TOKEN), "{}", run.text());
+    let config = fs::read_to_string(work.join(".git/config"))?;
+    assert!(!config.contains("extraheader"), "{config}");
+
+    // Alternate: without `fetch-base` the same step passes no credential.
+    let plain_root = scratch("fetch-base-off")?;
+    let plain_bin = tool_dir(&plain_root)?;
+    recording_git(&plain_bin)?;
+    let plain = one_commit_checkout(&plain_root, "feature")?;
+    let run = bash(
+        &run_block(ACTION, "Pick the ripr check base")?,
+        &plain,
+        &plain_bin,
+        &[
+            ("GITHUB_BASE_REF", "main"),
+            ("GITHUB_SERVER_URL", "https://github.com"),
+        ],
+    )?;
+    assert!(run.ok(), "{}", run.text());
+    let calls = fs::read_to_string(plain.join("git.env"))?;
+    assert!(calls.contains("fetch||"), "{calls}");
+    assert!(!calls.contains("extraheader"), "{calls}");
+    Ok(())
+}
+
+#[test]
+fn fetch_base_leaves_a_kept_credential_alone() -> TestResult {
+    // A checkout that kept its credential already sends an authorization
+    // header; a second one is refused by the server.
+    let root = scratch("fetch-base-kept")?;
+    let bin = tool_dir(&root)?;
+    let work = one_commit_checkout(&root, "feature")?;
+    git(
+        &work,
+        &[
+            "config",
+            "http.https://github.com/.extraheader",
+            "AUTHORIZATION: basic kept",
+        ],
+    )?;
+    recording_git(&bin)?;
+    let run = fetch_base_step(&work, &bin, &[("GITHUB_BASE_REF", "main")])?;
+    assert!(run.ok(), "{}", run.text());
+    assert!(!run.text().contains("::add-mask::"), "{}", run.text());
+    let calls = fs::read_to_string(work.join("git.env"))?;
+    assert!(calls.contains("fetch||"), "{calls}");
+    assert!(!calls.contains("x-access-token") && !calls.contains(FETCH_TOKEN));
+    assert_eq!(calls.matches("extraheader").count(), 0, "{calls}");
+    assert!(
+        git_succeeds(&work, &["merge-base", "HEAD", "origin/main"])?,
+        "{}",
+        run.text()
+    );
+    Ok(())
+}
+
+#[test]
+fn fetch_base_judges_a_kept_header_by_its_server() -> TestResult {
+    // A header kept for some other server (a runner's own configuration can
+    // hold one) is not a credential for this fetch: the job token is passed.
+    let root = scratch("fetch-base-other-server")?;
+    let bin = tool_dir(&root)?;
+    let work = one_commit_checkout(&root, "feature")?;
+    git(
+        &work,
+        &[
+            "config",
+            "http.https://git.example.invalid/.extraheader",
+            "AUTHORIZATION: basic elsewhere",
+        ],
+    )?;
+    recording_git(&bin)?;
+    let encoded = fetch_credential(&root, &bin)?;
+    let run = fetch_base_step(&work, &bin, &[("GITHUB_BASE_REF", "main")])?;
+    assert!(run.ok(), "{}", run.text());
+    let calls = fs::read_to_string(work.join("git.env"))?;
+    assert!(
+        calls.contains(&format!(
+            "fetch|http.https://github.com/.extraheader|AUTHORIZATION: basic {encoded}\n"
+        )),
+        "{calls}"
+    );
+    assert!(!calls.contains("fetch||"), "{calls}");
+
+    // Alternate: a header kept for every server applies to this one too, so
+    // the step adds none.
+    let any_root = scratch("fetch-base-any-server")?;
+    let any_bin = tool_dir(&any_root)?;
+    let any = one_commit_checkout(&any_root, "feature")?;
+    git(
+        &any,
+        &["config", "http.extraheader", "AUTHORIZATION: basic kept"],
+    )?;
+    recording_git(&any_bin)?;
+    let run = fetch_base_step(&any, &any_bin, &[("GITHUB_BASE_REF", "main")])?;
+    assert!(run.ok(), "{}", run.text());
+    assert!(!run.text().contains("::add-mask::"), "{}", run.text());
+    let calls = fs::read_to_string(any.join("git.env"))?;
+    assert!(calls.contains("fetch||"), "{calls}");
+    assert_eq!(calls.matches("extraheader").count(), 0, "{calls}");
+    Ok(())
+}
+
+#[test]
+fn fetch_base_keeps_git_settings_the_job_passed() -> TestResult {
+    // A job can pass Git settings (a proxy, a certificate file) through the
+    // same environment variables. The token goes after them, and the count
+    // covers both.
+    let root = scratch("fetch-base-job-settings")?;
+    let bin = tool_dir(&root)?;
+    recording_git(&bin)?;
+    let work = one_commit_checkout(&root, "feature")?;
+    let encoded = fetch_credential(&root, &bin)?;
+    let run = fetch_base_step(
+        &work,
+        &bin,
+        &[
+            ("GITHUB_BASE_REF", "main"),
+            ("GIT_CONFIG_COUNT", "1"),
+            ("GIT_CONFIG_KEY_0", "ripr.job-setting"),
+            ("GIT_CONFIG_VALUE_0", "kept"),
+        ],
+    )?;
+    assert!(run.ok(), "{}", run.text());
+    assert!(!run.text().contains("::warning"), "{}", run.text());
+    let first = fs::read_to_string(work.join("git.env"))?;
+    let next = fs::read_to_string(work.join("git.env.next"))?;
+    let fetches: Vec<&str> = next
+        .lines()
+        .filter(|line| line.starts_with("fetch|"))
+        .collect();
+    assert!(!fetches.is_empty(), "{next}");
+    for fetch in &fetches {
+        assert_eq!(
+            *fetch,
+            format!("fetch|2|http.https://github.com/.extraheader|AUTHORIZATION: basic {encoded}"),
+            "{next}"
+        );
+    }
+    assert!(first.contains("fetch|ripr.job-setting|kept\n"), "{first}");
+    assert!(!first.contains("fetch|http."), "{first}");
+    // Git itself reads both entries during the step.
+    assert!(
+        git_succeeds(&work, &["merge-base", "HEAD", "origin/main"])?,
+        "{}",
+        run.text()
+    );
+    Ok(())
+}
+
+#[test]
+fn fetch_base_fetches_the_default_branch_on_a_manual_run() -> TestResult {
+    // A manual run on the default branch: the caller's ripr commands name
+    // `origin/<default branch>`, which a one-commit checkout does not have.
+    let event = [
+        ("GITHUB_EVENT_NAME", "workflow_dispatch"),
+        ("GITHUB_REF", "refs/heads/main"),
+        ("RIPR_DEFAULT_BRANCH", "main"),
+    ];
+    let root = scratch("fetch-base-manual")?;
+    let bin = tool_dir(&root)?;
+    let work = one_commit_checkout(&root, "main")?;
+    let run = fetch_base_step(&work, &bin, &event)?;
+    assert!(run.ok(), "{}", run.text());
+    assert!(
+        git_succeeds(&work, &["merge-base", "HEAD", "origin/main"])?,
+        "{}",
+        run.text()
+    );
+
+    // Alternate: without `fetch-base` the Action's own check has nothing to
+    // compare there, and the step fetches nothing, as before.
+    let plain_root = scratch("fetch-base-manual-off")?;
+    let plain_bin = tool_dir(&plain_root)?;
+    let plain = one_commit_checkout(&plain_root, "main")?;
+    let run = bash(
+        &run_block(ACTION, "Pick the ripr check base")?,
+        &plain,
+        &plain_bin,
+        &event,
+    )?;
+    assert!(run.ok(), "{}", run.text());
+    assert!(
+        !git_succeeds(&plain, &["rev-parse", "--verify", "--quiet", "origin/main"])?,
+        "the default route must not start fetching the default branch"
+    );
+    Ok(())
+}
+
 /// The host `git`, for stand-ins that record or fail some calls and pass the
 /// rest through.
 fn real_git() -> TestResult<String> {
@@ -1130,6 +1461,116 @@ fn a_completed_check_lands_in_the_job_summary_and_outputs() -> TestResult {
         "report file {report}"
     );
     assert!(!run.text().contains("::error"), "{}", run.text());
+    Ok(())
+}
+
+/// Runs the check with `RIPR_CACHE_DIR` set, as the Action's step env does,
+/// and returns the step's `cache-written` output. `restored` seeds the cache
+/// directory first, dated an hour back, as a fallback-key restore leaves it.
+fn cache_written_after(label: &str, restored: bool, ripr: &str) -> TestResult<String> {
+    let root = scratch(label)?;
+    let bin = tool_dir(&root)?;
+    stand_in(&bin, "ripr", ripr)?;
+    let work = single_branch_clone(&root)?;
+    let output = work.join("step-output.txt");
+    let output_env = output.to_str().ok_or("path")?.to_string();
+    let cache = root.join("ripr-cache");
+    let cache_env = cache.to_str().ok_or("path")?.to_string();
+    if restored {
+        let entry = cache.join("repo-file-facts").join("old.json");
+        fs::create_dir_all(entry.parent().ok_or("parent")?)?;
+        fs::write(&entry, "restored")?;
+        let hour_ago = SystemTime::now() - std::time::Duration::from_secs(3600);
+        fs::File::options()
+            .write(true)
+            .open(&entry)?
+            .set_modified(hour_ago)?;
+    }
+    let run = check_steps(
+        &work,
+        &bin,
+        &[
+            ("RIPR_INPUT_BASE", "origin/feature~1"),
+            ("RIPR_INPUT_MODE", "draft"),
+            ("RIPR_INPUT_FORMAT", "human"),
+            ("RIPR_CACHE_DIR", &cache_env),
+            ("GITHUB_OUTPUT", &output_env),
+        ],
+    )?;
+    assert!(run.ok(), "{}", run.text());
+    let output = fs::read_to_string(&output)?;
+    Ok(output
+        .lines()
+        .find_map(|line| line.strip_prefix("cache-written="))
+        .ok_or_else(|| format!("no cache-written output in {output}"))?
+        .to_string())
+}
+
+/// #18041: ripr 0.10.0 (the Action's pinned default until 0.11.0 ships)
+/// never writes `RIPR_CACHE_DIR`, so a save step that always ran warned
+/// "Path Validation Error" on every run. The check reports whether this run
+/// wrote a cache file, and the save step runs only then: entries restored
+/// from a fallback key that the check left untouched are not saved again
+/// under the new key.
+#[test]
+fn the_cache_is_saved_only_when_ripr_wrote_one() -> TestResult {
+    let write = "mkdir -p \"$RIPR_CACHE_DIR/repo-file-facts\" && echo entry > \"$RIPR_CACHE_DIR/repo-file-facts/a.json\"";
+    let rewrite = "echo changed > \"$RIPR_CACHE_DIR/repo-file-facts/old.json\"";
+    for (label, restored, ripr, expected) in [
+        ("cache-none", false, "echo 'no cache support'", "false"),
+        ("cache-written", false, write, "true"),
+        // An empty directory is not a cache worth saving.
+        (
+            "cache-empty",
+            false,
+            "mkdir -p \"$RIPR_CACHE_DIR\"",
+            "false",
+        ),
+        // A fallback restore followed by a check that wrote nothing.
+        ("cache-restored-noop", true, "echo 'all hits'", "false"),
+        ("cache-restored-new", true, write, "true"),
+        ("cache-restored-rewrite", true, rewrite, "true"),
+        // A warm run refreshes only its retention marker.
+        (
+            "cache-restored-use-marker",
+            true,
+            "mkdir -p \"$RIPR_CACHE_DIR/repo-file-facts/.build-use\" && : > \"$RIPR_CACHE_DIR/repo-file-facts/.build-use/564916a7acf5e690\"",
+            "false",
+        ),
+    ] {
+        assert_eq!(
+            cache_written_after(label, restored, ripr)?,
+            expected,
+            "{label}"
+        );
+    }
+
+    let save = ACTION
+        .split("- name: Save ripr analysis cache")
+        .nth(1)
+        .ok_or("no save step")?;
+    let save = save.split("\n    - name: ").next().unwrap_or(save);
+    assert!(
+        save.contains("steps.check.outputs.cache-written == 'true'"),
+        "{save}"
+    );
+    assert!(
+        save.contains("steps.restore.outputs.cache-hit != 'true'"),
+        "{save}"
+    );
+    assert!(save.contains("uses: actions/cache/save@"), "{save}");
+    // macOS find has no GNU `-quit`; an unsupported primary would silently
+    // read as "nothing written" there and never save.
+    let check = run_block(ACTION, "Run ripr check")?;
+    assert!(!check.contains("-quit"), "{check}");
+    assert!(
+        ACTION.contains("uses: actions/cache/restore@"),
+        "restore must not save in a post step"
+    );
+    assert!(
+        !ACTION.contains("uses: actions/cache@"),
+        "the combined cache action saves in a post step that cannot be skipped"
+    );
     Ok(())
 }
 
@@ -1551,7 +1992,8 @@ fn a_first_push_to_the_default_branch_leaves_the_base_to_ripr() -> TestResult {
 fn a_run_with_no_push_on_another_ref_compares_with_the_fetched_default_branch() -> TestResult {
     // #17884: a manual run on a feature branch and a merge queue group have
     // no pull request base and no push; with the default shallow checkout
-    // ripr found no base branch and the step failed with exit 2.
+    // ripr found no base branch and the step failed with exit 2. The merge
+    // queue case here is an event that carries no base commit.
     for (label, event, git_ref) in [
         ("manual-branch", "workflow_dispatch", "refs/heads/feature"),
         (
@@ -1592,6 +2034,129 @@ fn a_run_with_no_push_on_another_ref_compares_with_the_fetched_default_branch() 
             "{label}"
         );
     }
+    Ok(())
+}
+
+/// A `--depth 1` clone of a merge queue branch that targets `release/1.x`,
+/// a branch with three backport commits `main` does not have. Returns the
+/// checkout and the release tip the queued commit was built on.
+fn shallow_release_queue_clone(root: &Path, queue: &str) -> TestResult<(PathBuf, String)> {
+    let origin = root.join("origin");
+    fs::create_dir_all(&origin)?;
+    git(&origin, &["init", "-q", "-b", "main"])?;
+    fs::write(origin.join("a.txt"), "main")?;
+    git(&origin, &["add", "."])?;
+    git(&origin, &["commit", "-qm", "main"])?;
+    git(&origin, &["checkout", "-qb", "release/1.x"])?;
+    for n in 0..3 {
+        fs::write(origin.join("r.txt"), format!("backport {n}"))?;
+        git(&origin, &["add", "."])?;
+        git(&origin, &["commit", "-qm", "backport"])?;
+    }
+    git(&origin, &["checkout", "-qb", queue])?;
+    fs::write(origin.join("q.txt"), "queued")?;
+    git(&origin, &["add", "."])?;
+    git(&origin, &["commit", "-qm", "queued"])?;
+    git(&origin, &["checkout", "-q", "main"])?;
+    fs::write(origin.join("a.txt"), "main moved")?;
+    git(&origin, &["commit", "-qam", "main moved"])?;
+    let work = root.join("work");
+    let url = format!("file://{}", origin.display());
+    git(
+        root,
+        &[
+            "clone",
+            "-q",
+            "--depth",
+            "1",
+            "--single-branch",
+            "--branch",
+            queue,
+            &url,
+            work.to_str().ok_or("path")?,
+        ],
+    )?;
+    let built_on = origin_rev(root, "release/1.x")?;
+    Ok((work, built_on))
+}
+
+#[test]
+fn a_merge_queue_group_compares_with_the_commit_it_was_built_on() -> TestResult {
+    // A queue that targets a release branch: comparing with the default
+    // branch would report the release branch's backports on every queued
+    // pull request, although the target already had them.
+    let queue = "gh-readonly-queue/release/1.x/pr-7-0123abc";
+    let root = scratch("merge-group-release")?;
+    let bin = tool_dir(&root)?;
+    stand_in(&bin, "ripr", "echo \"$@\" > \"$PWD/ripr.argv\"")?;
+    let (work, built_on) = shallow_release_queue_clone(&root, queue)?;
+    assert!(
+        !git_succeeds(
+            &work,
+            &["cat-file", "-e", &format!("{built_on}^{{commit}}")]
+        )?,
+        "fixture must start without the commit the group was built on"
+    );
+    let git_ref = format!("refs/heads/{queue}");
+    let run = check_event(
+        &work,
+        &bin,
+        "",
+        &[
+            ("GITHUB_EVENT_NAME", "merge_group"),
+            ("GITHUB_REF", &git_ref),
+            ("RIPR_DEFAULT_BRANCH", "main"),
+            ("RIPR_EVENT_BEFORE", ""),
+            ("RIPR_MERGE_GROUP_BASE", &built_on),
+        ],
+    )?;
+    assert!(run.ok(), "{}", run.text());
+    assert_eq!(
+        recorded_argv(&work)?,
+        format!("check --root . --mode draft --format human --base {built_on}")
+    );
+    // The compared range is the queued commit alone: its parent is the base.
+    for (older, newer) in [(built_on.as_str(), "HEAD~1"), ("HEAD~1", built_on.as_str())] {
+        assert!(
+            git_succeeds(&work, &["merge-base", "--is-ancestor", older, newer])?,
+            "{older} is not an ancestor of {newer}: {}",
+            run.text()
+        );
+    }
+    assert!(
+        !git_succeeds(&work, &["rev-parse", "--verify", "origin/main^{commit}"])?,
+        "the default branch is not the base, so it is not fetched"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_merge_group_base_is_ignored_outside_a_merge_queue_run() -> TestResult {
+    // The value is read only for a merge queue event; a stray one on a
+    // manual run must not replace the default branch as the base.
+    let queue = "gh-readonly-queue/release/1.x/pr-7-0123abc";
+    let root = scratch("merge-group-stray")?;
+    let bin = tool_dir(&root)?;
+    stand_in(&bin, "ripr", "echo \"$@\" > \"$PWD/ripr.argv\"")?;
+    let (work, built_on) = shallow_release_queue_clone(&root, queue)?;
+    let git_ref = format!("refs/heads/{queue}");
+    let run = check_event(
+        &work,
+        &bin,
+        "",
+        &[
+            ("GITHUB_EVENT_NAME", "workflow_dispatch"),
+            ("GITHUB_REF", &git_ref),
+            ("RIPR_DEFAULT_BRANCH", "main"),
+            ("RIPR_EVENT_BEFORE", ""),
+            ("RIPR_MERGE_GROUP_BASE", &built_on),
+        ],
+    )?;
+    assert!(run.ok(), "{}", run.text());
+    assert_eq!(
+        recorded_argv(&work)?,
+        "check --root . --mode draft --format human --base origin/main"
+    );
     Ok(())
 }
 

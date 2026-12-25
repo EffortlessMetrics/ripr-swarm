@@ -179,3 +179,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — fixture_receiver_extension_iter (16)
+
+Reason:
+RIPR-SPEC-0240: a same-file test that never calls the changed owner no longer lends its oracle through an unindexed derived or std call (#17469)
+
+Command:
+`cargo xtask goldens bless fixture_receiver_extension_iter --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human-full.txt`

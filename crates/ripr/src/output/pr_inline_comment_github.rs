@@ -11,9 +11,15 @@
 
 use serde_json::{Map, Value, json};
 
+use super::pr_inline_comment_publish_plan::PLACEMENT_RESOLVED_EXISTING;
+
 /// The marker the publish step appends to every card it posts.
 const DEDUPE_MARKER: &str = "<!-- ripr:dedupe=";
 const COMPACT_MARKER: &str = " presentation=compact-v1 -->";
+/// Closes the marker of a comment rewritten because its gap is no longer
+/// reported (#17596). The key stays readable, so the comment is found again.
+const RESOLVED_MARKER: &str = " presentation=resolved-v1 -->";
+const RESOLVED_PRESENTATION: &str = "__ripr_resolved_presentation__";
 const CARD_OPEN: &str = "<details><summary>Full RIPR repair card</summary>\n\n";
 const CARD_CLOSE: &str = "\n\n</details>";
 const LEGACY_PRESENTATION: &str = "__ripr_legacy_presentation__";
@@ -62,12 +68,17 @@ fn existing_comment(comment: &Value) -> Option<Value> {
         Value::Null | Value::Bool(false) => json!("RIGHT"),
         side => side,
     };
-    let card = if body.contains(COMPACT_MARKER) {
+    // The publisher writes the marker as the last line, so repository text
+    // quoted inside a card cannot make a current card read as rewritten.
+    let resolved = body.trim_end().ends_with(RESOLVED_MARKER);
+    let card = if resolved {
+        RESOLVED_PRESENTATION
+    } else if body.contains(COMPACT_MARKER) {
         full_card(body).unwrap_or(UNREADABLE_PRESENTATION)
     } else {
         LEGACY_PRESENTATION
     };
-    Some(json!({
+    let mut existing = json!({
         "comment_id": field("id"),
         "dedupe_key": dedupe_key,
         "path": field("path"),
@@ -75,7 +86,12 @@ fn existing_comment(comment: &Value) -> Option<Value> {
         "side": side,
         "body": card,
         "outdated": field("position").is_null() && field("line").is_null(),
-    }))
+    });
+    // Present only on a rewritten comment, so every other entry reads as before.
+    if resolved {
+        existing["resolved"] = Value::Bool(true);
+    }
+    Some(existing)
 }
 
 /// The key in the first `<!-- ripr:dedupe=KEY[ presentation=P] -->` marker
@@ -176,7 +192,7 @@ pub(crate) fn publish_requests(
         .filter(|operation| {
             matches!(
                 operation.get("operation").and_then(Value::as_str),
-                Some("create" | "update" | "keep")
+                Some("create" | "update" | "keep" | "resolve")
             )
         })
         .map(|operation| (operation, compact_body(operation)))
@@ -206,6 +222,25 @@ pub(crate) fn publish_requests(
                 "Updated RIPR inline comment: {}",
                 fold_lines(&interpolate(operation.get("dedupe_key")))
             ),
+        });
+    }
+
+    // A comment whose gap is no longer reported is rewritten in place to one
+    // line (#17596). Nothing is deleted, and the marker keeps its key, so a
+    // later run finds it and sends nothing.
+    for (operation, _) in with_operation("resolve") {
+        let key = fold_lines(&interpolate(operation.get("dedupe_key")));
+        let Some(comment_id) = operation.get("existing_comment_id").and_then(Value::as_u64) else {
+            out.notes.push(format!(
+                "Skipped a RIPR inline comment update without a numeric comment id: {key}"
+            ));
+            continue;
+        };
+        out.requests.push(PublishRequest {
+            method: "PATCH",
+            endpoint: format!("pulls/comments/{comment_id}"),
+            payload: json!({ "body": resolved_comment_body(operation, head_sha) }),
+            message: format!("Marked RIPR inline comment as no longer reported: {key}"),
         });
     }
 
@@ -251,6 +286,12 @@ pub(crate) fn publish_requests(
     }
 
     for (operation, _) in with_operation("keep") {
+        // A comment already marked as no longer reported is not a current
+        // card. The plan never marks that keep safe; this holds for a plan
+        // written by hand too.
+        if operation.pointer("/placement/mode") == Some(&json!(PLACEMENT_RESOLVED_EXISTING)) {
+            continue;
+        }
         out.notes.push(format!(
             "RIPR inline comment already current: {}",
             fold_lines(&interpolate(operation.get("dedupe_key")))
@@ -290,6 +331,21 @@ fn review_body(plan: &Value, additional: u64, suppressed: u64) -> String {
     }
     body.push_str("\n\nAdvisory static evidence only; gate authority remains separate.");
     body
+}
+
+/// The body of a comment whose gap is no longer reported: the plan's line,
+/// the head commit that run checked, and the marker with the same key.
+fn resolved_comment_body(operation: &Value, head_sha: &str) -> String {
+    let line = operation
+        .get("body")
+        .and_then(Value::as_str)
+        .filter(|line| !line.is_empty())
+        .unwrap_or("~~**ripr gap**~~ No longer reported.");
+    let short_sha: String = head_sha.chars().take(7).collect();
+    let dedupe_key = interpolate(operation.get("dedupe_key"));
+    format!(
+        "{line} Checked at commit `{short_sha}`.\n\n<!-- ripr:dedupe={dedupe_key}{RESOLVED_MARKER}"
+    )
 }
 
 /// The published body: a one-line lead, the next command, the full card

@@ -1,0 +1,10 @@
+# #19771: a seam-only receipt takes its canonical gap id from the gap
+# ledger's unambiguous seam mapping.
+[[extend]]
+id = "RIPR-SPEC-0018"
+tests = [
+  "crates/ripr/src/output/pr_evidence_ledger/tests.rs::seam_only_agent_receipt_takes_its_canonical_gap_id_from_the_ledger",
+]
+code = [
+  "crates/ripr/src/output/pr_evidence_ledger.rs",
+]

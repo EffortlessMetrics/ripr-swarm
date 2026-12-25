@@ -3,11 +3,15 @@
 id = "RIPR-SPEC-0238"
 tests = [
   "crates/ripr/src/analysis/language/python/tests.rs::a_local_assignment_target_is_not_a_changed_sink_token",
+  "crates/ripr/src/analysis/language/python/tests.rs::global_declarations_are_read_from_the_owner_scope_only",
 ]
 code = [
   "crates/ripr/src/analysis/language/python/sink_alignment.rs",
 ]
 fixtures = [
   "fixtures/python_ternary_local_target_foreign_field",
+  "fixtures/python_ternary_global_target_module_read",
+  "fixtures/python_ternary_global_target_foreign_field",
+  "fixtures/python_ternary_global_target_module_named_local",
   "fixtures/python_ternary_local_target_owner_result",
 ]

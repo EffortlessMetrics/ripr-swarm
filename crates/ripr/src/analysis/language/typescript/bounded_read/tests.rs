@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 use super::*;
 use std::fs;
 use std::path::PathBuf;
@@ -406,4 +407,80 @@ fn committed_history_overlay_supplies_head_bytes_under_the_same_caps() {
         outcome.limits
     );
     assert!(outcome.io_failures.is_empty(), "{:?}", outcome.io_failures);
+}
+
+#[test]
+fn read_config_uses_committed_bytes_when_overlay_is_active() -> Result<(), String> {
+    let dir = TempDir::new("config-overlay");
+    dir.write(
+        "package.json",
+        br#"{"jest":{"testMatch":["**/scripts/**/*.js"]}}"#,
+    );
+    let overlay = crate::analysis::committed_source::CommittedSourceOverlay::from_entries(
+        &dir.0,
+        vec![(
+            "package.json",
+            Some(br#"{"jest":{"testMatch":["**/__tests__/**/*.js"]}}"#.as_slice()),
+        )],
+    );
+    let without = read_config_capped(&dir.0, &dir.0.join("package.json"));
+    let with =
+        crate::analysis::committed_source::with_overlay(Some(std::sync::Arc::new(overlay)), || {
+            read_config_capped(&dir.0, &dir.0.join("package.json"))
+        });
+    let without_text = without.map_err(|err| err.reason())?;
+    let with_text = with.map_err(|err| err.reason())?;
+    if !without_text.contains("scripts") {
+        return Err("worktree config should name scripts".to_string());
+    }
+    if !with_text.contains("__tests__") {
+        return Err("overlay config should name __tests__".to_string());
+    }
+    Ok(())
+}
+
+#[test]
+fn read_config_absent_at_head_fails_closed_without_worktree_fallback() -> Result<(), String> {
+    let dir = TempDir::new("config-absent");
+    dir.write(
+        "jest.config.js",
+        b"module.exports = {testMatch: ['**/__tests__/**/*.js']}",
+    );
+    let overlay = crate::analysis::committed_source::CommittedSourceOverlay::from_entries(
+        &dir.0,
+        vec![("jest.config.js", None)],
+    );
+    let outcome =
+        crate::analysis::committed_source::with_overlay(Some(std::sync::Arc::new(overlay)), || {
+            read_config_capped(&dir.0, &dir.0.join("jest.config.js"))
+        });
+    match outcome {
+        Err(CappedReadError::Io(message)) if message.contains("absent at committed input") => {
+            Ok(())
+        }
+        other => Err(format!("expected absent-at-head refusal, got {other:?}")),
+    }
+}
+
+#[test]
+fn config_regular_file_present_honors_head_when_worktree_deleted() -> Result<(), String> {
+    let dir = TempDir::new("config-head-present");
+    let overlay = crate::analysis::committed_source::CommittedSourceOverlay::from_entries(
+        &dir.0,
+        vec![(
+            "tsconfig.json",
+            Some(br#"{"compilerOptions":{"paths":{"@/*":["src/*"]}}}"#.as_slice()),
+        )],
+    );
+    let path = dir.0.join("tsconfig.json");
+    let present =
+        crate::analysis::committed_source::with_overlay(Some(std::sync::Arc::new(overlay)), || {
+            config_regular_file_present(&dir.0, &path)
+        });
+    if !present {
+        return Err(
+            "HEAD config should count as present when worktree file is missing".to_string(),
+        );
+    }
+    Ok(())
 }

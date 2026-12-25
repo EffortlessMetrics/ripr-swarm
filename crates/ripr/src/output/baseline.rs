@@ -1,3 +1,4 @@
+use crate::output::gate::GATE_STATUS_CONFIG_ERROR;
 use serde_json::{Value, json};
 
 const SCHEMA_VERSION: &str = "0.1";
@@ -265,6 +266,16 @@ fn baseline_create_report_from_gate_decision_value(
     if schema_version != SCHEMA_VERSION {
         return Err(format!(
             "unsupported gate-decision schema_version `{schema_version}`; expected `{SCHEMA_VERSION}`; regenerate the input with the command that wrote it, then rerun"
+        ));
+    }
+
+    // #17767: a gate run that stopped on a configuration error (for example
+    // calibrated-gate without --baseline) evaluated no candidates, so its
+    // empty decisions list is not "no existing debt". Baselining it would
+    // commit an empty, valid-looking ledger; refuse instead.
+    if value.get("status").and_then(Value::as_str) == Some(GATE_STATUS_CONFIG_ERROR) {
+        return Err(format!(
+            "refusing to baseline {source_report}: its gate decision has status `config_error`, so the gate did not complete and evaluated no gaps; fix the configuration error that run reported, rerun `ripr gate evaluate` (or `ripr gate check`), then rerun `ripr baseline create --from` with the new decision"
         ));
     }
 

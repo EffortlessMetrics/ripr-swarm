@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classifier"))]
 use super::evidence_summaries;
 use super::owner_local_binding_names;
 use super::trailing_path_segments;
@@ -47,6 +48,7 @@ fn the_forwarding_wrapper_reading_reads_only_wrapper_only_tests() -> Result<(), 
             "cents / 5 * 5",
             "(cents + 2) / 5 * 5",
             &[test],
+            None,
         )
         .is_some_and(|evidence| evidence.state == StageState::Weak))
     };
@@ -507,9 +509,12 @@ fn proximity_tests_beside_a_helper_behind_a_tested_caller_are_not_a_revealed_gap
 
 /// #8084: a sibling element field built from a block may exit before the
 /// test reaches its assertion, so `return_value` on the array must not
-/// stay exposed through the generic oracle path.
+/// stay exposed through the generic oracle path. Since #19595 the owner is
+/// read as an exiting helper (its exit sits in a struct-literal operand that
+/// always runs), so the assertion after the call is unreached and the
+/// return value reads `reachable_unrevealed`.
 #[test]
-fn a_sibling_field_that_may_exit_keeps_return_value_weakly() -> Result<(), String> {
+fn a_sibling_field_that_may_exit_keeps_return_value_below_exposed() -> Result<(), String> {
     use crate::domain::ExposureClass;
 
     let class_for = |array_tail: &str| -> Result<ExposureClass, String> {
@@ -565,6 +570,13 @@ fn a_sibling_field_that_may_exit_keeps_return_value_weakly() -> Result<(), Strin
     };
     assert_eq!(
         class_for("[Row { total: { std::process::exit(0) } }, Row { total: a + b }]")?,
+        ExposureClass::ReachableUnrevealed
+    );
+    // A field that only may exit keeps the #8084 demotion.
+    assert_eq!(
+        class_for(
+            "[Row { total: { if a > 100 { std::process::exit(0) } 0 } }, Row { total: a + b }]"
+        )?,
         ExposureClass::WeaklyExposed
     );
     assert_eq!(
@@ -979,6 +991,250 @@ fn same_package_harness_and_unscopable_paths_stay_confirmed() {
     );
 }
 
+/// #8116 (review 5817339252): the SCIP lift of the cross-package defeat
+/// reads each test's own calls, so one test's answer must never stand in
+/// for another test in the same file. `owner_only` has one call that SCIP
+/// binds to the changed owner; `mixed` also calls a same-named function of
+/// its own package. Whichever is classified first, the owner-only test
+/// keeps the lifted defeat and a file of only mixed tests keeps the defeat.
+#[test]
+fn scip_defeat_lift_is_decided_per_test_in_either_order() -> Result<(), String> {
+    use crate::analysis::scip::{
+        ScipReferenceBindings,
+        generated::scip::{Document, Index, Occurrence, PositionEncoding, SymbolRole},
+    };
+    use prost::Message;
+    use sha2::{Digest, Sha256};
+
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    let root = std::env::temp_dir().join(format!("ripr-evidence-scip-lift-{stamp}"));
+    let write = |relative: &str, text: &str| -> Result<PathBuf, String> {
+        let full = root.join(relative);
+        if let Some(parent) = full.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+        std::fs::write(&full, text).map_err(|error| error.to_string())?;
+        Ok(PathBuf::from(relative))
+    };
+    std::fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+    std::fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname='scip-lift'\nversion='0.1.0'\nedition='2024'\n",
+    )
+    .map_err(|error| error.to_string())?;
+    let owner_source = "pub fn expect_response() -> Result<u32, ParseError> { Ok(1) }\n";
+    let beta_source = "pub fn expect_response() -> Result<u32, ParseError> { Ok(2) }\n";
+    let tests_source = "#[test]\nfn owner_only() {\n    let _ = expect_response();\n}\n\n#[test]\nfn mixed() {\n    let _ = expect_response();\n    let _ = expect_response();\n}\n\n#[test]\nfn typed_last() {\n    alpha::expect_response(); let _ = beta::expect_response::<u32>();\n}\n\n#[test]\nfn typed_first() {\n    beta::expect_response::<u32>(); let _ = alpha::expect_response();\n}\n";
+    let files = vec![
+        write("crates/alpha/src/lib.rs", owner_source)?,
+        write("crates/beta/src/lib.rs", beta_source)?,
+        write("crates/beta/tests/protocol.rs", tests_source)?,
+    ];
+    let index = crate::analysis::facts::build_index(&root, &files)?;
+    let owner = index
+        .functions()
+        .iter()
+        .find(|function| function.file == std::path::Path::new("crates/alpha/src/lib.rs"))
+        .ok_or("missing indexed alpha owner")?;
+    let by_name = |name: &str| -> Result<TestSummary, String> {
+        let mut test = index
+            .tests()
+            .iter()
+            .find(|test| test.name == name)
+            .cloned()
+            .ok_or_else(|| format!("missing indexed test {name}"))?;
+        // The guarded match makes the bare owner binding the only
+        // confirmation, so the defeat decides the discriminate stage.
+        test.assertions = vec![guarded_oracle()];
+        Ok(test)
+    };
+    let owner_only = by_name("owner_only")?;
+    let mixed = by_name("mixed")?;
+    let typed_last = by_name("typed_last")?;
+    let typed_first = by_name("typed_first")?;
+    assert_eq!(
+        owner_only
+            .calls
+            .iter()
+            .filter(|call| call.name == "expect_response")
+            .count(),
+        1,
+        "fixture must parse the single owner call"
+    );
+    assert_eq!(
+        mixed
+            .calls
+            .iter()
+            .filter(|call| call.name == "expect_response")
+            .count(),
+        2,
+        "fixture must parse both mixed calls"
+    );
+    for typed in [&typed_last, &typed_first] {
+        assert_eq!(
+            typed
+                .calls
+                .iter()
+                .filter(|call| call.name == "expect_response")
+                .count(),
+            1,
+            "the facts keep one call for a line that holds two: {}",
+            typed.name
+        );
+    }
+
+    let alpha = "scip rust-analyzer cargo alpha 0.1.0 alpha/expect_response().";
+    let beta = "scip rust-analyzer cargo beta 0.1.0 beta/expect_response().";
+    let call_through = |line: usize, path: &str, symbol: &str| -> Result<Occurrence, String> {
+        let text = tests_source
+            .lines()
+            .nth(line)
+            .ok_or("missing fixture line")?;
+        let col = text.find(path).ok_or("missing call column")? + path.len();
+        let col = i32::try_from(col - "expect_response".len()).map_err(|e| e.to_string())?;
+        Ok(Occurrence {
+            symbol: symbol.into(),
+            range: vec![
+                i32::try_from(line).map_err(|e| e.to_string())?,
+                col,
+                col + 15,
+            ],
+            ..Occurrence::default()
+        })
+    };
+    let call_at = |line, symbol| call_through(line, "expect_response", symbol);
+    let scip = Index {
+        documents: vec![
+            Document {
+                relative_path: "crates/alpha/src/lib.rs".into(),
+                position_encoding: PositionEncoding::Utf8CodeUnitOffsetFromLineStart as i32,
+                occurrences: vec![Occurrence {
+                    symbol: alpha.into(),
+                    range: vec![0, 7, 22],
+                    symbol_roles: SymbolRole::Definition as i32,
+                    ..Occurrence::default()
+                }],
+                ..Document::default()
+            },
+            Document {
+                relative_path: "crates/beta/tests/protocol.rs".into(),
+                position_encoding: PositionEncoding::Utf8CodeUnitOffsetFromLineStart as i32,
+                occurrences: vec![
+                    call_at(2, alpha)?,
+                    call_at(7, alpha)?,
+                    call_at(8, beta)?,
+                    call_through(13, "alpha::expect_response", alpha)?,
+                    call_through(13, "beta::expect_response", beta)?,
+                    call_through(18, "beta::expect_response", beta)?,
+                    call_through(18, "alpha::expect_response", alpha)?,
+                ],
+                ..Document::default()
+            },
+        ],
+        ..Index::default()
+    };
+    let bytes = scip.encode_to_vec();
+    let index_path = root.join("index.scip");
+    let manifest_path = root.join("manifest.json");
+    std::fs::write(&index_path, &bytes).map_err(|error| error.to_string())?;
+    let digest = |text: &str| format!("{:x}", Sha256::digest(text.as_bytes()));
+    let manifest = serde_json::json!({
+        "schema_version": "ripr-scip-admission-manifest-v1",
+        "index_sha256": format!("{:x}", Sha256::digest(&bytes)),
+        "producer": {"name": "synthetic-per-test-lift-regression", "version": "1"},
+        "project_root_relative": ".",
+        "source_files": [
+            {"relative_path": "crates/alpha/src/lib.rs", "source_sha256": digest(owner_source)},
+            {"relative_path": "crates/beta/tests/protocol.rs", "source_sha256": digest(tests_source)},
+        ]
+    });
+    std::fs::write(&manifest_path, manifest.to_string()).map_err(|error| error.to_string())?;
+    let mut consumed = crate::analysis::consumed_source::ConsumedRustSources::default();
+    consumed.record(
+        std::path::Path::new("crates/alpha/src/lib.rs"),
+        Some(owner_source.as_bytes()),
+    );
+    consumed.record(
+        std::path::Path::new("crates/beta/tests/protocol.rs"),
+        Some(tests_source.as_bytes()),
+    );
+    let bindings = ScipReferenceBindings::from_admitted_index(
+        &root,
+        &index_path,
+        &manifest_path,
+        &consumed,
+        index
+            .files()
+            .iter()
+            .map(|(path, facts)| (path.as_path(), facts.data().source.as_ref())),
+    )
+    .map_err(|error| error.reason())?;
+
+    let probe = Probe {
+        id: ProbeId("probe:alpha:expect_response".to_string()),
+        location: SourceLocation::new("crates/alpha/src/lib.rs", 1, 2),
+        owner: Some(owner.id.clone()),
+        family: ProbeFamily::ReturnValue,
+        delta: DeltaKind::Value,
+        before: Some("1".to_string()),
+        after: Some("2".to_string()),
+        // No token of this expression appears in the guarded oracle
+        // text, so only the owner binding can confirm.
+        expression: "if trimmed != Some(expected_id.trim()).as_str() {".to_string(),
+        expected_sinks: Vec::new(),
+        required_oracles: Vec::new(),
+        before_condition: None,
+    };
+    let discriminate = |tests: &[&TestSummary]| -> StageState {
+        let related = tests
+            .iter()
+            .map(|test| (*test, RelationReason::DirectOwnerCall))
+            .collect::<Vec<_>>();
+        let context = ProbeContext::new(&probe, Some(owner), related, false, &index, true)
+            .with_scip_authority(&root, Some(&bindings));
+        ClassifiedProbeEvidence::gather(
+            &context,
+            &probe.expression,
+            &crate::analysis::classify::TransitiveReachIndex::new(context.index),
+        )
+        .discriminate
+        .state
+    };
+    assert_eq!(
+        discriminate(&[&mixed]),
+        StageState::Weak,
+        "a test whose other same-named call binds its own package's function keeps the defeat"
+    );
+    for typed in [&typed_last, &typed_first] {
+        assert_eq!(
+            discriminate(&[typed]),
+            StageState::Weak,
+            "a second call with type arguments on the owner call's line keeps the defeat: {}",
+            typed.name
+        );
+    }
+    assert_eq!(
+        discriminate(&[&owner_only]),
+        StageState::Yes,
+        "a test whose every same-named call resolves to the owner lifts the defeat"
+    );
+    assert_eq!(
+        discriminate(&[&mixed, &owner_only]),
+        StageState::Yes,
+        "the mixed test classified first must not withhold the owner-only test's authority"
+    );
+    assert_eq!(
+        discriminate(&[&owner_only, &mixed]),
+        StageState::Yes,
+        "the owner-only test classified first still confirms"
+    );
+    std::fs::remove_dir_all(root).map_err(|error| error.to_string())?;
+    Ok(())
+}
+
 #[test]
 fn evidence_summaries_drop_empty_and_deduplicate_in_sorted_order() {
     let stages = [
@@ -1114,6 +1370,7 @@ fn owner_local_bindings_exclude_names_the_signature_binds() {
     let binding = |name: &str| LetBindingFact {
         line: 1,
         name: name.to_string(),
+        shadow_after_offset: 0,
     };
     let owner = FunctionSummary {
         id: SymbolId("src/lib.rs::from_rows".to_string()),
@@ -1145,6 +1402,7 @@ fn preferred_refusal_note_puts_a_non_limit_owner_call_first() {
         reason: String::new(),
         calls_owner,
         is_analyzer_limit,
+        is_always_failing: false,
     };
     let pick =
         |notes: Vec<AssertionRefusalNote>| preferred_refusal_note(notes).map(|note| note.location);
@@ -1177,6 +1435,18 @@ fn preferred_refusal_note_puts_a_non_limit_owner_call_first() {
 }
 
 // --- #5830 review (A1): the caller walk names the owner by syntax ---
+
+/// `source` indexed as `src/lib.rs`, with its functions in the arena.
+fn indexed_source(source: &str) -> Result<RustIndex, String> {
+    use crate::analysis::rust_index::{RaRustSyntaxAdapter, RustSyntaxAdapter};
+    let path = PathBuf::from("src/lib.rs");
+    let facts = RaRustSyntaxAdapter.summarize_file(&path, source)?;
+    let functions = facts.functions.clone();
+    let mut index = RustIndex::default();
+    index.insert_file_only(path, facts);
+    index.extend_functions(functions);
+    Ok(index)
+}
 
 fn caller_names_for(source: &str, owner: &str) -> Result<Vec<String>, String> {
     use crate::analysis::rust_index::{RaRustSyntaxAdapter, RustSyntaxAdapter};
@@ -1308,16 +1578,6 @@ fn caller_walk_names_a_free_owner_by_bare_or_module_path_only() -> Result<(), St
 
 #[test]
 fn owner_caller_memo_agrees_with_the_walk_and_never_crosses_indexes() -> Result<(), String> {
-    use crate::analysis::rust_index::{RaRustSyntaxAdapter, RustSyntaxAdapter};
-    fn indexed_source(source: &str) -> Result<RustIndex, String> {
-        let path = PathBuf::from("src/lib.rs");
-        let facts = RaRustSyntaxAdapter.summarize_file(&path, source)?;
-        let functions = facts.functions.clone();
-        let mut index = RustIndex::default();
-        index.insert_file_only(path, facts);
-        index.extend_functions(functions);
-        Ok(index)
-    }
     // Borrowed from the arena, like `resolve_owner_function` in
     // production: a clone is not an arena element, so the memo's
     // pointer-based slot key would never resolve and the test would
@@ -1667,4 +1927,130 @@ fn other_holder_scan_pays_membership_only_for_functions_naming_the_owner() -> Re
     assert!(super::other_function_holds_owner(&index, owner, &[]));
     assert_eq!(super::MEMBERSHIP_CHECKS.with(std::cell::Cell::get), naming);
     Ok(())
+}
+
+#[test]
+fn caller_walk_reverse_index_lists_each_caller_once_in_index_order() -> Result<(), String> {
+    // #13754: the run-wide reverse index replaces a scan of every function
+    // at each depth. It must name each calling function once, ascending,
+    // and every owner's walk through the shared map must equal the plain
+    // walk, including owners served after the map was cached.
+    // `twice` calls `base` on two lines, so it holds two `base` call facts.
+    let source = "pub fn base(x: u32) -> u32 { x + 1 }\n\
+            pub fn twice(x: u32) -> u32 {\n\
+                let first = base(x);\n\
+                first + base(x)\n\
+            }\n\
+            pub fn other(x: u32) -> u32 { x }\n\
+            pub fn once(x: u32) -> u32 { base(x) }\n\
+            pub struct A;\n\
+            impl A { pub fn once(x: u32) -> u32 { other(x) } }\n\
+            pub fn chain(x: u32) -> u32 { twice(x) + once(x) + A::once(x) }\n\
+            pub fn top(x: u32) -> u32 { chain(x) }\n";
+    let index = indexed_source(source)?;
+    let position_of = |name: &str| {
+        index
+            .functions()
+            .iter()
+            .position(|function| function.name == name)
+            .ok_or_else(|| format!("{name} indexed"))
+    };
+    let by_call_name = super::callers_by_call_name(&index);
+    let twice = index
+        .functions()
+        .get(position_of("twice")?)
+        .ok_or("twice in the arena")?;
+    assert_eq!(
+        twice
+            .calls
+            .iter()
+            .filter(|call| call.name == "base")
+            .count(),
+        2,
+        "the fixture gives `twice` two `base` call facts"
+    );
+    // The extractor reads the callee name in a function's own header
+    // (`fn base(`) as a call fact, so `base` also lists itself. The walk
+    // never revisits its owner, so only the other functions are callers.
+    let callers_of = |name: &str| -> Result<Vec<usize>, String> {
+        let own = position_of(name)?;
+        let listed = by_call_name.get(name).cloned().unwrap_or_default();
+        Ok(listed.into_iter().filter(|at| *at != own).collect())
+    };
+    let mut expected = vec![position_of("twice")?, position_of("once")?];
+    expected.sort_unstable();
+    assert_eq!(
+        callers_of("base")?,
+        expected,
+        "two `base` calls in `twice` list it once, before `once`"
+    );
+    assert_eq!(
+        callers_of("top")?,
+        Vec::<usize>::new(),
+        "a function nobody calls has no caller"
+    );
+    assert_eq!(
+        callers_of("other")?.len(),
+        1,
+        "only `A::once` calls `other`"
+    );
+    let memo = super::OwnerCallerNames::default();
+    for owner in index.functions() {
+        assert_eq!(
+            super::transitive_caller_names(owner, &index),
+            full_scan_caller_names(owner, &index),
+            "the reverse-index walk matches a scan of every function for {}",
+            owner.name
+        );
+        assert_eq!(
+            memo.callers_for(&index, owner),
+            super::transitive_caller_names(owner, &index),
+            "the memo walk over the shared reverse index matches the plain \
+                 walk for {}",
+            owner.name
+        );
+    }
+    assert_eq!(
+        memo.walks_for_test(),
+        index.functions().len(),
+        "every owner walked once over the one cached reverse index"
+    );
+    Ok(())
+}
+
+/// The caller walk without the reverse index: every function is tried at
+/// every depth. An independent oracle for the indexed walk (#13754).
+fn full_scan_caller_names(
+    owner: &FunctionSummary,
+    index: &RustIndex,
+) -> std::collections::BTreeSet<(Option<String>, String)> {
+    let mut callers = std::collections::BTreeSet::new();
+    let mut visited = std::collections::HashSet::from([&owner.id]);
+    let mut frontier = vec![owner];
+    for _ in 0..super::MAX_CALLER_DEPTH {
+        let mut next = Vec::new();
+        for function in index.functions().iter() {
+            if visited.contains(&function.id) {
+                continue;
+            }
+            let reaches = function.calls.iter().any(|call| {
+                frontier
+                    .iter()
+                    .any(|callee| super::call_names_function(call, callee, function))
+            });
+            if reaches {
+                visited.insert(&function.id);
+                callers.insert((
+                    crate::analysis::classify::impl_self_type_name(&function.id.0),
+                    function.name.clone(),
+                ));
+                next.push(function);
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        frontier = next;
+    }
+    callers
 }

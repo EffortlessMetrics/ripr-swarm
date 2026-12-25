@@ -354,6 +354,10 @@ fn a_binary_rendered_copy_read_as_added_source_is_not_named_unread() -> TestResu
 const MODE_ONLY_LIB: &str =
     "diff --git a/src/lib.rs b/src/lib.rs\nold mode 100644\nnew mode 100755\n";
 const BINARY_PATCH_LOGO: &str = "diff --git a/logo.png b/logo.png\nindex 8352675d67aed6625ece79af41c27fdb4ee2e867..1592e5c60f1a460928916dc5681fee1a9bd10868 100644\nGIT binary patch\nliteral 3\nKcmZQzWCj2L2ml2D\n\nliteral 3\nKcmZQzWC8#H2LJ>B\n\n";
+/// #17362: the same binary payload on a routed source path keeps the
+/// non-text refusal; on an asset (above) it is an empty scope.
+const BINARY_PATCH_SOURCE: &str = "diff --git a/src/blob.rs b/src/blob.rs\nindex 8352675d67aed6625ece79af41c27fdb4ee2e867..1592e5c60f1a460928916dc5681fee1a9bd10868 100644\nGIT binary patch\nliteral 3\nKcmZQzWCj2L2ml2D\n\nliteral 3\nKcmZQzWC8#H2LJ>B\n\n";
+const BINARY_SOURCE: &str = "diff --git a/src/blob.rs b/src/blob.rs\nindex 6666666..7777777 100644\nBinary files a/src/blob.rs and b/src/blob.rs differ\n";
 // Lookalikes with the same valid header: not a Git mode, a bare marker, and
 // a size line followed by text that is not a base85 data line.
 const INVALID_MODE_LIB: &str =
@@ -397,8 +401,8 @@ fn a_mode_only_diff_is_not_labelled_unparseable() -> TestResult {
         ))
     };
     for (name, section) in [
-        ("diff-binary-patch-label", BINARY_PATCH_LOGO),
-        ("diff-binary-sentinel-label", BINARY_LOGO),
+        ("diff-binary-patch-label", BINARY_PATCH_SOURCE),
+        ("diff-binary-sentinel-label", BINARY_SOURCE),
     ] {
         let (human, stderr, json) = run(name, &[section])?;
         let detail = &json["analysis_outcome"]["outcome"]["limitations"][0]["bounded_detail"];
@@ -447,15 +451,18 @@ fn a_mode_only_diff_is_not_labelled_unparseable() -> TestResult {
 
 /// #17359: a `chmod +x` changes no byte, so a mode-only diff is a complete
 /// empty scope that exits 0 with its own stderr note, never `unsupported_input`
-/// and never the "not a valid unified diff" hedge. A changed binary asset keeps
-/// the non-text refusal (#8831).
+/// and never the "not a valid unified diff" hedge. #17362: a changed asset no
+/// adapter routes (`logo.png`) is the same empty scope, while a routed source
+/// file Git printed as binary keeps the non-text refusal (#8831).
 #[test]
 fn a_mode_only_diff_is_a_complete_empty_scope() -> TestResult {
     for (name, section, complete, exit) in [
         ("diff-mode-only-complete", MODE_ONLY_LIB, true, 0),
+        ("diff-asset-patch-complete", BINARY_PATCH_LOGO, true, 0),
+        ("diff-asset-sentinel-complete", BINARY_LOGO, true, 0),
         (
-            "diff-binary-patch-refused-control",
-            BINARY_PATCH_LOGO,
+            "diff-binary-source-refused-control",
+            BINARY_PATCH_SOURCE,
             false,
             2,
         ),

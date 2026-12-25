@@ -840,3 +840,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — multi_hunk_removed_line_wrong_target (52)
+
+Reason:
+RIPR-SPEC-0113: give an ordinary Rust change with an empty test inventory a concrete first-test action.
+
+Command:
+`cargo xtask goldens bless multi_hunk_removed_line_wrong_target --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

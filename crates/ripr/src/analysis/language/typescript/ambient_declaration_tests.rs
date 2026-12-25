@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! Ambient declarations (parsed `declare ...` statements and `.d.ts` files)
 //! are type-only, so a change to them produces no probe (2026-09-27 re-walk:
 //! they produced a `predicate` finding reading `no_static_path`).
@@ -48,6 +49,8 @@ fn analyze(
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
     };

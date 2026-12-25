@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::*;
 use crate::analysis::ClassifiedSeam;
 use crate::analysis::seams::{
@@ -16,6 +17,7 @@ use crate::domain::{
     StageEvidence, StageState,
 };
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -80,6 +82,7 @@ fn classified_at(offset: usize, line: usize) -> ClassifiedSeam {
             }],
             new_test_target: None,
             statically_contradicted_related_tests: 0,
+            repair_target_spelled_function_names: BTreeMap::new(),
         },
     }
 }
@@ -581,7 +584,12 @@ fn agent_brief_names_seam_values_as_changed_behavior_to_pin() -> Result<(), Stri
         "{named}"
     );
     assert_eq!(named["value_basis"], VALUE_BASIS_NOTE, "{named}");
-    assert!(VALUE_BASIS_NOTE.contains("assert what it does now"));
+    // #20247: the note asks for the value the change is meant to produce,
+    // and for a report when the code does otherwise, so a wrong change is
+    // not pinned by the test written for it.
+    assert!(VALUE_BASIS_NOTE.contains("assert what the change is meant to do"));
+    assert!(VALUE_BASIS_NOTE.contains("if the code does otherwise, report it"));
+    assert!(!VALUE_BASIS_NOTE.contains("does now"));
     // A change from `>` to `>=` leaves an input below the boundary with
     // the value it had before, and a test must assert that value.
     assert!(VALUE_BASIS_NOTE.contains("an input the change left alone keeps its value"));
@@ -613,10 +621,15 @@ fn agent_brief_names_seam_values_as_changed_behavior_to_pin() -> Result<(), Stri
     );
     // The fallback's value is the source's existing one: the note may not
     // call it changed code, and says where the changed-code reading lives.
-    assert!(!VALUE_BASIS_SOURCE_NOTE.contains("changed code, so assert"));
+    assert!(!VALUE_BASIS_SOURCE_NOTE.contains("changed code: assert"));
     assert!(VALUE_BASIS_SOURCE_NOTE.contains("current source behavior"));
     assert!(VALUE_BASIS_SOURCE_NOTE.contains("`why_now.reason` is `changed_line_intersects_seam`"));
-    assert!(VALUE_BASIS_SOURCE_NOTE.contains("assert what it does now"));
+    // #20247 review: a brief that mixes a changed-line seam with others, or
+    // names a changed seam by its ID, prints this note, so it asks for the
+    // intended value too.
+    assert!(VALUE_BASIS_SOURCE_NOTE.contains("assert what it is meant to do"));
+    assert!(VALUE_BASIS_SOURCE_NOTE.contains("if it does otherwise, report it"));
+    assert!(!VALUE_BASIS_SOURCE_NOTE.contains("does now"));
     assert!(
         VALUE_BASIS_SOURCE_NOTE.contains("`candidate_values`: inputs or values to assert"),
         "{VALUE_BASIS_SOURCE_NOTE}"

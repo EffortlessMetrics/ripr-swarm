@@ -1,0 +1,15 @@
+[[extend]]
+id = "RIPR-SPEC-0260"
+tests = [
+  "crates/ripr/src/analysis/language/python/deleted_lines_tests.rs::whole_match_arm_uses_its_own_rows_on_either_side",
+  "crates/ripr/src/analysis/language/python/deleted_lines_tests.rs::whole_match_arm_requires_a_distinguishing_return_pin",
+]
+fixtures = [
+  "fixtures/python_match_or_whole_arm_deleted_miss",
+  "fixtures/python_match_or_whole_arm_inserted_hit",
+]
+code = ["crates/ripr/src/analysis/language/python/match_alternatives/whole_arm.rs"]
+outputs = [
+  "fixtures/python_match_or_whole_arm_deleted_miss/expected/check.json",
+  "fixtures/python_match_or_whole_arm_inserted_hit/expected/check.json",
+]

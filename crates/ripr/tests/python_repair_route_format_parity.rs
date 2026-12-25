@@ -128,11 +128,21 @@ fn cardless_weak_python_finding_carries_the_same_route_on_every_format() -> Resu
     assert!(human.contains(&format!("Test node: {node}")), "{human}");
     assert!(human.contains("Missing check: "), "{human}");
 
-    // Agent check: limited records need a concrete discriminator (#13594),
-    // so this finding prints no record; its `next=` drill-in is the explain
-    // record below, which carries the route.
+    // Agent check (#18397): the finding prints a record without `missing=`
+    // (no concrete discriminator, #13594), followed by the same route; its
+    // `next=` drill-in is the explain record below.
     let check_agent = check(name, "agent")?;
-    assert!(line_with(&check_agent, "place=").is_none(), "{check_agent}");
+    let check_record = line_with(&check_agent, "weakly_exposed|").ok_or("check agent record")?;
+    assert!(!check_record.contains("missing="), "{check_agent}");
+    assert!(
+        check_record.ends_with(&format!("|id={id}")),
+        "{check_agent}"
+    );
+    let check_place = line_with(&check_agent, "place=").ok_or("check place= line")?;
+    assert!(
+        check_place.starts_with(&format!("place={node}|run=(cd -P -- ")),
+        "{check_place}"
+    );
     let next = line_with(&check_agent, "next=ripr explain ").ok_or("check next= drill-in")?;
     assert!(next.ends_with(&format!("--format agent {id}")), "{next}");
 

@@ -479,10 +479,14 @@ const FILTER_FREE_LS_FILES_OPTIONS: [&str; 9] = [
     "--full-name",
 ];
 
+/// `cat-file` modes that read objects by name and print them as stored.
+const FILTER_FREE_CAT_FILE_OPTIONS: [&str; 2] = ["--batch", "--batch-check"];
+
 /// Whether `args` names a git call that cannot run a filter driver (#14242).
 ///
-/// Unknown subcommands, and `ls-files` with any option outside
-/// [`FILTER_FREE_LS_FILES_OPTIONS`], answer `false` and keep the listing.
+/// Unknown subcommands, `ls-files` with any option outside
+/// [`FILTER_FREE_LS_FILES_OPTIONS`], and `cat-file` with anything outside
+/// [`FILTER_FREE_CAT_FILE_OPTIONS`] answer `false` and keep the listing.
 fn runs_no_filter_driver(args: &[&str]) -> bool {
     let index = subcommand_index(args);
     let Some(subcommand) = args.get(index) else {
@@ -490,6 +494,16 @@ fn runs_no_filter_driver(args: &[&str]) -> bool {
     };
     if FILTER_FREE_SUBCOMMANDS.contains(subcommand) {
         return true;
+    }
+    if *subcommand == "cat-file" {
+        // The batch forms print stored object bytes. Only `--filters` and
+        // `--textconv` pass content through a driver, and any option outside
+        // the two batch modes keeps the listing (#15251).
+        let options = args.get(index + 1..).unwrap_or_default();
+        return !options.is_empty()
+            && options
+                .iter()
+                .all(|arg| FILTER_FREE_CAT_FILE_OPTIONS.contains(arg));
     }
     if *subcommand != "ls-files" {
         return false;
@@ -517,7 +531,22 @@ fn subcommand_index(args: &[&str]) -> usize {
     index
 }
 
-const FILTER_CONFIG_PATTERN: &str = r"^filter\..*\.(clean|smudge|process|required)$";
+/// Repository-scope keys that name a program git may run during a read-only
+/// ripr call: filter drivers (#14242), and the programs a partial clone's lazy
+/// fetch of a missing object runs (#17489): `core.sshCommand`, `core.askPass`
+/// and credential helpers. Git lowercases section and variable names in the
+/// listing, so the pattern is lowercase.
+const FILTER_CONFIG_PATTERN: &str = r"^(filter\..*\.(clean|smudge|process|required)|core\.(sshcommand|askpass)|credential\.(.*\.)?helper)$";
+
+/// Transports ripr's git calls may use when a partial clone fetches a missing
+/// object on demand (#17489). `file`, `ext` and `git` are left out: a
+/// `file://` promisor runs `remote.<name>.uploadpack` (and the remote
+/// repository's own configuration) on this machine, `ext::` runs any command,
+/// and `git://` runs `core.gitProxy`. Set as `GIT_ALLOW_PROTOCOL`, which
+/// overrides every `protocol.*.allow` key a repository configuration sets. A
+/// `GIT_ALLOW_PROTOCOL` the user exported is kept on calls that may fetch;
+/// a call that never fetches gets an empty list instead.
+const LAZY_FETCH_PROTOCOLS: &str = "https:http:ssh";
 
 // Filter listings started on this test thread, so tests can show when a
 // call did and did not start one.
@@ -605,7 +634,11 @@ fn filter_pins_for_probe_exit(
     with_scope: bool,
 ) -> Option<RepositoryFilterPins> {
     match code {
-        Some(0) => Some(filter_pins_from_listing(stdout, with_scope)),
+        Some(0) => Some(filter_pins_from_listing_with(
+            stdout,
+            with_scope,
+            &ssh_command_fallback(std::env::var_os("GIT_SSH").as_deref()),
+        )),
         // No matching key.
         Some(1) => Some(RepositoryFilterPins::Overrides(Vec::new())),
         // Git before 2.26 has no `--show-scope`: list again without it
@@ -626,11 +659,41 @@ fn filter_pins_for_probe_exit(
 /// `<key> LF <value> NUL`. `system`, `global` and `command` scopes are the
 /// user's; everything else (`local`, `worktree`, an unknown scope, or any
 /// entry of an unscoped listing) is the repository's.
+#[cfg(all(test, unix))]
 fn filter_pins_from_listing(stdout: &[u8], with_scope: bool) -> RepositoryFilterPins {
+    filter_pins_from_listing_with(stdout, with_scope, "ssh")
+}
+
+/// The `core.sshCommand` value that stands in for a repository's when the
+/// user configured none: what git would run without the repository's key.
+/// Git reads `core.sshCommand` before `GIT_SSH`, so a plain `ssh` override
+/// would hide a `GIT_SSH` the user exported; the override names that program
+/// instead, single-quoted because `core.sshCommand` goes through the shell
+/// and `GIT_SSH` does not. `GIT_SSH_COMMAND` needs nothing: it outranks both.
+fn ssh_command_fallback(git_ssh: Option<&std::ffi::OsStr>) -> String {
+    match git_ssh.and_then(std::ffi::OsStr::to_str) {
+        Some(program) if !program.is_empty() => {
+            format!("'{}'", program.replace('\'', "'\\''"))
+        }
+        _ => "ssh".to_string(),
+    }
+}
+
+/// [`filter_pins_from_listing`] with the `core.sshCommand` stand-in from
+/// [`ssh_command_fallback`].
+fn filter_pins_from_listing_with(
+    stdout: &[u8],
+    with_scope: bool,
+    ssh_fallback: &str,
+) -> RepositoryFilterPins {
     // `None` is a key written with no value, which git reads as boolean true
     // and which differs from an empty value (false).
     let mut trusted: std::collections::BTreeMap<String, Option<String>> =
         std::collections::BTreeMap::new();
+    // Credential helpers form one ordered list across every matching
+    // `credential.helper` and `credential.<url>.helper` key, so the trusted
+    // entries are kept in listing order to be added back after a reset.
+    let mut trusted_credential_helpers: Vec<(String, String)> = Vec::new();
     let mut repository_keys: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     let mut fields = stdout.split(|byte| *byte == 0);
     loop {
@@ -669,6 +732,9 @@ fn filter_pins_from_listing(stdout: &[u8], with_scope: bool) -> RepositoryFilter
             None => None,
         };
         if matches!(scope, b"system" | b"global" | b"command") {
+            if let Some(value) = value.as_ref().filter(|_| is_credential_helper_key(key)) {
+                trusted_credential_helpers.push((key.to_string(), value.clone()));
+            }
             trusted.insert(key.to_string(), value);
         } else {
             // `git -c <key>=<value>` splits at the first `=`, so a driver
@@ -679,24 +745,48 @@ fn filter_pins_from_listing(stdout: &[u8], with_scope: bool) -> RepositoryFilter
             repository_keys.insert(key.to_string());
         }
     }
-    RepositoryFilterPins::Overrides(
-        repository_keys
-            .into_iter()
-            .map(|key| {
-                let required = key.ends_with(".required");
-                let value = match trusted.get(&key) {
-                    Some(Some(value)) => value.as_str(),
-                    // A trusted valueless `required` is true; `key=` on the
-                    // command line would turn it off.
-                    Some(None) if required => "true",
-                    Some(None) => "",
-                    None if required => "false",
-                    None => "",
-                };
-                format!("{key}={value}")
-            })
-            .collect(),
-    )
+    let repository_defines_credential_helper = repository_keys
+        .iter()
+        .any(|key| is_credential_helper_key(key));
+    let mut overrides: Vec<String> = repository_keys
+        .into_iter()
+        .filter(|key| !is_credential_helper_key(key))
+        .map(|key| {
+            let required = key.ends_with(".required");
+            let value = match trusted.get(&key) {
+                Some(Some(value)) => value.as_str(),
+                // A trusted valueless `required` is true; `key=` on the
+                // command line would turn it off.
+                Some(None) if required => "true",
+                Some(None) => "",
+                None if required => "false",
+                // An empty `core.sshCommand` is a command git would try
+                // to run; the stand-in is what git uses when no
+                // configuration names one.
+                None if key == "core.sshcommand" => ssh_fallback,
+                None => "",
+            };
+            format!("{key}={value}")
+        })
+        .collect();
+    if repository_defines_credential_helper {
+        // An empty `credential.helper` clears every helper read before it,
+        // the repository's included; the user's own helpers then come back
+        // in their original order (#17489).
+        overrides.push("credential.helper=".to_string());
+        for (key, value) in trusted_credential_helpers {
+            if key.contains('=') {
+                return RepositoryFilterPins::Refused;
+            }
+            overrides.push(format!("{key}={value}"));
+        }
+    }
+    RepositoryFilterPins::Overrides(overrides)
+}
+
+/// `credential.helper` or `credential.<url>.helper`, as git lists them.
+fn is_credential_helper_key(key: &str) -> bool {
+    key.starts_with("credential.") && key.ends_with(".helper")
 }
 
 fn git_command(root: &Path, args: &[&str]) -> Command {
@@ -704,7 +794,8 @@ fn git_command(root: &Path, args: &[&str]) -> Command {
 }
 
 /// `git_command` for a caller with a deadline: the filter listing runs inside
-/// that deadline, and the returned budget is what is left for the call. A
+/// that deadline, and the returned budget is what is left for the call (the
+/// whole deadline when the call starts no listing). A
 /// zero budget starts no listing, so the caller's collector reports the
 /// timeout without spawning git. A listing that used the whole budget must
 /// not turn the caller's deadline into a zero one: the call still reports the
@@ -716,7 +807,14 @@ fn git_command_within(
 ) -> (Command, Option<Duration>) {
     let started = std::time::Instant::now();
     let pins = repository_filter_pins(root, args, budget);
+    // A call that starts no listing has spent none of its budget on one, so
+    // it keeps the whole deadline and a timeout names the configured value
+    // (`5000ms`), not what a clock read a moment later left of it (#15251).
+    let listing_free = runs_no_filter_driver(args);
     let remaining = budget.map(|budget| {
+        if listing_free {
+            return budget;
+        }
         let remaining = budget.saturating_sub(started.elapsed());
         if remaining.is_zero() {
             budget
@@ -756,6 +854,25 @@ fn git_command_with_filter_pins(
     // helpers depend on it, so it is left alone (RIPR-SPEC-0084, #14799).
     command.env("GIT_TERMINAL_PROMPT", "0");
     command.env("GCM_INTERACTIVE", "never");
+    // #17489: that on-demand fetch reads the repository's configuration, so
+    // a planted `.git/config` could name the transport program. Only
+    // transports that run no repository-named program on this machine stay
+    // allowed; the repository's `core.sshCommand`, `core.askPass` and
+    // credential helpers are reset with the filter drivers below.
+    if std::env::var_os("GIT_ALLOW_PROTOCOL").is_none() {
+        command.env("GIT_ALLOW_PROTOCOL", LAZY_FETCH_PROTOCOLS);
+    }
+    // A call that starts no configuration listing cannot reset those keys,
+    // and it never needs a missing blob: it reads refs, trees, the index or
+    // configuration only. A Git that predates `GIT_NO_LAZY_FETCH` ignores it,
+    // so the call also gets an empty transport allow-list, as
+    // `local_merge_base` does: with the repository's `core.sshCommand` not
+    // reset here, `ssh` must not stay open. This replaces a list the user
+    // exported, which governs fetches only, and this call never fetches.
+    if runs_no_filter_driver(args) {
+        command.env("GIT_NO_LAZY_FETCH", "1");
+        command.env("GIT_ALLOW_PROTOCOL", "");
+    }
     // #14242: an inherited `GIT_CONFIG` redirects only `git config`, so the
     // filter listing would read that file while every other git call still
     // reads the repository's configuration.
@@ -819,6 +936,20 @@ fn with_submodule_pointers_only<'a>(args: &[&'a str]) -> Vec<&'a str> {
     }
 }
 
+const REPOSITORY_SELECTORS: [&str; 4] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_INDEX_FILE",
+];
+
+/// The first inherited override that can redirect a directory-scoped Git probe.
+pub(crate) fn inherited_repository_selector() -> Option<&'static str> {
+    REPOSITORY_SELECTORS
+        .into_iter()
+        .find(|name| std::env::var_os(name).is_some())
+}
+
 /// The work-tree top level Git discovers from `dir` itself, canonicalized.
 ///
 /// Inherited repository selectors (`GIT_DIR`, `GIT_WORK_TREE`,
@@ -831,17 +962,62 @@ pub(crate) fn discovered_work_tree_toplevel(dir: &Path, timeout: Duration) -> Op
     let args = ["rev-parse", "--show-toplevel"];
     let (mut command, timeout) = git_command_within(dir, &args, Some(timeout));
     let timeout = timeout.unwrap_or(Duration::ZERO);
-    command
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_COMMON_DIR")
-        .env_remove("GIT_INDEX_FILE");
+    clear_repository_selectors(&mut command);
     let describe = format!("git top-level probe in {}", dir.display());
     let output = collect_output_with_deadline_and_limit(command, timeout, 64 * 1024, &describe)
         .ok()
         .filter(|output| output.status.success())?;
     let top = String::from_utf8(output.stdout).ok()?;
     std::fs::canonicalize(top.trim_end_matches(['\r', '\n'])).ok()
+}
+
+/// The enclosing index entry for this checkout, even when its own
+/// administrative directory belongs to another repository. Git reports stage
+/// entries relative to the parent, so a descendant gitlink does not count.
+#[cfg(feature = "lang-typescript")]
+pub(crate) fn enclosing_index_gitlink(checkout: &Path, known_repository: bool) -> Option<bool> {
+    let parent = checkout.parent()?;
+    let name = checkout.file_name()?.to_str()?;
+    let args = ["ls-files", "--stage", "-z", "--", name];
+    let (mut command, timeout) = git_command_within(parent, &args, Some(Duration::from_secs(2)));
+    clear_repository_selectors(&mut command);
+    command
+        .env_remove("GIT_CEILING_DIRECTORIES")
+        .env("GIT_DISCOVERY_ACROSS_FILESYSTEM", "1")
+        .env_remove("GIT_GLOB_PATHSPECS")
+        .env_remove("GIT_NOGLOB_PATHSPECS")
+        .env_remove("GIT_ICASE_PATHSPECS")
+        .env("GIT_LITERAL_PATHSPECS", "1");
+    let describe = format!("git submodule index probe in {}", parent.display());
+    let output = collect_output_with_deadline_and_limit(
+        command,
+        timeout.unwrap_or(Duration::ZERO),
+        64 * 1024,
+        &describe,
+    )
+    .ok()?;
+    if !output.status.success() {
+        // In a deep path there may be no repository above the checkout.
+        // A marked enclosing repository that fails to answer stays unknown.
+        return (!known_repository
+            && output
+                .stderr
+                .starts_with(b"fatal: not a git repository (or any of the parent directories)"))
+        .then_some(false);
+    }
+    Some(output.stdout.split(|byte| *byte == 0).any(|record| {
+        record.starts_with(b"160000 ")
+            && record
+                .splitn(2, |byte| *byte == b'\t')
+                .nth(1)
+                .is_some_and(|path| !path.contains(&b'/'))
+    }))
+}
+
+fn clear_repository_selectors(command: &mut Command) {
+    for name in REPOSITORY_SELECTORS {
+        command.env_remove(name);
+    }
 }
 
 /// #16956: repository changes that lie outside an analysis root nested below
@@ -851,17 +1027,74 @@ pub(crate) struct OutsideRootChanges {
     root: PathBuf,
     top: PathBuf,
     paths: Vec<String>,
+    /// The comparison base the outside files were listed against, when the
+    /// run had one. The rerun command carries it, so a nested root whose own
+    /// configuration picks a different base than the top level would (an
+    /// `[analysis] base_ref` in its `ripr.toml`) still names a rerun that
+    /// reads the listed files.
+    base: Option<String>,
+    /// #17537: the analysis root's own diff held changed files, so the
+    /// outside files are a part of the diff that was left out, not the only
+    /// changes in the repository.
+    root_has_changes: bool,
 }
 
 impl OutsideRootChanges {
+    /// A fact built directly, for renderer tests outside this module.
+    #[cfg(test)]
+    pub(crate) fn for_test(
+        root: &str,
+        top: &str,
+        paths: &[&str],
+        base: Option<&str>,
+        root_has_changes: bool,
+    ) -> Self {
+        Self {
+            root: PathBuf::from(root),
+            top: PathBuf::from(top),
+            paths: paths.iter().map(|path| (*path).to_string()).collect(),
+            base: base.map(str::to_string),
+            root_has_changes,
+        }
+    }
+
+    /// Record whether the analysis root's own diff held changed files.
+    pub(crate) fn with_root_changes(mut self, root_has_changes: bool) -> Self {
+        self.root_has_changes = root_has_changes;
+        self
+    }
+
+    pub(crate) fn root_has_changes(&self) -> bool {
+        self.root_has_changes
+    }
+
+    /// #17537: one sentence for a run whose root did have changes, saying the
+    /// result covers only part of the diff. No `ripr: ` prefix, no final period.
+    pub(crate) fn partial_scope_sentence(&self) -> String {
+        format!(
+            "{} are outside the analysis root `{}` and were not analyzed. Run `{}` to analyze them too",
+            self.summary(),
+            crate::output::path::human_path(&self.root),
+            self.command()
+        )
+    }
+
     /// The root-bound command that analyzes the repository top level, quoted
     /// so a path with spaces or shell metacharacters pastes as one argument.
+    /// It names the base the files were listed against: the top level's own
+    /// default base can differ, and then would not read them. An explicit
+    /// `--base` keeps the default diff source (`select_live_diff_source`).
     pub(crate) fn command(&self) -> String {
         let top = crate::output::path::human_path(&self.top);
-        format!(
-            "ripr check --root {}",
-            crate::agent::loop_commands::shell_arg(&top)
-        )
+        let shell_arg = crate::agent::loop_commands::shell_arg;
+        match self.base.as_deref() {
+            Some(base) => format!(
+                "ripr check --root {} --base {}",
+                shell_arg(&top),
+                shell_arg(base)
+            ),
+            None => format!("ripr check --root {}", shell_arg(&top)),
+        }
     }
 
     /// Count and up to three names of the changed files, for one sentence.
@@ -885,7 +1118,41 @@ impl OutsideRootChanges {
         )
     }
 
+    /// #19556: the one `--format agent` stdout line for this fact, so an agent
+    /// that reads stdout alone sees that part of the diff was left out.
+    /// `scope=partial` when the root's own diff was analyzed, otherwise
+    /// `scope=outside_root_only`. Up to three names, then `+N`.
+    pub(crate) fn agent_line(&self) -> String {
+        let kind = if self.root_has_changes {
+            "partial"
+        } else {
+            "outside_root_only"
+        };
+        // A newline or carriage return in a file name would end the record
+        // early, and a `|` or `,` would split a field; escape them, and the
+        // backslash itself so the escapes decode back to the original name.
+        let mut files = self
+            .paths
+            .iter()
+            .take(3)
+            .map(|path| record_value(path).replace(',', "\\,"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let more = self.paths.len().saturating_sub(3);
+        if more > 0 {
+            files.push_str(&format!(",+{more}"));
+        }
+        format!(
+            "scope={kind}|outside_root={}|files={files}|rerun={}",
+            self.paths.len(),
+            record_value(&self.command())
+        )
+    }
+
     pub(crate) fn note(&self) -> String {
+        if self.root_has_changes {
+            return format!("ripr: {}.", self.partial_scope_sentence());
+        }
         format!(
             "ripr: the analysis root `{}` has no changes, but {}. Run `{}` to analyze them.",
             crate::output::path::human_path(&self.root),
@@ -893,6 +1160,18 @@ impl OutsideRootChanges {
             self.command()
         )
     }
+}
+
+/// One `agent_line` field value on one physical line: `\`, newline, carriage
+/// return and `|` are written as `\\`, `\n`, `\r` and `\|`, so a checkout or
+/// file name holding any of them neither ends the record nor splits a field,
+/// and undoing the four escapes gives the value back.
+fn record_value(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r")
+        .replace('|', "\\|")
 }
 
 /// Files changed outside `root` when `root` is nested below the work-tree top
@@ -947,7 +1226,8 @@ pub(crate) fn outside_root_changes(
             "--",
         ])
     };
-    let changed = match base.filter(|base| !base.starts_with('-')) {
+    let base = base.filter(|base| !base.starts_with('-'));
+    let changed = match base {
         Some(base) if tree_is_dirty => {
             let merge_base = run(&["merge-base", base, "HEAD"])?;
             names(merge_base.trim())?
@@ -971,6 +1251,8 @@ pub(crate) fn outside_root_changes(
         root: canonical_root,
         top,
         paths,
+        base: base.map(str::to_string),
+        root_has_changes: false,
     })
 }
 
@@ -1010,6 +1292,9 @@ pub(crate) enum WorkTreeRootProbe {
     Unverified,
 }
 
+/// Total wait for one root probe, any filter listing included (#15251).
+const ROOT_PROBE_DEADLINE: Duration = Duration::from_secs(5);
+
 /// Verify a candidate root using the shared bounded process authority.
 ///
 /// An empty prefix identifies the work-tree root without decoding or trimming
@@ -1018,7 +1303,9 @@ pub(crate) enum WorkTreeRootProbe {
 /// missing Git remain unverified barriers: neither may widen root discovery.
 pub(crate) fn probe_work_tree_root(root: &Path) -> Result<WorkTreeRootProbe, String> {
     let args = ["rev-parse", "--is-inside-work-tree", "--show-prefix"];
-    let mut command = git_command(root, &args);
+    // #15251: built inside the probe's own deadline, so a filter listing
+    // (none for this call today) could never add its own wait on top.
+    let (mut command, remaining) = git_command_within(root, &args, Some(ROOT_PROBE_DEADLINE));
     // A hook or wrapper's repository selectors do not certify this directory.
     command
         .env_remove("GIT_DIR")
@@ -1027,7 +1314,7 @@ pub(crate) fn probe_work_tree_root(root: &Path) -> Result<WorkTreeRootProbe, Str
     let describe = format!("git root probe in {}", root.display());
     let output = match collect_output_with_deadline_and_limit(
         command,
-        Duration::from_secs(5),
+        remaining.unwrap_or(ROOT_PROBE_DEADLINE),
         8 * 1024,
         &describe,
     ) {
@@ -1063,7 +1350,8 @@ pub(crate) fn probe_work_tree_root(root: &Path) -> Result<WorkTreeRootProbe, Str
 /// `GIT_DIR`, so a hook or wrapper cannot point the probe elsewhere.
 pub(crate) fn tracked_files_under(dir: &Path) -> Result<bool, String> {
     let args = ["ls-files", "-z", "--", "."];
-    let mut command = git_command(dir, &args);
+    // #15251: as in `probe_work_tree_root`, one deadline bounds the whole wait.
+    let (mut command, remaining) = git_command_within(dir, &args, Some(ROOT_PROBE_DEADLINE));
     command
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
@@ -1074,7 +1362,7 @@ pub(crate) fn tracked_files_under(dir: &Path) -> Result<bool, String> {
     // tracks a large cache tree, which is itself the refusal.
     let output = match collect_output_with_deadline_and_limit(
         command,
-        Duration::from_secs(5),
+        remaining.unwrap_or(ROOT_PROBE_DEADLINE),
         4 * 1024,
         &describe,
     ) {
@@ -1227,6 +1515,11 @@ pub(crate) fn run_git_output_with_deadline_and_limit(
     )
 }
 
+/// Transports fixture setup may use: the local repositories a test builds
+/// and clones. Never used by an analysis call (#17489).
+#[cfg(test)]
+const FIXTURE_GIT_PROTOCOLS: &str = "file";
+
 /// Configuration every isolated fixture invocation carries so a returned
 /// `git` leaves nothing running in the fixture. Since Git 2.47 a `commit`
 /// detaches `git maintenance run --auto`, which holds
@@ -1257,6 +1550,7 @@ pub(crate) fn run_git_output_with_deadline_and_limit_isolated(
         .env("GIT_CONFIG_SYSTEM", null_config)
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_COMMON_DIR")
         .env_remove("GIT_INDEX_FILE")
         // An inherited `-c` pair outranks the counted pairs below, so it
         // could turn background maintenance back on. Arguments of this
@@ -1271,6 +1565,11 @@ pub(crate) fn run_git_output_with_deadline_and_limit_isolated(
         "GIT_CONFIG_COUNT",
         FIXTURE_GIT_NO_BACKGROUND_CONFIG.len().to_string(),
     );
+    // Fixture setup clones the test's own local repositories (`git clone
+    // <path>`, `file://`), the `file` transport analysis calls refuse
+    // (LAZY_FETCH_PROTOCOLS, #17489). Only this trusted setup path allows
+    // it; every analysis call keeps the narrower list.
+    command.env("GIT_ALLOW_PROTOCOL", FIXTURE_GIT_PROTOCOLS);
     collect_output_with_deadline_and_limit(command, timeout, max_output_bytes, &describe)
 }
 
@@ -1574,8 +1873,10 @@ impl CatFileBatch {
     pub(crate) fn spawn(root: &Path, budget: Duration) -> Result<Self, CoreError> {
         let describe = format!("git -C {} cat-file --batch", root.display());
         let args = ["cat-file", "--batch"];
-        // The session enforces its budget itself, including a zero one, so
-        // only a non-zero budget is shared with the filter listing.
+        // `cat-file --batch` cannot run a filter driver, so no listing is
+        // started for it: a zero-budget session starts none either (#15251).
+        // The session enforces its own budget, including a zero one, so a
+        // zero budget is not handed to the builder, which would refuse it.
         let (mut command, budget) = if budget.is_zero() {
             (git_command(root, &args), budget)
         } else {
@@ -1587,9 +1888,8 @@ impl CatFileBatch {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         // #15148: as in the output collectors, a cancelled analysis starts no
-        // session. The check follows the filter listing, so a deadline that
-        // expires during the listing cannot start a session whose refused
-        // filter-pin call would read as the session's own failure.
+        // session. The check sits right before the spawn, so a deadline that
+        // expires while the command is being built starts nothing.
         if let Err(cancelled) = crate::analysis::cancellation::checkpoint_typed() {
             return Err(cancelled.into());
         }

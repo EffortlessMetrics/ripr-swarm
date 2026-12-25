@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::related_tests"))]
 //! #17427: a doc example credits an inherent method only through a receiver
 //! of the method's own type, imported from the library itself.
 

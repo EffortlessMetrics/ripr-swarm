@@ -1,0 +1,3 @@
+[[extend]]
+id = "RIPR-SPEC-0051"
+code = ["crates/ripr/src/output/first_pr/gap_repair.rs", "crates/ripr/src/output/first_pr/ledger_commands.rs", "crates/ripr/src/output/first_pr/ledger_selection.rs"]

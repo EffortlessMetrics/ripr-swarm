@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "lsp"))]
 use super::*;
 use crate::lsp::tests::{run_lsp_scope_git, unique_lsp_test_root};
 

@@ -15,6 +15,10 @@
     "infection_unknown",
     "reachable_unrevealed"
   ],
+  "stop_reasons": [
+    "fixture_opaque",
+    "proc_macro_opaque"
+  ],
   "outcome": "ideal",
   "contradictions": [],
   "findings_scored": 2,

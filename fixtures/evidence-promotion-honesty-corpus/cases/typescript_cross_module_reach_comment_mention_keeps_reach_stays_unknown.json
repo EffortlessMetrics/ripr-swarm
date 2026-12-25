@@ -1,0 +1,23 @@
+{
+  "id": "typescript_cross_module_reach_comment_mention_keeps_reach_stays_unknown",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/ts_cross_module_reach_comment_mention",
+  "vector": "comment_mention_of_the_callee_restores_cross_module_reach_but_stays_unknown_never_exposed",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "static_unknown"
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+# `severity.findings.exposed = "off"` is accepted and keeps exposed findings out of annotations (#17602).
+[[extend]]
+id = "RIPR-SPEC-0008"
+tests = [
+  "crates/ripr/src/config/override_tests.rs::only_exposed_findings_accept_off",
+  "crates/ripr/src/lsp/diagnostics/diagnostic_policy_tests.rs::full_profile_omits_an_exposed_finding_configured_off",
+  "crates/ripr/src/config/value_hint_tests.rs::near_miss_values_name_the_accepted_value",
+  "crates/ripr/tests/context_json_schema.rs::context_packet_admits_a_finding_configured_off",
+]

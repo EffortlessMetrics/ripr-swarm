@@ -1421,7 +1421,10 @@ fn table_from_for(target: &Expr, iter: &Expr, source: &str) -> Option<PythonPara
         }
         cases.push(case);
     }
-    Some(PythonParametrizeCases { cases })
+    Some(PythonParametrizeCases {
+        cases,
+        dropped_expected_failures: false,
+    })
 }
 
 fn for_target_names(target: &Expr) -> Option<Vec<String>> {

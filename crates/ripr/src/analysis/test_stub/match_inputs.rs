@@ -391,7 +391,7 @@ fn distinct(a: &Value, b: &Value) -> bool {
 /// item of the name, a rename to it, an import of it other than through
 /// `super::` or `self::`, a glob import other than `super::*` / `self::*`,
 /// or an item-position macro call or macro definition that mentions it.
-pub(super) fn unit_variants(file: &SourceFile, name: &str) -> Option<Vec<String>> {
+pub(in crate::analysis) fn unit_variants(file: &SourceFile, name: &str) -> Option<Vec<String>> {
     let mut found = None;
     for node in file.syntax().descendants() {
         let kind = node.kind();

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::{
     BADGE_REASON_KEYS, BadgePolicy, BadgeScope, BadgeStatus, TestEfficiencyBadgeSummary,
     badge_status_color, parse_test_efficiency_badge_summary, refusal_badge_summary,
@@ -181,6 +182,7 @@ fn classified_seam(class: SeamGripClass) -> ClassifiedSeam {
             }],
             new_test_target: None,
             statically_contradicted_related_tests: 0,
+            repair_target_spelled_function_names: BTreeMap::new(),
         },
         seam,
         class,
@@ -2085,6 +2087,7 @@ fn check_output_with_preview_advisory(
             language: language.to_string(),
             file_count: 1,
             sample_paths: vec![format!("src/foo.{language}")],
+            changed_paths: Vec::new(),
             javascript_file_count: 0,
             enabled,
             nested_packages: Vec::new(),

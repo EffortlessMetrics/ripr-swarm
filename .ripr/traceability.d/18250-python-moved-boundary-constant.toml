@@ -1,0 +1,10 @@
+# A moved boundary constant is witnessed between the old and the new bound (#18250).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/tests/python_moved_bound.rs::a_moved_constant_is_noticed_only_between_the_old_and_the_new_bound",
+]
+fixtures = [
+  "fixtures/python_moved_bound_new_constant_input",
+  "fixtures/python_moved_bound_separating_input",
+]

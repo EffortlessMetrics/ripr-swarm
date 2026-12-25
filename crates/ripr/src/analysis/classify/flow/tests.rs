@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::flow"))]
 use super::super::propagation_witness::PathCompleteness;
 use super::*;
 use crate::analysis::facts::FunctionSourceRole;
@@ -210,6 +211,160 @@ fn turbofish_err_return_sinks_to_the_error_variant() {
             sinks.iter().all(|sink| sink.kind == FlowSinkKind::Unknown),
             "{discarded}: {sinks:?}"
         );
+    }
+}
+
+/// #7100: a return-value probe on the payload line of a multi-line
+/// `return Err(..)` sinks to the constructed error variant, not to the
+/// owner's later `Ok(..)` tail, with the payload text the error-path probe
+/// on that line reads; a payload the variant reader cannot name
+/// keeps the existing return reading.
+#[test]
+fn multi_line_err_payload_sinks_to_the_error_variant() {
+    for (constructor, body_line) in [
+        (
+            "return Err::<i64, PayError>(",
+            "            PayError::Other,",
+        ),
+        ("return Err(", "            PayError::Other,"),
+    ] {
+        let mut owner = function(&format!(
+            "pub fn pay(amount: i64) -> Result<i64, PayError> {{\n    if amount > 100 {{\n        {constructor}\n{body_line}\n        );\n    }}\n    Ok(amount)\n}}"
+        ));
+        owner.returns = vec![
+            ReturnFact {
+                line: 3,
+                text: constructor.to_string(),
+            },
+            ReturnFact {
+                line: 7,
+                text: "Ok(amount)".to_string(),
+            },
+        ];
+        let probe = probe(ProbeFamily::ReturnValue, body_line.trim(), 4);
+        let sinks = local_flow_sinks(&probe, Some(&owner));
+        assert_eq!(
+            sinks
+                .iter()
+                .map(|sink| (sink.kind.clone(), sink.text.as_str(), sink.line))
+                .collect::<Vec<_>>(),
+            vec![(FlowSinkKind::ErrorVariant, "PayError::Other", 4)],
+            "{constructor}"
+        );
+    }
+
+    // A payload computed by a `match` names no single variant, so the
+    // probe keeps the nearest-return reading.
+    let mut computed = function(
+        "pub fn pay(amount: i64) -> Result<i64, PayError> {\n    if amount > 100 {\n        return Err(match amount {\n            101 => PayError::Other,\n            _ => PayError::Limit,\n        });\n    }\n    Ok(amount)\n}",
+    );
+    computed.returns = vec![ReturnFact {
+        line: 8,
+        text: "Ok(amount)".to_string(),
+    }];
+    let match_probe = probe(ProbeFamily::ReturnValue, "101 => PayError::Other,", 4);
+    let sinks = local_flow_sinks(&match_probe, Some(&computed));
+    assert!(
+        sinks
+            .iter()
+            .all(|sink| sink.kind != FlowSinkKind::ErrorVariant),
+        "{sinks:?}"
+    );
+
+    // Many one-line returns: a probe on an ordinary `return Ok(..)` line is
+    // not a split payload line, and one-line `Err` returns elsewhere in the
+    // body do not make it one.
+    let mut lines = vec!["pub fn pick(n: i64) -> Result<i64, PayError> {".to_string()];
+    for value in 0..200 {
+        if value % 2 == 0 {
+            lines.push(format!("    if n == {value} {{ return Ok({value}); }}"));
+        } else {
+            lines.push(format!(
+                "    if n == {value} {{ return Err(PayError::Other); }}"
+            ));
+        }
+    }
+    lines.push("    Ok(n)".to_string());
+    lines.push("}".to_string());
+    let mut many = function(&lines.join("\n"));
+    many.returns = vec![ReturnFact {
+        line: lines.len() - 1,
+        text: "Ok(n)".to_string(),
+    }];
+    // `lines[index]` is source line `index + 1` (the owner starts on line 1).
+    for index in [1, 2, 100, 199, 200] {
+        let probe = probe(ProbeFamily::ReturnValue, lines[index].trim(), index + 1);
+        assert!(
+            !is_multi_line_err_payload(&probe, Some(&many)),
+            "line {index}"
+        );
+    }
+    // A payload line can follow a comment inside the split call.
+    let mut commented = function(
+        "pub fn pay(amount: i64) -> Result<i64, PayError> {\n    if amount > 100 {\n        return Err(\n            // over the limit\n            PayError::Other,\n        );\n    }\n    Ok(amount)\n}",
+    );
+    commented.returns = vec![ReturnFact {
+        line: 7,
+        text: "Ok(amount)".to_string(),
+    }];
+    let probe = probe(ProbeFamily::ReturnValue, "PayError::Other,", 5);
+    assert!(is_multi_line_err_payload(&probe, Some(&commented)));
+}
+
+/// #7100 review: only the owner's own `return Err(<variant>)` counts. A
+/// module whose name starts with `return` is not the keyword; a conversion,
+/// a wrapping `Ok(Err(..))`, an uncalled closure, an `async` block and a
+/// nested item all keep the existing return reading.
+#[test]
+fn multi_line_err_payload_needs_the_owners_bare_err_variant() {
+    let split = |opening: &str, payload: &str, closing: &str| {
+        let mut owner = function(&format!(
+            "pub fn pay(amount: i64) -> Result<i64, PayError> {{\n    if amount > 100 {{\n{opening}\n            {payload}\n{closing}\n    }}\n    Ok(amount)\n}}"
+        ));
+        owner.returns = vec![ReturnFact {
+            line: 7,
+            text: "Ok(amount)".to_string(),
+        }];
+        let payload_line = 3 + opening.lines().count();
+        let payload_probe = probe(ProbeFamily::ReturnValue, payload, payload_line);
+        is_multi_line_err_payload(&payload_probe, Some(&owner))
+    };
+    for payload in [
+        "errors::PayError::Other,",
+        "return_errors::PayError::Other,",
+        "PayError::Code(7),",
+        "PayError::Limit { at: 3 },",
+    ] {
+        assert!(
+            split("        return Err(", payload, "        );"),
+            "{payload}"
+        );
+    }
+    let rejected = [
+        (
+            "        return Err(",
+            "PayError::Other.into(),",
+            "        );",
+        ),
+        ("        return Ok(Err(", "PayError::Other,", "        ));"),
+        (
+            "        let later = || {\n        return Err(",
+            "PayError::Other,",
+            "        );\n        };",
+        ),
+        (
+            "        let later = async {\n        return Err(",
+            "PayError::Other,",
+            "        );\n        };",
+        ),
+        (
+            "        fn later() -> Result<i64, PayError> {\n        return Err(",
+            "PayError::Other,",
+            "        );\n        }",
+        ),
+    ];
+    for (opening, payload, closing) in rejected {
+        assert!(!split(opening, payload, closing), "{opening} {payload}");
     }
 }
 
@@ -720,6 +875,241 @@ fn predicate_that_is_the_owner_tail_flows_to_the_returned_value() {
     assert_eq!(sinks[0].kind, FlowSinkKind::ReturnValue);
     assert_eq!(sinks[0].text, "items >= 10");
     assert_eq!(sinks[0].line, 2);
+}
+
+/// #16006 item 1: a comparison in a returned tuple tail reaches the tuple
+/// return sink, including an explicit `return` of the same shape.
+#[test]
+fn predicate_in_a_returned_tuple_tail_reaches_the_tuple_return() {
+    let body = "pub fn pair(a: i32) -> (i32, bool) {\n    (a, a >= 0)\n}";
+    let owner = tail_owner(body);
+    let mut pair_probe = probe(ProbeFamily::Predicate, "a >= 0", 2);
+    pair_probe.before = Some("a > 0".to_string());
+    pair_probe.owner = Some(owner.id.clone());
+    pair_probe.location.file = owner.file.clone();
+
+    let sinks = local_flow_sinks(&pair_probe, Some(&owner));
+    assert_eq!(sinks.len(), 1, "{sinks:?}");
+    assert_eq!(sinks[0].kind, FlowSinkKind::ReturnValue);
+    assert_eq!(sinks[0].text, "(a, a >= 0)");
+    assert_eq!(sinks[0].line, 2);
+
+    let return_body = "pub fn pair(a: i32) -> (i32, bool) {\n    return (a, a >= 0);\n}";
+    let return_owner = tail_owner(return_body);
+    let mut return_probe = probe(ProbeFamily::Predicate, "a >= 0", 2);
+    return_probe.before = Some("a > 0".to_string());
+    return_probe.owner = Some(return_owner.id.clone());
+    return_probe.location.file = return_owner.file.clone();
+    let return_sinks = local_flow_sinks(&return_probe, Some(&return_owner));
+    assert_eq!(return_sinks.len(), 1, "{return_sinks:?}");
+    assert_eq!(return_sinks[0].kind, FlowSinkKind::ReturnValue);
+    assert_eq!(return_sinks[0].text, "(a, a >= 0)");
+}
+
+/// Scalar and tuple dead-let are syntactic: `a == b` is treated like other bare
+/// comparisons (no proof that `PartialEq::eq` is primitive or side-effect free).
+#[test]
+fn dead_let_tuple_path_equality_dead_binds_before_later_return() {
+    let body = "pub fn score(a: u32, b: u32) -> u32 {\n    let _ = (a == b, 0);\n    a\n}";
+    let owner = tail_owner(body);
+    let probe = probe(ProbeFamily::Predicate, "a == b", 2);
+    let sinks = local_flow_sinks(&probe, Some(&owner));
+    assert!(
+        !sinks.is_empty() && sinks.iter().all(|sink| sink.kind == FlowSinkKind::Unknown),
+        "unread tuple `let` dead-binds the comparison syntactically: {sinks:?}"
+    );
+}
+
+#[test]
+fn dead_let_tuple_with_mutating_operand_does_not_suppress_the_later_return() {
+    let body = "pub fn drain(values: &mut Vec<i32>, expected: i32, tag: bool) -> (Vec<i32>, bool) {\n    let _ = (values.pop() == expected, tag);\n    (values.clone(), tag)\n}";
+    let owner = tail_owner(body);
+    let mut probe = probe(ProbeFamily::Predicate, "values.pop() == expected", 2);
+    probe.before = Some("values.last().copied() == expected".to_string());
+    probe.owner = Some(owner.id.clone());
+    probe.location.file = owner.file.clone();
+    let sinks = local_flow_sinks(&probe, Some(&owner));
+    assert!(
+        !sinks.iter().any(|sink| sink.kind == FlowSinkKind::Unknown),
+        "side-effecting tuple field must not dead-let suppress propagation: {sinks:?}"
+    );
+    assert!(
+        sinks.iter().any(|sink| {
+            sink.kind == FlowSinkKind::ReturnValue
+                && sink.line == 3
+                && sink.text.contains("values.clone()")
+        }),
+        "mutating operand must flow to the later owner return: {sinks:?}"
+    );
+}
+
+#[test]
+fn predicate_tuple_component_index_identifies_the_changed_field() {
+    let body = "pub fn pair(a: i32) -> (i32, bool) {\n    (a, a >= 0)\n}";
+    let owner = tail_owner(body);
+    let mut probe = probe(ProbeFamily::Predicate, "a >= 0", 2);
+    probe.before = Some("a > 0".to_string());
+    probe.owner = Some(owner.id.clone());
+    probe.location.file = owner.file.clone();
+    assert_eq!(
+        super::returned_tuple_holding_predicate(&probe, Some(&owner))
+            .map(|returned| returned.component_index),
+        Some(1)
+    );
+}
+
+/// The sink and the component index accept and refuse the same tuples.
+#[test]
+fn predicate_tuple_sink_and_component_index_agree() {
+    for (body, line, index) in [
+        (
+            "pub fn pair(a: i32) -> (i32, bool) {\n    (a, a >= 0)\n}",
+            2,
+            Some(1),
+        ),
+        (
+            "pub fn pair(a: i32) -> (i32, bool) {\n    return (a, a >= 0);\n}",
+            2,
+            Some(1),
+        ),
+        // The tuple spans lines.
+        (
+            "pub fn pair(a: i32) -> (i32, bool) {\n    (a, a >= 0,\n    )\n}",
+            2,
+            None,
+        ),
+        // One field, and a field count the return type does not declare.
+        (
+            "pub fn pair(a: i32) -> (bool,) {\n    (a >= 0,)\n}",
+            2,
+            None,
+        ),
+        (
+            "pub fn pair(a: i32) -> (i32, bool) {\n    (a, a >= 0, 0u8)\n}",
+            2,
+            None,
+        ),
+    ] {
+        let owner = tail_owner(body);
+        let mut probe = probe(ProbeFamily::Predicate, "a >= 0", line);
+        probe.before = Some("a > 0".to_string());
+        probe.owner = Some(owner.id.clone());
+        probe.location.file = owner.file.clone();
+        assert_eq!(
+            super::returned_tuple_holding_predicate(&probe, Some(&owner))
+                .map(|returned| returned.component_index),
+            index,
+            "{body}"
+        );
+        assert_eq!(
+            super::predicate_in_returned_tuple_tail(&probe, Some(&owner)).is_some(),
+            index.is_some(),
+            "{body}"
+        );
+    }
+}
+
+/// A tuple every call returns is told from one a call may bypass, whether
+/// the other exit is on an earlier line or on the tuple's own.
+#[test]
+fn a_returned_tuple_a_call_may_bypass_is_told_apart() {
+    for (statements, line, bypassed) in [
+        ("    (a, a >= 0)", 2, false),
+        ("    return (a, a >= 0);", 2, false),
+        (
+            "    let f = || { return 3; }; let _ = f();\n    (a, a >= 0)",
+            3,
+            false,
+        ),
+        (
+            "    if a < 0 { return (a, false); }\n    (a, a >= 0)",
+            3,
+            true,
+        ),
+        ("    if a <= 0 { return (a, true); } (a, a >= 0)", 2, true),
+        (
+            "    if a > 0 { return (a, a >= 0); }\n    (0, true)",
+            2,
+            true,
+        ),
+        ("    if a > 0 { return (a, a >= 0); } (0, true)", 2, true),
+        (
+            "    match a { 1 => return (a, a >= 0), _ => {} }\n    (0, true)",
+            2,
+            true,
+        ),
+    ] {
+        let owner = tail_owner(&format!(
+            "pub fn pair(a: i32) -> (i32, bool) {{\n{statements}\n}}"
+        ));
+        let mut probe = probe(ProbeFamily::Predicate, "a >= 0", line);
+        probe.before = Some("a > 0".to_string());
+        probe.owner = Some(owner.id.clone());
+        probe.location.file = owner.file.clone();
+        assert_eq!(
+            super::returned_tuple_holding_predicate(&probe, Some(&owner))
+                .map(|returned| returned.may_be_bypassed),
+            Some(bypassed),
+            "{statements}"
+        );
+    }
+}
+
+#[test]
+fn predicate_tuple_tail_negative_controls_refuse_unreturned_or_mismatched_shapes() {
+    for (body, expression, line) in [
+        (
+            "pub fn pair(a: i32) -> (i32, bool) {\n    (a, a >= 0);\n    false\n}",
+            "a >= 0",
+            2,
+        ),
+        (
+            "pub fn pair(a: i32) -> (i32, bool) {\n    let _ = (a, a >= 0);\n    (a, true)\n}",
+            "a >= 0",
+            2,
+        ),
+        (
+            "pub fn pair(a: i32) -> bool {\n    (a, a >= 0)\n}",
+            "a >= 0",
+            2,
+        ),
+        (
+            "pub fn pair(a: i32) -> (i32, bool) {\n    (a, a >= 0, 0u8)\n}",
+            "a >= 0",
+            2,
+        ),
+        (
+            "pub fn pair(a: i32) -> (i32, bool) {\n    (a, a)\n}",
+            "a >= 0",
+            2,
+        ),
+        (
+            "pub fn pair(a: i32) -> (i32, bool) {\n    let _f = || { return (a, a >= 0); };\n    (a, true)\n}",
+            "a >= 0",
+            2,
+        ),
+        (
+            "pub fn pair(a: i32) -> (i32, bool) {\n    let _f = async move { return (a, a >= 0); };\n    (a, true)\n}",
+            "a >= 0",
+            2,
+        ),
+        (
+            "pub fn pair(a: i32) -> (i32, bool) {\n    fn inner(a: i32) -> (i32, bool) { (a, a >= 0) }\n    inner(a)\n}",
+            "a >= 0",
+            2,
+        ),
+    ] {
+        let owner = tail_owner(body);
+        let mut case_probe = probe(ProbeFamily::Predicate, expression, line);
+        case_probe.before = Some("a > 0".to_string());
+        case_probe.owner = Some(owner.id.clone());
+        case_probe.location.file = owner.file.clone();
+        let sinks = local_flow_sinks(&case_probe, Some(&owner));
+        assert!(
+            sinks.is_empty() || sinks[0].kind == FlowSinkKind::Unknown,
+            "{body}: {sinks:?}"
+        );
+    }
 }
 
 #[test]
@@ -1617,6 +2007,22 @@ fn flow_effect_kind_parses_each_effect_and_preserves_precedence() {
             "config.set_option(\"mode\", mode);",
             Some(FlowEffectKind::Config),
         ),
+        (
+            "log::info!(config.set_option(\"mode\", mode));",
+            Some(FlowEffectKind::Log),
+        ),
+        (
+            "repository.save(config.value);",
+            Some(FlowEffectKind::Config),
+        ),
+        (
+            "events.publish(repository.save(score));",
+            Some(FlowEffectKind::Persistence),
+        ),
+        (
+            "events.publish(cache.insert(score));",
+            Some(FlowEffectKind::Event),
+        ),
         ("calculate(score);", None),
     ];
 
@@ -1627,12 +2033,6 @@ fn flow_effect_kind_parses_each_effect_and_preserves_precedence() {
             "{expression}"
         );
     }
-
-    assert_eq!(
-        FlowEffectKind::from_text("log::info!(config.set_option(\"mode\", mode));"),
-        Some(FlowEffectKind::Log),
-        "log classification must retain the former precedence"
-    );
 }
 
 #[test]
@@ -2592,4 +2992,254 @@ fn probe(family: ProbeFamily, expression: &str, line: usize) -> Probe {
         expected_sinks: Vec::new(),
         required_oracles: Vec::new(),
     }
+}
+
+// ── #16006: predicate return enclosure matches probe scope (single parse) ──
+
+#[test]
+fn predicate_return_matches_probe_enclosure_uses_one_parse_scope_identity() {
+    let closure_body = "pub fn pair(a: i32) -> (i32, bool) {\n    let _f = || { return (a, a >= 0); };\n    (a, true)\n}";
+    let owner = tail_owner(closure_body);
+    let mut probe = probe(ProbeFamily::Predicate, "a >= 0", 2);
+    probe.owner = Some(owner.id.clone());
+    probe.before = Some("a > 0".to_string());
+    probe.location.file = owner.file.clone();
+    assert!(deferred_body::predicate_return_matches_probe_enclosure(
+        &probe, &owner, 2
+    ));
+    assert!(!deferred_body::predicate_return_matches_probe_enclosure(
+        &probe, &owner, 3
+    ));
+}
+
+/// #16006: tuple-tail credit stays owner-body scoped; nested comparisons do not
+/// pick up the outer tail merely because a constant oracle pins it.
+#[test]
+fn predicate_flow_enclosure_contract_uncalled_closure_tuple_tail_invoked_closure() {
+    let uncalled_body = "pub fn seven(x: u32) -> u32 {\n    let _unused = || x > 1;\n    7\n}";
+    let uncalled = tail_owner(uncalled_body);
+    let mut uncalled_probe = probe(ProbeFamily::Predicate, "x > 1", 2);
+    uncalled_probe.owner = Some(uncalled.id.clone());
+    uncalled_probe.location.file = uncalled.file.clone();
+    let uncalled_sinks = local_flow_sinks(&uncalled_probe, Some(&uncalled));
+    assert!(
+        !uncalled_sinks
+            .iter()
+            .any(|sink| { sink.kind == FlowSinkKind::ReturnValue && sink.line == 3 }),
+        "uncalled closure predicates must not credit the owner tail: {uncalled_sinks:?}"
+    );
+    assert!(!deferred_body::predicate_return_matches_probe_enclosure(
+        &uncalled_probe,
+        &uncalled,
+        3
+    ));
+
+    let tuple_body = "pub fn pair(a: i32) -> (i32, bool) {\n    (a, a >= 0)\n}";
+    let tuple_owner = tail_owner(tuple_body);
+    let mut tuple_probe = probe(ProbeFamily::Predicate, "a >= 0", 2);
+    tuple_probe.owner = Some(tuple_owner.id.clone());
+    tuple_probe.before = Some("a > 0".to_string());
+    tuple_probe.location.file = tuple_owner.file.clone();
+    let tuple_sinks = local_flow_sinks(&tuple_probe, Some(&tuple_owner));
+    assert_eq!(tuple_sinks.len(), 1, "{tuple_sinks:?}");
+    assert_eq!(tuple_sinks[0].kind, FlowSinkKind::ReturnValue);
+    assert_eq!(tuple_sinks[0].text, "(a, a >= 0)");
+
+    let invoked_body = "pub fn seven(x: u32) -> u32 {\n    let f = || x > 1;\n    f();\n    7\n}";
+    let invoked = tail_owner(invoked_body);
+    let mut invoked_probe = probe(ProbeFamily::Predicate, "x > 1", 2);
+    invoked_probe.owner = Some(invoked.id.clone());
+    invoked_probe.location.file = invoked.file.clone();
+    let invoked_sinks = local_flow_sinks(&invoked_probe, Some(&invoked));
+    assert!(
+        !invoked_sinks
+            .iter()
+            .any(|sink| { sink.kind == FlowSinkKind::ReturnValue && sink.line == 4 }),
+        "invoked closure body comparisons stay nested for the outer tail: {invoked_sinks:?}"
+    );
+
+    let split_body =
+        "pub fn seven(x: u32) -> u32 {\n    let _unused = || x > 1; (|| x > 2)();\n    7\n}";
+    let split = tail_owner(split_body);
+    let mut other_predicate = probe(ProbeFamily::Predicate, "x > 2", 2);
+    other_predicate.owner = Some(split.id.clone());
+    other_predicate.location.file = split.file.clone();
+    let other_sinks = local_flow_sinks(&other_predicate, Some(&split));
+    assert!(
+        !other_sinks
+            .iter()
+            .any(|sink| { sink.kind == FlowSinkKind::ReturnValue && sink.line == 3 }),
+        "a sibling predicate on the line must not piggyback on the unread let closure: {other_sinks:?}"
+    );
+    assert!(!deferred_body::predicate_return_matches_probe_enclosure(
+        &other_predicate,
+        &split,
+        3
+    ));
+}
+
+#[test]
+fn predicate_probe_line_anchor_prefers_expression_over_err_on_same_line() -> Result<(), String> {
+    let body =
+        "pub fn pair(a: i32) -> (i32, bool) {\n    let _f = || Err::<(), ()>(()); (a, a >= 0)\n}";
+    let owner = tail_owner(body);
+    let mut probe = probe(ProbeFamily::Predicate, "a >= 0", 2);
+    probe.owner = Some(owner.id.clone());
+    probe.location.file = owner.file.clone();
+    let anchor_ts = deferred_body::predicate_probe_line_byte_anchor_for_test(&owner, &probe)
+        .ok_or_else(|| {
+            "predicate probe line must anchor on the comparison expression".to_string()
+        })?;
+    let anchor = usize::from(anchor_ts);
+    if !owner.body[anchor..].starts_with("a >= 0") {
+        return Err(format!(
+            "predicate anchor must sit on the comparison, not earlier Err/closure text: {:?}",
+            owner.body.get(anchor.saturating_sub(4)..anchor + 12)
+        ));
+    }
+    if owner.body[anchor..].starts_with("Err") {
+        return Err("anchor must not sit on Err constructor".to_string());
+    }
+    if deferred_body::comparison_in_nested_enclosure(&probe, Some(&owner)) {
+        return Err("tail tuple comparison must not read as nested closure body".to_string());
+    }
+    if !deferred_body::predicate_return_matches_probe_enclosure(&probe, &owner, 2) {
+        return Err("tail tuple return must match owner-body probe enclosure".to_string());
+    }
+    Ok(())
+}
+
+// ── #18694: an error built in a closure or `async` block is not the owner's ──
+
+/// Body line `n` (0-based from the `fn` line) is source line `n + 1`.
+fn error_in_deferred_body(body: &str, body_line: usize) -> bool {
+    let expression = body.lines().nth(body_line).unwrap_or_default().trim();
+    deferred_body::error_built_in_closure_or_async_block(
+        &probe(ProbeFamily::ErrorPath, expression, body_line + 1),
+        Some(&function(body)),
+    )
+}
+
+const UNCALLED_CLOSURE_ERR: &str = "pub fn pay(amount: u32) -> Result<u32, PayError> {\n    let _f = || -> Result<u32, PayError> {\n        return Err(\n            PayError::Code(8),\n        );\n    };\n    if amount > 1000 {\n        return Err(PayError::Code(8));\n    }\n    Ok(amount)\n}";
+
+#[test]
+fn an_error_built_in_a_closure_or_async_block_is_not_the_owners() {
+    assert!(
+        error_in_deferred_body(UNCALLED_CLOSURE_ERR, 3),
+        "closure payload line"
+    );
+    assert!(
+        !error_in_deferred_body(UNCALLED_CLOSURE_ERR, 7),
+        "the owner's own return"
+    );
+
+    let inline = "pub fn pay(amount: u32) -> Result<u32, PayError> {\n    let _f = || Err::<u32, PayError>(PayError::Code(8));\n    Ok(amount)\n}";
+    assert!(
+        error_in_deferred_body(inline, 1),
+        "inline closure on an owner line"
+    );
+    // The diff probe carries only the changed construction, not the line.
+    assert!(deferred_body::error_built_in_closure_or_async_block(
+        &probe(
+            ProbeFamily::ErrorPath,
+            "Err::<u32, PayError>(PayError::Code(8))",
+            2
+        ),
+        Some(&function(inline)),
+    ));
+
+    // A probe on an error value with no `Err(` on its line anchors on the
+    // expression, which sits in the closure, not on the line's `let`.
+    let bare = "pub fn pay(amount: u32) -> Result<u32, PayError> {\n    let _f = || PayError::Code(8);\n    Ok(amount)\n}";
+    assert!(deferred_body::error_built_in_closure_or_async_block(
+        &probe(ProbeFamily::ErrorPath, "PayError::Code(8)", 2),
+        Some(&function(bare)),
+    ));
+
+    let async_block = "pub fn pay(amount: u32) -> Result<u32, PayError> {\n    let _f = async {\n        return Err::<u32, PayError>(\n            PayError::Code(8),\n        );\n    };\n    Ok(amount)\n}";
+    assert!(
+        error_in_deferred_body(async_block, 3),
+        "async block payload line"
+    );
+
+    let nested_ok = "pub fn pay(amount: u32) -> Result<Result<u32, PayError>, ()> {\n    let _f = || -> Result<Result<u32, PayError>, ()> {\n        return Ok(Err(\n            PayError::Code(8),\n        ));\n    };\n    Ok(Ok(amount))\n}";
+    assert!(
+        error_in_deferred_body(nested_ok, 3),
+        "Ok(Err(..)) payload in a closure"
+    );
+}
+
+#[test]
+fn an_error_built_in_the_owner_or_a_nested_fn_keeps_the_existing_reading() {
+    let direct = "pub fn pay(amount: u32) -> Result<u32, PayError> {\n    if amount > 1000 {\n        return Err(\n            PayError::Code(8),\n        );\n    }\n    Ok(amount)\n}";
+    assert!(
+        !error_in_deferred_body(direct, 3),
+        "split payload in the owner"
+    );
+    assert!(
+        !error_in_deferred_body(direct, 2),
+        "the owner's own return line"
+    );
+
+    // Plain blocks, match arms and loop bodies still return from the owner.
+    let blocks = "pub fn pay(amount: u32) -> Result<u32, PayError> {\n    match amount {\n        0 => {\n            return Err(PayError::Code(8));\n        }\n        _ => {}\n    }\n    loop {\n        return Err(PayError::Other);\n    }\n}";
+    assert!(!error_in_deferred_body(blocks, 3));
+    assert!(!error_in_deferred_body(blocks, 8));
+
+    // `.map_err(|_| ..)?` builds no `Err(` and starts in the owner: the
+    // line is anchored at its start, so `?` keeps the owner reading.
+    let adaptor = "pub fn pay(amount: u32) -> Result<u32, PayError> {\n    let v = check(amount)\n        .map_err(|_| PayError::Declined)?;\n    Ok(v)\n}";
+    assert!(!error_in_deferred_body(adaptor, 2));
+    // The diff probe on that line carries only the changed variant, which
+    // sits in the adaptor closure: a closure passed to a call keeps the
+    // existing reading.
+    assert!(!deferred_body::error_built_in_closure_or_async_block(
+        &probe(ProbeFamily::ErrorPath, "PayError::Declined", 3),
+        Some(&function(adaptor)),
+    ));
+    let spawned = "pub fn pay(amount: u32) -> Result<u32, PayError> {\n    run(async {\n        Err::<u32, PayError>(PayError::Code(8))\n    });\n    Ok(amount)\n}";
+    assert!(!error_in_deferred_body(spawned, 2));
+
+    // A nested `fn` is its own item, read by other rules.
+    let nested_fn = "pub fn pay(amount: u32) -> Result<u32, PayError> {\n    fn inner() -> Result<u32, PayError> {\n        return Err(\n            PayError::Code(8),\n        );\n    }\n    Ok(amount)\n}";
+    assert!(!error_in_deferred_body(nested_fn, 3));
+
+    // No owner, or an unparsable owner body, answers false.
+    assert!(!deferred_body::error_built_in_closure_or_async_block(
+        &probe(ProbeFamily::ErrorPath, "PayError::Code(8),", 4),
+        None,
+    ));
+    assert!(!error_in_deferred_body(
+        "pub fn pay( -> {\n    let _f = || {\n        Err(PayError::Code(8))\n    };\n}",
+        2
+    ));
+}
+
+/// The production sink: a closure-built error propagates to no owner exit,
+/// so the error-path probe has no direct sink and propagation reads unknown,
+/// while the same payload in the owner keeps its complete witness.
+#[test]
+fn closure_error_path_has_no_owner_sink_and_unknown_propagation() {
+    let read = |body: &str, line: usize| {
+        let owner = ok_or_owner(body);
+        let expression = body.lines().nth(line - 1).unwrap_or_default().trim();
+        let probe = probe(ProbeFamily::ErrorPath, expression, line);
+        let sinks = local_flow_sinks(&probe, Some(&owner));
+        let witness = super::super::propagation_witness::current_path_witness(&probe, &sinks);
+        let evidence = propagation_evidence_with_witness(&probe, &sinks, witness.as_ref());
+        (sinks, evidence)
+    };
+    let (sinks, evidence) = read(UNCALLED_CLOSURE_ERR, 4);
+    assert_eq!(sinks.len(), 1, "{sinks:?}");
+    assert_eq!(sinks[0].kind, FlowSinkKind::Unknown, "{sinks:?}");
+    assert!(
+        sinks[0].text.contains("closure or async block"),
+        "{sinks:?}"
+    );
+    assert_eq!(evidence.state, StageState::Unknown, "{}", evidence.summary);
+
+    let direct = "pub fn pay(amount: u32) -> Result<u32, PayError> {\n    if amount > 1000 {\n        return Err(\n            PayError::Code(8),\n        );\n    }\n    Ok(amount)\n}";
+    let (sinks, _) = read(direct, 4);
+    assert_eq!(sinks.len(), 1, "{sinks:?}");
+    assert_eq!(sinks[0].kind, FlowSinkKind::ErrorVariant, "{sinks:?}");
 }

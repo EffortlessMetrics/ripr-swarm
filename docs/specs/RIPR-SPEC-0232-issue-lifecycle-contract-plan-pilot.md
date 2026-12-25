@@ -151,7 +151,7 @@ correct, and it does not run implementation on either issue.
 
 ## Test Mapping
 
-- `xtask/src/issue_lifecycle_contract_plan.rs::tests` — the
+- Test module `xtask/src/issue_lifecycle_contract_plan.rs::tests` — the
   `issue_lifecycle_contract_plan_pilot` filter: two-category corpus shape;
   contract case author/adversary/root separation; narrow case direct
   one-PR routing; adversary findings/none_found exclusivity;

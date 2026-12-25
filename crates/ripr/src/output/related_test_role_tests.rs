@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 //! Controls for RIPR-SPEC-0224 / #5563: a related row's decision role is its
 //! explicit `role`, never its explanatory `miss`.
 

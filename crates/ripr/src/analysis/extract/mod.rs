@@ -22,7 +22,7 @@ pub(crate) use literals::{extract_literal_facts, extract_literals};
 // `string_literal_spans` offsets index the unmasked text: a literal's
 // contents are `text[open + 1..close]`, escapes unprocessed (#7133).
 pub(crate) use mask::{
-    line_comment_starts, mask_comments_and_strings, mask_with_char_literals,
+    line_comment_starts, mask_closed_fragment, mask_comments_and_strings, mask_with_char_literals,
     mask_with_string_delimiter_quotes, rust_identity_spans, string_literal_spans,
 };
 pub(crate) use oracles::{
@@ -43,8 +43,9 @@ pub(crate) use oracles::{
 pub(crate) use oracles::{contains_macro_invocation, table_builds};
 pub(crate) use returns::extract_return_facts;
 pub(crate) use shadow::{
-    ShadowAuthority, extract_pattern_words, fact_body_defines_callee_fn, fact_body_let_shadow_line,
-    test_body_defines_callee_fn, test_body_let_shadow_line,
+    ShadowAuthority, direct_call_start_offset_in_body, extract_pattern_words,
+    fact_body_defines_callee_fn, fact_body_let_shadow_line, test_body_defines_callee_fn,
+    test_body_let_shadow_line,
 };
 pub(crate) use test_case_arrow::{arrow_row_is_read, arrow_row_oracles, arrow_row_oracles_for_fn};
 pub(crate) use text::extract_identifier_tokens;

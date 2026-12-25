@@ -16,7 +16,8 @@ Linked ADRs:
 
 Linked plan:
 
-- plans/use-case-specs/implementation-plan.md (planned)
+- [use-case implementation plan](../../plans/use-case-specs/implementation-plan.md) (historical mapping)
+- [Current execution plan](../../plans/rust-one-shot-evidence-to-repair.md) (RIPR-PLAN-0062)
 
 Linked issues:
 
@@ -358,18 +359,22 @@ verbatim instead of inventing flags.
 
 ## Test Mapping
 
+Run `cargo test -p ripr --lib streamed_selection_matches_complete_ranking_and_omissions_across_windows`
+for bounded selection. `cargo xtask check-output-contracts` checks registered
+output contracts. Consumer replay has a separate acceptance requirement.
+
 The bounded review-evidence slice has executable controls and traceability:
 
 - `crates/ripr/tests/cli_smoke.rs::review_guidance_windows_preserve_output_and_bound_retained_payloads`
   covers window-size output parity, retained cardinality, and failed-receipt
   authority for invalid configuration.
-- `crates/ripr/src/app/agent_brief.rs::tests::streamed_selection_matches_complete_ranking_and_omissions_across_windows`
-  and `crates/ripr/src/app/agent_brief.rs::tests::streamed_first_stage_threshold_matches_full_selection_with_hidden_ties`
+- `crates/ripr/src/app/agent_brief/tests.rs::streamed_selection_matches_complete_ranking_and_omissions_across_windows`
+  and `crates/ripr/src/app/agent_brief/tests.rs::streamed_first_stage_threshold_matches_full_selection_with_hidden_ties`
   compare the bounded selection with the complete reference.
-- `crates/ripr/src/app/agent_brief.rs::tests::streamed_selection_rejects_duplicate_identity_across_windows`
-  and `crates/ripr/src/app/agent_brief/bounded.rs::tests::late_hidden_scope_match_discards_fallback_and_counter_overflow_refuses`
+- `crates/ripr/src/app/agent_brief/tests.rs::streamed_selection_rejects_duplicate_identity_across_windows`
+  and `crates/ripr/src/app/agent_brief/bounded/tests.rs::late_hidden_scope_match_discards_fallback_and_counter_overflow_refuses`
   pin identity refusal, fallback replacement, and checked counters.
-- `crates/ripr/src/analysis/seam_inventory.rs::tests::streamed_windows_preserve_full_evidence_and_refuse_boundary_cancellation`
+- `crates/ripr/src/analysis/seam_inventory/tests.rs::streamed_windows_preserve_full_evidence_and_refuse_boundary_cancellation`
   pins full related-test evidence and incomplete cancellation across windows.
 
 These tests cover that implemented slice only. The broader downstream export
@@ -384,7 +389,7 @@ follow the `output/downstream-export-contract` prefix.
 - `crates/ripr/src/cli/commands/review_comments.rs` — existing receipt/CLI boundary.
 - docs/specs/RIPR-SPEC-0070-downstream-review-consumer-use-case.md —
   this document.
-- plans/use-case-specs/implementation-plan.md (planned) — the
+- [use-case implementation plan](../../plans/use-case-specs/implementation-plan.md) — the
   "downstream export contract" slice: fixture-backed export examples,
   reject-list fixtures, the preflight-skip structured-count gap, and
   the cache-persistence contract gap, sequenced after the spec set

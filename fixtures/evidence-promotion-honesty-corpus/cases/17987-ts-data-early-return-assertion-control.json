@@ -1,0 +1,21 @@
+{
+  "id": "ts_data_early_return_assertion_control",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_data_early_return_assertion_control",
+  "vector": "assertion_after_a_data_guarded_early_return_keeps_credit",
+  "control": "must_stay_exposed",
+  "assertions": [
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}

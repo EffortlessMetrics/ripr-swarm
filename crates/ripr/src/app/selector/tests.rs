@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "app"))]
 use super::{
     FindingSelection, ScopeCompleteness, location_miss_hint, location_selector_needs_syntax_hint,
     locator_paths_match, normalize_locator_path, select_finding, selector_matches_file_line,
@@ -6,6 +7,7 @@ use crate::domain::{
     ActivationEvidence, DeltaKind, ExposureClass, Finding, FindingCanonicalGap, Probe, ProbeFamily,
     ProbeId, RevealEvidence, RiprEvidence, SourceLocation, StageEvidence, SymbolId,
 };
+use std::collections::BTreeMap;
 
 fn stage() -> StageEvidence {
     StageEvidence::new(
@@ -133,6 +135,7 @@ fn seam_id_selector_resolves_through_the_seam_binding() {
             missing_discriminators: Vec::new(),
             new_test_target: None,
             statically_contradicted_related_tests: 0,
+            repair_target_spelled_function_names: BTreeMap::new(),
         },
         seam,
         class: crate::analysis::seams::SeamGripClass::WeaklyGripped,
@@ -217,6 +220,7 @@ fn gap_hash_selector_resolves_through_the_seam_binding() {
             missing_discriminators: Vec::new(),
             new_test_target: None,
             statically_contradicted_related_tests: 0,
+            repair_target_spelled_function_names: BTreeMap::new(),
         },
         seam,
         class: crate::analysis::seams::SeamGripClass::WeaklyGripped,

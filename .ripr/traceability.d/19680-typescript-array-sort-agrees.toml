@@ -1,0 +1,19 @@
+# Registers the #19680 array sort fold of RIPR-SPEC-0243 rule 18.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "fixtures/typescript_sort_dropped_sorted_input",
+  "fixtures/typescript_sort_dropped_unsorted_input",
+  "crates/ripr/src/analysis/language/typescript/literal_eval/tests.rs::a_dropped_sort_agrees_on_a_sorted_input_and_separates_on_an_unsorted_one",
+  "crates/ripr/src/analysis/language/typescript/literal_eval/tests.rs::the_readers_that_keep_credit_refuse_arrays",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/literal_eval/array_methods.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+tests = [
+  "fixtures/typescript_sort_dropped_sorted_input",
+  "fixtures/typescript_sort_dropped_unsorted_input",
+]

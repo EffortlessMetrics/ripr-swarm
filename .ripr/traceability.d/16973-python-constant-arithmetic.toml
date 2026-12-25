@@ -12,6 +12,8 @@ tests = [
   "crates/ripr/src/analysis/language/python/constant_arithmetic_tests.rs::a_qualified_or_aliased_owner_call_keeps_the_demotion",
   "crates/ripr/src/analysis/language/python/constant_arithmetic_tests.rs::an_owner_call_the_owner_module_runs_at_import_keeps_the_exposed_verdict",
   "crates/ripr/src/analysis/language/python/constant_arithmetic_tests.rs::a_line_some_calls_skip_names_no_input",
+  "crates/ripr/src/analysis/language/python/constant_arithmetic_tests.rs::a_module_function_that_calls_the_owner_back_keeps_the_exposed_verdict",
+  "crates/ripr/src/analysis/language/python/constant_arithmetic_tests.rs::only_a_call_back_from_a_function_the_owner_calls_keeps_exposed",
 ]
 fixtures = [
   "fixtures/python_constant_arithmetic_no_exposed_credit",

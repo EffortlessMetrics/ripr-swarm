@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 use super::{PREFIX_LEXES, safe_prefix_line_ends};
 use crate::analysis::language::python::owners_tests::extract_owners;
 use std::path::Path;

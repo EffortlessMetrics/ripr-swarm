@@ -1,0 +1,2 @@
+crates/ripr/tests/pr_evidence_canonical_snapshot.rs|Command::new|2|pr-evidence-canonical-snapshot|#18668: runs `git` to build a local temp repository and the built ripr binary's `pr-evidence` over it; no network or credential operation.
+crates/ripr/tests/pr_evidence_canonical_snapshot.rs|use std::process::Command|1|pr-evidence-canonical-snapshot|#18668: imports Command only for the bounded invocations described above.

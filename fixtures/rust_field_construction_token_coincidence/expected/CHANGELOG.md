@@ -556,3 +556,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_field_construction_token_coincidence (47)
+
+Reason:
+RIPR-SPEC-0094: #18807 the owner-value connection rule now withdraws this field_construction token match first, so the weak reason names observation_unverified (class unchanged)
+
+Command:
+`cargo xtask goldens bless rust_field_construction_token_coincidence --reason "..."`
+
+Updated:
+- `expected/check.json`

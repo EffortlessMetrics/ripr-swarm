@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::{
     DRAFTED_ASSERTION_NOTE, FILL_IN_NOTE, fill_in_note_line, has_placeholders,
     push_drafted_terminal_assertion, push_fill_in_note, push_terminal_assertion,
@@ -13,7 +14,7 @@ fn placeholder_shape_is_labelled_a_shape_with_a_fill_in_note() {
     );
     assert_eq!(
         out,
-        "  assertion shape: assert_eq!(total(/* boundary input where a >= b */), /* expected */)\n    (replace each /* ... */ comment with a real value from your test before using it; the expected value is what the changed code produces now)\n"
+        "  assertion shape: assert_eq!(total(/* boundary input where a >= b */), /* expected */)\n    (replace each /* ... */ comment with a real value from your test before using it; the expected value is what the change is meant to produce; if the code produces something else, report it instead of asserting it)\n"
     );
 }
 

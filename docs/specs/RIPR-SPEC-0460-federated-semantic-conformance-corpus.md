@@ -39,6 +39,89 @@ from member IDs. Authors cannot supply them.
 | `ConformanceEvaluationV1` | Shared evaluation tooling | Binds one judgment, observation, cohort and policy by generation. Records per-proposition comparisons, coverage limits and allowance references separately. |
 | `ConformanceReportV1` | Shared report projection | One normalized collection of evaluated and unresolved rows with exact member IDs. Both JSON and Markdown derive from that collection. |
 
+### Language and framework profiles
+
+A pack lists the exact language and framework profile IDs it permits. Each
+case binds a pair from that list to its corresponding subject, including each
+side of a cross-language boundary. A frozen cohort pins those IDs and their
+generations per member. Reports preserve them alongside the observation.
+A display name, runner command or common adapter cannot substitute for an ID.
+
+The tables below register the **seed** profiles for #6465. Each row starts at
+generation 1 with no predecessor. Generation 1 bounds the corpus contracts
+below, without asserting compatibility with every upstream release.
+
+| ConformanceLanguageProfileV1 ID | Language | Adapter family | Capability reference |
+| --- | --- | --- | --- |
+| `lang/rust` | `rust` | `rust` | `rust/any/diff/static_facts` |
+| `lang/python` | `python` | `python` | `python/any/diff/static_facts` |
+| `lang/typescript` | `typescript` | `typescript` | `typescript/any/diff/static_facts` |
+| `lang/javascript` | `javascript` | `typescript` | `javascript/any/diff/static_facts` |
+| `lang/perl` | `perl` | `perl` | `perl/any/diff/static_facts` |
+
+Language values follow [LanguageId](../../crates/ripr-contract/src/domain/language.rs).
+Resolve capability references against [CAPABILITY_CELLS](../../crates/ripr-contract/src/domain/language_capability.rs)
+at the observed registry digest (#5531). A framework inherits the language
+row's reference for that exact mode and family only. A Python repair claim
+additionally needs the corresponding `python/pytest/diff/repair_routing` or
+`python/unittest/diff/repair_routing` cell. An `any` cell cannot establish
+framework activation. A missing cell leaves the claim unresolved. The registry
+retains authority over state and tier. Build availability remains separate.
+
+| ConformanceFrameworkProfileV1 ID | Language profile | Runner or framework alias | Assertion identity | Contract sources |
+| --- | --- | --- | --- | --- |
+| `rust/libtest` | `lang/rust` | `libtest` | Rust built-in assertions | R |
+| `python/pytest` | `lang/python` | `pytest` | Python assert and pytest helpers | P |
+| `python/unittest` | `lang/python` | `unittest` | unittest.TestCase methods | P |
+| `typescript/node-test` | `lang/typescript` | `node:test` | node:assert and TestContext assertions | J, N |
+| `javascript/node-test` | `lang/javascript` | `node:test` | node:assert and TestContext assertions | J, N |
+| `typescript/vitest` | `lang/typescript` | `vitest` | Vitest expect | J |
+| `javascript/vitest` | `lang/javascript` | `vitest` | Vitest expect | J |
+| `typescript/jest` | `lang/typescript` | `jest` | Jest expect | J |
+| `javascript/jest` | `lang/javascript` | `jest` | Jest expect | J |
+| `typescript/mocha` | `lang/typescript` | `mocha` | Case must name the assertion library | J |
+| `javascript/mocha` | `lang/javascript` | `mocha` | Case must name the assertion library | J |
+| `perl/test-more` | `lang/perl` | `Test::More` | Test::More exports | L |
+| `perl/test2` | `lang/perl` | `Test2::V0` | Test2::V0 exports | L |
+
+Each source key names the local registration, activation and oracle rules
+used to delimit a profile. A `FrameworkSemanticSourceRefV1` binds that key,
+profile ID and generation, governed dimension, exact source revision and
+locator, and applicable framework version or contract generation. Preserve
+the cited bytes by digest. Record a separate pinned upstream source (#6469)
+for any version-specific interpretation. Local analyzer rules alone cannot
+establish independent semantic truth.
+
+- R uses [source roles](RIPR-SPEC-0153-rust-source-role.md),
+  [compiled tests](RIPR-SPEC-0356-uncompiled-rust-files-contribute-no-tests.md)
+  and [discriminator examples](RIPR-SPEC-0125-rust-missing-discriminator-evidence-fixtures.md).
+- P uses [Python discovery](RIPR-SPEC-0028-python-preview-static-facts.md)
+  and [Python oracle and reach](RIPR-SPEC-0238-python-oracle-and-reach-rules.md).
+- J uses [JS and TS discovery](RIPR-SPEC-0027-typescript-preview-static-facts.md)
+  and [oracle and reach](RIPR-SPEC-0243-typescript-oracle-and-reach-rules.md).
+- N adds [TestContext assertions](RIPR-SPEC-0252-typescript-node-test-context-assert.md).
+- L uses [Perl packets](RIPR-SPEC-0064-perl-fact-packet-contract.md)
+  and [packet classification](RIPR-SPEC-0235-perl-fact-packet-classification.md).
+
+Authoring tools may resolve the exact alias in the specified language before
+writing canonical IDs. Reject ambiguous or unknown names, including bare
+`test`, `it`, `expect`, `assert` and `Test2`. A case must identify any additional
+runner or assertion library and its applicable contract. Record registration,
+activation and assertion alignment independently for the selected framework.
+
+Reject duplicate IDs within a generation, collisions within an alias scope,
+incompatible language pairs and versions outside the cited boundary.
+A version-dependent assertion requires a pinned compatible version. A
+`seed` or `active` profile can identify a case. A `planned` or `deprecated`
+profile cannot authorize a new selection. Append a successor with a reason
+and predecessor whenever the governed contract changes. Historical references
+continue to select their original generation. Sort profiles by ID and generation
+and unordered references by their typed keys before hashing. Bind each fact
+to its specific source dependencies. A version change invalidates facts that
+use the changed contract and evaluations that depend on them. Other facts
+retain their identities. Registration makes no detection, execution or
+support claim.
+
 ### What a row can establish
 
 `subject_class` is one of `synthetic_mechanics`, `framework_idiom`,
@@ -172,10 +255,25 @@ One test reaches the owner and a different test asserts an unrelated sink. Keep 
 
 An independent reviewer corrects a sink attribution. Preserve the prior judgment, issue a successor and recompute under its new generation. Replaying the earlier evaluation still selects the old judgment.
 
+<a id="intent-negative-profile-substitution"></a>
+
+Reject a pytest case in a unittest-only pack. Reject a JavaScript case bound
+to `typescript/jest` even when both files use the same adapter. A bare
+`expect` cannot choose Jest, Vitest or a Mocha assertion library. Reject a
+deprecated, unknown or version-incompatible profile for a new case.
+
+<a id="intent-positive-profile-currentness"></a>
+
+Reorder the framework rows and their source references. The normalized
+identity stays fixed. A successor of N changes a dependent Node assertion
+fact. Its independent registration fact under J and a separate pytest case
+stay current. Preserve the original generation in the frozen cohort.
+
 ## Test Mapping
 
 Planned tests:
 
+- `profile_rejects_cross_language_and_runner_substitution` and `profile_currentness_follows_source_dependencies` under #6493 and #6508.
 - `authored_truth_rejects_analyzer_artifacts` and `portable_identity_survives_relocation_and_reordering` under #6315.
 - `frozen_cohort_retains_missing_control_members` and `coverage_markdown_preserves_unresolved_rows` under #6316.
 - `evaluation_preserves_row_local_evidence_and_prior_judgments` under #6319.

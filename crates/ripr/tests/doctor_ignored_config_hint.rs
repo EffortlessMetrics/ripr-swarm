@@ -4,6 +4,24 @@
 use std::path::PathBuf;
 use std::process::Command;
 
+/// Plant a FIFO at `path` and prove it is one, so a test cannot pass on a
+/// fixture that silently fell back to a regular file or nothing.
+#[cfg(unix)]
+fn plant_fifo(path: &std::path::Path) -> Result<(), String> {
+    use std::os::unix::fs::FileTypeExt;
+    let made = Command::new("mkfifo")
+        .arg(path)
+        .status()
+        .map_err(|e| format!("spawn mkfifo failed: {e}"))?;
+    if !made.success() {
+        return Err(format!("mkfifo {} failed", path.display()));
+    }
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_fifo() => Ok(()),
+        other => Err(format!("{} is not a FIFO: {other:?}", path.display())),
+    }
+}
+
 fn workspace(name: &str, files: &[(&str, &str)]) -> Result<PathBuf, String> {
     let dir = std::env::temp_dir().join(format!("ripr-17935-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -92,6 +110,33 @@ fn existing_ripr_toml_suppresses_the_hint() -> Result<(), String> {
         ],
     )?;
     let out = doctor(&dir)?;
+    assert!(!out.contains("ripr reads only"), "{out}");
+    Ok(())
+}
+
+/// #19217: the doctor read the repo-root `pyproject.toml` and `package.json`
+/// with a plain open, so a FIFO named like either one blocked the run forever.
+/// Both are read only when they are regular files now, so the doctor finishes
+/// and reports no ignored-config hint.
+#[cfg(unix)]
+#[test]
+fn a_fifo_project_manifest_does_not_block_the_doctor() -> Result<(), String> {
+    let dir = workspace("fifo-manifest", &[])?;
+
+    /// Removes the scratch root on both the success and the failure path, so
+    /// the planted FIFOs do not outlive the test.
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _cleanup = Cleanup(dir.clone());
+
+    plant_fifo(&dir.join("pyproject.toml"))?;
+    plant_fifo(&dir.join("package.json"))?;
+    let out = doctor(&dir)?;
+    assert!(out.contains("Config: not found"), "{out}");
     assert!(!out.contains("ripr reads only"), "{out}");
     Ok(())
 }

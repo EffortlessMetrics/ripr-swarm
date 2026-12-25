@@ -1,0 +1,11 @@
+# Python related-test misses through the built CLI (#5496).
+[[extend]]
+id = "RIPR-SPEC-0224"
+tests = [
+  "crates/ripr/tests/cli_smoke/python_related_miss.rs::python_row_misses_follow_each_test_across_discovery_orders",
+  "crates/ripr/tests/cli_smoke/python_related_miss.rs::python_relevant_oracle_survives_a_stronger_orthogonal_assertion",
+  "crates/ripr/tests/cli_smoke/python_related_miss.rs::python_parameterization_and_uncertain_admission_are_not_assertions",
+  "crates/ripr/tests/cli_smoke/python_related_miss.rs::python_boundary_fact_stays_with_the_row_that_missed_it",
+  "crates/ripr/tests/cli_smoke/python_related_miss.rs::python_exception_miss_distinguishes_a_partial_message_from_a_broad_type",
+  "crates/ripr/tests/cli_smoke/python_related_miss.rs::python_field_and_alias_rows_preserve_observation_uncertainty",
+]

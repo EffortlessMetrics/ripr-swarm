@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::rust"))]
 use super::{
     apply_rust_value_propagation_limit, attach_changed_binding_predicate_evidence,
     attach_changed_binding_return_evidence, changed_let_binding, find_value_propagation_predicate,

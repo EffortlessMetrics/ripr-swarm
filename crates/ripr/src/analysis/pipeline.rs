@@ -94,11 +94,11 @@ pub(crate) const ADAPTER_PANIC_REASON_PREFIX: &str = "static limit adapter_panic
 /// findings, let alone an actionable repair signal. The panic payload is
 /// not echoed: it can quote repository text, and the installed panic hook
 /// has already reported it on stderr.
-fn contain_adapter_panic<T>(
+fn contain_adapter_panic<T, E: From<String>>(
     options: &AnalysisOptions,
     language: LanguageId,
-    run: impl FnOnce() -> Result<T, String>,
-) -> Result<T, String> {
+    run: impl FnOnce() -> Result<T, E>,
+) -> Result<T, E> {
     let contained = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         #[cfg(test)]
         injected_adapter_panic::fire(&options.root, language);
@@ -108,10 +108,10 @@ fn contain_adapter_panic<T>(
     let _ = options;
     match contained {
         Ok(result) => result,
-        Err(_payload) => Err(format!(
+        Err(_payload) => Err(E::from(format!(
             "{ADAPTER_PANIC_REASON_PREFIX}the {} adapter stopped on an internal error while analyzing this workspace; its findings are unavailable for this run",
             language.as_str()
-        )),
+        ))),
     }
 }
 
@@ -205,8 +205,9 @@ fn uncompiled_preview_file_counts(
     counts
 }
 
-/// Changed files routed to each language in `configured` (languages an
-/// inherited config enables that this binary lacks), in diff order.
+/// Changed files routed to each language in `configured` (languages this
+/// binary lacks that an inherited config lists, or that project detection
+/// found under a list-less config), in diff order.
 fn uncompiled_configured_paths(
     files: &[diff::ChangedFile],
     configured: &[LanguageId],
@@ -998,22 +999,34 @@ fn unanalyzed_source_files<'a>(
     (by_language, paths)
 }
 
-/// Canonical diff outcomes for changed languages without an adapter.
+/// Canonical outcomes and their measured file counts for changed languages without an adapter.
 pub(crate) fn unsupported_diff_outcomes<'a>(
     files: impl Iterator<Item = &'a diff::ChangedFile> + Clone,
     scope: &str,
-) -> Vec<LanguageAnalysisOutcomeV1> {
+) -> impl Iterator<Item = (LanguageAnalysisOutcomeV1, usize)> {
     unanalyzed_source_files(files)
         .0
         .into_iter()
-        .map(|(language, count)| LanguageAnalysisOutcomeV1::unsupported(language, count, scope))
-        .collect()
+        .map(move |(language, count)| {
+            (
+                LanguageAnalysisOutcomeV1::unsupported(language, count, scope),
+                count,
+            )
+        })
 }
 
 /// The typed limitation for changed source files in languages no ripr adapter
 /// reads (Go, Java, C, ...). `None` when the diff has none. Without it
 /// a Go-only diff read as `no_behavioral_candidates (analysis complete)` and a
 /// Rust + Go diff reported only the Rust half as a complete analysis.
+/// Whether an adapter result vouched that its changed files are all test
+/// code (#18053).
+fn vouches_evidence_only(limitations: &[AnalysisLimitation]) -> bool {
+    limitations
+        .iter()
+        .any(|limitation| limitation.kind == AnalysisLimitationKind::EvidenceOnlyChange)
+}
+
 fn unanalyzed_source_language_limitation(
     changed_files: &[diff::ChangedFile],
 ) -> Result<Option<AnalysisLimitation>, String> {
@@ -1341,7 +1354,7 @@ const DIFF_CHANGED_PYTHON_LINE_LIMIT: usize = 2_000;
 
 /// Env override for [`DIFF_CHANGED_PYTHON_LINE_LIMIT`]. Operators can raise
 /// it for larger runners or lower it to exercise the guard.
-pub(crate) const DIFF_CHANGED_PYTHON_LINE_LIMIT_ENV: &str = "RIPR_MAX_DIFF_CHANGED_PYTHON_LINES";
+pub(crate) use crate::diff_scope_guard::DIFF_CHANGED_PYTHON_LINE_LIMIT_ENV;
 
 /// Default ceiling on the number of added/removed TypeScript diff lines that
 /// may enter the TypeScript adapter (#10730). Counts the whole TS/JS source
@@ -1350,8 +1363,7 @@ pub(crate) const DIFF_CHANGED_PYTHON_LINE_LIMIT_ENV: &str = "RIPR_MAX_DIFF_CHANG
 const DIFF_CHANGED_TYPESCRIPT_LINE_LIMIT: usize = 2_000;
 
 /// Env override for [`DIFF_CHANGED_TYPESCRIPT_LINE_LIMIT`].
-pub(crate) const DIFF_CHANGED_TYPESCRIPT_LINE_LIMIT_ENV: &str =
-    "RIPR_MAX_DIFF_CHANGED_TYPESCRIPT_LINES";
+pub(crate) use crate::diff_scope_guard::DIFF_CHANGED_TYPESCRIPT_LINE_LIMIT_ENV;
 
 pub(crate) fn diff_changed_python_line_limit() -> Result<usize, String> {
     diff_changed_python_line_limit_from_env(diff_limit_env(DIFF_CHANGED_PYTHON_LINE_LIMIT_ENV))
@@ -1421,18 +1433,15 @@ pub(crate) fn language_admits_changed_path(
 }
 
 /// The `diff_scope_oversized` refusal for one preview language, in the same
-/// voice as the Rust guard's message. The exact `diff_scope_oversized:`
-/// prefix keeps `is_diff_scope_oversized`, the LSP limited-snapshot
-/// conversion and the CLI exit-2 path working unchanged (#10730). The named
-/// counts admit only files the adapter would probe.
+/// voice as the Rust guard's message. The typed guard keeps the LSP
+/// limited-snapshot conversion and the CLI exit-2 path working unchanged
+/// (#10730). The named counts admit only files the adapter would probe.
 fn enforce_changed_language_line_limit(
     changed_files: &[diff::ChangedFile],
     language: LanguageId,
-    language_label: &str,
-    limit_env: &str,
     line_limit: usize,
     language_config: &crate::config::LanguagesConfig,
-) -> Result<(), String> {
+) -> Result<(), CoreError> {
     let changed_line_count = changed_language_line_count(changed_files, language, language_config);
     if changed_line_count <= line_limit {
         return Ok(());
@@ -1441,15 +1450,13 @@ fn enforce_changed_language_line_limit(
         .iter()
         .filter(|file| language_admits_changed_path(&file.path, language, language_config))
         .count();
-    Err(format!(
-        "diff_scope_oversized: {changed_line_count} changed {language_label} lines across \
-         {changed_file_count} {language_label} files exceed the {limit_env} limit ({line_limit}); \
-         analysis was not run to protect runner memory before probe expansion. Repair route: \
-         reduce the diff scope, split the extraction PR, run a narrower diff, or raise the \
-         limit via {limit_env}=<number>. To analyze a subset, pass `--path <glob>` and/or \
-         `--exclude <glob>` to `ripr check` (repeatable, repository-relative; files left out \
-         are reported as not analyzed). From a pre-commit hook, set those flags in the \
-         hook's `args:`, or skip this hook for one commit with `SKIP=ripr git commit ...`."
+    Err(CoreError::from(
+        crate::diff_scope_guard::DiffScopeOversized::changed_lines(
+            language,
+            changed_line_count,
+            changed_file_count,
+            line_limit,
+        ),
     ))
 }
 
@@ -1458,7 +1465,7 @@ fn enforce_changed_language_line_limit(
 /// dispatch level — not inside the adapters — because a preview adapter
 /// failure is non-abort (recorded in `language_runs`), while this refusal is
 /// infra-class and must propagate exactly like the Rust guard's, so the
-/// `diff_scope_oversized` prefix handling (LSP conversion, CLI exit 2,
+/// typed diff-scope handling (LSP conversion, CLI exit 2,
 /// `--json` limited artifact) keeps working. Runs after the Rust adapter,
 /// over the selected partition when one exists (#13641), so an oversized
 /// diff degrades into `limited_partial_scope` and only a diff in which no
@@ -1470,13 +1477,11 @@ fn enforce_changed_preview_line_limits(
     languages: &[LanguageId],
     changed_files: &[diff::ChangedFile],
     language_config: &crate::config::LanguagesConfig,
-) -> Result<(), String> {
+) -> Result<(), CoreError> {
     if languages.contains(&LanguageId::Python) {
         enforce_changed_language_line_limit(
             changed_files,
             LanguageId::Python,
-            "Python",
-            DIFF_CHANGED_PYTHON_LINE_LIMIT_ENV,
             diff_changed_python_line_limit()?,
             language_config,
         )?;
@@ -1487,8 +1492,6 @@ fn enforce_changed_preview_line_limits(
         enforce_changed_language_line_limit(
             changed_files,
             LanguageId::TypeScript,
-            "TypeScript",
-            DIFF_CHANGED_TYPESCRIPT_LINE_LIMIT_ENV,
             diff_changed_typescript_line_limit()?,
             language_config,
         )?;
@@ -1519,6 +1522,7 @@ fn run_pipeline_for_diff_text(
         },
         diff_text,
     )
+    .map_err(|error| error.to_string())
 }
 
 /// [`run_pipeline_for_diff_text`] with the parsed `[languages]` repository
@@ -1535,14 +1539,14 @@ fn run_pipeline_for_diff_text_with_language_config(
     // the intake exclusion also covers that writer base (#8751).
     intake: DiffIntake<'_>,
     diff_text: &str,
-) -> Result<AnalysisResult, String> {
+) -> Result<AnalysisResult, CoreError> {
     let diff_scope = intake.scope;
     // #9331: the scope is applied as each section's path registers, so the
     // parse-time file bound measures only what was asked for.
     // #17936: the same pass records patterns that miss a file only by
     // letter case, for the refusal or the stderr note below.
     let letter_case_misses = LetterCaseMisses::default();
-    let mut parsed_diff = diff::parse_unified_diff_bounded_scoped(diff_text, |path| {
+    let mut parsed_diff = diff::parse_unified_diff_bounded_scoped_core(diff_text, |path| {
         letter_case_misses.observe(diff_scope, path);
         diff_scope.admits(path)
     })?;
@@ -1646,7 +1650,8 @@ fn run_pipeline_for_diff_text_with_language_config(
             diff_scope,
             &out_of_scope,
             letter_case_misses.note().as_deref(),
-        ));
+        )
+        .into());
     }
     // #17936: the run goes on, so a pattern that missed by letter case alone
     // (an `--exclude` that removed nothing) would otherwise have no signal.
@@ -1744,6 +1749,9 @@ fn run_pipeline_for_diff_text_with_language_config(
     // adapter that ran records its own count in `changed_files_by_language`.
     let mut rust_changed_files: usize = 0;
     let mut changed_files_by_language: Vec<(LanguageId, usize)> = Vec::new();
+    // #18053: languages whose adapter vouched that every changed file it
+    // counted is test code (`evidence_only_change`).
+    let mut evidence_only_languages: Vec<LanguageId> = Vec::new();
     let mut language_runs: Vec<LanguageRun> = Vec::new();
     // Internal per-language accounting (#6468). Recorded at each disposition
     // below without changing control flow; `language_runs` stays the public
@@ -1852,6 +1860,9 @@ fn run_pipeline_for_diff_text_with_language_config(
             &routed_outcome_labels(&analysis_changed_files),
             &diff_scope_label(result.partial_scope.as_ref()),
         ));
+        if vouches_evidence_only(&result.limitations) {
+            evidence_only_languages.push(LanguageId::Rust);
+        }
         limitations.extend(result.limitations);
         partial_scope = result.partial_scope.clone();
         harness_projections.extend(result.harness_projections);
@@ -1918,7 +1929,7 @@ fn run_pipeline_for_diff_text_with_language_config(
     // A larger diff degrades into `limited_partial_scope` above; this stays a
     // backstop, and refuses the whole diff when no file fits (no partition). The
     // refusal propagates like the Rust guard's, keeping the
-    // diff_scope_oversized prefix handling (LSP conversion, CLI exit 2,
+    // typed diff-scope handling (LSP conversion, CLI exit 2,
     // --json limited artifact) intact. The count admits only files each
     // adapter's generated-name and excluded-directory authorities would let
     // it probe.
@@ -1932,10 +1943,10 @@ fn run_pipeline_for_diff_text_with_language_config(
     let scope_label = diff_scope_label(partial_scope.as_ref());
     if let Some(limitation) = unanalyzed_source_language_limitation(&analysis_changed_files)? {
         limitations.push(limitation);
-        diff_outcomes.extend(unsupported_diff_outcomes(
-            analysis_changed_files.iter(),
-            &scope_label,
-        ));
+        diff_outcomes.extend(
+            unsupported_diff_outcomes(analysis_changed_files.iter(), &scope_label)
+                .map(|(outcome, _)| outcome),
+        );
     }
     // Otherwise the full diff is dispatched as before.
     let preview_changed_files: &[diff::ChangedFile] =
@@ -2092,6 +2103,15 @@ fn run_pipeline_for_diff_text_with_language_config(
                 }
                 value_origins.extend(result.value_origins);
                 findings.extend(result.findings);
+                if vouches_evidence_only(&result.limitations) {
+                    evidence_only_languages.push(*language);
+                    evidence_only_languages.extend(
+                        result
+                            .changed_files_by_language
+                            .iter()
+                            .map(|(language, _)| *language),
+                    );
+                }
                 if reads_only_supplied_evidence {
                     supplied_evidence_limitations += result.limitations.len();
                     limitations.extend(result.limitations);
@@ -2635,8 +2655,8 @@ fn run_pipeline_for_diff_text_with_language_config(
     sort::sort_findings(&mut findings);
     cancellation::checkpoint()?;
     let mut summary_result = summary::summarize_findings(rust_changed_files, &findings);
-    for (language, files) in changed_files_by_language {
-        summary_result.record_changed_files_by_language(language.as_str(), files);
+    for (language, files) in &changed_files_by_language {
+        summary_result.record_changed_files_by_language(language.as_str(), *files);
     }
     // #10719: a routed language whose adapter produced no count (not enabled,
     // not compiled in, or it errored) still changed files. The summary must
@@ -2693,6 +2713,24 @@ fn run_pipeline_for_diff_text_with_language_config(
     if non_deletion_section_count > 0 {
         changed_line_index.record_other_file_sections();
     }
+    // #18053: "only test code changed" holds for the run only when every
+    // language with changed files vouched for it and nothing went unseen; a
+    // deleted source file is a change no adapter read.
+    // Routed counts cover a language whose adapter did not run (not built
+    // in, not selected) and so reported no count of its own.
+    let changed_language_counts = changed_files_by_language
+        .iter()
+        .map(|(language, count)| (language.as_str(), *count))
+        .chain(routed_changed_file_counts(&analysis_changed_files))
+        .collect::<Vec<_>>();
+    crate::analysis::evidence_only::retain_only_when_every_language_vouches(
+        &mut limitations,
+        &changed_language_counts,
+        &evidence_only_languages,
+        deleted_paths
+            .iter()
+            .any(|path| route(path).is_some() || unanalyzed_source_language(path).is_some()),
+    );
     let kind = if limitations.iter().any(|limitation| {
         matches!(
             limitation.kind,
@@ -3270,11 +3308,12 @@ fn preview_advisories_from_discovered(
             .iter()
             .filter(|path| is_javascript_family_path(std::path::Path::new(path)))
             .count();
-        let sample_paths: Vec<String> = files.into_iter().take(3).collect();
+        let sample_paths: Vec<String> = files.iter().take(3).cloned().collect();
         advisories.push(PreviewLanguageAdvisory {
             language: language.as_str().to_string(),
             file_count,
             sample_paths,
+            changed_paths: files,
             javascript_file_count,
             enabled: analyzed_only,
             nested_packages: Vec::new(),
@@ -3324,7 +3363,7 @@ fn detect_preview_advisories<'a, I>(
 where
     I: Iterator<Item = &'a diff::ChangedFile>,
 {
-    // `(language, file count, JavaScript-family count, sample paths)`.
+    // `(language, file count, JavaScript-family count, changed paths)`.
     let mut counts: Vec<(LanguageId, usize, usize, Vec<String>)> = Vec::new();
     for changed in paths {
         let Some(language) = super::language::route(&changed.path) else {
@@ -3348,12 +3387,10 @@ where
         let normalized = changed.path.to_string_lossy().replace('\\', "/");
         let javascript = usize::from(is_javascript_family_path(&changed.path));
         match counts.iter_mut().find(|(lang, _, _, _)| *lang == language) {
-            Some((_, count, javascript_count, samples)) => {
+            Some((_, count, javascript_count, paths)) => {
                 *count += 1;
                 *javascript_count += javascript;
-                if samples.len() < 3 {
-                    samples.push(normalized);
-                }
+                paths.push(normalized);
             }
             None => counts.push((language, 1, javascript, vec![normalized])),
         }
@@ -3361,13 +3398,15 @@ where
 
     let mut advisories: Vec<PreviewLanguageAdvisory> = Vec::new();
     for language in PREVIEW_LANGUAGE_ORDER {
-        if let Some((_, file_count, javascript_file_count, sample_paths)) =
+        if let Some((_, file_count, javascript_file_count, changed_paths)) =
             counts.iter().find(|(lang, _, _, _)| lang == language)
         {
+            let sample_paths: Vec<String> = changed_paths.iter().take(3).cloned().collect();
             advisories.push(PreviewLanguageAdvisory {
                 language: language.as_str().to_string(),
                 file_count: *file_count,
-                sample_paths: sample_paths.clone(),
+                sample_paths,
+                changed_paths: changed_paths.clone(),
                 javascript_file_count: *javascript_file_count,
                 enabled: enabled.contains(language) && language.is_available(),
                 nested_packages: Vec::new(),
@@ -3684,7 +3723,8 @@ fn is_excluded_from_preview_analysis(
                     &language_config.python.excluded_file_patterns,
                     path,
                 )
-                || (crate::config::is_detectable_excluded_python_path(path)
+                || ((crate::config::is_detectable_excluded_python_path(path)
+                    || crate::config::is_python_non_product_path(path))
                     && !crate::config::is_declared_handwritten_python_path(
                         &language_config.python.handwritten_files,
                         path,
@@ -3695,14 +3735,19 @@ fn is_excluded_from_preview_analysis(
 }
 
 /// What the excluded-path limitation says an adapter skips. The TypeScript/JS
-/// adapter also refuses docs sites and tool configuration scripts (#13088,
-/// #15947); the Python adapter applies neither rule, so its sentence must not
-/// name them.
+/// adapter also refuses docs sites, tool configuration scripts and the root
+/// `scripts/` directory (#13088, #15947, #17404); the Python adapter refuses its own non-product files (#17404),
+/// so each sentence names only what that adapter skips.
 fn excluded_path_skip_kinds(language: LanguageId) -> &'static str {
     match language {
         LanguageId::TypeScript => {
             "generated files, vendored, dependency, build-output and cache directories, \
-             docs sites and tool configuration scripts"
+             docs sites, tool configuration scripts and the root `scripts/` directory"
+        }
+        LanguageId::Python => {
+            "generated files, vendored, dependency, build-output and cache directories, \
+             Sphinx `docs/conf.py`, type-check examples (`typing_tests/`) and root build scripts \
+             (`setup.py`, `noxfile.py`)"
         }
         _ => "generated files and vendored, dependency, build-output and cache directories",
     }
@@ -4028,9 +4073,12 @@ fn has_only_non_text_changes(diff_text: &str) -> bool {
 /// What a diff of only complete binary or mode-change sections carries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NonTextShape {
-    /// At least one section changes binary bytes.
+    /// At least one section changes binary bytes of a path a language
+    /// adapter routes, or of a path the header does not name unambiguously.
     CarriesBinary,
-    /// Every section only changes a file mode; no byte changed (#17359).
+    /// No section changes a source byte: every section only changes a file
+    /// mode (#17359) or the bytes of an asset no adapter routes, such as
+    /// `logo.png` (#17362), exactly as a `.md` edit beside it would be.
     ModeOnly,
 }
 
@@ -4049,9 +4097,14 @@ fn non_text_only_shape(diff_text: &str) -> Option<NonTextShape> {
         if line.starts_with("diff --git ") {
             if let Some(done) = section {
                 all_ok &= done.is_complete();
-                binary |= done.carries_binary();
+                binary |= done.carries_source_binary();
             }
-            section = Some(NonTextSection::default());
+            section = Some(NonTextSection {
+                asset: crate::analysis::diff_intake_disclosure::git_header_names_unrouted_path(
+                    line.trim_start_matches("diff --git "),
+                ),
+                ..NonTextSection::default()
+            });
             sections += 1;
             continue;
         }
@@ -4061,7 +4114,7 @@ fn non_text_only_shape(diff_text: &str) -> Option<NonTextShape> {
     }
     if let Some(done) = section {
         all_ok &= done.is_complete();
-        binary |= done.carries_binary();
+        binary |= done.carries_source_binary();
     }
     (sections > 0 && all_ok).then_some(if binary {
         NonTextShape::CarriesBinary
@@ -4073,6 +4126,9 @@ fn non_text_only_shape(diff_text: &str) -> Option<NonTextShape> {
 /// What one `diff --git` section has shown of a non-text change (#15862).
 #[derive(Clone, Copy, Default)]
 struct NonTextSection {
+    /// #17362: the header names one path no language adapter routes, and no
+    /// rename or copy line names a routed one.
+    asset: bool,
     sentinel: bool,
     old_mode: bool,
     new_mode: bool,
@@ -4081,6 +4137,9 @@ struct NonTextSection {
 
 impl NonTextSection {
     fn read(&mut self, line: &str) {
+        if crate::analysis::diff_intake_disclosure::metadata_line_names_routed_path(line) {
+            self.asset = false;
+        }
         if self.patch == BinaryPatchState::Absent {
             if line == "GIT binary patch" {
                 self.patch = BinaryPatchState::Header;
@@ -4097,6 +4156,11 @@ impl NonTextSection {
     /// A binary sentinel or a started binary patch: the section changes bytes.
     fn carries_binary(self) -> bool {
         self.sentinel || self.patch != BinaryPatchState::Absent
+    }
+
+    /// Binary bytes of a path that is not an unrouted asset (#17362).
+    fn carries_source_binary(self) -> bool {
+        self.carries_binary() && !self.asset
     }
 
     /// A started binary patch must be complete, whatever mode lines precede

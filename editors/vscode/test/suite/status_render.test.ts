@@ -3,6 +3,7 @@ import * as vscode from 'vscode';
 import { RiprClientController, RiprClientRuntime, statusForRunStatus } from '../../src/client';
 import { RiprConfig } from '../../src/config';
 import {
+  canProjectFirstUsefulAction,
   shouldShowMainStatusBar,
   statusBarColors,
   statusText,
@@ -58,6 +59,26 @@ suite('Passive stale status presentation (#5319)', () => {
     assert.strictEqual(text, '$(circle-outline) ripr: unsaved changes');
     assert.ok(!text.includes('$(warning)'), text);
     assert.strictEqual(statusBarColors('stale'), undefined);
+  });
+
+  test('after-save deferred spot inventory is disclosed without warning styling (#17414)', () => {
+    const text = statusText('analysisDeferred');
+    assert.strictEqual(text, '$(history) ripr: spots deferred');
+    assert.ok(!text.includes('$(warning)'), text);
+    assert.ok(!text.includes('$(check)'), 'deferred must not read as the healthy completed state');
+    assert.strictEqual(statusBarColors('analysisDeferred'), undefined);
+    assert.strictEqual(canProjectFirstUsefulAction('analysisDeferred'), false);
+  });
+
+  test('a finding-level static limit is disclosed without warning styling (#19689)', () => {
+    const text = statusText('analysisStaticLimit');
+    assert.strictEqual(text, '$(info) ripr: static limit');
+    assert.ok(!text.includes('$(warning)'), text);
+    assert.ok(!text.includes('$(check)'), 'a static limit must not read as the healthy completed state');
+    assert.notStrictEqual(text, statusText('analysisLimited'));
+    assert.strictEqual(statusBarColors('analysisStaticLimit'), undefined);
+    assert.ok(statusBarColors('analysisLimited'), 'a degraded limited run keeps its warning colours');
+    assert.strictEqual(canProjectFirstUsefulAction('analysisStaticLimit'), false);
   });
 
   test('filtered findings keep a persistent distinct status', () => {
@@ -150,6 +171,8 @@ const MAIN_STATUS_BAR_VISIBILITY: Record<RiprStatusKind, boolean> = {
   analysisReady: true,
   analysisFiltered: true,
   analysisLimited: true,
+  analysisDeferred: true,
+  analysisStaticLimit: true,
   languageNotEnabled: true,
   gapActionable: true,
   gapNoAction: true,
@@ -306,6 +329,10 @@ suite('Show Status command (#5319)', () => {
                 omitted: [{ reason: 'document_item_limit' }],
                 continuation_or_inspect_route: 'ripr/listActionableItems',
               },
+              top_limitation: {
+                limitation_category: 'canonical_static_limitation',
+                repair_route: 'inspect_full_evidence',
+              },
             };
           }
           throw new Error(`unexpected request ${method}`);
@@ -338,6 +365,20 @@ suite('Show Status command (#5319)', () => {
     await controller.showStatus();
     assert.ok(
       outputLines.some((line) => line.includes('50 selected, 1 omitted')),
+      outputLines.join('\n')
+    );
+    // #17414: the limit line names its next step inline, because Show Main
+    // Analysis Limit is hidden from the Command Palette (#17161).
+    assert.ok(
+      outputLines.some((line) => line.startsWith('ripr top limitation: Some findings hit a static analysis limit')),
+      outputLines.join('\n')
+    );
+    assert.ok(
+      outputLines.some((line) => line.includes('What to do: Hover the affected finding')),
+      outputLines.join('\n')
+    );
+    assert.ok(
+      !outputLines.some((line) => line.includes('Show Main Analysis Limit for what to do')),
       outputLines.join('\n')
     );
     await controller.stop();

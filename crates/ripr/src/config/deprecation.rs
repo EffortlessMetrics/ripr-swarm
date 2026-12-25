@@ -2,8 +2,8 @@
 //! deserialization. Rename keys in the parsed table so value spans still point
 //! into the original file, including for quoted, dotted and inline forms.
 
+use super::all_errors::deserialize_all;
 use super::{ConfigDiagnostic, RawConfig, raw_config_error};
-use serde::Deserialize;
 use toml::de::{DeTable, DeValue};
 
 type MinorRelease = (u64, u64);
@@ -39,7 +39,8 @@ impl Registry {
         text: &str,
     ) -> Result<(RawConfig, Vec<String>), Box<ConfigDiagnostic>> {
         if self.entries.is_empty() {
-            return Ok((toml::from_str(text).map_err(raw_config_error)?, Vec::new()));
+            let root = DeTable::parse(text).map_err(raw_config_error)?;
+            return Ok((deserialize_all(root, text)?, Vec::new()));
         }
         let mut parts = self.release.split('.');
         let release = parts
@@ -96,10 +97,7 @@ impl Registry {
                 ));
             }
         }
-        let raw = RawConfig::deserialize(toml::Deserializer::from(root)).map_err(|mut err| {
-            err.set_input(Some(text));
-            raw_config_error(err)
-        })?;
+        let raw = deserialize_all(root, text)?;
         Ok((raw, warnings))
     }
 }

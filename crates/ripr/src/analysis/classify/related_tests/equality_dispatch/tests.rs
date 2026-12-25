@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::related_tests"))]
 use super::*;
 
 fn macros(body: &str) -> Vec<(bool, Vec<String>)> {

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "lsp"))]
 use super::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -18,6 +19,7 @@ fn top_gap_named(canonical_gap_id: &str) -> super::super::gap_artifacts::Validat
             related_paths: Vec::new(),
             static_limit_kinds: Vec::new(),
             has_text_static_limit: false,
+            verify_cwd: None,
         },
         corpus_currentness: GapArtifactCorpusCurrentness::CurrentRustWorkspace,
         identities: vec![GapArtifactIdentity {

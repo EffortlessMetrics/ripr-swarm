@@ -790,3 +790,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — typescript_related_test_name_proximity (40)
+
+Reason:
+RIPR-SPEC-0088: runner-neutral no-related-test reason; projects on mocha/node:test are not told Jest/Vitest (#18348)
+
+Command:
+`cargo xtask goldens bless typescript_related_test_name_proximity --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

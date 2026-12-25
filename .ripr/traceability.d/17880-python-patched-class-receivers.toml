@@ -1,0 +1,21 @@
+# A unittest class handed on as a value keeps no stock assert receivers (#17880 part B).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/tests/python_patched_class_receivers.rs::a_class_handed_on_as_a_value_does_not_keep_stock_assert_receivers",
+  "crates/ripr/tests/python_patched_class_receivers.rs::a_class_named_without_being_handed_on_keeps_stock_assert_receivers",
+]
+fixtures = [
+  "fixtures/python_unittest_patched_class_receivers_weak",
+  "fixtures/python_unittest_named_class_receivers_stock",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/oracles/stock_receivers.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_unittest_patched_class_receivers_weak",
+  "fixtures/python_unittest_named_class_receivers_stock",
+]

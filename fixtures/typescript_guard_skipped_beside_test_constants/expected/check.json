@@ -103,7 +103,7 @@
         "repair_route": "add probe-specific discriminator extraction for this expression before repair packet projection",
         "source": "check_typescript_preview",
         "static_limits": [],
-        "suggested_assertion_shape": "Exact-value evidence is present; verify it targets the changed discriminator.",
+        "suggested_assertion_shape": "No related test call enters `coupon === 'HALF'`: observed `price` calls: `(3, 'FULL')`. Add a test input that exercises the changed behavior.",
         "verify": {
           "command": null
         },

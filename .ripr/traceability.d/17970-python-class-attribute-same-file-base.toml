@@ -1,0 +1,12 @@
+# RIPR-SPEC-0238: class-attribute value under a listable same-file base (#17970).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/class_attr_reader/tests.rs::class_attribute_value_with_a_listable_same_file_base_is_weakly_exposed",
+  "crates/ripr/src/analysis/language/python/class_attr_reader/tests.rs::class_attribute_value_fails_open_for_a_base_whose_readers_cannot_be_listed",
+  "crates/ripr/src/analysis/language/python/class_attr_reader/tests.rs::class_attribute_value_in_a_nested_class_fails_open_for_any_base_but_object",
+]
+fixtures = [
+  "fixtures/python_class_attr_value_same_file_base_weakly_exposed",
+  "fixtures/python_class_attr_value_same_file_base_control",
+]

@@ -65,7 +65,7 @@ cargo fetch --locked --manifest-path fixtures/owner_return_pin_fallible_literal/
 
 The literal-JSON owner-return fixture pins serde_json 1.0.151, one of the audited
 releases in `assertion_dependency/registry.rs`, which the workspace lock no longer
-carries (it locks the other audited release, 1.0.154). Prepare it the same way before the owner-pin JSON tests:
+carries (it locks a later audited release, 1.0.157). Prepare it the same way before the owner-pin JSON tests:
 
 ```bash
 cargo fetch --locked --manifest-path fixtures/owner_return_pin_json_real_literal/input/Cargo.toml

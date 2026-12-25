@@ -1,0 +1,10 @@
+# The repo seam grip withholds pins check refuses for a settling attribute or a panic-family opaque macro (#19756).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/owner_pin_execution/always_failing_statement.rs::the_repo_audit_reads_an_always_failing_test_as_check_does",
+]
+code = [
+  "crates/ripr/src/analysis/classify/owner_pin.rs",
+  "crates/ripr/src/analysis/test_grip_evidence/always_failing_pin.rs",
+]

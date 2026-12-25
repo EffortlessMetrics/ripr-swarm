@@ -1530,6 +1530,44 @@ pub fn routed_rust_ready_event_contract_violations(workflow: &str) -> Vec<String
             ));
         }
     }
+    // A refused merge-ready request loses its label so it cannot keep
+    // re-requesting qualification (#19868). The hygiene job is scoped to the
+    // admission job's failure on a same-repository merge-ready request, may
+    // only delete that one label, and dedupes its refusal comment by marker.
+    for (label, snippet) in [
+        (
+            "depend only on admission for refusal hygiene",
+            "needs: [admission]",
+        ),
+        (
+            "run refusal hygiene only on an admission failure",
+            "needs.admission.result == 'failure'",
+        ),
+        (
+            "run refusal hygiene only for the merge-ready label",
+            "github.event.label.name == 'merge-ready'",
+        ),
+        (
+            "delete only the merge-ready label after a refusal",
+            "gh api --method DELETE \"repos/$REPOSITORY/issues/$PR_NUMBER/labels/merge-ready\"",
+        ),
+        (
+            "dedupe refusal comments by the admission-refusal marker",
+            "admission-refusal:$PR_HEAD:$digest",
+        ),
+        (
+            "act only while the refused head is still the live head",
+            "\"$live_head\" != \"$PR_HEAD\"",
+        ),
+    ] {
+        if !routed_rust_job_block_any(workflow, "admission-refusal-hygiene", |line| {
+            line.contains(snippet)
+        }) {
+            violations.push(format!(
+                ".github/workflows/routed-rust.yml admission-refusal-hygiene job must {label} (`{snippet}`) (#19868)"
+            ));
+        }
+    }
     violations
 }
 
