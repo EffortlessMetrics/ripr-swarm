@@ -22,6 +22,10 @@ const BARE_TEST: &str = "import { parse } from '../src/index';\n\ntest('long inp
 
 const PINNED_TEST: &str = "import { parse } from '../src/index';\n\ntest('long input is error', () => {\n  expect(() => parse('abcdefghijklmnop')).toThrow(TooLongError);\n});\n";
 
+const ASYNC_PARSE_TS: &str = "export class EmptyError extends Error {}\nexport class TooLongError extends Error {}\nexport async function parse(s: string): Promise<number> {\n  if (s.length === 0) {\n    throw new EmptyError();\n  }\n  if (s.length > 10) {\n    throw new TooLongError();\n  }\n  return s.length;\n}\n";
+
+const ASYNC_PARSE_DIFF: &str = "diff --git a/src/index.ts b/src/index.ts\nindex 0000000..1111111 100644\n--- a/src/index.ts\n+++ b/src/index.ts\n@@ -6,7 +6,7 @@ export async function parse(s: string): Promise<number> {\n   if (s.length > 10) {\n-    throw new EmptyError();\n+    throw new TooLongError();\n   }\n   return s.length;\n }\n";
+
 const DIVIDE_TS: &str = "export function divide(a: number, b: number): number {\n  if (b === 0) {\n    throw new Error('division by zero');\n  }\n  return Math.floor(a / b);\n}\n";
 
 const DIVIDE_DIFF: &str = "diff --git a/src/index.ts b/src/index.ts\nindex 0000000..1111111 100644\n--- a/src/index.ts\n+++ b/src/index.ts\n@@ -1,3 +1,6 @@\n export function divide(a: number, b: number): number {\n+  if (b === 0) {\n+    throw new Error('division by zero');\n+  }\n   return Math.floor(a / b);\n }\n";
@@ -204,6 +208,49 @@ fn bare_tothrow_error_variant_gets_a_complete_packet() -> Result<(), String> {
     let shape = check.assertion_shape().unwrap_or_default();
     if shape != "expect(() => parse('abcdefghijklmnop')).toThrow(TooLongError)" {
         return Err(format!("packet must pin the thrown variant: {shape}"));
+    }
+    Ok(())
+}
+
+/// #20219: a bare `.rejects.toThrow()` / `.rejects.toThrowError()` test
+/// keeps its waiting form in the packet. The synchronous control above keeps
+/// the existing `expect(() => parse(...)).toThrow(...)` shape.
+#[test]
+fn bare_rejects_tothrow_error_variant_gets_an_async_packet() -> Result<(), String> {
+    for (label, matcher) in [
+        ("rejects-tothrow", "toThrow"),
+        ("rejects-tothrowerror", "toThrowError"),
+    ] {
+        let test = format!(
+            "import {{ parse }} from '../src/index';\n\ntest('long input rejects', async () => {{\n  await expect(parse('abcdefghijklmnop')).rejects.{matcher}();\n}});\n"
+        );
+        let check = check_typescript_with(label, ASYNC_PARSE_TS, ASYNC_PARSE_DIFF, &test)?;
+        if check.class() != Some("weakly_exposed")
+            || check.repair_packet_ready() != Some(true)
+            || !check.any_agent_packet_eligible()
+        {
+            return Err(format!(
+                "bare rejects.{matcher} lost its packet: {}",
+                check.finding
+            ));
+        }
+        let oracle = check
+            .finding
+            .pointer("/related_tests/0/oracle")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let expected_oracle = format!("await expect(...).rejects.{matcher}()");
+        if oracle != expected_oracle {
+            return Err(format!(
+                "bare rejects.{matcher} oracle must keep its waiting form: {oracle}"
+            ));
+        }
+        let shape = check.assertion_shape().unwrap_or_default();
+        if shape != "await expect(parse('abcdefghijklmnop')).rejects.toThrow(TooLongError)" {
+            return Err(format!(
+                "bare rejects.{matcher} packet must wait for the rejection: {shape}"
+            ));
+        }
     }
     Ok(())
 }
