@@ -3599,9 +3599,9 @@ The reading is `fn name(n: T, ..) -> R { guards; <tail> }`:
   or text (#20724): a plain string literal for `&'static str`; for `String`
   exactly `"a".to_string()`, `"a".to_owned()`, `"a".into()`, `String::from("a")`
   or `String::new()`. The `&str` reading above takes a `String` return and these
-  payloads too. A `String` owner's file must bind neither `String` nor `str` and
-  glob-import nothing foreign; a `String` type that a macro expansion declares
-  is not seen (recorded limit). The pin spells the text as the literal,
+  payloads too. A `String` owner's file must bind neither `String`, `str` nor a
+  built-in integer type name, and glob-import nothing foreign; a `String` type
+  that a macro expansion declares is not seen (recorded limit). The pin spells the text as the literal,
   `"a".to_string()` or `"a".to_owned()`. For a `String` payload only that pin
   confirms: the text's words in another assertion do not. `Option` and `Result`
   returns, `format!`, and any other call refuse;
