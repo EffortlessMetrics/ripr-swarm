@@ -190,15 +190,20 @@ fn condition_separates_at(
         let branches = literal_branches(current, changed)?;
         let expected = expected_of_runs(test, &owner.name, arguments, answers.len())?;
         Some(answers.iter().zip(&expected).all(|(answer, expected)| {
-            let returned = if answer.old {
-                &branches.taken
-            } else {
-                &branches.passed
-            };
-            answer.agrees()
-                || returned
+            let is_expected = |holds: bool| {
+                let returned = if holds {
+                    &branches.taken
+                } else {
+                    &branches.passed
+                };
+                returned
                     .as_ref()
-                    .is_some_and(|returned| same_value(returned, expected))
+                    .map(|returned| same_value(returned, expected))
+            };
+            // A test that expects the old value and not the new one fails on
+            // the new version, so it does show the edit.
+            answer.agrees()
+                || (is_expected(answer.old) == Some(true) && is_expected(answer.new) != Some(false))
         }))
     };
     let separated = answers.iter().any(|answer| !answer.agrees());
