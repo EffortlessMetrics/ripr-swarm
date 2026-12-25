@@ -30499,9 +30499,10 @@ fn policy_checker_facade_in_subprocess() -> Result<(), String> {
     const COMPLETED: &str = "policy facade child checks completed";
     const TEST: &str = "tests::policy_checker_facade_runs_current_repo_checks";
     // The child's own progress lines, replayed live by the parent below. The
-    // child deadline is longer than the advisory step's outer one (30 minutes
-    // against 20), so an outer deadline discards the captured diagnostic those
-    // phases would otherwise arrive in: the run that hit it (#5044 lane, run
+    // child deadline was longer than the advisory step's outer one (30 minutes
+    // against 20; since #12668 it is 40 against 45), and an outer deadline
+    // discards the captured diagnostic those phases would otherwise arrive in:
+    // the run that hit it (#5044 lane, run
     // 49071240050) retained only "has been running for over 60 seconds". The
     // libtest rows stay captured — a second `test <TEST> ... ok` row in the
     // retained log reads as two observations of this facade.
