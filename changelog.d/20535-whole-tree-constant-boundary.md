@@ -3,10 +3,12 @@
   (`if subtotal >= DISCOUNT_THRESHOLD`) on an added line, which is every line
   of a whole-repository check (`ripr check --candidate-tree`), no longer
   reads `infection_unknown` with "ripr cannot see its value statically" when
-  the related tests call the owner directly with integer literals, one of
-  them enters the guard and none is the constant's value. It reads
-  `weakly_exposed`, so `ripr baseline create --from-check` records the gap
-  instead of `Entries: 0`. A constant ripr cannot value (declared in another
-  file or more than once) and a related test that reaches the owner through
-  a macro, a helper, a fixture, a test constant or a computed argument keep
-  the unknown reading (#20535).
+  every related test only calls the owner directly with integer literals
+  inside plain assertions, one of them enters the guard and none is the
+  constant's value. It reads `weakly_exposed`, so `ripr baseline create
+  --from-check` records the gap instead of `Entries: 0`. The new reading
+  does not apply when the constant has no single readable value (declared in
+  another file or more than once) or when a related test also calls a
+  helper or a wrapper macro, or passes a test constant, a fixture or a
+  computed argument. As with a literal bound, a test that reaches the owner
+  only indirectly is not read (#20535).

@@ -2882,9 +2882,11 @@ fn unresolved_boundary_summary(reason: &str) -> String {
 /// constant's value. `None` unless the probe is such a guard, its bound is a
 /// named constant with one readable integer value, and every mention of the
 /// owner in every related test is a direct call that passes the guarded
-/// parameter a readable integer, none of them the bound. A test that reaches
-/// the owner another way (a macro, a helper, a fixture, a computed argument)
-/// may sit on the boundary unseen, so it keeps the unknown reading.
+/// parameter a readable integer, none of them the bound, in a test body
+/// that calls nothing else and uses no macro but the plain assertions. A
+/// test that may reach the owner another way (a macro, a helper, a fixture,
+/// a computed argument) may sit on the boundary unseen, so this reading
+/// declines.
 fn entered_guard_constant_boundary_summary(
     probe: &Probe,
     owner: &FunctionSummary,
@@ -2903,6 +2905,9 @@ fn entered_guard_constant_boundary_summary(
     let bound = guard.integer_bound()?;
     let mut inputs = Vec::new();
     for test in related_tests {
+        if !calls_only_the_owner_and_plain_assertions(test, &owner.name) {
+            return None;
+        }
         inputs.extend(guard.integer_inputs(test)?);
     }
     if inputs.is_empty() || inputs.iter().any(|(value, _)| *value == bound) {
@@ -2919,6 +2924,46 @@ fn entered_guard_constant_boundary_summary(
         guard.parameter(),
         list_or_unknown(&inputs)
     ))
+}
+
+/// Whether the test's body calls nothing but `owner` and invokes no macro
+/// but `assert!`, `assert_eq!` and `assert_ne!` (#20535). Any other call or
+/// macro (a helper, a wrapper macro, a constructor, a method on the result)
+/// may run the owner with an input the test's own owner calls do not show,
+/// so a reading that says "no related call passes this value" declines.
+fn calls_only_the_owner_and_plain_assertions(test: &TestSummary, owner: &str) -> bool {
+    let masked = mask_comments_and_strings(&test.body);
+    let bytes = masked.as_bytes();
+    let is_word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let mut at = 0usize;
+    while at < bytes.len() {
+        if !is_word(bytes[at]) {
+            // A call on something that is not a name (`(f)(1)`, `x[0](1)`,
+            // `make()(1)`) is not an owner call either.
+            if bytes[at] == b'(' && masked[..at].trim_end().ends_with([')', ']', '}']) {
+                return false;
+            }
+            at += 1;
+            continue;
+        }
+        let start = at;
+        while at < bytes.len() && is_word(bytes[at]) {
+            at += 1;
+        }
+        let word = &masked[start..at];
+        let rest = masked[at..].trim_start();
+        let allowed = if rest.starts_with('!') && !rest.starts_with("!=") {
+            matches!(word, "assert" | "assert_eq" | "assert_ne")
+        } else if rest.starts_with('(') || rest.starts_with("::<") {
+            word == owner || word == test.name
+        } else {
+            true
+        };
+        if !allowed {
+            return false;
+        }
+    }
+    true
 }
 
 /// Numeric, char or byte: (quoted, byte-prefixed).
