@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "cli"))]
 use super::*;
 use std::sync::Mutex as StdMutex;
 
@@ -196,6 +197,10 @@ fn every_stderr_progress_sink_uses_the_shared_interactive_decision() {
         (
             "cli/commands/context.rs",
             include_str!("../commands/context.rs"),
+        ),
+        (
+            "cli/commands/explain.rs",
+            include_str!("../commands/explain.rs"),
         ),
         (
             "cli/commands/pilot.rs",

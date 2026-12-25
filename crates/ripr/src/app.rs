@@ -18,6 +18,7 @@ pub(crate) mod gap_bound_repair;
 pub(crate) mod impacted_evidence;
 pub(crate) mod kani_import;
 mod navigation;
+pub(crate) mod pr_causal_delta;
 pub mod pr_evidence;
 mod progress;
 pub(crate) mod verbose_trace;
@@ -26,6 +27,11 @@ pub(crate) mod feedback;
 /// Shared PR-evidence summary projection used by the `ripr` binary and the
 /// compatibility `xtask` route.
 pub mod pr_summary;
+pub(crate) mod provider_receipt_projection;
+pub use provider_receipt_projection::{
+    ProductionProviderBindings, ProductionRiprAnalysisDisposition, ProductionRiprAnalysisResult,
+    project_production_ripr_analysis_receipt,
+};
 pub(crate) mod python_repair_binding;
 pub(crate) mod python_repair_verification;
 pub(crate) mod receipt;
@@ -131,12 +137,12 @@ pub(crate) use navigation::{
 };
 pub(crate) use progress::{
     AnalysisProgressEvent, AnalysisProgressScope, AnalysisProgressSink, AnalysisProgressStage,
-    repo_inventory_with_progress,
+    ProgressRun, repo_inventory_with_progress,
 };
 
 use crate::analysis::{AnalysisMode, PreviewLanguageAdvisory};
 use crate::config::RiprConfig;
-use crate::domain::{Finding, Summary};
+use crate::domain::{self, Finding, Summary};
 use crate::output;
 use std::path::PathBuf;
 

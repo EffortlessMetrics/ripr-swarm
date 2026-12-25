@@ -688,7 +688,7 @@ fn repair_with_changed_non_rust_code_says_rust_only() -> Result<(), String> {
         stderr.contains(
             "Python and TypeScript preview gaps start with the `ripr agent repair --gap-id ...` command that `ripr check --root .` prints when one is ready."
         ) && stderr.contains(
-            "Otherwise, add the test by hand: `ripr check --root .` names the test and its verify command."
+            "Otherwise, follow the finding's safe next action in `ripr check --root .`. Run the focused test when one is named."
         ),
         "must point at the check finding's start and manual route:\n{stderr}"
     );
@@ -740,6 +740,127 @@ fn repair_with_changed_javascript_names_javascript_gap_start() -> Result<(), Str
     Ok(())
 }
 
+/// A strong existing assertion can detect a boundary the Python adapter cannot
+/// evaluate. Keep the diagnostic, test placement and packet authority independent.
+#[test]
+#[cfg(feature = "lang-python")]
+fn computed_python_boundary_guidance_preserves_missing_and_witnessed_controls() -> Result<(), String>
+{
+    for (name, operand, call, class) in [
+        (
+            "computed",
+            "len(value)",
+            r#"budget("abc", 3)"#,
+            "weakly_exposed",
+        ),
+        ("missing", "value", "budget(1, 3)", "weakly_exposed"),
+        ("witnessed", "value", "budget(3, 3)", "exposed"),
+    ] {
+        let fixture = Fixture::dir(name)?;
+        let root = &fixture.root;
+        init_repo(root)?;
+        std::fs::create_dir_all(root.join("tests")).map_err(|e| e.to_string())?;
+        std::fs::write(
+            root.join("pyproject.toml"),
+            "[project]\nname = 'budget'\nversion = '0.1.0'\n",
+        )
+        .map_err(|e| e.to_string())?;
+        std::fs::write(
+            root.join("tests/test_budget.py"),
+            format!("from pricing import budget\n\ndef test_budget():\n    assert {call} == 1\n"),
+        )
+        .map_err(|e| e.to_string())?;
+        for operator in ["<", "<="] {
+            std::fs::write(root.join("pricing.py"), format!("def budget(value, maximum):\n    if {operand} {operator} maximum:\n        return 1\n    return 0\n"))
+                .map_err(|e| e.to_string())?;
+            run_git(root, &["add", "-A"])?;
+            git_commit(root, operator)?;
+        }
+        let output = run_ripr(
+            root,
+            &[
+                "check",
+                "--base",
+                "HEAD~1",
+                "--committed",
+                "--format",
+                "json",
+            ],
+        )?;
+        let report: serde_json::Value =
+            serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())?;
+        let finding = &report["findings"][0];
+        assert_eq!(finding["classification"], class, "{name}: {finding}");
+        let cap = "boundary_input_not_established";
+        assert_eq!(
+            finding["confidence_basis"].to_string().contains(cap),
+            name == "computed"
+        );
+        let node = "tests/test_budget.py::test_budget";
+        if name == "missing" {
+            assert_eq!(
+                finding["missing_discriminators"][0]["value"],
+                "value == maximum"
+            );
+            assert!(finding.get("python_repair_card").is_some(), "{finding}");
+            let gap = finding["canonical_gap_id"]
+                .as_str()
+                .ok_or("missing gap id")?;
+            let human = stdout_text(&run_ripr(
+                root,
+                &["check", "--base", "HEAD~1", "--committed"],
+            )?);
+            assert!(human.contains("Missing check:"), "{human}");
+            assert!(
+                human
+                    .lines()
+                    .any(|line| line.contains("ripr agent repair --gap-id") && line.contains(gap)),
+                "{human}"
+            );
+        } else if name == "computed" {
+            assert!(finding.get("python_repair_card").is_none());
+            assert!(
+                finding["missing_discriminators"]
+                    .as_array()
+                    .is_some_and(Vec::is_empty)
+            );
+            assert_eq!(finding["repair_placement"]["suggested_test_node_id"], node);
+            assert!(
+                finding["recommended_next_step"]
+                    .as_str()
+                    .is_some_and(|step| step.contains("run the focused test")),
+                "{finding}"
+            );
+            let human = stdout_text(&run_ripr(
+                root,
+                &["check", "--base", "HEAD~1", "--committed"],
+            )?);
+            assert!(
+                human.contains("Analyzer limit:") && !human.contains("Missing check:"),
+                "{human}"
+            );
+            assert!(
+                human.contains("Why weak: static evidence cannot tell whether"),
+                "{human}"
+            );
+            assert!(
+                human.contains(node) && human.contains("inspect the related test inputs"),
+                "{human}"
+            );
+            assert!(
+                !human.contains("add the missing check") && !human.contains("add or strengthen"),
+                "{human}"
+            );
+            let id = finding["id"].as_str().ok_or("missing finding id")?;
+            let context = run_ripr(root, &["context", "--base", "HEAD~1", "--at", id, "--json"])?;
+            let packet: serde_json::Value =
+                serde_json::from_slice(&context.stdout).map_err(|e| e.to_string())?;
+            assert_eq!(packet["confidence_basis"], finding["confidence_basis"]);
+        }
+    }
+    Ok(())
+}
+
 /// #13790: a Python project whose committed change edits a two-comparison
 /// predicate (`rate < 0 or rate >= 1`) and a single-boundary one
 /// (`amount >= 100`) in the same function.
@@ -775,9 +896,9 @@ fn python_two_boundary_fixture(label: &str) -> Result<Fixture, String> {
     Ok(fixture)
 }
 
-/// #13790: when the shared readiness owner refuses a Python gap whose
+/// #13790/#14345: when the shared readiness owner refuses a Python gap whose
 /// predicate holds several comparisons, the refusal names that reason and the
-/// by-hand shape (one row per boundary), and `ripr check` still offers no
+/// conditional inspect-and-run step, and `ripr check` still offers no
 /// start for it (fail-closed). Control: the single-boundary gap in the same
 /// file keeps its start and its refusal-free check route.
 #[test]
@@ -811,16 +932,118 @@ fn agent_repair_refusal_names_a_multi_comparison_predicate() -> Result<(), Strin
             "agent", "repair", "--gap-id", multi, "--base", "HEAD~1", "--phase", "before",
         ],
     )?;
-    assert_exit(&refused, 2, "agent repair on a multi-comparison gap");
+    assert_exit(&refused, 3, "agent repair on a multi-comparison gap");
+    assert!(
+        stdout_text(&refused).is_empty(),
+        "without --json the refusal writes nothing on stdout:\n{}",
+        stdout_text(&refused)
+    );
+    let stderr = stderr_text(&refused);
+    // #14345: the producer cannot tell which comparison a test call places,
+    // so the refusal names the compound predicate and the conditional
+    // inspect-and-run step, and no longer proposes a row per boundary (that
+    // shape named the unchanged arm too, e.g. `mask == 32`).
+    assert!(
+        !stderr.contains("not_repairable")
+            && !stderr.contains("agent-packet eligible")
+            && stderr.contains("ripr has no bounded repair route and verify command for this gap")
+            && stderr.contains(
+                "The changed predicate `rate < 0 or rate >= 1` holds 2 relational comparisons; static evidence cannot establish which boundary a related test call pins"
+            )
+            && stderr.contains("By hand: inspect the related test inputs and run the focused test.")
+            && !stderr.contains("row per boundary")
+            && stderr.contains("no repair attempt was started"),
+        "the refusal must name the reason and the conditional by-hand step:\n{stderr}"
+    );
+    Ok(())
+}
+
+/// #19533: the gap-bound start refused because the gap's packet is not ready
+/// is a typed not-started refusal like `ripr repair`: exit 3, and under
+/// `--json` one `cli_refusal` document on stdout with the code and
+/// disposition. The stderr prose says why in plain words and keeps the manual
+/// route. Controls: a malformed gap id is still a usage error (exit 2, no
+/// typed document), and a stale gap id keeps its own exit-2 refusal.
+#[test]
+#[cfg(feature = "lang-python")]
+fn agent_repair_gap_not_ready_is_a_typed_refusal_under_json() -> Result<(), String> {
+    let fixture = python_two_boundary_fixture("facade-python-gap-not-ready-json")?;
+    let root = &fixture.root;
+    let multi =
+        "gap:python:shop/pricing.py:discount:predicate_boundary:predicate:rate<0_or_rate>=1";
+
+    let refused = run_ripr(
+        root,
+        &[
+            "agent", "repair", "--gap-id", multi, "--base", "HEAD~1", "--phase", "before", "--json",
+        ],
+    )?;
+    assert_exit(&refused, 3, "agent repair --json on a not-ready gap");
+    let document: serde_json::Value = serde_json::from_str(&stdout_text(&refused))
+        .map_err(|error| format!("stdout must be one cli_refusal document: {error}"))?;
+    assert_eq!(document["error"]["code"], "seam_not_repair_eligible");
+    assert_eq!(document["error"]["disposition"], "not_started");
+    assert_eq!(document["status"], "refused");
+    assert!(
+        document["error"]["next"].is_null(),
+        "a not-ready gap has no next command to offer: {document}"
+    );
     let stderr = stderr_text(&refused);
     assert!(
-        stderr.contains("not_repairable")
-            && stderr.contains(
-                "the changed predicate `rate < 0 or rate >= 1` holds 2 comparisons, so static evidence cannot tell which boundary a test pins"
-            )
-            && stderr.contains("By hand: add one test row per boundary (`rate == 0`, `rate == 1`)")
-            && stderr.contains("no repair attempt was started"),
-        "the refusal must name the reason and the by-hand shape:\n{stderr}"
+        !stderr.contains("not_repairable")
+            && !stderr.contains("agent-packet eligible")
+            && stderr.contains("the repair packet is not ready: ripr has no bounded repair route")
+            && stderr.contains("remain the manual route")
+            && stderr.contains("refusal code=seam_not_repair_eligible disposition=not_started"),
+        "the refusal must say why in plain words and keep the manual route:\n{stderr}"
+    );
+
+    // Negative control: a malformed gap id is an invocation error, not a
+    // typed refusal.
+    let malformed = run_ripr(
+        root,
+        &[
+            "agent",
+            "repair",
+            "--gap-id",
+            "not-a-gap-id",
+            "--base",
+            "HEAD~1",
+            "--phase",
+            "before",
+            "--json",
+        ],
+    )?;
+    assert_exit(&malformed, 2, "agent repair --json on a malformed gap id");
+    assert!(
+        !stderr_text(&malformed).contains("refusal code=seam_not_repair_eligible"),
+        "a malformed gap id must not be the typed not-ready refusal:\n{}",
+        stderr_text(&malformed)
+    );
+
+    // Negative control at the same boundary: a well-formed gap id the
+    // analysis does not hold reaches the gap-bound start and keeps its own
+    // exit-2 refusal, with no typed code.
+    let stale = run_ripr(
+        root,
+        &[
+            "agent",
+            "repair",
+            "--gap-id",
+            "gap:python:shop/pricing.py:discount:predicate_boundary:predicate:amount>=999",
+            "--base",
+            "HEAD~1",
+            "--phase",
+            "before",
+            "--json",
+        ],
+    )?;
+    assert_exit(&stale, 2, "agent repair --json on a stale gap id");
+    let stale_stderr = stderr_text(&stale);
+    assert!(
+        stale_stderr.contains("names no current Python gap")
+            && !stale_stderr.contains("refusal code=seam_not_repair_eligible"),
+        "a stale gap id must keep its own unknown-gap refusal, not the typed not-ready one:\n{stale_stderr}"
     );
     Ok(())
 }
@@ -2371,8 +2594,9 @@ fn explain_names_truncation_when_seam_reverse_cannot_check() -> Result<(), Strin
     Ok(())
 }
 
-/// #15269: use the real diff and replay its scoped navigation. The return
-/// expression on line six must never become a repair for the loop on line three.
+/// #15269 / RIPR-SPEC-0370: use the real diff and replay its scoped navigation.
+/// The loop-header range is modeled as a `return_value` probe; the return on
+/// line six must never become a repair for the loop on line three.
 #[test]
 fn static_unknown_range_id_routes_to_inspection() -> Result<(), String> {
     let fixture = Fixture::empty("static-unknown-range")?;
@@ -2401,7 +2625,7 @@ fn static_unknown_range_id_routes_to_inspection() -> Result<(), String> {
         .find(|line| line.starts_with("no_static_path|src/lib.rs:3|"))
         .ok_or_else(|| format!("missing changed range row:\n{report}"))?;
     let (_, id) = row.rsplit_once("|id=").ok_or("missing range id")?;
-    assert_eq!(id, "probe:src_lib.rs:static_unknown:af53f993");
+    assert_eq!(id, "probe:src_lib.rs:return_value:6ce4b3e6");
     assert!(
         !report.contains("ripr repair ") && !report.contains("repairable=1"),
         "{report}"
@@ -2421,7 +2645,7 @@ fn static_unknown_range_id_routes_to_inspection() -> Result<(), String> {
     assert!(
         stdout_text(&explain)
             .lines()
-            .any(|line| line.contains("|src/lib.rs:3|for i in 0..=n {") && line.ends_with(id)),
+            .any(|line| line.contains("|src/lib.rs:3|0..=n|") && line.ends_with(id)),
         "{}",
         stdout_text(&explain)
     );
@@ -2431,20 +2655,25 @@ fn static_unknown_range_id_routes_to_inspection() -> Result<(), String> {
         vec!["agent", "repair", "--seam-id", id, "--phase", "before"],
     ] {
         let refused = run_ripr(root, &args)?;
-        assert_exit(&refused, 3, "static_unknown cannot start a repair");
+        assert_exit(
+            &refused,
+            3,
+            "unready return_value gap cannot start a repair",
+        );
         let message = stderr_text(&refused);
         assert!(
-            message.contains("static_unknown finding ID has no repair seam")
-                && message.contains("ripr explain")
-                && !message.contains("stale")
-                && !message.contains("ripr pilot"),
+            message.contains("not repair-eligible")
+                || message.contains("not ready for an automatic repair"),
             "{message}"
+        );
+        assert!(
+            !message.contains("stale"),
+            "refusal must not call the current ID stale:\n{message}"
         );
     }
     // #17156: the canonical gap ID `ripr check` prints for the same finding
-    // carries the static_unknown family too. Every surface names the
-    // terminal state and the inspection route instead of calling the
-    // current ID stale and pointing at the pilot listing.
+    // carries the return_value family too. Every surface names the terminal
+    // state and a recovery route instead of calling the current ID stale.
     let json = run_ripr(
         root,
         &["check", "--quiet", "--base", "HEAD~1", "--format", "json"],
@@ -2461,7 +2690,7 @@ fn static_unknown_range_id_routes_to_inspection() -> Result<(), String> {
         .ok_or_else(|| format!("missing canonical gap ID: {json}"))?
         .to_string();
     assert!(
-        gap.starts_with("gap:rust:src/lib.rs:sum_to:static_unknown:static_unknown:"),
+        gap.starts_with("gap:rust:src/lib.rs:sum_to:return_value:return_value:"),
         "{gap}"
     );
     for args in [
@@ -2474,14 +2703,13 @@ fn static_unknown_range_id_routes_to_inspection() -> Result<(), String> {
         let message = stderr_text(&refused);
         assert!(
             !refused.status.success()
-                && message.contains("static_unknown gap ID has no repair seam")
-                && message.contains("ripr explain")
-                && !message.contains("stale")
-                && !message.contains("ripr pilot"),
+                && (message.contains("not repair-eligible")
+                    || message.contains("not ready for an automatic repair"))
+                && message.contains("ripr pilot")
+                && !message.contains("stale"),
             "{args:?}: {message}"
         );
-        // The structured remedy on the JSON surfaces is the inspection
-        // command, not the pilot listing.
+        // Structured JSON refusals name the pilot listing for this gap.
         if args.contains(&"--json") {
             let document: serde_json::Value =
                 serde_json::from_str(&stdout_text(&refused)).map_err(|e| e.to_string())?;
@@ -2489,7 +2717,13 @@ fn static_unknown_range_id_routes_to_inspection() -> Result<(), String> {
                 .as_object()
                 .or_else(|| document["run_limitations"][0]["remedy"].as_object())
                 .ok_or_else(|| format!("{args:?}: missing remedy: {document}"))?;
-            assert_eq!(remedy["command"], "ripr explain", "{args:?}: {document}");
+            let command = remedy["command"]
+                .as_str()
+                .ok_or_else(|| format!("{args:?}: missing remedy command: {document}"))?;
+            assert!(
+                command.starts_with("ripr pilot --root "),
+                "{args:?}: {document}"
+            );
             assert_eq!(
                 remedy["alternatives"],
                 serde_json::json!([]),

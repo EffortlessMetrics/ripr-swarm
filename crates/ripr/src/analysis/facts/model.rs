@@ -640,6 +640,17 @@ pub struct ModuleDeclarationFact {
     /// never grants exclusivity.
     #[serde(default)]
     pub cfg_guard: Option<(String, bool)>,
+    /// True when the declaration sits outside the item tree (a function body,
+    /// `const` initializer block, or other expression context). Libtest cannot
+    /// collect `#[test]` items in a module loaded only through such edges.
+    #[serde(default)]
+    pub block_level: bool,
+    /// For a block-level declaration, the inline modules that enclose the
+    /// block, outermost first (`mod a { fn f() { #[path = "x.rs"] mod x; } }`
+    /// gives `["a"]`). rustc reads the literal below the directory those
+    /// modules own, not beside the declaring file (#19984). Empty otherwise.
+    #[serde(default)]
+    pub block_inline: Vec<String>,
 }
 
 /// The `#[path]` target shape of one out-of-line module declaration (#3533).
@@ -711,6 +722,9 @@ pub struct SourceRoleProvenanceEdge {
     pub line: usize,
     /// Whether this edge structurally requires a test build.
     pub requires_test: bool,
+    /// True for a `mod` / `#[path] mod` declaration outside the item tree.
+    #[serde(default)]
+    pub block_level: bool,
 }
 
 /// The composition edge kind of one provenance entry (#3533).
@@ -1199,23 +1213,26 @@ impl FunctionSourceRole {
 /// parser-backed file is a real "no binding" result, not missing data.
 ///
 /// Scanner-equivalent granularity, deliberately (see
-/// `analysis::extract::shadow`): `line` is the 0-based line of the `let`
-/// token RELATIVE TO the function body start, and `name` is one whole-word
-/// identifier token extracted from the binding's pattern text with the same
-/// ASCII word class the shared lexical authority
-/// (`extract::shadow::pattern_contains_word`) uses. No scope extents, no
-/// columns: a binding defeats uses at and after its own body-relative line.
+/// `analysis::extract::shadow`): `line` is the body-relative line holding
+/// the binding's closing `;`, `shadow_after_offset` is the byte offset in
+/// the stored function body (anchored at the `fn` keyword) immediately after
+/// that `;`, and `name` is one identifier the binding's pattern actually
+/// binds. A call at or after `shadow_after_offset` may be shadowed; calls in
+/// the initializer are not.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct LetBindingFact {
-    /// 0-based line of the `let` token relative to the enclosing function's
-    /// body start (the same body-relative line math the lexical shadow
-    /// scanners use).
+    /// Body-relative line of the `let` statement's closing `;` (same line
+    /// basis as `FunctionSummary::start_line`).
     pub line: usize,
-    /// One whole-word identifier from the binding's pattern (`x` for
-    /// `let mut x = ..`, `a` and `b` for `let (a, b) = ..`). Extracted with
-    /// the lexical authority's whole-word semantics so the fact-derived and
-    /// lexical shadow decisions stay equivalent.
+    /// One identifier bound by the `let` pattern (`x` for `let mut x = ..`;
+    /// `value` for `let Config { score: value } = ..`).
     pub name: String,
+    /// Byte offset in the stored function body immediately after this `let`
+    /// statement's closing `;`. Zero means a legacy fact, or a renaming `use`
+    /// inside a macro argument, which holds from its block's first line
+    /// (#20180): callers fall back to `line`-only shadow rules.
+    #[serde(default)]
+    pub shadow_after_offset: u32,
 }
 
 /// The item container a function is declared in, read from the parser
@@ -1237,7 +1254,13 @@ pub enum FunctionContainer {
     /// A `fn` in an inherent `impl <self_ty>` block.
     Inherent { self_ty: String },
     /// A `fn` in an `impl <trait_path> for <self_ty>` block.
-    TraitImpl { trait_path: String, self_ty: String },
+    TraitImpl {
+        trait_path: String,
+        self_ty: String,
+        /// Generic parameters on the impl block (`<T: Render>`), when present.
+        #[serde(default)]
+        impl_generics: Option<String>,
+    },
     /// A `fn` in a `trait <trait_name>` block: a default method when it has
     /// a body, a required-method declaration when it does not.
     Trait { trait_name: String },

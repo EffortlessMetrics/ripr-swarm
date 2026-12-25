@@ -304,12 +304,7 @@ fn boolean_return_twin_keeps_unobserved_wrapper_results_unconfirmed() -> Result<
             "    let _ = is_bulk(qty);\n    if qty >= 10 { 5 } else { 0 }",
             BOUNDARY_TESTS,
         ),
-        // #10284: a wrapper-local binding shadows the helper, and a macro
-        // statement may return before the forwarded call.
-        (
-            "    let is_bulk = |_q: u32| true;\n    if is_bulk(qty) { 5 } else { 0 }",
-            BOUNDARY_TESTS,
-        ),
+        // #10284: macro may return before the forwarded call.
         (
             "    early!(qty);\n    if is_bulk(qty) { 5 } else { 0 }",
             BOUNDARY_TESTS,
@@ -332,6 +327,29 @@ fn boolean_return_twin_keeps_unobserved_wrapper_results_unconfirmed() -> Result<
         );
         assert_ne!(finding["ripr"]["discriminate"]["state"], "yes", "{finding}");
     }
+    // #19913 / #10284: a wrapper-local `let` shadows the helper name, so helper-chain
+    // credit to `is_bulk` is withdrawn; same-file proximity remains for the entry call.
+    let shadowed_let_wrapper =
+        "    let is_bulk = |_q: u32| true;\n    if is_bulk(qty) { 5 } else { 0 }";
+    let finding = family_finding(
+        &bulk_source(shadowed_let_wrapper, BOUNDARY_TESTS),
+        BULK_DIFF,
+        "return_value",
+    )?;
+    assert_eq!(
+        relation_of(&finding, "ten_items_earn_the_bulk_discount"),
+        Some("same_test_file"),
+        "{finding}"
+    );
+    assert_ne!(finding["classification"], "exposed", "{finding}");
+    assert_ne!(finding["ripr"]["discriminate"]["state"], "yes", "{finding}");
+    assert_eq!(finding["ripr"]["reach"]["state"], "weak", "{finding}");
+    assert!(
+        finding["stop_reasons"]
+            .as_array()
+            .is_some_and(|reasons| reasons.iter().any(|r| r == "transitive_reach_unresolved")),
+        "{finding}"
+    );
     Ok(())
 }
 
@@ -732,6 +750,12 @@ fn audited_qualified_value_macro_wrapper_forwards_the_helper_result() -> Result<
             ("serde_json", "1.0.157"),
             "let _ = serde_json::json!({ \"qty\": qty });",
         ),
+        // #16334 control: an exact requirement the locked release satisfies.
+        (
+            "serde_json = \"=1.0.154\"",
+            ("serde_json", "1.0.154"),
+            "let _ = serde_json::json!({ \"qty\": qty });",
+        ),
     ] {
         let source = bulk_source(&wrapper(call), BOUNDARY_TESTS);
         for family in ["predicate", "return_value"] {
@@ -759,6 +783,33 @@ fn audited_qualified_value_macro_wrapper_forwards_the_helper_result() -> Result<
         ),
         ("unlocked", SERDE_JSON, &[][..], json),
         ("undeclared", "", &[("serde_json", "1.0.154")][..], json),
+        // #16334: a lock not refreshed after a manifest edit still names an
+        // audited release the manifest no longer allows.
+        (
+            "stale lock under an exact requirement",
+            "serde_json = \"=1.0.149\"",
+            &[("serde_json", "1.0.154")][..],
+            json,
+        ),
+        (
+            "stale lock under a raised floor",
+            "serde_json = { version = \"1.0.155\", features = [\"std\"] }",
+            &[("serde_json", "1.0.154")][..],
+            json,
+        ),
+        // #17169: an empty pre-release suffix is not the bare release.
+        (
+            "empty pre-release requirement",
+            "serde_json = \"=1.0.154-\"",
+            &[("serde_json", "1.0.154")][..],
+            json,
+        ),
+        (
+            "unparsable requirement",
+            "serde_json = \"latest\"",
+            &[("serde_json", "1.0.154")][..],
+            json,
+        ),
         // anyhow's bail! and ensure! return, so they were never audited.
         (
             "bail",
@@ -2976,6 +3027,25 @@ fn forwarder_method_name_shared_with_another_type_relates_by_receiver_type() -> 
         "{finding}"
     );
     assert_eq!(finding["ripr"]["reach"]["state"], "yes", "{finding}");
+    Ok(())
+}
+
+/// #19010: an unresolved receiver keeps a shared method name a refusal.
+#[test]
+fn forwarder_method_name_shared_with_another_type_unresolved_receiver_is_not_related()
+-> Result<(), String> {
+    let unresolved = forwarder_source(FIN_ITEM, FORWARDING_METHOD, GROW_TESTS).replace(
+        "let mut pool = Pool { spilled: false };",
+        "let mut pool = build_pool();",
+    );
+    let finding = predicate_finding(&unresolved, FORWARDER_DIFF)?;
+    assert_ne!(
+        relation_of(&finding, "grow_pins_the_boundary"),
+        Some("helper_owner_call"),
+        "{finding}"
+    );
+    assert_ne!(finding["ripr"]["reach"]["state"], "yes", "{finding}");
+    assert_ne!(finding["classification"], "exposed", "{finding}");
     Ok(())
 }
 

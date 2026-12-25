@@ -264,6 +264,10 @@ impl McpServer {
                 Ok(snapshot) => {
                     session.last_failure = None;
                     session.last_failure_base = None;
+                    session.previous_good = session
+                        .last_good
+                        .as_deref()
+                        .map(workspace::SnapshotDigest::of);
                     session.last_good = Some(Arc::new(snapshot));
                 }
                 Err(failure) => {
@@ -648,8 +652,24 @@ impl McpServer {
         max_envelope_bytes: usize,
     ) -> Result<CallToolResponse, ErrorData> {
         reject_unknown_arguments(&arguments, &["attempt_id"])?;
-        let attempt_id = required_string_argument(&arguments, "attempt_id")?;
-        match self.repair_read_document(&attempt_id, false).await {
+        let attempt_wire = required_string_argument(&arguments, "attempt_id")?;
+        let attempt_id =
+            match crate::app::repair_attempt::RepairAttemptId::parse(attempt_wire.clone()) {
+                Ok(id) => id,
+                Err(_) => {
+                    return self.typed_failure(
+                        repair::unknown_attempt_identity(
+                            &attempt_wire,
+                            self.analysis_root.is_some(),
+                        ),
+                        repair::REPAIR_ATTEMPT_SCHEMA_VERSION,
+                    );
+                }
+            };
+        match self
+            .repair_read_document(repair::RepairDurableReadId::Attempt(attempt_id.as_str()))
+            .await
+        {
             Ok(document) => self.bounded_tool_result(
                 document,
                 repair::REPAIR_ATTEMPT_SCHEMA_VERSION,
@@ -667,8 +687,20 @@ impl McpServer {
         max_envelope_bytes: usize,
     ) -> Result<CallToolResponse, ErrorData> {
         reject_unknown_arguments(&arguments, &["receipt_id"])?;
-        let receipt_id = required_string_argument(&arguments, "receipt_id")?;
-        match self.repair_read_document(&receipt_id, true).await {
+        let receipt_wire = required_string_argument(&arguments, "receipt_id")?;
+        let receipt_id = match crate::domain::ReceiptId::parse(&receipt_wire) {
+            Ok(id) => id,
+            Err(_) => {
+                return self.typed_failure(
+                    repair::unknown_attempt_identity(&receipt_wire, self.analysis_root.is_some()),
+                    repair::RECEIPT_STATUS_SCHEMA_VERSION,
+                );
+            }
+        };
+        match self
+            .repair_read_document(repair::RepairDurableReadId::Receipt(&receipt_id))
+            .await
+        {
             Ok(document) => self.bounded_tool_result(
                 document,
                 repair::RECEIPT_STATUS_SCHEMA_VERSION,
@@ -688,17 +720,16 @@ impl McpServer {
     /// flush; a queued refresh cannot enter while this read is outstanding.
     async fn repair_read_document(
         &self,
-        id: &str,
-        receipt: bool,
+        target: repair::RepairDurableReadId<'_>,
     ) -> Result<Value, workspace::AttemptFailure> {
         let root = self.analysis_root.clone();
         let root_identity = self.root_identity.clone();
-        let durable_id = id.to_string();
-        self.repair_read_document_with(id, receipt, move || {
+        let owned = repair::OwnedRepairDurableRead::from_read_id(target);
+        let worker_owned = owned.clone();
+        self.repair_read_document_with(owned, move || {
             repair_document_from_session(
                 &workspace::WorkspaceSession::default(),
-                &durable_id,
-                receipt,
+                worker_owned.as_read_id(),
                 root.as_deref(),
                 root_identity.as_deref(),
             )
@@ -708,21 +739,20 @@ impl McpServer {
 
     async fn repair_read_document_with(
         &self,
-        id: &str,
-        receipt: bool,
+        owned: repair::OwnedRepairDurableRead,
         durable_read: impl FnOnce() -> Result<Value, workspace::AttemptFailure> + Send + 'static,
     ) -> Result<Value, workspace::AttemptFailure> {
+        let key = owned.storage_key();
         {
             let session = self.session.lock().await;
             if session.in_flight
-                || session.repairs.contains_key(id)
-                || session.superseded_attempts.contains_key(id)
+                || session.repairs.contains_key(key)
+                || session.superseded_attempts.contains_key(key)
                 || self.analysis_root.is_none()
             {
                 return repair_document_from_session(
                     &session,
-                    id,
-                    receipt,
+                    owned.as_read_id(),
                     self.analysis_root.as_deref(),
                     self.root_identity.as_deref(),
                 );
@@ -1605,15 +1635,17 @@ fn typed<T: DeserializeOwned>(value: serde_json::Value) -> Result<T, ErrorData> 
 
 fn repair_document_from_session(
     session: &workspace::WorkspaceSession,
-    id: &str,
-    receipt: bool,
+    target: repair::RepairDurableReadId<'_>,
     root: Option<&std::path::Path>,
     root_identity: Option<&str>,
 ) -> Result<Value, workspace::AttemptFailure> {
-    if receipt {
-        session.receipt_status_document(id, root, root_identity)
-    } else {
-        session.repair_attempt_document(id, root, root_identity)
+    match target {
+        repair::RepairDurableReadId::Receipt(receipt_id) => {
+            session.receipt_status_document(receipt_id, root, root_identity)
+        }
+        repair::RepairDurableReadId::Attempt(attempt_id) => {
+            session.repair_attempt_document(attempt_id, root, root_identity)
+        }
     }
 }
 
@@ -1793,6 +1825,29 @@ impl ServerHandler for McpServer {
             self.analysis_root.as_deref(),
             "resources/read",
         );
+        self.dispatch_resource_read(&request, max_envelope_bytes)
+            .await
+    }
+}
+
+impl McpServer {
+    #[cfg(test)]
+    pub(super) async fn read_resource_uri_for_test(
+        &self,
+        uri: &str,
+    ) -> Result<ReadResourceResponse, ErrorData> {
+        self.dispatch_resource_read(
+            &ReadResourceRequestParams::new(uri),
+            super::MAX_RESPONSE_BYTES,
+        )
+        .await
+    }
+
+    async fn dispatch_resource_read(
+        &self,
+        request: &ReadResourceRequestParams,
+        max_envelope_bytes: usize,
+    ) -> Result<ReadResourceResponse, ErrorData> {
         // The well-known status resource gets the same one-trailing-slash
         // tolerance the id routes normalize (#9895); the id parsers trim
         // their own captures, so `uri` is used only for this exact match.
@@ -1862,7 +1917,10 @@ impl ServerHandler for McpServer {
                 .await;
         }
         if let Some(attempt_id) = repair::repair_attempt_resource_id(&request.uri) {
-            return match self.repair_read_document(attempt_id, false).await {
+            return match self
+                .repair_read_document(repair::RepairDurableReadId::Attempt(attempt_id))
+                .await
+            {
                 Ok(document) => self.resource_result(
                     document,
                     &request.uri,
@@ -1872,8 +1930,24 @@ impl ServerHandler for McpServer {
                 Err(failure) => Err(resource_failure("repair-attempt", &failure, None)),
             };
         }
-        if let Some(receipt_id) = repair::receipt_resource_id(&request.uri) {
-            return match self.repair_read_document(receipt_id, true).await {
+        if let Some(receipt_wire) = repair::receipt_resource_wire(&request.uri) {
+            let receipt_id = match crate::domain::ReceiptId::parse(receipt_wire) {
+                Ok(id) => id,
+                Err(_) => {
+                    return Err(resource_failure(
+                        "receipt",
+                        &repair::unknown_attempt_identity(
+                            receipt_wire,
+                            self.analysis_root.is_some(),
+                        ),
+                        None,
+                    ));
+                }
+            };
+            return match self
+                .repair_read_document(repair::RepairDurableReadId::Receipt(&receipt_id))
+                .await
+            {
                 Ok(document) => self.resource_result(
                     document,
                     &request.uri,
@@ -1919,9 +1993,7 @@ impl ServerHandler for McpServer {
             })),
         ))
     }
-}
 
-impl McpServer {
     fn resource_result(
         &self,
         document: Value,

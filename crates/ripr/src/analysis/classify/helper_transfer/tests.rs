@@ -838,6 +838,25 @@ fn uniqueness_stop_does_not_credit_qualified_sibling_of_the_hop() {
     );
 }
 
+/// #19605: a same-named forwarder is a direct caller, not recursion.
+#[test]
+fn a_same_named_forwarder_stays_a_direct_caller_of_the_owner() {
+    let mut owner = function("src/a.rs", "weight", &[("weight", "weight(x)")]);
+    owner.impl_context = FunctionImplContext::Free;
+    let mut forwarder = function("src/b.rs", "weight", &[("weight", "crate::a::weight(x)")]);
+    forwarder.impl_context = FunctionImplContext::Free;
+    let index = index(vec![owner.clone(), forwarder.clone()]);
+    let callers = super::direct_callers("weight", Some(&owner.id), &index);
+    assert!(
+        callers.iter().any(|caller| caller.id == forwarder.id),
+        "the forwarder must call the owner without being dropped as recursion"
+    );
+    assert!(
+        !callers.iter().any(|caller| caller.id == owner.id),
+        "the owner must not count as its own caller"
+    );
+}
+
 #[test]
 fn incomplete_workspace_stops_by_name() -> Result<(), String> {
     let owner = function("src/lib.rs", "helper", &[]);
@@ -1504,6 +1523,13 @@ fn test_call_is_shadowed_memo_matches_uncached_uniqueness_and_import() {
     let twins = index(vec![function("src/lib.rs", "order_discount", &[]), twin]);
     assert!(test_call_is_shadowed(&twins, &test, "order_discount", 11));
     assert!(!callee_is_unique("order_discount", &twins));
+    let raw = function("src/other.rs", "r#order_discount", &[]);
+    let raw_only = index(vec![raw.clone()]);
+    assert!(callee_is_unique("r#order_discount", &raw_only));
+    assert!(!callee_is_unique("order_discount", &raw_only));
+    let twins = index(vec![function("src/lib.rs", "order_discount", &[]), raw]);
+    assert!(!callee_is_unique("order_discount", &twins));
+    assert!(!callee_is_unique("r#order_discount", &twins));
 }
 
 // #7088 review: a memo scope must not outlive a membership change of the

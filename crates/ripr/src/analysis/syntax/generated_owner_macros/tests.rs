@@ -1,4 +1,7 @@
-use super::{expand_owner_macro_at, expand_owner_macro_with_invocation};
+use super::{
+    changed_owner_tail, expand_owner_macro_at, expand_owner_macro_with_invocation,
+    generated_owner_invocation_start, generated_owner_macro_template_span,
+};
 
 const DEF_ADD: &str = "macro_rules! def_add {\n    ($name:ident, $n:expr) => {\n        pub fn $name(x: u32) -> u32 {\n            x + $n\n        }\n    };\n}\n";
 
@@ -22,6 +25,26 @@ fn expands_the_corpus_generator_on_one_line() {
         expanded.map(|e| e.text),
         Some("pub fn add_five(x: u32) -> u32 { x + (2 + 3) }".to_string())
     );
+}
+
+#[test]
+fn the_owner_macro_template_span_wraps_the_transcriber() -> Result<(), String> {
+    let (source, line) = with_invocation(DEF_ADD, "def_add!(add_five, 5);");
+    let span = generated_owner_macro_template_span(&source, line, "add_five")
+        .ok_or_else(|| "premise: bounded owner macro has a template span".to_string())?;
+    let template_fn = source
+        .find("pub fn $name")
+        .ok_or_else(|| "premise: transcriber spells the generated function".to_string())?;
+    if !span.contains(&template_fn) {
+        return Err("expected the transcriber to name the generated function".to_string());
+    }
+    let def_add = source
+        .find("def_add!(add_five, 5)")
+        .ok_or_else(|| "premise: owner invocation is present".to_string())?;
+    if span.contains(&def_add) {
+        return Err("the invocation must sit outside the template span".to_string());
+    }
+    Ok(())
 }
 
 #[test]
@@ -185,4 +208,57 @@ fn a_multi_line_string_in_the_expansion_refuses() {
     let definition = "macro_rules! def_say {\n    ($name:ident) => { pub fn $name() -> &'static str { \"a\nb\" } };\n}\n";
     let (source, line) = with_invocation(definition, "def_say!(say);");
     assert_eq!(expand_owner_macro_at(&source, line), None);
+}
+
+#[test]
+fn the_changed_tail_is_the_one_difference_between_two_expansions() {
+    assert_eq!(
+        changed_owner_tail(
+            "pub fn add_five(x: u32) -> u32 { x + 5 }",
+            "pub fn add_five(x: u32) -> u32 { x + (2 + 3) }",
+        ),
+        Some(("x + 5".to_string(), "x + (2 + 3)".to_string()))
+    );
+}
+
+#[test]
+fn a_change_outside_the_tail_or_no_change_has_no_changed_tail() {
+    let tail = "pub fn f(x: u32) -> u32 { x + 5 }";
+    // Identical sides.
+    assert_eq!(changed_owner_tail(tail, tail), None);
+    // A parameter type, a statement, or the return type differs as well.
+    assert_eq!(
+        changed_owner_tail(tail, "pub fn f(x: u64) -> u32 { x + 6 }"),
+        None
+    );
+    assert_eq!(
+        changed_owner_tail(
+            "pub fn f(x: u32) -> u32 { let _y = 5; x + 1 }",
+            "pub fn f(x: u32) -> u32 { let _y = 6; x + 1 }",
+        ),
+        None
+    );
+    assert_eq!(
+        changed_owner_tail(tail, "pub fn f(x: u32) -> u64 { x + 6 }"),
+        None
+    );
+}
+
+#[test]
+fn the_invocation_start_names_only_the_generating_invocation() {
+    let (source, line) = with_invocation(DEF_ADD, "def_add!(add_five, 5);");
+    let start = source.find("def_add!(add_five").map(|at| at as u32);
+    assert_eq!(
+        generated_owner_invocation_start(&source, line, "add_five"),
+        start
+    );
+    // Another name, or a line that is not the invocation, has none.
+    assert_eq!(
+        generated_owner_invocation_start(&source, line, "add_six"),
+        None
+    );
+    assert_eq!(
+        generated_owner_invocation_start(&source, 1, "add_five"),
+        None
+    );
 }

@@ -307,6 +307,19 @@ existing rules and limits.
   follows the same rule as `exports` (#19018).
   A direct `eval(...)` call in a Jest config withholds credit too: its
   string runs with the config's receiver and bindings and is not read.
+  The preset scan names a receiver only through `exports`, `module.exports`,
+  the wrapper `this` and their aliases. One of those names in a position the
+  reader does not follow (a returned value, an array element, a property
+  value, a conditional operand, a constructor argument) can reach a receiver
+  it cannot name, so it withholds credit, whatever is written afterwards.
+  Followed positions are a member receiver, an alias initializer or
+  assignment (including a destructuring default onto a plain name, which
+  aliases it), a write destination, an export (including the interop
+  spelling `module.exports.default = config`), a known wrapper argument, a
+  `typeof` operand, a loop subject and a spread copy. An unknown preset
+  written on a call result (`cfg.valueOf().preset = 'custom-project'`)
+  withholds credit too
+  (#19468).
   A spread on the root config object
   (`...require("./jest.base")`, `...baseConfig`) and a root key built from a
   variable (`[name]: ...`) refuse too, since the unread base may carry a
@@ -374,12 +387,13 @@ existing rules and limits.
   checks are `lstat`-based and a junction may not read as a symlink there.
 - Configs reached through environment variables or `.yarnrc` indirection are
   not seen.
-- Configs above the analysis root are read from the working tree, including
-  in a committed-history run.
+- Configs above the analysis root are read from the working tree. Within the
+  same Git worktree, a committed-history run withholds credit if such a config
+  differs from `HEAD`, including a deleted config.
 - Scripts that call a shell script or Makefile, and configs reached
   through them, are not seen.
-- A committed-history run does not compare configs above the analysis root
-  with `HEAD`.
+- A parent config across a separate repository boundary has no revision in
+  the analyzed repository’s `HEAD`.
 - An untracked or ignored `.snap` file is refused only in a
   committed-history run; a `--worktree` run still reads the working tree
   (#7708 item 3).

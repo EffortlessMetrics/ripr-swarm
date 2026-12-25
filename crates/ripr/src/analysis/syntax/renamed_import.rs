@@ -61,10 +61,36 @@ fn use_statement_start(line: &str) -> Option<&str> {
     None
 }
 
+/// What the renamed original must look like for an alias to be read.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AliasShape {
+    /// A function's name: a lower-case or `_` start excludes tuple structs
+    /// and variants renamed into call position.
+    Function,
+    /// A type's name (#19634): an upper-case start.
+    Type,
+}
+
 /// The renaming imports visible to the test whose alias binds exactly one
 /// item: in the test (and the functions around it) or in the module or file
 /// holding it.
 pub(crate) fn unambiguous_aliases(scopes: &NameScopes) -> Vec<Alias> {
+    unambiguous_aliases_of(scopes, AliasShape::Function)
+}
+
+/// [`unambiguous_aliases`] for a renamed type (`use demo::C as D;`, #19634).
+/// A glob import in any visible scope withholds every alias: a glob may
+/// bring a module or type of the path's first segment, or of the alias, into
+/// scope ahead of the crate name the path starts with.
+pub(crate) fn unambiguous_type_aliases(scopes: &NameScopes) -> Vec<Alias> {
+    let globbed = scopes.scopes.iter().any(|scope| !scope.globs.is_empty());
+    if globbed {
+        return Vec::new();
+    }
+    unambiguous_aliases_of(scopes, AliasShape::Type)
+}
+
+fn unambiguous_aliases_of(scopes: &NameScopes, shape: AliasShape) -> Vec<Alias> {
     let mut visible: Vec<&NameScope> = Vec::new();
     for scope in &scopes.scopes {
         visible.push(scope);
@@ -72,6 +98,10 @@ pub(crate) fn unambiguous_aliases(scopes: &NameScopes) -> Vec<Alias> {
             break;
         }
     }
+    // Every scope around the test, for a type alias's crate name (#19634):
+    // the path is read as the crate's own, so no scope may rebind its first
+    // segment, not only the scopes inside the import's.
+    let around: Vec<&NameScope> = scopes.scopes.iter().map(|scope| &**scope).collect();
     let mut aliases = Vec::new();
     for (depth, scope) in visible.iter().enumerate() {
         for import in &scope.imports {
@@ -82,16 +112,14 @@ pub(crate) fn unambiguous_aliases(scopes: &NameScopes) -> Vec<Alias> {
                 continue;
             };
             let bound = import.bound.as_str();
-            // A function's name: a lower-case or `_` start excludes tuple
-            // structs and variants renamed into call position.
-            let function_shaped = original
-                .chars()
-                .next()
-                .is_some_and(|first| first == '_' || first.is_lowercase());
+            let shaped = original.chars().next().is_some_and(|first| match shape {
+                AliasShape::Function => first == '_' || first.is_lowercase(),
+                AliasShape::Type => first.is_uppercase(),
+            });
             if import.conditional
                 || import.absolute_path.is_some()
                 || module.is_empty()
-                || !function_shaped
+                || !shaped
                 || bound == "_"
                 || bound.starts_with("r#")
                 || path
@@ -99,6 +127,7 @@ pub(crate) fn unambiguous_aliases(scopes: &NameScopes) -> Vec<Alias> {
                     .any(|segment| segment == "*" || segment.is_empty())
                 || !binds_only_through(&visible, bound)
                 || first_segment_is_captured(&visible[..depth], module)
+                || (shape == AliasShape::Type && first_segment_is_captured(&around, module))
                 // A glob in a scope inside the import's own may bind the
                 // alias or the path's first segment first.
                 || visible[..depth].iter().any(|inner| !inner.globs.is_empty())
@@ -167,6 +196,95 @@ fn names_a_fn_item(before: &str) -> bool {
     })
 }
 
+/// Drop every alias a macro input in `text` may bind to something else
+/// (#14508). The scope read sees the patterns the parser builds; a macro's
+/// input is a token tree, so `assert_eq!((|dt: fn(i32) -> i32| dt(100))(f), 0)`
+/// declares a parameter no pattern node shows. Inside a macro input only a
+/// call (`dt(..)`), a method or field name and a path segment are known not to
+/// bind. Any other mention may be a parameter, a `let`, a match arm, a nested
+/// `fn` or an import. A glob import there may bind any name.
+pub(crate) fn drop_aliases_macro_input_may_bind(aliases: &mut Vec<Alias>, text: &str) {
+    if aliases.is_empty() || !text.contains('!') {
+        return;
+    }
+    let masked = mask_comments_and_strings(text);
+    aliases.retain(|alias| !macro_inputs_may_bind(&masked, &alias.bound));
+}
+
+/// Whether a macro input in `masked` (comments and strings blanked) may bind
+/// `name`; see [`drop_aliases_macro_input_may_bind`].
+pub(crate) fn macro_inputs_may_bind(masked: &str, name: &str) -> bool {
+    macro_inputs(masked)
+        .iter()
+        .any(|input| macro_input_may_bind(input, name))
+}
+
+/// The delimited input of each outermost macro call in `masked`.
+fn macro_inputs(masked: &str) -> Vec<&str> {
+    let bytes = masked.as_bytes();
+    let mut inputs = Vec::new();
+    let mut at = 0;
+    while let Some(found) = masked[at..].find('!') {
+        let bang = at + found;
+        at = bang + 1;
+        let named = masked[..bang]
+            .trim_end()
+            .bytes()
+            .last()
+            .is_some_and(is_ident_char);
+        let open = at + (masked[at..].len() - masked[at..].trim_start().len());
+        if !named || !matches!(bytes.get(open), Some(b'(' | b'[' | b'{')) {
+            continue;
+        }
+        let mut depth = 0usize;
+        let mut close = masked.len();
+        for (offset, byte) in masked[open..].bytes().enumerate() {
+            match byte {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        close = open + offset;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        inputs.push(&masked[open + 1..close]);
+        at = close;
+    }
+    inputs
+}
+
+/// Whether `input` holds a glob import, or mentions `name` other than as a
+/// call, a method or field after `.`, a path segment before `::`, a macro's
+/// own name, or the first field name of a struct literal (`S { dt: .. }`; no
+/// closure parameter follows a `{` directly).
+fn macro_input_may_bind(input: &str, name: &str) -> bool {
+    let bytes = input.as_bytes();
+    let globs = input
+        .split(';')
+        .filter_map(|statement| statement.rsplit_once("use "))
+        .any(|(_, tree)| tree.contains('*'));
+    globs
+        || input.match_indices(name).any(|(start, _)| {
+            let end = start + name.len();
+            if (start > 0 && is_ident_char(bytes[start - 1]))
+                || bytes.get(end).is_some_and(|byte| is_ident_char(*byte))
+            {
+                return false;
+            }
+            let before = input[..start].trim_end();
+            let after = input[end..].trim_start();
+            let member = before.ends_with('.') && !before.ends_with("..");
+            let macro_name = after.starts_with('!') && !after.starts_with("!=");
+            let field = before.ends_with('{') && after.starts_with(':');
+            let called = after.starts_with('(') && !names_a_fn_item(before);
+            !(member || macro_name || field || called || after.starts_with("::"))
+        })
+}
+
 /// Whether `text` holds a bare call of `alias` that [`rewrite_alias_calls`]
 /// would rewrite.
 pub(crate) fn spells_a_bare_call_of(text: &str, alias: &Alias) -> bool {
@@ -226,7 +344,12 @@ pub(crate) fn aliases_of_fn(
     lines: &super::ra::LineIndex,
     index: &super::name_scope::TreeScopeIndex,
 ) -> Vec<Alias> {
-    unambiguous_aliases(&index.scopes_of_fn(function, lines))
+    let mut aliases = unambiguous_aliases(&index.scopes_of_fn(function, lines));
+    if !aliases.is_empty() {
+        use ra_ap_syntax::AstNode;
+        drop_aliases_macro_input_may_bind(&mut aliases, &function.syntax().text().to_string());
+    }
+    aliases
 }
 
 #[cfg(test)]

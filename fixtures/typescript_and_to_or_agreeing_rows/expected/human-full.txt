@@ -39,7 +39,7 @@ Preview actionability
   category: complete_repair_packet
   repair packet ready: true
   why actionable: complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)
-  repair action: add a focused assertion for the missing check `return value == a || b` in the related test, shaped like `expect(ok(false, false)).toBe(expected)`
+  repair action: add a focused assertion for the missing check `return value == (a || b)` in the related test, shaped like `expect(ok(false, false)).toBe(expected)`
   raw evidence: src/m.ts:2 (typescript_preview_probe) source=probe:src_m.ts:typescript_preview:4b954309 owner=ok
 
 Static exposure
@@ -57,7 +57,7 @@ Evidence
 
 Weakness
   - Every related assertion calls `ok` with literal inputs on which the old and the changed returned expression evaluate to the same value; the changed arm or bound is not exercised, so an exact assertion on those inputs passes on both versions. Add an input that reaches the changed arm
-  - missing discriminator return value == a || b: changed TypeScript returned-value at line 2 lacks a concrete preview discriminator
+  - missing discriminator return value == (a || b): changed TypeScript returned-value at line 2 lacks a concrete preview discriminator
 
 TypeScript preview card (advisory)
   card version: typescript_preview_card.v1
@@ -67,12 +67,12 @@ TypeScript preview card (advisory)
   changed behavior: return_value changed at src/m.ts:2: `return a || b;`
   related test: test/m.test.ts:4 t
   oracle: exact_value (strong)
-  missing discriminator: return value == a || b
+  missing discriminator: return value == (a || b)
   suggested assertion shape: Exact-value evidence is present; verify it targets the changed discriminator.
   verify: npx --no-install vitest run test/m.test.ts
   repair packet ready: true
   why actionable: complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)
-  repair action: add a focused assertion for the missing check `return value == a || b` in the related test, shaped like `expect(ok(false, false)).toBe(expected)`
+  repair action: add a focused assertion for the missing check `return value == (a || b)` in the related test, shaped like `expect(ok(false, false)).toBe(expected)`
   limits:
     - Syntax-first TypeScript/JavaScript preview evidence only.
     - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
@@ -85,7 +85,7 @@ TypeScript repair packet (advisory)
   oracle: expect(ok(false, false)).toBe(expected)
   edit surface: test/m.test.ts
   verify: npx --no-install vitest run test/m.test.ts
-  receipt: ripr receipt write --gap gap:typescript:typescript_preview:4b954309 --verify-command 'npx --no-install vitest run test/m.test.ts' --status not_run --out target/ripr/receipts/gap-typescript-typescript_preview-4b954309.json
+  receipt: ripr receipt write --gap gap:typescript:typescript_preview:4b954309 --verify-command 'npx --no-install vitest run test/m.test.ts' --status not_run --out 'target/ripr/receipts/gap%3Atypescript%3Atypescript_preview%3A4b954309.json'
   must not change:
     - Do not edit production code unless the focused proof exposes a real product defect.
     - Do not broaden the change beyond this GapRecord and its repair route.
@@ -96,7 +96,7 @@ TypeScript repair packet (advisory)
   authority: preview_advisory_only
 
 Next step
-  TypeScript preview advisory: add or strengthen a focused assertion for the missing check `return value == a || b`; the repair packet is complete (advisory: `ripr context --at <finding-id>` prints it; `ripr repair` covers Rust files only)
+  TypeScript preview advisory: add or strengthen a focused assertion for the missing check `return value == (a || b)`; the repair packet is complete (advisory: `ripr context --at <finding-id>` prints it; `ripr repair` covers Rust files only)
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/typescript_and_to_or_agreeing_rows/input --diff <cwd>/fixtures/typescript_and_to_or_agreeing_rows/diff.patch --mode fast probe:src_m.ts:typescript_preview:4b954309

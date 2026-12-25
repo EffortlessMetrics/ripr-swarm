@@ -64,6 +64,7 @@ fn shared_preview_completion_predicate_fails_closed_for_every_non_success_status
         language: "python".to_string(),
         file_count: 1,
         sample_paths: vec!["src/app.py".to_string()],
+        changed_paths: Vec::new(),
         javascript_file_count: 0,
         enabled: true,
         nested_packages: Vec::new(),
@@ -118,6 +119,7 @@ fn typescript_advisory_completes_on_the_javascript_row() -> Result<(), String> {
         javascript_file_count: 2,
         enabled: true,
         nested_packages: Vec::new(),
+        changed_paths: Vec::new(),
     };
     if !advisory.analyzed(&[], &["javascript".to_string()]) {
         return Err(
@@ -132,6 +134,7 @@ fn typescript_advisory_completes_on_the_javascript_row() -> Result<(), String> {
         javascript_file_count: 0,
         enabled: true,
         nested_packages: Vec::new(),
+        changed_paths: Vec::new(),
     };
     if ts_only.analyzed(&[], &["javascript".to_string()]) {
         return Err("a javascript row must not complete a TypeScript-only advisory".to_string());

@@ -589,3 +589,130 @@ fn signed_literal_clamps_fail_closed() {
     }
     assert!(!coarse("assert max(f(2), -g(1)) == 1", false));
 }
+
+/// #19496 row 1: sets (and dicts) order by subset, not totally, so
+/// `sorted(..)` keeps a reordered list of set displays in its new order and
+/// the assertion sees the reorder. `set(..)` and `assertCountEqual` still
+/// compare by membership and hide it.
+#[test]
+fn sorted_does_not_hide_a_reorder_of_set_displays() {
+    let sets = super::EditShape::of(Some("return [{1}, {2}]"), "return [{2}, {1}]");
+    assert!(sets.reorder_only && !sets.sort_hides_reorder);
+    assert!(!coarse_with("assert sorted(f(0)) == [{1}, {2}]", sets));
+    let dicts = super::EditShape::of(Some("return [{'a': 1}, n]"), "return [n, {'a': 1}]");
+    assert!(dicts.reorder_only && !dicts.sort_hides_reorder);
+    // A brace inside a string element is text, not a display.
+    let text = super::EditShape::of(Some("return ['{a}', 'b']"), "return ['b', '{a}']");
+    assert_eq!(text.sort_hides_reorder, text.reorder_only);
+    // A set nested in a tuple element still orders by subset.
+    let nested = super::EditShape::of(Some("return [({1}, 2), n]"), "return [n, ({1}, 2)]");
+    assert!(nested.reorder_only && !nested.sort_hides_reorder);
+    // Should stay weak: a set display that is an operand yields a bool,
+    // which sorts totally, so `sorted(..)` still hides the reorder.
+    for (old, new) in [
+        ("return [1 in {1}, 0]", "return [0, 1 in {1}]"),
+        (
+            "return [flag, name in {'a', 'b'}]",
+            "return [name in {'a', 'b'}, flag]",
+        ),
+        ("return [{1} == s, 0]", "return [0, {1} == s]"),
+        ("return [not {}, 0]", "return [0, not {}]"),
+        ("return [{1} < s, 0]", "return [0, {1} < s]"),
+    ] {
+        let shape = super::EditShape::of(Some(old), new);
+        assert!(shape.reorder_only && shape.sort_hides_reorder, "{old}");
+        assert!(
+            coarse_with("assert sorted(f(0)) == [0, True]", shape),
+            "{old}"
+        );
+    }
+    // Control: plain elements still sort alike.
+    let plain = super::EditShape::of(Some("return [n, 1]"), "return [1, n]");
+    assert!(plain.sort_hides_reorder);
+    assert!(coarse_with("assert sorted(f(2)) == [1, 2]", plain));
+}
+
+/// #19496 row 5: a case edit inside a `%` format string changes a format
+/// spec (`%s` to `%S` raises), not the case of the result.
+#[test]
+fn a_case_edit_beside_a_percent_operator_is_not_hidden_by_a_folder() {
+    let format = super::EditShape::of(Some("return '%s-a' % x"), "return '%S-A' % x");
+    assert!(!format.case_only);
+    assert!(!coarse_with("assert f(0).lower() == '0-a'", format));
+    // Control: the same literal returned without `%` is plain text.
+    assert!(super::EditShape::of(Some("return '%s-a'"), "return '%S-A'").case_only);
+}
+
+/// #17642: a normalizing wrapper hides an edit that changes only the
+/// container type of the owner's result.
+#[test]
+fn a_normalizing_wrapper_is_coarse_for_a_container_type_only_edit() {
+    let convert = super::EditShape::of(Some("return xs[-n:]"), "return tuple(xs[-n:])");
+    for text in [
+        "assert list(f(2, (3, 2, 1))) == list((2, 1))",
+        "assert tuple(f(3)) == (0, 3, 6)",
+        "self.assertEqual(sorted(f(3)), [0, 3, 6])",
+        "assert sorted(f(3), key=len) == ['a', 'bb']",
+        "assert set(f(3)) == {0, 3, 6}",
+        "assert frozenset(f(3)) == frozenset({0})",
+    ] {
+        assert!(coarse_with(text, convert), "{text}");
+    }
+    // The bare result still sees the type change.
+    for text in [
+        "assert f(3) == [0, 3, 6]",
+        "assert list(f(3)) == [0, 3, 6] and f(3) == [0, 3, 6]",
+        "assert isinstance(f(3), list)",
+        // The wrapper reads a concatenation, which does see the type:
+        // `f(3) + [9]` raises when `f` returns a tuple.
+        "assert list(f(3) + [9]) == [0, 3, 6, 9]",
+        "assert sorted([*f(3)] + f(3)) == [0, 0, 3, 3, 6, 6]",
+        // A method that merely shares the wrapper's name.
+        "assert codec.list(f(3)) == [0, 3, 6]",
+    ] {
+        assert!(!coarse_with(text, convert), "{text}");
+    }
+    // Without a type-only edit the wrapper stays transparent.
+    assert!(!coarse("assert list(f(3)) == [0, 3, 6]", false));
+}
+
+#[test]
+fn container_type_only_change_reads_conversions_and_display_swaps_of_the_whole_return() {
+    let type_only = |old: &str, new: &str| super::EditShape::of(Some(old), new).container_type_only;
+    for (old, new) in [
+        ("return seq[-n:]", "return tuple(seq[-n:])"),
+        ("    return tuple(seq[-n:])", "    return seq[-n:]"),
+        ("return list(items)", "return items"),
+        ("return list(items)", "return tuple(items)"),
+        ("return [a, b]", "return (a, b)"),
+        ("return (a, b)", "return [a, b]"),
+        ("return f(x, y)", "return list(f(x, y))"),
+    ] {
+        assert!(type_only(old, new), "{old} -> {new}");
+    }
+    for (old, new) in [
+        // Dedupe or reorder changes the elements.
+        ("return items", "return set(items)"),
+        ("return items", "return sorted(items)"),
+        ("return list(a)", "return tuple(b)"),
+        // A parenthesised value is not a tuple; a subscript is not a display.
+        ("return [x]", "return (x)"),
+        ("return a[i, j]", "return a(i, j)"),
+        // A name that merely ends in `list`, and any other edit.
+        ("return items", "return mylist(items)"),
+        ("return seq[-n:]", "return tuple(seq[-n + 1:])"),
+        ("return seq", "return seq"),
+        // Part of the value or a local: the code around it can read the type
+        // (`tuple + list` raises, and a tuple has no `append`).
+        ("return list(x) + [1]", "return x + [1]"),
+        ("return [1] + list(x)", "return [1] + tuple(x)"),
+        ("return list(a) + list(b)", "return tuple(a) + list(b)"),
+        ("return [a, b] + rest", "return (a, b) + rest"),
+        ("result = [a, b, c]", "result = (a, b, c)"),
+        // A yielded value is an element of the result: `list(f(x))` keeps it.
+        ("yield [a, b]", "yield (a, b)"),
+    ] {
+        assert!(!type_only(old, new), "{old} -> {new}");
+    }
+    assert!(!super::EditShape::of(None, "return tuple(x)").container_type_only);
+}

@@ -654,6 +654,34 @@ impl FileBindings {
         }
     }
 
+    /// The assignments written in the body of an inherited `test`. The test is
+    /// named after the class that runs it, so the method that writes the body
+    /// is found by where it stands in this file.
+    fn inherited_locals(&self, source: &str, test: &PythonTest) -> Vec<&Bindings> {
+        let line_start: usize = source
+            .split_inclusive('\n')
+            .take(test.line.saturating_sub(1))
+            .map(str::len)
+            .sum();
+        let line = source.get(line_start..).unwrap_or_default();
+        let start = line_start + (line.len() - line.trim_start().len());
+        let body = start..start + test.body_text.len();
+        self.locals
+            .iter()
+            .filter(|(qualified, locals)| {
+                qualified
+                    .rsplit_once('.')
+                    .is_some_and(|(_, member)| member == test.name)
+                    && locals
+                        .by_name
+                        .values()
+                        .flatten()
+                        .any(|(at, _)| body.contains(&(*at as usize)))
+            })
+            .map(|(_, locals)| locals)
+            .collect()
+    }
+
     fn record_function(&mut self, name: &str, body: &[Stmt], path: &[String]) {
         let mut locals = Bindings::default();
         collect_assigns(body, &mut locals);
@@ -758,7 +786,7 @@ struct TestScope<'a> {
     file: Option<(&'a str, &'a FileBindings)>,
     test: &'a PythonTest,
     /// The test function's own assignments.
-    locals: Option<&'a Bindings>,
+    locals: Vec<&'a Bindings>,
     /// Attribute bindings of the test's class and its same-file bases, found
     /// once per test rather than on every name lookup.
     classes: Vec<&'a Bindings>,
@@ -785,7 +813,19 @@ impl<'a> TestScope<'a> {
                 }
             }
         }
-        let locals = file.and_then(|(_, file)| file.locals.get(&test.qualified_name));
+        let locals = file
+            .map(|(source, file)| {
+                // A test read through a subclass in another module is written
+                // under its mixin's name here, whatever this file binds to
+                // the subclass's name.
+                if test.collected_from.is_none()
+                    && let Some(own) = file.locals.get(&test.qualified_name)
+                {
+                    return vec![own];
+                }
+                file.inherited_locals(source, test)
+            })
+            .unwrap_or_default();
         Self {
             file,
             test,
@@ -1025,7 +1065,7 @@ impl<'a> TestScope<'a> {
                     .map(|span| span_text(source, *span).to_string())
                     .collect()
             };
-            if let Some(locals) = self.locals {
+            for locals in &self.locals {
                 out.extend(texts(locals));
             }
             out.extend(texts(&file.module));

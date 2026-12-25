@@ -283,7 +283,8 @@ pub(crate) use evidence_promotion::{
     validate_evidence_promotion_honesty_corpus_at, write_evidence_promotion_external_report,
 };
 pub(crate) use evidence_promotion::{
-    check_evidence_promotion_honesty, validate_evidence_promotion_honesty_corpus,
+    check_evidence_promotion_honesty, recapture_honesty_report,
+    validate_evidence_promotion_honesty_corpus,
 };
 pub(crate) use evidence_quality::{
     EVIDENCE_QUALITY_TREND_PREVIOUS_ARTIFACT_UNAVAILABLE, audit_evidence_class_work_queue,
@@ -867,8 +868,9 @@ fn precommit_policy_remaining(
 /// went red twice on 2026-10-17 because renderer wording changed without
 /// re-blessing the fixtures that print it. Running `goldens check` on every
 /// precommit is too slow (minutes), so it runs only when the diff against
-/// `origin/main` touches output-surface code or a fixture expectation. A
-/// dependency-preparation gap is reported as such, never as a pass.
+/// `origin/main` touches output-surface code, production analysis source
+/// (#19956) or a fixture expectation. A dependency-preparation gap is reported
+/// as such, never as a pass.
 fn precommit_goldens_for_output_changes() -> Result<(), String> {
     let mut changed = changed_files_vs_base(Path::new("."))?;
     changed.extend(git_changed_files(Path::new("."), "HEAD")?);
@@ -15519,10 +15521,15 @@ fn check_rust_source_role_authority() -> Result<(), String> {
     /// authority may be consumed only by this inventoried set; new consumers
     /// extend the inventory here with a reason so role consumers stay
     /// reviewable.
-    const IS_TEST_FILE_CONSUMERS: [&str; 15] = [
+    const IS_TEST_FILE_CONSUMERS: [&str; 16] = [
         "crates/ripr/src/analysis/classify/owner_shape.rs",
         "crates/ripr/src/analysis/test_grip_evidence.rs",
         "crates/ripr/src/analysis/test_grip_evidence/related_tests/context.rs",
+        // #14508: a crate-relative direct-owner alias in an integration-test
+        // file names the test crate's own modules, never the library's; the
+        // layout authority stays `is_test_file` and the module decides no
+        // role of its own.
+        "crates/ripr/src/analysis/test_grip_evidence/related_tests.rs",
         "crates/ripr/src/analysis/source_role_corpus.rs",
         "crates/ripr/src/analysis/mod.rs",
         "crates/ripr/src/analysis/language/rust/mod.rs",
@@ -23538,8 +23545,12 @@ pub(crate) fn non_rust_programming_retention_reason(path: &str) -> Option<&'stat
     if path.starts_with("fixtures/")
         && (path.ends_with(".ts")
             || path.ends_with(".tsx")
+            || path.ends_with(".mts")
+            || path.ends_with(".cts")
             || path.ends_with(".js")
             || path.ends_with(".jsx")
+            || path.ends_with(".mjs")
+            || path.ends_with(".cjs")
             || path.ends_with(".py"))
     {
         return Some(
@@ -23637,6 +23648,8 @@ fn is_network_policy_candidate(path: &str) -> bool {
     let lowered = path.to_ascii_lowercase();
     let path = lowered.as_str();
     path.ends_with(".rs")
+        // #15786: Node CommonJS surfaces (.cjs) hold real transports too.
+        || path.ends_with(".cjs")
         || path.ends_with(".ts")
         || path.ends_with(".tsx")
         || path.ends_with(".mts")
@@ -23644,7 +23657,6 @@ fn is_network_policy_candidate(path: &str) -> bool {
         || path.ends_with(".py")
         || path.ends_with(".js")
         || path.ends_with(".jsx")
-        || path.ends_with(".cjs")
         || path.ends_with(".mjs")
         || path.ends_with(".sh")
         || path.ends_with(".bash")
@@ -23745,7 +23757,6 @@ fn network_policy_patterns() -> Vec<String> {
         concat!("undi", "ci"),
         concat!("XMLHttp", "Request"),
         concat!("http.", "get"),
-        concat!("net.", "connect"),
         concat!("net.create", "Connection"),
         concat!("Web", "Socket("),
         // Rust listener (test servers allowlist their bind), shell
@@ -23761,6 +23772,11 @@ fn network_policy_patterns() -> Vec<String> {
         concat!("bits", "admin"),
         concat!("invoke-", "webrequest"),
         concat!("invoke-", "restmethod"),
+        // Node core transports (#15786): the http/https module request API
+        // and raw tls/net sockets were invisible to the gate.
+        concat!("http.", "request("),
+        concat!("tls.", "connect("),
+        concat!("net.", "connect("),
     ]
     .iter()
     .map(|value| value.to_string())

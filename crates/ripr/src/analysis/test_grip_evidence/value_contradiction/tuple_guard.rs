@@ -143,6 +143,7 @@ fn signature(
         FunctionContainer::TraitImpl {
             trait_path,
             self_ty,
+            ..
         } if direct_operator
             && matches!(
                 trait_path.as_str(),
@@ -274,6 +275,12 @@ fn test_inputs(
         let [left, right] = sides.as_slice() else {
             return None;
         };
+        // #19988: a tuple held around the call is decided by its one open
+        // element, which the owner pin reads as the bare call.
+        let narrowed = super::tuple_pair::deciding_element(left, right, false);
+        let (left, right) = narrowed
+            .as_ref()
+            .map_or((left, right), |(left, right)| (left, right));
         // `assert_eq!` is symmetric, so the literal may be written first
         // (`assert_eq!(Money(0), f(..))`, #18248). Read the other side as the
         // call either way; a refusal here would leave the ladder's credit.

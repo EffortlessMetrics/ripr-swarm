@@ -54,6 +54,7 @@ include = [
   "!src/analysis/witness/parity.rs",
   "!src/lsp/saved_edit_measurement.rs",
   "!src/lsp/saved_edit_sequence.rs",
+  "!src/analysis/latency_phase_status/parse.rs",
   "src/analysis/classify/related_tests.rs",
   "src/analysis/executable_tests.rs",
   "src/analysis/facts/macro_generated_tests.rs",
@@ -244,8 +245,9 @@ tempfile = "3"
 tokio = { version = "1", features = ["test-util", "process"] }
 tower = { version = "0.5", default-features = false, features = ["util"] }
 
-[target.'cfg(target_os = "linux")'.dev-dependencies]
+[target.'cfg(unix)'.dev-dependencies]
 # Owned Linux interruption witnesses: safe signals, pipes and failure reaping.
+# FIFO fixtures use it on every Unix, macOS included.
 nix = { version = "0.31", default-features = false, features = ["fs", "process", "signal"] }
 
 [lints]

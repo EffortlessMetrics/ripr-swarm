@@ -936,6 +936,20 @@ fn with_submodule_pointers_only<'a>(args: &[&'a str]) -> Vec<&'a str> {
     }
 }
 
+const REPOSITORY_SELECTORS: [&str; 4] = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_INDEX_FILE",
+];
+
+/// The first inherited override that can redirect a directory-scoped Git probe.
+pub(crate) fn inherited_repository_selector() -> Option<&'static str> {
+    REPOSITORY_SELECTORS
+        .into_iter()
+        .find(|name| std::env::var_os(name).is_some())
+}
+
 /// The work-tree top level Git discovers from `dir` itself, canonicalized.
 ///
 /// Inherited repository selectors (`GIT_DIR`, `GIT_WORK_TREE`,
@@ -1001,11 +1015,9 @@ pub(crate) fn enclosing_index_gitlink(checkout: &Path, known_repository: bool) -
 }
 
 fn clear_repository_selectors(command: &mut Command) {
-    command
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_COMMON_DIR")
-        .env_remove("GIT_INDEX_FILE");
+    for name in REPOSITORY_SELECTORS {
+        command.env_remove(name);
+    }
 }
 
 /// #16956: repository changes that lie outside an analysis root nested below
@@ -1015,17 +1027,74 @@ pub(crate) struct OutsideRootChanges {
     root: PathBuf,
     top: PathBuf,
     paths: Vec<String>,
+    /// The comparison base the outside files were listed against, when the
+    /// run had one. The rerun command carries it, so a nested root whose own
+    /// configuration picks a different base than the top level would (an
+    /// `[analysis] base_ref` in its `ripr.toml`) still names a rerun that
+    /// reads the listed files.
+    base: Option<String>,
+    /// #17537: the analysis root's own diff held changed files, so the
+    /// outside files are a part of the diff that was left out, not the only
+    /// changes in the repository.
+    root_has_changes: bool,
 }
 
 impl OutsideRootChanges {
+    /// A fact built directly, for renderer tests outside this module.
+    #[cfg(test)]
+    pub(crate) fn for_test(
+        root: &str,
+        top: &str,
+        paths: &[&str],
+        base: Option<&str>,
+        root_has_changes: bool,
+    ) -> Self {
+        Self {
+            root: PathBuf::from(root),
+            top: PathBuf::from(top),
+            paths: paths.iter().map(|path| (*path).to_string()).collect(),
+            base: base.map(str::to_string),
+            root_has_changes,
+        }
+    }
+
+    /// Record whether the analysis root's own diff held changed files.
+    pub(crate) fn with_root_changes(mut self, root_has_changes: bool) -> Self {
+        self.root_has_changes = root_has_changes;
+        self
+    }
+
+    pub(crate) fn root_has_changes(&self) -> bool {
+        self.root_has_changes
+    }
+
+    /// #17537: one sentence for a run whose root did have changes, saying the
+    /// result covers only part of the diff. No `ripr: ` prefix, no final period.
+    pub(crate) fn partial_scope_sentence(&self) -> String {
+        format!(
+            "{} are outside the analysis root `{}` and were not analyzed. Run `{}` to analyze them too",
+            self.summary(),
+            crate::output::path::human_path(&self.root),
+            self.command()
+        )
+    }
+
     /// The root-bound command that analyzes the repository top level, quoted
     /// so a path with spaces or shell metacharacters pastes as one argument.
+    /// It names the base the files were listed against: the top level's own
+    /// default base can differ, and then would not read them. An explicit
+    /// `--base` keeps the default diff source (`select_live_diff_source`).
     pub(crate) fn command(&self) -> String {
         let top = crate::output::path::human_path(&self.top);
-        format!(
-            "ripr check --root {}",
-            crate::agent::loop_commands::shell_arg(&top)
-        )
+        let shell_arg = crate::agent::loop_commands::shell_arg;
+        match self.base.as_deref() {
+            Some(base) => format!(
+                "ripr check --root {} --base {}",
+                shell_arg(&top),
+                shell_arg(base)
+            ),
+            None => format!("ripr check --root {}", shell_arg(&top)),
+        }
     }
 
     /// Count and up to three names of the changed files, for one sentence.
@@ -1049,7 +1118,41 @@ impl OutsideRootChanges {
         )
     }
 
+    /// #19556: the one `--format agent` stdout line for this fact, so an agent
+    /// that reads stdout alone sees that part of the diff was left out.
+    /// `scope=partial` when the root's own diff was analyzed, otherwise
+    /// `scope=outside_root_only`. Up to three names, then `+N`.
+    pub(crate) fn agent_line(&self) -> String {
+        let kind = if self.root_has_changes {
+            "partial"
+        } else {
+            "outside_root_only"
+        };
+        // A newline or carriage return in a file name would end the record
+        // early, and a `|` or `,` would split a field; escape them, and the
+        // backslash itself so the escapes decode back to the original name.
+        let mut files = self
+            .paths
+            .iter()
+            .take(3)
+            .map(|path| record_value(path).replace(',', "\\,"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let more = self.paths.len().saturating_sub(3);
+        if more > 0 {
+            files.push_str(&format!(",+{more}"));
+        }
+        format!(
+            "scope={kind}|outside_root={}|files={files}|rerun={}",
+            self.paths.len(),
+            record_value(&self.command())
+        )
+    }
+
     pub(crate) fn note(&self) -> String {
+        if self.root_has_changes {
+            return format!("ripr: {}.", self.partial_scope_sentence());
+        }
         format!(
             "ripr: the analysis root `{}` has no changes, but {}. Run `{}` to analyze them.",
             crate::output::path::human_path(&self.root),
@@ -1057,6 +1160,18 @@ impl OutsideRootChanges {
             self.command()
         )
     }
+}
+
+/// One `agent_line` field value on one physical line: `\`, newline, carriage
+/// return and `|` are written as `\\`, `\n`, `\r` and `\|`, so a checkout or
+/// file name holding any of them neither ends the record nor splits a field,
+/// and undoing the four escapes gives the value back.
+fn record_value(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('\n', "\\n")
+        .replace('\r', "\\r")
+        .replace('|', "\\|")
 }
 
 /// Files changed outside `root` when `root` is nested below the work-tree top
@@ -1111,7 +1226,8 @@ pub(crate) fn outside_root_changes(
             "--",
         ])
     };
-    let changed = match base.filter(|base| !base.starts_with('-')) {
+    let base = base.filter(|base| !base.starts_with('-'));
+    let changed = match base {
         Some(base) if tree_is_dirty => {
             let merge_base = run(&["merge-base", base, "HEAD"])?;
             names(merge_base.trim())?
@@ -1135,6 +1251,8 @@ pub(crate) fn outside_root_changes(
         root: canonical_root,
         top,
         paths,
+        base: base.map(str::to_string),
+        root_has_changes: false,
     })
 }
 
@@ -1432,6 +1550,7 @@ pub(crate) fn run_git_output_with_deadline_and_limit_isolated(
         .env("GIT_CONFIG_SYSTEM", null_config)
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_COMMON_DIR")
         .env_remove("GIT_INDEX_FILE")
         // An inherited `-c` pair outranks the counted pairs below, so it
         // could turn background maintenance back on. Arguments of this

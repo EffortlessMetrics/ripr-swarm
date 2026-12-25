@@ -316,15 +316,32 @@ fn is_fixture_expectation_path(path: &str) -> bool {
     path.starts_with("fixtures/") && path.contains("/expected/")
 }
 
+/// Production analysis source: the classifiers whose verdicts every golden
+/// records. Test modules under `analysis/` cannot change a fixture's output.
+fn is_golden_analysis_source_path(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix("crates/ripr/src/analysis/") else {
+        return false;
+    };
+    let file = rest.rsplit('/').next().unwrap_or(rest);
+    rest.ends_with(".rs")
+        && !rest.split('/').any(|component| component == "tests")
+        && file != "tests.rs"
+        && !file.ends_with("_tests.rs")
+}
+
 /// The first changed path that can make a golden stale: output-surface code
-/// (the renderers and domain vocabulary every golden is produced from) or a
-/// fixture expectation itself. Analysis-only, docs-only and test-only diffs
-/// do not pay for the fixture run.
+/// (the renderers and domain vocabulary every golden is produced from),
+/// production analysis source (the classifiers whose verdicts goldens record)
+/// or a fixture expectation itself. Analysis changes were skipped until
+/// 2026-12-20, when four merge-queue entries flipped fixtures already on main
+/// with analysis-only diffs (#19956). Docs-only and test-only diffs still do
+/// not pay for the fixture run.
 pub(crate) fn golden_staleness_trigger(changed: &[String]) -> Option<&str> {
-    changed
-        .iter()
-        .map(String::as_str)
-        .find(|path| crate::is_output_surface_path(path) || is_fixture_expectation_path(path))
+    changed.iter().map(String::as_str).find(|path| {
+        crate::is_output_surface_path(path)
+            || is_golden_analysis_source_path(path)
+            || is_fixture_expectation_path(path)
+    })
 }
 
 /// Run the assistant-loop-health corpus contract used by `goldens check`.
@@ -731,8 +748,10 @@ struct BlessSurface {
 }
 
 impl BlessSurface {
-    /// Share the gate's equivalence relation, retaining the canonical bytes of
-    /// an existing golden when only a platform projection or masked fact differs.
+    /// Share the gate's platform and masking equivalence, retaining the
+    /// canonical bytes of an existing golden when only a platform projection or
+    /// masked fact differs. Wording migrations stay canonical-byte differences
+    /// here so an explicit bless can drain retired wording.
     /// Read every source during planning, even if its target does not yet exist.
     fn differs(&self, fixture: &str, windows: bool) -> Result<bool, String> {
         fs::read(&self.source)
@@ -1969,11 +1988,20 @@ fn compare_golden(
     expected: &Path,
     actual: &Path,
 ) -> Result<GoldenComparison, String> {
-    compare_golden_with(fixture, surface, expected, actual, cfg!(windows), true)
+    compare_golden_with(
+        fixture,
+        surface,
+        expected,
+        actual,
+        cfg!(windows),
+        true,
+        true,
+    )
 }
 
-/// Bless planning's comparison: shared report lines stay byte-exact, so a
-/// wording change still rewrites every golden that carries it.
+/// Bless planning's comparison: shared report lines stay byte-exact and
+/// wording migrations are not equivalence, so a wording change still rewrites
+/// every golden that carries it.
 fn compare_golden_for_host(
     fixture: &str,
     surface: &'static str,
@@ -1981,7 +2009,7 @@ fn compare_golden_for_host(
     actual: &Path,
     windows: bool,
 ) -> Result<GoldenComparison, String> {
-    compare_golden_with(fixture, surface, expected, actual, windows, false)
+    compare_golden_with(fixture, surface, expected, actual, windows, false, false)
 }
 
 fn compare_golden_with(
@@ -1991,6 +2019,7 @@ fn compare_golden_with(
     actual: &Path,
     windows: bool,
     shared_lines_by_class: bool,
+    allow_wording_migrations: bool,
 ) -> Result<GoldenComparison, String> {
     let expected_text = read_text_lossy(expected)?;
     let expected_text = if surface != "check.json" {
@@ -2034,65 +2063,101 @@ fn compare_golden_with(
         actual: actual.to_path_buf(),
         matches: aliased
             || normalized_expected == normalized_actual
-            || wording_migrations::matches_after_migration(
-                surface,
-                &normalized_expected,
-                &normalized_actual,
-            ),
+            || (allow_wording_migrations
+                && wording_migrations::matches_after_migration(
+                    surface,
+                    &normalized_expected,
+                    &normalized_actual,
+                )),
         first_difference: first_line_difference(&normalized_expected, &normalized_actual),
     })
 }
 
 /// Fixture goldens pin the Bash action. On Windows the product instead gives
 /// manual guidance; project only exact, simple fixture-owned actions, keeping
-/// the selected test token and requiring the expected fixture root.
+/// the selected test token and requiring the expected fixture root. The adjacent
+/// confidence line belongs to the Bash action and has no Windows manual counterpart.
 fn project_windows_python_verify_expected(fixture: &str, text: &str, windows: bool) -> String {
     if !windows {
         return text.to_string();
     }
     let root = format!("<cwd>/fixtures/{fixture}/input");
-    text.split_inclusive('\n')
-        .map(|line| {
-            let (body, newline) = line.strip_suffix('\n').map_or((line, ""), |s| (s, "\n"));
-            let (prefix, replacement) = if let Some(rest) =
-                body.strip_prefix("  Verify command (Bash): (cd -P -- ")
-            {
+    let retired_suffix_active = wording_migrations::VERIFY_CONFIDENCE_SPLIT_MIGRATIONS
+        .iter()
+        .any(|migration| migration.issue != 0);
+    let mut projected = String::new();
+    let mut lines = text.split_inclusive('\n').peekable();
+    while let Some(line) = lines.next() {
+        let (body, newline) = line.strip_suffix('\n').map_or((line, ""), |s| (s, "\n"));
+        let (prefix, replacement, confidence_prefix) =
+            if let Some(rest) = body.strip_prefix("  Verify command (Bash): (cd -P -- ") {
                 (
                     rest,
                     "  Suggested command (unverified; inspect and run from the selected root): ",
+                    "  Verify confidence: ",
                 )
             } else if let Some(rest) = body.strip_prefix("  verify (Bash): (cd -P -- ") {
                 (
                     rest,
                     "  suggested command (unverified; inspect and run from the selected root): ",
+                    "  verify confidence: ",
                 )
             } else {
-                return line.to_string();
+                projected.push_str(line);
+                continue;
             };
-            let Some((declared_root, selector)) = prefix.split_once(" && python -m pytest ") else {
-                return line.to_string();
-            };
-            // The Bash action carries the producer's verify confidence; the
-            // Windows manual-guidance form carries none. Accept every
-            // confidence label the producer emits, not only `high`.
-            let selector = selector
-                .strip_suffix(") (high)")
-                .or_else(|| selector.strip_suffix(") (medium)"))
-                .or_else(|| selector.strip_suffix(") (low)"));
-            let Some(selector) = selector else {
-                return line.to_string();
-            };
-            if declared_root != root
-                || selector.is_empty()
-                || !selector
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '/' | ':' | '-'))
-            {
-                return line.to_string();
+        let Some((declared_root, selector)) = prefix.split_once(" && python -m pytest ") else {
+            projected.push_str(line);
+            continue;
+        };
+        let Some(selector) = selector.strip_suffix(')') else {
+            projected.push_str(line);
+            continue;
+        };
+        let mut retired_suffix = false;
+        let selector = if retired_suffix_active {
+            if let Some((selector, confidence)) = selector.rsplit_once(") (") {
+                if !matches!(confidence, "high" | "medium" | "low") {
+                    projected.push_str(line);
+                    continue;
+                }
+                retired_suffix = true;
+                selector
+            } else {
+                selector
             }
-            format!("{replacement}python -m pytest {selector}{newline}")
-        })
-        .collect()
+        } else {
+            selector
+        };
+        if declared_root != root
+            || selector.is_empty()
+            || !selector
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '/' | ':' | '-'))
+        {
+            projected.push_str(line);
+            continue;
+        }
+        if retired_suffix
+            && lines
+                .peek()
+                .is_some_and(|next| next.starts_with(confidence_prefix))
+        {
+            projected.push_str(line);
+            continue;
+        }
+        projected.push_str(&format!(
+            "{replacement}python -m pytest {selector}{newline}"
+        ));
+        if !retired_suffix
+            && lines
+                .peek()
+                .is_some_and(|next| next.starts_with(confidence_prefix))
+        {
+            lines.next();
+        }
+    }
+    projected
 }
 
 pub(crate) fn normalize_golden_text(value: &str) -> String {
@@ -4024,8 +4089,56 @@ mod tests {
     }
 
     #[test]
-    fn windows_python_golden_projection_keeps_fixture_and_selector_identity() {
+    fn windows_python_golden_projection_drops_the_separate_confidence_line() {
+        let bash = concat!(
+            "  Verify command (Bash): (cd -P -- <cwd>/fixtures/py/input && python -m pytest tests/test_a.py::test_one)\n",
+            "  Verify confidence: high\n"
+        );
+        let manual = "  Suggested command (unverified; inspect and run from the selected root): python -m pytest tests/test_a.py::test_one\n";
+        assert_eq!(
+            super::project_windows_python_verify_expected("py", bash, true),
+            manual
+        );
+        let full = bash
+            .replace("Verify command", "verify")
+            .replace("Verify confidence", "verify confidence");
+        assert_eq!(
+            super::project_windows_python_verify_expected("py", &full, true),
+            manual.replace("Suggested command", "suggested command")
+        );
+    }
+
+    #[test]
+    fn windows_python_golden_projection_accepts_the_retired_suffix_during_migration() {
         let bash = "  Verify command (Bash): (cd -P -- <cwd>/fixtures/py/input && python -m pytest tests/test_a.py::test_one) (high)\n";
+        let manual = "  Suggested command (unverified; inspect and run from the selected root): python -m pytest tests/test_a.py::test_one\n";
+        assert_eq!(
+            super::project_windows_python_verify_expected("py", bash, true),
+            manual
+        );
+        let full = bash.replace("Verify command (Bash)", "verify (Bash)");
+        assert_eq!(
+            super::project_windows_python_verify_expected("py", &full, true),
+            manual.replace("Suggested command", "suggested command")
+        );
+        let wrong_confidence = bash.replace("(high)", "(certain)");
+        assert_eq!(
+            super::project_windows_python_verify_expected("py", &wrong_confidence, true),
+            wrong_confidence
+        );
+        let hybrid = format!("{bash}  Verify confidence: high\n");
+        assert_eq!(
+            super::project_windows_python_verify_expected("py", &hybrid, true),
+            hybrid
+        );
+    }
+
+    #[test]
+    fn windows_python_golden_projection_keeps_fixture_and_selector_identity() {
+        let bash = concat!(
+            "  Verify command (Bash): (cd -P -- <cwd>/fixtures/py/input && python -m pytest tests/test_a.py::test_one)\n",
+            "  Verify confidence: high\n"
+        );
         let manual = "  Suggested command (unverified; inspect and run from the selected root): python -m pytest tests/test_a.py::test_one\n";
         assert_eq!(
             super::project_windows_python_verify_expected("py", bash, true),
@@ -4049,7 +4162,9 @@ mod tests {
             super::project_windows_python_verify_expected("py", &other, true),
             manual
         );
-        let full = bash.replace("Verify command (Bash)", "verify (Bash)");
+        let full = bash
+            .replace("Verify command (Bash)", "verify (Bash)")
+            .replace("Verify confidence", "verify confidence");
         assert_eq!(
             super::project_windows_python_verify_expected("py", &full, true),
             manual.replace("Suggested command", "suggested command")
@@ -4068,12 +4183,23 @@ mod tests {
             "docs/OUTPUT_SCHEMA.md",
             "policy/output_contracts.txt",
             "crates/ripr/src/lsp.rs",
+            // #19956: analysis-only diffs flipped fixtures already on main.
+            "crates/ripr/src/analysis/probe.rs",
+            "crates/ripr/src/analysis/classify/flow.rs",
+            "crates/ripr/src/analysis/language/python/oracles.rs",
+            "crates/ripr/src/analysis/language/typescript/error_payload_guard/exact_message.rs",
         ] {
             let changed = paths(&["README.md", path]);
             assert_eq!(super::golden_staleness_trigger(&changed), Some(path));
         }
         for path in [
-            "crates/ripr/src/analysis/probe.rs",
+            // Analysis test modules cannot change what a fixture prints.
+            "crates/ripr/src/analysis/classify/flow/tests.rs",
+            "crates/ripr/src/analysis/language/python/dunder_helper_reach_tests.rs",
+            "crates/ripr/src/analysis/language/typescript/tests/direct_comparison_tests.rs",
+            "crates/ripr/src/analysis/classifier/tests.rs",
+            "crates/ripr/src/analysis/README.md",
+            "crates/ripr/tests/analysis/flow.rs",
             "docs/ROADMAP.md",
             "docs/golden-guide.md",
             "xtask/src/main.rs",
@@ -4561,6 +4687,56 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn bless_rewrites_a_verify_confidence_migration_instead_of_nooping() -> Result<(), String> {
+        let (dir, expected, run) = parity_bless_fixture("bless-verify-confidence-migration")?;
+        let retired = "  Verify command (Bash): (cd -P -- <cwd>/fixtures/py/input && python -m pytest tests/test_a.py::test_one) (high)\n";
+        let current = concat!(
+            "  Verify command (Bash): (cd -P -- <cwd>/fixtures/py/input && python -m pytest tests/test_a.py::test_one)\n",
+            "  Verify confidence: high\n"
+        );
+        fs::write(expected.join("human.txt"), retired).map_err(|error| error.to_string())?;
+        fs::write(run.actual_dir.join("human.txt"), current).map_err(|error| error.to_string())?;
+        assert!(
+            compare_golden_with(
+                "py",
+                "human.txt",
+                &expected.join("human.txt"),
+                &run.actual_dir.join("human.txt"),
+                false,
+                true,
+                true,
+            )?
+            .matches,
+            "the gate accepts the retired wording through the active migration"
+        );
+        assert!(
+            !compare_golden_with(
+                "py",
+                "human.txt",
+                &expected.join("human.txt"),
+                &run.actual_dir.join("human.txt"),
+                false,
+                false,
+                false,
+            )?
+            .matches,
+            "bless planning must still see the canonical-byte change"
+        );
+
+        let applied =
+            apply_bless_outputs_for_host(&expected, &run, &run.name, "verify confidence", false)?;
+        assert_eq!(applied.changed, vec![expected.join("human.txt")]);
+        assert_eq!(
+            fs::read_to_string(expected.join("human.txt")).map_err(|error| error.to_string())?,
+            current
+        );
+        let changelog =
+            fs::read_to_string(&applied.changelog).map_err(|error| error.to_string())?;
+        assert!(changelog.contains("- `expected/human.txt`"), "{changelog}");
+        fs::remove_dir_all(dir).map_err(|error| error.to_string())
+    }
+
     // Both host branches execute on every host; this is not native Windows
     // process qualification. The native entry point passes cfg!(windows).
     pub(super) fn parity_bless_fixture(
@@ -4646,12 +4822,16 @@ mod tests {
     #[test]
     fn bless_gate_equivalent_windows_output_preserves_canonical_bytes() -> Result<(), String> {
         let (dir, expected, run) = parity_bless_fixture("parity-windows-noop")?;
-        let bash = "  Verify command (Bash): (cd -P -- <cwd>/fixtures/py/input && python -m pytest tests/test_a.py::test_one) (high)\n";
+        let bash = concat!(
+            "  Verify command (Bash): (cd -P -- <cwd>/fixtures/py/input && python -m pytest tests/test_a.py::test_one)\n",
+            "  Verify confidence: high\n"
+        );
         let manual = "  Suggested command (unverified; inspect and run from the selected root): python -m pytest tests/test_a.py::test_one\n";
         for surface in ["human.txt", "human-full.txt", "github.txt"] {
             let (golden, emitted) = if surface == "human-full.txt" {
                 (
-                    bash.replace("Verify command", "verify"),
+                    bash.replace("Verify command", "verify")
+                        .replace("Verify confidence", "verify confidence"),
                     manual.replace("Suggested command", "suggested command"),
                 )
             } else {
@@ -4702,7 +4882,10 @@ mod tests {
         // Refusing late would partially update check.json and lose canonical bytes.
         fs::write(&run.check_json, "{\"findings\":[{\"new\":true}]}")
             .map_err(|error| error.to_string())?;
-        let bash = "  verify (Bash): (cd -P -- <cwd>/fixtures/py/input && python -m pytest tests/test_a.py::test_one) (high)\n";
+        let bash = concat!(
+            "  verify (Bash): (cd -P -- <cwd>/fixtures/py/input && python -m pytest tests/test_a.py::test_one)\n",
+            "  verify confidence: high\n"
+        );
         let manual = "  suggested command (unverified; inspect and run from the selected root): python -m pytest tests/test_a.py::test_one\n";
         fs::write(expected.join("human-full.txt"), bash).map_err(|error| error.to_string())?;
         fs::write(&run.human_full_txt, manual).map_err(|error| error.to_string())?;
@@ -4774,7 +4957,10 @@ mod tests {
     #[test]
     fn bless_windows_projection_rejects_wrong_selector_and_root() -> Result<(), String> {
         let (dir, expected, run) = parity_bless_fixture("parity-identity")?;
-        let bash = "  Verify command (Bash): (cd -P -- <cwd>/fixtures/py/input && python -m pytest tests/test_a.py::test_one) (high)\n";
+        let bash = concat!(
+            "  Verify command (Bash): (cd -P -- <cwd>/fixtures/py/input && python -m pytest tests/test_a.py::test_one)\n",
+            "  Verify confidence: high\n"
+        );
         let manual = "  Suggested command (unverified; inspect and run from the selected root): python -m pytest tests/test_a.py::test_one\n";
         for (golden, actual) in [
             (bash.to_string(), manual.replace("test_one", "test_two")),

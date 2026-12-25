@@ -89,7 +89,25 @@ exercised boundary from a missing one.
   weakly asserted call is not read as pinning the guard), and each row is
   readable; one unreadable row keeps the unknown reading. The credit covers
   the guard's negation, `== 1` and constant `true`/`false` mutants; it does
-  not claim neighbours such as `len() < 2`, which need a one-character row. Rows may come from direct calls or from the cells of a constant
+  not claim neighbours such as `len() < 2`, which need a one-character row.
+  The credit is withheld when the empty and non-empty rows are shown to
+  agree (#19477): for every pair of an empty row and a non-empty row, the
+  two `assert_eq!` expected operands are both literals that normalise to one
+  value however spelled (`'?'` and `'\u{3f}'`, `1`, `0x1` and `1u8`, `"a"`
+  and `r"a"` or `r#"a"#`; string contents compare exactly; floats and a
+  raw string holding a quote are not read). Agreement is read from the
+  asserted values only, so it may also withhold rows whose fall-through
+  branch would compute another value; the reading only withholds. The
+  unknown then says the rows on both sides assert one expected value, rather
+  than asking for inputs the tests already pass. A path,
+  a constant, a local or a call is never shown equal, even in one identical
+  spelling, because one spelling can hold two values. A table row's expected
+  value is the cell of its constant column, read the same way. An expected
+  value that is not such a literal or cannot be located (a macro other than
+  `assert_eq!`, operands that do not split, the owner call on both sides or
+  neither, an unreadable table) is not shown equal, so the rows that were
+  credited stay credited unless they are shown to agree. Rows may come
+  from direct calls or from the cells of a constant
   `for` table, where a whole string literal cell is an exact input
   for this guard alone; any other string-valued column stays unread.
   Rows on one side only, a literal other than `0`, a compound condition and
@@ -97,13 +115,36 @@ exercised boundary from a missing one.
   guard (#12771), the single comparison `text.len() % K == R` or `!= R` with
   a plain decimal modulus of 2 or more and a plain decimal remainder below
   it, credits on the same terms: some row's remainder is `R` and some row's
-  is not. The credit covers the guard's negation and constant `true`/`false`
-  mutants; another modulus or remainder is a neighbour the rows do not
+  is not, and the credit is withheld when the rows with remainder `R` and the
+  rows without are shown to agree, read exactly as for the emptiness guard
+  (#19477). The credit covers the guard's negation and constant
+  `true`/`false` mutants; another modulus or remainder is a neighbour the
+  rows do not
   separate. A length with arithmetic of its own (`(text.len() + 1) % 2`), a
   method chain before `.len()` and rows on one side only stay unknown. For
   both guards, only the owner call's own argument list is checked for a call
   that would hide the input: text after its closing parenthesis, such as the
-  `Err(1)` an `assert_eq!` expects, is not an argument. Integer owner
+  `Err(1)` an `assert_eq!` expects, is not an argument. An argument that
+  indexes a value, opens a block or reads a tuple field (`&"a"[1..]`) selects
+  part of what is written and is no row. The length may also be that of a
+  byte view of the caller's literal: a parameter of the owner's one type
+  parameter bound exactly `AsRef<[u8]>` when the only statement naming it
+  before the guard is `let data = data.as_ref();`. A string literal row has
+  its byte length; another bound, a `where` clause, a second statement, or
+  an `AsRef` the file binds itself stays unknown. Three kinds of row are
+  read, so that no call hides an input, and count for neither side: a smoke
+  check on the owner call (`decode("6b").unwrap();`), tolerated beside
+  strong assertions; a byte-string row (`decode(b"6b")`); and a row inside
+  an assertion wrapped over several lines. The discriminator stage pairs an
+  oracle only with a string or scalar input asserted on the call's own
+  line, and a side it cannot pair would read as a gap, not as unknown. A
+  plain `&[u8]` parameter takes only byte rows and stays unknown. An associated owner reads
+  only rows spelled on its own type (`Vec::half(..)`, `<Vec<u8> as
+  Half>::half(..)`); a row spelled on a bracketed, tuple or reference type
+  is another method's and is dropped, and any other spelling, another
+  `impl` of the method on a type with the same leading name, or a test file
+  other than the owner's that binds the type name keeps the unknown
+  reading. Integer owner
   parameters must be 32 bits or wider (`u32`, `i32`, `u64`, `i64`,
   `u128`, `i128`, `usize`, `isize`); `u8`/`i8`/`u16`/`i16` stay unknown.
   A computed or call-result argument, a generic or slice receiver and a
@@ -403,7 +444,7 @@ A changed `return_value` expression made only of plain decimal literals, `+ - * 
 and parentheses (`8 * 100`, `(2 + 2) * 200`) folds, through the same exact integer
 arithmetic, to its value. That value is one more owner-scoped digit token of the
 probe, so an exact-value assertion bound to the owner's result and carrying the
-folded literal confirms observation, as an unrewritten literal of three or more
+folded literal confirms observation, as a bare unrewritten literal of three or more
 digits already does. A one- or two-digit value is no token in either spelling
 (`40 + 2` and `42` both stay unconfirmed), so a short folded value never matches
 an assertion that merely mentions its digits. A wrong expected value (`801`), a result at or above the arithmetic bound, an
@@ -672,23 +713,23 @@ other file, and a second declaration of the name anywhere, still do.
 
 ## Test Mapping
 
-Compound predicate boundary: `analysis/classify/activation.rs`
+Compound predicate boundary: `crates/ripr/src/analysis/classify/activation/tests.rs`
 `a_compound_predicate_reads_only_its_one_changed_comparison` and
 `crates/ripr/tests/compound_predicate_boundary.rs`.
 
-`analysis/classify/argument_fold.rs` `tests` (every fold and refusal above);
-`analysis/classify/argument_fold/parse_helper.rs` `tests` and `rust-verdict-corpus`
+`crates/ripr/src/analysis/classify/argument_fold/tests.rs` (every fold and refusal above);
+`crates/ripr/src/analysis/classify/argument_fold/parse_helper/tests.rs` and `rust-verdict-corpus`
 cases `parse-fold-pinned`, `parse-fold-loose` and `parse-fold-ambiguous` (the
 string-parse fold);
 `rust-verdict-corpus` cases `spec0158-modfold-const-operand`,
 `spec0158-modfold-helper-call`, `spec0158-modfold-helper-shadowed`,
 `spec0158-modfold-helper-computes`, `spec0158-modfold-const-shadowed` and
 `spec0158-modfold-helper-glob-import`;
-`analysis/classify/value_transfer.rs` `tests` (including
+`crates/ripr/src/analysis/classify/value_transfer/tests.rs` `tests` (including
 `literal_only_integer_expressions_fold_to_their_value` and
 `literal_folding_refuses_everything_that_is_not_plain_integer_arithmetic`);
 `crates/ripr/tests/literal_arithmetic_observation.rs`;
-`analysis/classify/activation.rs`
+`crates/ripr/src/analysis/classify/activation/tests.rs`
 `activation_evidence_resolves_computed_local_boundary_operands`,
 `exact_values_compare_plain_decimals_by_digits_only` and
 `an_integer_local_meets_only_an_integer_counterpart_cell`;

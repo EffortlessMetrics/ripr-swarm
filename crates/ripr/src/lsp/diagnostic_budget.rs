@@ -873,7 +873,7 @@ pub(crate) fn bound_serialized_diagnostics(
     served: Vec<tower_lsp_server::ls_types::Diagnostic>,
     max_bytes: usize,
 ) -> Vec<tower_lsp_server::ls_types::Diagnostic> {
-    let (mut regular, disclosures): (Vec<_>, Vec<_>) = served
+    let (regular, disclosures): (Vec<_>, Vec<_>) = served
         .into_iter()
         .partition(|diagnostic| !is_bounded_delivery_disclosure(diagnostic));
     let disclosure_bytes = disclosures

@@ -35,7 +35,10 @@ mod scenarios;
 mod trial;
 
 use crate::normalize_path;
-use crate::run::{ByteCaptureBudget, capture_bytes_in_dir_with_input_env_budget};
+use crate::run::{
+    ByteCaptureBudget, capture_bytes_in_dir_with_input_env_budget,
+    capture_bytes_in_dir_with_input_env_budget_until_responses,
+};
 use scenarios::{GapKey, Language, SCENARIOS, Scenario};
 use serde_json::{Value, json};
 use std::fs;
@@ -204,6 +207,21 @@ fn capture(
     input: Option<&[u8]>,
     envs: &[(&str, &str)],
 ) -> Result<Captured, String> {
+    capture_holding_stdin(program, args, cwd, input, envs, None)
+}
+
+/// `capture`, but with `responses` set, stdin stays open until the child has
+/// written that many JSON-RPC responses (an MCP stdio session: `ripr mcp`
+/// cancels a running refresh on stdin EOF, so a batch closed at once would
+/// measure a cancelled refresh).
+fn capture_holding_stdin(
+    program: &Path,
+    args: &[String],
+    cwd: &Path,
+    input: Option<&[u8]>,
+    envs: &[(&str, &str)],
+    responses: Option<usize>,
+) -> Result<Captured, String> {
     let budget = ByteCaptureBudget {
         timeout: STEP_TIMEOUT,
         stdout_bytes: 16 * 1024 * 1024,
@@ -232,14 +250,25 @@ fn capture(
         ("GIT_CONFIG_NOSYSTEM", "1"),
     ]);
     // An empty input closes stdin instead of inheriting the caller's.
-    let output = capture_bytes_in_dir_with_input_env_budget(
-        program,
-        args,
-        (cwd, Some(input.unwrap_or_default())),
-        (&isolated_envs, &ambient),
-        budget,
-        &context,
-    )?;
+    let output = match responses {
+        Some(responses) => capture_bytes_in_dir_with_input_env_budget_until_responses(
+            program,
+            args,
+            (cwd, input.unwrap_or_default()),
+            (&isolated_envs, &ambient),
+            budget,
+            responses,
+            &context,
+        )?,
+        None => capture_bytes_in_dir_with_input_env_budget(
+            program,
+            args,
+            (cwd, Some(input.unwrap_or_default())),
+            (&isolated_envs, &ambient),
+            budget,
+            &context,
+        )?,
+    };
     if output.timed_out {
         return Err(format!("{context}: timed out after {STEP_TIMEOUT:?}"));
     }
@@ -633,12 +662,13 @@ fn mcp_session(
     if let Some(mode) = text_content {
         env.push(("RIPR_MCP_TEXT_CONTENT", mode));
     }
-    let output = capture(
+    let output = capture_holding_stdin(
         ripr,
         &strings(&["mcp", "--stdio"]),
         &workspace.root,
         Some(input.as_bytes()),
         &env,
+        Some(unanswered_ids(input, &[]).len()),
     )?;
     let mut responses = Vec::new();
     for line in output.stdout.lines().filter(|line| !line.trim().is_empty()) {

@@ -86,11 +86,23 @@ pub(crate) fn oracle_for_ava_assertion(method: &str) -> (OracleKind, OracleStren
     }
 }
 
+/// Whether an assertion is written as a Jest-style matcher call
+/// (`expect(x).toBe(y)`), so advice may name `toBe` / `toEqual`. `node:assert`,
+/// chai and AVA assertions render their own call and are not (#17786).
+pub(crate) fn assertion_is_jest_matcher_form(assertion: &TypeScriptAssertion) -> bool {
+    match &assertion.rendered_call {
+        Some(rendered) => rendered.starts_with("expect(...).rejects."),
+        None => !is_execution_context_assertion_matcher(&assertion.matcher),
+    }
+}
+
 pub(crate) fn weak_oracle_missing_summary(
     owner_name: &str,
     oracle_kind: &OracleKind,
     probe_family: &ProbeFamily,
     mock_payload_oracle: Option<&str>,
+    jest_matcher_form: bool,
+    error_payload_callback_mismatch: bool,
 ) -> String {
     match oracle_kind {
         OracleKind::Snapshot => format!(
@@ -109,8 +121,16 @@ pub(crate) fn weak_oracle_missing_summary(
                 ),
             )
         }
+        OracleKind::BroadError if error_payload_callback_mismatch => format!(
+            "Related test reaches `{owner_name}` but the error assertion's callback does not call the edited function; keep it weak until the thrown callback exercises `{owner_name}`."
+        ),
         OracleKind::BroadError => format!(
             "Related test reaches `{owner_name}` with broad error evidence; keep it weak until TypeScript preview can establish the thrown or rejected payload and emit a bounded error-path repair packet."
+        ),
+        // #17786: a `node:assert`, chai or AVA test has no `toBe`.
+        _ if !jest_matcher_form => format!(
+            "Related test reaches `{owner_name}` but the strongest extracted oracle is `{}`; upgrade by adding an exact-value equality assertion from the test's own assertion library, or an error assertion with an exact payload (string, object, or class reference).",
+            oracle_kind.as_str()
         ),
         _ => format!(
             "Related test reaches `{owner_name}` but the strongest extracted oracle is `{}`; upgrade by adding an exact-value (`toBe` / `toEqual` / `toStrictEqual`) assertion or a `toThrow` form with an exact payload (string, object, or class reference).",
@@ -271,7 +291,9 @@ pub(crate) fn collect_callback_assertions(
     let mut out = Vec::new();
     for stmt in statements {
         collect_expect_assertions_in_statement(stmt, source, &context, &mut out);
-        if statement_completes_abruptly(stmt) {
+        if statement_completes_abruptly(stmt)
+            || super::environment_gate::exits_on_environment(stmt, source.text())
+        {
             break;
         }
     }
@@ -402,10 +424,23 @@ pub(crate) fn statements_collect_assertion_probe(
     statements: &[Statement<'_>],
     source: &SourceText<'_>,
 ) -> bool {
-    let bindings = TypeScriptAssertionBindings::default();
+    statements_collect_assertion_probe_with(
+        statements,
+        source,
+        &TypeScriptAssertionBindings::default(),
+    )
+}
+
+/// [`statements_collect_assertion_probe`] under the file's own assertion
+/// bindings, so a `node:assert` or chai body is probed too (#17987).
+pub(crate) fn statements_collect_assertion_probe_with(
+    statements: &[Statement<'_>],
+    source: &SourceText<'_>,
+    bindings: &TypeScriptAssertionBindings,
+) -> bool {
     let context = AssertionContext {
         receiver: None,
-        bindings: &bindings,
+        bindings,
         returns_to_runner: false,
         literal_consts: &[],
         match_object_consts: &[],
@@ -418,7 +453,10 @@ pub(crate) fn statements_collect_assertion_probe(
     let mut probe = Vec::new();
     for stmt in statements {
         collect_expect_assertions_in_statement(stmt, source, &context, &mut probe);
-        if statement_completes_abruptly(stmt) && probe.is_empty() {
+        if (statement_completes_abruptly(stmt)
+            || super::environment_gate::exits_on_environment(stmt, source.text()))
+            && probe.is_empty()
+        {
             return false;
         }
         if !probe.is_empty() {
@@ -625,6 +663,11 @@ pub(crate) fn collect_expect_assertions_in_statement(
                 // An unevaluated condition keeps the deliberate setup-branch
                 // recursion; `detect_conditional_assertion_credit` discloses
                 // the caveat at the analysis level (#8714).
+                // #17987: a condition on the process environment withholds
+                // a one-armed assertion (`environment_gate`).
+                None if super::environment_gate::collect_environment_if(
+                    if_stmt, source, &nested, out,
+                ) => {}
                 None => {
                     collect_expect_assertions_in_statement(
                         &if_stmt.consequent,
@@ -658,6 +701,9 @@ pub(crate) fn collect_expect_assertions_in_statement(
         Statement::ForInStatement(for_in) => {
             collect_expect_assertions_in_statement(&for_in.body, source, &nested, out);
         }
+        // #17987: a loop over an empty array literal never runs its body.
+        Statement::ForOfStatement(for_of)
+            if super::environment_gate::is_empty_array_literal(&for_of.right) => {}
         Statement::ForOfStatement(for_of) => {
             if let Some(rows) = table_loop_assertions(
                 for_of,
@@ -674,6 +720,13 @@ pub(crate) fn collect_expect_assertions_in_statement(
         Statement::LabeledStatement(labeled) => {
             collect_expect_assertions_in_statement(&labeled.body, source, &nested, out);
         }
+        Statement::SwitchStatement(switch_stmt)
+            if super::environment_gate::collect_environment_switch(
+                switch_stmt,
+                source,
+                &nested,
+                out,
+            ) => {}
         Statement::SwitchStatement(switch_stmt) => {
             for case in &switch_stmt.cases {
                 collect_expect_assertions_from_statement_vec(
@@ -1488,7 +1541,9 @@ pub(crate) fn collect_expect_assertions_from_statement_vec(
 ) {
     for stmt in statements {
         collect_expect_assertions_in_statement(stmt, source, context, out);
-        if statement_completes_abruptly(stmt) {
+        if statement_completes_abruptly(stmt)
+            || super::environment_gate::exits_on_environment(stmt, source.text())
+        {
             break;
         }
     }
@@ -1571,6 +1626,16 @@ pub(crate) fn expect_assertion_from_expression(
         // An error object this extraction could not read stays unresolved
         // (RIPR-SPEC-0250 reads only the returned object).
         (OracleKind::Unknown, OracleStrength::Unknown)
+    } else if matcher == "toMatchObject"
+        && !negated
+        && async_modifier.is_none()
+        && bindings.vitest_string_equality()
+        && matches!(expect_call.arguments.as_slice(), [actual] if actual.as_expression().is_some())
+        && matches!(outer_call.arguments.as_slice(), [expected] if expected.as_expression().is_some_and(string_or_string_array))
+    {
+        // RIPR-SPEC-0250 rule 4: Vitest compares strings by value and
+        // arrays by length and position. No element admits an object subset.
+        (OracleKind::ExactValue, OracleStrength::Strong)
     } else if !negated
         && matcher == "toMatchObject"
         && outer_call
@@ -1579,9 +1644,8 @@ pub(crate) fn expect_assertion_from_expression(
             .is_some_and(is_scalar_literal_argument)
     {
         // RIPR-SPEC-0250 rule 4: a scalar literal is not an object subset.
-        // Vitest reads it as plain equality and Jest throws a matcher error
-        // for a non-object received value, so neither the relational "too
-        // weak" grade nor an exact grade is knowable from the source (#11256).
+        // Outside the confirmed Vitest case, keep the runner-dependent
+        // meaning unresolved (#11256).
         (OracleKind::Unknown, OracleStrength::Unknown)
     } else if inline_snapshot_is_literal(matcher, outer_call) {
         // RIPR-SPEC-0247 rule 3: the expected text is written in the test.
@@ -1675,7 +1739,8 @@ pub(crate) fn expect_assertion_from_expression(
     // `[f(x)].length`) observes the value's kind or a constant container size,
     // which the changed behavior need not move; it is not an exact value check.
     if !negated
-        && matches!(matcher, "toBe" | "toEqual" | "toStrictEqual")
+        && (matches!(matcher, "toBe" | "toEqual" | "toStrictEqual")
+            || (matcher == "toMatchObject" && oracle_kind == OracleKind::ExactValue))
         && expect_call
             .arguments
             .first()
@@ -1755,8 +1820,11 @@ pub(crate) fn expect_assertion_from_expression(
         observed_expression.as_deref(),
         expected_value_or_variant.as_deref(),
     );
-    let oracle_confidence =
-        derive_oracle_confidence(&oracle_strength, &expected_value_or_variant, matcher);
+    let oracle_confidence = derive_oracle_confidence(
+        &oracle_strength,
+        &expected_value_or_variant,
+        error_payload.as_ref(),
+    );
 
     Some(TypeScriptAssertion {
         matcher: matcher.to_string(),
@@ -1919,8 +1987,11 @@ pub(crate) fn ava_assertion_from_expression(
         observed_expression.as_deref(),
         expected_value_or_variant.as_deref(),
     );
-    let oracle_confidence =
-        derive_oracle_confidence(&oracle_strength, &expected_value_or_variant, method);
+    let oracle_confidence = derive_oracle_confidence(
+        &oracle_strength,
+        &expected_value_or_variant,
+        error_payload.as_ref(),
+    );
 
     Some(TypeScriptAssertion {
         matcher: method.to_string(),
@@ -2166,6 +2237,9 @@ pub(crate) enum ExpectBinding {
     /// Imported from a test runner, or destructured from the Vitest test
     /// context parameter.
     Runner,
+    /// The bare name is a Vitest value import, with no custom equality
+    /// testers visible in this file.
+    Vitest,
     /// Bound to anything else: a local declaration, another parameter, or an
     /// import from another module (chai's `expect` is read by its own step).
     Other,
@@ -2204,6 +2278,7 @@ impl TypeScriptAssertionBindings {
     pub(crate) fn from_program(
         statements: &oxc_allocator::Vec<'_, Statement<'_>>,
         imports: &[TypeScriptImport],
+        source: &str,
     ) -> Self {
         let mut bindings = Self::default();
         for import in imports {
@@ -2274,6 +2349,13 @@ impl TypeScriptAssertionBindings {
                                 .as_deref()
                                 == Some("expect")
                         {
+                            if import.source.value == "vitest"
+                                && specifier.local.name == "expect"
+                                && bindings.expect_binding == ExpectBinding::Runner
+                                && !source.contains("addEqualityTesters")
+                            {
+                                bindings.expect_binding = ExpectBinding::Vitest;
+                            }
                             bindings
                                 .runner_expects
                                 .push(specifier.local.name.to_string());
@@ -2568,6 +2650,11 @@ impl TypeScriptAssertionBindings {
     pub(crate) fn with_context_expect(mut self) -> Self {
         self.expect_binding = ExpectBinding::Runner;
         self
+    }
+
+    /// Whether the file and local scope establish Vitest's built-in equality.
+    pub(super) fn vitest_string_equality(&self) -> bool {
+        self.expect_binding == ExpectBinding::Vitest && !self.registers_matchers
     }
 
     /// Whether a bare `expect(...)` call reaches the Jest/Vitest matcher API
@@ -2984,8 +3071,11 @@ fn assert_call_assertion(
         observed_expression.as_deref(),
         expected_value_or_variant.as_deref(),
     );
-    let oracle_confidence =
-        derive_oracle_confidence(&oracle_strength, &expected_value_or_variant, method);
+    let oracle_confidence = derive_oracle_confidence(
+        &oracle_strength,
+        &expected_value_or_variant,
+        error_payload.as_ref(),
+    );
     let rendered_call = match &error_payload {
         Some(payload) => format!("{callee_text}(..., {})", payload.expected),
         None => format!("{callee_text}(...)"),
@@ -3354,8 +3444,11 @@ pub(crate) fn chai_expect_assertion_from_expression(
         observed_expression.as_deref(),
         expected_value_or_variant.as_deref(),
     );
-    let oracle_confidence =
-        derive_oracle_confidence(&oracle_strength, &expected_value_or_variant, terminal);
+    let oracle_confidence = derive_oracle_confidence(
+        &oracle_strength,
+        &expected_value_or_variant,
+        error_payload.as_ref(),
+    );
     let mut rendered = format!("{expect_text}(...)");
     for word in &chain {
         rendered.push('.');
@@ -4399,6 +4492,18 @@ pub(crate) fn is_scalar_literal_argument(arg: &Argument<'_>) -> bool {
     !matches!(arg, Argument::ObjectExpression(_)) && is_literal_argument(arg)
 }
 
+/// Only flat, dense arrays of string literals qualify, including `[]`.
+pub(super) fn string_or_string_array(value: &Expression<'_>) -> bool {
+    match value {
+        Expression::StringLiteral(_) => true,
+        Expression::ArrayExpression(array) => array
+            .elements
+            .iter()
+            .all(|item| matches!(item.as_expression(), Some(Expression::StringLiteral(_)))),
+        _ => false,
+    }
+}
+
 /// An array literal whose elements are all scalar literals or nested
 /// all-literal arrays. Holes, spreads, identifiers, calls and objects keep the
 /// array dynamic.
@@ -4448,6 +4553,48 @@ pub(crate) fn is_literal_container_expression(value: &Expression<'_>) -> bool {
         value,
         Expression::ArrayExpression(_) | Expression::ObjectExpression(_)
     ) && literal_container_value(value)
+}
+
+/// A literal on the left alone is insufficient: the matcher argument
+/// itself can read captured state, as in `expect(1).toBe(log.length)`.
+pub(super) fn compares_fixed_literals(assertion: &TypeScriptAssertion, file: &Path) -> bool {
+    if assertion.oracle_kind != OracleKind::ExactValue
+        || !matches!(
+            assertion.matcher.as_str(),
+            "toBe" | "toEqual" | "toStrictEqual"
+        )
+        || assertion.has_dynamic_matcher_arg
+        || assertion.dynamic_expected_text.is_some()
+    {
+        return false;
+    }
+    let (Some(actual), Some(expected)) = (
+        assertion.observed_expression.as_deref(),
+        assertion.expected_value_or_variant.as_deref(),
+    ) else {
+        return false;
+    };
+    // Keep ordinary calls and local or member reads off the parser path.
+    let actual = actual.trim();
+    if !matches!(actual, "true" | "false" | "null")
+        && !actual.starts_with(['{', '[', '\'', '"', '+', '-', '.'])
+        && !actual.starts_with(|c: char| c.is_ascii_digit())
+    {
+        return false;
+    }
+    // Parse both operands under the same nesting budget and literal grammar.
+    let pair = format!("[{actual}, {expected}]");
+    parse_on_worker(file, &pair, |file, text, allocator| {
+        let Ok(Expression::ArrayExpression(array)) =
+            Parser::new(allocator, text, source_type_for(file)).parse_expression()
+        else {
+            return false;
+        };
+        array.span.end as usize == text.len()
+            && array.elements.len() == 2
+            && literal_container_array(&array)
+    })
+    .unwrap_or(false)
 }
 
 fn literal_container_array(array: &oxc_ast::ast::ArrayExpression<'_>) -> bool {
@@ -4567,27 +4714,25 @@ pub(crate) fn extract_matcher_expected_value(
 pub(crate) fn derive_oracle_confidence(
     strength: &OracleStrength,
     expected_value_or_variant: &Option<String>,
-    matcher: &str,
+    error_payload: Option<&TypeScriptErrorPayload>,
 ) -> OracleConfidence {
+    // Error messages live on the payload. Keep them out of the ordinary
+    // expected value, which the classifier uses to compare returned values.
+    let literal_message = matches!(
+        error_payload.map(|payload| payload.kind),
+        Some(
+            TypeScriptErrorPayloadKind::ThrowsLiteral
+                | TypeScriptErrorPayloadKind::RejectsThrowLiteral
+                | TypeScriptErrorPayloadKind::ChaiThrowLiteral
+        )
+    );
     match strength {
-        OracleStrength::Strong => {
-            if expected_value_or_variant.is_some() {
-                OracleConfidence::High
-            } else {
-                // Strong matcher but no concrete literal arg (dynamic, or
-                // matcher takes no arg like `toBeTruthy`).
-                OracleConfidence::Medium
-            }
+        OracleStrength::Strong if expected_value_or_variant.is_some() || literal_message => {
+            OracleConfidence::High
         }
-        OracleStrength::Medium => OracleConfidence::Medium,
-        OracleStrength::Weak => OracleConfidence::Low,
-        OracleStrength::Smoke => OracleConfidence::Low,
-        OracleStrength::Unknown | OracleStrength::None => {
-            // For error variant: oracle_kind=ExactErrorVariant, strength=Strong,
-            // but we check matcher to handle toThrow/toThrowError separately.
-            let _ = matcher;
-            OracleConfidence::Unknown
-        }
+        OracleStrength::Strong | OracleStrength::Medium => OracleConfidence::Medium,
+        OracleStrength::Weak | OracleStrength::Smoke => OracleConfidence::Low,
+        OracleStrength::Unknown | OracleStrength::None => OracleConfidence::Unknown,
     }
 }
 
@@ -4781,9 +4926,18 @@ fn repair_callable_evidence(
         .iter()
         .filter(|import| {
             !import.namespace
-                && !owner.commonjs_whole_function
-                && (import.imported.as_deref() == Some(owner.name.as_str())
-                    || (owner.exported_as_default && import.imported.as_deref() == Some("default")))
+                && import
+                    .imported
+                    .as_deref()
+                    .is_some_and(|imported| match imported {
+                        name if name == owner.name => {
+                            super::related_tests::import_of_owner_name_reaches_declaration(
+                                imported, owner,
+                            )
+                        }
+                        "default" => owner.exported_as_default && !owner.commonjs_whole_function,
+                        _ => false,
+                    })
                 && import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
         })
         .collect();
@@ -4919,7 +5073,7 @@ fn repair_callable_evidence(
             .iter()
             .any(|import| import.local == owner.name && valid_import(import))
         && stable()
-        && !function_replacement::owner_function_replaced_in_file(test, owner)
+        && !function_replacement::owner_function_replaced_in_file(test, owner, reexport_index)
         && test_source.is_some_and(|source| {
             related_tests::sole_repair_binding(&test.file, source, &owner.name)
         })
@@ -4942,7 +5096,7 @@ fn repair_callable_evidence(
             .iter()
             .any(|import| import.local == owner.name && valid_import(import))
         && stable()
-        && !function_replacement::owner_function_replaced_in_file(test, owner)
+        && !function_replacement::owner_function_replaced_in_file(test, owner, reexport_index)
         && test_source.is_some_and(|source| {
             related_tests::sole_repair_binding(&test.file, source, &owner.name)
         })
@@ -5002,7 +5156,11 @@ fn repair_callable_evidence(
         .and_then(|(local, member)| {
             if enclosing_scope_shadows(test, &local)
                 || !stable()
-                || function_replacement::owner_function_replaced_in_file(test, owner)
+                || function_replacement::owner_function_replaced_in_file(
+                    test,
+                    owner,
+                    reexport_index,
+                )
             {
                 return None;
             }
@@ -5454,7 +5612,7 @@ pub(crate) fn related_mock_payload_oracle(related: &[RelatedTest]) -> Option<Str
 /// Related tests are identified through the same fallback ordering as
 /// `find_related_tests`: trusted call/import relations first, then
 /// uncertainty-only name/proximity links only when no trusted relation exists.
-/// Each selected test's `mocks_in_file` list is contributed once. The
+/// Each selected test contributes its file-local mock registrations. The
 /// classifier uses the resulting list to surface the `mocked_module`
 /// static-limit per RIPR-SPEC-0026.
 ///
@@ -5495,9 +5653,14 @@ pub(crate) fn mock_paths_from_candidates(
 ) -> Vec<String> {
     let mut paths: Vec<String> = Vec::new();
     for candidate in candidates {
-        for path in &candidate.test.mocks_in_file {
+        // An inherited mock already filtered substituted routes during relation
+        // resolution. Its registration alone says nothing about this owner;
+        // `offpath_mocks::add_inherited_owner_mocks` adds those that do.
+        let mocks = &candidate.test.mocks_in_file;
+        for mock in mocks.iter().take(candidate.local_mock_count) {
+            let path = mock.specifier();
             if !paths.iter().any(|existing| existing == path) {
-                paths.push(path.clone());
+                paths.push(path.to_string());
             }
         }
     }

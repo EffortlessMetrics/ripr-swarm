@@ -485,6 +485,7 @@ fn module_edge(
         declaration: format!("mod {name};"),
         line,
         requires_test,
+        block_level: false,
     }
 }
 
@@ -2997,7 +2998,8 @@ fn item_container_stops_at_the_nearest_item() {
         item("show", true).map(|item| item.container),
         Some(FunctionContainer::TraitImpl {
             trait_path: "Show".to_string(),
-            self_ty: "Wrapper<T>".to_string()
+            self_ty: "Wrapper<T>".to_string(),
+            impl_generics: Some("<T>".to_string()),
         })
     );
     assert_eq!(
@@ -6149,6 +6151,7 @@ fn a_crate_local_site_another_crate_can_compile_stays_workspace_wide() {
         declaration: String::new(),
         line: 1,
         requires_test: false,
+        block_level: false,
     };
     let refused = |helper: &str,
                    edges: Vec<SourceRoleProvenanceEdge>,

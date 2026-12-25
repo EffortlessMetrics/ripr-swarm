@@ -91,10 +91,10 @@ pub(crate) use typescript::{
     TYPESCRIPT_PROJECT_MARKERS, TYPESCRIPT_SOURCE_DIR_MARKERS, TYPESCRIPT_WORKSPACE_CONTAINERS,
     declared_typescript_handwritten_under, detect_javascript_led_root, detect_typescript_project,
     is_detectable_package_source_name, is_detectable_typescript_source_name,
-    is_typescript_dir_pruned_from_discovery, javascript_led_manifest_name,
-    javascript_led_source_dir_marker_name, nested_typescript_detection_input,
-    source_dir_contains_detectable_typescript, typescript_project_marker_name,
-    typescript_source_dir_marker_name,
+    is_typescript_dir_pruned_from_discovery, is_typescript_tool_config_path,
+    javascript_led_manifest_name, javascript_led_source_dir_marker_name,
+    nested_typescript_detection_input, source_dir_contains_detectable_typescript,
+    typescript_project_marker_name, typescript_source_dir_marker_name,
 };
 // Admission/exclusion predicates for the diff-scope guard and the adapters:
 // real in every lane, like the Python authorities above, so an adapter's
@@ -1925,10 +1925,12 @@ fn parse_partial_severity(
     let prefix = format!("overrides[{index}].severity");
     let mut partial = overrides::PartialSeverityConfig::default();
     if let Some(findings) = raw.findings {
+        // `exposed` is positive evidence, not debt, so it alone may be turned
+        // off (#17602); the other finding classes keep refusing `off`.
         partial.findings.exposed = optional_severity(
             findings.exposed,
             &format!("{prefix}.findings.exposed"),
-            false,
+            true,
             text,
         )?;
         partial.findings.weakly_exposed = optional_severity(
@@ -2324,7 +2326,9 @@ fn merge_finding_severity(
         &mut current.exposed,
         raw.exposed,
         "severity.findings.exposed",
-        false,
+        // Positive evidence, not debt: `off` keeps exposed findings out of
+        // SARIF, GitHub annotations and editor diagnostics (#17602).
+        true,
         text,
     )?;
     assign_severity(

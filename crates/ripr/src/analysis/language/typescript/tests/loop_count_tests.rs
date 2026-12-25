@@ -737,7 +737,9 @@ fn rejecting_callback_count_discriminates_exact_loop_bound() -> Result<(), Strin
             .evidence
             .iter()
             .any(|item| item.contains("typescript_loop_count_witness:")
-                && item.contains("retry.test.ts:8")
+                // #3922: the witness file renders the normalized path, so
+                // include the directory separator in the pinned spelling.
+                && item.contains("test/retry.test.ts:8")
                 && item.contains("old 2, new 1")),
         "{:?}",
         finding.evidence

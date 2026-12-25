@@ -14,7 +14,7 @@ use crate::domain::{
 };
 use std::path::PathBuf;
 
-fn finding(id: &str, class: ExposureClass, line: usize) -> Finding {
+pub(super) fn finding(id: &str, class: ExposureClass, line: usize) -> Finding {
     Finding {
         analysis_scope: crate::domain::AnalysisScope::Diff,
         confidence_basis: Vec::new(),
@@ -70,7 +70,7 @@ fn finding(id: &str, class: ExposureClass, line: usize) -> Finding {
     }
 }
 
-fn weak_gap(id: &str, line: usize) -> Finding {
+pub(super) fn weak_gap(id: &str, line: usize) -> Finding {
     let mut gap = finding(id, ExposureClass::WeaklyExposed, line);
     gap.activation.missing_discriminators = vec![MissingDiscriminatorFact {
         value: "pct == 50".to_string(),
@@ -98,7 +98,7 @@ fn weak_gap(id: &str, line: usize) -> Finding {
 /// Summary counts are derived from the supplied findings by the producer's
 /// own summarizer, so the full-summary `verify=` counts agree with the
 /// header on every fixture unless a test overrides them deliberately.
-fn output(findings: Vec<Finding>) -> CheckOutput {
+pub(super) fn output(findings: Vec<Finding>) -> CheckOutput {
     let summary = crate::analysis::summary::summarize_findings(1, &findings);
     CheckOutput {
         value_origins: Default::default(),
@@ -129,7 +129,7 @@ fn output(findings: Vec<Finding>) -> CheckOutput {
     }
 }
 
-fn rendered(output: &CheckOutput) -> String {
+pub(super) fn rendered(output: &CheckOutput) -> String {
     render(
         output,
         &RiprConfig::default(),
@@ -159,7 +159,7 @@ fn agent_dispatch(output: &CheckOutput, config: &RiprConfig) -> Result<String, S
     )
 }
 
-fn outcome_output(
+pub(super) fn outcome_output(
     kind: crate::analysis_outcome::AnalysisOutcomeKind,
     findings: Vec<Finding>,
 ) -> Result<CheckOutput, String> {
@@ -977,6 +977,72 @@ fn limited_rows_print_owner_only_when_it_changes() {
     assert_eq!(text.matches("\nowner=levy\n").count(), 1, "{text}");
     assert_eq!(text.matches("\nowner=fee\n").count(), 1, "{text}");
     assert_eq!(text.matches("|limit=").count(), 0, "{text}");
+}
+
+/// #19717: a gap row whose `missing=` names the check still names its owner,
+/// once per run of rows on one owner, so an agent reading only the find
+/// output knows which function to test without a `ripr explain` call.
+#[test]
+fn gap_rows_name_their_owner_once_per_owner() {
+    let mut findings = Vec::new();
+    for (id, line, owner) in [
+        ("probe:g1", 1, "src/lib.rs::levy"),
+        ("probe:g2", 2, "src/lib.rs::levy"),
+        ("probe:g3", 3, "src/lib.rs::fee"),
+    ] {
+        let mut gap = weak_gap(id, line);
+        gap.probe.owner = Some(crate::domain::SymbolId(owner.to_string()));
+        findings.push(gap);
+    }
+    let text = rendered(&output(findings));
+    assert!(text.contains("|missing=pct == 50|"), "{text}");
+    let lines: Vec<&str> = text.lines().collect();
+    let owners: Vec<&str> = lines
+        .iter()
+        .copied()
+        .filter(|line| line.starts_with("owner="))
+        .collect();
+    assert_eq!(owners, ["owner=levy", "owner=fee"], "{text}");
+    // Each owner line follows the `stages=` row of its first record.
+    let levy = lines.iter().position(|line| *line == "owner=levy");
+    let first_row = lines
+        .iter()
+        .position(|line| line.contains("|src/lib.rs:1|"));
+    assert_eq!(levy, first_row.map(|row| row + 2), "{text}");
+    assert!(
+        lines
+            .get(levy.map_or(0, |at| at - 1))
+            .is_some_and(|line| line.starts_with("stages=")),
+        "{text}"
+    );
+}
+
+/// The dedupe compares the full owner id and only the directly preceding row:
+/// a same-named function in another file, or the same owner after a row
+/// with no owner, prints its own line.
+#[test]
+fn owner_dedupe_keys_on_the_full_owner_and_the_preceding_row() {
+    let mut findings = Vec::new();
+    for (id, line, owner) in [
+        ("probe:g1", 1, Some("src/lib.rs::run")),
+        ("probe:g2", 2, Some("src/other.rs::run")),
+        ("probe:g3", 3, None),
+        ("probe:g4", 4, Some("src/other.rs::run")),
+    ] {
+        let mut gap = weak_gap(id, line);
+        gap.probe.owner = owner.map(|owner| crate::domain::SymbolId(owner.to_string()));
+        findings.push(gap);
+    }
+    let text = rendered(&output(findings));
+    assert_eq!(text.matches("\nowner=run\n").count(), 3, "{text}");
+}
+
+/// A gap without a recorded owner prints no `owner=` line.
+#[test]
+fn a_gap_row_without_an_owner_prints_no_owner_line() {
+    let text = rendered(&output(vec![weak_gap("probe:g1", 1)]));
+    assert!(text.contains("|missing=pct == 50|"), "{text}");
+    assert!(!text.contains("owner="), "{text}");
 }
 
 /// #13238 measured repro: two no_static_path findings and no gaps. The agent
@@ -2516,7 +2582,14 @@ fn the_maximum_report_with_long_ids_fits_the_pr_comment_ceiling() {
     let findings: Vec<Finding> = (0..200)
         .map(|index| {
             // Long ids stand in for real `probe:<path>:<line>:<kind>` ids.
-            weak_gap(&format!("probe:{}:g{index}", "p".repeat(110)), index + 1)
+            let mut gap = weak_gap(&format!("probe:{}:g{index}", "p".repeat(110)), index + 1);
+            // Every row on its own long-named owner: the worst case for the
+            // per-record `owner=` line (#19717).
+            gap.probe.owner = Some(crate::domain::SymbolId(format!(
+                "src/lib.rs::{}_{index}",
+                "owner".repeat(8)
+            )));
+            gap
         })
         .collect();
     let text = rendered(&output(findings));
@@ -2525,6 +2598,7 @@ fn the_maximum_report_with_long_ids_fits_the_pr_comment_ceiling() {
         MAX_GAP_LINES,
         "{text}"
     );
+    assert_eq!(text.matches("\nowner=").count(), MAX_GAP_LINES, "{text}");
     assert!(text.len() < 6000, "{} bytes", text.len());
 }
 
@@ -3304,6 +3378,155 @@ fn unreferenced_owner_rows_fold_on_the_printed_owner_hint() {
     assert!(text.contains(" gaps=1 folded_gaps=1 "), "{text}");
 }
 
+// ---- #17336: one static-limit route across the agent and human surfaces ----
+
+/// A `no_static_path` finding whose only limit is ripr's own: an integration
+/// test reaches a public entry, and ripr cannot trace the named edge from it to
+/// the changed owner (the semver `matches_caret` shape).
+fn analyzer_limited_no_path(id: &str, line: usize) -> Finding {
+    let mut limited = finding(id, ExposureClass::NoStaticPath, line);
+    // A real `no_static_path` finding has no reaching test; with reach `yes`
+    // the human renderer's honesty guard withholds the all-no-path Note.
+    limited.ripr.reach = StageEvidence::new(StageState::No, Confidence::High, "reach");
+    limited.static_limit_kind = Some(StaticLimitKind::RustIntegrationPublicApiPathUnresolved);
+    limited.evidence = vec![format!(
+        "{}entry `assert_match_all` -> owner `matches_caret` through a transitive Rust helper path",
+        crate::domain::LIMITATION_FIRST_UNRESOLVED_EDGE_PREFIX
+    )];
+    limited.recommended_next_step = Some("raw producer next step".to_string());
+    limited
+}
+
+/// A `no_static_path` finding no test reaches: a test may close it.
+fn unreached_no_path(id: &str, line: usize) -> Finding {
+    let mut unreached = finding(id, ExposureClass::NoStaticPath, line);
+    unreached.ripr.reach = StageEvidence::new(StageState::No, Confidence::High, "reach");
+    unreached.recommended_next_step =
+        Some("Add a test that calls the changed owner and asserts its result.".to_string());
+    unreached
+}
+
+fn human_note(output: &CheckOutput) -> String {
+    let human = crate::output::human::render_with_config(output, &RiprConfig::default());
+    let flat = human.split_whitespace().collect::<Vec<_>>().join(" ");
+    flat.split("Note: ")
+        .nth(1)
+        .map(str::to_string)
+        .unwrap_or_default()
+}
+
+#[test]
+fn analyzer_limitation_agent_and_human_surfaces_name_one_route() {
+    let limited = analyzer_limited_no_path("probe:np", 7);
+    // The finding's own next step (the semantic owner's text) says tests
+    // through the public API cannot close the limitation (#17919).
+    let step = crate::output::next_step::reconcile_next_step(&limited);
+    assert!(
+        step.starts_with(
+            "Tests through the public API cannot close this static-analysis limitation"
+        ),
+        "{step}"
+    );
+    let output = output(vec![limited.clone()]);
+
+    // #17221 owns the agent half: both `stop=` lines carry that same text.
+    let check = rendered(&output);
+    let explain = explained(&limited);
+    for text in [&check, &explain] {
+        let stop = text
+            .lines()
+            .find(|line| line.starts_with("stop="))
+            .unwrap_or_default();
+        assert!(
+            stop.starts_with(
+                "stop=Tests through the public API cannot close this static-analysis limitation"
+            ),
+            "{text}"
+        );
+        assert!(!stop.contains("co-located test"), "{stop}");
+    }
+
+    let note = human_note(&output);
+    assert!(
+        note.contains("tests through the public API cannot close ripr's tracing limitation"),
+        "{note}"
+    );
+    assert!(
+        note.contains("add a test only if an independent check"),
+        "{note}"
+    );
+    assert!(!note.contains("add co-located tests"), "{note}");
+}
+
+#[test]
+fn unreached_no_path_agent_and_human_surfaces_keep_the_co_located_test_route() {
+    let unreached = unreached_no_path("probe:np", 7);
+    assert_eq!(
+        crate::output::next_step::analyzer_limitation_guidance(&unreached),
+        None
+    );
+    let output = output(vec![unreached.clone()]);
+
+    let check = rendered(&output);
+    let stop = check
+        .lines()
+        .find(|line| line.starts_with("stop="))
+        .unwrap_or_default();
+    assert!(
+        stop.contains("the documented route is a co-located test"),
+        "{check}"
+    );
+    assert!(!stop.contains("analyzer limitation"), "{stop}");
+
+    let explain = explained(&unreached);
+    assert!(
+        explain.contains("\nstop=no test-side gap is offered for this finding from static evidence; the documented route is a co-located test"),
+        "{explain}"
+    );
+
+    let note = human_note(&output);
+    assert!(
+        note.contains("if none does, add co-located tests that observe the changed behavior."),
+        "{note}"
+    );
+    assert!(!note.contains("tracing limitation"), "{note}");
+}
+
+/// #18998: when the producer names a direct test that ripr can read, the Note
+/// keeps the test route. Saying tests cannot close the limit would contradict
+/// the finding's own next step.
+#[test]
+fn direct_test_route_note_keeps_the_co_located_test_route() {
+    let mut routed = analyzer_limited_no_path("probe:routed", 7);
+    routed.static_limit_kind = Some(StaticLimitKind::RustTransitiveReachUnresolved);
+    routed.evidence.push(format!(
+        "{}`matches_caret` can be called from a test in src/eval.rs",
+        crate::domain::LIMITATION_DIRECT_TEST_ROUTE_PREFIX
+    ));
+    let step = crate::output::next_step::reconcile_next_step(&routed);
+    assert!(step.contains("is one ripr can read"), "{step}");
+
+    let note = human_note(&output(vec![routed]));
+    assert!(
+        note.contains("if none does, add co-located tests that observe the changed behavior."),
+        "{note}"
+    );
+    assert!(!note.contains("tracing limitation"), "{note}");
+}
+
+#[test]
+fn mixed_no_path_note_keeps_the_test_route_and_names_the_analyzer_limit() {
+    let output = output(vec![
+        analyzer_limited_no_path("probe:limited", 7),
+        unreached_no_path("probe:unreached", 9),
+    ]);
+    let note = human_note(&output);
+    assert!(
+        note.contains("if none does, add co-located tests that observe the changed behavior; where a finding's next step says tests through the public API cannot close its limitation, add a test only for an independently confirmed gap."),
+        "{note}"
+    );
+}
+
 /// An incomplete run still names the explain drill-in for the finding the
 /// human `Next:` and the JSON `canonical_next_action` select, so `--format
 /// agent` is not the one surface without a route on a partial run.
@@ -3332,3 +3555,9 @@ fn agent_incomplete_run_names_the_triage_selected_explain_route() -> Result<(), 
     }
     Ok(())
 }
+
+#[path = "agent_suppression_policy_tests.rs"]
+mod agent_suppression_policy_tests;
+
+/// #19556: changed files outside a nested `--root` on agent stdout.
+mod outside_root_tests;

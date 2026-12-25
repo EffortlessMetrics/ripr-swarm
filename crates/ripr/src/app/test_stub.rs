@@ -1658,6 +1658,25 @@ fn resolve_at(
             )
             .map(|candidate| candidate.seam())
             .collect::<Vec<_>>();
+        // A one-line compound condition also has a seam for the whole
+        // condition, starting where its first operand starts (#16996). It
+        // encloses that operand's seam, so it is not another disjoint choice:
+        // the line still holds one seam per operand, and naming the whole
+        // condition would let a choice skip the operand the change touched.
+        // Drop only such same-origin enclosing seams; a nested seam that
+        // starts elsewhere keeps its existing treatment.
+        let tied = tied
+            .iter()
+            .copied()
+            .filter(|outer| {
+                !tied.iter().any(|inner| {
+                    inner.id() != outer.id()
+                        && inner.byte_offset() == outer.byte_offset()
+                        && inner.expression().len() < outer.expression().len()
+                        && seam_spans_nest(outer, inner)
+                })
+            })
+            .collect::<Vec<_>>();
         let disjoint = tied.iter().enumerate().any(|(index, a)| {
             tied[index + 1..]
                 .iter()
@@ -1695,7 +1714,14 @@ fn resolve_at(
                 resolution.owner
             ));
         }
-        if resolution.outcome.is_ok() {
+        // An exact predicate selector has enough evidence to explain why its
+        // input cannot distinguish the operators. A different line's stub
+        // would discard that answer and write a test for a different predicate.
+        if resolution.outcome.is_ok()
+            || (kind.is_some()
+                && seam_line == line
+                && matches!(resolution.outcome, Err(TestStubRefusal::SameBoundaryOutput)))
+        {
             return Ok(resolution);
         }
         first_refusal.get_or_insert(resolution);
@@ -1754,13 +1780,18 @@ fn seam_spans_nest(outer: &RepoSeam, inner: &RepoSeam) -> bool {
             <= outer.byte_offset() + outer.expression().len()
 }
 
+/// The owner file as the seam index reads it (BOM dropped, `\r\n` read as
+/// `\n`), so seam byte offsets land on the text they name in a CRLF
+/// checkout too (#14230). [`write_test_stub`] maps offsets back to bytes.
 fn read_owner_source(root: &Path, seam: &RepoSeam) -> Result<String, TestStubError> {
-    std::fs::read_to_string(root.join(seam.file())).map_err(|error| {
-        TestStubError::Operational(format!(
-            "failed to read {}: {error}; check that the file still exists and is readable, then rerun",
-            seam.file().display()
-        ))
-    })
+    std::fs::read_to_string(root.join(seam.file()))
+        .map(|raw| analysis::rust_source_text(raw.as_bytes()).text.into_owned())
+        .map_err(|error| {
+            TestStubError::Operational(format!(
+                "failed to read {}: {error}; check that the file still exists and is readable, then rerun",
+                seam.file().display()
+            ))
+        })
 }
 
 fn resolution_for(
@@ -1988,13 +2019,16 @@ pub(crate) fn write_test_stub(
         TestStubPlacement::ExistingInlineModule { offset, .. }
         | TestStubPlacement::NewInlineModule { offset, .. } => {
             let current = read_current()?;
-            if current != resolution.source {
+            if analysis::rust_source_text(current.as_bytes()).text != resolution.source {
                 return Err(format!(
                     "{} changed after the stub was computed; rerun `ripr agent stub`",
                     relative.display()
                 ));
             }
-            let (head, tail) = current.split_at_checked(*offset).ok_or_else(|| {
+            // `offset` is in the index's reading; splice at the same place in
+            // the bytes on disk, past any BOM and `\r` the reading dropped.
+            let raw_offset = analysis::rust_source_raw_offset(current.as_bytes(), *offset);
+            let (head, tail) = current.split_at_checked(raw_offset).ok_or_else(|| {
                 format!(
                     "stub offset {offset} is outside {}; rerun `ripr agent stub`",
                     relative.display()

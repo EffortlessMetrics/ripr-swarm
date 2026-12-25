@@ -834,6 +834,7 @@ pub(super) fn gap_record_matches(record: &GapRecord, gap_id: &str) -> bool {
 pub(super) fn evidence_context_packet(
     snapshot: &AnalysisSnapshot,
     entry: &ClassifiedSeam,
+    config: Option<&crate::config::RiprConfig>,
 ) -> LSPAny {
     // #4001/#3999: loop commands bind the snapshot's selected workspace root,
     // not the language-server process working directory; the packet's
@@ -843,7 +844,7 @@ pub(super) fn evidence_context_packet(
     let evidence = &entry.evidence;
     let seam_id = seam.id().as_str();
     let outline = targeted_test_brief_outline_for_classified_seam(entry);
-    let related_test = evidence.related_tests.first();
+    let related_test = crate::analysis::test_grip_evidence::related_test_to_follow(evidence);
     let missing_discriminator = evidence
         .missing_discriminators
         .first()
@@ -908,8 +909,12 @@ pub(super) fn evidence_context_packet(
         },
         // The repair start only for a seam `agent repair` would accept (the
         // fail-closed repair-packet flip, RIPR-SPEC-0087 §8, plus a
-        // test-surface target); `null` otherwise (#3906).
-        "repair_command": crate::lsp::actions::seam_repair_start_command(entry, snapshot, &root),
+        // test-surface target, and a class and file the configuration keeps
+        // in agent results, #19062); `null` otherwise (#3906).
+        "repair_command": crate::lsp::actions::seam_repair_start_command(entry, snapshot, &root)
+            .filter(|_| {
+                !crate::output::evidence_record::repair_start_configured_off(entry, config)
+            }),
         "agent_packet_command": loop_commands::agent_packet_command(
             &root,
             seam_id,

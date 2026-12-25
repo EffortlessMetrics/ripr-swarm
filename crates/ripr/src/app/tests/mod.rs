@@ -41,6 +41,8 @@ mod typescript_family_selection_packets;
 #[cfg(feature = "lang-typescript")]
 mod typescript_literal_container_packets;
 #[cfg(feature = "lang-typescript")]
+mod typescript_no_path_repair_start;
+#[cfg(feature = "lang-typescript")]
 mod typescript_repo_mode_repair_failclosed;
 #[cfg(feature = "lang-typescript")]
 mod typescript_table_row_packets;
