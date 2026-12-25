@@ -210,7 +210,7 @@ impl RepoScopedInventoryCache {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return CacheLoad::Miss,
             Err(err) => return corrupt_entry(&path, format!("stat failed: {err}")),
         }
-        let bytes = match std::fs::read(&path) {
+        let bytes = match crate::bounded_input::read_cache_file(&path) {
             Ok(bytes) => bytes,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return CacheLoad::Miss,
             Err(err) => return corrupt_entry(&path, format!("read failed: {err}")),
