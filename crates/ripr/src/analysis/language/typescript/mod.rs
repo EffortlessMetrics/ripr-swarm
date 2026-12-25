@@ -176,6 +176,7 @@ mod hook_require;
 #[cfg(test)]
 mod identifier_write_scale_tests;
 mod ignored_emit;
+mod imported_recorders;
 mod infection_shape;
 #[cfg(test)]
 mod infection_shape_tests;
@@ -271,6 +272,7 @@ mod module_siblings;
 mod parse;
 mod paths;
 mod probe_shape;
+mod pure_reads;
 mod rebound_export_names;
 #[cfg(test)]
 mod rejection_equality_tests;
@@ -282,6 +284,7 @@ mod replaced_block_tests;
 mod repo;
 #[cfg(test)]
 mod repo_tests;
+mod returned_clause_guard;
 mod returned_closure_count;
 mod returned_literal_pin_guard;
 mod returned_option_guard;
