@@ -834,30 +834,12 @@ function ambiguousSelectorMatchCount(message: string): number | undefined {
   return match ? Number(match[1]) : undefined;
 }
 
-/**
- * What Copy Context says when `ripr context` ran and its line has no finding
- * (#20417): the CLI names the lines of that file that do, so the answer is
- * where to put the cursor. `undefined` for any other refusal.
- */
-function noFindingContextMessage(message: string, lineSelector: string): string | undefined {
-  if (!/no finding matched "/.test(message)) {
-    return undefined;
-  }
-  const elsewhere =
-    /No finding is at line \d+, but (this run has [^\n]*?)(?:\. Retry with one of those locations|, so select one there by its probe id|$)/m
-      .exec(message);
-  return elsewhere
-    ? `ripr has no finding at ${lineSelector}, but ${elsewhere[1]}. Put the cursor on a line with a finding and run Copy Context again.`
-    : `ripr reported no finding at ${lineSelector}, so there is no context to copy. Show Output has the full answer.`;
-}
-
 export {
   actionableGapQueueSuppressedMessage,
   commandForAction,
   containingGapDiagnostic,
   firstArgumentLabelIs,
   nearestGapDiagnostic,
-  noFindingContextMessage,
   workspaceRedirectRoots
 };
 
@@ -1029,11 +1011,6 @@ export class AgentHandoffController {
       const matched = findingId ? undefined : ambiguousSelectorMatchCount(message);
       if (matched !== undefined && matched > 1) {
         this.warnAmbiguousContextLine(lineSelector, matched, config);
-        return;
-      }
-      const noFinding = findingId ? undefined : noFindingContextMessage(message, lineSelector);
-      if (noFinding) {
-        this.host.runtime.showInformationMessage(noFinding);
         return;
       }
       this.host.warnWithOutput(`ripr context failed for ${selector}.`);

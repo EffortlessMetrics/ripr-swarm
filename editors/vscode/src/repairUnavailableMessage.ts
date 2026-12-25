@@ -17,14 +17,6 @@ export interface DiagnosticLike {
 
 export type RepairUnavailableAction = 'start' | 'copy';
 
-/**
- * Copy Repair Packet at Cursor on a line whose Quick Fix has a repair start
- * but no packet (#20417): "ripr cannot turn this into a repair" was untrue.
- */
-export const REPAIR_START_INSTEAD_OF_PACKET =
-  'This line has no repair packet to copy, but ripr can start a repair here: '
-  + 'open its Quick Fix (Ctrl+. or Cmd+.) and pick "Start repair: copy repair command".';
-
 const WITHHELD_HINT_CODE = 'ripr-diagnostic-preview-withheld';
 const PAUSED_CODE = 'ripr-diagnostic-quarantine-withdrawn';
 /**
