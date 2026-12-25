@@ -33,9 +33,11 @@ use std::sync::Arc;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// On-disk schema version of a `python-file-facts` envelope. Any change to a
-/// serialized fact spelling (field rename, type change, new label) is a
-/// schema change: bump this so stale entries read as misses.
+/// On-disk schema version of a `python-file-facts` envelope. The rule for
+/// moving it is under "When to bump" below.
+///
+/// History of the earlier rule, which bumped for every serialized fact
+/// field; do not add to it.
 /// `11`: each file records `<module>.<attr>` writes so a test-module
 /// constant another file rebinds is not credited (#11424). `10` entries
 /// lack that fact.
@@ -136,7 +138,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// (`an_entry_from_another_build_is_never_served`). Bump when the part read
 /// across builds changes: the framing (`<digest>\n<json>`), the leading
 /// `analyzer_version` field the retention prune reads, or the directory
-/// layout. One case the identity does not separate: a packaged crate edited
+/// layout. A known case the identity does not separate: a packaged crate edited
 /// after packaging keeps its recorded commit, so a patch applied that way
 /// which changes a fact field must change this number too. The per-field
 /// entries above are the history of the earlier rule; do not add to them.

@@ -41,7 +41,8 @@ Policy impact:
   across builds changes (the leading envelope fields or the directory
   layout). A fact-field change needs no bump: the entry file name and the
   envelope both bind the build identity (#20594). A packaged crate patched
-  after packaging keeps its identity, so such a patch bumps the version.
+  after packaging keeps its identity, so such a patch that changes a fact
+  field bumps the version.
 
 ## Problem
 

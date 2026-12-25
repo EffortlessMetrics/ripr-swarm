@@ -46,7 +46,7 @@ pub(crate) use crate::analysis::language::adapter::render_fact_cache_line;
 /// (`an_entry_from_another_build_is_never_served`). Bump when the part read
 /// across builds changes: the leading envelope fields the retention prune
 /// and the known-path scan read (`typescript_file_fact_schema_version`,
-/// `analyzer_version`, `file_path`) or the directory layout. One case the
+/// `analyzer_version`, `file_path`) or the directory layout. A known case the
 /// identity does not separate: a packaged crate edited after packaging keeps
 /// its recorded commit, so a patch applied that way which changes a fact
 /// field must change this number too.
