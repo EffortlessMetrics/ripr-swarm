@@ -1976,9 +1976,9 @@ fn weak_bound_row(finding: &Finding) -> Option<&crate::domain::RelatedTest> {
 }
 
 fn assert_crowded_premises(finding: &Finding, proximity_tests: usize) {
-    // Fixture construction: the producer emits the owner-named relation, its
-    // test reaches the owner through `Version::parse` (#21301), and every
-    // other row is file proximity.
+    // Fixture construction: the owner-named test reaches the owner through
+    // `Version::parse` (#21301), which is a stronger relation than its name,
+    // and every other row is file proximity.
     assert_eq!(
         (finding.ripr.reach.state.clone(), finding.static_limit_kind),
         (StageState::Yes, None),
@@ -2009,7 +2009,7 @@ fn eight_proximity_rows_do_not_displace_the_owner_named_weak_row() -> Result<(),
     assert_crowded_premises(&finding, 10);
     let (index, row) = owner_named_row(&finding)
         .ok_or_else(|| format!("owner-named row was displaced: {:?}", finding.related_tests))?;
-    assert_eq!(row.relation_reason, Some(RelationReason::OwnerNamedTest));
+    assert_eq!(row.relation_reason, Some(RelationReason::HelperOwnerCall));
     assert_eq!(row.oracle_strength, crate::domain::OracleStrength::Weak);
     // #15026: the row calls `Version::parse`, which reaches the owner through
     // `from_str`, so it leads the proximity rows that share only the file.
@@ -2090,7 +2090,7 @@ fn a_strong_owner_named_row_that_calls_an_owner_caller_leads_its_tier() -> Resul
     let (index, row) = owner_named_row(&finding)
         .ok_or_else(|| format!("owner-near row was capped out: {:?}", finding.related_tests))?;
     assert_eq!(index, 0, "{:?}", finding.related_tests);
-    assert_eq!(row.relation_reason, Some(RelationReason::OwnerNamedTest));
+    assert_eq!(row.relation_reason, Some(RelationReason::HelperOwnerCall));
     assert_eq!(row.oracle_strength, crate::domain::OracleStrength::Strong);
     assert!(weak_bound_row(&finding).is_none());
     Ok(())
