@@ -302,6 +302,7 @@ mod static_limit;
 mod static_method_imports;
 mod static_require_binding;
 mod switch_return_witness;
+mod switched_exit_witness;
 mod symbol_key_clone_guard;
 #[cfg(test)]
 mod symbol_key_clone_guard_tests;
@@ -315,7 +316,6 @@ mod typeof_kind;
 mod typeof_kind_tests;
 mod unused_default_guard;
 mod whole_owner_value;
-mod switched_exit_witness;
 mod written_text_witness;
 // Declared here, not in `tests.rs`, so #7813/#7815 do not collide with #8476.
 mod assertion_helper;
@@ -1574,6 +1574,17 @@ impl TypeScriptAdapter {
         // all-test change is named as evidence only.
         let mut evidence_only_files: Vec<String> = Vec::new();
         let mut any_non_evidence_file = false;
+        // The changed lines of everything but the tests, whose expected values
+        // name the text a changed line writes.
+        let test_files: std::collections::BTreeSet<String> = all_tests
+            .iter()
+            .map(|test| normalized_path(&test.file))
+            .collect();
+        let changed_text = std::sync::Arc::new(written_text_witness::one_side::ChangedText::of(
+            changed_files
+                .iter()
+                .filter(|changed| !test_files.contains(&normalized_path(&changed.path))),
+        ));
         for changed in changed_files {
             for added in &changed.added_lines {
                 if let Some(finding) = bun_cross_language_finding_for_changed_rust_line(
@@ -1981,6 +1992,7 @@ impl TypeScriptAdapter {
                                 (changed.added_lines.as_slice(), changed.removed_lines.as_slice()),
                                 ([added], [removed]) if added.line == removed.new_side_line
                             );
+                            context.changed_text = Some(changed_text.clone());
                             context.single_owner_replacement = replacements_only
                                 && owner.start_line <= owner.end_line
                                 && counterparts
@@ -2201,6 +2213,18 @@ impl TypeScriptAdapter {
                     findings.push(finding);
                 }
             }
+            // The module as it was, for the lines this edit deleted.
+            let old_source: Option<std::sync::Arc<str>> = (counterparts.len()
+                < changed.removed_lines.len())
+            .then(|| {
+                comment_whitespace_only::reconstruct_old_source(
+                    source_by_normalized.get(&changed_norm)?,
+                    &changed.added_lines,
+                    &changed.removed_lines,
+                )
+            })
+            .flatten()
+            .map(Into::into);
             let deleted = deleted_lines::deleted_line_findings(
                 changed,
                 &counterparts,
@@ -2209,7 +2233,7 @@ impl TypeScriptAdapter {
                     .map(|source| source.as_str()),
                 &all_owners,
                 &findings,
-                |line, text, owner| {
+                |(line, old_line), text, owner| {
                     if inside_private_member_boundary(&private_boundaries, line) {
                         return None;
                     }
@@ -2252,9 +2276,16 @@ impl TypeScriptAdapter {
                             .clone_from(&removed_throw_candidates);
                         context.collection_member_scan.workspace_read_complete =
                             workspace_read_complete;
+                        context.changed_text = Some(changed_text.clone());
                         context
                     });
-                    classify_resolved_owner(
+                    context.deleted_line = old_source.clone().map(|source| {
+                        written_text_witness::one_side::DeletedLine {
+                            line: old_line,
+                            source,
+                        }
+                    });
+                    let finding = classify_resolved_owner(
                         &changed.path,
                         line,
                         text,
@@ -2271,7 +2302,9 @@ impl TypeScriptAdapter {
                         // Old-side text has no new-side AST fact; the
                         // classifier keeps its line-text fallback (#11250).
                         None,
-                    )
+                    );
+                    context.deleted_line = None;
+                    finding
                 },
             );
             for mut finding in deleted {

@@ -22699,8 +22699,6 @@ mod built_value_entry_tests;
 mod call_argument_field_tests;
 mod call_lexer_tests;
 mod catch_arm_tests;
-mod switched_exit_witness_tests;
-mod written_text_witness_tests;
 mod changed_field_scope_tests;
 mod changed_field_tests;
 mod class_barrel_reexport_tests;
@@ -22825,6 +22823,7 @@ mod spy_module_object_tests;
 mod string_length_boundary_tests;
 mod string_write_scan_tests;
 mod suite_factory_tests;
+mod switched_exit_witness_tests;
 mod table_case_tests;
 mod table_loop_tests;
 mod throws_payload_form_tests;
@@ -22836,6 +22835,7 @@ mod unused_default_tests;
 mod value_hiding_tests;
 mod var_runner_binding_tests;
 mod vitest_for_tests;
+mod written_text_witness_tests;
 
 /// #4769: an unresolved import of a workspace package by name is a package
 /// manifest question. The limitation names that manifest instead of telling

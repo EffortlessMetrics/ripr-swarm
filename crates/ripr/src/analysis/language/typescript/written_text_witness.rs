@@ -25,6 +25,7 @@
 //! the text in any letter case.
 
 pub(super) mod guarded_arm;
+pub(crate) mod one_side;
 
 use super::returned_value_witness::strict_primitive_equality;
 use super::*;
@@ -107,13 +108,7 @@ pub(super) fn changed_texts(
     old: &str,
     new: &str,
 ) -> Option<Vec<String>> {
-    let start = match line.checked_sub(1)? {
-        0 => 0,
-        before => source.match_indices('\n').nth(before - 1)?.0 + 1,
-    };
-    let current = source[start..].lines().next()?;
-    let start = start + (current.len() - current.trim_start().len());
-    let current = current.trim();
+    let (start, current) = row(source, line)?;
     let old = old.trim();
     if current != new.trim() || current == old {
         return None;
@@ -149,22 +144,9 @@ pub(super) fn changed_texts(
             }
             changed = Some((*piece, was.to_string()));
         }
-        // Whatever holds the text in another letter case could still write
-        // it, so the search ignores case.
         let only_here = |text: &str, piece: oxc_span::Span, other_version: &str| {
-            let text = text.to_lowercase();
-            text.trim().chars().count() >= MIN_TEXT
-                && !text.contains('\\')
-                && !other_version.to_lowercase().contains(&text)
-                && texts
-                    .all
-                    .iter()
-                    .filter(|other| **other != piece)
-                    .all(|other| {
-                        source
-                            .get(other.start as usize..other.end as usize)
-                            .is_some_and(|held| !held.to_lowercase().contains(&text))
-                    })
+            !other_version.to_lowercase().contains(&text.to_lowercase())
+                && only_literal(&texts, source, text, piece)
         };
         let Some((piece, was)) = changed else {
             let line = guarded_arm::Line {
@@ -201,6 +183,35 @@ pub(super) fn changed_texts(
     })
     .ok()
     .flatten()
+}
+
+/// The trimmed text of a line of the module, and where it starts.
+fn row(source: &str, line: usize) -> Option<(usize, &str)> {
+    let start = match line.checked_sub(1)? {
+        0 => 0,
+        before => source.match_indices('\n').nth(before - 1)?.0 + 1,
+    };
+    let current = source.get(start..)?.lines().next()?;
+    let indent = current.len() - current.trim_start().len();
+    Some((start + indent, current.trim()))
+}
+
+/// Whether `piece` holds `text` and no other literal of the module does.
+/// Whatever holds it in another letter case could still write it, so the
+/// search ignores case.
+fn only_literal(texts: &Texts, source: &str, text: &str, piece: oxc_span::Span) -> bool {
+    let text = text.to_lowercase();
+    text.trim().chars().count() >= MIN_TEXT
+        && !text.contains('\\')
+        && texts
+            .all
+            .iter()
+            .filter(|other| **other != piece)
+            .all(|other| {
+                source
+                    .get(other.start as usize..other.end as usize)
+                    .is_some_and(|held| !held.to_lowercase().contains(&text))
+            })
 }
 
 /// The text between the quotes of every string literal, and of every chunk
