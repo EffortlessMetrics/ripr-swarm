@@ -243,7 +243,7 @@ fn repair_after_retry_budget_lines_name_the_spent_budget_and_new_attempt_route()
 }
 
 /// #15266 item 2: an after phase run before any edit still counts toward the
-/// budget, but its narration must not speak of edits that were never made.
+/// budget, but its narration must not speak of edits that are not in place.
 #[test]
 fn no_movement_lines_without_an_edit_do_not_blame_edits_or_the_discriminator() -> Result<(), String>
 {
@@ -262,8 +262,16 @@ fn no_movement_lines_without_an_edit_do_not_blame_edits_or_the_discriminator() -
                 || line.contains("failed edits")
         }) {
             return Err(format!(
-                "no edit was made, so none can be blamed: {lines:?}"
+                "no edit is in place, so none can be blamed: {lines:?}"
             ));
+        }
+        // An edit refused earlier in this attempt may have been reverted. The
+        // check reads the present state only, so the text must not claim that
+        // nothing was ever edited.
+        if lines.iter().any(|line| {
+            line.contains("nothing was edited") || line.contains("nothing has been edited")
+        }) {
+            return Err(format!("the text claims an edit history: {lines:?}"));
         }
         // The same refusal after a judged edit keeps its wording.
         let judged = lines_at(prior, RefusedEdit::Judged);
@@ -281,7 +289,7 @@ fn no_movement_lines_without_an_edit_do_not_blame_edits_or_the_discriminator() -
         &repeated[1],
         &[
             "after-phase refusal 2 of the 5-refusal retry budget",
-            "nothing has been edited since the before phase",
+            "the repository is as the before phase left it",
             "Make the edit first",
         ],
     )?;
@@ -292,7 +300,7 @@ fn no_movement_lines_without_an_edit_do_not_blame_edits_or_the_discriminator() -
     require_contains(
         &spent[1],
         &[
-            "nothing was edited in this attempt",
+            "the repository is as the before phase left it",
             "--seam-id",
             "--phase before",
             "make the test edit before running its after phase",

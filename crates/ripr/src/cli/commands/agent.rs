@@ -5378,7 +5378,7 @@ fn repair_after_no_movement_lines(
                     "to recover: set the failed edits aside, then start a new attempt with `{restart}` while the gap still exists."
                 ),
                 RefusedEdit::NoneMade => format!(
-                    "to recover: nothing was edited in this attempt, so there is nothing to set aside; start a new attempt with `{restart}` while the gap still exists, and make the test edit before running its after phase."
+                    "to recover: the repository is as the before phase left it, so there is nothing to set aside; start a new attempt with `{restart}` while the gap still exists, and make the test edit before running its after phase."
                 ),
             },
             format!(
@@ -5396,7 +5396,7 @@ fn repair_after_no_movement_lines(
                 "this is after-phase refusal {this_refusal} of the {budget}-refusal retry budget for this attempt: earlier edits did not move the gap, so the discriminator may be wrong. Re-read the recorded refusals in the attempt manifest and the selected seam before editing again; at refusal {budget} the after phase stops and requires a new attempt."
             ),
             RefusedEdit::NoneMade => format!(
-                "this is after-phase refusal {this_refusal} of the {budget}-refusal retry budget for this attempt, and nothing has been edited since the before phase: an after phase run before the test edit still counts. Make the edit first; at refusal {budget} the after phase stops and requires a new attempt."
+                "this is after-phase refusal {this_refusal} of the {budget}-refusal retry budget for this attempt, and the repository is as the before phase left it: an after phase run without a test edit in place still counts. Make the edit first; at refusal {budget} the after phase stops and requires a new attempt."
             ),
         });
     }
