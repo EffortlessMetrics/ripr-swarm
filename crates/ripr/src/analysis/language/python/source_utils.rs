@@ -29,7 +29,9 @@ pub(super) struct SourceText<'a> {
 
 /// The spellings that reach `unittest.mock.ANY` in one test file: bare names
 /// bound by `from unittest.mock import ANY [as X]`, and receivers bound to
-/// the mock module itself (`mock`, `unittest.mock`, an import alias).
+/// the mock module itself (`mock`, `unittest.mock`, an import alias). It also
+/// names hand-written matcher classes shown permissive in the same file and
+/// module names bound to an instance of one (#17967).
 #[derive(Default)]
 pub(super) struct WildcardBindings {
     pub(super) names: Vec<String>,
@@ -40,6 +42,8 @@ pub(super) struct WildcardBindings {
     /// Receivers bound to the mock module inside one function, scoped the
     /// same way as `scoped_names`.
     pub(super) scoped_receivers: Vec<(String, TextRange)>,
+    pub(super) matcher_classes: Vec<String>,
+    pub(super) matcher_names: Vec<String>,
 }
 
 impl<'a> SourceText<'a> {

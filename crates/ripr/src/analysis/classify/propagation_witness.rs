@@ -220,6 +220,8 @@ pub(in crate::analysis) fn current_path_witness_with_operators(
                     // identity above would read as a qualified path.
                     || (accumulates_into_returned_local(probe, sink)
                         && !opaque_path_text(&probe.expression))
+                    || (range_bound_reaches_returned_local(probe, sink)
+                        && !opaque_path_text(&probe.expression))
                     // #7063: the payload-carrying source and its
                     // variant-named sink share no path identity.
                     || constructs_its_error_on_its_line(probe, sink, declared_error_variant, offset_core_is_integer)))
@@ -231,6 +233,7 @@ pub(in crate::analysis) fn current_path_witness_with_operators(
     let edge_status = if is_question_mark_sink(sink)
         || returns_itself_on_its_line(probe, sink)
         || accumulates_into_returned_local(probe, sink)
+        || range_bound_reaches_returned_local(probe, sink)
         || constructs_its_error_on_its_line(
             probe,
             sink,
@@ -1205,6 +1208,28 @@ fn returns_itself_on_its_line(probe: &Probe, sink: &FlowSinkFact) -> bool {
 /// statement's own line. Only `loop_accumulator_at` makes flow emit that
 /// sink for an update statement, so equal names bind the update to the
 /// return. Whether a test observes the sum is reveal's question.
+/// RIPR-SPEC-0370: the changed `for` header range reaches the returned
+/// accumulator named as the flow sink on the same line.
+fn range_bound_reaches_returned_local(probe: &Probe, sink: &FlowSinkFact) -> bool {
+    if probe.family != ProbeFamily::ReturnValue
+        || sink.kind != FlowSinkKind::ReturnValue
+        || sink.line != probe.location.line
+    {
+        return false;
+    }
+    if !crate::analysis::syntax::loop_accumulator::is_loop_header_range_probe_expression(
+        &probe.expression,
+    ) {
+        return false;
+    }
+    // SPEC-0370 flow names the accumulator local, not the range text or a call.
+    let sink_text = normalize_semantic_text(&sink.text);
+    !sink_text.is_empty()
+        && sink_text
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+}
+
 fn accumulates_into_returned_local(probe: &Probe, sink: &FlowSinkFact) -> bool {
     if probe.family != ProbeFamily::ReturnValue
         || sink.kind != FlowSinkKind::ReturnValue

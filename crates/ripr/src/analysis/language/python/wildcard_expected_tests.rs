@@ -304,7 +304,7 @@ fn a_wildcard_name_that_may_be_rebound_stays_exact() {
             "from unittest import mock\n",
             "        mock.ANY = 6\n        assert f(2) == mock.ANY\n",
         ),
-        // The import is conditional or local, which this reading does not follow.
+        // The other branch of a conditional import binds the name too.
         (
             "try:\n    from unittest.mock import ANY\nexcept ImportError:\n    ANY = 6\n",
             "        assert f(2) == ANY\n",
@@ -384,6 +384,70 @@ fn a_local_any_import_counts_only_in_its_own_scope() {
         })
         .collect();
     assert_eq!(grades, vec![EXACT]);
+}
+
+/// A hand-written matcher whose `__eq__` accepts everything, or only
+/// checks the compared value's type, pins no exact value (#17967).
+#[test]
+fn a_permissive_hand_written_matcher_is_a_weak_relational_check() {
+    for (header, body) in [
+        (
+            "class Anything:\n    def __eq__(self, other):\n        return True\n",
+            "        assert f(2) == Anything()\n",
+        ),
+        (
+            "class IsInt:\n    def __eq__(self, other):\n        return isinstance(other, int)\nIS_INT = IsInt()\n",
+            "        assert f(2) == IS_INT\n",
+        ),
+        (
+            "class IsInt:\n    def __eq__(self, other):\n        return isinstance(other, int)\n",
+            "        assert f(2) == IsInt()\n",
+        ),
+        (
+            "class Anything:\n    def __eq__(self, other):\n        return True\n",
+            "        self.assertEqual(f(2), Anything())\n",
+        ),
+        (
+            "class Anything:\n    def __eq__(self, other):\n        return True\n",
+            "        assert f(2) == [Anything()]\n",
+        ),
+    ] {
+        assert_eq!(strengths_with(header, body), vec![WEAK], "{header}{body}");
+    }
+}
+
+/// A matcher class that compares a value, has no `__eq__`, is rebound, or
+/// whose instance name may be rebound keeps the exact reading.
+#[test]
+fn a_value_comparing_or_unstable_matcher_stays_exact() {
+    for (header, body) in [
+        (
+            "class Six:\n    def __eq__(self, other):\n        return other == 6\n",
+            "        assert f(2) == Six()\n",
+        ),
+        (
+            "class Plain:\n    pass\n",
+            "        assert f(2) == Plain()\n",
+        ),
+        (
+            "class Anything:\n    def __eq__(self, other):\n        return isinstance(self, int)\n",
+            "        assert f(2) == Anything()\n",
+        ),
+        (
+            "class Anything:\n    def __eq__(self, other):\n        if other:\n            return True\n        return False\n",
+            "        assert f(2) == Anything()\n",
+        ),
+        (
+            "class IsInt:\n    def __eq__(self, other):\n        return isinstance(other, int)\nIS_INT = IsInt()\nIS_INT = 6\n",
+            "        assert f(2) == IS_INT\n",
+        ),
+        (
+            "class Anything:\n    def __eq__(self, other):\n        return True\nclass Anything:\n    def __eq__(self, other):\n        return True\n",
+            "        assert f(2) == Anything()\n",
+        ),
+    ] {
+        assert_eq!(strengths_with(header, body), vec![EXACT], "{header}{body}");
+    }
 }
 
 #[test]

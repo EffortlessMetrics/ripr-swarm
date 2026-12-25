@@ -3,6 +3,9 @@
 //! `ANY` compares equal to everything, so an expected side made only of it
 //! pins no value. The reading follows the binding, not the spelling: a name
 //! `ANY` can be an enum member or a project constant, and those pin a value.
+//! A hand-written matcher class defined in the same file whose `__eq__` is
+//! shown permissive (it returns `True`, or only an `isinstance` check on the
+//! compared value) pins no exact value either, for the same reason.
 
 use super::super::exception_variant::identifier_count;
 use super::super::expr_full_name;
@@ -12,17 +15,19 @@ use super::super::module_constants::{
 };
 use super::super::source_facts::parse_module_result;
 use super::super::source_utils::WildcardBindings;
-use rustpython_parser::ast::{Expr, Mod, Ranged, Stmt};
+use rustpython_parser::ast::{Constant, Expr, Mod, Ranged, Stmt};
 use rustpython_parser::text_size::TextRange;
 use std::path::Path;
 
 /// Whether `expr` has the shape a wildcard-only side can have: a name, an
-/// `.ANY` attribute, or a non-empty list, tuple or dict display of those.
+/// `.ANY` attribute, a call of a bare class name, or a non-empty list, tuple
+/// or dict display of those.
 /// Purely syntactic; [`is_wildcard_only`] decides.
 pub(super) fn could_be_wildcard_only(expr: &Expr) -> bool {
     match expr {
         Expr::Name(_) => true,
         Expr::Attribute(attribute) => attribute.attr.as_str() == "ANY",
+        Expr::Call(call) => matches!(call.func.as_ref(), Expr::Name(_)),
         Expr::List(list) => !list.elts.is_empty() && list.elts.iter().all(could_be_wildcard_only),
         Expr::Tuple(tuple) => {
             !tuple.elts.is_empty() && tuple.elts.iter().all(could_be_wildcard_only)
@@ -36,7 +41,8 @@ pub(super) fn could_be_wildcard_only(expr: &Expr) -> bool {
     }
 }
 
-/// Whether `expr` is `unittest.mock.ANY` under this file's bindings, or a
+/// Whether `expr` is `unittest.mock.ANY` under this file's bindings, a
+/// shown permissive matcher instance under this file's bindings, or a
 /// non-empty list, tuple or dict display whose every element or value is.
 /// Such a side fixes a shape and dict keys but no value. A display that mixes
 /// `ANY` with pinned values keeps the exact reading.
@@ -50,6 +56,10 @@ pub(super) fn is_wildcard_only(expr: &Expr, bindings: &WildcardBindings) -> bool
                 || bindings.scoped_names.iter().any(|(bound, scope)| {
                     bound == name.id.as_str() && scope.contains_range(name.range())
                 })
+                || bindings
+                    .matcher_names
+                    .iter()
+                    .any(|bound| bound == name.id.as_str())
         }
         Expr::Attribute(attribute) => {
             attribute.attr.as_str() == "ANY"
@@ -60,9 +70,58 @@ pub(super) fn is_wildcard_only(expr: &Expr, bindings: &WildcardBindings) -> bool
                         })
                 })
         }
+        Expr::Call(call) => match call.func.as_ref() {
+            Expr::Name(name) => bindings
+                .matcher_classes
+                .iter()
+                .any(|bound| bound == name.id.as_str()),
+            _ => false,
+        },
         Expr::List(list) => all(&list.elts),
         Expr::Tuple(tuple) => all(&tuple.elts),
         Expr::Dict(dict) => dict.keys.iter().all(Option::is_some) && all(&dict.values),
+        _ => false,
+    }
+}
+
+/// Whether a class body proves its `__eq__` permissive: exactly one `__eq__`
+/// whose whole body is `return True` or `return isinstance(other, ...)`,
+/// where `other` is the compared-value parameter. A value-comparing,
+/// multi-statement, missing or repeated `__eq__` proves nothing.
+fn has_permissive_eq(body: &[Stmt]) -> bool {
+    let mut eqs = body.iter().filter_map(|stmt| match stmt {
+        Stmt::FunctionDef(function) if function.name.as_str() == "__eq__" => Some(function),
+        _ => None,
+    });
+    let Some(function) = eqs.next() else {
+        return false;
+    };
+    if eqs.next().is_some() || function.body.len() != 1 {
+        return false;
+    }
+    let Some(other) = function
+        .args
+        .posonlyargs
+        .iter()
+        .chain(function.args.args.iter())
+        .nth(1)
+        .map(|arg| arg.def.arg.as_str())
+    else {
+        return false;
+    };
+    let Stmt::Return(ret) = &function.body[0] else {
+        return false;
+    };
+    let Some(value) = ret.value.as_ref() else {
+        return false;
+    };
+    match value.as_ref() {
+        Expr::Constant(constant) => matches!(constant.value, Constant::Bool(true)),
+        Expr::Call(call) => {
+            matches!(call.func.as_ref(), Expr::Name(name) if name.id.as_str() == "isinstance")
+                && call.args.len() >= 2
+                && matches!(call.args.first(), Some(Expr::Name(name)) if name.id.as_str() == other)
+        }
         _ => false,
     }
 }
@@ -83,9 +142,14 @@ pub(super) fn is_wildcard_only(expr: &Expr, bindings: &WildcardBindings) -> bool
 /// binds the name once and no nested scope in it binds the same name.
 /// Anything else (a second binding, a parameter of that name, an assignment
 /// to an `ANY` attribute) yields no binding, which keeps the exact reading.
+///
+/// It also names module-level classes whose `__eq__` is shown permissive
+/// (see [`has_permissive_eq`]) and module names bound once to an instance of
+/// one. An imported, nested, rebound or value-comparing matcher class, and a
+/// matcher name that any nested scope may rebind, yield no binding.
 pub(super) fn scan(text: &str) -> WildcardBindings {
     let mut bindings = WildcardBindings::default();
-    if !text.contains("ANY") || !text.contains("mock") {
+    if !(text.contains("ANY") && text.contains("mock")) && !text.contains("__eq__") {
         return bindings;
     }
     let Ok(Mod::Module(module)) = parse_module_result(Path::new("wildcard-scan.py"), text) else {
@@ -93,6 +157,11 @@ pub(super) fn scan(text: &str) -> WildcardBindings {
     };
     let facts = ModuleBindingFacts::of(text, &module.body);
     for stmt in &module.body {
+        if let Stmt::ClassDef(class) = stmt
+            && has_permissive_eq(&class.body)
+        {
+            bindings.matcher_classes.push(class.name.to_string());
+        }
         record_import(stmt, &mut bindings.names, &mut bindings.receivers);
     }
     // An import inside a module-level `try` or `if` suite binds the same
@@ -110,6 +179,30 @@ pub(super) fn scan(text: &str) -> WildcardBindings {
     };
     bindings.names.retain(stable);
     bindings.receivers.retain(stable);
+    bindings.matcher_classes.retain(stable);
+    if !bindings.matcher_classes.is_empty() {
+        for stmt in &module.body {
+            let bound_call: Option<(&str, &Expr)> = match stmt {
+                Stmt::Assign(assign) if assign.targets.len() == 1 => match &assign.targets[0] {
+                    Expr::Name(target) => Some((target.id.as_str(), assign.value.as_ref())),
+                    _ => None,
+                },
+                Stmt::AnnAssign(assign) => match (assign.target.as_ref(), &assign.value) {
+                    (Expr::Name(target), Some(value)) => Some((target.id.as_str(), value.as_ref())),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let Some((target, Expr::Call(call))) = bound_call else {
+                continue;
+            };
+            if matches!(call.func.as_ref(), Expr::Name(name) if bindings.matcher_classes.iter().any(|bound| bound == name.id.as_str()))
+            {
+                bindings.matcher_names.push(target.to_string());
+            }
+        }
+        bindings.matcher_names.retain(stable);
+    }
     // `mock.ANY = 6` replaces the wildcard for every reader of the module.
     if facts.may_assign_attribute("ANY") {
         bindings.receivers.clear();
