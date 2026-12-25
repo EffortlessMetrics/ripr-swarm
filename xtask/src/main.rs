@@ -19396,13 +19396,12 @@ fn check_count_policy(
 
     // Also flag allowlist entries for paths that no longer contain the pattern
     // at all (count dropped to zero, or the file was removed). These are fully
-    // orphaned entries whose bound provides invisible slack. Tracked-only:
-    // rows for untracked or absent paths are outside this tier (see above).
-    // Accepted residual: a `git rm`'d file's row lingers until its path is
-    // re-tracked or the row is removed by hand — deleting a source file is a
-    // visible diff, and recreating the path re-enters the violation tier.
+    // orphaned entries whose bound provides invisible slack. A file that is
+    // present but untracked is outside this tier (see above); a file that is
+    // gone is not.
     for ((path, pattern), allowed) in &allowlist {
-        if tracked_set.contains(path.as_str())
+        let untracked = !tracked_set.contains(path.as_str()) && Path::new(path).exists();
+        if !untracked
             && !tracked_counts.contains_key(&(path.clone(), pattern.clone()))
             && *allowed > 0
         {

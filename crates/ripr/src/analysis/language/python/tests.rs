@@ -2529,7 +2529,12 @@ fn changed_sink_token_on_foreign_receiver_does_not_credit_exposed() -> Result<()
     // when the delta token (`.strip()`) is observed only inside an assertion
     // on a DIFFERENT class's same-named method. The test itself strips the
     // input, so the token is present, but the receiver is foreign.
-    let owners = extract_owners(Path::new("src/auth.py"), AUTH_SOURCE);
+    let mut owners = extract_owners(Path::new("src/auth.py"), AUTH_SOURCE);
+    owners.extend(extract_owners(
+        Path::new("src/billing.py"),
+        "class PaymentProcessor:\n    def validate(self, card_number):\n        return len(card_number) > 8\n",
+    ));
+    super::related_tests::apply_class_facts(&mut owners);
     let tests = extract_tests(
         Path::new("tests/test_billing.py"),
         "from src.billing import PaymentProcessor\n\n\ndef test_billing_validate():\n    proc = PaymentProcessor()\n    assert proc.validate(\"card12345\".strip()) == True\n",
@@ -2554,6 +2559,103 @@ fn changed_sink_token_on_foreign_receiver_does_not_credit_exposed() -> Result<()
         Some("orthogonal"),
         "a delta token observed on a foreign receiver must not credit any sink alignment"
     );
+    Ok(())
+}
+
+const CARD_SOURCE: &str = "class Card:
+    def label(self):
+        return {\"kind\": \"new_kind\"}
+
+    def __call__(self):
+        return \"new_call\"
+
+
+class Sub(Card):
+    pass
+
+
+class Loud(Card):
+    def label(self):
+        return super().label()
+
+
+class Other:
+    def label(self):
+        return {\"kind\": \"new_kind\"}
+
+
+def make():
+    return Card()
+";
+
+fn card_class(line: usize, changed: &str, old: &str, test: &str) -> Result<ExposureClass, String> {
+    let file = Path::new("src/card.py");
+    let mut owners = extract_owners(file, CARD_SOURCE);
+    super::related_tests::apply_class_facts(&mut owners);
+    let tests = extract_tests(
+        Path::new("tests/test_card.py"),
+        &format!("import pytest\nfrom src.card import Card, Loud, Other, Sub, make\n\n\n{test}"),
+    );
+    classify_change_with_old(file, line, changed, Some(old), &owners, &tests)
+        .map(|finding| finding.class)
+        .ok_or_else(|| format!("line {line} must produce a finding"))
+}
+
+fn card_label_class(test: &str) -> Result<ExposureClass, String> {
+    card_class(
+        3,
+        "        return {\"kind\": \"new_kind\"}",
+        "        return {\"kind\": \"OLD\"}",
+        test,
+    )
+}
+
+/// Each test runs `Card.label` or `Card.__call__` and pins its new value, so a
+/// receiver this reader does not name keeps the changed-token credit.
+#[test]
+fn changed_sink_token_keeps_a_receiver_the_reader_cannot_name() -> Result<(), String> {
+    for test in [
+        "def test_a():\n    with Card() as card:\n        assert card.label()[\"kind\"] == \"new_kind\"\n",
+        "@pytest.mark.parametrize(\"card\", [Card(), Card()])\ndef test_a(card):\n    assert card.label()[\"kind\"] == \"new_kind\"\n",
+        "def test_a():\n    for card in [Card(), Card()]:\n        assert card.label()[\"kind\"] == \"new_kind\"\n",
+        "def test_a():\n    card = Sub()\n    assert card.label()[\"kind\"] == \"new_kind\"\n",
+        "def test_a():\n    card = Loud()\n    assert card.label()[\"kind\"] == \"new_kind\"\n",
+        "def test_a():\n    card = make()\n    assert card.label()[\"kind\"] == \"new_kind\"\n",
+        "def test_a():\n    out = make().label()\n    assert out[\"kind\"] == \"new_kind\"\n",
+        "def test_a():\n    assert (c := Card()).label()[\"kind\"] == \"new_kind\"\n",
+    ] {
+        assert_eq!(card_label_class(test)?, ExposureClass::Exposed, "{test}");
+    }
+    let called = "def test_a():\n    c = Card()\n    assert c() == \"new_call\"\n";
+    assert_eq!(
+        card_class(
+            6,
+            "        return \"new_call\"",
+            "        return \"OLD-call\"",
+            called
+        )?,
+        ExposureClass::Exposed,
+        "{called}"
+    );
+    Ok(())
+}
+
+/// The asserted value comes from another class's own `label`, whether that
+/// class is imported from the owner's module or defined by the test.
+#[test]
+fn changed_sink_token_from_another_class_with_the_method_is_not_credited() -> Result<(), String> {
+    for test in [
+        "def test_a():\n    c = Other()\n    assert c.label()[\"kind\"] == \"new_kind\"\n",
+        "def test_a():\n    out = Other().label()\n    assert out[\"kind\"] == \"new_kind\"\n",
+        "def test_a():\n    Card().label()\n    assert Other().label()[\"kind\"] == \"new_kind\"\n",
+        "class Fake:\n    def label(self):\n        return {\"kind\": \"new_kind\"}\n\n\ndef test_a():\n    Card().label()\n    assert Fake().label()[\"kind\"] == \"new_kind\"\n",
+    ] {
+        assert_eq!(
+            card_label_class(test)?,
+            ExposureClass::WeaklyExposed,
+            "{test}"
+        );
+    }
     Ok(())
 }
 

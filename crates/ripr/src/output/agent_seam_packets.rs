@@ -2059,9 +2059,12 @@ fn is_blocking_static_limit(kind: &str) -> bool {
 
 /// Whether `text` names the test file `surface`, by path or, for a Python file,
 /// by the dotted module `python -m unittest` and `manage.py test` take
-/// (`tests.test_risk.RiskTests.test_high` for `tests/test_risk.py`).
+/// (`tests.test_risk.RiskTests.test_high` for `tests/test_risk.py`). A shell
+/// display spells an apostrophe in the path as `'\''`.
 fn text_names_surface(text: &str, surface: &str) -> bool {
-    if text.contains(surface) {
+    if text.contains(surface)
+        || (surface.contains('\'') && text.replace("'\\''", "'").contains(surface))
+    {
         return true;
     }
     let Some(module) = surface

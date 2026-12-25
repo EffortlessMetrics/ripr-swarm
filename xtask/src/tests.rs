@@ -31110,18 +31110,10 @@ fn network_policy_rejects_bat_and_psm1_surfaces() -> Result<(), String> {
 #[test]
 fn network_policy_untracked_never_makes_allowlist_stale_or_orphaned() -> Result<(), String> {
     with_temp_cwd("network-policy-two-tier", |root| {
-        // An allowlist row for a path that exists nowhere, plus an
-        // over-generous bound for an untracked file below its count: neither
-        // may fail the gate, because untracked files are outside the
-        // stale/orphan tier.
-        write(
-            &root.join("policy/network_allowlist.txt"),
-            concat!(
-                "src/absent.ts|fet",
-                "ch(|3|owner|reason\nsrc/loose.mjs|fet",
-                "ch(|5|owner|reason\n"
-            ),
-        );
+        // An over-generous bound for an untracked file must not fail the
+        // gate: untracked files are outside the stale/orphan tier.
+        let loose_row = concat!("src/loose.mjs|fet", "ch(|5|owner|reason\n");
+        write(&root.join("policy/network_allowlist.txt"), loose_row);
         write(
             &root.join("src/loose.mjs"),
             concat!("export const load = () => fet", "ch('/api');\n"),
@@ -31133,7 +31125,7 @@ fn network_policy_untracked_never_makes_allowlist_stale_or_orphaned() -> Result<
             return Err(format!("temporary git init failed with {init}"));
         }
         // Only the allowlist and the clean file are staged: `loose.mjs` is
-        // untracked with 1 hit under its bound of 5, `absent.ts` is absent.
+        // untracked with 1 hit under its bound of 5.
         let add = run(
             "git",
             &["add", "policy/network_allowlist.txt", "src/clean.ts"],
@@ -31145,6 +31137,32 @@ fn network_policy_untracked_never_makes_allowlist_stale_or_orphaned() -> Result<
         check_network_policy().map_err(|failure| {
             format!("untracked tier must not force stale/orphan failures, got: {failure}")
         })?;
+
+        // A row whose file is gone is orphaned, for both count policies.
+        write(
+            &root.join("policy/network_allowlist.txt"),
+            &format!(
+                "{loose_row}{}",
+                concat!("src/absent.ts|fet", "ch(|3|owner|reason\n")
+            ),
+        );
+        write(
+            &root.join("policy/process_allowlist.txt"),
+            concat!("src/absent.rs|Command", "::new|1|owner|reason\n"),
+        );
+        for (result, path) in [
+            (check_network_policy(), "src/absent.ts"),
+            (super::check_process_policy_impl(), "src/absent.rs"),
+        ] {
+            let failure = result
+                .err()
+                .ok_or_else(|| format!("the row for the deleted {path} must fail the gate"))?;
+            assert!(
+                failure.contains(path) && failure.contains("orphaned"),
+                "{failure}"
+            );
+            assert!(!failure.contains("src/loose.mjs"), "{failure}");
+        }
         Ok(())
     })
 }

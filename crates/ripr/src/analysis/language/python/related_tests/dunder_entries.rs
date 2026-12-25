@@ -37,6 +37,12 @@ pub(in crate::analysis::language::python) struct PythonClassFacts {
     /// method of the class: a copy per method made the pass quadratic in
     /// class size in memory (pandas `DataFrame`, #10914).
     pub(in crate::analysis::language::python) methods: std::sync::Arc<Vec<String>>,
+    /// For a method owner: the innermost names of the workspace classes that
+    /// define this method themselves, the owner's own class among them. A
+    /// definition that calls `super()` may run the owner, so its class is left
+    /// out. Shared by every method of the name. Empty when unknown.
+    #[serde(skip)]
+    pub(in crate::analysis::language::python) method_rivals: std::sync::Arc<Vec<String>>,
     /// Whether the class's `__enter__` is a bare `return self`.
     pub(in crate::analysis::language::python) enter_returns_self: bool,
     /// The class has no decorators, metaclass or other class keywords, a body
@@ -231,6 +237,45 @@ type SharedClassMethods = (
 /// [`SharedClassMethods`] while a class's methods are still being collected.
 type ClassMethodFacts = (Vec<String>, bool, Vec<String>, Vec<String>);
 
+fn is_method(owner: &PythonOwner) -> bool {
+    !owner.class_path.is_empty()
+        && matches!(
+            owner.owner_kind,
+            Some(OwnerKind::Method | OwnerKind::ClassMethod)
+        )
+}
+
+fn innermost_class(owner: &PythonOwner) -> &str {
+    owner
+        .class_path
+        .rsplit('.')
+        .next()
+        .unwrap_or(&owner.class_path)
+}
+
+/// Per method name, the classes that define it without a `super()` call
+/// ([`PythonClassFacts::method_rivals`]).
+fn method_rivals(owners: &[PythonOwner]) -> HashMap<String, std::sync::Arc<Vec<String>>> {
+    let mut classes: HashMap<&str, std::collections::BTreeSet<&str>> = HashMap::new();
+    for owner in owners.iter().filter(|owner| is_method(owner)) {
+        if !owner.module_callees.iter().any(|callee| callee == "super") {
+            classes
+                .entry(owner.name.as_str())
+                .or_default()
+                .insert(innermost_class(owner));
+        }
+    }
+    classes
+        .into_iter()
+        .map(|(method, classes)| {
+            (
+                method.to_string(),
+                std::sync::Arc::new(classes.into_iter().map(str::to_string).collect()),
+            )
+        })
+        .collect()
+}
+
 /// Fills [`PythonClassFacts`] on each method owner from the owners that share
 /// its file and class.
 pub(in crate::analysis::language::python) fn apply_class_facts(owners: &mut [PythonOwner]) {
@@ -290,6 +335,7 @@ pub(in crate::analysis::language::python) fn apply_class_facts(owners: &mut [Pyt
         )
         .collect();
     let reached = dunder_entries_by_method(owners);
+    let rivals = method_rivals(owners);
     for owner in owners.iter_mut() {
         if let Some((methods, enter_returns_self, factories, totals)) =
             grouped.get(&(owner.file.clone(), owner.class_path.clone()))
@@ -298,6 +344,11 @@ pub(in crate::analysis::language::python) fn apply_class_facts(owners: &mut [Pyt
             owner.class_facts.enter_returns_self = *enter_returns_self;
             owner.class_facts.instance_factories = std::sync::Arc::clone(factories);
             owner.class_facts.total_instance_factories = std::sync::Arc::clone(totals);
+        }
+        if is_method(owner)
+            && let Some(classes) = rivals.get(&owner.name)
+        {
+            owner.class_facts.method_rivals = std::sync::Arc::clone(classes);
         }
         if !owner.class_path.is_empty()
             && let Some(entries) = reached

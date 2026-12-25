@@ -2648,6 +2648,9 @@ fn a_python_module_selector_names_its_test_file() {
     ] {
         assert!(!text_names_surface(command, surface), "{command}");
     }
+    let quoted = "python -m pytest 'it'\\''s/test_risk.py::test_high'";
+    assert!(text_names_surface(quoted, "it's/test_risk.py"));
+    assert!(!text_names_surface(quoted, "its/test_risk.py"));
     assert!(!text_names_surface(
         "cargo test tests.pricing",
         "tests/pricing.rs"

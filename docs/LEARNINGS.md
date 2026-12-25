@@ -2474,11 +2474,13 @@ Two durable points:
   shipped gate requires owner-*class* identity for method owners; oppositional
   review found the same token-only disease still open on sibling vectors
   (free-function module identity, changed-sink receiver identity). The
-  changed-sink receiver-identity sibling is now closed across the relation and
-  alignment layers: a method owner credits `changed_sink_token` only on a bound receiver,
-  inline-constructed owner instance, or classmethod, and
+  changed-sink receiver-identity sibling withholds `changed_sink_token` from a
+  method owner only on positive evidence: the asserted method runs on another
+  class that defines it. Requiring a receiver bound to the owner instead dropped
+  true credit for a loop target, a `with` target, a parametrized argument, a
+  factory result and an inheriting subclass.
   `python_adversarial_same_method_other_class_strip` (corpus case
-  `py_same_method_other_class_strip_delta`) holds that path at
+  `py_same_method_other_class_strip_delta`) holds the foreign path at
   `weakly_exposed`. Free-function module identity keeps its module-import gate.
   The other token-matching sites still need the same entity audit; read the
   wider family as in-progress, not done.

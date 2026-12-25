@@ -23,8 +23,8 @@ assert proc.validate("card12345".strip()) == True
 Variant of `python_adversarial_same_method_other_class`: the asserted argument
 itself carries the changed delta token (`.strip()`), so the changed-sink-token
 branch observes the delta — but only on the foreign `PaymentProcessor`
-receiver. That branch must require bound owner-receiver identity for method
-owners, exactly like the direct branch.
+receiver. That branch must not credit an assertion whose method call runs on
+another class.
 
 The test links to the owner only because `body_calls_owner` matches the bare
 attribute call `.validate(` on *any* receiver, and the strong oracle text
@@ -48,9 +48,9 @@ oracle is treated as observing a different sink.
 The same identity rule applies to the `changed_sink_token` branch: a delta token
 (`strip`, the `token` -> `token.strip()` change) observed only inside an
 assertion on a DIFFERENT class's same-named method must not credit `exposed`
-either. A method owner credits `changed_sink_token` only when the asserting test
-binds the owner receiver (the test constructs or holds a `TokenValidator`) and
-does not assert solely on a foreign receiver. Token coincidence on another
+either. When every `.validate` the assertion rests on runs on a class that
+defines `validate` itself, the token is that class's, not the owner's. A
+receiver the reader cannot name keeps its credit. Token coincidence on another
 class's receiver is not owner identity.
 
 **This fixture must NEVER read `exposed`.** Before the identity gate it read
