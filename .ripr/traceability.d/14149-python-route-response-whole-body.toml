@@ -1,0 +1,9 @@
+# Whole-body and inline route response reads (#14149).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/app/tests/python_test_style_matrix.rs::a_whole_body_or_inline_route_response_read_credits_only_a_pinned_changed_key",
+  "crates/ripr/src/analysis/language/python/sink_alignment/route_json/tests.rs::a_dict_literal_pinning_the_old_value_of_each_changed_key_pins_it",
+  "crates/ripr/src/analysis/language/python/sink_alignment/route_json/tests.rs::a_dict_literal_that_does_not_pin_the_old_value_refuses",
+  "crates/ripr/src/analysis/language/python/sink_alignment/route_json/tests.rs::a_response_read_names_whether_it_read_one_key_or_the_whole_body",
+]
