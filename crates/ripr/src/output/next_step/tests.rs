@@ -562,3 +562,34 @@ fn reconcile_next_step_withholds_tail_without_repair_witness() {
         );
     }
 }
+
+/// #20570: a related test whose expected value ripr could not read may already
+/// cover the change, so the step sends the reader there before asking for an
+/// assertion. Without that limitation line the producer's step is unchanged.
+#[test]
+fn unread_expected_value_step_checks_the_existing_test_first() {
+    let mut finding = complete_ts_finding();
+    let plain = {
+        let mut plain = finding.clone();
+        plain
+            .evidence
+            .retain(|line| !line.starts_with("typescript_verify_command:"));
+        plain
+    };
+    assert_eq!(plain.class, ExposureClass::WeaklyExposed, "fixture subject");
+    assert_eq!(
+        Some(reconcile_next_step(&plain)),
+        plain.recommended_next_step
+    );
+
+    finding.evidence = plain.evidence.clone();
+    finding.evidence.push(
+        "typescript_limitation_sample: typescript_dynamic_assertion_unresolved at tests/discount.test.ts:7"
+            .to_string(),
+    );
+    let step = reconcile_next_step(&finding);
+    assert!(
+        step.starts_with("TypeScript preview advisory: check by hand whether the test at `tests/discount.test.ts:7` already covers this change; only if it does not, add or strengthen a focused assertion for the missing check `amount == threshold`; no actionable repair packet"),
+        "{step}"
+    );
+}
