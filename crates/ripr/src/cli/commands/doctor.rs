@@ -692,6 +692,17 @@ fn ignored_config_source(root: &Path) -> Option<&'static str> {
     has_key.then_some("package.json \"ripr\" key")
 }
 
+fn push_ignored_config_hint(lines: &mut Vec<String>, root: &Path) {
+    if let Some(source) = ignored_config_source(root) {
+        lines.push(format!(
+            "- Hint: ripr reads only {CONFIG_FILE_NAME}; {source} is ignored."
+        ));
+        lines.push(format!(
+            "- Move the settings into {CONFIG_FILE_NAME} (`ripr init` writes one)."
+        ));
+    }
+}
+
 fn check_named<'a>(
     report: &'a output::doctor::DoctorReport,
     name: &str,
@@ -903,7 +914,26 @@ fn render_doctor_human_screen(screen: DoctorHumanScreen<'_>) -> Vec<String> {
         }
         _ => false,
     };
-    if let Err(err) = config {
+    if let Some(language) = report.uncompiled_detected_language
+        && let Err(err) = config
+    {
+        // #20845: no `ripr.toml` exists, so no file is named as invalid.
+        let feature = language.required_feature();
+        lines.push(format!(
+            "! Config: this ripr binary was built without Cargo feature `{feature}`"
+        ));
+        lines.push(format!(
+            "  Fix: {}, then rerun `ripr doctor`",
+            language.unavailable_adapter_recovery()
+        ));
+        lines.push(format!(
+            "- No {CONFIG_FILE_NAME} was found; this is not an error in a config file."
+        ));
+        for error in crate::config::config_error_display_lines(err, verbose) {
+            lines.push(format!("  error: {}", display_text(&error)));
+        }
+        push_ignored_config_hint(&mut lines, root);
+    } else if let Err(err) = config {
         let path = display_path(&root.join(CONFIG_FILE_NAME));
         lines.push(format!("! Config: invalid {CONFIG_FILE_NAME}"));
         lines.push(format!(
@@ -1039,14 +1069,7 @@ fn render_doctor_human_screen(screen: DoctorHumanScreen<'_>) -> Vec<String> {
                 }
                 None => {
                     workspace.push("Config: not found; using built-in defaults".to_string());
-                    if let Some(source) = ignored_config_source(root) {
-                        lines.push(format!(
-                            "- Hint: ripr reads only {CONFIG_FILE_NAME}; {source} is ignored."
-                        ));
-                        lines.push(format!(
-                            "- Move the settings into {CONFIG_FILE_NAME} (`ripr init` writes one)."
-                        ));
-                    }
+                    push_ignored_config_hint(&mut lines, root);
                 }
             }
         } else {
@@ -1576,6 +1599,7 @@ fn doctor_start_here_lines(
         | output::doctor::DoctorFirstCommand::OutsideGit
         | output::doctor::DoctorFirstCommand::BareRepository
         | output::doctor::DoctorFirstCommand::InvalidConfig
+        | output::doctor::DoctorFirstCommand::LanguageNotInBuild(_)
         | output::doctor::DoctorFirstCommand::DamagedRefs
         | output::doctor::DoctorFirstCommand::FailedPrerequisites
         | output::doctor::DoctorFirstCommand::NoAnalyzableSource => {}

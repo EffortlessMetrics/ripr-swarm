@@ -4,7 +4,8 @@
 //! an ancestor is repository policy written for the repository's full build: a
 //! reduced build analyzes Rust as it would with no config, and the run keeps
 //! the preview-language files named in a limitation and the run incomplete
-//! instead of refusing.
+//! instead of refusing. With no file at all, `ripr doctor` names the missing
+//! feature instead of calling an absent `ripr.toml` invalid (#20845).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -54,7 +55,7 @@ impl Repo {
     /// point does not load `ripr.toml`, and config discovery is the subject.
     fn check(&self, root: &Path) -> Result<serde_json::Value, String> {
         let diff = self.0.join("member/diff.patch");
-        let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
+        let output = ripr()
             .arg("check")
             .arg("--root")
             .arg(root)
@@ -68,6 +69,23 @@ impl Repo {
         }
         serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())
     }
+}
+
+/// The one spawn of the built binary that every test here goes through.
+fn ripr() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_ripr"))
+}
+
+/// `ripr doctor` stdout at `root`, human or `--json`. A failing doctor exits
+/// non-zero and still prints its report, so the status is not checked.
+fn doctor(root: &Path, extra: &[&str]) -> Result<String, String> {
+    let output = ripr()
+        .args(["doctor", "--root"])
+        .arg(root)
+        .args(extra)
+        .output()
+        .map_err(|error| format!("run ripr doctor: {error}"))?;
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 impl Drop for Repo {
@@ -234,5 +252,74 @@ fn list_less_policy_names_detected_python_the_build_cannot_read() -> Result<(), 
             "{error}"
         );
     }
+    Ok(())
+}
+
+/// Removes the fixture's `ripr.toml` and marks the member as a Python project,
+/// next to its Rust crate.
+fn mixed_member_without_config(repo: &Repo) -> Result<PathBuf, String> {
+    std::fs::remove_file(repo.0.join("ripr.toml")).map_err(|error| error.to_string())?;
+    let member = repo.0.join("member");
+    std::fs::write(
+        member.join("pyproject.toml"),
+        "[project]\nname = \"member\"\n[tool.ripr]\nmode = \"fast\"\n",
+    )
+    .map_err(|error| error.to_string())?;
+    Ok(member)
+}
+
+#[cfg(not(feature = "lang-python"))]
+#[test]
+fn doctor_without_a_config_names_the_missing_feature_not_an_invalid_file() -> Result<(), String> {
+    let repo = Repo::new()?;
+    let member = mixed_member_without_config(&repo)?;
+    let human = doctor(&member, &[])?;
+    assert!(
+        human.contains("! Config: this ripr binary was built without Cargo feature `lang-python`"),
+        "{human}"
+    );
+    for wrong in [
+        "invalid ripr.toml",
+        "Config path:",
+        "correct `ripr.toml`",
+        "ripr.toml could not be read",
+    ] {
+        assert!(!human.contains(wrong), "{wrong}: {human}");
+    }
+    assert!(
+        human.contains(
+            "Recommended first command: use a ripr binary built with Cargo feature `lang-python`"
+        ),
+        "{human}"
+    );
+    assert!(
+        human.contains("pyproject.toml [tool.ripr] is ignored"),
+        "{human}"
+    );
+
+    let json: serde_json::Value =
+        serde_json::from_str(&doctor(&member, &["--json"])?).map_err(|error| error.to_string())?;
+    let route = json["canonical_next_action"]["stop"]["recovery_route"]
+        .as_str()
+        .ok_or("recovery route")?;
+    assert!(route.contains("`lang-python`"), "{route}");
+    assert!(!route.contains("ripr.toml"), "{route}");
+    Ok(())
+}
+
+/// The alternate: a `ripr.toml` that does not parse is still the file's fault,
+/// in every build.
+#[test]
+fn doctor_with_a_malformed_config_still_calls_the_file_invalid() -> Result<(), String> {
+    let repo = Repo::new()?;
+    let member = mixed_member_without_config(&repo)?;
+    std::fs::write(member.join("ripr.toml"), "not = [toml\n").map_err(|error| error.to_string())?;
+    let human = doctor(&member, &[])?;
+    assert!(human.contains("! Config: invalid ripr.toml"), "{human}");
+    assert!(
+        human.contains("Recommended first command: correct `ripr.toml` so it loads"),
+        "{human}"
+    );
+    assert!(!human.contains("built without Cargo feature"), "{human}");
     Ok(())
 }

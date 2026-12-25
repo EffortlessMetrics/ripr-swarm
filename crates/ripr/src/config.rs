@@ -472,7 +472,7 @@ fn load_for_root_with_keys(
     keys: deprecation::Registry,
 ) -> Result<RiprConfig, ConfigLoadFailure> {
     let Some(path) = discover_config_path(root) else {
-        return default_config_for_root(root).map_err(ConfigLoadFailure::Read);
+        return default_config_for_root(root);
     };
     // #14310: decided before the selected file is opened.
     if let Some((entry, _)) = discover_config_entry(root)
@@ -502,8 +502,7 @@ fn load_for_root_with_keys(
     // `source_path` consumers compare filesystem identity, not the display
     // spelling (#7652).
     if !config.languages_enabled_explicit {
-        add_detected_preview_languages(&mut config, root, UnavailablePython::Skip)
-            .map_err(ConfigLoadFailure::Read)?;
+        add_detected_preview_languages(&mut config, root, UnavailablePython::Skip)?;
     }
     config.source_path = Some(path.clone());
     config.source_text = Some(text);
@@ -534,6 +533,12 @@ fn load_for_root_with_keys(
 /// Why [`load_for_root_failure`] refused a configuration.
 pub(crate) enum ConfigLoadFailure {
     Read(String),
+    /// Project detection found a language this binary was built without and
+    /// there is no `ripr.toml`, so no configuration file is at fault (#20845).
+    DetectedLanguageUnavailable {
+        language: LanguageId,
+        message: String,
+    },
     Parse {
         path: PathBuf,
         diagnostic: Box<ConfigDiagnostic>,
@@ -543,7 +548,9 @@ pub(crate) enum ConfigLoadFailure {
 impl ConfigLoadFailure {
     pub(crate) fn human_display(&self, _root: &Path, windows: bool) -> String {
         match self {
-            Self::Read(message) => message.clone(),
+            Self::Read(message) | Self::DetectedLanguageUnavailable { message, .. } => {
+                message.clone()
+            }
             Self::Parse { path, diagnostic } => {
                 let path_display = config_load_error_path_for_host(path, windows);
                 format!(
@@ -556,14 +563,16 @@ impl ConfigLoadFailure {
 
     pub(crate) fn semantic_validation(&self) -> Option<ConfigValidationMachine> {
         match self {
-            Self::Read(_) => None,
+            Self::Read(_) | Self::DetectedLanguageUnavailable { .. } => None,
             Self::Parse { diagnostic, .. } => diagnostic.machine_validation(),
         }
     }
 
     pub(crate) fn human_summary_for_machine(&self) -> String {
         match self {
-            Self::Read(message) => config_error_summary(message),
+            Self::Read(message) | Self::DetectedLanguageUnavailable { message, .. } => {
+                config_error_summary(message)
+            }
             Self::Parse { path, diagnostic } => {
                 let path_display = config_load_error_path_for_host(path, cfg!(windows));
                 config_error_summary(&diagnostic.human_first_line(&path_display))
@@ -687,7 +696,7 @@ fn same_config_file(left: &Path, right: &Path) -> bool {
     }
 }
 
-fn default_config_for_root(root: &Path) -> Result<RiprConfig, String> {
+fn default_config_for_root(root: &Path) -> Result<RiprConfig, ConfigLoadFailure> {
     let mut config = RiprConfig::default();
     add_detected_preview_languages(&mut config, root, UnavailablePython::Refuse)?;
     Ok(config)
@@ -715,7 +724,7 @@ fn add_detected_preview_languages(
     config: &mut RiprConfig,
     root: &Path,
     unavailable_python: UnavailablePython,
-) -> Result<(), String> {
+) -> Result<(), ConfigLoadFailure> {
     if detect_python_project(root) {
         if LanguageId::Python.is_available() {
             if !config.languages.enabled.contains(&LanguageId::Python) {
@@ -733,10 +742,11 @@ fn add_detected_preview_languages(
                     .push(LanguageId::Python);
             }
         } else {
-            return Err(
-                "Python project markers were detected, but this ripr binary was built without Cargo feature `lang-python`; use a Python-enabled ripr binary or set `[languages] enabled = [\"rust\"]` in `ripr.toml` to keep Python preview disabled"
+            return Err(ConfigLoadFailure::DetectedLanguageUnavailable {
+                language: LanguageId::Python,
+                message: "Python project markers were detected, but this ripr binary was built without Cargo feature `lang-python`; use a Python-enabled ripr binary or set `[languages] enabled = [\"rust\"]` in `ripr.toml` to keep Python preview disabled"
                     .to_string(),
-            );
+            });
         }
     }
     // Unlike Python, a binary built without `lang-typescript` stays silent:
