@@ -1,0 +1,7 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_error_path_advice.rs::a_changed_rejection_with_no_error_assertion_asks_for_one",
+  "crates/ripr/tests/typescript_error_path_advice.rs::a_related_error_assertion_is_checked_before_another_test_is_asked_for",
+]
+code = ["crates/ripr/src/analysis/language/typescript/oracle/throws_advice.rs::error_path_recommendation"]

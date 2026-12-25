@@ -13921,6 +13921,13 @@ fn classify_resolved_owner_once(
                 crate::domain::STRONG_CHECK_UNTIED_NEXT_STEP.to_string()
             }
         }
+        // `toBe` / `toEqual` check a returned value, and a changed `throw` or
+        // rejection returns none (#21212).
+        _ if matches!(family, ProbeFamily::ErrorPath) => {
+            super::oracle::throws_advice::error_path_recommendation(
+                matches!(strongest_kind, OracleKind::BroadError).then_some(error_advice_form),
+            )
+        }
         _ => {
             "TypeScript preview advisory: add a test that exercises the changed behavior with an exact-value assertion (`toBe` / `toEqual` / `toStrictEqual`); no actionable repair packet is emitted until the target shape is explicit.".to_string()
         }
