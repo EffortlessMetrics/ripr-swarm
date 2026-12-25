@@ -3372,12 +3372,21 @@ The condition's truthiness is read from a literal argument (a non-empty string,
 a non-zero number or `true`); a condition, argument, return position behind a
 guard, or enclosing expression the evaluator cannot decide is no witness, so
 the rule fails closed. It only withdraws credit; it never adds any. The
-missing evidence names the removed arm only when the change is shown to be that
-one line: the file's whole diff is the one replacement, or the owner holds one
-aligned replacement and every other edit in the file is an aligned replacement
-outside it. Otherwise the arm may have moved to another changed line (a guard
+missing evidence names the input that selected the removed arm only when the
+owner's change is shown to be that one line: the file's whole diff is the one
+replacement, or the owner holds one aligned replacement and every other edit in
+the file is an aligned replacement outside it. It speaks about the changed line
+only and does not say the arm is gone from the program: the arm may live on in
+a changed callee, a sibling method or another file, or an earlier guard or a
+default may already handle that input, and it says that the asked-for case is
+then no use. Otherwise the arm may have moved to another changed line (a guard
 above the `return`), so the line keeps its withheld credit and says that other
-lines changed, without naming a removed arm or an input (#20257).
+lines changed, without naming a removed arm or an input. In both cases no
+missing discriminator is named, so no repair packet is offered: the only call
+ripr could borrow for its target shape is one the related test already makes,
+and it is not shown to tell the versions apart. The next step asks for an input
+on which the versions differ and says the edit may be behavior-preserving when
+there is none (#20257).
 
 ### Static limits
 
@@ -5993,7 +6002,9 @@ keys); do not take the next number.
   that keeps `exposed`, the true-arm collapse, a guarded return and a
   conditional inside a larger expression (both withheld), a changed false
   arm only, and arms that differ only by whitespace inside a string, a nested
-  template or a regex literal (still a collapse, withheld when not entered). Fixtures `typescript_vitest_collapsed_ternary_unentered` and
+  template or a regex literal (still a collapse, withheld when not entered),
+  and, for #20257, an arm that moved into a guard or a changed callee and the
+  absence of a repair packet. Fixtures `typescript_vitest_collapsed_ternary_unentered` and
   `typescript_vitest_collapsed_ternary_entered_control` pin the production
   `check` output and are RIPR-SPEC-0108 honesty-corpus cases.
 

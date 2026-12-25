@@ -36,12 +36,12 @@ Language
 Preview actionability
   authority: preview_advisory_only
   gap state: unknown
-  category: incomplete_repair_packet
+  category: missing_target_shape
   repair packet ready: false
-  why not actionable: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract
-  repair route: project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available
-  missing fields: canonical_gap_id, repair_kind, target_test_shape, related_test_or_observer, verify_command, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs
-  evidence needed: canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints
+  why not actionable: TypeScript preview found related test evidence but cannot name a safe target check or observer shape
+  repair route: add probe-specific discriminator extraction for this expression before repair packet projection
+  missing fields: repair_kind, target_test_shape, verify_command, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs
+  evidence needed: safe probe discriminator, repair kind, target shape, verify command, receipt command, and edit boundaries
   raw evidence: src/join.ts:2 (typescript_preview_probe) source=probe:src_join.ts:typescript_preview:87e56ed3 owner=joinProto
 
 Static exposure
@@ -53,13 +53,12 @@ Evidence
   - infection unknown: TypeScript preview adapter does not yet model infection
   - propagation unknown: TypeScript preview adapter does not yet model propagation
   - observation yes: Strongest extracted oracle kind: `exact_value` (rank 5)
-  - discriminator weak: TypeScript preview adapter: a change-specific rule withdrew the discrimination credit of the related `exact_value` oracle: The change to `joinProto` collapses the conditional `proto ? .. : ..` to its false-branch arm, and no related test is shown to pass an input on which `proto` is truthy; an exact assertion on any other input never enters the removed arm `proto + input` and passes on both versions. Add a case whose input makes `proto` truthy. The credit is only read from owner calls with literal arguments on a returned expression the literal evaluator folds (literals, parameters, arithmetic, comparisons, conditionals, boolean operators and a few `Math` helpers), so other cases are not credited
+  - discriminator weak: TypeScript preview adapter: a change-specific rule withdrew the discrimination credit of the related `exact_value` oracle: On its changed line, `joinProto` collapses the conditional `proto ? .. : ..` to its false-branch arm and drops `proto + input`. No related test is shown to pass an input on which `proto` is truthy and the two arms give different results. If no test does, add such a case and assert its exact result, unless other code (an earlier guard, a default, or another change in this diff) makes the old and the new code return the same value for it. ripr credits such a case only when the conditional was the whole returned expression, it reads the return as running on every call, and it can evaluate the condition and both arms on literal arguments, so this line can stay listed after the case is there
   - local flow reaches returned value: return input; (line 2)
   - related test tests/join.test.ts:4 join uses strong exact value oracle: expect(...).toBe(...)
 
 Weakness
-  - The change to `joinProto` collapses the conditional `proto ? .. : ..` to its false-branch arm, and no related test is shown to pass an input on which `proto` is truthy; an exact assertion on any other input never enters the removed arm `proto + input` and passes on both versions. Add a case whose input makes `proto` truthy. The credit is only read from owner calls with literal arguments on a returned expression the literal evaluator folds (literals, parameters, arithmetic, comparisons, conditionals, boolean operators and a few `Math` helpers), so other cases are not credited
-  - missing discriminator return value == input: changed TypeScript returned-value at line 2 lacks a concrete preview discriminator
+  - On its changed line, `joinProto` collapses the conditional `proto ? .. : ..` to its false-branch arm and drops `proto + input`. No related test is shown to pass an input on which `proto` is truthy and the two arms give different results. If no test does, add such a case and assert its exact result, unless other code (an earlier guard, a default, or another change in this diff) makes the old and the new code return the same value for it. ripr credits such a case only when the conditional was the whole returned expression, it reads the return as running on every call, and it can evaluate the condition and both arms on literal arguments, so this line can stay listed after the case is there
 
 TypeScript preview card (advisory)
   card version: typescript_preview_card.v1
@@ -69,11 +68,10 @@ TypeScript preview card (advisory)
   changed behavior: return_value changed at src/join.ts:2: `return input;`
   related test: tests/join.test.ts:4 join
   oracle: exact_value (strong)
-  missing discriminator: return value == input
-  suggested assertion shape: Exact-value evidence is present; verify it targets the changed discriminator.
+  suggested assertion shape: Look for an input on which the old and the new code return different results. If there is one, make sure a test passes it and asserts the exact result. If there is none, the edit may be behavior-preserving. No repair packet is emitted, because the related test's own call is not shown to be such an input.
   repair packet ready: false
-  why not actionable: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract
-  repair route: project canonical TypeScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available
+  why not actionable: TypeScript preview found related test evidence but cannot name a safe target check or observer shape
+  repair route: add probe-specific discriminator extraction for this expression before repair packet projection
   limits:
     - Syntax-first TypeScript/JavaScript preview evidence only.
     - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
@@ -81,11 +79,11 @@ TypeScript preview card (advisory)
 
 TypeScript repair packet (advisory)
   status: not actionable
-  limitation: TypeScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract
-  next capability needed: canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints
+  limitation: TypeScript preview found related test evidence but cannot name a safe target check or observer shape
+  next capability needed: safe probe discriminator, repair kind, target shape, verify command, receipt command, and edit boundaries
 
 Next step
-  TypeScript preview advisory: add or strengthen a focused assertion for the missing check `return value == input`; no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available
+  Look for an input on which the old and the new code return different results. If there is one, make sure a test passes it and asserts the exact result. If there is none, the edit may be behavior-preserving. No repair packet is emitted, because the related test's own call is not shown to be such an input
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/typescript_vitest_collapsed_ternary_unentered/input --diff <cwd>/fixtures/typescript_vitest_collapsed_ternary_unentered/diff.patch --mode fast probe:src_join.ts:typescript_preview:87e56ed3

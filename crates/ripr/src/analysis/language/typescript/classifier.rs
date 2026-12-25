@@ -14647,7 +14647,7 @@ fn ts_apply_post_ladder_rules(
         verdict.discriminate_state = StageState::Weak;
         // #20257: only a change confined to this one line (in the file, or
         // in the owner while every other edit is an aligned replacement
-        // outside it) shows the arm is gone.
+        // outside it) may name the input that selected the dropped arm.
         verdict.missing = vec![if context.single_line_replacement
             || context.single_owner_replacement
         {
@@ -14655,6 +14655,11 @@ fn ts_apply_post_ladder_rules(
         } else {
             collapsed.limitation_among_other_changes(&context.owner.name)
         }];
+        // #20257: the tested input gives the same value on both versions as
+        // far as ripr can tell, so a target shape built from its call would
+        // repeat a test the user already has.
+        verdict.input_not_shown = true;
+        verdict.next_step = Some(crate::domain::COLLAPSED_CONDITIONAL_NEXT_STEP.to_string());
         return;
     }
     let Some(term) = context

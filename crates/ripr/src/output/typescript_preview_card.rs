@@ -328,9 +328,14 @@ fn suggested_assertion_shape(
         return format!("{reason} Add a test input that exercises the changed behavior.");
     }
 
-    if finding.recommended_next_step.as_deref() == Some(crate::domain::TERNARY_COMPARISON_NEXT_STEP)
+    if let Some(step) = finding.recommended_next_step.as_deref()
+        && [
+            crate::domain::TERNARY_COMPARISON_NEXT_STEP,
+            crate::domain::COLLAPSED_CONDITIONAL_NEXT_STEP,
+        ]
+        .contains(&step)
     {
-        return crate::domain::TERNARY_COMPARISON_NEXT_STEP.to_string();
+        return step.to_string();
     }
 
     // A strong snapshot or exact-value check already exists, so asking for
