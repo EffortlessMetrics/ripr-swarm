@@ -603,10 +603,11 @@ fn full_explain_render(finding: &Finding) -> String {
 /// each related test's assertion (Evidence row + `checked:` re-list) and
 /// repeated the observation hedge once per mention. The needed-subset
 /// contract: every fact appears exactly once — assertions live in the
-/// Evidence rows, the verdict block references them, and the hedge is
-/// stated once per test.
+/// Evidence rows, the verdict block references them, and a hedge that
+/// neighbouring tests share is stated once, with each later row pointing at it
+/// (#20589).
 #[test]
-fn explain_states_each_assertion_and_hedge_once_per_test() {
+fn explain_states_each_assertion_and_shared_hedge_once() {
     const HEDGE: &str = "ripr could not confirm that this assertion observes the changed behavior";
     let mut finding = sample_perl_finding();
     finding.related_tests = vec![
@@ -630,8 +631,15 @@ fn explain_states_each_assertion_and_hedge_once_per_test() {
 
     assert_eq!(
         rendered.matches(HEDGE).count(),
-        2,
-        "the observation hedge must be stated once per test, not per assertion mention: {rendered}"
+        1,
+        "a hedge two neighbouring tests share must be stated once: {rendered}"
+    );
+    assert_eq!(
+        rendered
+            .matches("unconfirmed: same reason as above")
+            .count(),
+        1,
+        "the second test must keep its own label: {rendered}"
     );
     assert_eq!(
         rendered
@@ -682,12 +690,20 @@ fn explain_keeps_the_full_verdict_for_rows_outside_the_evidence_window() {
 
     let rendered = full_explain_render(&finding);
 
-    // Exactly one hedge mention per test: five in Evidence rows, and the
-    // sixth only in its verdict line (no Evidence row carries it).
+    // The Evidence rows state the shared hedge once and point at it four
+    // times; the sixth test has no Evidence row, so its verdict line carries
+    // the sentence itself.
     assert_eq!(
         rendered.matches(HEDGE).count(),
-        6,
-        "one hedge mention per examined test: {rendered}"
+        2,
+        "one hedge in Evidence, one for the test outside it: {rendered}"
+    );
+    assert_eq!(
+        rendered
+            .matches("unconfirmed: same reason as above")
+            .count(),
+        4,
+        "{rendered}"
     );
     assert_eq!(
         rendered
@@ -746,4 +762,44 @@ fn evidence_states_a_repeated_miss_reason_once_per_test() {
         1,
         "each assertion still renders exactly once: {rendered}"
     );
+}
+
+/// #20589: tests the Evidence rows cover are counted by verdict, and a test
+/// past that window is still named with its own reason and assertion.
+#[test]
+fn covered_tests_are_counted_and_later_tests_are_named() {
+    let mut finding = sample_perl_finding();
+    finding.related_tests = (0..6)
+        .map(|index| {
+            row_for(
+                &format!("case_{index}"),
+                10 + index,
+                &format!("assert_eq!(parse({index}), 1)"),
+                OracleStrength::Strong,
+                if index == 1 {
+                    RelatedTestMiss::ObservationUnconfirmed
+                } else {
+                    RelatedTestMiss::NoCallPath
+                },
+            )
+        })
+        .collect();
+
+    let text = render_verdict_explanation(&finding, None);
+
+    assert!(
+        text.contains("  - 4 tests listed under Evidence above: misses\n"),
+        "{text}"
+    );
+    // A verdict only one test has keeps its name.
+    assert!(
+        text.contains("  - tests/parse.rs:11 case_1: unconfirmed (see Evidence above)\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("  - tests/parse.rs:15 case_5: misses: no established call path")
+            && text.contains("      checked: assert_eq!(parse(5), 1)\n"),
+        "{text}"
+    );
+    assert!(!text.contains("case_0"), "{text}");
 }
