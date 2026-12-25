@@ -1,0 +1,9 @@
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/untaken_field_default.rs::a_test_that_sets_the_field_does_not_observe_the_default",
+  "crates/ripr/tests/untaken_field_default.rs::a_test_that_expects_either_default_keeps_its_credit",
+]
+code = [
+  "crates/ripr/src/analysis/classify/reveal/untaken_default.rs",
+]
