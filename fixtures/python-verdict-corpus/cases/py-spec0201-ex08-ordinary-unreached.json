@@ -32,7 +32,7 @@
       "limited"
     ]
   },
-  "reasoning": "The test exercises the cache and never calls `plain_helper`. RIPR-SPEC-0201 example 8 keeps reach at no with zero related tests and no named limit for an ordinary untested owner.",
+  "reasoning": "The test exercises the cache and never calls `plain_helper`. RIPR-SPEC-0201 example 8 keeps reach at no with zero related tests and no named limit for an ordinary owner that no test calls.",
   "labeling_observation": {
     "ripr_commit": "8f379ea2af5a",
     "full_checkout_verdict": "limited",
