@@ -64,8 +64,10 @@ the job of the evidence-specific producers.
 ## Acceptance Examples
 
 - A finding limited by `mocked_module` renders, under `Static limitation`,
-  `Next: Add a test that runs the real implementation, with no mock replacing
-  the changed module, and assert on its result.`
+  `Next: Assert the exact result that the mocked data should give, or, if the
+  mock replaces the changed code itself, add a test that runs the real code.`
+  The limit covers a mock of a module the changed code only calls, so the step
+  does not claim that the changed code is mocked (#21410).
 - A finding with stop reason `helper_identity_unresolved` renders a `Next:`
   line telling the reader to disambiguate the same-named functions.
 
