@@ -124,7 +124,9 @@ fn every_module_sees_own_type(source: &str, ty: &str) -> bool {
             .descendants()
             .filter_map(ast::Module::cast)
             .filter_map(|module| module.item_list())
-            .filter(|items| contains_as_whole_word(&items.syntax().text().to_string(), ty))
+            .filter(|items| {
+                super::super::contains_as_whole_word(&items.syntax().text().to_string(), ty)
+            })
             .all(|items| {
                 items.items().any(|item| match item {
                     ast::Item::Use(import) => import.use_tree().is_some_and(|tree| {
