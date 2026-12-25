@@ -2362,6 +2362,14 @@ pub(super) fn reached_through_caller_limit(
     helper_callers: &[HelperOwnerCallCandidate<'_>],
 ) -> Option<PythonStaticLimit> {
     let shown = named_callers(helper_callers)?;
+    // A route handler or another module's caller alone keeps its own finding.
+    let some_caller_test_runs = related_candidates.iter().any(|candidate| {
+        candidate.relation == PythonRelationKind::HelperOwnerCall
+            && super::test_activation::never_runs(candidate.test).is_none()
+    });
+    if !some_caller_test_runs {
+        return None;
+    }
     let running = helper_callers
         .iter()
         .find(|helper| super::test_activation::never_runs(helper.candidate.test).is_none())?;
