@@ -61,6 +61,41 @@ fn a_refusal_shortens_only_when_its_reason_stands_above_it() {
     assert_eq!(compact(&refusal("reason B")), refusal("reason B"));
 }
 
+/// The gate masks the cited test location in the refusal line only.
+#[test]
+fn a_masked_test_location_still_reads_as_the_same_reason() {
+    let action = "  Safe next action: ripr cannot tell whether the test at `t.test.js:<line>` covers this change: not a literal; check by hand, then rerun `ripr check`. No repair is started for this finding: `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it";
+    let with = |tail: &str| {
+        format!(
+            "{action}\n  no repair start offered: ripr has no complete repair packet for this JavaScript finding (ripr cannot tell whether the test at `<location>` covers this change: {tail}); add or strengthen the test by hand"
+        )
+    };
+    assert!(compact(&with("not a literal")).ends_with("above for why and what to do"));
+    assert_eq!(
+        compact(&with("another cause")),
+        with("another cause"),
+        "a different cause keeps its own sentence"
+    );
+}
+
+/// The Python refusal in either wording, and the refusal that restated its
+/// two readings.
+#[test]
+fn python_and_two_reading_refusals_shorten() {
+    let python = format!(
+        "{ACTION}\n  no repair start offered: the spot list behind `ripr repair` and `ripr agent repair --phase before` covers Rust files only, so this Python finding in `src/a.py` has no spot to start a repair from"
+    );
+    assert!(compact(&python).ends_with("above for why and what to do"));
+    let alone = python.replace(ACTION, "  Safe next action: write the test");
+    assert_eq!(compact(&alone), alone);
+
+    let old = "  no repair start offered: `ripr check` reads a gap or limit for this change, but `ripr repair` judges the surrounding code as a whole and finds its tests already notice changes there (exposed), so it has no gap to start from. The two read different evidence (your changed lines versus the surrounding code as a whole) and ripr does not start a repair on conflicting evidence; follow the Next step above";
+    assert_eq!(
+        compact(old),
+        "  no repair start offered: `ripr check` reads a gap or limit for this change, but `ripr repair` judges the surrounding code as a whole and finds its tests already notice changes there (exposed), so it has no gap to start from; follow the Next step above"
+    );
+}
+
 /// A changed number, a changed bucket or an unlisted shape is never hidden.
 #[test]
 fn drift_in_a_rewritten_line_survives() {

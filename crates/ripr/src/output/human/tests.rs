@@ -2865,7 +2865,7 @@ fn summary_names_base_side_findings_and_hidden_total_matches_bullets() {
     );
     assert_eq!(with_base.matches("(weak, base-side)").count(), 2);
     assert!(
-        with_base.contains("src/lower.rs:1 (weak); kind"),
+        with_base.contains("src/selected.rs:1 (weak); kind"),
         "{with_base}"
     );
 
@@ -2968,7 +2968,11 @@ fn hidden_block_list_discloses_remainder_beyond_its_window() -> Result<(), &'sta
         .ok_or("missing hidden remainder")?;
     let footer = &rendered[start..];
     assert_eq!(footer.matches("--format json").count(), 1, "{footer}");
-    assert!(footer.len() <= 190, "hidden recovery footer grew: {footer}");
+    let remainder = footer.lines().next().unwrap_or_default();
+    assert!(
+        remainder.len() <= 125,
+        "hidden remainder line grew: {remainder}"
+    );
     assert!(
         rendered.lines().count() < 150,
         "the default surface stays bounded with many findings"

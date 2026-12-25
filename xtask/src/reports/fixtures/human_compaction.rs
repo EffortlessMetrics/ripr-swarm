@@ -12,7 +12,8 @@
 //!   behavior was checked or it exceeds the behavior count.
 //! - `  Full evidence:` + `  Machine data:` become one `More:` line.
 //! - A refusal line whose reason the `Safe next action` line already gives
-//!   becomes the short pointer.
+//!   becomes the short pointer, and the refusal that names two readings loses
+//!   the sentence that said them again.
 //! - A `Hidden:` row no longer says `, lower-priority candidate`.
 //!
 //! Every rewritten number is checked against the numbers on the same line, so
@@ -28,6 +29,14 @@ const MORE_VIEWS: &str =
     "More: rerun with --format human-full (full evidence) or --format json (machine data)";
 const SHORT_REFUSAL: &str =
     "  no repair start offered: see the Safe next action above for why and what to do";
+/// The openings of the Python refusal that carries no reason of its own: the
+/// current one and the one from before #17605.
+const PYTHON_REFUSALS: [&str; 2] = [
+    "ripr has no startable repair packet for this Python finding yet",
+    "the spot list behind `ripr repair` and `ripr agent repair --phase before` covers Rust files only, so this Python finding in ",
+];
+const CONFLICT_RESTATED: &str = "(exposed), so it has no gap to start from. The two read different evidence (your changed lines versus the surrounding code as a whole) and ripr does not start a repair on conflicting evidence; follow the Next step above";
+const CONFLICT_ONCE: &str = "(exposed), so it has no gap to start from; follow the Next step above";
 const LOWER_PRIORITY: &str = ", lower-priority candidate)";
 
 /// `expected` in the compact wording. A golden that already has it comes back
@@ -129,22 +138,45 @@ fn compact_counts(line: &str) -> Option<String> {
 }
 
 fn compact_refusal(line: &str, action: Option<&str>) -> Option<String> {
-    let action = action.filter(|text| text.contains("`ripr first-pr` will not route it"))?;
     let refusal = line.strip_prefix("  no repair start offered: ")?;
-    let explained =
-        if refusal.starts_with("ripr has no startable repair packet for this Python finding yet") {
-            true
-        } else {
-            let (_, rest) = refusal
-                .strip_prefix("ripr has no complete repair packet for this ")?
-                .split_once(" finding (")?;
-            let (reason, _) = rest.rsplit_once("); ")?;
-            match reason.strip_prefix("analysis limit: ") {
-                Some(limit) => action.contains(&format!("an analysis limit ({limit})")),
-                None => action.contains(reason),
-            }
-        };
+    // The refusal that names two readings no longer says the first one again.
+    if refusal.contains(CONFLICT_RESTATED) {
+        return Some(line.replacen(CONFLICT_RESTATED, CONFLICT_ONCE, 1));
+    }
+    let action = action.filter(|text| text.contains("`ripr first-pr` will not route it"))?;
+    let explained = if PYTHON_REFUSALS
+        .iter()
+        .any(|opening| refusal.starts_with(opening))
+    {
+        true
+    } else {
+        let (_, rest) = refusal
+            .strip_prefix("ripr has no complete repair packet for this ")?
+            .split_once(" finding (")?;
+        let (reason, _) = rest.rsplit_once("); ")?;
+        match reason.strip_prefix("analysis limit: ") {
+            Some(limit) => action.contains(&format!("an analysis limit ({limit})")),
+            None => action_gives_reason(action, reason),
+        }
+    };
     explained.then(|| SHORT_REFUSAL.to_string())
+}
+
+/// Whether the action line gives `reason`. The goldens gate masks the test
+/// location in the refusal line only (`<location>`), so the words on both
+/// sides of the mask have to stand in the action line, around one code span.
+fn action_gives_reason(action: &str, reason: &str) -> bool {
+    let Some((before, after)) = reason.split_once("<location>") else {
+        return action.contains(reason);
+    };
+    action
+        .split_once(before)
+        .and_then(|(_, rest)| rest.split_once('`'))
+        .is_some_and(|(_, rest)| {
+            after
+                .strip_prefix('`')
+                .is_some_and(|tail| rest.starts_with(tail))
+        })
 }
 
 fn compact_hidden_row(line: &str) -> Option<String> {

@@ -214,3 +214,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — manual_let_else_pairing (20)
+
+Reason:
+RIPR-SPEC-0122: the default screen lists removed lines once and puts the remainder under its rows (#20589)
+
+Command:
+`cargo xtask goldens bless manual_let_else_pairing --reason "..."`
+
+Updated:
+- `expected/human.txt`

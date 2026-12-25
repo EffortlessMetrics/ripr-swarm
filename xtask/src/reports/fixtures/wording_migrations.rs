@@ -104,12 +104,6 @@ pub(super) const WORDING_MIGRATIONS: &[WordingMigration] = &[
         old: "no repair start offered: ripr has no complete repair packet for this JavaScript finding (no trusted related test or observer is available for a bounded TypeScript repair route); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`",
         new: "no repair start offered: ripr has no complete repair packet for this JavaScript finding (no trusted related test or observer is available for a bounded TypeScript repair route); inspect existing test calls as the Next step above says; add a test only if none observes this change, then rerun `ripr check`",
     },
-    // #20589: the refusal drops the sentence that said its first one again.
-    WordingMigration {
-        issue: 20589,
-        old: "(exposed), so it has no gap to start from. The two read different evidence (your changed lines versus the surrounding code as a whole) and ripr does not start a repair on conflicting evidence; follow the Next step above",
-        new: "(exposed), so it has no gap to start from; follow the Next step above",
-    },
 ];
 
 /// One approved wording change whose old line holds a path. The expected

@@ -316,7 +316,7 @@ fn identical_hidden_rows_collapse_with_a_repeat_count() {
         .map(|index| {
             let mut finding = sample_finding();
             finding.id = format!("finding-{index}");
-            finding.source_currentness = SourceCurrentness::BaseDeleted;
+            finding.source_currentness = SourceCurrentness::UnresolvedSubject;
             finding
         })
         .collect();
@@ -342,7 +342,7 @@ fn distinct_or_non_consecutive_hidden_rows_stay_separate() {
             finding.id = format!("finding-{index}");
             finding.probe.location =
                 SourceLocation::new(PathBuf::from(format!("src/f{file}.rs")), 7, 1);
-            finding.source_currentness = SourceCurrentness::BaseDeleted;
+            finding.source_currentness = SourceCurrentness::UnresolvedSubject;
             finding
         })
         .collect();
@@ -366,7 +366,7 @@ fn hidden_rows_state_a_long_shared_reason_once() {
             finding.id = format!("finding-{index}");
             finding.probe.location =
                 SourceLocation::new(PathBuf::from(format!("src/f{index}.rs")), 7, 1);
-            finding.source_currentness = SourceCurrentness::BaseDeleted;
+            finding.source_currentness = SourceCurrentness::UnresolvedSubject;
             finding.missing = vec![LONG.to_string()];
             finding
         })
@@ -400,7 +400,7 @@ fn hidden_rows_keep_a_short_shared_reason_on_every_row() {
             finding.id = format!("finding-{index}");
             finding.probe.location =
                 SourceLocation::new(PathBuf::from(format!("src/f{index}.rs")), 7, 1);
-            finding.source_currentness = SourceCurrentness::BaseDeleted;
+            finding.source_currentness = SourceCurrentness::UnresolvedSubject;
             finding
         })
         .collect();
@@ -430,7 +430,7 @@ fn hidden_rows_restate_a_long_reason_after_a_different_reason() {
             finding.id = format!("finding-{index}");
             finding.probe.location =
                 SourceLocation::new(PathBuf::from(format!("src/f{index}.rs")), 7, 1);
-            finding.source_currentness = SourceCurrentness::BaseDeleted;
+            finding.source_currentness = SourceCurrentness::UnresolvedSubject;
             finding.missing = vec![(*reason).to_string()];
             finding
         })

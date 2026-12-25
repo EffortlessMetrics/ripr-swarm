@@ -1636,7 +1636,8 @@ fn summary_agrees_with_state_and_names_shared_candidate_lines() -> Result<(), St
     let line = summary_of(&gap);
     assert!(
         line.starts_with("Summary: 2 changed behaviors checked: ")
-            && line.ends_with(": 1 appear noticed by tests, 1 partly noticed"),
+            && line.contains(": 1 appear noticed by tests, 1 partly noticed")
+            && !line.contains("No test gap"),
         "gap Summary omits the all-clear words and the line note; got: {line}"
     );
     Ok(())
