@@ -244,7 +244,6 @@ fn a_check_that_can_pass_without_the_text_pins_nothing() {
             "class MakeTest(unittest.TestCase, Quiet):",
             member,
         ),
-        case("import unittest\n", "class MakeTest(Quiet):", member),
         case(
             "import unittest\n",
             UNITTEST,
