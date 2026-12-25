@@ -651,3 +651,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — assertion_form_parity_assert_msg (51)
+
+Reason:
+RIPR-SPEC-0197: for a changed condition a lone equality, and its guard twin, is graded as the assert_eq! that it equals (#21408); both forms move together
+
+Command:
+`cargo xtask goldens bless assertion_form_parity_assert_msg --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
