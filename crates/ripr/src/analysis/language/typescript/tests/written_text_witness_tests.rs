@@ -304,19 +304,29 @@ fn a_negated_condition_on_kept_state_names_no_text() -> Result<(), String> {
 
 #[test]
 fn an_expected_value_that_shows_the_text_of_a_switched_arm_is_credited() -> Result<(), String> {
-    let edited_guard = |label: &str, body: &str| {
+    let edited_guard = |label: &str, new: &str, body: &str| {
         // Move the edited line onto the condition.
         let source = SOURCE.replacen("export interface", "\nexport interface", 1);
-        edited(label, &source, "  if (!opts.path) {", body)
+        edited(label, &source, new, body)
     };
-    assert_eq!(edited_guard("arm-direct", SEES_IT)?, ExposureClass::Exposed);
-    // The arm's text is not in the expected value.
-    assert_ne!(
-        edited_guard(
-            "arm-handed-in",
-            "  expect(serialize(\"a\", \"b\", { note: \"; Path=/x\" })).toBe(\"a=b; Path=/x\");"
-        )?,
-        ExposureClass::Exposed
-    );
+    for new in ["  if (!opts.path) {", "  if (false) {"] {
+        assert_eq!(
+            edited_guard("arm-direct", new, SEES_IT)?,
+            ExposureClass::Exposed,
+            "{new}"
+        );
+        for body in [
+            // The arm's text is handed in.
+            "  expect(serialize(\"a\", \"b\", { note: \"; Path=/x\" })).toBe(\"a=b; Path=/x\");",
+            // The expected value shows no text of the arm.
+            "  expect(serialize(\"a\", \"b\")).toBe(\"a=b\");",
+        ] {
+            assert_ne!(
+                edited_guard("arm-unseen", new, body)?,
+                ExposureClass::Exposed,
+                "{new}: {body}"
+            );
+        }
+    }
     Ok(())
 }

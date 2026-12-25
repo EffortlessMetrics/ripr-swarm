@@ -12787,6 +12787,7 @@ fn classify_resolved_owner_once(
         && !computed_load_unknown
         && only_conditionally_registered_tests(related_candidates);
     let post_ladder_context = TsPostLadderContext {
+        written_text_seen: written_text_observer.is_some(),
         single_line_replacement: context.single_line_replacement,
         all_tests,
         line,
@@ -14169,6 +14170,9 @@ struct TsLadderVerdict {
 /// What the post-ladder rules read besides the verdict.
 struct TsPostLadderContext<'a> {
     single_line_replacement: bool,
+    /// #21009: an expected value shows text only one version writes, so a
+    /// tested input tells the versions apart.
+    written_text_seen: bool,
     /// Every parsed test, so a file-level reader can blank its test bodies.
     all_tests: &'a [TypeScriptTest],
     /// The changed line's number in the owner's file.
@@ -14344,6 +14348,7 @@ fn ts_apply_post_ladder_rules(
     if context.owner.method_kind != TypeScriptMethodKind::Getter
         && let Some(old) = context.old_line_text
         && let Some(collapsed) = ts_collapsed_condition(old, context.line_text)
+        && !context.written_text_seen
         && !ts_return_change_witnessed(context, old, |old_expression, new_expression, arguments| {
             literal_eval::return_expressions_agree(
                 &context.owner.file,

@@ -2893,7 +2893,9 @@ prove its condition costs an abstention or a gap, never a credit.
    arm (same assertion, same uniqueness in the module and the test). Two
    readings credit it. Replaced by `false` (or `false` replaced), the
    `if` arm never runs in one version; with `true`, the `else` arm never
-   runs. Negated (`x` and `!x`, `!(..)`, `===` and `!==`, `==` and `!=`), the
+   runs, so the text also shows that a tested input tells the versions apart,
+   and the rule for a condition replaced by a constant (#13726) steps aside.
+   Negated (`x` and `!x`, `!(..)`, `===` and `!==`, `==` and `!=`), the
    two versions choose opposite arms; a replaced `case` label that no other
    case runs on into decides the same way. The negated reading holds only
    when no earlier decision can change what the condition reads. It is
