@@ -1371,3 +1371,133 @@ fn join_separator_tuple_rows_supply_the_array_separator_and_expected_value_toget
     );
     Ok(())
 }
+
+/// `function minLength` returning `{ reference: minLength, ... }` calls
+/// nothing: the missing boundary is named (#20486). Every other use of the
+/// name, any way the owner body could read the property back, and a test that
+/// calls it through the property keep the recursive reading.
+#[test]
+fn a_function_storing_itself_on_the_returned_object_is_not_recursion() -> Result<(), String> {
+    const RUN: &str = "return value.length <= this.requirement;";
+    const STORED: &str = "    reference: minLength,\n";
+    const TAIL: &str = "  expect(action['~run']('abcd')).toBe(false);\n";
+    // (label, stored property, statement before the changed line, extra test
+    // line, the boundary is named)
+    let cases = [
+        ("issue", STORED, "", "", true),
+        ("shorthand", "    minLength,\n", "", "", true),
+        (
+            "expected-property",
+            STORED,
+            "",
+            "expect(action).toMatchObject({ reference: minLength });",
+            true,
+        ),
+        ("this-member", STORED, "note(this.requirement);", "", true),
+        ("direct-call", STORED, "minLength(2);", "", false),
+        ("in-template", STORED, "`${minLength(2)}`;", "", false),
+        ("passed", STORED, "[1].map(minLength);", "", false),
+        ("aliased", STORED, "const f = minLength; f(2);", "", false),
+        ("applied", STORED, "minLength.call(null, 2);", "", false),
+        ("through-this", STORED, "this.reference(2);", "", false),
+        (
+            "through-this-optional",
+            STORED,
+            "this?.reference?.(2);",
+            "",
+            false,
+        ),
+        (
+            "through-this-index",
+            STORED,
+            "this['reference'](2);",
+            "",
+            false,
+        ),
+        (
+            "this-aliased",
+            STORED,
+            "const self = this; self.reference(2);",
+            "",
+            false,
+        ),
+        (
+            "this-destructured",
+            STORED,
+            "const { reference } = this;",
+            "",
+            false,
+        ),
+        ("this-passed", STORED, "note(this);", "", false),
+        ("this-method", STORED, "this.again(2);", "", false),
+        ("then-key", "    then: minLength,\n", "", "", false),
+        (
+            "nested",
+            "    meta: { reference: minLength },\n",
+            "",
+            "",
+            false,
+        ),
+        (
+            "wrapped-value",
+            "    reference: wrap(minLength),\n",
+            "",
+            "",
+            false,
+        ),
+        (
+            "test-calls-it",
+            STORED,
+            "",
+            "action.reference(2)['~run']('ab');",
+            false,
+        ),
+        (
+            "test-renames-it",
+            STORED,
+            "",
+            "const { reference: again } = action;",
+            false,
+        ),
+        (
+            "test-indexes-it",
+            STORED,
+            "",
+            "action['reference'](2)['~run']('ab');",
+            false,
+        ),
+    ];
+    let test_head = "import { expect, test } from 'vitest';\nimport { minLength } from '../src/lib';\ntest('minLength', () => {\n  const action = minLength(3);\n  expect(action['~run']('ab')).toBe(true);\n";
+    for (label, stored, before, test_line, named) in cases {
+        let owner = format!(
+            "export function minLength(requirement: number) {{\n  return {{\n{stored}    requirement,\n    '~run'(value: string): boolean {{\n      {before}\n      {RUN}\n    }},\n  }};\n}}\n"
+        );
+        let line = owner
+            .lines()
+            .position(|line| line.trim() == RUN)
+            .ok_or("missing comparison")?;
+        let old = format!("      {}", RUN.replacen("<=", "<", 1));
+        let test = format!("{test_head}{TAIL}  {test_line}\n}});\n");
+        let found = owner_finding(
+            label,
+            &[("src/lib.ts", &owner), ("tests/lib.test.ts", &test)],
+            "src/lib.ts",
+            (line + 1, &old),
+            "minLength",
+        )?;
+        assert_eq!(found.class, "weakly_exposed", "{label}: {}", found.text);
+        assert_eq!(
+            found.text.contains("value.length == this.requirement"),
+            named,
+            "{label}: {}",
+            found.text
+        );
+        assert_eq!(
+            found.text.contains("refers to its own name"),
+            !named,
+            "{label}: {}",
+            found.text
+        );
+    }
+    Ok(())
+}
