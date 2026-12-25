@@ -1869,6 +1869,22 @@ Candidates come from the first non-empty tier:
    it reaches once, so per-line classification does not rescan them. The importer's calls ride in the per-file export facts
    (file-fact schema 8), so resolution never re-parses an importer, and run
    only for owners of changed files.
+   **Tested callers (#21048).** Tests that call the owner itself decide its
+   reading, and entry reach adds no credit beside them. It does limit what
+   may be said against them. Some rules withdraw the credit of the owner's
+   own tests because those pass on both versions of the edit: the rule for a
+   returned expression whose literal inputs give one value, and every rule
+   that runs after the ladder. Such a rule sees only the owner's own tests.
+   When a test with an assertion also reaches the owner through an entry
+   (the owner's test asserts `f(0)`, another asserts `g(5)`, and `g` returns
+   `f(n) + 1`), the finding reads `static_unknown` instead of
+   `weakly_exposed`: observe and discriminate are unknown, the first missing
+   line names the callers and keeps the rule's own text, and no repair is
+   offered. This is the reading the owner has when the caller's test is the
+   only one. It does not stay `exposed`, because the caller's test may miss
+   the edit too. A caller no test calls changes nothing, and neither does a
+   test that mocks the owner's module. An owner past the fan-in cap reads the
+   same way, because the tests of its callers were not looked at.
    **Unmentioned collection member (#18940).** When the owner reached only
    through callers is a module-level `const` array or `Set` literal opened
    on its first row (`const reserved = new Set([`) and only closed on its

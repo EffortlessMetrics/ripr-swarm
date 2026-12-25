@@ -3441,46 +3441,15 @@ pub(crate) fn related_test_candidates<'a>(
     }
     // Same-module entry reach is admitted only when no test calls the owner
     // itself, so a direct relation's oracle alone decides exposure.
-    if candidates.is_empty() && !owner.module_entries.is_empty() {
-        // Each entry's stand-in owner has its own name/import keys. Index the
-        // entries by the tests that can relate to them, so each test checks
-        // only the entries it could call (entries x tests never runs), and
-        // build every stand-in once per owner instead of once per test.
-        let stand_ins = module_entry_stand_ins(owner);
-        let mut entries_by_test: std::collections::BTreeMap<u32, Vec<usize>> =
-            std::collections::BTreeMap::new();
-        for (position, stand_in) in stand_ins.iter().enumerate() {
-            for index in relation_index.candidate_indices(stand_in, all_tests.len()) {
-                entries_by_test.entry(index).or_default().push(position);
-            }
-        }
-        candidates = entries_by_test
-            .into_iter()
-            .filter_map(|(index, positions)| {
-                let test = &all_tests[index as usize];
-                let reached = reaching_module_entry_positions(
-                    test,
-                    owner,
-                    &stand_ins,
-                    &positions,
-                    reexport_index,
-                    alias_map,
-                    package_scope.as_ref(),
-                );
-                let relation = module_entry_relation_kind(owner, &reached)?;
-                Some(
-                    related_candidate(
-                        test,
-                        relation,
-                        owner,
-                        reexport_index,
-                        alias_map,
-                        workspace_root,
-                    )
-                    .with_reached_entries(entry_position_mask(&reached)),
-                )
-            })
-            .collect();
+    if candidates.is_empty() {
+        candidates = module_entry_candidates(
+            owner,
+            all_tests,
+            workspace_root,
+            reexport_index,
+            alias_map,
+            relation_index,
+        );
     }
     if candidates.is_empty()
         && let (Some(map), Some(scope)) = (alias_map, &package_scope)
@@ -3518,6 +3487,99 @@ pub(crate) fn related_test_candidates<'a>(
     }
     sort_related_candidates(&mut candidates, &owner.file);
     candidates
+}
+
+/// The tests that reach `owner` through one of its module entries: an export
+/// of the same module, or of another one, whose call runs the owner.
+fn module_entry_candidates<'a>(
+    owner: &TypeScriptOwner,
+    all_tests: &'a [TypeScriptTest],
+    workspace_root: Option<&Path>,
+    reexport_index: &ReExportIndex,
+    alias_map: Option<&TsAliasMap>,
+    relation_index: &RelationIndex,
+) -> Vec<TypeScriptRelatedCandidate<'a>> {
+    if owner.module_entries.is_empty() {
+        return Vec::new();
+    }
+    let package_scope = workspace_root.map(|root| OwnerPackageScope::new(&owner.file, root));
+    // Each entry's stand-in owner has its own name/import keys. Index the
+    // entries by the tests that can relate to them, so each test checks
+    // only the entries it could call (entries x tests never runs), and
+    // build every stand-in once per owner instead of once per test.
+    let stand_ins = module_entry_stand_ins(owner);
+    let mut entries_by_test: std::collections::BTreeMap<u32, Vec<usize>> =
+        std::collections::BTreeMap::new();
+    for (position, stand_in) in stand_ins.iter().enumerate() {
+        for index in relation_index.candidate_indices(stand_in, all_tests.len()) {
+            entries_by_test.entry(index).or_default().push(position);
+        }
+    }
+    entries_by_test
+        .into_iter()
+        .filter_map(|(index, positions)| {
+            let test = &all_tests[index as usize];
+            let reached = reaching_module_entry_positions(
+                test,
+                owner,
+                &stand_ins,
+                &positions,
+                reexport_index,
+                alias_map,
+                package_scope.as_ref(),
+            );
+            let relation = module_entry_relation_kind(owner, &reached)?;
+            Some(
+                related_candidate(
+                    test,
+                    relation,
+                    owner,
+                    reexport_index,
+                    alias_map,
+                    workspace_root,
+                )
+                .with_reached_entries(entry_position_mask(&reached)),
+            )
+        })
+        .collect()
+}
+
+/// Exports that call `owner` and that a test calls and asserts on, beside
+/// the tests that call the owner itself. `candidates` holds only the latter
+/// when there are any, so a rule that finds them blind to an edit reads this
+/// before it says that no test notices.
+pub(crate) fn tested_callers(
+    owner: &TypeScriptOwner,
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+    all_tests: &[TypeScriptTest],
+    workspace_root: Option<&Path>,
+    reexport_index: &ReExportIndex,
+    alias_map: Option<&TsAliasMap>,
+    relation_index: &RelationIndex,
+) -> Vec<String> {
+    if !candidates.iter().any(|candidate| {
+        candidate.relation.uses_oracle()
+            && candidate.relation != TypeScriptRelationKind::ModuleEntryCall
+    }) {
+        return Vec::new();
+    }
+    let callers: std::collections::BTreeSet<String> = module_entry_candidates(
+        owner,
+        all_tests,
+        workspace_root,
+        reexport_index,
+        alias_map,
+        relation_index,
+    )
+    .iter()
+    .filter(|candidate| !candidate.test.assertions.is_empty())
+    .flat_map(|candidate| {
+        candidate_reached_entries(candidate, owner, reexport_index, alias_map, workspace_root)
+    })
+    .filter(|entry| entry.decorated.is_none())
+    .map(TypeScriptModuleEntry::display_name)
+    .collect();
+    callers.into_iter().collect()
 }
 
 /// Only the source relationship is known. Reuse the direct-call binding guards
