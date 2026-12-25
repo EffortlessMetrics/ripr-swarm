@@ -105,15 +105,14 @@ pub(in crate::analysis::classify) struct ReceiverSides {
     changed_constants: Names,
     /// The answer for each set of constructors a test names.
     answers: BTreeMap<Names, bool>,
+    /// See [`outside_traits`].
+    outside_traits: Names,
     /// The answer of [`Self::owner_is_called_from`] for each test file.
     callers: BTreeMap<PathBuf, bool>,
 }
 
 struct Side {
     declarations: Vec<Declaration>,
-    /// The traits the type implements that may have a method called like the
-    /// owner and are not the file's own, by each name the file has for them.
-    outside_traits: Names,
     file_attributes: Vec<String>,
 }
 
@@ -186,6 +185,7 @@ impl ReceiverSides {
         Some(Self {
             new: Side::read(&new, &new_owner, self_ty, index),
             old: Side::read(&old, &old_owner, self_ty, index),
+            outside_traits: outside_traits(index, self_ty, &owner.name),
             names,
             owner: owner.name.clone(),
             constructors,
@@ -205,7 +205,7 @@ impl ReceiverSides {
         index: &RustIndex,
         path: &Path,
     ) -> bool {
-        if self.new.outside_traits.is_empty() {
+        if self.outside_traits.is_empty() {
             return true;
         }
         if let Some(answer) = self.callers.get(path) {
@@ -217,7 +217,7 @@ impl ReceiverSides {
     }
 
     fn may_bring_an_outside_trait(&self, index: &RustIndex, path: &Path) -> bool {
-        let traits = &self.new.outside_traits;
+        let traits = &self.outside_traits;
         let uses_of = |source: &str| {
             let file = parse_clean_source_file(source)?.tree();
             let uses = file.syntax().descendants().filter_map(ast::Use::cast);
@@ -226,6 +226,10 @@ impl ReceiverSides {
         // `use external::Cmp as _;` binds no name.
         let names_one =
             |import: &ast::Use| identifiers(import.syntax()).any(|name| traits.contains(&name));
+        // The prelude has it in scope everywhere.
+        if traits.contains("Iterator") {
+            return true;
+        }
         let Some((modules, uses)) = index
             .files()
             .get(path)
@@ -236,14 +240,16 @@ impl ReceiverSides {
         if uses.iter().any(names_one) {
             return true;
         }
-        let mut workspace_glob = false;
+        let (mut workspace_glob, mut private_too) = (false, false);
         for import in uses.iter().filter(|import| has_glob(import)) {
             let of_library = index.root_library_name.is_some()
                 && identifiers(import.syntax()).next() == index.root_library_name;
             match origin_of_import(import, &modules) {
                 Origin::Standard => {}
                 Origin::Unknown if !of_library => return true,
-                Origin::Unknown | Origin::Workspace => workspace_glob = true,
+                Origin::Unknown => workspace_glob = true,
+                // `use super::*;` reaches the private imports of a parent.
+                Origin::Workspace => (workspace_glob, private_too) = (true, true),
             }
         }
         // What a glob import of the workspace's own hands on.
@@ -255,7 +261,7 @@ impl ReceiverSides {
                 .any(|facts| {
                     uses_of(&facts.source).is_none_or(|(modules, uses)| {
                         uses.iter()
-                            .filter(|import| import.visibility().is_some())
+                            .filter(|import| private_too || import.visibility().is_some())
                             .any(|import| {
                                 names_one(import)
                                     || has_glob(import)
@@ -351,7 +357,60 @@ impl Declaration {
 
 impl Side {
     fn read(file: &ast::SourceFile, owner: &ast::Fn, self_ty: &str, index: &RustIndex) -> Self {
-        let mut anchors = vec![owner.syntax().clone()];
+        let owner_name = name_of(owner).unwrap_or_default();
+        let mut reader = SideReader::new(file, &owner_name, self_ty, index);
+        reader.anchors.insert(0, owner.syntax().clone());
+        reader.visit(file.syntax());
+        Self {
+            declarations: reader.declarations,
+            file_attributes: file
+                .syntax()
+                .children()
+                .filter_map(ast::Attr::cast)
+                .filter(|attribute| !attribute_keeps_fields(attribute))
+                .map(|attribute| tokens(attribute.syntax()))
+                .collect(),
+        }
+    }
+
+    /// The declarations `names` and `called` depend on. Their order means nothing.
+    fn in_play(&self, names: &Names, called: &Names) -> Vec<(&[String], &str)> {
+        let mut found: Vec<_> = self
+            .declarations
+            .iter()
+            .filter(|declaration| declaration.matters_to(names, called))
+            .map(|declaration| (declaration.path.as_slice(), declaration.text.as_str()))
+            .collect();
+        found.sort_unstable();
+        found
+    }
+}
+
+struct SideReader<'a> {
+    /// The owner first, then the type and its functions without a receiver.
+    anchors: Vec<SyntaxNode>,
+    self_ty: &'a str,
+    owner: &'a str,
+    index: &'a RustIndex,
+    local_traits: Names,
+    /// The type's name and its aliases in the file.
+    spellings: Names,
+    /// The modules the file declares.
+    modules: Names,
+    /// The names the file imports, by where each `use` starts.
+    imports: BTreeMap<Origin, Names>,
+    /// Each imported name with the one it has where it comes from.
+    original_names: Vec<(String, String)>,
+    /// Inside a module that holds no anchor. What it re-exports and the methods
+    /// it gives the type can reach a test; its other items cannot reach the
+    /// owner without an import of the module, which counts as a whole then.
+    apart: bool,
+    declarations: Vec<Declaration>,
+}
+
+impl<'a> SideReader<'a> {
+    fn new(file: &ast::SourceFile, owner: &'a str, self_ty: &'a str, index: &'a RustIndex) -> Self {
+        let mut anchors = Vec::new();
         let mut local_traits = Names::new();
         let mut spellings = Names::from([self_ty.to_string()]);
         for item in file.syntax().descendants().filter_map(ast::Item::cast) {
@@ -383,71 +442,21 @@ impl Side {
                 imports.entry(origin).or_default().insert(name);
             }
         }
-        let mut reader = SideReader {
+        Self {
             anchors,
             modules,
             imports,
             original_names,
             self_ty,
-            owner: name_of(owner).unwrap_or_default(),
+            owner,
             index,
             local_traits,
             spellings,
             apart: false,
             declarations: Vec::new(),
-            outside_traits: Names::new(),
-        };
-        reader.visit(file.syntax());
-        Self {
-            declarations: reader.declarations,
-            outside_traits: reader.outside_traits,
-            file_attributes: file
-                .syntax()
-                .children()
-                .filter_map(ast::Attr::cast)
-                .filter(|attribute| !attribute_keeps_fields(attribute))
-                .map(|attribute| tokens(attribute.syntax()))
-                .collect(),
         }
     }
 
-    /// The declarations `names` and `called` depend on. Their order means nothing.
-    fn in_play(&self, names: &Names, called: &Names) -> Vec<(&[String], &str)> {
-        let mut found: Vec<_> = self
-            .declarations
-            .iter()
-            .filter(|declaration| declaration.matters_to(names, called))
-            .map(|declaration| (declaration.path.as_slice(), declaration.text.as_str()))
-            .collect();
-        found.sort_unstable();
-        found
-    }
-}
-
-struct SideReader<'a> {
-    /// The owner, the type and the type's functions without a receiver.
-    anchors: Vec<SyntaxNode>,
-    self_ty: &'a str,
-    owner: String,
-    index: &'a RustIndex,
-    local_traits: Names,
-    /// The type's name and its aliases in the file.
-    spellings: Names,
-    /// The modules the file declares.
-    modules: Names,
-    /// The names the file imports, by where each `use` starts.
-    imports: BTreeMap<Origin, Names>,
-    /// Each imported name with the one it has where it comes from.
-    original_names: Vec<(String, String)>,
-    /// Inside a module that holds no anchor. What it re-exports and the methods
-    /// it gives the type can reach a test; its other items cannot reach the
-    /// owner without an import of the module, which counts as a whole then.
-    apart: bool,
-    declarations: Vec<Declaration>,
-    outside_traits: Names,
-}
-
-impl SideReader<'_> {
     fn visit(&mut self, scope: &SyntaxNode) {
         for item in scope.children().filter_map(ast::Item::cast) {
             self.read_item(&item);
@@ -691,40 +700,48 @@ impl SideReader<'_> {
             Origin::of(implemented.syntax(), &self.modules)
         } else if self.local_traits.contains(name) {
             Origin::Workspace
-        } else if STANDARD_TRAITS.contains(&name) && !glob_import_around(implemented.syntax()) {
+        } else if (STANDARD_TRAITS.contains(&name) || name == "Iterator")
+            && !glob_import_around(implemented.syntax())
+        {
             Origin::Standard
         } else {
             Origin::Unknown
         }
     }
 
+    fn concerns_type(&self, block: &ast::Impl) -> bool {
+        self.target_of(block)
+            .is_none_or(|target| target.contains(self.self_ty))
+    }
+
+    /// Whether the `impl` gives the type a trait that is not the file's own and
+    /// may have a method called like the owner.
+    fn may_answer_for_the_owner(
+        &self,
+        block: &ast::Impl,
+        implemented: &ast::Type,
+        name: &str,
+    ) -> bool {
+        self.concerns_type(block)
+            && match self.origin_of(implemented, name) {
+                Origin::Standard if name == "Iterator" => ITERATOR_TESTS.contains(&self.owner),
+                Origin::Standard => !STANDARD_TRAITS.contains(&name),
+                Origin::Workspace => {
+                    !self.local_traits.contains(name) && self.may_declare_the_owner(name)
+                }
+                Origin::Unknown => true,
+            }
+    }
+
     fn read_impl(&mut self, block: &ast::Impl) {
         let node = block.syntax();
         if let Some(implemented) = block.trait_() {
-            let concerns_type = self
-                .target_of(block)
-                .is_none_or(|target| target.contains(self.self_ty));
-            if concerns_type {
-                let name = trait_name(&implemented).unwrap_or_default();
-                let origin = self.origin_of(&implemented, &name);
-                let harmless = match origin {
-                    Origin::Standard => STANDARD_TRAITS.contains(&name.as_str()),
-                    Origin::Workspace => !self.may_declare_the_owner(&name),
-                    Origin::Unknown => false,
-                };
-                if origin == Origin::Workspace && self.local_traits.contains(&name) {
-                    self.push(node, Kind::TraitImpl(name), head_of(node), Names::new());
-                } else if !harmless {
-                    let originals = self.original_names.iter();
-                    self.outside_traits.extend(
-                        originals
-                            .filter(|(bound, _)| *bound == name)
-                            .map(|(_, original)| original.clone()),
-                    );
-                    self.outside_traits.insert(name);
-                    let kind = Kind::InScope { any_name: true };
-                    self.push(node, kind, head_of(node), Names::new());
-                }
+            let name = trait_name(&implemented).unwrap_or_default();
+            if self.may_answer_for_the_owner(block, &implemented, &name) {
+                let kind = Kind::InScope { any_name: true };
+                self.push(node, kind, head_of(node), Names::new());
+            } else if self.local_traits.contains(&name) && self.concerns_type(block) {
+                self.push(node, Kind::TraitImpl(name), head_of(node), Names::new());
             }
         }
         if let Some(list) = block.assoc_item_list() {
@@ -733,9 +750,56 @@ impl SideReader<'_> {
     }
 }
 
+/// The traits the type implements, in any file, that may have a method called
+/// like the owner and are not that file's own, by each name the file has for
+/// them.
+fn outside_traits(index: &RustIndex, self_ty: &str, owner: &str) -> Names {
+    let mut found = Names::new();
+    for facts in index.files().values() {
+        if !facts.source.contains(self_ty) || !facts.source.contains("impl") {
+            continue;
+        }
+        let Some(parse) = parse_clean_source_file(&facts.source) else {
+            continue;
+        };
+        let file = parse.tree();
+        let reader = SideReader::new(&file, owner, self_ty, index);
+        for block in file.syntax().descendants().filter_map(ast::Impl::cast) {
+            let Some(implemented) = block.trait_() else {
+                continue;
+            };
+            let name = trait_name(&implemented).unwrap_or_default();
+            if reader.may_answer_for_the_owner(&block, &implemented, &name) {
+                let originals = reader.original_names.iter();
+                found.extend(
+                    originals
+                        .filter(|(bound, _)| *bound == name)
+                        .map(|(_, original)| original.clone()),
+                );
+                found.insert(name);
+            }
+        }
+    }
+    found
+}
+
+/// The methods of `Iterator` that take the value itself and give a `bool`, as
+/// the owner does. Method lookup prefers them to `&self`.
+const ITERATOR_TESTS: [&str; 10] = [
+    "eq",
+    "ge",
+    "gt",
+    "is_partitioned",
+    "is_sorted",
+    "is_sorted_by",
+    "is_sorted_by_key",
+    "le",
+    "lt",
+    "ne",
+];
+
 /// Standard traits whose methods a test does not reach by the name of an
-/// inherent method of the type. `Iterator` is not one: `is_sorted(self)` and
-/// others take the value itself, which method lookup prefers to `&self`.
+/// inherent method of the type. `Iterator` is not one: see [`ITERATOR_TESTS`].
 const STANDARD_TRAITS: [&str; 67] = [
     "Add",
     "AddAssign",

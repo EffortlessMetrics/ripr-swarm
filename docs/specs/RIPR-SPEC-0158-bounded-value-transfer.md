@@ -550,10 +550,12 @@ that declares a function of that name, removes or rewrites a `mod name;` line or
 `#[path]`, or adds a `#[path]`, a `cfg` other than `#[cfg(test)]`, or a `/*`.
 
 A trait's method that takes `self` goes before an inherent one that takes
-`&self`. So no row is read either when the type's file still has an `impl` of a
-trait that may have a method called like the owner, as above, and the test's file
-may have that trait in scope: it imports the name, or has a glob import from
-another crate or from the workspace where a `pub use` hands it on.
+`&self`. So no row is read either when any file has an `impl` for the type of a trait
+that may have a method called like the owner, as above, and the test's file may
+have that trait in scope: it imports the name, or has a glob import from another
+crate or from the workspace where a `use` hands it on. `Iterator` is always in
+scope, and may answer for an owner called like one of its methods that take
+`self` and give a `bool`, such as `is_sorted`.
 
 When the two sides differ, the old answer is unknown. Comments, blank lines, a trailing comma,
 visibility, `const fn`, the order of the items, attributes such as `derive` and

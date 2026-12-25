@@ -1204,11 +1204,11 @@ fn an_old_method_import_or_macro_that_gave_another_answer_is_not_overlooked() ->
             "impl Write for Quota {}",
             true,
         ),
-        // `Iterator` has methods that take the value itself.
+        // `Iterator` has no method called like the owner.
         (
             format!("\n{literal}"),
             "impl Iterator for Quota { type Item = u8; fn next(&mut self) -> Option<u8> { None } }",
-            false,
+            true,
         ),
         // Edits that change no value.
         (
@@ -1408,6 +1408,68 @@ fn another_crates_trait_in_scope_may_answer_the_call() -> Result<(), String> {
             finding["classification"] == "exposed",
             exposed,
             "{tail} {imports}: {finding}"
+        );
+    }
+    // A child test module reaches the private import, and the `impl` may be in
+    // another file or in a function's body.
+    let bare = owner.replace("impl external::Cmp for Quota {}\n", "");
+    let within =
+        "use super::*;\n\n#[test]\nfn t() {\n    assert!(Quota { limit: 10 }.over());\n}\n";
+    let outside = "use receiver_boundary::*;\nuse external::Cmp;\n\n#[test]\nfn t() {\n    assert!(Quota { limit: 10 }.over());\n}\n";
+    let sorted = |text: &str| text.replace("over", "is_sorted");
+    let iterates = "impl Iterator for Quota {\n    type Item = u8;\n    fn next(&mut self) -> Option<u8> { None }\n}\n";
+    let plain = outside.replace("use external::Cmp;", "");
+    for (source, other, test, exposed) in [
+        (
+            format!("{owner}use external::Cmp;\n#[cfg(test)]\nmod tests;\n"),
+            ("src/tests.rs", within),
+            None,
+            false,
+        ),
+        (
+            format!("{owner}#[cfg(test)]\nmod tests;\n"),
+            ("src/tests.rs", within),
+            None,
+            true,
+        ),
+        (
+            format!("{bare}mod ext;\n"),
+            ("src/ext.rs", "impl external::Cmp for crate::Quota {}\n"),
+            Some(outside),
+            false,
+        ),
+        (
+            format!("{bare}mod ext;\n"),
+            ("src/ext.rs", "impl external::Cmp for crate::Rate {}\n"),
+            Some(outside),
+            true,
+        ),
+        (
+            format!("{bare}fn hidden() {{\n    impl external::Cmp for Quota {{}}\n}}\n"),
+            ("src/ext.rs", ""),
+            Some(outside),
+            false,
+        ),
+        (
+            format!("{bare}{iterates}"),
+            ("src/ext.rs", ""),
+            Some(plain.as_str()),
+            true,
+        ),
+        (
+            sorted(&format!("{bare}{iterates}")),
+            ("src/ext.rs", ""),
+            Some(&sorted(&plain)),
+            false,
+        ),
+    ] {
+        let mut files = vec![("src/lib.rs", source.as_str()), other];
+        files.extend(test.map(|test| ("tests/t.rs", test)));
+        let finding = predicate_finding_in(&files, diff)?;
+        assert_eq!(
+            finding["classification"] == "exposed",
+            exposed,
+            "{source}: {finding}"
         );
     }
     Ok(())
