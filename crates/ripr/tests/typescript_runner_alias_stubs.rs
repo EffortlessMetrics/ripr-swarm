@@ -225,3 +225,42 @@ fn the_finding_names_the_alias_that_replaces_the_module() -> Result<(), String> 
     }
     Ok(())
 }
+
+/// #20900: the manifest maps the package to one file, so the finding must not
+/// send the reader to it. What is missing is a call ripr can follow.
+#[test]
+fn a_resolved_package_import_without_a_call_names_the_call_not_the_manifest() -> Result<(), String>
+{
+    let spec = format!(
+        "{VITEST}import {{ f }} from '@scope/a';\nconst wrap = (g: any) => g;\nit('doubles', () => {{\n  expect(wrap(f)(10)).toBe(20);\n}});\n"
+    );
+    let finding_with = |main: &str| {
+        let manifest = format!(r#"{{"name":"@scope/a","main":"{main}"}}"#);
+        finding_of(
+            "packages/a/src/index.ts",
+            &[
+                ("package.json", ROOT_MANIFEST),
+                ("packages/a/package.json", &manifest),
+                ("packages/b/package.json", r#"{"name":"@scope/b"}"#),
+                ("packages/b/test/b.test.ts", &spec),
+            ],
+        )
+        .map(|finding| finding.to_string())
+    };
+    let resolved = finding_with("src/index.ts")?;
+    assert!(resolved.contains("static_unknown"), "{resolved}");
+    assert!(
+        resolved.contains(
+            "ripr found no call of `f` from `packages/a/src/index` that it can follow in that test"
+        ),
+        "{resolved}"
+    );
+    assert!(!resolved.contains("exactly one source file"), "{resolved}");
+    // Control: a manifest that names no source file is still the cause.
+    let unresolved = finding_with("lib/missing.js")?;
+    assert!(
+        unresolved.contains("does not map it to exactly one source file"),
+        "{unresolved}"
+    );
+    Ok(())
+}

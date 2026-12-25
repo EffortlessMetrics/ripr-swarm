@@ -658,6 +658,19 @@ pub(crate) fn alias_gap_for_unresolved_import(
                 .mocks_in_file
                 .iter()
                 .find(|mock| mock.specifier() == import.source);
+            // A workspace package import whose module is known (#20900): the
+            // manifest is right, and what is missing is a call to follow.
+            let resolved_module = package_dir
+                .as_ref()
+                .filter(|_| replaced_by.is_none())
+                .and_then(|_| {
+                    super::related_tests::normalized_relative_import_module(
+                        &test.file,
+                        &import.source,
+                        alias_map,
+                        workspace_root,
+                    )
+                });
             let (cause_text, recovery_hint) = match (tsconfig_map, alias_unavailable) {
                 _ if let Some(mock) = replaced_by => (
                     format!(
@@ -670,6 +683,20 @@ pub(crate) fn alias_gap_for_unresolved_import(
                     "the importing file's nearest package tsconfig.json/jsconfig.json declares compilerOptions.paths but cannot be followed exactly (an unreadable references entry, a package-name extends form, an unreadable or invalid config, or both tsconfig.json and jsconfig.json declaring paths)".to_string(),
                     "declare compilerOptions.paths together with compilerOptions.baseUrl in that package config, or extend only relative config files inside the workspace, for credit".to_string(),
                 ),
+                _ if let Some(module) = &resolved_module => {
+                    let name = import.imported.as_deref().unwrap_or(&owner.name);
+                    let call = if *module == normalized_module_path(&owner.file) {
+                        "call"
+                    } else {
+                        "if that module re-exports the changed owner, call"
+                    };
+                    (
+                        format!(
+                            "ripr found no call of `{name}` from `{module}` that it can follow in that test"
+                        ),
+                        format!("{call} it directly in the test for credit"),
+                    )
+                }
                 _ if package_dir.is_some() => {
                     let manifest = package_dir
                         .map(|dir| normalized_path(&dir.join("package.json")))
@@ -704,14 +731,19 @@ pub(crate) fn alias_gap_for_unresolved_import(
                 sample_source,
                 why_not_actionable: format!(
                     "test `{}` imports `{}` from non-relative specifier `{}` \
-                     which plausibly targets owner `{}` in `{}`, but the adapter \
-                     could not resolve the specifier to a unique workspace file \
-                     because {cause_text}; {recovery_hint}",
+                     which plausibly targets owner `{}` in `{}`, {}; {recovery_hint}",
                     test.name,
                     imported,
                     import.source,
                     owner.name,
                     normalized_path(&owner.file),
+                    if resolved_module.is_some() {
+                        format!("and resolves to a workspace file, but {cause_text}")
+                    } else {
+                        format!(
+                            "but the adapter could not resolve the specifier to a unique workspace file because {cause_text}"
+                        )
+                    },
                 ),
                 repair_route: "analysis/typescript-tsconfig-path-alias-resolution",
             };
@@ -720,6 +752,7 @@ pub(crate) fn alias_gap_for_unresolved_import(
                 test_name: test.name.clone(),
                 imported,
                 specifier: import.source.clone(),
+                resolved: resolved_module.is_some(),
                 cause: cause_text,
                 recovery_hint,
             });
@@ -755,6 +788,8 @@ pub(crate) struct TsAliasGapDisclosure {
     test_name: String,
     imported: String,
     specifier: String,
+    /// The specifier resolves; `cause` says what is missing instead (#20900).
+    resolved: bool,
     cause: String,
     recovery_hint: String,
 }
@@ -764,8 +799,17 @@ impl TsAliasGapDisclosure {
     /// and the typed cause.
     pub(crate) fn no_static_path_missing(&self, owner_name: &str) -> String {
         format!(
-            "Test `{}` imports `{}` through non-relative specifier `{}`, which ripr did not resolve to a workspace file because {}; no resolved test references `{}(`.",
-            self.test_name, self.imported, self.specifier, self.cause, owner_name
+            "Test `{}` imports `{}` through non-relative specifier `{}`, which {} {}; no resolved test references `{}(`.",
+            self.test_name,
+            self.imported,
+            self.specifier,
+            if self.resolved {
+                "resolves to a workspace file, but"
+            } else {
+                "ripr did not resolve to a workspace file because"
+            },
+            self.cause,
+            owner_name
         )
     }
 
@@ -773,8 +817,17 @@ impl TsAliasGapDisclosure {
     /// `static_unknown` (#16971).
     pub(crate) fn static_unknown_recommendation(&self) -> String {
         format!(
-            "TypeScript preview advisory: test `{}` imports `{}` through non-relative specifier `{}`, which ripr did not resolve because {}; {}. That evidence cannot show whether a related test reaches the changed owner, so check by hand. No repair packet is emitted.",
-            self.test_name, self.imported, self.specifier, self.cause, self.recovery_hint
+            "TypeScript preview advisory: test `{}` imports `{}` through non-relative specifier `{}`, which {} {}; {}. That evidence cannot show whether a related test reaches the changed owner, so check by hand. No repair packet is emitted.",
+            self.test_name,
+            self.imported,
+            self.specifier,
+            if self.resolved {
+                "resolves to a workspace file, but"
+            } else {
+                "ripr did not resolve because"
+            },
+            self.cause,
+            self.recovery_hint
         )
     }
 }

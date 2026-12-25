@@ -1999,7 +1999,9 @@ non-relative specifier resolves only through tsconfig `paths` (unless
 `[typescript] resolve_tsconfig_paths = false`) or through a workspace
 package name, which is always on. Anything else is unresolved, and an
 owner import through an unresolved alias reports
-`typescript_path_alias_unresolved`.
+`typescript_path_alias_unresolved`. An uncredited import through a workspace
+package name that does resolve reports it too, and its text names the
+resolved module and the missing call instead of the manifest (#20900).
 
 When the workspace root is known, a direct relative import must also
 identify the edited file (#11034). An explicit sibling such as `x.js`
