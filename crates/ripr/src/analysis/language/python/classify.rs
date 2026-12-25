@@ -2497,6 +2497,31 @@ fn classify_change_for_owner_inner<'a>(
         })
         .flatten();
     let mut band_downgraded = false;
+    // The readers above name the input an edit needs from its shape. Where
+    // none of them speaks, running both versions on every related call can
+    // still show that no test gets another value from the new line.
+    let inactive_term = inactive_term.or_else(|| {
+        if static_limit.is_some()
+            || boundary_gap.is_some()
+            || guarded_arm_gap.is_some()
+            || unvaried_table.is_some()
+            || band_gap.is_some()
+            || strongest_strength < OracleStrength::Strong.rank()
+            || !no_behavior.sole_line_replacement
+        {
+            return None;
+        }
+        super::version_run::equal_answers(
+            owner,
+            super::version_run::WitnessSite {
+                source: owner_source?,
+                line,
+                old_line_text: old_line_text?,
+            },
+            &related_candidates,
+            (owners, all_tests),
+        )
+    });
     // #9226: an integer-literal edit on a line the imported-symbol limit would
     // abstain on. The callee is not evaluated, so a strong exact oracle that
     // observes the owner is not credited as a discriminator: the limit is
@@ -3039,10 +3064,16 @@ fn classify_change_for_owner_inner<'a>(
             StageState::Yes,
             StageState::Yes,
             StageState::Weak,
-            vec![format!(
-                "A strong Python oracle reaches `{}`, but {}. Add a test input where `{}`.",
-                owner.name, term.reason, term.discriminator,
-            )],
+            vec![match &term.discriminator {
+                Some(discriminator) => format!(
+                    "A strong Python oracle reaches `{}`, but {}. Add a test input where `{discriminator}`.",
+                    owner.name, term.reason,
+                ),
+                None => format!(
+                    "A strong Python oracle reaches `{}`, but {}. No nearby input gives two values either, so check first whether the edit can change a result.",
+                    owner.name, term.reason,
+                ),
+            }],
         )
     } else if strongest_strength >= OracleStrength::Strong.rank()
         && alignment.observes()
@@ -3629,12 +3660,12 @@ fn classify_change_for_owner_inner<'a>(
         } else if term_downgraded {
             inactive_term
                 .as_ref()
-                .map(|term| {
-                    MissingDiscriminatorFact::equality_spelled(
-                        term.discriminator.clone(),
+                .and_then(|term| {
+                    Some(MissingDiscriminatorFact::equality_spelled(
+                        term.discriminator.clone()?,
                         term.reason.clone(),
                         flow_sink.clone(),
-                    )
+                    ))
                 })
                 .into_iter()
                 .collect()

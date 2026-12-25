@@ -6,7 +6,7 @@
 //! code, `if` statements and expressions over plain values, and [`witness`]
 //! asks which assertion passes on only one of the two versions.
 //!
-//! Everything outside the model is `None`: a loop, a comprehension, `try`,
+//! Everything outside the model is `None`: a loop statement, `try`,
 //! `with`, `raise`, an attribute, an import, a write to anything but a local
 //! name, and any operation whose result here could differ from Python's.
 //! Values cannot be changed in place, so two names for one list are no
@@ -18,8 +18,12 @@ use rustpython_parser::ast::{self, Constant, Expr, Stmt};
 use std::collections::{BTreeMap, BTreeSet};
 
 mod builtins;
+mod equal_answers;
+mod formats;
+mod telling_input;
 mod witness;
 
+pub(super) use equal_answers::equal_answers;
 pub(super) use witness::{WitnessSite, separating_assertion};
 
 /// Expressions and statements one version may run for one test.
@@ -123,10 +127,15 @@ impl Value {
             Self::Int(value) => value.to_string(),
             Self::Float(value) => float_text(*value)?,
             Self::Str(text) => {
-                if text.contains(['\'', '\\', '\n', '\t', '\r']) {
+                if text.contains(['\\', '\n', '\t', '\r']) {
                     return None;
                 }
-                format!("'{text}'")
+                // Python turns to double quotes only for a text with a single one.
+                match (text.contains('\''), text.contains('"')) {
+                    (false, _) => format!("'{text}'"),
+                    (true, false) => format!("\"{text}\""),
+                    (true, true) => return None,
+                }
             }
             Self::List(items) => format!("[{}]", list(items)?),
             Self::Tuple(items) if items.len() == 1 => format!("({},)", list(items)?),
@@ -504,10 +513,13 @@ impl<'m, 'a> Run<'m, 'a> {
                 for part in &joined.values {
                     match part {
                         Expr::FormattedValue(part)
-                            if part.format_spec.is_none()
-                                && part.conversion == ast::ConversionFlag::None =>
+                            if part.conversion == ast::ConversionFlag::None =>
                         {
-                            text.push_str(&self.value(&part.value, names)?.display()?);
+                            let value = self.value(&part.value, names)?;
+                            text.push_str(&match part.format_spec.as_deref() {
+                                None => value.display()?,
+                                Some(spec) => formats::formatted(&value, plain_text(spec)?)?,
+                            });
                         }
                         Expr::Constant(_) => text.push_str(&self.value(part, names)?.display()?),
                         _ => return None,
@@ -541,7 +553,74 @@ impl<'m, 'a> Run<'m, 'a> {
                 }
             }
             Expr::Call(call) => self.call_expression(call, names),
+            Expr::ListComp(list) => self
+                .comprehension(&list.elt, &list.generators, names)
+                .map(Value::List),
             _ => None,
+        }
+    }
+
+    /// The items `[of for ...]` holds.
+    fn comprehension(
+        &mut self,
+        of: &Expr,
+        generators: &[ast::Comprehension],
+        names: &Names,
+    ) -> Option<Vec<Value>> {
+        let Some((each, inner)) = generators.split_first() else {
+            return self.value(of, names).map(|value| vec![value]);
+        };
+        if each.is_async {
+            return None;
+        }
+        let items = match self.items(&each.iter, names)? {
+            Value::List(items) | Value::Tuple(items) => items,
+            Value::Str(text) => letters(&text),
+            Value::Dict(entries) => entries.into_iter().map(|(key, _)| key).collect(),
+            _ => return None,
+        };
+        // Its names end with it.
+        let mut names = names.clone();
+        let mut held = Vec::new();
+        for item in items {
+            self.step()?;
+            bind(&each.target, item, &mut names)?;
+            let mut kept = true;
+            for condition in &each.ifs {
+                kept = self.value(condition, &names)?.truth();
+                if !kept {
+                    break;
+                }
+            }
+            if kept {
+                held.extend(self.comprehension(of, inner, &names)?);
+            }
+            if held.len() > MAX_SIZE {
+                return None;
+            }
+        }
+        Some(held)
+    }
+
+    /// The value of an expression that is only walked once: a generator and a
+    /// `range` give the list of their items.
+    fn items(&mut self, expression: &Expr, names: &Names) -> Option<Value> {
+        match expression {
+            Expr::GeneratorExp(each) => self
+                .comprehension(&each.elt, &each.generators, names)
+                .map(Value::List),
+            Expr::Call(call)
+                if matches!(call.func.as_ref(), Expr::Name(name)
+                    if name.id.as_str() == "range"
+                        && !names.contains_key("range")
+                        && self.module.names.unbound("range"))
+                    && call.keywords.is_empty() =>
+            {
+                let bounds = self.values(&call.args, names)?;
+                self.read.insert("range".to_string());
+                builtins::range(&bounds).map(Value::List)
+            }
+            other => self.value(other, names),
         }
     }
 
@@ -590,7 +669,17 @@ impl<'m, 'a> Run<'m, 'a> {
                     let value = self.value(value, names)?;
                     return self.is_instance(&value, kinds, names).map(Value::Bool);
                 }
-                let arguments = self.values(&call.args, names)?;
+                let built_in =
+                    self.module.names.unbound(name) && !self.module.functions.contains_key(name);
+                let arguments = match call.args.split_first() {
+                    // These walk their first argument and keep nothing of it.
+                    Some((first, rest)) if built_in && builtins::walks(name, rest.len()) => {
+                        let mut arguments = vec![self.items(first, names)?];
+                        arguments.extend(self.values(rest, names)?);
+                        arguments
+                    }
+                    _ => self.values(&call.args, names)?,
+                };
                 if self.module.functions.contains_key(name) {
                     let keywords = self.keywords(call, names)?;
                     self.read.insert(name.to_string());
@@ -604,7 +693,10 @@ impl<'m, 'a> Run<'m, 'a> {
             }
             Expr::Attribute(method) if call.keywords.is_empty() => {
                 let receiver = self.value(&method.value, names)?;
-                let arguments = self.values(&call.args, names)?;
+                let arguments = match call.args.as_slice() {
+                    [each] if method.attr.as_str() == "join" => vec![self.items(each, names)?],
+                    arguments => self.values(arguments, names)?,
+                };
                 builtins::method(&receiver, method.attr.as_str(), &arguments)
             }
             _ => None,
@@ -660,6 +752,27 @@ impl Locals {
         });
         unbound
     }
+}
+
+/// The text of a format specification without a replacement field.
+fn plain_text(spec: &Expr) -> Option<&str> {
+    let part = match spec {
+        Expr::JoinedStr(joined) => match joined.values.as_slice() {
+            [part] => part,
+            _ => return None,
+        },
+        part => part,
+    };
+    match part {
+        Expr::Constant(constant) => constant.value.as_str().map(String::as_str),
+        _ => None,
+    }
+}
+
+fn letters(text: &str) -> Vec<Value> {
+    text.chars()
+        .map(|letter| Value::Str(letter.to_string()))
+        .collect()
 }
 
 /// `target = value` for a name or a tuple of names.

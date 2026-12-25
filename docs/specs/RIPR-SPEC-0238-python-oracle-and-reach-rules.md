@@ -3270,6 +3270,26 @@ mutant calibrates the rule; ripr reports only the static shape.
     The finding names the assertion and both results. The tests are
     `crates/ripr/tests/python_computed_value_21049.rs`.
 
+38. **An edit that every tested call answers alike is not credited**
+    (#21137). The evaluation of rule 37 also reads the other way. When a
+    one-line edit of a module-level, undecorated function would be `exposed`,
+    ripr runs every call the related tests make on both versions. When it
+    has read every call and each returns the same value both times, no
+    assertion on a result can notice the edit, and the finding is
+    `weakly_exposed`. So `max(n, 0)` made `max(n, 1)` is not credited by
+    `assert f(5) == 5` alone, and is by `assert f(-1) == 0` beside it, in the
+    same test or another. The message names one call with its value. ripr then
+    runs nearby inputs, and asks for one that returned two different values;
+    when it finds none, as for `sum(n)` made `sum(n, 0)`, it asks for no test
+    and says that the edit may not change a result. The credit stays when any
+    call, argument or loop is not read, when the function may be reached
+    another way (a helper, a fixture, a module-level call, another function
+    of its module), when a test may replace a name the function reads, and
+    when a test could tell equal values apart: `2` and `2.0` are one value
+    only to `==`, and a list and its copy only where the test does nothing
+    but compare. The tests are
+    `crates/ripr/src/analysis/language/python/version_run/equal_answers/tests.rs`.
+
 ### Verdict ladder
 
 No finding is produced for docstring, comment or blank changes, header-only

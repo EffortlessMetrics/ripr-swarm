@@ -1,0 +1,28 @@
+# RIPR-SPEC-0238 rule 38: an edit that every tested call answers alike (#21137).
+[[extend]]
+id = "RIPR-SPEC-0238"
+code = [
+  "crates/ripr/src/analysis/language/python/version_run/equal_answers.rs",
+  "crates/ripr/src/analysis/language/python/version_run/formats.rs",
+  "crates/ripr/src/analysis/language/python/version_run/telling_input.rs",
+]
+tests = [
+  "crates/ripr/src/analysis/language/python/version_run/equal_answers/tests.rs::an_edit_every_call_answers_alike_earns_no_credit",
+  "crates/ripr/src/analysis/language/python/version_run/equal_answers/tests.rs::one_call_with_two_answers_keeps_the_credit",
+  "crates/ripr/src/analysis/language/python/version_run/equal_answers/tests.rs::a_test_it_cannot_read_whole_keeps_the_credit",
+  "crates/ripr/src/analysis/language/python/version_run/equal_answers/tests.rs::an_equal_value_that_a_test_tells_apart_keeps_the_credit",
+  "crates/ripr/src/analysis/language/python/version_run/equal_answers/tests.rs::a_call_in_another_test_or_row_keeps_the_credit",
+  "crates/ripr/src/analysis/language/python/version_run/equal_answers/tests.rs::the_message_names_a_call_and_an_input_that_notices",
+  "crates/ripr/src/analysis/language/python/version_run/equal_answers/tests.rs::an_edit_that_changes_no_result_asks_for_no_test",
+]
+fixtures = [
+  "fixtures/python_equal_answers_all_calls",
+  "fixtures/python_equal_answers_one_call_apart",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_equal_answers_all_calls",
+  "fixtures/python_equal_answers_one_call_apart",
+]

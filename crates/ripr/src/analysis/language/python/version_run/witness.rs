@@ -76,12 +76,13 @@ pub(in super::super) struct WitnessSite<'s> {
     pub(in super::super) old_line_text: &'s str,
 }
 
-/// The sentence that names an assertion only one version passes.
-pub(in super::super) fn separating_assertion(
+/// Both versions of the module that holds `owner`, when the changed line stands
+/// in a plain module-level function.
+pub(super) fn with_versions<R>(
     owner: &PythonOwner,
     site: WitnessSite<'_>,
-    candidates: &[PythonRelatedCandidate<'_>],
-) -> Option<String> {
+    read: impl FnOnce(&Module<'_>, &Module<'_>) -> Option<R>,
+) -> Option<R> {
     if !matches!(owner.owner_kind, Some(OwnerKind::Function))
         || !owner.decorators.is_empty()
         || !owner.class_path.is_empty()
@@ -108,24 +109,57 @@ pub(in super::super) fn separating_assertion(
     if !(first..=last).contains(&site.line) || !old.functions.contains_key(owner.name.as_str()) {
         return None;
     }
-    candidates
-        .iter()
-        .filter(|candidate| {
-            candidate.forwarder.is_none()
-                && matches!(
-                    candidate.relation,
-                    PythonRelationKind::SyntacticCall | PythonRelationKind::ImportAliasCall
-                )
-        })
-        .find_map(|candidate| in_test(owner, candidate.test, &old, &new))
+    read(&old, &new)
 }
 
-fn in_test(
+/// The sentence that names an assertion only one version passes.
+pub(in super::super) fn separating_assertion(
     owner: &PythonOwner,
-    test: &PythonTest,
-    old: &Module<'_>,
-    new: &Module<'_>,
+    site: WitnessSite<'_>,
+    candidates: &[PythonRelatedCandidate<'_>],
 ) -> Option<String> {
+    with_versions(owner, site, |old, new| {
+        candidates
+            .iter()
+            .filter(|candidate| {
+                candidate.forwarder.is_none()
+                    && matches!(
+                        candidate.relation,
+                        PythonRelationKind::SyntacticCall | PythonRelationKind::ImportAliasCall
+                    )
+            })
+            .find_map(|candidate| in_test(owner, candidate.test, old, new))
+    })
+}
+
+/// How a test spells the changed function.
+pub(super) struct Spellings {
+    /// The names it calls it by.
+    pub(super) names: Vec<String>,
+    /// The names it gives the function's module.
+    pub(super) modules: Vec<String>,
+    /// The last part of the module's name.
+    stem: String,
+}
+
+impl Spellings {
+    pub(super) fn subject<'m, 'a>(
+        &'m self,
+        owner: &'m PythonOwner,
+        module: &'m Module<'a>,
+    ) -> Subject<'m, 'a> {
+        Subject {
+            names: &self.names,
+            modules: &self.modules,
+            owner: &owner.name,
+            module,
+        }
+    }
+}
+
+/// How `test` spells the function, unless something other than its body and
+/// its literal parametrize rows may decide what a call is given or runs.
+pub(super) fn spellings(owner: &PythonOwner, test: &PythonTest) -> Option<Spellings> {
     let rebinding = &test.constant_rebinding;
     if test.doctest_example
         || has_activation_control(test)
@@ -160,9 +194,64 @@ fn in_test(
         .map(|import| import.alias.clone())
         .filter(|name| !name.contains('.') && !rebinding.module_rebinds(name))
         .collect();
-    if names.is_empty() && modules.is_empty() {
-        return None;
+    (!names.is_empty() || !modules.is_empty()).then_some(Spellings {
+        names,
+        modules,
+        stem,
+    })
+}
+
+/// The literal values of each parametrize row, one empty row without any, and
+/// the literals the test's module binds once.
+pub(super) fn rows(test: &PythonTest, most: usize) -> Vec<Names> {
+    let nothing = Module::read("", &[]);
+    let rebinding = &test.constant_rebinding;
+    let mut rows: Vec<Names> = match &test.parametrize {
+        None => vec![Names::new()],
+        Some(cases) => cases
+            .cases
+            .iter()
+            .take(most)
+            .map(|case| {
+                case.iter()
+                    .filter_map(|(name, text)| Some((name.clone(), literal(text, &nothing)?)))
+                    .collect()
+            })
+            .collect(),
+    };
+    for constant in rebinding.module_constants.iter() {
+        if !rebinding.rebinds(&constant.name)
+            && !test
+                .imports
+                .iter()
+                .any(|import| import.alias == constant.name)
+            && let Some(value) = literal(&constant.value, &nothing)
+        {
+            for row in &mut rows {
+                row.entry(constant.name.clone())
+                    .or_insert_with(|| value.clone());
+            }
+        }
     }
+    rows
+}
+
+/// Whether something in `test` or its file may give a name the reading used
+/// another value.
+pub(super) fn may_replace(test: &PythonTest, name: &str) -> bool {
+    let rebinding = &test.constant_rebinding;
+    rebinding.assigns_attribute(name)
+        || rebinding.module_rebinds(name)
+        || test.imports.iter().any(|import| import.alias == name)
+}
+
+fn in_test(
+    owner: &PythonOwner,
+    test: &PythonTest,
+    old: &Module<'_>,
+    new: &Module<'_>,
+) -> Option<String> {
+    let spelled = spellings(owner, test)?;
     let body_text = dedent(&test.body_text);
     let parsed = parse_module_shared(&test.file, &body_text).ok()?;
     let Mod::Module(module) = parsed.as_ref() else {
@@ -172,44 +261,14 @@ fn in_test(
         return None;
     };
     let nothing = Module::read("", &[]);
-    let rows: Vec<Names> = match &test.parametrize {
-        None => vec![Names::new()],
-        Some(cases) => cases
-            .cases
-            .iter()
-            .take(MAX_ROWS)
-            .map(|case| {
-                case.iter()
-                    .filter_map(|(name, text)| Some((name.clone(), literal(text, &nothing)?)))
-                    .collect()
-            })
-            .collect(),
-    };
-    rows.into_iter().find_map(|mut row| {
-        for constant in rebinding.module_constants.iter() {
-            if !rebinding.rebinds(&constant.name)
-                && !test
-                    .imports
-                    .iter()
-                    .any(|import| import.alias == constant.name)
-                && let Some(value) = literal(&constant.value, &nothing)
-            {
-                row.entry(constant.name.clone()).or_insert(value);
-            }
-        }
+    rows(test, MAX_ROWS).into_iter().find_map(|row| {
         let watch = |module| {
-            let subject = Subject {
-                names: &names,
-                modules: &modules,
-                owner: &owner.name,
-                module,
-            };
             let mut watcher = Watcher {
-                run: Run::new(&nothing, Some(subject)),
+                run: Run::new(&nothing, Some(spelled.subject(owner, module))),
                 unittest: test.framework == PythonFramework::Unittest,
                 body_text: &body_text,
                 owner: &owner.name,
-                stem: &stem,
+                stem: &spelled.stem,
                 unread: BTreeSet::new(),
                 seen: Vec::new(),
             };
@@ -218,11 +277,12 @@ fn in_test(
         };
         let (before, after) = (watch(old), watch(new));
         // Something may give a name the reading used another value.
-        if before.run.read.union(&after.run.read).any(|name| {
-            rebinding.assigns_attribute(name)
-                || rebinding.module_rebinds(name)
-                || test.imports.iter().any(|import| import.alias == *name)
-        }) {
+        if before
+            .run
+            .read
+            .union(&after.run.read)
+            .any(|name| may_replace(test, name))
+        {
             return None;
         }
         before

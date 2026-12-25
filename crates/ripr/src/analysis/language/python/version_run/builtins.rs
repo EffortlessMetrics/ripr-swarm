@@ -1,6 +1,6 @@
 //! The operators, functions and methods [`super`] reads.
 
-use super::{MAX_SIZE, Number, Value, entry};
+use super::{MAX_SIZE, Number, Value, entry, formats, letters};
 use rustpython_parser::ast;
 use std::cmp::Ordering;
 
@@ -194,6 +194,38 @@ fn length(of: usize) -> Option<Value> {
     i128::try_from(of).ok().map(Value::Int)
 }
 
+/// Whether the built-in `name`, given `more` further arguments, reads each
+/// item of its first one and nothing else about it.
+pub(super) fn walks(name: &str, more: usize) -> bool {
+    match name {
+        "list" | "tuple" | "sorted" | "any" | "all" | "min" | "max" => more == 0,
+        "sum" => more <= 1,
+        _ => false,
+    }
+}
+
+/// The items of `range(...)`.
+pub(super) fn range(bounds: &[Value]) -> Option<Vec<Value>> {
+    let (start, stop, step) = match bounds {
+        [Value::Int(stop)] => (0, *stop, 1),
+        [Value::Int(start), Value::Int(stop)] => (*start, *stop, 1),
+        [Value::Int(start), Value::Int(stop), Value::Int(step)] if *step != 0 => {
+            (*start, *stop, *step)
+        }
+        _ => return None,
+    };
+    let mut items = Vec::new();
+    let mut at = start;
+    while (step > 0 && at < stop) || (step < 0 && at > stop) {
+        if items.len() >= MAX_SIZE {
+            return None;
+        }
+        items.push(Value::Int(at));
+        at = at.checked_add(step)?;
+    }
+    Some(items)
+}
+
 /// A call of a built-in function.
 pub(super) fn function(name: &str, arguments: &[Value]) -> Option<Value> {
     match (name, arguments) {
@@ -239,8 +271,20 @@ pub(super) fn function(name: &str, arguments: &[Value]) -> Option<Value> {
         },
         ("min" | "max", [Value::List(items) | Value::Tuple(items)]) => best(name, items),
         ("min" | "max", [_, _, ..]) => best(name, arguments),
+        ("round", [Value::Int(value), Value::Int(digits)]) if *digits >= 0 => {
+            Some(Value::Int(*value))
+        }
+        ("round", [Value::Float(value), Value::Int(digits)]) => {
+            formats::fixed(*value, usize::try_from(*digits).ok()?)?
+                .parse()
+                .ok()
+                .and_then(float)
+        }
         ("sum", [Value::List(items) | Value::Tuple(items)]) => {
-            let mut total = Value::Int(0);
+            function("sum", &[Value::Tuple(items.clone()), Value::Int(0)])
+        }
+        ("sum", [Value::List(items) | Value::Tuple(items), Value::Int(start)]) => {
+            let mut total = Value::Int(*start);
             for item in items {
                 // Python 3.12 adds floats with a correction term.
                 let Value::Int(_) = item else {
@@ -265,11 +309,7 @@ pub(super) fn function(name: &str, arguments: &[Value]) -> Option<Value> {
         }
         ("list", [Value::List(items) | Value::Tuple(items)]) => Some(Value::List(items.clone())),
         ("tuple", [Value::List(items) | Value::Tuple(items)]) => Some(Value::Tuple(items.clone())),
-        ("list", [Value::Str(text)]) => Some(Value::List(
-            text.chars()
-                .map(|letter| Value::Str(letter.to_string()))
-                .collect(),
-        )),
+        ("list", [Value::Str(text)]) => Some(Value::List(letters(text))),
         ("any" | "all", [Value::List(items) | Value::Tuple(items)]) => {
             Some(Value::Bool(if name == "any" {
                 items.iter().any(Value::truth)
@@ -372,6 +412,14 @@ pub(super) fn method(receiver: &Value, name: &str, arguments: &[Value]) -> Optio
             // `"".replace("", x)` puts `x` between the characters.
             (!old.is_empty() && text.len().checked_mul(new.len().max(1))? <= MAX_SIZE)
                 .then(|| Value::Str(text.replace(old.as_str(), new)))
+        }
+        ("replace", [Value::Str(old), Value::Str(new), Value::Int(most)]) => {
+            let Ok(most) = usize::try_from(*most) else {
+                // A negative count replaces them all.
+                return method(receiver, name, arguments.get(..2)?);
+            };
+            (!old.is_empty() && text.len().checked_mul(new.len().max(1))? <= MAX_SIZE)
+                .then(|| Value::Str(text.replacen(old.as_str(), new, most)))
         }
         ("split", []) => strings(text.split(SPACE).filter(|part| !part.is_empty()).collect()),
         ("split", [Value::Str(at)]) if !at.is_empty() => strings(text.split(at.as_str()).collect()),

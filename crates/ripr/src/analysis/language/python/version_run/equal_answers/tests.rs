@@ -1,0 +1,333 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
+//! Edits that no related call notices, and the calls that would.
+
+use crate::analysis::language::python::classify::{
+    PythonNoBehaviorContext, classify_change_with_context,
+};
+use crate::analysis::language::python::owners_tests::{extract_owners, extract_tests};
+use crate::domain::{ExposureClass, Finding};
+use std::path::Path;
+
+/// The finding for the edit `old` to `new` of the one line of `source` that
+/// holds `EDIT`.
+fn finding(source: &str, old: &str, new: &str, tests: &str) -> Result<Finding, String> {
+    let (file, test_file) = (Path::new("src/m.py"), Path::new("tests/test_m.py"));
+    let at = source
+        .lines()
+        .position(|line| line.contains("EDIT"))
+        .ok_or("the source must hold the edited line")?;
+    let template = source.lines().nth(at).ok_or("the edited line")?;
+    let (old_line, new_line) = (template.replace("EDIT", old), template.replace("EDIT", new));
+    let source = source.replace("EDIT", new);
+    classify_change_with_context(
+        file,
+        at + 1,
+        &new_line,
+        Some(&old_line),
+        &extract_owners(file, &source),
+        &extract_tests(test_file, tests),
+        PythonNoBehaviorContext {
+            sole_line_replacement: true,
+            ..Default::default()
+        },
+        Some(&source),
+    )
+    .ok_or_else(|| format!("{old} -> {new} must produce a finding"))
+}
+
+/// One test that holds `body`.
+fn test_of(body: &str) -> String {
+    let body: String = body.lines().map(|line| format!("    {line}\n")).collect();
+    format!("from src.m import f\n\n\ndef test_f():\n{body}")
+}
+
+/// The rows whose class is not `wanted`.
+fn other_than(
+    wanted: ExposureClass,
+    rows: &[(&str, &str, &str, &str)],
+) -> Result<Vec<String>, String> {
+    let mut wrong = Vec::new();
+    for (source, old, new, body) in rows {
+        let class = finding(source, old, new, &test_of(body))?.class;
+        if class != wanted {
+            wrong.push(format!("{old} -> {new} with {body}: {class:?}"));
+        }
+    }
+    Ok(wrong)
+}
+
+const RETURN: &str = "def f(n):\n    return EDIT\n";
+const LOCAL: &str = "def f(n):\n    text = EDIT\n    return text + \"!\"\n";
+
+/// Each edit with a call that gets one value from both lines, and a call that
+/// gets two.
+const PAIRS: &[(&str, &str, &str, &str, &str)] = &[
+    (
+        RETURN,
+        "n.replace(\"a\", \"b\")",
+        "n.replace(\"a\", \"b\", 1)",
+        "f(\"ca\") == \"cb\"",
+        "f(\"aa\") == \"bb\"",
+    ),
+    (
+        RETURN,
+        "n.split(\",\")",
+        "n.split(\",\", 1)",
+        "f(\"a,b\") == [\"a\", \"b\"]",
+        "f(\"a,b,c\") == [\"a\", \"b\", \"c\"]",
+    ),
+    (RETURN, "max(n, 0)", "max(n, 1)", "f(5) == 5", "f(0) == 0"),
+    (
+        RETURN,
+        "min(n, 100)",
+        "min(n, 99)",
+        "f(5) == 5",
+        "f(500) == 100",
+    ),
+    (
+        RETURN,
+        "n[:10]",
+        "n[:9]",
+        "f(\"abc\") == \"abc\"",
+        "f(\"abcdefghij\") == \"abcdefghij\"",
+    ),
+    (RETURN, "abs(n)", "n", "f(4) == 4", "f(-4) == 4"),
+    (
+        RETURN,
+        "n.lower()",
+        "n",
+        "f(\"ab\") == \"ab\"",
+        "f(\"AB\") == \"ab\"",
+    ),
+    (
+        RETURN,
+        "\",\".join(n)",
+        "\";\".join(n)",
+        "f([\"a\"]) == \"a\"",
+        "f([\"a\", \"b\"]) == \"a,b\"",
+    ),
+    (RETURN, "n ** 2", "n ** 3", "f(1) == 1", "f(2) == 4"),
+    (
+        RETURN,
+        "{\"a\": 1, \"b\": 2}[n]",
+        "{\"a\": 1, \"b\": 3}[n]",
+        "f(\"a\") == 1",
+        "f(\"b\") == 2",
+    ),
+    (
+        LOCAL,
+        "n.strip()",
+        "n.lstrip()",
+        "f(\" a\") == \"a!\"",
+        "f(\"a \") == \"a!\"",
+    ),
+];
+
+#[test]
+fn an_edit_every_call_answers_alike_earns_no_credit() -> Result<(), String> {
+    let rows: Vec<(&str, &str, &str, String)> = PAIRS
+        .iter()
+        .map(|(source, old, new, alike, _)| (*source, *old, *new, format!("assert {alike}")))
+        .collect();
+    let rows: Vec<_> = rows
+        .iter()
+        .map(|(source, old, new, body)| (*source, *old, *new, body.as_str()))
+        .collect();
+    assert_eq!(
+        other_than(ExposureClass::WeaklyExposed, &rows)?,
+        Vec::<String>::new()
+    );
+    Ok(())
+}
+
+#[test]
+fn one_call_with_two_answers_keeps_the_credit() -> Result<(), String> {
+    let rows: Vec<(&str, &str, &str, String)> = PAIRS
+        .iter()
+        .map(|(source, old, new, alike, apart)| {
+            (
+                *source,
+                *old,
+                *new,
+                format!("assert {alike}\nassert {apart}"),
+            )
+        })
+        .collect();
+    let rows: Vec<_> = rows
+        .iter()
+        .map(|(source, old, new, body)| (*source, *old, *new, body.as_str()))
+        .collect();
+    assert_eq!(
+        other_than(ExposureClass::Exposed, &rows)?,
+        Vec::<String>::new()
+    );
+    Ok(())
+}
+
+/// Every call has one value on both lines as far as the reading goes, but
+/// something it does not read may tell them apart.
+#[test]
+fn a_test_it_cannot_read_whole_keeps_the_credit() -> Result<(), String> {
+    let clamp = ("max(n, 0)", "max(n, 1)");
+    let rows: Vec<(&str, &str, &str, &str)> = [
+        // An argument it does not read.
+        "value = int(\"-1\", 10)\nassert f(value) == 0\nassert f(5) == 5",
+        "assert f(*[-1]) == 0\nassert f(5) == 5",
+        // Calls it does not follow.
+        "assert [f(n) for n in (5, -1)] == [5, 0]\nassert f(5) == 5",
+        "assert f(5) == 5\nassert f(f(-1)) == 0",
+        "n = 5\nwhile n > -2:\n    assert f(n) == max(n, 0)\n    n -= 6\nassert f(5) == 5",
+        "n = 5\nfor _ in range(2):\n    assert f(n) == max(n, 0)\n    n = -1\nassert f(5) == 5",
+    ]
+    .map(|body| (RETURN, clamp.0, clamp.1, body))
+    .to_vec();
+    assert_eq!(
+        other_than(ExposureClass::Exposed, &rows)?,
+        Vec::<String>::new()
+    );
+    Ok(())
+}
+
+#[test]
+fn an_equal_value_that_a_test_tells_apart_keeps_the_credit() -> Result<(), String> {
+    let copy = ("n", "n[:]");
+    let half = ("n / 2", "n // 2");
+    let apart = [
+        // The same list, or a copy of it.
+        (
+            copy,
+            "x = [1]\nf(x).append(2)\nassert x == [1, 2]\nassert f([1]) == [1]",
+        ),
+        (
+            copy,
+            "x = [1]\ny = f(x)\ny.append(2)\nassert x == [1, 2]\nassert f([1]) == [1]",
+        ),
+        // The same number, of another type.
+        (half, "assert repr(f(4)) == \"2.0\"\nassert f(4) == 2"),
+        (half, "assert isinstance(f(4), float)\nassert f(4) == 2"),
+        // The same entries, in another order.
+        (
+            ("{\"a\": 1, \"b\": 2}", "{\"b\": 2, \"a\": 1}"),
+            "assert list(f(1)) == [\"a\", \"b\"]\nassert f(1) == {\"a\": 1, \"b\": 2}",
+        ),
+    ]
+    .map(|((old, new), body)| (RETURN, old, new, body));
+    assert_eq!(
+        other_than(ExposureClass::Exposed, &apart)?,
+        Vec::<String>::new()
+    );
+    let alike = [(copy, "assert f([1]) == [1]"), (half, "assert f(4) == 2")]
+        .map(|((old, new), body)| (RETURN, old, new, body));
+    assert_eq!(
+        other_than(ExposureClass::WeaklyExposed, &alike)?,
+        Vec::<String>::new()
+    );
+    Ok(())
+}
+
+#[test]
+fn a_call_in_another_test_or_row_keeps_the_credit() -> Result<(), String> {
+    let first = "from src.m import f\n\n\ndef test_f():\n    assert f(5) == 5\n";
+    for (more, wanted) in [
+        ("", ExposureClass::WeaklyExposed),
+        (
+            "\n\ndef test_weak():\n    assert not f(-1)\n",
+            ExposureClass::Exposed,
+        ),
+        (
+            "\n\n@pytest.mark.parametrize(\"a,b\", [(4, 4), (-1, 0)])\ndef test_rows(a, b):\n    assert f(a) == b\n",
+            ExposureClass::Exposed,
+        ),
+        (
+            "\n\n@pytest.mark.parametrize(\"a,b\", [(4, 4), (7, 7)])\ndef test_rows(a, b):\n    assert f(a) == b\n",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "\n\ndef test_loop():\n    for value in (4, -1):\n        assert f(value) == max(value, 0)\n",
+            ExposureClass::Exposed,
+        ),
+        (
+            "\n\ndef test_loop():\n    for value in (4, 6):\n        assert f(value) == value\n",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "\n\ndef go(value):\n    return f(value)\n\n\ndef test_go():\n    assert go(-1) == 0\n",
+            ExposureClass::Exposed,
+        ),
+    ] {
+        let tests = format!("import pytest\n{first}{more}");
+        let class = finding(RETURN, "max(n, 0)", "max(n, 1)", &tests)?.class;
+        assert_eq!(class, wanted, "{more}");
+    }
+    Ok(())
+}
+
+#[test]
+fn the_message_names_a_call_and_an_input_that_notices() -> Result<(), String> {
+    let rows = [
+        (
+            "max(n, 0)",
+            "max(n, 1)",
+            "f(5) == 5",
+            "n == 0",
+            "`f(0)` returns `0` with the old line and `1` with the new one",
+        ),
+        (
+            "n[:10]",
+            "n[:9]",
+            "f(\"abc\") == \"abc\"",
+            "n == 'abcdefghij'",
+            "`f('abcdefghij')` returns `'abcdefghij'` with",
+        ),
+        (
+            "\",\".join(n)",
+            "\";\".join(n)",
+            "f([\"a\"]) == \"a\"",
+            "n == ['a', 'a']",
+            "`f(['a', 'a'])` returns `'a,a'` with",
+        ),
+    ];
+    for (old, new, assertion, input, results) in rows {
+        let finding = finding(RETURN, old, new, &test_of(&format!("assert {assertion}")))?;
+        let missing = finding.missing.join("\n");
+        assert!(
+            missing.contains(results)
+                && missing.contains(&format!("Add a test input where `{input}`.")),
+            "{old} -> {new}: {missing}"
+        );
+        let named: Vec<&str> = finding
+            .activation
+            .missing_discriminators
+            .iter()
+            .map(|fact| fact.value.as_str())
+            .collect();
+        assert_eq!(named, [input]);
+    }
+    Ok(())
+}
+
+/// No input can notice these edits, so none is asked for.
+#[test]
+fn an_edit_that_changes_no_result_asks_for_no_test() -> Result<(), String> {
+    for (old, new, assertion) in [
+        ("sum(n)", "sum(n, 0)", "f([1, 2]) == 3"),
+        ("n.strip()", "n.lstrip().rstrip()", "f(\" a \") == \"a\""),
+    ] {
+        let finding = finding(RETURN, old, new, &test_of(&format!("assert {assertion}")))?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::WeaklyExposed,
+            "{old} -> {new}"
+        );
+        assert_eq!(finding.activation.missing_discriminators.len(), 0);
+        assert!(
+            finding
+                .missing
+                .join("\n")
+                .contains("check first whether the edit can change"),
+            "{:?}",
+            finding.missing
+        );
+    }
+    Ok(())
+}
