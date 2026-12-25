@@ -687,8 +687,21 @@ fn pilot_outcome_route_leaves_a_seam_limited_repo_exposure_file_for_a_full_basel
             .is_some_and(|command| command.contains("before.repo-exposure.json")),
         "{next}"
     );
+    // #20589: the screen says which capture runs after the edit.
+    let after_edit = "then, with the test added:";
+    let screen = render_pilot_terminal(&entries, context);
+    let (baseline, rest) = screen
+        .split_once(after_edit)
+        .ok_or_else(|| format!("no line between the two captures:\n{screen}"))?;
+    assert!(
+        baseline.contains("before.repo-exposure.json")
+            && !baseline.contains("after.repo-exposure.json")
+            && rest.contains("after.repo-exposure.json"),
+        "{screen}"
+    );
     // Discriminating negative: an uncut run compares the pilot file itself.
     context.seam_limit = None;
+    assert!(!render_pilot_terminal(&entries, context).contains(after_edit));
     let exact: serde_json::Value =
         serde_json::from_str(&render_pilot_summary_json(&entries, context))
             .map_err(|err| err.to_string())?;
@@ -1683,7 +1696,6 @@ fn pilot_terminal_prints_top_test_and_follow_up_commands() {
         "gap ",
         "why it matters: the tests we looked at do not check input that hits the boundary: amount >= discount_threshold (",
         "test to add: none that ripr can shape yet: it still needs a test assertion that pins the boundary value exactly; add one by hand",
-        "assertion: not_applicable",
         "Full report (Markdown):",
         "target/ripr/pilot/pilot-summary.md",
         "Machine-readable (JSON):",
@@ -1697,6 +1709,7 @@ fn pilot_terminal_prints_top_test_and_follow_up_commands() {
             "missing terminal needle: {needle}"
         );
     }
+    assert!(!terminal.contains("not_applicable"), "{terminal}");
     // Issue #3872: the after-snapshot redirect anchors at the resolved --root.
     let after_snapshot = check_repo_exposure_command(
         &crate::agent::loop_commands::bound_root("."),

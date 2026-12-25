@@ -598,6 +598,11 @@ written and must not copy these gaps.
 - `ripr explain` adds a "Why this verdict" section: every retained examined
   test with its verdict and checked assertion, what a test would need to change
   the verdict (gap classes only), and the meaning of each stop reason.
+  Tests whose every row is already in the Evidence list are counted by verdict
+  when two or more share one (`5 tests listed under Evidence above: misses`),
+  and named otherwise. In `explain` only, an Evidence row whose reason is the
+  one the row directly above states prints `<label>: same reason as above`, and
+  source values print one row per kind of value and test file (#20589).
   A refused assertion contributes the always-run assertion recipe only when its
   row records `assertion_inert`. Rows with `assertion_admission_unproven` or
   legacy `assertion_not_credited` leave the recipe to independently established
