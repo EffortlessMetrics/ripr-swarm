@@ -3989,6 +3989,13 @@ unchanged. Rationale: hosted mutation runs on real Python repositories killed
 having no discriminating test, so an instruction to add a test the user
 usually already has was the wrong default.
 
+When the workspace holds no Python test at all, there is nothing to check
+first (#20297). The Missing line then reads "ripr found no Python tests in the
+analyzed workspace." and the Next step asks for a first test. This holds only
+after a complete walk and read with no parse failure, when no file sits under a
+test name or directory and no source names a test library; otherwise the
+wording above stays. Class, confidence and routing are unchanged.
+
 ## Module-Level Table Reader Reach (2026-12-09, #16975)
 
 An edit inside the one module-scope `NAME = <list, tuple, set or dict literal>`
