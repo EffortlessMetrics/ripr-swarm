@@ -1,2 +1,2 @@
 <!-- section: Fixed -->
-- VS Code extension: the `Cargo.toml` / `ripr.toml` file watcher is disposed with the language client that used it, so server restarts and failed startups no longer each leave a watcher behind (#2977).
+- VS Code extension: the `Cargo.toml` / `ripr.toml` file watcher is disposed with the language client that used it, so server restarts no longer each leave a watcher behind. A server that fails to start (initialize error, spawn failure, or exit during startup) is now released with its watcher and reported as a start failure; before, it blocked every later restart and stop (#2977).
