@@ -4275,7 +4275,7 @@ pub(in crate::analysis) fn operator_edit_rows_at_equality(
 }
 
 /// #20541: the constant one side of a changed comparison names, whose own
-/// declaration the same diff moves to another integer (`CAP` from 10 to 11
+/// declaration the same diff moves to another integer (`CAP` from 10 to 20
 /// beside `n > CAP` to `n >= CAP`). The source on hand holds only the new
 /// value, so a reading that takes it for both versions misreads the old side.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -4316,8 +4316,9 @@ impl MovedConstant {
 
     /// Whether every owner call of the related tests is read and none of
     /// them evaluates the old comparison at the old value and the new one at
-    /// the new value differently. A test that names the constant may feed the
-    /// moved value to the owner, so it leaves the reading unchanged.
+    /// the new value differently, although some integer would. A test that
+    /// names the constant may feed the moved value to the owner, so it leaves
+    /// the reading unchanged.
     pub(in crate::analysis) fn no_row_separates(
         &self,
         view: &Probe,
@@ -4362,6 +4363,25 @@ impl MovedConstant {
                 comparison_holds(operator, tested, constant)
             }
         };
+        // Both sides change value only at the two constants, so these inputs
+        // stand for every integer. A move that cancels the operator change
+        // (`n > 10` to `n >= 11`) is an equivalent rewrite, and an exact pin
+        // on one keeps its reading (#17309), as its literal form does.
+        if [self.before, self.after]
+            .into_iter()
+            .flat_map(|constant| {
+                [
+                    constant.saturating_sub(1),
+                    constant,
+                    constant.saturating_add(1),
+                ]
+            })
+            .all(|value| {
+                holds(old_operator, value, self.before) == holds(new_operator, value, self.after)
+            })
+        {
+            return false;
+        }
         // Call by call, so a call the row reader leaves out (`over(7 + 8)`)
         // counts as unread instead of vanishing.
         let mut calls = related_tests

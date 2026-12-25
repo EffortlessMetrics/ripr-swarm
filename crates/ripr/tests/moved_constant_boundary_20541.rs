@@ -1,5 +1,5 @@
 //! A diff that moves a constant and changes the comparison with it (#20541):
-//! `n > CAP` to `n >= CAP` while `CAP` goes from 10 to 11. The old
+//! `n > CAP` to `n >= CAP` while `CAP` goes from 10 to 20. The old
 //! comparison is read with the old value, so a test that passes on both
 //! versions earns no `exposed`, and one that separates them keeps it.
 
@@ -76,8 +76,6 @@ fn class_with(old: u64, new: u64, body: &str) -> Result<ExposureClass, String> {
 #[test]
 fn a_boundary_input_that_passes_on_both_versions_is_not_exposed() -> Result<(), String> {
     for (old, new, body) in [
-        (10, 11, "assert!(over(11));"),
-        (10, 11, "assert!(!over(10));\n    assert!(over(11));"),
         (10, 20, "assert!(over(20));"),
         (10, 20, "assert!(!over(10));\n    assert!(over(20));"),
     ] {
@@ -102,7 +100,11 @@ fn an_input_that_separates_the_versions_keeps_its_credit() -> Result<(), String>
         // One call is not read.
         (10, 20, "assert!(!over(7 + 8));\n    assert!(over(20));"),
         // The test feeds the moved value itself, which the old code refuses.
-        (10, 11, "assert!(over(CAP));"),
+        (10, 20, "assert!(over(CAP));"),
+        // `n > 10` and `n >= 11` agree for every integer: an equivalent
+        // rewrite keeps its reading (#17309), as the literal form does.
+        (10, 11, "assert!(over(11));"),
+        (10, 11, "assert!(!over(10));\n    assert!(over(11));"),
     ] {
         assert_eq!(
             class_with(old, new, body)?,
