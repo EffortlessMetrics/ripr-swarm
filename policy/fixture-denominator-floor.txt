@@ -2269,8 +2269,8 @@ golden fixtures/ts_discriminating_state_update/expected human.txt
 golden fixtures/ts_domock_relation_gate/expected human.txt
 golden fixtures/ts_dropped_term_zero_input/expected human.txt
 golden fixtures/ts_dynamic_oracle/expected human.txt
-golden fixtures/ts_equality_old_literal/expected human.txt
-golden fixtures/ts_equality_same_answer_literal/expected human.txt
+golden fixtures/ts_equality_old_literal/expected human-full.txt human.txt
+golden fixtures/ts_equality_same_answer_literal/expected human-full.txt human.txt
 golden fixtures/ts_field_construction_alias_sibling_field/expected human-full.txt human.txt
 golden fixtures/ts_field_construction_sibling_field/expected human-full.txt human.txt
 golden fixtures/ts_field_update_getter_backed/expected human-full.txt human.txt
