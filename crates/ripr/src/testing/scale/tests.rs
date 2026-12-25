@@ -314,9 +314,9 @@ fn paired_retry_keeps_the_large_partner_of_the_fastest_small_sample() {
 }
 
 #[test]
-#[should_panic(expected = "paired quadratic: growth exceeded")]
-fn paired_retry_rejects_real_quadratic_work() {
-    Paired.assert_growth_within("paired quadratic", 1_000, 2_000, 3, |n| spin(n * n / 4));
+#[should_panic(expected = "paired cubic: growth exceeded")]
+fn paired_retry_rejects_real_superlinear_work() {
+    Paired.assert_growth_within("paired cubic", 1_000, 2_000, 3, cubic);
 }
 
 fn spin(units: usize) {
@@ -327,15 +327,17 @@ fn spin(units: usize) {
     std::hint::black_box(acc);
 }
 
+/// Real work for the real-clock controls. Doubling the size makes it cost 8
+/// times as much, so the 3x guard still fails when a loaded runner measures
+/// the large batch 40% too fast. Quadratic work (4x) left room for only 25%
+/// and passed twice on hosted runners (#15100, #21314). The fake-clock tests
+/// above pin how the guard judges exact ratios.
+fn cubic(n: usize) {
+    spin(n * n / 1_000 * n / 4);
+}
+
 #[test]
 #[should_panic(expected = "cubic stand-in: growth exceeded")]
 fn real_clock_rejects_superlinear_work_at_the_guard_sizes() {
-    // Real work through the real wall clock. Doubling the size makes this
-    // cost 8 times as much, so the 3x guard still fails when a loaded runner
-    // measures the large batch 40% too fast. Quadratic work (4x) left room
-    // for only 25% and passed twice on hosted runners (#15100, #21314). The
-    // fake-clock tests above pin how the guard judges exact ratios.
-    assert_growth_within("cubic stand-in", 1_000, 2_000, 3, |n| {
-        spin(n * n / 1_000 * n / 4);
-    });
+    assert_growth_within("cubic stand-in", 1_000, 2_000, 3, cubic);
 }
