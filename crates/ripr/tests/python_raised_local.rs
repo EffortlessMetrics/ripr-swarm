@@ -314,6 +314,46 @@ fn a_text_the_function_may_return_or_store_keeps_its_value_assertion() -> Result
     Ok(())
 }
 
+/// Here every path from the changed line raises, and neither input of
+/// `RETURNS` reaches it. The finding is weak for that reason alone.
+#[test]
+fn a_text_something_else_may_keep_is_not_said_to_be_seen_only_in_a_raise() -> Result<(), String> {
+    for (name, source) in [
+        (
+            "a value that calls something",
+            "def limit(size):\n    if size:\n        return 1\n    msg = record(\"OLD\")\n    raise ValueError(msg)\n",
+        ),
+        (
+            "stored in a module name before the raise",
+            "LAST = None\n\n\ndef limit(size):\n    global LAST\n    if size:\n        return 1\n    msg = \"OLD\"\n    LAST = msg\n    raise ValueError(msg)\n",
+        ),
+        (
+            "stored by the raise itself",
+            "SEEN = []\n\n\ndef limit(size):\n    if size:\n        return 1\n    msg = \"OLD\"\n    raise ValueError(SEEN.append(msg))\n",
+        ),
+        (
+            "a manager that may swallow the raise",
+            "def limit(size):\n    with guard():\n        if not size:\n            msg = \"OLD\"\n            raise ValueError(msg)\n    return 1\n",
+        ),
+        (
+            "added to later",
+            "def limit(size):\n    if size:\n        return 1\n    msg = \"OLD\"\n    msg += \" more\"\n    raise ValueError(msg)\n",
+        ),
+        (
+            "raised through a helper that may store it",
+            "def limit(size):\n    if size:\n        return 1\n    msg = \"OLD\"\n    raise limit.error(msg)\n",
+        ),
+        (
+            "a module name",
+            "def limit(size):\n    global msg\n    if size:\n        return 1\n    msg = \"OLD\"\n    raise ValueError(msg)\n",
+        ),
+    ] {
+        let missing = finding(source, RETURNS)?["missing"].to_string();
+        assert!(!missing.contains("raised exception"), "{name}\n{missing}");
+    }
+    Ok(())
+}
+
 #[test]
 fn a_value_that_no_raise_reads_is_not_asked_for_an_exception() -> Result<(), String> {
     let tail = "def limit(size):\n    if size:\n        return 1\n    mode = \"OLD\"\n";
