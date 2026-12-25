@@ -1,0 +1,125 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/python_constructor_raise_rebound_post_init_no_credit/input",
+  "config_path": "<cwd>/fixtures/python_constructor_raise_rebound_post_init_no_credit/input/ripr.toml",
+  "summary": {"changed_rust_files":0,"probes":1,"findings":1,"exposed":0,"weakly_exposed":1,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"python","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:22d926b58d6300e8","base_revision":null,"input_identity":"sha256:33831ec94b70c8295008521d658eb927c7e2eefd902ca88067aeacf935485f87","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:src_config.py:python_preview:v1-2336c0fa",
+      "canonical_gap_id": "gap:python:src/config.py:Config.__post_init__:exception_path:error_path:valueerror_retries_must_be_positive",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:python:src/config.py:Config.__post_init__:exception_path:error_path:valueerror_retries_must_be_positive",
+        "language": "python",
+        "file": "src/config.py",
+        "owner": "Config.__post_init__",
+        "behavior_kind": "exception_path",
+        "probe_kind": "error_path",
+        "normalized_discriminator": "valueerror_retries_must_be_positive"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.40,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "observation_not_confirmed", "summary": "the assertion is not confirmed to observe the changed value"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:src_config.py:python_preview:v1-2336c0fa",
+        "family": "error_path",
+        "delta": "control",
+        "file": "src/config.py",
+        "line": 10,
+        "expression": "            raise ValueError(\"retries must be positive\")",
+        "owner": "python:src/config.py::Config.__post_init__"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"low","summary":"1 related Python test(s) found for owner `__post_init__`"},
+        "infect": {"state":"yes","confidence":"low","summary":"Changed Python error path can alter raised exception/control behavior: `raise ValueError(\"retries must be positive\")`"},
+        "propagate": {"state":"yes","confidence":"low","summary":"Changed Python error path propagates through the exception/control boundary."},
+        "observe": {"state":"weak","confidence":"low","summary":"Strongest extracted Python oracle kind: `exact_error_variant` (rank 5)"},
+        "discriminate": {"state":"weak","confidence":"low","summary":"Related Python test uses an `exact_error_variant` oracle, but static evidence does not establish discrimination of the changed behavior."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"yes","confidence":"low"},
+        {"stage":"propagate","state":"yes","confidence":"low"},
+        {"stage":"observe","state":"weak","confidence":"low","basis":[{"code":"observation_not_confirmed","summary":"the assertion is not confirmed to observe the changed value"}]},
+        {"stage":"discriminate","state":"weak","confidence":"low"}
+      ],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `__post_init__`", "infection yes: Changed Python error path can alter raised exception/control behavior: `raise ValueError(\"retries must be positive\")`", "propagation yes: Changed Python error path propagates through the exception/control boundary.", "observation weak: Strongest extracted Python oracle kind: `exact_error_variant` (rank 5)", "discriminator weak: Related Python test uses an `exact_error_variant` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches error variant: raise ValueError(\"retries must be positive\") (line 10)", "related test tests/test_config.py:6 test_negative uses strong exact error variant oracle: pytest.raises(ValueError, match=\"retries must be non-negative\")", "missing discriminator raises ValueError matching \"retries must be positive\": changed Python exception at line 10 lacks a concrete repair discriminator"],
+      "flow_sinks": [
+        {"kind":"error_variant","text":"raise ValueError(\"retries must be positive\")","line":10}
+      ],
+      "evidence": ["owner: Config.__post_init__", "owner_kind: method", "missing_discriminator: raises ValueError matching \"retries must be positive\"", "test_framework: pytest (test_negative)", "test_verify_command: python -m pytest tests/test_config.py::test_negative (test_negative)", "related_test_relation: constructor_call (test_negative)", "test_oracle: exact_error_variant strong (test_negative)", "test_oracle_shape: exception_assertion (test_negative)"],
+      "missing": ["A strong Python oracle reaches `__post_init__`, but its assertion does not observe the changed owner's output; static evidence cannot confirm the changed behavior is discriminated. Add an assertion on the changed owner's output."],
+      "assertion_texts": {
+      },
+      "activation": {
+        "observed_values": [
+        ],
+        "missing_discriminators": [
+          {
+            "value": "raises ValueError matching \"retries must be positive\"",
+            "reason": "changed Python exception at line 10 lacks a concrete repair discriminator",
+            "flow_sink": {"kind":"error_variant","text":"raise ValueError(\"retries must be positive\")","line":10}
+          }
+        ]
+      },
+      "observed_values": [
+      ],
+      "missing_discriminators": [
+        {
+          "value": "raises ValueError matching \"retries must be positive\"",
+          "reason": "changed Python exception at line 10 lacks a concrete repair discriminator",
+          "flow_sink": {"kind":"error_variant","text":"raise ValueError(\"retries must be positive\")","line":10}
+        }
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "test_negative",
+          "file": "tests/test_config.py",
+          "line": 6,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_error_variant",
+          "oracle": "pytest.raises(ValueError, match=\"retries must be non-negative\")"
+        }
+      ],
+      "stop_reasons": [],
+      "oracle_kind": "exact_error_variant",
+      "oracle_strength": "strong",
+      "recommended_next_step": "Python preview: ripr cannot rule out that `Config.__post_init__` or its class is replaced where its module or package is imported (that code, or a workspace module it imports, writes an attribute named like the method, the class or a special method, binds the class name again, holds the method's name as a string, hands the class to a call of something imported from the workspace, builds the class through its own decorator, metaclass, base class or lookup hook, spells a dynamic writer such as `setattr` or `globals`, or could not be read), so a test that builds the class may not run the changed code; check that before adding an assertion.",
+      "suggested_next_action": "Python preview: ripr cannot rule out that `Config.__post_init__` or its class is replaced where its module or package is imported (that code, or a workspace module it imports, writes an attribute named like the method, the class or a special method, binds the class name again, holds the method's name as a string, hands the class to a call of something imported from the workspace, builds the class through its own decorator, metaclass, base class or lookup hook, spells a dynamic writer such as `setattr` or `globals`, or could not be read), so a test that builds the class may not run the changed code; check that before adding an assertion.",
+      "language": "python",
+      "language_status": "preview",
+      "owner_kind": "method",
+      "changed_sink": "ValueError, retries, must, positive, retries must be positive",
+      "observed_sink": "pytest.raises(ValueError, match=\"retries must be non-negative\")",
+      "oracle_alignment": "orthogonal",
+      "alignment_reason": "strong_oracle_observes_different_sink",
+      "source_currentness": "candidate_current"
+    }
+  ],
+  "preview_languages": [
+    {
+      "language": "python",
+      "file_count": 1,
+      "sample_paths": ["src/config.py"],
+      "enabled": true,
+      "analyzed": true,
+      "category": "preview_language_advisory",
+      "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
+    }
+  ],
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/config.py","digest":"sha256:43f89e5ca83deb94e22bee67a36df5b06dacbcc24e365bc271d93047d78ba2ea"}]}
+}
