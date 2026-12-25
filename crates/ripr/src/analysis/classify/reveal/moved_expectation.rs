@@ -11,7 +11,7 @@ use super::{calls_owner, equality_operands};
 use crate::analysis::classify::owner_pin::{
     constant_scope, expected_operand_value, receiver_let_bindings, single_constant_value,
 };
-use crate::analysis::diff::MovedDeclarations;
+use crate::analysis::diff::moved_declarations::MovedDeclarations;
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::{FunctionContainer, FunctionSummary, RustIndex, TestSummary};
 use std::collections::{BTreeMap, BTreeSet};

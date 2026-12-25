@@ -528,9 +528,9 @@ fn classify_with_owner(
     .with_implicit_expansion(candidate_index.implicit_expansion())
     .with_unseen_reach_names(candidate_index.unseen_reach_names())
     .with_test_value_facts(candidate_index.test_value_facts())
+    .with_moved_expectations(candidate_index.moved_expectations())
     .with_owner_caller_names(candidate_index.owner_caller_names())
-    .with_diff_touched(candidate_index.diff_touched())
-    .with_moved_expectations(candidate_index.moved_expectations());
+    .with_diff_touched(candidate_index.diff_touched());
     context.propagation_origin = propagation_origin;
     context.whole_function_arm = whole_function_arm;
     context.generic_dispatch_only_reach = generic_dispatch_only_reach;

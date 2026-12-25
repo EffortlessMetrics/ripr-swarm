@@ -44,12 +44,12 @@ pub(in crate::analysis) struct ProbeContext<'a> {
     /// Run-scoped #5830 caller-walk memo, shared across all probes;
     /// `None` (unit-test contexts) walks per probe.
     pub owner_caller_names: Option<&'a super::super::classifier::OwnerCallerNames>,
-    /// Tests the diff adds or changes (#8387); ranking only. `None`
-    /// (unit-test contexts) ranks nothing first.
-    pub diff_touched: Option<&'a super::DiffTouchedTests>,
     /// The production declarations the diff changes (#20854). `None`
     /// (unit-test contexts) reads every expected side as unmoved.
     pub moved_expectations: Option<&'a super::MovedExpectations>,
+    /// Tests the diff adds or changes (#8387); ranking only. `None`
+    /// (unit-test contexts) ranks nothing first.
+    pub diff_touched: Option<&'a super::DiffTouchedTests>,
     /// #9173: the probe sits in a root build script no package source mounts,
     /// so no package test can call it; only changes the `no_static_path`
     /// guidance text.
@@ -183,8 +183,8 @@ impl<'a> ProbeContext<'a> {
             implicit_expansion: None,
             unseen_reach_names: None,
             owner_caller_names: None,
-            diff_touched: None,
             moved_expectations: None,
+            diff_touched: None,
             unmounted_build_script: false,
             const_readers: Vec::new(),
             const_flow: None,
@@ -290,6 +290,15 @@ impl<'a> ProbeContext<'a> {
         self
     }
 
+    /// Share the run's moved production declarations (#20854).
+    pub(in crate::analysis) fn with_moved_expectations(
+        mut self,
+        moved: &'a super::MovedExpectations,
+    ) -> Self {
+        self.moved_expectations = Some(moved);
+        self
+    }
+
     /// Share the run's diff-touched test set so the finalized related-test
     /// list leads with tests the diff adds or changes (#8387).
     pub(in crate::analysis) fn with_diff_touched(
@@ -297,15 +306,6 @@ impl<'a> ProbeContext<'a> {
         diff_touched: &'a super::DiffTouchedTests,
     ) -> Self {
         self.diff_touched = Some(diff_touched);
-        self
-    }
-
-    /// Share the run's moved production declarations (#20854).
-    pub(in crate::analysis) fn with_moved_expectations(
-        mut self,
-        moved: &'a super::MovedExpectations,
-    ) -> Self {
-        self.moved_expectations = Some(moved);
         self
     }
 

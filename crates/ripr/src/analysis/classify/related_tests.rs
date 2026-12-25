@@ -270,10 +270,11 @@ pub(in crate::analysis) struct RelatedTestCandidateIndex {
     /// test paths stay relative to it (#6791). `None` when the caller did not
     /// name one; same-file matching then infers the changed file's path.
     analysis_root: Option<std::path::PathBuf>,
+    /// The production declarations the diff changes (#20854).
+    moved_expectations: super::MovedExpectations,
     /// Tests the diff adds or changes (#8387). Ranking only; see
     /// [`super::DiffTouchedTests`].
     diff_touched: super::DiffTouchedTests,
-    moved_expectations: super::MovedExpectations,
     /// Changed single-line constants with their old and new declarations
     /// (RIPR-SPEC-0048), for the value-flow check.
     changed_consts: super::ChangedConsts,
@@ -446,16 +447,6 @@ impl RelatedTestCandidateIndex {
         .map(std::path::PathBuf::from)
     }
 
-    /// Record which tests the diff adds or changes, so they lead their
-    /// confidence tier (#8387). Never admits a test or raises a confidence.
-    pub(in crate::analysis) fn with_diff_touched(
-        mut self,
-        diff_touched: super::DiffTouchedTests,
-    ) -> Self {
-        self.diff_touched = diff_touched;
-        self
-    }
-
     /// Record the production declarations the diff changes (#20854).
     pub(in crate::analysis) fn with_moved_expectations(
         mut self,
@@ -467,6 +458,16 @@ impl RelatedTestCandidateIndex {
 
     pub(in crate::analysis) fn moved_expectations(&self) -> &super::MovedExpectations {
         &self.moved_expectations
+    }
+
+    /// Record which tests the diff adds or changes, so they lead their
+    /// confidence tier (#8387). Never admits a test or raises a confidence.
+    pub(in crate::analysis) fn with_diff_touched(
+        mut self,
+        diff_touched: super::DiffTouchedTests,
+    ) -> Self {
+        self.diff_touched = diff_touched;
+        self
     }
 
     pub(in crate::analysis) fn diff_touched(&self) -> &super::DiffTouchedTests {

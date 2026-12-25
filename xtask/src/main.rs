@@ -15580,7 +15580,7 @@ fn check_rust_source_role_authority() -> Result<(), String> {
     /// authority may be consumed only by this inventoried set; new consumers
     /// extend the inventory here with a reason so role consumers stay
     /// reviewable.
-    const IS_TEST_FILE_CONSUMERS: [&str; 18] = [
+    const IS_TEST_FILE_CONSUMERS: [&str; 16] = [
         "crates/ripr/src/analysis/classify/owner_shape.rs",
         "crates/ripr/src/analysis/test_grip_evidence.rs",
         "crates/ripr/src/analysis/test_grip_evidence/related_tests/context.rs",
@@ -15596,12 +15596,6 @@ fn check_rust_source_role_authority() -> Result<(), String> {
         // the public-API path limit. Moved here from `language/rust/mod.rs`
         // so `ripr check` and seam reach (#5411) share one mapping.
         "crates/ripr/src/analysis/classify/transitive_reach.rs",
-        // #20854: an expected value moves only when the diff changes a
-        // production declaration, and a test file of its own may shadow that
-        // declaration's name. The layout authority stays `is_test_file`; the
-        // modules decide no role of their own.
-        "crates/ripr/src/analysis/classify/reveal/moved_expectation.rs",
-        "crates/ripr/src/analysis/diff/moved_declarations.rs",
         // #5577: a gated trait's syntax in a test-file helper counts for any
         // type, like a test's; in production code only for types it names.
         "crates/ripr/src/analysis/test_grip_evidence/reach_limit.rs",
@@ -15634,6 +15628,15 @@ fn check_rust_source_role_authority() -> Result<(), String> {
         // the TypeScript and Python `is_test_file`) and decides no role of
         // its own; it only orders the budget walk.
         "crates/ripr/src/analysis/language/rust/partial_test_tier.rs",
+    ];
+
+    /// #20854: an expected value moves only when the diff changes a production
+    /// declaration, and a test file of its own may shadow that declaration's
+    /// name. The layout authority stays `is_test_file`; the modules decide no
+    /// role of their own.
+    const MOVED_EXPECTATION_CONSUMERS: [&str; 2] = [
+        "crates/ripr/src/analysis/classify/reveal/moved_expectation.rs",
+        "crates/ripr/src/analysis/diff/moved_declarations.rs",
     ];
 
     let files = tracked_files()?;
@@ -15692,7 +15695,10 @@ fn check_rust_source_role_authority() -> Result<(), String> {
                 "{file} re-derives source role with `{pattern}` outside the producer modules\n  owner: {owner}\n  reason: #3534 - consumers receive typed role facts; path, attribute, and string heuristics may not become role authorities"
             ));
         }
-        if scanned.contains("is_test_file(") && !IS_TEST_FILE_CONSUMERS.contains(&file.as_str()) {
+        if scanned.contains("is_test_file(")
+            && !IS_TEST_FILE_CONSUMERS.contains(&file.as_str())
+            && !MOVED_EXPECTATION_CONSUMERS.contains(&file.as_str())
+        {
             violations.push(format!(
                 "{file} calls `rust_index::is_test_file` outside the approved consumer inventory\n  owner: `rust_index::is_test_file` is the typed test-file authority; extend the inventory in `check_rust_source_role_authority` with a reviewed reason or route through `SourceRoleContext`\n  reason: #3534 - role consumers stay reviewable against the producer contract"
             ));
