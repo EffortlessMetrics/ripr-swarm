@@ -1450,6 +1450,18 @@ impl ClassifiedProbeEvidence {
         let sibling_exclusion_admitted = |test: &TestSummary, assertion: &OracleFact| {
             pin_syntax.admits_assertion_context(test, assertion, context.index)
         };
+        let resolved_owner = context.owner_fn.or_else(|| {
+            super::owner::resolve_owner_function_by_enclosing_line(context.probe, context.index)
+        });
+        let tuple_rule6_withhold_pin = resolved_owner.and_then(|owner| {
+            OwnerReturnPin::establish_tuple_rule6_token_withhold(
+                context.probe,
+                owner,
+                context.index,
+                context.owner_file_changed_lines.as_deref(),
+                context.owner_old_body.as_deref(),
+            )
+        });
         let owner_return_pin = context
             .owner_fn
             .and_then(|owner| {
@@ -2228,6 +2240,19 @@ impl ClassifiedProbeEvidence {
             owner_pin_admits(test, assertion)
                 || range_input_may_pin(test, assertion) && inline_arm_reached_pin(test, assertion)
         };
+        let agreeing_tuple_token_withhold = |test: &TestSummary, assertion: &OracleFact| {
+            [owner_return_pin.as_ref(), tuple_rule6_withhold_pin.as_ref()]
+                .into_iter()
+                .flatten()
+                .any(|pin| {
+                    pin.agreeing_tuple_rule6_withholds_token(
+                        test,
+                        assertion,
+                        context.index,
+                        pin_syntax,
+                    )
+                })
+        };
         // #18663: only a workspace the index read completely, and an owner
         // whose sole change is a plain `return Err(..)` line, can name the
         // guard whose entry makes a pin of the removed variant observe it.
@@ -2294,6 +2319,7 @@ impl ClassifiedProbeEvidence {
                     owner.impl_context == crate::analysis::facts::FunctionImplContext::Free
                 }),
                 owner_return_pin: &owner_return_pin_admits,
+                agreeing_tuple_token_withhold: &agreeing_tuple_token_withhold,
                 tolerance_pins: &tolerance_pins,
                 fixture_receiver_pin: &fixture_receiver_pin_admits,
                 owner_return_pin_required: map_callback_pin_required || early_err_pin_required,
