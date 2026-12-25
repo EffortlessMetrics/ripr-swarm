@@ -5348,6 +5348,9 @@ pub(crate) struct BoundedSeamInventory {
 /// disclosures and the same seam construction, but retains at most K seam
 /// objects instead of materializing the full vector before truncation.
 /// With `limit: None` the retained set equals the legacy output exactly.
+/// Production callers take the walk's grip context too
+/// ([`inventory_seams_from_index_bounded_with_context`]).
+#[cfg(test)]
 pub(crate) fn inventory_seams_from_index_bounded(
     production_files: &[PathBuf],
     index: &RustIndex,
