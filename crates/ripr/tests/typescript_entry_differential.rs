@@ -268,6 +268,20 @@ fn a_module_the_evaluator_does_not_fully_read_earns_nothing() -> Result<(), Stri
             "{label}: {findings:?}"
         );
     }
+    // A statement moved within the helper is not credited for its presence.
+    let ordered = OLD.replace(
+        "  return `${n}u`;\n",
+        "  if (n >= 1000) {\n    return 'k';\n  }\n  if (n >= big) {\n    return 'h';\n  }\n  return `${n}u`;\n",
+    );
+    let moved = OLD.replace(
+        "  return `${n}u`;\n",
+        "  if (n >= big) {\n    return 'h';\n  }\n  if (n >= 1000) {\n    return 'k';\n  }\n  return `${n}u`;\n",
+    );
+    let findings = helper_findings(&ordered, &moved, &test_of("expect(show(500)).toBe('h');"))?;
+    assert!(
+        findings.iter().all(|(_, _, evaluated)| !evaluated),
+        "{findings:?}"
+    );
     // Each operand of a compound condition needs its own discriminator.
     let compound = added().replace("n >= big", "n >= big && n !== 7");
     let findings = helper_findings(OLD, &compound, &test_of(AT_BOUNDARY))?;

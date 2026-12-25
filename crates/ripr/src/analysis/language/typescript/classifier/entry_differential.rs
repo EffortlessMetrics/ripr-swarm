@@ -82,7 +82,7 @@ struct Alteration {
     label: String,
 }
 
-const MAX_CASES: usize = 400;
+const MAX_CASES: usize = 2_000;
 const MODULE_EXTENSIONS: [&str; 8] = ["ts", "tsx", "js", "jsx", "mts", "cts", "mjs", "cjs"];
 
 /// The finding's witness sentence, or `None` when nothing is established.
@@ -103,7 +103,18 @@ pub(crate) fn entry_differential_witness(
         return None;
     }
     let root = workspace_root?;
-    let edit = runs?.edit_at(line)?;
+    let runs = runs?;
+    let edit = runs.edit_at(line)?;
+    // A statement the diff also removed elsewhere was moved: taking it back
+    // here does not put it where it was, so presence is not the change.
+    if matches!(edit, Edit::Added(..))
+        && runs
+            .removed
+            .iter()
+            .any(|(_, removed)| removed.trim() == line_text.trim())
+    {
+        return None;
+    }
     let source = read_source(root, &owner.file)?;
     if source.split('\n').nth(line.checked_sub(1)?)?.trim() != line_text.trim()
         || !module_text_is_closed(&source)
@@ -515,8 +526,15 @@ fn rebinds_nothing(program: &oxc_ast::ast::Program<'_>) -> bool {
             names
         })
         .collect();
-    !writes.unsupported && !writes.names.iter().any(|name| top.contains(name))
+    !writes.unsupported
+        && !writes
+            .names
+            .iter()
+            .any(|name| top.contains(name) || RUNNER_NAMES.contains(&name.as_str()))
 }
+
+/// Globals a case is registered or asserted through.
+const RUNNER_NAMES: [&str; 5] = ["describe", "it", "test", "expect", "assert"];
 
 /// Test-runner and assertion modules a read test file may import.
 const TEST_MODULES: [&str; 9] = [
