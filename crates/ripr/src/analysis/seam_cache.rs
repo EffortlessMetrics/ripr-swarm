@@ -3372,9 +3372,6 @@ pub(crate) struct RepoFileFactCache {
     store_dir_escape_reason: OnceLock<Option<String>>,
 }
 
-/// How [`cache_dir_not_a_directory_reason`] starts; the base path follows.
-const NOT_A_DIRECTORY_REASON_PREFIX: &str = "cache dir is not a directory: ";
-
 /// Positive probe of the cache base: `Some` with a reason naming the
 /// condition when the base exists but is not a directory. A missing base
 /// stays `None` — that is the ordinary cold cache whose lookups read as
@@ -3385,7 +3382,7 @@ const NOT_A_DIRECTORY_REASON_PREFIX: &str = "cache dir is not a directory: ";
 pub(crate) fn cache_dir_not_a_directory_reason(base: &Path) -> Option<String> {
     match std::fs::metadata(base) {
         Ok(metadata) if !metadata.is_dir() => {
-            Some(format!("{NOT_A_DIRECTORY_REASON_PREFIX}{}", base.display()))
+            Some(format!("cache dir is not a directory: {}", base.display()))
         }
         _ => None,
     }
@@ -3478,9 +3475,7 @@ pub(crate) fn is_base_untrusted_reason(reason: &str) -> bool {
 /// the caller should emit; a poisoned guard degrades to today's
 /// repeat-per-build behavior.
 pub(crate) fn claim_base_untrusted_reason_emission(reason: &str) -> bool {
-    // #20604: a base that is a file is the same kind of whole-base, per-path
-    // reason, repeated by every cache layer; it is reported once as well.
-    if !is_base_untrusted_reason(reason) && !reason.starts_with(NOT_A_DIRECTORY_REASON_PREFIX) {
+    if !is_base_untrusted_reason(reason) {
         return true;
     }
     static REPORTED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());

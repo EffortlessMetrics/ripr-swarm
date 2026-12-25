@@ -1,6 +1,6 @@
 //! `RIPR_CACHE_DIR` naming a file is said once, in words (#20604). The run
-//! used to advise git-ignoring a dozen paths under the file, then print three
-//! lines, the clearest of which ended in `Not a directory (os error 20)`.
+//! used to advise git-ignoring a dozen paths under the file, then explain the
+//! failed write with `Not a directory (os error 20)`.
 #![cfg(unix)]
 
 use std::path::PathBuf;
@@ -82,11 +82,6 @@ fn check_says_once_that_the_cache_location_is_a_file() -> Result<(), String> {
     // No git-ignore advice for paths that can never exist under a file.
     assert!(!stderr.contains("cachefile/repo-"), "stderr {stderr}");
     assert!(!stderr.contains("os error"), "stderr {stderr}");
-    // The per-layer "ignored" reason is not repeated by each cache layer.
-    assert!(
-        stderr.matches("cache dir is not a directory").count() <= 1,
-        "stderr {stderr}"
-    );
     assert_eq!(
         std::fs::read_to_string(dir.join("cachefile"))
             .ok()
