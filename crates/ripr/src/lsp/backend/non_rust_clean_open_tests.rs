@@ -62,6 +62,7 @@ fn commit_snapshot(
         unavailable_adapter: super::super::state::UnavailableAdapterCoverage::default(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
+        start_here: None,
     };
     let mut latest = backend
         .latest_analysis

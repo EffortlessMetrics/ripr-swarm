@@ -5,7 +5,7 @@ use super::source_facts::parse_module_result;
 use super::static_limits::is_simple_python_identifier;
 use crate::analysis::diff::ChangedLine;
 use crate::domain::{OracleStrength, OwnerKind};
-use rustpython_parser::ast::{Expr, Mod, Ranged, Stmt};
+use rustpython_parser::ast::{Arguments, Expr, Mod, Ranged, Stmt};
 use std::path::Path;
 /// A changed line that carries no runtime behavior, so there is no behavior delta
 /// for a test to discriminate: a blank line, a `#` comment, or a bare
@@ -842,9 +842,19 @@ pub(super) fn def_signature_skeleton(line: &str) -> Option<DefSignatureSkeleton>
         Stmt::AsyncFunctionDef(f) => Some((true, f.name.to_string(), &f.args)),
         _ => None,
     })?;
+    Some(signature_skeleton(&snippet, is_async, &name, args))
+}
+
+/// The skeleton of a parsed header; `source` is the text its nodes point into.
+pub(super) fn signature_skeleton(
+    source: &str,
+    is_async: bool,
+    name: &str,
+    args: &Arguments,
+) -> DefSignatureSkeleton {
     let slice = |expr: &Expr| -> String {
         let range = expr.range();
-        snippet
+        source
             .get(usize::from(range.start())..usize::from(range.end()))
             .unwrap_or_default()
             .to_string()
@@ -859,15 +869,15 @@ pub(super) fn def_signature_skeleton(line: &str) -> Option<DefSignatureSkeleton>
         let default = arg.default.as_ref().map(|expr| slice(expr));
         params.push((arg.def.arg.to_string(), default));
     }
-    Some((
+    (
         is_async,
-        name,
+        name.to_string(),
         args.posonlyargs.len(),
         args.kwonlyargs.len(),
         params,
         args.vararg.as_ref().map(|arg| arg.arg.to_string()),
         args.kwarg.as_ref().map(|arg| arg.arg.to_string()),
-    ))
+    )
 }
 
 /// Legacy `class` header base list: no bases (`class X:` / `class X():`) or a

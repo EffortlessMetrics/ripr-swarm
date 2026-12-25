@@ -2531,7 +2531,8 @@ export class RiprClientController {
           unavailableLanguages: status.unavailable_languages,
           withheldCount: typeof status.withheld_findings?.count === 'number'
             ? status.withheld_findings.count
-            : undefined
+            : undefined,
+          startHere: status.start_here ?? undefined
         };
         this.lastCompletedStatus = statusForRunStatus(status.run_status, cleanInput);
         this.updateStatus(statusForRunStatus(status.run_status, {
@@ -4088,6 +4089,16 @@ interface RiprAnalysisStatusPayload {
     classes?: string[];
     recovery_route?: string | null;
   } | null;
+  /** #21212: the place of the finding `ripr check` leads with, in either
+   * profile; null without a snapshot or when no finding asks for a look. */
+  start_here?: AnalysisStatusStartHere | null;
+}
+
+/** The `start_here` place from `ripr/analysisStatus` (#21212). */
+export interface AnalysisStatusStartHere {
+  file?: string;
+  line?: number;
+  class?: string;
 }
 
 /** One typed `unavailable_languages` row from `ripr/analysisStatus` (#8585, #2962). */
@@ -4328,9 +4339,11 @@ export function statusForRunStatus(
     unavailableLanguages?: readonly AnalysisStatusUnavailableLanguage[];
     /** Canonical findings the diagnostic profile withheld (#5276). */
     withheldCount?: number;
+    /** The finding to look at first (#21212). */
+    startHere?: AnalysisStatusStartHere;
   } = {}
 ): RiprStatusState {
-  const status = presentRunStatus(runStatus, input);
+  const status = withStartHere(presentRunStatus(runStatus, input), input.startHere);
   // #2962: the validated unavailable-language rows ride on every status, not
   // only the `languageNotEnabled` presentation, so Diagnose Setup still prints
   // their availability state and remediation when a stale, deferred, cache,
@@ -4342,6 +4355,32 @@ export function statusForRunStatus(
   return rows.length > 0
     ? { ...status, unavailableLanguages: rows.map((row) => ({ ...row })) }
     : status;
+}
+
+/**
+ * #21212: the Problems list is sorted by severity and line, so the topmost row
+ * is often one ripr could not classify. Name the finding `ripr check` leads
+ * with in front of the next step. A stale, incomplete or otherwise degraded run
+ * keeps its recovery as the only step.
+ */
+function withStartHere(
+  status: RiprStatusState,
+  startHere: AnalysisStatusStartHere | undefined
+): RiprStatusState {
+  const trusted = status.kind === 'analysisReady'
+    || status.kind === 'analysisDeferred'
+    || status.kind === 'analysisFiltered'
+    || status.kind === 'analysisStaticLimit';
+  if (
+    !trusted
+    || typeof startHere?.file !== 'string'
+    || startHere.file.trim().length === 0
+    || typeof startHere.line !== 'number'
+  ) {
+    return status;
+  }
+  const place = `Look at ${startHere.file}:${startHere.line} first.`;
+  return { ...status, nextStep: status.nextStep ? `${place} ${status.nextStep}` : place };
 }
 
 function presentRunStatus(

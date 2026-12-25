@@ -337,6 +337,7 @@ fn snapshot_fixture() -> Result<crate::lsp::state::AnalysisSnapshot, String> {
         unavailable_adapter: crate::lsp::state::UnavailableAdapterCoverage::default(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
+        start_here: None,
     })
 }
 

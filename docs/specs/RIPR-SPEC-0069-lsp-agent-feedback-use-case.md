@@ -418,6 +418,16 @@ the only word about a live finding:
   `diagnostic_profile = "full"` escape hatch — so the status reconciles
   with `analysis_outcome.finding_count` on the wire. No snapshot renders
   `null`; the `full` profile renders a zero count with no route.
+- `ripr/analysisStatus` carries `start_here` (#21212): `file`
+  (workspace-relative), `line` and `class` of the finding `ripr check` names
+  under `Start here`, chosen by the same function
+  (`output::human::lead_finding`), in either profile. It is `null` without a
+  snapshot, when no finding is current on the candidate side, and when the
+  first finding reads `exposed`. It says where to look first; it is not a
+  repair route and does not change any class, count or severity. Additive
+  field. The VS Code client puts the place in front of the next step on the
+  ready, deferred, filtered and static-limit statuses, and leaves a stale or
+  degraded status to its recovery.
 - `ripr/analysisStatus` carries `unavailable_languages` — typed
   `language`, skipped changed-file `file_count` and `recovery` rows for
   changed files whose language adapter is not enabled or compiled in
@@ -478,8 +488,10 @@ evidence and is never counted or marked as "not shown in the editor"
 
 The editor surface must not end on an empty list either. Each file with
 withheld preview gap findings carries exactly one passive Hint diagnostic,
-code `ripr-diagnostic-preview-withheld`, anchored on the first withheld
-finding, with a `preview:`-prefixed message such as `preview: 1 preview python
+code `ripr-diagnostic-preview-withheld`, anchored on the withheld finding of
+that file that `ripr check` would lead with (#21212; when the file's withheld
+findings span several lines the message ends with `Of these, look at this line
+first`), with a `preview:`-prefixed message such as `preview: 1 preview python
 finding(s) not shown in the editor; to show them, set diagnosticProfile to
 full (VS Code setting `ripr.diagnosticProfile`, or `[lsp] diagnostic_profile =
 "full"` in ripr.toml) or run `ripr check``. It carries no finding identity, repair data, witness,
