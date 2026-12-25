@@ -323,6 +323,42 @@ fn apply_mutated_line_keeps_indent_and_line_numbers() -> Result<(), String> {
 }
 
 #[test]
+fn process_kill_drift_distinguishes_named_and_unnamed_failures() {
+    assert!(
+        mutant_drift(
+            "case",
+            "mutant",
+            MutantOutcome::TestsFailed,
+            None,
+            &[failing(&[])]
+        )
+        .is_empty()
+    );
+    let drift = mutant_drift(
+        "case",
+        "mutant",
+        MutantOutcome::TestsFailed,
+        None,
+        &[failing(&["suite::test"])],
+    );
+    assert!(
+        drift
+            .iter()
+            .any(|line| line.contains("runner named a failing test"))
+    );
+    // The inverse: a test-kill label whose rerun names no failing test.
+    let drift = mutant_drift(
+        "case",
+        "mutant",
+        MutantOutcome::TestsFailed,
+        Some("suite::test"),
+        &[failing(&[])],
+    );
+    assert_eq!(drift.len(), 1, "{drift:?}");
+    assert!(drift[0].contains("named no failing test"));
+}
+
+#[test]
 fn mutant_drift_names_each_way_a_label_can_be_wrong() {
     let id = "c";
     // Agreement is silent.
@@ -381,17 +417,15 @@ fn mutant_drift_names_each_way_a_label_can_be_wrong() {
         &[failing(&["tests::b"])],
     );
     assert!(drift.iter().any(|d| d.contains("did not fail")));
-    // An aborted binary fails without naming a test; the outcome still counts.
-    assert!(
-        mutant_drift(
-            id,
-            "m",
-            MutantOutcome::TestsFailed,
-            Some("tests::a"),
-            &[failing(&[])]
-        )
-        .is_empty()
+    // An aborted binary fails without naming a test, so a named label is stale.
+    let drift = mutant_drift(
+        id,
+        "m",
+        MutantOutcome::TestsFailed,
+        Some("tests::a"),
+        &[failing(&[])],
     );
+    assert!(drift.iter().any(|d| d.contains("named no failing test")));
     // Does not compile: no runtime outcome.
     let drift = mutant_drift(
         id,
@@ -999,6 +1033,7 @@ fn toy_case(case_id: &str, state: TruthState, toolchain: &str) -> Case {
                 replacement: "n > 1".to_string(),
                 mutated_line: None,
                 outcome: MutantOutcome::TestsFailed,
+                kill_kind: None,
                 failing_test: Some("tests::one_is_positive".to_string()),
                 equivalence_review: "not equivalent: is_positive(1) changes".to_string(),
             }],

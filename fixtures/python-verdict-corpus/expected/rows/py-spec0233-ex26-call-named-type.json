@@ -18,6 +18,7 @@
     "static_limit_kinds": [],
     "missing_discriminators": []
   },
+  "stop_reasons": [],
   "outcome": "ideal",
   "contradictions": [],
   "findings_scored": 1,

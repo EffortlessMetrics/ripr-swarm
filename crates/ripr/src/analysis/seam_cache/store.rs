@@ -116,6 +116,14 @@ pub(super) fn publish_classified_generation(
     if byte_ceiling == 0 {
         return Err("classified seam cache encoded shard ceiling must be positive".to_string());
     }
+    // #17514: a link committed at the layer directory (or below it) would
+    // carry the lock file, single entry or sharded generation outside the
+    // cache base.
+    for dir in [&cache.dir, &cache.sharded_dir] {
+        if let Some(reason) = super::cache_store_dir_escape_reason(&cache.base, dir) {
+            return Err(reason);
+        }
+    }
     crate::analysis::cancellation::checkpoint()?;
     let plan = plan_publication(
         key,
@@ -855,6 +863,9 @@ fn publish_sharded_generation(
     let shard_count = ranges.len();
     let started_at = std::time::SystemTime::now();
     let sharded_dir = cache.sharded_entry_dir(key);
+    if let Some(reason) = super::cache_store_dir_escape_reason(&cache.base, &sharded_dir) {
+        return Err(reason);
+    }
     std::fs::create_dir_all(&sharded_dir)
         .map_err(|err| format!("create sharded cache dir failed: {err}"))?;
     let previous = read_previous_manifest(cache, key);

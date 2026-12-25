@@ -20,6 +20,9 @@
     ],
     "missing_discriminators": []
   },
+  "stop_reasons": [
+    "static_probe_unknown"
+  ],
   "outcome": "abstained",
   "contradictions": [],
   "findings_scored": 1,

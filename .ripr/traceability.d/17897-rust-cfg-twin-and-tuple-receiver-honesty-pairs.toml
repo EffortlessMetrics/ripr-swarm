@@ -1,0 +1,10 @@
+# Registers the Rust not(feature) cfg twin (#17464) and tuple-pattern receiver
+# (#17397) honesty pairs under RIPR-SPEC-0108.
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/rust_not_feature_cfg_twin_default_build_exposed",
+  "fixtures/rust_not_feature_cfg_twin_feature_in_default_not_credited",
+  "fixtures/rust_tuple_pattern_receiver_owner_element_exposed",
+  "fixtures/rust_tuple_pattern_receiver_other_element_not_owner",
+]

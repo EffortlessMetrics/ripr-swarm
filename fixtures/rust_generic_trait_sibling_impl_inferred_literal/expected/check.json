@@ -48,7 +48,7 @@
         {"stage":"observe","state":"no","confidence":"medium"},
         {"stage":"discriminate","state":"no","confidence":"medium"}
       ],
-      "evidence_path": ["reach weak: No test is seen calling from; tests share only a name token", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches returned value: Cents(value.len() as u64 + 1)", "observation no: Related tests were found, but no assertion appears to observe the changed value, error, field, or effect", "discriminator no: Related tests contain assertions, but none is established as observing the changed behavior", "local flow reaches returned value: Cents(value.len() as u64 + 1) (line 12)", "related test src/lib.rs:21 unsuffixed_units_convert_to_cents uses strong exact value oracle: assert_eq!(Cents::from(2), Cents(200));", "source assertion argument value 200 at line 22", "source function argument value value = 2 at line 22"],
+      "evidence_path": ["reach weak: No test is seen calling from; tests share only a name token", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches returned value: Cents(value.len() as u64 + 1)", "observation no: Related tests were found, but no assertion appears to observe the changed value, error, field, or effect", "discriminator no: Related tests contain assertions, but none is established as observing the changed behavior", "local flow reaches returned value: Cents(value.len() as u64 + 1) (line 12)", "related test src/lib.rs:21 unsuffixed_units_convert_to_cents uses strong exact value oracle: assert_eq!(Cents::from(2), Cents(200));", "source assertion argument value 200 at line 22"],
       "flow_sinks": [
         {"kind":"return_value","text":"Cents(value.len() as u64 + 1)","line":12}
       ],
@@ -63,11 +63,6 @@
             "line": 22,
             "value": "200",
             "context": "assertion_argument"
-          },
-          {
-            "line": 22,
-            "value": "value = 2",
-            "context": "function_argument"
           }
         ],
         "missing_discriminators": [
@@ -78,11 +73,6 @@
           "line": 22,
           "value": "200",
           "context": "assertion_argument"
-        },
-        {
-          "line": 22,
-          "value": "value = 2",
-          "context": "function_argument"
         }
       ],
       "missing_discriminators": [
