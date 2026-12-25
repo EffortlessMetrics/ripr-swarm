@@ -36,9 +36,11 @@ const LARGE_BUDGET: u64 = 65_536;
 struct Workspace(PathBuf);
 
 impl Workspace {
-    fn new() -> Result<Self, String> {
-        let root =
-            std::env::temp_dir().join(format!("ripr-python-read-budget-{}", std::process::id()));
+    fn new(name: &str) -> Result<Self, String> {
+        let root = std::env::temp_dir().join(format!(
+            "ripr-python-read-budget-{name}-{}",
+            std::process::id()
+        ));
         let workspace = Self(root);
         workspace.write("ripr.toml", "[languages]\nenabled = [\"python\"]\n")?;
         workspace.write("shop/discount.py", SOURCE)?;
@@ -82,7 +84,7 @@ impl Drop for Workspace {
 
 #[test]
 fn a_spent_budget_still_reads_the_changed_file_and_its_test() -> Result<(), String> {
-    let workspace = Workspace::new()?;
+    let workspace = Workspace::new("padding")?;
     let padding = format!("# {}\n", "padding".repeat(64));
     assert!((padding.len() as u64) < SMALL_BUDGET);
     assert!((padding.len() + SOURCE.len()) as u64 > SMALL_BUDGET);
@@ -108,6 +110,31 @@ fn a_spent_budget_still_reads_the_changed_file_and_its_test() -> Result<(), Stri
             .any(|limit| limit["path"] == "aaa/padding.py"),
         "{limitations:?}"
     );
+    assert_eq!(partial["findings"], complete["findings"]);
+    Ok(())
+}
+
+/// An unread `conftest.py` leaves every test below it unknown, so it is read
+/// before a file that merely sits beside the change.
+#[test]
+fn a_spent_budget_still_reads_the_conftest_above_the_test() -> Result<(), String> {
+    let workspace = Workspace::new("conftest")?;
+    let conftest = format!("X = 1\n# {}\n", "c".repeat(100));
+    let neighbour = format!("# {}\n", "n".repeat(300));
+    let needed = SOURCE.len() + TEST.len();
+    assert!((needed + conftest.len()) as u64 <= SMALL_BUDGET);
+    assert!((needed + neighbour.len()) as u64 <= SMALL_BUDGET);
+    assert!((needed + conftest.len() + neighbour.len()) as u64 > SMALL_BUDGET);
+    workspace.write("conftest.py", &conftest)?;
+    workspace.write("shop/zbig.py", &neighbour)?;
+
+    let complete = workspace.check(LARGE_BUDGET)?;
+    assert_eq!(
+        complete["findings"][0]["classification"], "exposed",
+        "{complete}"
+    );
+    let partial = workspace.check(SMALL_BUDGET)?;
+    assert_eq!(partial["analysis_outcome"]["analysis_complete"], false);
     assert_eq!(partial["findings"], complete["findings"]);
     Ok(())
 }

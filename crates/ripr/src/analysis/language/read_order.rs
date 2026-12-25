@@ -12,8 +12,10 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// `files` with the changed ones first, then the tests named after a changed
-/// file, then the rest by how deep a directory they share with one. Files that
-/// tie keep their given order.
+/// file, then each `conftest.py` pytest loads for those files, then the rest by
+/// how deep a directory they share with a changed one. A test below an unread
+/// `conftest.py` proves nothing, so it is read before any other neighbour.
+/// Files that tie keep their given order.
 pub(super) fn nearest_to_change_first(files: &[PathBuf], changed: &[&Path]) -> Vec<PathBuf> {
     let changed_files: HashSet<&Path> = changed.iter().copied().collect();
     let changed_names: HashSet<&str> = changed
@@ -26,9 +28,21 @@ pub(super) fn nearest_to_change_first(files: &[PathBuf], changed: &[&Path]) -> V
             shared_depth.insert(directory, directory.components().count());
         }
     }
+    let named_after_change =
+        |file: &Path| tested_name(file).is_some_and(|name| changed_names.contains(name));
+    let conftest_directories: HashSet<&Path> = files
+        .iter()
+        .map(PathBuf::as_path)
+        .filter(|file| named_after_change(file))
+        .chain(changed.iter().copied())
+        .flat_map(|file| file.ancestors().skip(1))
+        .collect();
     let mut ordered = files.to_vec();
     ordered.sort_by_cached_key(|file| {
-        let named_after_change = tested_name(file).is_some_and(|name| changed_names.contains(name));
+        let applying_conftest = file.file_name().is_some_and(|name| name == "conftest.py")
+            && file
+                .parent()
+                .is_some_and(|directory| conftest_directories.contains(directory));
         let depth = file
             .ancestors()
             .skip(1)
@@ -37,7 +51,8 @@ pub(super) fn nearest_to_change_first(files: &[PathBuf], changed: &[&Path]) -> V
             .unwrap_or(0);
         (
             !changed_files.contains(file.as_path()),
-            !named_after_change,
+            !named_after_change(file),
+            !applying_conftest,
             Reverse(depth),
         )
     });

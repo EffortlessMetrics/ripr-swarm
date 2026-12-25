@@ -65,3 +65,26 @@ fn files_equally_far_from_the_change_keep_their_order() {
         ["b/x.ts", "a/x.ts", "c/x.ts"]
     );
 }
+
+#[test]
+fn a_conftest_that_applies_is_read_right_after_the_tests_it_configures() {
+    assert_eq!(
+        ordered(
+            &[
+                "conftest.py",
+                "docs/conftest.py",
+                "shop/zbig.py",
+                "tests/conftest.py",
+                "tests/test_discount.py",
+            ],
+            &["shop/discount.py"],
+        ),
+        [
+            "tests/test_discount.py",
+            "conftest.py",
+            "tests/conftest.py",
+            "shop/zbig.py",
+            "docs/conftest.py",
+        ]
+    );
+}

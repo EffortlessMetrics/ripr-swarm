@@ -1292,10 +1292,12 @@ path samples are capped for display, is the evidence that the index is partial.
 
 The total budget is spent on the files nearest the change (#21307). When it
 cannot cover every discovered source, the TypeScript and Python adapters read
-the changed files first, then the tests named after a changed file, then the
-remaining files by how deep a directory they share with one. Path order could
-leave the changed file itself unread and report nothing about the change. A
-workspace that fits the budget is read in its discovery order, and its output
+the changed files first, then the tests named after a changed file, then each
+`conftest.py` above one of those files, then the remaining files by how deep a
+directory they share with a changed one. A test below an unread `conftest.py`
+is unknown, so that file comes before other neighbours. Path order could leave
+the changed file itself unread and report nothing about the change. A workspace
+that fits the budget is read in its discovery order, and its output
 does not change.
 
 A changed file that is still refused, for example because it is larger than the
