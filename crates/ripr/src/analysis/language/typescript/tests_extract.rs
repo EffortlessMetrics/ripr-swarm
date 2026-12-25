@@ -2369,10 +2369,17 @@ fn collect_hook_assignment(
     }
     // From the tree, not the text: `try { const { cart: other } = load(); }`
     // declares names and writes none (#21253).
-    let mut written: Vec<String> = super::owners::identifier_writes(std::slice::from_ref(stmt))
-        .into_iter()
-        .collect();
-    written.sort();
+    let written = if runs_text_as_code(source, stmt.span()) {
+        let mut strings = StringLiteralSpans::default();
+        oxc_ast_visit::Visit::visit_statement(&mut strings, stmt);
+        assigned_names_outside_strings(source, stmt.span(), &strings)
+    } else {
+        let mut names: Vec<String> = super::owners::identifier_writes(std::slice::from_ref(stmt))
+            .into_iter()
+            .collect();
+        names.sort();
+        names
+    };
     out.extend(written.into_iter().map(|name| (name, ScopeValue::Other)));
 }
 
@@ -2452,6 +2459,18 @@ impl<'a> oxc_ast_visit::Visit<'a> for StringLiteralSpans {
     }
 }
 
+/// A string handed to `eval` or `Function` is code, so a write inside it must
+/// stay visible (fail closed).
+fn runs_text_as_code(source: &str, span: oxc_span::Span) -> bool {
+    source
+        .get(span.start as usize..span.end as usize)
+        .is_some_and(|text| {
+            ["eval", "Function"]
+                .iter()
+                .any(|name| identifier_occurrences(text, name).next().is_some())
+        })
+}
+
 /// [`assigned_identifier_names`] over the source slice `span`, with the
 /// contents of `strings` blanked (#10820): a quoted `"test=1"` argument made
 /// the hook-write scan read the runner `test` as reassigned and withheld
@@ -2465,11 +2484,7 @@ fn assigned_names_outside_strings(
     let Some(text) = source.get(start..end) else {
         return Vec::new();
     };
-    // A string handed to `eval` or `Function` is code, so a write inside it
-    // must stay visible (fail closed).
-    if identifier_occurrences(text, "eval").next().is_some()
-        || identifier_occurrences(text, "Function").next().is_some()
-    {
+    if runs_text_as_code(source, span) {
         return assigned_identifier_names(text);
     }
     let relative: Vec<std::ops::Range<usize>> = strings
