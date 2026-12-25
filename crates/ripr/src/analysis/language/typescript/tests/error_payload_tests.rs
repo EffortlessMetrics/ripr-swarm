@@ -36,6 +36,23 @@ fn finding_for(label: &str, matcher: &str, with_old_line: bool) -> Result<Findin
     finding_in(label, OWNER, Some(ADDED), removed, &test, ADDED.0)
 }
 
+/// [`finding_for`] for another pair of thrown messages on the same line.
+fn finding_for_change(
+    label: &str,
+    test: &str,
+    removed: Option<&str>,
+    added: &str,
+) -> Result<Finding, String> {
+    finding_in(
+        label,
+        &OWNER.replace(ADDED.1, added),
+        Some((ADDED.0, added)),
+        removed.map(|text| (ADDED.0, text)),
+        test,
+        ADDED.0,
+    )
+}
+
 /// The assertions of the one test in `test`.
 fn parsed_assertions(label: &str, test: &str) -> Result<Vec<TypeScriptAssertion>, String> {
     let tests = extract_tests(Path::new("tests/parse.test.ts"), test);
@@ -119,6 +136,133 @@ fn rule4_string_payload_credits_only_when_it_separates_the_messages() -> Result<
     let unpaired = finding_for("rule4-neither-unpaired", "toThrow(\"x\")", false)?;
     assert_eq!(unpaired.class, ExposureClass::Exposed);
     assert_observed_kind(&unpaired, "exact_error_variant");
+    Ok(())
+}
+
+/// #6594. The selected assertion and its credit on this edit are distinct.
+/// The class still records a miss, and the recommendation must not prescribe
+/// the same class check that already failed to distinguish these messages.
+#[test]
+fn a_message_miss_explains_the_extracted_assertion_and_its_usable_strength() -> Result<(), String> {
+    use crate::domain::ConfidenceCap;
+
+    for (label, matcher) in [
+        ("class", "toThrow(Error)"),
+        ("neither", "toThrow(\"other\")"),
+    ] {
+        let finding = finding_for(label, matcher, true)?;
+        let [row] = finding.related_tests.as_slice() else {
+            return Err(format!("{label}: expected one related test"));
+        };
+        assert_eq!(row.oracle_kind, OracleKind::ExactErrorVariant);
+        assert_eq!(row.oracle_strength, OracleStrength::Strong);
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed);
+        assert_observed_kind(&finding, "broad_error");
+        let observe = &finding.ripr.reveal.observe;
+        assert_eq!(observe.state, StageState::Weak);
+        assert!(
+            observe.summary.contains("`exact_error_variant`"),
+            "{}",
+            observe.summary
+        );
+        assert!(
+            finding
+                .confidence_basis
+                .contains(&ConfidenceCap::ObservationNotConfirmed)
+        );
+        assert!(
+            !finding
+                .confidence_basis
+                .contains(&ConfidenceCap::OracleBelowStrong)
+        );
+        let next = finding
+            .recommended_next_step
+            .as_deref()
+            .ok_or("missing next step")?;
+        assert!(next.contains("matches only one"), "{next}");
+        assert!(!next.contains("class reference"), "{next}");
+    }
+    Ok(())
+}
+
+#[test]
+fn message_advice_requires_two_distinct_readable_messages_and_an_exact_check() -> Result<(), String>
+{
+    let class = test_source("toThrow(Error)");
+    let mixed =
+        format!("{class}\ntest('pin', () => {{ expect(() => parse('')).toThrow('blank'); }});\n");
+    let findings = [
+        finding_for_change(
+            "cause-only",
+            &class,
+            Some(r#"    throw new Error("blank", { cause: "old" });"#),
+            r#"    throw new Error("blank", { cause: "new" });"#,
+        )?,
+        finding_for_change(
+            "opaque",
+            &class,
+            Some(r#"    throw new Error("empty " + s);"#),
+            r#"    throw new Error("blank " + s);"#,
+        )?,
+        finding_for_change("bare", &test_source("toThrow()"), Some(REMOVED), ADDED.1)?,
+        finding_for_change("unpaired", &class, None, ADDED.1)?,
+        finding_for_change("mixed", &mixed, Some(REMOVED), ADDED.1)?,
+    ];
+    assert_observed_kind(&findings[0], "broad_error");
+    assert_eq!(
+        findings[0].related_tests[0].oracle_kind,
+        OracleKind::ExactErrorVariant
+    );
+    assert_observed_kind(&findings[4], "exact_error_variant");
+    for finding in findings {
+        let observe = &finding.ripr.reveal.observe;
+        assert!(
+            !observe.summary.contains("Effective oracle kind"),
+            "{}",
+            observe.summary
+        );
+        let next = finding.recommended_next_step.as_deref().unwrap_or_default();
+        assert!(!next.contains("matches only one"), "{next}");
+    }
+    Ok(())
+}
+
+/// #19535 beside #6594: when the asserted callback is the gap, the message
+/// may already match only one version, so neither line asks for that.
+#[test]
+fn a_payload_of_another_callback_is_not_called_a_message_miss() -> Result<(), String> {
+    let test_with = |binding: &str, observed: &str| {
+        format!(
+            "import {{ parse }} from \"../src/lib\";\nimport {{ other, wrap }} from \"../src/other\";\n\ntest(\"parse\", () => {{\n  parse(\"a\");\n{binding}  expect({observed}).toThrow(\"blank\");\n}});\n"
+        )
+    };
+    for (label, binding, observed, summary, next_step) in [
+        (
+            "other-callback",
+            "",
+            "() => other(\"\")",
+            "checks a callback that does not call `parse`",
+            "callback does not call the edited function `parse`",
+        ),
+        (
+            "unread-callback",
+            "  const run = wrap();\n",
+            "run",
+            "is not tied to a call of `parse`",
+            "broad error evidence does not establish the missing check",
+        ),
+    ] {
+        let finding =
+            finding_for_change(label, &test_with(binding, observed), Some(REMOVED), ADDED.1)?;
+        assert_eq!(finding.class, ExposureClass::WeaklyExposed, "{label}");
+        assert_observed_kind(&finding, "broad_error");
+        let observe = &finding.ripr.reveal.observe.summary;
+        assert!(observe.contains(summary), "{label}: {observe}");
+        assert!(!observe.contains("two messages"), "{label}: {observe}");
+        let next = finding.recommended_next_step.as_deref().unwrap_or_default();
+        assert!(next.contains(next_step), "{label}: {next}");
+        assert!(!next.contains("matches only one"), "{label}: {next}");
+    }
     Ok(())
 }
 

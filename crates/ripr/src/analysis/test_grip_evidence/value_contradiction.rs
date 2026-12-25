@@ -1523,10 +1523,35 @@ fn transformed_operand_fold_values(
 ///
 /// `after` is the changed expression and `before` its baseline text; the
 /// owner must hold `after` exactly once. Withholding only: any shape that
-/// does not fold (a receiver, a second owner call, a test local in the
-/// operand, a non-integer return, a same-name item or import in the test
-/// body) answers `false` and keeps the assertion's reading.
+/// does not fold (a receiver, a second owner call, a non-integer return, a
+/// same-name item or import in the test body) answers `false` and keeps the
+/// assertion's reading.
 pub(in crate::analysis) fn asserted_operand_collapses_change(
+    owner: &FunctionSummary,
+    before: &str,
+    after: &str,
+    test: &TestSummary,
+    oracle_text: &str,
+    rebind_a_read_name: &dyn Fn() -> bool,
+) -> bool {
+    // #20202: the text fold reads one integer-typed operand that spells the
+    // call; the evaluated reading also reads a `let` the operand names, a cast
+    // and a rendered value.
+    text_fold_collapses_change(owner, before, after, test, oracle_text)
+        || asserted_operand_hides_change(
+            owner,
+            &[],
+            Some((before, after)),
+            test,
+            oracle_text,
+            OperandFiles {
+                helper_ignores_argument: &|_| false,
+                rebind_a_read_name,
+            },
+        )
+}
+
+fn text_fold_collapses_change(
     owner: &FunctionSummary,
     before: &str,
     after: &str,
@@ -1765,13 +1790,22 @@ pub(in crate::analysis) fn owner_change_visibility_at_receiver(
             // so it never grants credit here.
             let trimmed = operand.trim();
             let called = trimmed.strip_suffix(".await").unwrap_or(trimmed);
+            let mut path_qualified = false;
             let (receiver, arguments) = match self_type.filter(|_| current_fold.has_receiver()) {
                 Some(self_type) => {
                     let (receiver, arguments) =
                         receiver_call(called, self_type, &owner.name, constructors)?;
                     (Some(receiver), arguments)
                 }
-                None => (None, owner_call_arguments(called, &owner.name)?),
+                // #20204: `app::owner(100)` agrees where `owner(100)` does. The
+                // path is not resolved here, so it is only read as agreeing.
+                None => match owner_call_arguments(called, &owner.name) {
+                    Some(arguments) => (None, arguments),
+                    None => {
+                        path_qualified = true;
+                        (None, qualified_owner_call_arguments(called, &owner.name)?)
+                    }
+                },
             };
             let changed =
                 current_fold.at(receiver.as_ref(), &current_fold.call_values(&arguments)?)?;
@@ -1782,11 +1816,13 @@ pub(in crate::analysis) fn owner_change_visibility_at_receiver(
                 CallReading::Agrees(call)
             } else {
                 // Only a bare call's scalar is read as separating. A
-                // receiver call, a record argument (#14840) or a tuple that
-                // differs stays unread, so the #15272 readings grant nothing.
+                // receiver call, a path-qualified call (#20204), a record
+                // argument (#14840) or a tuple that differs stays unread, so
+                // the #15272 readings grant nothing.
                 match (changed, &receiver) {
                     (Folded::Scalar(changed), None)
-                        if !current_fold.has_record_parameters()
+                        if !path_qualified
+                            && !current_fold.has_record_parameters()
                             && !baseline_fold.has_record_parameters() =>
                     {
                         CallReading::Separates(call, changed)
@@ -3557,12 +3593,16 @@ pub(in crate::analysis) use enum_cast_receiver::ReceiverDiscriminants;
 pub(in crate::analysis) use helper_call::FoldHelpers;
 mod let_bound_argument;
 mod module_const_inline;
+mod operand_change;
 mod owner_fold;
 mod transformed_call;
 mod tuple_guard;
 mod tuple_pair;
 mod zero_factor;
 pub(in crate::analysis) use branch_line::skipped_branch_change;
+pub(in crate::analysis) use operand_change::{
+    OperandFiles, asserted_operand_hides_change, rebinds_a_read_name,
+};
 use owner_fold::{Folded, OwnerFold, receiver_call};
 pub(in crate::analysis) use tuple_guard::tuple_branch_reached;
 pub(in crate::analysis) use zero_factor::every_call_zeroes_a_factor_of_the_product;

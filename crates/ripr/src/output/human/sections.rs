@@ -1018,7 +1018,7 @@ pub(super) fn render_finding_with_shared_sections(
     root: &Path,
     wording: JsonPointerWording,
     shared: Option<&super::shared::SharedSections>,
-    files: Option<&[Option<std::path::PathBuf>]>,
+    files: Option<&[Option<&Path>]>,
     style: FindingBlockStyle<'_>,
 ) -> String {
     name_finding_language(
@@ -1033,7 +1033,7 @@ fn render_finding_block(
     root: &Path,
     wording: JsonPointerWording,
     shared: Option<&super::shared::SharedSections>,
-    files: Option<&[Option<std::path::PathBuf>]>,
+    files: Option<&[Option<&Path>]>,
     style: FindingBlockStyle<'_>,
 ) -> String {
     let FindingBlockStyle {
