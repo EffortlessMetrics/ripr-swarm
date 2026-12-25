@@ -760,8 +760,10 @@ fn a_refused_field_seam_names_the_stub_or_why_there_is_none() -> Result<(), Stri
     if text(&ripr(&builder.root, &["repair"])?.stderr).contains("may differ for them") {
         return Err("identical hints must not claim they differ".to_string());
     }
-    // Negative: a field seam with more missing than the field value (no
-    // tests at all) keeps the bare label and names no field stub.
+    // A field seam with no tests at all: the missing test home is no longer
+    // a dead end, because `ripr agent stub` adds the inline module (#15279).
+    // The route names that stub after the bare label; its skeleton compiles
+    // and fails on its `todo!` until the field is asserted.
     let bare = repo("fieldbare", FIELD_BASE, FIELD_NEW, "", true)?;
     // No test file at all (the helper writes an empty one): no test home.
     std::fs::remove_file(bare.root.join("tests/t.rs")).map_err(|e| e.to_string())?;
@@ -772,9 +774,9 @@ fn a_refused_field_seam_names_the_stub_or_why_there_is_none() -> Result<(), Stri
     )?;
     let err = text(&ripr(&bare.root, &["repair"])?.stderr);
     if !err.contains("`retries: 5`: repair route not ready (missing evidence: a test assertion that checks the changed field value; safe test target")
-        || err.contains("--kind field_construction")
+        || !err.contains("--at src/lib.rs:8 --kind field_construction")
     {
-        return Err(format!("extra missing facts keep the bare label:\n{err}"));
+        return Err(format!("a field seam with no test home names the stub:\n{err}"));
     }
     // Negative: a refusal about something else keeps its own label.
     let notest = repo("fieldneg", BOUNDARY_BASE, BOUNDARY_NEW, "", true)?;
