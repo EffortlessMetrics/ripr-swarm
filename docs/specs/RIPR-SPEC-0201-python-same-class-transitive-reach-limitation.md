@@ -214,6 +214,12 @@ relates through that dunder (#13776, example 7):
    method name defined more than once in the class body is no hop (the last
    definition binds it, and the extractor does not tell which one that is),
    so an earlier definition's edge never stands for a later one (#18375).
+   When every base of the class can be read, the methods its instances
+   inherit from classes of the same file are callers too, and a
+   `super().name()` call is an edge (`Option(...)` runs
+   `Parameter.__init__`, which calls `Option._parse_decls`, #21252). A name
+   that two of those bases define is no hop. The test must build or call the
+   owner's own class, as in item 3.
 3. A test relates when its own relation to a caller is oracle-eligible: it
    calls the caller on a receiver bound to the class (`Parser().parse(...)`),
    or constructs the class for `__init__` (`constructor_call`). For a caller

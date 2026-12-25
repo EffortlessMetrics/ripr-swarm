@@ -52,6 +52,9 @@ pub(in crate::analysis::language::python) struct PythonClassFacts {
     /// unknown: the class may then descend from any class.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(in crate::analysis::language::python) ancestors: Option<std::sync::Arc<Vec<String>>>,
+    /// Method names the body calls as `super().name(...)` (#21252), sorted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(in crate::analysis::language::python) super_callees: Vec<String>,
     /// Trimmed text of the single-line expression statements written directly
     /// in this method's body (not nested under a guard). Set at extraction.
     pub(in crate::analysis::language::python) direct_statements: Vec<String>,

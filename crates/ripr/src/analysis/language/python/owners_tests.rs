@@ -850,6 +850,7 @@ fn owner_from_function(
             direct_class_return: direct_class_return(body),
             constructs_own_class,
             constructs_own_class_on_every_path,
+            super_callees: super::same_class_callees::super_callees_from_body(body),
             bound_names: super::module_constants::closure_owner_scope_names(
                 args,
                 body,

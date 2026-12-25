@@ -136,6 +136,138 @@ pub(super) fn same_class_method_callers<'o>(
     callers
 }
 
+/// The methods an instance of the owner's class runs that reach `owner` through
+/// its base classes in the file (#21252): an inherited method that calls
+/// `self.<owner>()`, or one that gets there through `super().name()`. Each is a
+/// copy of the caller placed in the owner's class, because that is the class a
+/// test builds (`Option(...)` runs `Parameter.__init__`). The callers
+/// [`same_class_method_callers`] already finds are left out.
+///
+/// A name the owner's class does not define resolves to the base class of the
+/// file that does, and to none when two of them do: the order between bases is
+/// not read. Empty when a base cannot be read.
+pub(super) fn inherited_method_callers(
+    owner: &PythonOwner,
+    owners: &[PythonOwner],
+) -> Vec<PythonOwner> {
+    let known = same_class_method_callers(owner, owners);
+    if !is_method(owner) || owner.class_path.is_empty() || is_dunder(&owner.name) {
+        return Vec::new();
+    }
+    let Some(ancestors) = owner.class_facts.ancestors.as_deref() else {
+        return Vec::new();
+    };
+    let own_class = owner_class_name(owner);
+    if ancestors.is_empty() || ancestors.iter().any(|ancestor| ancestor == own_class) {
+        return Vec::new();
+    }
+    // The file's methods an instance of the owner's class may run.
+    let family: Vec<&PythonOwner> = owners
+        .iter()
+        .filter(|other| {
+            other.file == owner.file
+                && is_method(other)
+                && (other.class_path == owner.class_path
+                    || ancestors
+                        .iter()
+                        .any(|ancestor| ancestor == owner_class_name(other)))
+        })
+        .collect();
+    // A subclass of the owner's class may override it, as for a caller in the
+    // class itself.
+    if owners.iter().any(|other| {
+        other.file == owner.file
+            && is_method(other)
+            && other.name == owner.name
+            && other.class_path != owner.class_path
+            && !family.iter().any(|member| std::ptr::eq(*member, other))
+            && may_descend_from_class(other, own_class)
+    }) {
+        return Vec::new();
+    }
+    let defined = |name: &str, classes: &dyn Fn(&PythonOwner) -> bool| {
+        let mut found = family
+            .iter()
+            .copied()
+            .filter(|method| method.name == name && classes(method));
+        match (found.next(), found.next()) {
+            (Some(method), None) => Some(method),
+            _ => None,
+        }
+    };
+    let in_own_class = |method: &PythonOwner| method.class_path == owner.class_path;
+    let resolved = |name: &str| {
+        if family
+            .iter()
+            .any(|method| method.name == name && in_own_class(method))
+        {
+            defined(name, &in_own_class)
+        } else {
+            defined(name, &|_| true)
+        }
+    };
+    // What `super().name()` in a method of `class` runs.
+    let above = |method: &PythonOwner, name: &str| {
+        let bases = method.class_facts.ancestors.as_deref()?;
+        defined(name, &|other| {
+            bases
+                .iter()
+                .any(|ancestor| ancestor == owner_class_name(other))
+        })
+    };
+    if !resolved(&owner.name).is_some_and(|method| std::ptr::eq(method, owner)) {
+        return Vec::new();
+    }
+    let mut reached: Vec<&PythonOwner> = vec![owner];
+    let mut frontier = reached.clone();
+    for _ in 0..MAX_SAME_CLASS_CALL_DEPTH {
+        let hop: Vec<&PythonOwner> = family
+            .iter()
+            .copied()
+            .filter(|method| {
+                let leads = |target: Option<&PythonOwner>| {
+                    target.is_some_and(|target| {
+                        frontier.iter().any(|seen| std::ptr::eq(*seen, target))
+                    })
+                };
+                !reached.iter().any(|seen| std::ptr::eq(*seen, *method))
+                    && !NON_CALLER_DUNDERS.contains(&method.name.as_str())
+                    && (method
+                        .same_class_callees
+                        .iter()
+                        .any(|callee| leads(resolved(callee)))
+                        || method
+                            .class_facts
+                            .super_callees
+                            .iter()
+                            .any(|callee| leads(above(method, callee))))
+            })
+            .collect();
+        if hop.is_empty() {
+            break;
+        }
+        reached.extend(&hop);
+        frontier = hop;
+    }
+    reached
+        .into_iter()
+        .skip(1)
+        // An overridden method runs only through `super()`: it is a step, not
+        // a method the test can call on the instance.
+        .filter(|method| resolved(&method.name).is_some_and(|run| std::ptr::eq(run, *method)))
+        .filter(|method| !known.iter().any(|seen| std::ptr::eq(*seen, *method)))
+        .map(|method| PythonOwner {
+            class_path: owner.class_path.clone(),
+            qualified_name: format!("{}.{}", owner.class_path, method.name),
+            class_facts: super::PythonClassFacts {
+                ancestors: owner.class_facts.ancestors.clone(),
+                ..method.class_facts.clone()
+            },
+            ..method.clone()
+        })
+        .collect()
+}
+
 /// Whether a test that relates to a same-class caller of `owner` keeps that
 /// reach (#18332 review): it references the owner's class through an import
 /// of the owner's module, names no other class that defines a method of the
@@ -154,15 +286,24 @@ pub(super) fn test_keeps_same_class_reach(
     caller: &str,
     owner: &PythonOwner,
     owners: &[PythonOwner],
+    inherited: &[PythonOwner],
 ) -> bool {
     if !test_references_owner_class(test, owner, &owner.class_path) {
         return false;
     }
-    let Some(caller) = owners.iter().find(|candidate| {
-        candidate.file == owner.file
-            && candidate.class_path == owner.class_path
-            && candidate.qualified_name == caller
-    }) else {
+    let Some(caller) = owners
+        .iter()
+        .find(|candidate| {
+            candidate.file == owner.file
+                && candidate.class_path == owner.class_path
+                && candidate.qualified_name == caller
+        })
+        .or_else(|| {
+            inherited
+                .iter()
+                .find(|candidate| candidate.qualified_name == caller)
+        })
+    else {
         return false;
     };
     if !is_dunder(&caller.name) && !calls_caller_on_class_bound_receiver(test, owner, caller) {
@@ -175,7 +316,7 @@ pub(super) fn test_keeps_same_class_reach(
     if caller.name == "__post_init__" && !contains_word(body, "__post_init__") {
         return false;
     }
-    if chain_may_be_replaced(test, owner, caller, owners) {
+    if chain_may_be_replaced(test, owner, caller, owners, inherited) {
         return false;
     }
     // A `@mock.patch.object(Class, "name")` decorator is kept apart from the
@@ -212,6 +353,7 @@ fn chain_may_be_replaced(
     owner: &PythonOwner,
     entry: &PythonOwner,
     owners: &[PythonOwner],
+    inherited: &[PythonOwner],
 ) -> bool {
     let body = test.body_text.as_str();
     let aliased_patch_import = test.imports.iter().any(|import| {
@@ -238,7 +380,8 @@ fn chain_may_be_replaced(
         return true;
     }
     if same_class_method_callers(owner, owners)
-        .iter()
+        .into_iter()
+        .chain(inherited)
         .any(|method| method.name != entry.name && route_replaced(&method.name))
     {
         return true;

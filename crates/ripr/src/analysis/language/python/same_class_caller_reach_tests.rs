@@ -244,6 +244,79 @@ fn given_a_class_that_may_descend_from_the_owners_when_the_helper_changes_then_u
     Ok(())
 }
 
+const PARAMETER_PY: &str = "class Parameter:
+    def __init__(self, decls):
+        self.name = self._parse(decls)
+
+    def _parse(self, decls):
+        raise NotImplementedError
+
+    def label(self):
+        return self._hint()
+
+
+class Option(Parameter):
+    def __init__(self, decls, prompt=None):
+        super().__init__(decls)
+        self.prompt = prompt
+
+    def _parse(self, decls):
+        return decls[0].lstrip('-')
+
+    def _hint(self):
+        return 'option ' + self.name
+";
+
+#[test]
+fn given_a_base_class_calls_the_method_when_it_changes_then_the_subclass_test_relates()
+-> Result<(), String> {
+    let builds = "from pkg.parser import Option\n\n\ndef test_name():\n    assert Option(['--shout']).name == 'shout'\n";
+    let finding = finding_at(PARAMETER_PY, builds, "return decls[0].lstrip('-')")?;
+    assert_related_through(&finding, "Option.__init__");
+
+    let calls = "from pkg.parser import Option\n\n\ndef test_label():\n    option = Option(['--shout'])\n    assert option.label() == 'option shout'\n";
+    let finding = finding_at(PARAMETER_PY, calls, "return 'option ' + self.name")?;
+    assert_related_through(&finding, "Option.label");
+    Ok(())
+}
+
+#[test]
+fn given_the_subclass_does_not_run_the_base_method_when_its_method_changes_then_unrelated()
+-> Result<(), String> {
+    let calls = "from pkg.parser import Option\n\n\ndef test_label():\n    option = Option(['--shout'])\n    assert option.label() == 'shout'\n";
+    let hint = "return 'option ' + self.name";
+    for (label, source) in [
+        (
+            "overridden without super",
+            format!("{PARAMETER_PY}\n    def label(self):\n        return self.name\n"),
+        ),
+        (
+            "two bases define the caller",
+            PARAMETER_PY.replace(
+                "class Option(Parameter):",
+                "class Labelled:\n    def label(self):\n        return 'x'\n\n\nclass Option(Labelled, Parameter):",
+            ),
+        ),
+        (
+            "a base that cannot be read",
+            PARAMETER_PY.replace("class Option(Parameter):", "class Option(Parameter, mixin()):"),
+        ),
+        (
+            "a subclass may override the method",
+            format!(
+                "{PARAMETER_PY}\n\nclass Flag(Option):\n    def _hint(self):\n        return 'flag'\n"
+            ),
+        ),
+    ] {
+        let finding = finding_at(&source, calls, hint)?;
+        assert!(finding.related_tests.is_empty(), "{label}: {finding:?}");
+    }
+    let other = "from pkg.parser import Parameter\n\n\ndef test_label():\n    assert Parameter(['--shout']).label() == 'shout'\n";
+    let finding = finding_at(PARAMETER_PY, other, hint)?;
+    assert!(finding.related_tests.is_empty(), "base only: {finding:?}");
+    Ok(())
+}
+
 #[test]
 fn given_getattr_dispatch_when_helper_changes_then_unrelated() -> Result<(), String> {
     let source = "class Parser:
