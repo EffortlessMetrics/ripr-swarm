@@ -1,0 +1,7 @@
+# A same-file assertion helper that declares a `fn` of its own (#20607).
+[[extend]]
+id = "RIPR-SPEC-0159"
+tests = [
+  "crates/ripr/tests/assertion_helper_credit.rs::a_fn_the_helper_declares_for_its_message_does_not_hide_the_owner_call",
+  "crates/ripr/tests/assertion_helper_credit.rs::a_fn_the_helper_declares_lends_nothing_of_its_own",
+]
