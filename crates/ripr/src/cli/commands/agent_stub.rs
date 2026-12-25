@@ -20,6 +20,7 @@ use crate::cli::agent::AgentStubOptions;
 use crate::cli::commands_context::{ensure_command_root_noted, write_stdout_refusal_json};
 use crate::config::{RiprConfig, load_for_root};
 use crate::output::gap_vocabulary::exposure_counterpart;
+use crate::terminal_text::single_line;
 
 /// Schema version of the `rust_test_stub` JSON document.
 const RUST_TEST_STUB_SCHEMA_VERSION: &str = "0.4";
@@ -265,7 +266,7 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
         return Ok(());
     }
 
-    let place = match line {
+    let place = single_line(&match line {
         Some(line) => format!(
             "{file}:{line} ({})",
             stub.placement.kind_str().replace('_', " ")
@@ -278,9 +279,9 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
             format!("{file} (end of existing integration test file)")
         }
         None => format!("{file} (new file)"),
-    };
+    });
     for warning in &disclosure.warnings {
-        println!("{warning}");
+        println!("{}", single_line(warning));
     }
     if stub.already_present {
         println!("Stub already written at {place}.");
@@ -299,7 +300,7 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
         println!("{detail}");
     }
     if written.is_none() && !stub.already_present {
-        println!("Write it: {}", write_command(&options));
+        println!("Write it: {}", single_line(&write_command(&options)));
     }
     println!(
         "{}",
@@ -316,9 +317,9 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
     // name both files here instead of letting the before phase refuse the
     // edit later at the dirty-premise gate.
     if let Some(next_repair) = &resolution.next_repair {
-        println!("Next repair: {}", next_repair.start_command);
+        println!("Next repair: {}", single_line(&next_repair.start_command));
         if let Some(divergence) = &next_repair.placement_divergence {
-            println!("{}", divergence_warning_line(divergence));
+            println!("{}", single_line(&divergence_warning_line(divergence)));
         }
     }
     Ok(())
@@ -329,7 +330,6 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
 /// literals, parameter names), so each is spelled single-line and
 /// terminal-safe; the JSON document keeps the raw values.
 fn stub_detail_lines(stub: &crate::analysis::test_stub::RustTestStub) -> Vec<String> {
-    use crate::terminal_text::single_line;
     let mut lines = Vec::new();
     if !stub.derived_inputs.is_empty() {
         lines.push(format!(
@@ -366,8 +366,10 @@ fn run_line(
     file: &str,
     registration: Option<&RegistrationHint>,
 ) -> String {
+    // Target names, manifest paths and `[[test]]` paths are repository text.
+    let file = single_line(file);
     match run {
-        Some(run) => format!("Run it: {run}"),
+        Some(run) => format!("Run it: {}", single_line(run)),
         None if has_owning_manifest && lookup == Some(&TargetLookup::NotRegistered) => {
             let Some(hint) = registration else {
                 return format!(
@@ -376,13 +378,13 @@ fn run_line(
             };
             let mut line = format!(
                 "Run it: {file} is not a registered cargo test target because test auto-discovery is off for this package, so no command is offered. Register it by adding these lines to {}:",
-                hint.manifest
+                single_line(&hint.manifest)
             );
             for toml in hint.entry.toml_lines() {
-                line.push_str(&format!("\n  {toml}"));
+                line.push_str(&format!("\n  {}", single_line(&toml)));
             }
             if let Some(run_after) = &hint.run_after {
-                line.push_str(&format!("\nThen run it: {run_after}"));
+                line.push_str(&format!("\nThen run it: {}", single_line(run_after)));
             }
             line
         }

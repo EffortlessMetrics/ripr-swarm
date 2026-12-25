@@ -22793,6 +22793,49 @@ fn execute_command_collect_repair_packet_incomplete_gap_returns_sentinel() -> Re
     })
 }
 
+/// The packet names `receipt_command` as the command to run, so it is judged
+/// itself; a safe `receipt_command_or_path` beside it does not vouch for it.
+#[test]
+fn execute_command_collect_repair_packet_refuses_an_unsafe_receipt_command() -> Result<(), String> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|err| format!("failed to start test runtime: {err}"))?;
+    runtime.block_on(async {
+        for (receipt, refused) in [
+            ("ripr agent receipt --root . --json", false),
+            ("ripr agent receipt --root . --json; id", true),
+            ("ripr agent receipt --root . --json\u{1b}[2K", true),
+            ("make receipt", true),
+        ] {
+            let root = unique_lsp_test_root("repair-packet-unsafe-receipt")?;
+            let mut report = complete_actionable_gaps_report();
+            report["packets"][0]["receipt_command"] = serde_json::json!(receipt);
+            write_actionable_gaps_report(root.path(), &report)?;
+            let (service, _socket) =
+                LspService::new(|client| Backend::new(client, root.path().to_path_buf()));
+            let backend = service.inner();
+            seed_successful_snapshot(backend)?;
+            let packet = backend
+                .execute_command(ExecuteCommandParams {
+                    command: COLLECT_REPAIR_PACKET_COMMAND.to_string(),
+                    arguments: vec![],
+                    work_done_progress_params: Default::default(),
+                })
+                .await
+                .map_err(|err| format!("execute_command failed: {err}"))?
+                .ok_or_else(|| "expected a packet or a sentinel".to_string())?;
+            assert_eq!(
+                packet["status"] == "not_actionable_or_incomplete",
+                refused,
+                "{receipt:?}: {packet}"
+            );
+            assert_eq!(packet.get("receipt_command").is_none(), refused, "{packet}");
+        }
+        Ok(())
+    })
+}
+
 /// A present `gap_id` that is not a string must be rejected, not silently
 /// dropped: dropping it answered a request for one gap with the top
 /// gap's packet, a wrong actionable signal. The fixture holds a complete top
