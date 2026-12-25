@@ -55,3 +55,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — predicate_oracle_gated_include_refused (6)
+
+Reason:
+RIPR-SPEC-0226: #19481 reads 10 <= value as value >= 10; the infection stage of 11 <= value now reads weak, class unchanged
+
+Command:
+`cargo xtask goldens bless predicate_oracle_gated_include_refused --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

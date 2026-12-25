@@ -19,7 +19,9 @@ The relative import, resolved from its inline module, names
 may still retain a weak transitive relation, but that relation supplies no
 trusted owner input. The predicate remains `infection_unknown` rather than
 inventing a missing boundary discriminator (RIPR-SPEC-0197, #10046). The
-return-value finding retains its weak transitive-reach limitation.
+change `qty >= 10` to `10 <= qty` is the same comparison spelled from the
+other side, so the return-value finding also reads `infection_unknown`
+(#19481).
 
 ## Must Not
 

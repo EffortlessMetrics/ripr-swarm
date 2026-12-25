@@ -1,0 +1,15 @@
+# Registers the mirrored returned-comparison reading (#19481) under RIPR-SPEC-0226.
+[[extend]]
+id = "RIPR-SPEC-0226"
+tests = [
+  "crates/ripr/tests/rust_mirrored_returned_comparison.rs::a_mirrored_comparison_reads_as_its_plain_spelling",
+  "crates/ripr/tests/rust_mirrored_returned_comparison.rs::a_pin_that_separates_the_mirrored_comparison_keeps_its_credit",
+  "crates/ripr/src/analysis/classify/activation/mirrored_comparison.rs::a_literal_on_the_left_moves_to_the_right",
+  "crates/ripr/src/analysis/classify/activation/mirrored_comparison.rs::other_comparisons_stay_as_written",
+]
+code = [
+  "crates/ripr/src/analysis/classify/activation/mirrored_comparison.rs",
+]
+fixtures = [
+  "fixtures/rust_mirrored_returned_comparison_far_pin",
+]
