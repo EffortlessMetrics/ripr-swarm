@@ -2000,12 +2000,15 @@ impl ClassifiedProbeEvidence {
         let owner_return_pin_admits = |test: &TestSummary, assertion: &OracleFact| {
             owner_pin_admits(test, assertion) || inline_arm_reached_pin(test, assertion)
         };
-        let expects_another_constant = |assertion: &OracleFact| {
-            !map_callback_pin_required
-                && context.owner_fn.is_some_and(|owner| {
-                    crate::analysis::classify::expects_another_constant_of(owner, &assertion.text)
-                })
-        };
+        // #21004: beside a body that became one constant, only the pin tells
+        // whether the test noticed.
+        let map_callback_pin_required = map_callback_pin_required
+            || owner_return_pin
+                .as_ref()
+                .is_some_and(OwnerReturnPin::constant_body_needs_the_pin)
+            || context.owner_fn.is_some_and(|owner| {
+                crate::analysis::classify::returned_call_became_a_constant(context.probe, owner)
+            });
         // #18663: only a workspace the index read completely, and an owner
         // whose sole change is a plain `return Err(..)` line, can name the
         // guard whose entry makes a pin of the removed variant observe it.
@@ -2071,17 +2074,7 @@ impl ClassifiedProbeEvidence {
                 owner_return_pin: &owner_return_pin_admits,
                 tolerance_pins: &tolerance_pins,
                 fixture_receiver_pin: &fixture_receiver_pin_admits,
-                expects_another_constant: &expects_another_constant,
-                owner_return_pin_required: map_callback_pin_required
-                    || owner_return_pin
-                        .as_ref()
-                        .is_some_and(OwnerReturnPin::constant_body_needs_the_pin)
-                    || context.owner_fn.is_some_and(|owner| {
-                        crate::analysis::classify::returned_call_became_a_constant(
-                            context.probe,
-                            owner,
-                        )
-                    }),
+                owner_return_pin_required: map_callback_pin_required,
                 wrapper_return_pin: &|test, assertion| {
                     wrapper_boundary_probe.is_some()
                         && context.related_tests.iter().any(|(related, reason)| {
