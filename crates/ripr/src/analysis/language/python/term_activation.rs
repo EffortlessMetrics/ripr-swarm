@@ -539,7 +539,7 @@ fn bracket_depth(line: &str) -> Option<usize> {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct PythonTermEvidence {
     /// The equality that would activate the term (`shipping_fee(subtotal_cents) != 0`).
-    /// None where no such input is known.
+    /// None where one exists that is too long to show.
     pub(super) discriminator: Option<String>,
     pub(super) observed_values: Vec<ValueFact>,
     pub(super) reason: String,

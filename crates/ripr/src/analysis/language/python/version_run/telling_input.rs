@@ -3,12 +3,13 @@
 //! The tested calls all give one value, so a test that notices the edit needs
 //! another input. The search changes one argument of a tested call at a time,
 //! to nearby values and to values built from the literals of the changed line,
-//! and runs both versions. An edit that changes no result (`sum(n)` made
-//! `sum(n, 0)`) has no such input, and then nothing is suggested.
+//! and runs both versions. An edit that changes no result (`a * b` made
+//! `b * a`) has no such input: there is nothing a test could notice, so the
+//! finding keeps its class.
 
 use super::super::PythonOwner;
-use super::methods::Given;
-use super::{Module, Value};
+use super::methods::{Arguments, Given};
+use super::{Module, Names, Run, Value, ast};
 use rustpython_parser::{Mode, Tok, lexer::lex};
 
 /// Tested calls the search starts from, and calls it runs in all.
@@ -23,87 +24,170 @@ const SHOWN: usize = 60;
 
 /// An input that tells the two versions apart.
 pub(super) struct TellingInput {
-    /// `n == -1`.
-    pub(super) input: String,
-    /// What both versions return for it.
-    pub(super) results: String,
+    /// `n == -1`, and what both versions return for it. `None` when they are
+    /// too long to show.
+    pub(super) shown: Option<(String, String)>,
 }
 
 pub(super) fn telling_input(
     owner: &PythonOwner,
-    (old, new): (&Module<'_>, &Module<'_>),
+    versions: (&Module<'_>, &Module<'_>),
     given: &[Given],
     changed_lines: &[&str],
 ) -> Option<TellingInput> {
-    let literals = literals(changed_lines);
-    let mut runs = 0;
-    let mut unread = 0;
-    for start in given.iter().take(MAX_STARTS) {
-        let (positional, keywords) = &start.call;
-        // `Cart(1000).big(3)`: the method may compare with the object's number.
-        let mut literals = literals.clone();
-        if let Some((built, named)) = &start.object {
-            let built = built.iter().chain(named.iter().map(|(_, value)| value));
-            literals.extend(
-                built
-                    .filter(|value| matches!(value, Value::Int(_)))
-                    .cloned(),
-            );
+    let mut search = Search {
+        owner,
+        versions,
+        literals: literals(changed_lines),
+        runs: 0,
+        unread: 0,
+        found: false,
+    };
+    let shown = given
+        .iter()
+        .take(MAX_STARTS)
+        .find_map(|start| search.near(start));
+    (search.found || shown.is_some()).then_some(TellingInput { shown })
+}
+
+struct Search<'s, 'a> {
+    owner: &'s PythonOwner,
+    versions: (&'s Module<'a>, &'s Module<'a>),
+    literals: Vec<Value>,
+    runs: usize,
+    unread: usize,
+    /// Some input gave two values, shown or not.
+    found: bool,
+}
+
+/// An argument the search varies.
+struct Varied {
+    /// One of the arguments the object is built from.
+    of_object: bool,
+    /// Its place among the positional and then the keyword arguments; a
+    /// parameter the call leaves out comes after them.
+    at: usize,
+    name: String,
+    tested: Value,
+}
+
+impl Search<'_, '_> {
+    /// The first call near `start` with two answers that can be shown.
+    fn near(&mut self, start: &Given) -> Option<(String, String)> {
+        let (_, module) = self.versions;
+        let called = module.changed(self.owner).map(|function| function.args);
+        let mut varied = arguments(called, start.object.is_some(), &start.call, false);
+        let mut literals = self.literals.clone();
+        if let Some(object) = &start.object {
+            let built = module.built_with(self.owner);
+            varied.extend(arguments(built, true, object, true));
+            // `Cart(1000).big(3)`: the method may compare with the object's number.
+            let (positional, keywords) = object;
+            let numbers = positional
+                .iter()
+                .chain(keywords.iter().map(|(_, value)| value))
+                .filter(|value| matches!(value, Value::Int(_)));
+            literals.extend(numbers.cloned());
         }
-        // The test does not spell `self`.
-        let object = usize::from(start.object.is_some());
-        for at in 0..positional.len() + keywords.len() {
-            let (name, tested) = match at.checked_sub(positional.len()) {
-                None => (
-                    owner.parameters.get(at + object)?.name.as_str(),
-                    positional.get(at)?,
-                ),
-                Some(at) => {
-                    let (name, value) = keywords.get(at)?;
-                    (name.as_str(), value)
-                }
-            };
-            for value in nearby(tested, &literals, MAX_DEPTH) {
-                runs += 1;
-                if runs > MAX_RUNS {
+        for Varied {
+            of_object,
+            at,
+            name,
+            tested,
+        } in varied
+        {
+            for value in nearby(&tested, &literals, MAX_DEPTH) {
+                if self.runs >= MAX_RUNS || self.unread > MAX_UNREAD {
                     return None;
                 }
+                self.runs += 1;
                 let mut given = start.clone();
+                let (positional, keywords) = if of_object {
+                    given.object.as_mut()?
+                } else {
+                    &mut given.call
+                };
                 match at.checked_sub(positional.len()) {
-                    None => *given.call.0.get_mut(at)? = value.clone(),
-                    Some(at) => given.call.1.get_mut(at)?.1 = value.clone(),
+                    None => *positional.get_mut(at)? = value.clone(),
+                    Some(at) => match keywords.get_mut(at) {
+                        Some(keyword) => keyword.1 = value.clone(),
+                        None => keywords.push((name.clone(), value.clone())),
+                    },
                 }
-                let answer = |module: &Module<'_>| Some(module.answer(owner, &given)?.0);
+                let (old, new) = self.versions;
+                let answer = |module: &Module<'_>| Some(module.answer(self.owner, &given)?.0);
                 let (Some(before), Some(after)) = (answer(old), answer(new)) else {
-                    unread += 1;
-                    if unread > MAX_UNREAD {
-                        return None;
-                    }
+                    self.unread += 1;
                     continue;
                 };
                 if before.equals(&after) != Some(false) {
                     continue;
                 }
-                let texts = (value.repr(), before.repr(), after.repr(), given.text(owner));
-                let (Some(value), Some(before), Some(after), Some(call)) = texts else {
-                    continue;
-                };
-                if [&value, &before, &after, &call]
-                    .iter()
-                    .any(|text| text.len() > SHOWN)
+                self.found = true;
+                let short = |value: &Value| value.repr().filter(|text| text.len() <= SHOWN);
+                let call = given.text(self.owner).filter(|call| call.len() <= SHOWN);
+                if let (Some(value), Some(before), Some(after), Some(call)) =
+                    (short(&value), short(&before), short(&after), call)
                 {
-                    continue;
+                    return Some((
+                        format!("{name} == {value}"),
+                        format!(
+                            "`{call}` returns `{before}` with the old line and `{after}` with the new one"
+                        ),
+                    ));
                 }
-                return Some(TellingInput {
-                    input: format!("{name} == {value}"),
-                    results: format!(
-                        "`{call}` returns `{before}` with the old line and `{after}` with the new one"
-                    ),
-                });
             }
         }
+        None
     }
-    None
+}
+
+/// The arguments of a call and the parameters it leaves out, with their
+/// defaults. `bound` skips `self`.
+fn arguments(
+    called: Option<&ast::Arguments>,
+    bound: bool,
+    (positional, keywords): &Arguments,
+    of_object: bool,
+) -> Vec<Varied> {
+    let Some(called) = called else {
+        return Vec::new();
+    };
+    let listed: Vec<_> = called
+        .posonlyargs
+        .iter()
+        .chain(&called.args)
+        .skip(usize::from(bound))
+        .collect();
+    let nothing = Module::read("", &[]);
+    let by_position = positional.iter().zip(&listed).map(|(value, parameter)| {
+        let name = parameter.def.arg.to_string();
+        (name, value.clone())
+    });
+    let omitted = listed
+        .iter()
+        .skip(positional.len())
+        .copied()
+        .chain(&called.kwonlyargs)
+        .filter_map(|parameter| {
+            let name = parameter.def.arg.as_str();
+            let default = parameter.default.as_deref()?;
+            let given = keywords.iter().any(|(keyword, _)| keyword == name);
+            let value = Run::new(&nothing, None).value(default, &Names::new());
+            Some((name.to_string(), value.filter(|_| !given)?))
+        });
+    let known = positional.len() + keywords.len();
+    by_position
+        .chain(keywords.iter().cloned())
+        .enumerate()
+        .chain(omitted.map(|omitted| (known, omitted)))
+        .map(|(at, (name, tested))| Varied {
+            of_object,
+            at,
+            name,
+            tested,
+        })
+        .collect()
 }
 
 /// The number and text literals of the lines.

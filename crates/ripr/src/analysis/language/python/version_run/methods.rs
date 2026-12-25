@@ -162,6 +162,12 @@ impl<'a> Module<'a> {
         (!class.reached.contains(name)).then_some(*function)
     }
 
+    /// The parameters the changed method's object is built with.
+    pub(super) fn built_with(&self, owner: &PythonOwner) -> Option<&'a ast::Arguments> {
+        let class = self.classes.get(owner.class_path.as_str())?;
+        Some(class.methods.get("__init__")?.args)
+    }
+
     /// What the changed function returns for `given`.
     pub(super) fn answer(&self, owner: &PythonOwner, given: &Given) -> Option<Answer> {
         let mut run = Run::new(self, None);

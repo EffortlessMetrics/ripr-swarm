@@ -128,3 +128,27 @@ fn the_message_spells_the_object_with_the_call() -> Result<(), String> {
     assert!(text.contains("x == 1000"), "{text}");
     Ok(())
 }
+
+/// The method takes nothing, so only another object tells the versions apart.
+#[test]
+fn another_object_may_be_what_notices_the_edit() -> Result<(), String> {
+    let source = "class Order:\n    def __init__(self, qty):\n        self.qty = qty\n\n    def fee(self):\n        return EDIT\n";
+    for (new, class) in [
+        ("self.qty * 3", ExposureClass::WeaklyExposed),
+        // No object tells these apart.
+        ("2 * self.qty", ExposureClass::Exposed),
+    ] {
+        let finding = finding(
+            source,
+            "self.qty * 2",
+            new,
+            "from src.m import Order\n\n\ndef test_fee():\n    assert Order(0).fee() == 0\n",
+        )?;
+        assert_eq!(finding.class, class, "{new}: {:?}", finding.missing);
+        if class == ExposureClass::WeaklyExposed {
+            let text = finding.missing.join("\n");
+            assert!(text.contains("`qty == 1`"), "{text}");
+        }
+    }
+    Ok(())
+}
