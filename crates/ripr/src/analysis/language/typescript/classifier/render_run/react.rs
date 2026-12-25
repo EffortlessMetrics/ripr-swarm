@@ -37,6 +37,22 @@ pub(super) fn prop<'a>(props: &[(Rc<str>, Val<'a>)], name: &str) -> Option<Val<'
         .map(|(_, value)| value.clone())
 }
 
+/// React writes the value of a `textarea` as its text.
+fn textarea_text<'a>(props: &[(Rc<str>, Val<'a>)]) -> Run<Option<PageChild<'a>>> {
+    let given = |name| match prop(props, name) {
+        None | Some(Val::Undefined | Val::Null) => None,
+        value => value,
+    };
+    match (given("value"), given("defaultValue")) {
+        (None, None) => Ok(None),
+        (Some(value @ (Val::Str(_) | Val::Num(_))), None)
+        | (None, Some(value @ (Val::Str(_) | Val::Num(_)))) => {
+            Ok(Some(PageChild::Text(value.to_text()?.to_string())))
+        }
+        _ => unknown("textarea value"),
+    }
+}
+
 impl<'a> Machine<'a> {
     pub(super) fn component_kind(&self, value: Val<'a>) -> Run<ElementKind<'a>> {
         match &value {
@@ -73,11 +89,18 @@ impl<'a> Machine<'a> {
             Val::Undefined | Val::Null | Val::Bool(_) => {}
             Val::Num(_) | Val::Str(_) => out.push(PageChild::Text(value.to_text()?.to_string())),
             Val::Arr(values) => {
+                let mut keys: Vec<Rc<str>> = Vec::new();
                 for (index, value) in values.borrow().iter().enumerate() {
                     let key = match value {
                         Val::Element(element) => element.key.as_ref(),
                         _ => None,
                     };
+                    if let Some(key) = key {
+                        if keys.contains(key) {
+                            return unknown("two children with one key");
+                        }
+                        keys.push(Rc::clone(key));
+                    }
                     let step = match key {
                         Some(key) => format!("{path}.k:{key}"),
                         None => format!("{path}.{index}"),
@@ -109,6 +132,9 @@ impl<'a> Machine<'a> {
                             return unknown("children of an input");
                         }
                         self.render_value(&inner, &path, &mut children)?;
+                    }
+                    if *tag == "textarea" {
+                        children.extend(textarea_text(&element.props)?);
                     }
                     out.push(PageChild::Element(PageElement {
                         tag,

@@ -55,15 +55,43 @@ impl<'a> PageElement<'a> {
         let key = match name {
             "class" => "className",
             "for" => "htmlFor",
-            "value" | "checked" | "style" => return unknown("attribute kept by React"),
+            "value" | "checked" | "selected" | "style" => {
+                return unknown("attribute kept by React");
+            }
             "tabindex" => "tabIndex",
             "maxlength" => "maxLength",
+            "minlength" => "minLength",
             "readonly" => "readOnly",
+            "colspan" => "colSpan",
+            "rowspan" => "rowSpan",
+            "srcset" => "srcSet",
+            "autocomplete" => "autoComplete",
+            "datetime" => "dateTime",
+            "children" | "key" | "ref" => return unknown("attribute name"),
+            // A page attribute has no capital letters outside SVG.
+            name if name.contains(|ch: char| ch.is_ascii_uppercase()) => {
+                return unknown("attribute name");
+            }
             name => name,
         };
         let Some(value) = prop(&self.props, key) else {
+            // `stroke-width` is the prop `strokeWidth`, `accept-charset` is
+            // `acceptCharset`; a prop spelled another way may be this one.
+            let bare = |name: &str| name.replace(['-', ':'], "").to_ascii_lowercase();
+            if self.props.iter().any(|(held, _)| bare(held) == bare(name)) {
+                return unknown("attribute under another name");
+            }
             return Ok(None);
         };
+        // React leaves these out.
+        let left_out = match (name, &value) {
+            ("src" | "href", Val::Str(value)) => value.is_empty(),
+            ("cols" | "rows" | "size" | "span", Val::Num(value)) => *value < 1.0,
+            _ => false,
+        };
+        if left_out {
+            return unknown("attribute React leaves out");
+        }
         let spelled = name.starts_with("aria-") || name.starts_with("data-");
         match value {
             Val::Undefined | Val::Null => Ok(None),
@@ -116,7 +144,9 @@ impl<'a> Machine<'a> {
         }
         let mut found = Vec::new();
         for root in roots {
-            for element in root.descendants() {
+            // Only a text query can find the element it starts from.
+            let itself = (by == "Text").then_some(root);
+            for element in itself.into_iter().chain(root.descendants()) {
                 let answered = match by {
                     "Text" => {
                         !matches!(element.tag, "script" | "style")

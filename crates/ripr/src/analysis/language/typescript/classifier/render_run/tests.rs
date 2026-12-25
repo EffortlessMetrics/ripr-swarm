@@ -125,6 +125,33 @@ expect(screen.getByTestId('who').textContent).toBe('AB');"#,
         r#"render(<C name="Ada" />);
 expect(screen.getByTestId('who').textContent).toBe('A');"#,
     ),
+    (
+        r#"export function C({ n }: { n: number }) {
+  return <table><tbody><tr><td data-testid="cell" colSpan={n > 1 ? <<undefined~2>> : 1}>x</td></tr></tbody></table>;
+}"#,
+        r#"render(<C n={3} />);
+expect(screen.getByTestId('cell').getAttribute('colspan')).toBe(null);"#,
+        r#"render(<C n={1} />);
+expect(screen.getByTestId('cell').getAttribute('colspan')).toBe('1');"#,
+    ),
+    (
+        r#"export function C({ note }: { note: string }) {
+  return <form data-testid="form"><textarea defaultValue={<<note~note + 'q'>>} /> end</form>;
+}"#,
+        r#"render(<C note="" />);
+expect(screen.getByTestId('form').textContent).toBe(' end');"#,
+        r#"const { container } = render(<C note="a" />);
+expect(container.querySelectorAll('textarea')).toHaveLength(1);"#,
+    ),
+    (
+        r#"export function C({ n }: { n: number }) {
+  return <>{n > 1 ? <<'many'~'lots'>> : 'one'}</>;
+}"#,
+        r#"render(<C n={2} />);
+expect(screen.queryByText('many')).toBeInTheDocument();"#,
+        r#"render(<C n={1} />);
+expect(screen.getByText('one').textContent).toBe('one');"#,
+    ),
 ];
 
 #[test]
@@ -182,6 +209,14 @@ fn anything_outside_the_subset_stops_the_run() {
             "ref or raw HTML",
         ),
         (
+            "export function C({ n }) { return [<i key='a'>x</i>, <b key='a'>{n}</b>]; }",
+            "two children with one key",
+        ),
+        (
+            "export function C({ n }) { return <p><textarea value='a' defaultValue='b' /><b>{n}</b></p>; }",
+            "textarea value",
+        ),
+        (
             "export function C({ n }) { return <b>&nbsp;{n}</b>; }",
             "character reference",
         ),
@@ -199,6 +234,10 @@ fn anything_outside_the_subset_stops_the_run() {
             "expression",
         ),
         ("render(<C n={1} />);", "no assertion ran"),
+        (
+            "render(<C n={1} />);\nexpect(screen.getByText('1').getAttribute('className')).toBeNull();",
+            "attribute name",
+        ),
         (
             "render(<C n={1} />);\nexpect(screen.getByRole('button')).toBeNull();",
             "query",
@@ -251,4 +290,21 @@ fn work_is_bounded() {
         ),
         Err("work limit")
     );
+}
+
+#[test]
+fn an_attribute_under_another_name_is_not_read_as_absent() {
+    let component = "export function C() { return <b data-testid='b' acceptCharset='utf-8' strokeWidth={2} href=''>x</b>; }";
+    for (name, why) in [
+        ("accept-charset", "attribute under another name"),
+        ("stroke-width", "attribute under another name"),
+        ("href", "attribute React leaves out"),
+    ] {
+        let body = format!(
+            "render(<C />);\nexpect(screen.getByTestId('b').getAttribute('{name}')).toBeNull();"
+        );
+        assert_eq!(run(component, &body), Err(why), "{name}");
+    }
+    let body = "render(<C />);\nexpect(screen.getByTestId('b').getAttribute('id')).toBeNull();\nexpect((-0).toFixed(2)).toBe('0.00');";
+    assert_eq!(run(component, body), Ok(true));
 }

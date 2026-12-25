@@ -323,6 +323,8 @@ fn number_method<'a>(held: f64, name: &str, arguments: &[Val<'a>]) -> Run<Val<'a
             if digits > 10 || !held.is_finite() || held.abs() >= 1e15 {
                 return unknown("toFixed range");
             }
+            // `-0` is written without its sign.
+            let held = held + 0.0;
             // An exact tie rounds up in JavaScript and to even in Rust.
             let scaled = held * 10f64.powi(i32::try_from(digits).unwrap_or(0));
             if same_number(scaled.fract().abs(), 0.5) {
