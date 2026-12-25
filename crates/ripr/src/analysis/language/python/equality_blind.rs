@@ -358,7 +358,7 @@ fn plain_dataclass(decorator: &Expr, names: &Names<'_>) -> Option<()> {
         }
         other => other,
     };
-    names.from_dataclasses(callee, "dataclass").then_some(())
+    names.is_dataclasses_name(callee, "dataclass").then_some(())
 }
 
 /// The owner's module, for the names a class definition uses.
@@ -370,7 +370,7 @@ struct Names<'a> {
 impl Names<'_> {
     /// Whether `callee` spells `name` of the `dataclasses` module, through an
     /// import that is the spelling's only binding.
-    fn from_dataclasses(&self, callee: &Expr, name: &str) -> bool {
+    fn is_dataclasses_name(&self, callee: &Expr, name: &str) -> bool {
         let Some(spelled) = expr_full_name(callee) else {
             return false;
         };
@@ -420,7 +420,7 @@ fn dataclass_fields(definition: &StmtClassDef, names: &Names<'_>) -> Option<Vec<
         }
         let mut compare = true;
         if let Some(Expr::Call(call)) = assign.value.as_deref()
-            && names.from_dataclasses(&call.func, "field")
+            && names.is_dataclasses_name(&call.func, "field")
         {
             for keyword in &call.keywords {
                 match (keyword.arg.as_ref()?.as_str(), &keyword.value) {
