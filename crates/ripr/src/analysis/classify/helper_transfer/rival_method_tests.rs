@@ -102,6 +102,24 @@ fn a_different_types_same_named_middle_hop_gives_no_link() -> Result<(), String>
 }
 
 #[test]
+fn a_same_named_method_that_forwards_here_is_a_second_caller() -> Result<(), String> {
+    // `Q::unit` calls `P::unit`, so `P::go` is not the only way in. Its own
+    // header names `unit` too, and is no call of it.
+    for body in [
+        "{ P { s: self.s }.unit() }",
+        "{\n        P { s: self.s }.unit()\n    }",
+    ] {
+        let source = format!(
+            "{}pub struct Q {{ s: u64 }}\nimpl Q {{\n    fn unit(&self) -> u64 {body}\n}}\n",
+            type_source("P", SELF_UNIT)
+        );
+        let (hops, chain) = chain_above_unit_of("P", &source)?;
+        assert_eq!(hops, [], "{body}: {chain:?}");
+    }
+    Ok(())
+}
+
+#[test]
 fn a_free_function_of_the_middle_name_is_not_the_method() -> Result<(), String> {
     let source = format!(
         "{}pub fn go(n: u64) -> u64 {{ n }}\npub fn top(n: u64) -> u64 {{\n    go(n)\n}}\n{}",

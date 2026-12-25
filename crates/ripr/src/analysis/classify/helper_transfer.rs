@@ -764,6 +764,27 @@ fn prefix_introduces_fn_item(prefix: &str) -> bool {
     prefix.split_whitespace().next_back() == Some("fn")
 }
 
+/// Whether a recorded call text names `plain_name` only as the item it
+/// declares (`fn unit(&self) -> u64 {`): the index records a function's own
+/// header line with its calls. A one-line body that also calls the name
+/// (`fn unit(&self) -> u64 { self.0.unit() }`) is a call.
+fn is_only_the_item_header(text: &str, plain_name: &str) -> bool {
+    let masked = crate::analysis::extract::mask_comments_and_strings(text);
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut header = false;
+    for (start, _) in masked.match_indices(plain_name) {
+        let before = &masked[..start];
+        if before.ends_with(is_word) || masked[start + plain_name.len()..].starts_with(is_word) {
+            continue;
+        }
+        if !prefix_introduces_fn_item(before.strip_suffix("r#").unwrap_or(before)) {
+            return false;
+        }
+        header = true;
+    }
+    header
+}
+
 fn named_entry_kind_from_prefix(prefix: &str) -> NamedEntryKind {
     let trimmed = prefix.trim_end();
     let Some(before_colon) = trimmed.strip_suffix("::") else {
@@ -1834,6 +1855,7 @@ fn resolve_rival_method_chain(
             .calls
             .iter()
             .filter(|call| unraw_identifier(&call.name) == plain_name)
+            .filter(|call| !is_only_the_item_header(&call.text, plain_name))
         {
             let receiver = rival_aware_site(caller, call, callee_name, Some(callee), index)
                 .map(|(_, receiver)| receiver);
