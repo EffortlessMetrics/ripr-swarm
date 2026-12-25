@@ -41,7 +41,9 @@
 //! paired with a transcriber that is exactly one separator-free
 //! `$( body )*`. The invocation must split into rows with nothing left
 //! over; the body is emitted once per row. This is itoa's
-//! `test! { name(value, expected) ... }` table (#6925).
+//! `test! { name(value, expected) ... }` table (#6925). The repetition may be
+//! followed by one optional trailing separator, `$(,)?` or `$(;)?`, and the
+//! invocation may then end in that one token (#20304).
 //!
 //! A one-row matcher (#18064) is that row without the repetition, with at
 //! least one separator that is not a comma: heck's
@@ -991,6 +993,9 @@ fn colon_joined_to_next(
 struct RepetitionMatcher {
     row: Vec<RowItem>,
     separator: Option<SyntaxKind>,
+    /// The `,` or `;` a `$(,)?` or `$(;)?` after the repetition lets the
+    /// invocation end in (#20304).
+    trailing: Option<SyntaxKind>,
     /// The matcher is one row and not a repetition (#18064): the invocation
     /// is exactly that row, and a last `expr` runs to the invocation's end.
     single_row: bool,
@@ -1001,7 +1006,8 @@ type RowBindings = BTreeMap<String, (String, Argument)>;
 
 fn repetition_matcher(matcher: &SyntaxNode) -> Option<RepetitionMatcher> {
     let elements = inner_elements(matcher);
-    let [dollar, row, rest @ ..] = elements.as_slice() else {
+    let (elements, trailing) = split_optional_trailing_separator(&elements);
+    let [dollar, row, rest @ ..] = elements else {
         return None;
     };
     if dollar.kind() != SyntaxKind::DOLLAR
@@ -1026,8 +1032,35 @@ fn repetition_matcher(matcher: &SyntaxNode) -> Option<RepetitionMatcher> {
     Some(RepetitionMatcher {
         row: items,
         separator,
+        trailing,
         single_row: false,
     })
+}
+
+/// Splits `$(,)?` or `$(;)?` off the end of a matcher's elements (#20304).
+/// Any other ending, such as `$(,)*` or `$(, $x:expr)?`, stays in place and
+/// the matcher keeps its refusal.
+fn split_optional_trailing_separator(
+    elements: &[NodeOrToken<SyntaxNode, SyntaxToken>],
+) -> (&[NodeOrToken<SyntaxNode, SyntaxToken>], Option<SyntaxKind>) {
+    let [rest @ .., dollar, group, question] = elements else {
+        return (elements, None);
+    };
+    if dollar.kind() != SyntaxKind::DOLLAR || question.kind() != SyntaxKind::QUESTION {
+        return (elements, None);
+    }
+    let Some(group) = group
+        .as_node()
+        .filter(|_| element_text(group).starts_with('('))
+    else {
+        return (elements, None);
+    };
+    match inner_elements(group).as_slice() {
+        [separator] if matches!(separator.kind(), SyntaxKind::COMMA | SyntaxKind::SEMICOLON) => {
+            (rest, Some(separator.kind()))
+        }
+        _ => (elements, None),
+    }
 }
 
 /// A whole matcher that is one row of `$name:fragment` variables with one
@@ -1052,6 +1085,7 @@ fn single_row_matcher(matcher: &SyntaxNode) -> Option<RepetitionMatcher> {
     (!expect_variable && any_other_separator).then_some(RepetitionMatcher {
         row: items,
         separator: None,
+        trailing: None,
         single_row: true,
     })
 }
@@ -1119,7 +1153,16 @@ fn match_rows(
     matcher: &RepetitionMatcher,
     invocation: &ast::TokenTree,
 ) -> Option<Vec<RowBindings>> {
-    let elements = inner_elements(invocation.syntax());
+    let mut elements = inner_elements(invocation.syntax());
+    // The one optional trailing separator belongs to no row, so it is taken
+    // off before the rows are split. When the row itself ends in that token,
+    // the invocation's last one is the last row's own.
+    if let Some(trailing) = matcher.trailing
+        && elements.last().map(|element| element.kind()) == Some(trailing)
+        && !matches!(matcher.row.last(), Some(RowItem::Separator(RowSeparator::Token(kind))) if *kind == trailing)
+    {
+        elements.pop();
+    }
     let mut rows = Vec::new();
     let mut position = 0;
     while position < elements.len() {

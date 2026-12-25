@@ -1,0 +1,20 @@
+# An optional trailing separator after a test table's repetition (#20304).
+[[extend]]
+id = "RIPR-SPEC-0117"
+tests = [
+  "crates/ripr/src/analysis/syntax/local_test_macros/tests.rs::an_optional_trailing_separator_ends_a_table_and_nothing_else_does",
+  "crates/ripr/tests/macro_generated_tests.rs::an_optional_trailing_separator_keeps_the_table_tests_related",
+]
+fixtures = [
+  "fixtures/rust_macro_table_optional_trailing_comma",
+  "fixtures/rust_macro_table_optional_trailing_comma_control",
+  "fixtures/rust_macro_table_optional_trailing_semicolon",
+]
+code = [
+  "crates/ripr/src/analysis/syntax/local_test_macros.rs::split_optional_trailing_separator",
+]
+outputs = [
+  "fixtures/rust_macro_table_optional_trailing_comma/expected/check.json",
+  "fixtures/rust_macro_table_optional_trailing_comma_control/expected/check.json",
+  "fixtures/rust_macro_table_optional_trailing_semicolon/expected/check.json",
+]
