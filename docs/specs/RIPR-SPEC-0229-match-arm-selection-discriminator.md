@@ -118,6 +118,8 @@ Provable matching is defined for this pattern grammar and no other:
   are their `u8` value (`b'a'` is `97`; #18957);
 - integer ranges with integer or byte literal bounds (`a..=b`, `a..b`,
   `..=b`, `a..`, `b'a'..=b'z'`);
+- `char` ranges with `char` literal bounds, open or closed on either side
+  (`'a'..='f'`; #20460);
 - enum variant paths, qualified (`Kind::A`) or bare imported, including the
   prelude constructors `Some`, `None`, `Ok` and `Err`;
 - tuple-variant and tuple patterns whose subpatterns are in this grammar,
@@ -451,7 +453,7 @@ Implemented:
 
 Not yet implemented (each reads as not provable):
 
-- char ranges, path-bounded ranges, tuple patterns against any scrutinee
+- path-bounded ranges, tuple patterns against any scrutinee
   other than a tuple of distinct plain parameters, refutable payload
   subpatterns other than literal entries (#17419) and `@`;
 - arguments resolved through an immutable `let` in the test;
@@ -506,6 +508,9 @@ implies but does not spell out:
   cannot, so it does not). An
   unread proc-macro attribute or custom derive may declare a local `Kind`
   whose associated constant a pattern compares by value (#7692).
+  A `#[test]` function without parameters is a test even when it is named
+  like the owner (`fn sign()` for `Cmp::sign`), so its body's macros and
+  attributes are not the owner's (#20458).
   Alternatively, the owner's file
   may bind that name through exactly one import, a top-level `use` without
   a rename, whose module path (`kinds::Kind` after `mod kinds;`,

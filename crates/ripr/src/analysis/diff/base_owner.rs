@@ -327,23 +327,62 @@ pub(crate) fn function_gates_provably(
         .is_some_and(|function| gates_settle(function.syntax(), enabled, on))
 }
 
+/// #20462: whether every `cfg` on the innermost function `name` spanning
+/// `line` of `source` and on its enclosing items holds in the plain
+/// `cargo test` build: under the package's default features (`defaults`), or
+/// because only `possible` features may be on, as in
+/// [`function_gates_provably`]. A gate that names `test` is read by the
+/// second rule only: the library an integration test links is built without
+/// it. A `cfg_attr`, an unparsable source or no such function answers false.
+pub(crate) fn function_gates_hold_by_default(
+    source: &str,
+    name: &str,
+    line: usize,
+    possible: Option<&BTreeSet<String>>,
+    defaults: Option<&BTreeSet<String>>,
+) -> bool {
+    use crate::analysis::facts;
+    let name = unraw(name);
+    let Some(parse) = crate::analysis::syntax::parse_clean_source_file(source) else {
+        return false;
+    };
+    let root = parse.tree().syntax().clone();
+    let Some(function) = named_functions(&root, name).rfind(|function| {
+        node_lines(source, function.syntax())
+            .is_some_and(|(first, last)| first <= line && line <= last)
+    }) else {
+        return false;
+    };
+    gate_attributes(function.syntax()).all(|attribute| {
+        possible.is_some_and(|possible| {
+            facts::cfg_predicates::attribute_availability_with_features_off(&attribute, possible)
+                == Some(true)
+        }) || !has_word(&attribute, "test")
+            && facts::test_gate_is_default_enabled(&attribute, defaults)
+    })
+}
+
+/// The text of every `cfg`/`cfg_attr` on `node`, its enclosing items and its
+/// own inner attributes.
+fn gate_attributes(node: &SyntaxNode) -> impl Iterator<Item = String> + '_ {
+    node.ancestors()
+        .chain(own_inner_attribute_holders(node))
+        .filter_map(ast::AnyHasAttrs::cast)
+        .flat_map(|owner| ast::HasAttrs::attrs(&owner).collect::<Vec<_>>())
+        .filter(is_cfg_attr)
+        .map(|attr| attr.syntax().text().to_string())
+}
+
 /// #17464: with `want` true, whether every `cfg`/`cfg_attr` [`cfg_gated_node`]
 /// reads for `node` is provably on when only `enabled` features may be on
 /// (vacuously true without one); with `want` false, whether one of them is
 /// provably off.
 fn gates_settle(node: &SyntaxNode, enabled: &BTreeSet<String>, want: bool) -> bool {
-    let mut values = node
-        .ancestors()
-        .chain(own_inner_attribute_holders(node))
-        .filter_map(ast::AnyHasAttrs::cast)
-        .flat_map(|owner| ast::HasAttrs::attrs(&owner).collect::<Vec<_>>())
-        .filter(is_cfg_attr)
-        .map(|attr| {
-            crate::analysis::facts::cfg_predicates::attribute_availability_with_features_off(
-                &attr.syntax().text().to_string(),
-                enabled,
-            )
-        });
+    let mut values = gate_attributes(node).map(|attribute| {
+        crate::analysis::facts::cfg_predicates::attribute_availability_with_features_off(
+            &attribute, enabled,
+        )
+    });
     if want {
         values.all(|value| value == Some(true))
     } else {

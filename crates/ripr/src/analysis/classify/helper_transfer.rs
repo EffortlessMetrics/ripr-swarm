@@ -817,6 +817,28 @@ pub(crate) fn callee_is_unique(callee_name: &str, index: &RustIndex) -> bool {
     callee_is_unique_in(&index.functions(), callee_name)
 }
 
+/// Whether `owner` is the only function of its name once test functions are
+/// set aside (#20458). `#[test] fn sign()` beside `Cmp::sign` returns nothing,
+/// so no compared operand can be a call of it.
+pub(crate) fn owner_is_unique_beside_tests(owner: &FunctionSummary, index: &RustIndex) -> bool {
+    let name = unraw_identifier(&owner.name);
+    let tests = index.tests();
+    !name.is_empty()
+        && index
+            .functions()
+            .iter()
+            .filter(|function| unraw_identifier(&function.name) == name)
+            .filter(|function| {
+                !tests.iter().any(|test| {
+                    test.name == function.name
+                        && test.file == function.file
+                        && test.start_line == function.start_line
+                })
+            })
+            .count()
+            == 1
+}
+
 /// [`callee_is_unique`] over an already-read function slice (#15049).
 fn callee_is_unique_in(
     functions: &crate::analysis::facts::FactSlice<'_, FunctionSummary>,

@@ -72,8 +72,10 @@ the finding is an unknown that names the limit.
 | --- | --- |
 | lexical fallback, unparsed file, stale source | `if` branch or other conditional path |
 | unplaced module, `include!`d file | closure that may not run or may exit early |
-| unidentified test (also the fallback when no gate explains a refusal), `async fn` test | opaque macro or macro operand that may leave the test |
+| unidentified test (also the fallback when no gate explains a refusal), `async fn` test | macro operand that may leave the test |
+| a macro ripr does not expand, when neither the call nor a definition in the same file spells an exit (#20465) | such a macro when one does: `return`, `break`, `continue`, `yield`, `?`, `exit`, `abort` or a panicking macro; a call whose operands hold the assertion, which it may discard; or another crate's macro named like a standard assertion (`similar_asserts::assert_eq!`), which may compare nothing |
 | any other test attribute: a feature `cfg`, `#[rstest]` | `#[ignore]`, `#[should_panic]`, or a `cfg`/`cfg_attr` the shared evaluator (`attribute_test_build_availability`) reads as disabled in every test build |
+| an assertion in a loop, branch or other conditional path of a same-file check helper the test calls; the refusal names the helper and the construct (#20463) | the same path in the test body itself |
 | the same assertion spelled twice on one line | test nested in a function body; gated enclosing module or gated `mod` declaration |
 | a binding that only may rebind the macro: foreign glob, unresolved `#[macro_use]`, macro argument, unparsed file, `no_implicit_prelude`, no site found | a `macro_rules!`/`macro` definition or `use` of the name in reach |
 

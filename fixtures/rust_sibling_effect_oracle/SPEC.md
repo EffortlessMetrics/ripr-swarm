@@ -25,11 +25,12 @@ parser checks and real owner callers.
 
 ## Then
 
-The `.or_default()` SideEffect finding reads `reachable_unrevealed` with
-`no` discrimination in both orientations: effect assertions need execution
+The `.or_default()` SideEffect finding reads `static_unknown` with `no`
+discrimination in both orientations: effect assertions need execution
 admission (#8927), and the retained module's aggregation `assert_eq!` sits
 beside a `json!` invocation whose arguments mention `format`, so its standard
-macro binding is not established and it is not credited. The parser-only
+macro binding is not established and it is not credited. Nothing shows that
+`json!` leaves the test, so the refusal is an analyzer limit (#20465). The parser-only
 orientation rows stay visible as `same_test_file` and lend no credit.
 A direct persisted-state effect observer retains strong discrimination in the
 public positive control.

@@ -5224,7 +5224,7 @@ fn analyze_related_assertions(
             let name = path.rsplit("::").next().unwrap_or(path);
             !same_name_import_defeats(test, name)
                 && !cross_package_name_defeats(test, name)
-                && (path != name || !test_body_shadows_owner(test, name))
+                && (path != name || !super::arm_selection::test_shadows_owner(test, name))
                 && (return_admission.closed_constant_call)(test, assertion, path)
         };
         // Only a test tied to the owner by a call, helper chain or other
@@ -5370,7 +5370,7 @@ fn analyze_related_assertions(
             }),
             owner_shadowed: match_context
                 .owner_callee
-                .is_some_and(|owner| test_body_shadows_owner(test, owner)),
+                .is_some_and(|owner| super::arm_selection::test_shadows_owner(test, owner)),
             proximity_token_withheld,
             ..match_context
         };

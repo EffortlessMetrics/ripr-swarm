@@ -1446,7 +1446,7 @@ impl ClassifiedProbeEvidence {
             .filter(|owner| {
                 selector_probe.is_some()
                     && context.workspace_complete
-                    && callee_is_unique(&owner.name, context.index)
+                    && crate::analysis::classify::owner_is_unique_beside_tests(owner, context.index)
             })
             .and_then(|owner| ArmSelector::establish(selector_probe.as_ref()?, owner))
             .map(|selector| {
@@ -2102,7 +2102,7 @@ impl ClassifiedProbeEvidence {
                     .owner_fn
                     .zip(owner_return_pin.as_ref())
                     .is_some_and(|(owner, pin)| {
-                        if crate::analysis::classify::test_body_shadows_owner(test, &owner.name) {
+                        if crate::analysis::classify::test_shadows_owner(test, &owner.name) {
                             return false;
                         }
                         let Some(qualified_owner_path) =

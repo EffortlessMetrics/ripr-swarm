@@ -1,0 +1,8 @@
+# A test named like the function whose match arm changed (#20458).
+[[extend]]
+id = "RIPR-SPEC-0229"
+tests = [
+  "crates/ripr/tests/match_arm_bare_input_constant.rs::a_test_named_like_the_function_it_calls_selects_the_same_arm",
+  "crates/ripr/tests/match_arm_bare_input_constant.rs::a_test_named_like_the_function_still_needs_the_changed_arm",
+  "crates/ripr/tests/match_arm_bare_input_constant.rs::a_statement_macro_in_the_changed_function_still_hides_its_enum",
+]
