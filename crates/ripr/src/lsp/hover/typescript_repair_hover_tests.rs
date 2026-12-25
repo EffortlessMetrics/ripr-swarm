@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "lsp"))]
 //! #4001: the TypeScript repair hover's verify and receipt commands name the
 //! selected workspace root, and one that cannot be bound is withheld.
 
