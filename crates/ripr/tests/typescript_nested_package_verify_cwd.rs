@@ -254,6 +254,49 @@ fn selected_root_below_the_repository_roots_the_cwd_at_that_root() -> Result<(),
     Ok(())
 }
 
+/// #20823: human text prints a command to paste where `ripr` ran. Inside the
+/// package the raw command already runs there, and from another directory the
+/// `cd` starts from that directory. JSON keeps its root-relative `cwd`.
+#[test]
+fn human_verify_command_runs_from_the_directory_ripr_ran_in() -> Result<(), String> {
+    let (_guard, root) = materialize("web/packages/a")?;
+    std::fs::create_dir_all(root.join("web/docs")).map_err(|error| format!("mkdir: {error}"))?;
+    for (from, shown) in [
+        ("web/packages/a", RAW.to_string()),
+        ("web/packages/a/src", format!("(cd -- .. && {RAW})")),
+        ("web/docs", format!("(cd -- ../packages/a && {RAW})")),
+    ] {
+        let full = check(&root.join(from), "human-full")?;
+        let verify_lines: Vec<&str> = full
+            .lines()
+            .filter(|line| line.trim_start().starts_with("verify:"))
+            .collect();
+        assert_eq!(
+            verify_lines,
+            vec![format!("  verify: {shown}"); 2],
+            "from {from}:\n{full}"
+        );
+        let human = check(&root.join(from), "human")?;
+        assert!(
+            human.contains(&format!("run `{shown}`")),
+            "{from}:\n{human}"
+        );
+        let json = check(&root.join(from), "json")?;
+        let packet = &finding(&json)?["typescript_repair_packet"];
+        assert_eq!(packet["verify_cwd"], "web/packages/a", "{from}: {json}");
+        assert_eq!(packet["verify_command"], RAW, "{from}: {json}");
+    }
+
+    // A root-level package run from a subdirectory needs the way back up.
+    let (_guard, root) = materialize("")?;
+    let full = check(&root.join("src"), "human-full")?;
+    assert!(
+        full.contains(&format!("  verify: (cd -- .. && {RAW})")),
+        "{full}"
+    );
+    Ok(())
+}
+
 #[test]
 fn review_comments_root_the_command_once_and_never_double_wrap() -> Result<(), String> {
     let (_guard, root) = materialize("web/packages/a")?;
@@ -335,6 +378,43 @@ fn nested_package_without_a_verify_command_carries_no_cwd() -> Result<(), String
             .get("cwd")
             .is_none(),
         "{json}"
+    );
+    Ok(())
+}
+
+/// #20823: `@types/node` is typings. A package that lists nothing else, in a
+/// workspace whose root owns Vitest, runs `node --test` only on a file that
+/// names `node:test`; a Vitest file there fails at startup under it.
+#[test]
+fn node_typings_print_node_test_only_for_a_file_that_names_it() -> Result<(), String> {
+    let (_guard, root) = materialize_with(
+        "packages/a",
+        "{\"name\":\"a\",\"devDependencies\":{\"@types/node\":\"^22.0.0\"}}",
+    )?;
+    write(
+        &root,
+        "package.json",
+        "{\"name\":\"root\",\"private\":true,\"workspaces\":[\"packages/*\"],\"devDependencies\":{\"vitest\":\"^3.0.0\"}}",
+    )?;
+    for vitest_file in [TEST, &TEST[TEST.find('\n').map_or(0, |at| at + 1)..]] {
+        write(&root, "packages/a/test/price.test.ts", vitest_file)?;
+        for format in ["json", "human", "human-full"] {
+            let output = check(&root, format)?;
+            assert!(output.contains("price.test.ts"), "{output}");
+            assert!(!output.contains("node --test"), "{output}");
+            assert!(!output.contains("node_test"), "{output}");
+        }
+    }
+
+    write(
+        &root,
+        "packages/a/test/price.test.ts",
+        "import { it } from \"node:test\";\nimport assert from \"node:assert/strict\";\nimport { discountRate } from \"../src/price\";\n\nit(\"pro discount\", () => {\n  assert.ok(discountRate(\"pro\") > 0);\n});\n",
+    )?;
+    let output = check(&root, "json")?;
+    assert!(
+        output.contains("node --test test/price.test.ts"),
+        "{output}"
     );
     Ok(())
 }
