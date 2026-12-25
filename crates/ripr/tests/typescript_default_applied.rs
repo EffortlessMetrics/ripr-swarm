@@ -151,6 +151,31 @@ fn assert_unknown(found: &OwnerFinding, label: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Credit by the default rule, or by running both versions (#21049).
+fn omitted_default_is_credited(found: &OwnerFinding) -> bool {
+    ["default_applied", "versions_differ"].iter().any(|reason| {
+        found
+            .text
+            .contains(&format!("typescript_infection: yes ({reason})"))
+    })
+}
+
+/// The default rule refuses this call, and running both versions decides it
+/// (#21049): the assertion holds on exactly one of them.
+fn assert_decided_by_running(found: &OwnerFinding, label: &str) -> Result<(), String> {
+    if found.class != "exposed"
+        || !found
+            .text
+            .contains("typescript_infection: yes (versions_differ)")
+    {
+        return Err(format!(
+            "{label}: expected credit from running both versions: {}",
+            found.text
+        ));
+    }
+    Ok(())
+}
+
 /// #19250: the spread copies a supplied value before the owner reads it.
 /// The old and new fallbacks both remain unobserved on this input.
 fn copied_option(label: &str, body: &str) -> Result<OwnerFinding, String> {
@@ -339,13 +364,15 @@ fn a_call_that_passes_the_argument_is_not_credited_for_the_default() -> Result<(
 fn an_ambiguous_argument_keeps_infection_unknown() -> Result<(), String> {
     for (label, body) in [
         ("undefined", "  expect(f(2, undefined)).toBe(8);"),
-        ("identifier", "  const k = 3;\n  expect(f(2, k)).toBe(6);"),
         ("spread", "  const a = [2];\n  expect(f(...a)).toBe(8);"),
         (
             "mixed",
             "  expect(f(2)).toBe(8);\n  expect(f(2, 3)).toBe(6);",
         ),
     ] {
+        assert_decided_by_running(&finding_for(label, body)?, label)?;
+    }
+    for (label, body) in [("identifier", "  const k = 3;\n  expect(f(2, k)).toBe(6);")] {
         let found = finding_for(label, body)?;
         assert_unknown(&found, label)?;
     }
@@ -568,7 +595,7 @@ fn a_namespace_default_member_that_passes_the_argument_is_a_mixed_test() -> Resu
     let control = run("ns-default-control", "")?;
     if !control
         .text
-        .contains("typescript_infection: yes (default_applied)")
+        .contains("typescript_infection: yes (versions_differ)")
     {
         return Err(format!(
             "control: an omitting default-import call must infect: {}",
@@ -668,7 +695,7 @@ fn an_owner_export_alias_is_counted_but_another_export_is_not() -> Result<(), St
     ];
     for (label, exports, call) in aliased {
         let found = run(label, exports, "multiply", call)?;
-        assert_unknown(&found, label)?;
+        assert_decided_by_running(&found, label)?;
     }
     Ok(())
 }
@@ -685,10 +712,6 @@ fn an_argument_that_may_throw_keeps_infection_unknown() -> Result<(), String> {
             "  const boom = (): number => {\n    throw new Error('stop');\n  };\n  expect(() => f(boom())).toThrow('stop');",
         ),
         (
-            "member-argument",
-            "  const box = { v: 2 };\n  expect(f(box.v)).toBe(8);",
-        ),
-        (
             "new-argument",
             "  expect(f(new Number(2) as unknown as number)).toBe(8);",
         ),
@@ -701,6 +724,11 @@ fn an_argument_that_may_throw_keeps_infection_unknown() -> Result<(), String> {
         let found = finding_for(label, body)?;
         assert_unknown(&found, label)?;
     }
+    let member = finding_for(
+        "member-argument",
+        "  const box = { v: 2 };\n  expect(f(box.v)).toBe(8);",
+    )?;
+    assert_decided_by_running(&member, "member-argument")?;
     let credited = [
         ("negated-literal-argument", "  expect(f(-2)).toBe(-8);"),
         (
@@ -714,10 +742,7 @@ fn an_argument_that_may_throw_keeps_infection_unknown() -> Result<(), String> {
     ];
     for (label, body) in credited {
         let found = finding_for(label, body)?;
-        if !found
-            .text
-            .contains("typescript_infection: yes (default_applied)")
-        {
+        if !omitted_default_is_credited(&found) {
             return Err(format!(
                 "{label}: an argument that evaluates without running code keeps the default credit: {}",
                 found.text
@@ -761,8 +786,6 @@ fn an_earlier_parameter_that_may_throw_keeps_infection_unknown() -> Result<(), S
             "{ a }: { a: number }",
             "f(undefined as unknown as { a: number })",
         ),
-        ("array-earlier", "[a]: number[]", "f([1])"),
-        ("call-earlier-default", "a: number = Number(1)", "f()"),
         (
             "later-parameter-default",
             "a: number = b, b: number = 1",
@@ -775,6 +798,13 @@ fn an_earlier_parameter_that_may_throw_keeps_infection_unknown() -> Result<(), S
             "f()",
         ),
     ];
+    let decided = [
+        ("array-earlier", "[a]: number[]", "f([1])"),
+        ("call-earlier-default", "a: number = Number(1)", "f()"),
+    ];
+    for (label, params, call) in decided {
+        assert_decided_by_running(&earlier_parameter_finding(label, params, call)?, label)?;
+    }
     let mut credited_wrongly = Vec::new();
     for (label, params, call) in refused {
         let found = earlier_parameter_finding(label, params, call)?;
@@ -806,10 +836,7 @@ fn an_earlier_parameter_that_may_throw_keeps_infection_unknown() -> Result<(), S
     ];
     for (label, params, call) in credited {
         let found = earlier_parameter_finding(label, params, call)?;
-        if !found
-            .text
-            .contains("typescript_infection: yes (default_applied)")
-        {
+        if !omitted_default_is_credited(&found) {
             return Err(format!(
                 "{label}: plain earlier bindings keep the default credit: {}",
                 found.text
