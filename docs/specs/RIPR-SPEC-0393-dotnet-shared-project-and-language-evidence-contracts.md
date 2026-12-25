@@ -618,7 +618,7 @@ Future work (out of scope for #5632):
 - #5633 — ADR for MSBuild/Roslyn/F#/VB fact substrate
 - #5777 — identities, gates, routing scaffold
 - #5778 — project model implementation
-- #5779, #5781, #5783 (with #5639) — language owner/probe adapters
+- #5779, #5781, #5783 — language owner/probe adapters
 - #5780, #5782 — test-framework maps
 - #5784–#5787 — relations, repo mode, output, eval
 
