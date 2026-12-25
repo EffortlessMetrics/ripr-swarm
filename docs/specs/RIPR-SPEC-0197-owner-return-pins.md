@@ -6532,6 +6532,20 @@ condition that is not worked out keeps its reading.
 
 The tests are `crates/ripr/tests/connective_same_value_21370.rs`.
 
+### The letter case and the padding of a returned text (#21438)
+
+`format!("{:03}", n)` changed to `format!("{:02}", n)` prints `123` for 123 on
+both versions, so `assert_eq!(f(123), "123")` reads `weakly_exposed`, and
+`assert_eq!(f(7), "07")` keeps its credit. The same holds for `to_lowercase()`
+changed to `to_uppercase()` beside a text without letters.
+
+The evaluation reads a placeholder's fill, alignment, width, zeros and
+precision, and `?` for integers and `bool`. A sign (`+`), `#`, another radix, a
+width taken from an argument, a placeholder that takes its argument by number
+and `?` for a text or a float are not read. Such a text keeps its reading.
+
+The tests are `crates/ripr/tests/text_format_21438.rs`.
+
 ### An asserted operand that reads the owner's value through other code (#17872)
 
 For a changed comparison, an equality whose operand holds the owner call

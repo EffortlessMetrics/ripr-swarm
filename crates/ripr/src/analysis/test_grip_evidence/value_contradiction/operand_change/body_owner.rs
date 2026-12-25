@@ -14,6 +14,7 @@
 
 use super::agreement::{Seeds, combinations};
 use super::float::Width;
+use super::formatting::formatted;
 use super::receiver::Shape;
 use super::{
     BTreeMap, Operand, Reading, Scalar, Scope, Version, binary_value, integer, literal_value,
@@ -896,68 +897,6 @@ fn limit(path: &str) -> Option<Operand> {
     }
 }
 
-/// The text of `format!("v{} {name}", n + 2)`. `{}` and `{name}` are read, and
-/// `{:?}` of an integer or a `bool`, which prints the same. A width, a precision
-/// and `{:?}` of another value leave the text unread.
-fn formatted(tokens: &str, eval: &dyn Fn(Option<ast::Expr>) -> Option<Operand>) -> Option<Operand> {
-    let ast::Expr::ArrayExpr(array) = parse_operand(&bracketed(tokens)?)? else {
-        return None;
-    };
-    let ast::ArrayExprKind::ElementList(mut arguments) = array.kind() else {
-        return None;
-    };
-    let Some(ast::Expr::Literal(template)) = arguments.next() else {
-        return None;
-    };
-    let ast::LiteralKind::String(template) = template.kind() else {
-        return None;
-    };
-    let template = template.value().ok()?.into_owned();
-    let mut text = String::new();
-    let mut rest = template.as_str();
-    while let Some(at) = rest.find(['{', '}']) {
-        text.push_str(rest.get(..at)?);
-        rest = rest.get(at..)?;
-        if let Some(after) = rest.strip_prefix("{{") {
-            text.push('{');
-            rest = after;
-        } else if let Some(after) = rest.strip_prefix("}}") {
-            text.push('}');
-            rest = after;
-        } else {
-            let (name, after) = rest.strip_prefix('{')?.split_once('}')?;
-            let (name, debug) = match name.strip_suffix(":?") {
-                Some(name) => (name, true),
-                None => (name, false),
-            };
-            let value = if name.is_empty() {
-                arguments.next()
-            } else {
-                parse_operand(name).filter(|name| super::plain_name(name).is_some())
-            };
-            let value = eval(value)?;
-            if debug && !matches!(value, Operand::Int { .. } | Operand::Bool(_)) {
-                return None;
-            }
-            text.push_str(&displayed(&value)?);
-            rest = after;
-        }
-    }
-    text.push_str(rest);
-    arguments.next().is_none().then_some(Operand::Text(text))
-}
-
-/// What `{}` prints for a value.
-fn displayed(value: &Operand) -> Option<String> {
-    match value {
-        Operand::Int { value, .. } => Some(value.to_string()),
-        Operand::Bool(value) => Some(value.to_string()),
-        Operand::Float(value) => value.display(),
-        Operand::Text(text) => Some(text.clone()),
-        _ => None,
-    }
-}
-
 /// `Meters(4)` or `Shape::Circle(4)`: a call of a name spelled as a type or a
 /// variant builds a value of its arguments.
 pub(super) fn tuple_struct(call: &ast::CallExpr, arguments: Vec<Operand>) -> Option<Operand> {
@@ -1114,7 +1053,7 @@ fn total(name: &str, values: &[Operand]) -> Option<Operand> {
 }
 
 /// `(a, b)`, `{a, b}` and `[a, b]` as an array expression.
-fn bracketed(tokens: &str) -> Option<String> {
+pub(super) fn bracketed(tokens: &str) -> Option<String> {
     let inner = tokens.trim().get(1..tokens.trim().len().checked_sub(1)?)?;
     Some(format!("[{inner}]"))
 }

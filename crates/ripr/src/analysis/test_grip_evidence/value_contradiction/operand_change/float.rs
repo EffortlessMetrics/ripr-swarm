@@ -91,6 +91,14 @@ impl Float {
         })
     }
 
+    /// What `{:.2}` prints, for `digits` of 2.
+    pub(super) fn rounded(self, digits: usize) -> Option<String> {
+        Some(match self.ty? {
+            Width::F32 => format!("{:.digits$}", self.value() as f32),
+            Width::F64 => format!("{:.digits$}", self.value()),
+        })
+    }
+
     pub(super) fn binary(op: BinaryOp, left: Self, right: Self) -> Option<Operand> {
         let ty = match (left.ty, right.ty) {
             (Some(left), Some(right)) if left != right => return None,
