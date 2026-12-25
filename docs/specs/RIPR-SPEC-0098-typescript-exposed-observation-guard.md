@@ -11,6 +11,7 @@ Linked issues:
 - #1235
 - #7514
 - #20851
+- #20988
 
 Linked PRs:
 
@@ -139,6 +140,8 @@ package's own exact assertions pass on the edited code.
    `return` of the owner is that bare local, the assignment is its only write
    after a literal initial value, and an exact assertion on the owner's whole
    result expects a scalar other than that initial value.
+   A test local declared once from that call (`const r = scan(..)`), never
+   rewritten or passed on, counts as the result (#20988).
 
 The limitation names the local and asks for an input whose result differs
 only when the branch runs. No repair packet is offered.

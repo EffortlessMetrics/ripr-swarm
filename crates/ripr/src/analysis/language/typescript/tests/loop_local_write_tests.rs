@@ -121,3 +121,90 @@ fn the_initial_value_is_kept_only_for_a_sole_write_the_owner_returns() {
     let early = scan(&format!("{branch}\n    if (count) return true;"), "closed");
     assert_eq!(initial(&early), Some(false));
 }
+
+/// The class of `closed = true` edited to `closed = false` in an owner that
+/// returns only `closed`, under one test with this body.
+fn edited_flag_class(label: &str, test_body: &str) -> Result<ExposureClass, String> {
+    let root = ts_unique_tempdir(label)?;
+    let source = "export function hasClose(text: string): boolean {\n  let closed = false;\n  for (const ch of text) {\n    if (ch === \"]\") {\n      closed = false;\n    }\n  }\n  return closed;\n}\n";
+    ts_write_file(&root.join("src/scan.ts"), source)?;
+    let test = format!(
+        "import {{ expect, test }} from \"vitest\";\nimport {{ hasClose }} from \"../src/scan\";\n\ntest(\"x\", async () => {{\n{test_body}\n}});\n"
+    );
+    ts_write_file(&root.join("test/scan.test.ts"), &test)?;
+    let edit = |text: &str| crate::analysis::diff::ChangedLine {
+        line: 5,
+        text: text.to_string(),
+        new_side_line: 5,
+    };
+    let changed = ChangedFile {
+        path: PathBuf::from("src/scan.ts"),
+        added_lines: vec![edit("      closed = false;")],
+        removed_lines: vec![edit("      closed = true;")],
+    };
+    let result = TypeScriptAdapter.analyze_diff(
+        &ts_analysis_options(root.clone()),
+        &OraclePolicy::default(),
+        &[changed],
+    );
+    let _ = std::fs::remove_dir_all(&root);
+    result?
+        .findings
+        .into_iter()
+        .find(|finding| finding.probe.location.line == 5)
+        .map(|finding| finding.class)
+        .ok_or_else(|| format!("{label}: expected a finding on the changed line"))
+}
+
+/// #20988: a local that only holds the owner's result is that result.
+#[test]
+fn a_stored_result_witnesses_the_write_as_the_direct_call_does() -> Result<(), String> {
+    for (label, body) in [
+        ("loop-direct", "  expect(hasClose(\"a]\")).toBe(true);"),
+        (
+            "loop-stored",
+            "  const r = hasClose(\"a]\");\n  expect(r).toBe(true);",
+        ),
+        (
+            "loop-stored-await",
+            "  const r = await hasClose(\"a]\");\n  expect(r).toBe(true);",
+        ),
+    ] {
+        assert_eq!(
+            edited_flag_class(label, body)?,
+            ExposureClass::Exposed,
+            "{body}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_local_that_is_not_the_plain_result_does_not_witness_the_write() -> Result<(), String> {
+    for (label, body) in [
+        // The initial value: no write is needed to return it.
+        (
+            "loop-stored-initial",
+            "  const r = hasClose(\"a\");\n  expect(r).toBe(false);",
+        ),
+        (
+            "loop-stored-rewritten",
+            "  let r = hasClose(\"a\");\n  r = true;\n  expect(r).toBe(true);",
+        ),
+        (
+            "loop-stored-negated",
+            "  const r = !hasClose(\"a\");\n  expect(r).toBe(true);",
+        ),
+        (
+            "loop-stored-combined",
+            "  const r = hasClose(\"a\") || true;\n  expect(r).toBe(true);",
+        ),
+    ] {
+        assert_ne!(
+            edited_flag_class(label, body)?,
+            ExposureClass::Exposed,
+            "{body}"
+        );
+    }
+    Ok(())
+}

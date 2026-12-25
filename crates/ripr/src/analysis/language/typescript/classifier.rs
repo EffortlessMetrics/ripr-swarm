@@ -7447,7 +7447,7 @@ fn scan_test_body_constant_declarations(body: &str, name: &str) -> (Option<Strin
 ///
 /// #7497: a local the test rewrites or escapes ([`ts_test_local_is_mutated`])
 /// observes the test's own write, so the one-hop credit stays unavailable.
-fn ts_observed_local_owner_call_arguments(
+pub(super) fn ts_observed_local_owner_call_arguments(
     test: &TypeScriptTest,
     assertion: &TypeScriptAssertion,
     owner_name: &str,

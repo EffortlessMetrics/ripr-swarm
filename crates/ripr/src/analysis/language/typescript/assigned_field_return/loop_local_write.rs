@@ -22,6 +22,7 @@
 //! exact assertion expects another value than its initial one, the result can
 //! only come from the write.
 
+use super::super::classifier::ts_observed_local_owner_call_arguments;
 use super::super::literal_arm_return_guard::{WRAPPERS, scalar_constant};
 use super::super::*;
 use oxc_ast::ast::{
@@ -85,22 +86,34 @@ pub(crate) fn loop_local_write_witnessed(
     candidates
         .iter()
         .filter(|candidate| candidate.relation.uses_oracle())
-        .flat_map(|candidate| &candidate.test.assertions)
-        .filter(|assertion| {
+        .flat_map(|candidate| {
+            let test = candidate.test;
+            test.assertions
+                .iter()
+                .map(move |assertion| (test, assertion))
+        })
+        .filter(|(_, assertion)| {
             assertion.oracle_kind == OracleKind::ExactValue && !assertion.has_dynamic_matcher_arg
         })
-        .any(|assertion| {
-            let on_owner_call = assertion
-                .observed_expression
-                .as_deref()
-                .is_some_and(|text| {
-                    let masked = ts_mask_literals_and_comments(text);
-                    let masked = masked.trim_start();
-                    let masked = masked.strip_prefix("await ").unwrap_or(masked).trim();
-                    // The whole result, not a member of it.
-                    masked.ends_with(')') && super::observes_only_owner_call(masked, &owner.name)
-                });
-            on_owner_call
+        .any(|(test, assertion)| {
+            let on_owner_call = || {
+                assertion
+                    .observed_expression
+                    .as_deref()
+                    .is_some_and(|text| {
+                        let masked = ts_mask_literals_and_comments(text);
+                        let masked = masked.trim_start();
+                        let masked = masked.strip_prefix("await ").unwrap_or(masked).trim();
+                        // The whole result, not a member of it.
+                        masked.ends_with(')')
+                            && super::observes_only_owner_call(masked, &owner.name)
+                    })
+            };
+            // `const r = scan(..)` holds the same value (#20988).
+            let on_stored_result = || {
+                ts_observed_local_owner_call_arguments(test, assertion, &owner.name, &[]).is_some()
+            };
+            (on_owner_call() || on_stored_result())
                 && assertion
                     .expected_value_or_variant
                     .as_deref()
