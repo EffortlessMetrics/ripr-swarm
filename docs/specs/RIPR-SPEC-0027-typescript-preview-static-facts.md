@@ -539,7 +539,10 @@ assertion's observed expression (`expect(<expr>)`) calls the owner at the
 changed boundary: an argument carries the literal operand (`total >= 50` needs
 a call such as `shippingFee(50)`), or, when neither operand is a literal, the
 call passes two identical arguments or an object-literal argument binds both
-operands to the same value. Predicates without a comparable boundary (such as
+operands to the same value. An object field counts only when its member is the
+last one that can set it: a later spread, computed key, accessor, shorthand or
+duplicate replaces the value the function receives (#20808).
+Predicates without a comparable boundary (such as
 `Number.isNaN(n)`) and boundaries reached only through locals or computed
 values stay `weakly_exposed`; the literal or operand-pair boundary becomes the
 missing discriminator when one is known.
