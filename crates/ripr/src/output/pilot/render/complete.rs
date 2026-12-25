@@ -1565,11 +1565,15 @@ fn render_pilot_terminal_unescaped(
         if let Some(value) = outline.candidate_value.as_ref() {
             out.push_str(&format!("  candidate value: {value}\n"));
         }
-        push_assertion_shape(
-            &mut out,
-            &outline.assertion_shape,
-            outline.assertion_drafted,
-        );
+        // #20589: without a target, `test to add` above already says what the
+        // test needs, so the internal `not_applicable` value is not printed.
+        if !outline.is_not_applicable() {
+            push_assertion_shape(
+                &mut out,
+                &outline.assertion_shape,
+                outline.assertion_drafted,
+            );
+        }
         // Only a seam that passes the fail-closed repair-packet flip gets the
         // paste-ready command. Route readiness alone is weaker: a ready seam
         // can still be ineligible, and offering a repair transaction there
@@ -1886,6 +1890,8 @@ fn render_pilot_terminal_unescaped(
             "  repo-exposure.json was cut (byte-bounded or seam-limited); capture a full baseline before editing:\n",
         );
         out.push_str(&format!("  {before}\n"));
+        // The two capture commands differ only in the file they write.
+        out.push_str("  then, with the test added:\n");
     }
     out.push_str(&format!("  {}\n", commands.after_snapshot));
     out.push_str(&format!("  {}\n", commands.outcome));
