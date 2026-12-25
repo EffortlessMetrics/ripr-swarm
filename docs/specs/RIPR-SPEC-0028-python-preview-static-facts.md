@@ -791,7 +791,12 @@ callers end the walk (#18927: tomli's tests call `loads`, four calls above
 binds to the helper's name (`parse_escapes = parse_basic_str_escape`, then
 `parse_escapes(src, pos)`) is followed like a bare call; branches are not
 read, so each name bound to the alias counts, and a parameter or a name the
-scope binds itself is no helper (#19035). The relation is uncertain,
+scope binds itself is no helper (#19035). A helper whose name its module shows
+bound again (`helper = other`, a second `def`, a `global` declaration) has no
+such relation. A file whose bindings cannot be listed, because it has a star
+import or spells `setattr`, `__dict__`, `eval` or `sys.modules` somewhere, is no
+evidence of that, so its helpers relate as usual (#21238); route credit still
+needs every binding known. The relation is uncertain,
 carries no graded oracle, and never reaches `exposed`, however exact the test's
 assertion on the entry point is. In a `weakly_exposed`
 finding the row still shows its test's family-selected assertion and kind,

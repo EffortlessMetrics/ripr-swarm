@@ -87,6 +87,10 @@ pub(in crate::analysis::language::python) struct PythonClassFacts {
     /// extraction like [`Self::module_objects`]; empty when unknown.
     #[serde(default)]
     pub(in crate::analysis::language::python) module_rebound_names: Vec<String>,
+    /// When [`Self::module_rebound_names`] is `*`: the names the module still
+    /// shows bound again (#21238). Read only for reach.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(in crate::analysis::language::python) opaque_module_rebound_names: Vec<String>,
     /// For a top-level function owner: a statement written directly in its
     /// module body, after the `def`, calls it by bare name, so importing the
     /// module runs it (#18964). `false` when unknown, which withholds the

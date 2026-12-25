@@ -1,0 +1,10 @@
+# RIPR-SPEC-0028: a helper in a file that spells a dynamic writer (#21238).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/helper_owner_call_tests.rs::given_a_file_that_spells_a_dynamic_writer_when_a_helper_changes_then_its_callers_test_relates",
+  "crates/ripr/src/analysis/language/python/helper_owner_call_tests.rs::given_a_file_that_spells_a_dynamic_writer_when_the_helper_is_rebound_then_no_relation_exists",
+]
+fixtures = [
+  "fixtures/python_helper_beside_dynamic_writer",
+]

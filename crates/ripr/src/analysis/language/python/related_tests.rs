@@ -888,6 +888,19 @@ fn class_or_module_helper_candidates<'a>(
     all_tests: &'a [PythonTest],
     by_class: Option<&DunderOwnerIndex>,
 ) -> Vec<HelperOwnerCallCandidate<'a>> {
+    // A function defined inside another, and called by it, runs whenever the
+    // outer one does, so the callers of the outer one reach it too (#21240).
+    if let Some(outer) = nested_reach_root_owner(owner, owners) {
+        let mut found = class_or_module_helper_candidates(outer, owners, all_tests, by_class);
+        for helper in &mut found {
+            helper.via.push(outer.name.clone());
+            // A route handler calls the outer function, not this one.
+            if helper.candidate.relation == PythonRelationKind::RouteHelperCall {
+                helper.candidate.relation = PythonRelationKind::HelperOwnerCall;
+            }
+        }
+        return found;
+    }
     // A method owner relates through the same-class methods that call it
     // (RIPR-SPEC-0201 slice 2), after any protocol dunder that reaches it.
     let same_class = same_class_callers::same_class_method_callers(owner, owners);
@@ -1261,11 +1274,7 @@ fn module_function_caller_chain<'o>(
             // A module whose bindings cannot be enumerated (`*`: a star
             // import, say) is no evidence that this name was replaced, so
             // its functions are followed as before.
-            let bound_once = !caller
-                .class_facts
-                .module_rebound_names
-                .iter()
-                .any(|name| name == &caller.name)
+            let bound_once = !module_shows_rebound(caller, &caller.name)
                 && by_file
                     .get(caller.file.as_path())
                     .into_iter()
@@ -1469,6 +1478,8 @@ fn route_scope_handler_candidates<'a>(
         .filter(|caller| {
             !std::ptr::eq(*caller, owner)
                 && !caller.route_paths.is_empty()
+                && module_bindings_enumerated(owner)
+                && module_bindings_enumerated(caller)
                 && caller_directly_calls_owner(caller, owner, owners)
         })
         .map(|caller| (caller, false, Vec::new()))
@@ -1538,8 +1549,10 @@ fn push_candidates_from_callers<'a>(
         // handler module's own binding of the owner. A handler further away
         // keeps the generic caller reading. The caller-side facts are
         // loop-invariant, so they are read once per caller.
-        let route_caller =
-            !caller.route_paths.is_empty() && caller_directly_calls_owner(caller, owner, owners);
+        let route_caller = !caller.route_paths.is_empty()
+            && module_bindings_enumerated(owner)
+            && module_bindings_enumerated(caller)
+            && caller_directly_calls_owner(caller, owner, owners);
         for test in reached {
             let by_route_request =
                 related_test_relation(test, caller) == Some(PythonRelationKind::ApiClientRouteCall);
@@ -1617,8 +1630,31 @@ fn top_level_function(candidate: &PythonOwner) -> bool {
         && candidate.qualified_name == candidate.name
 }
 
+/// Whether the function's module shows `name` bound again. A module whose
+/// bindings cannot be enumerated (a star import, or any spelling of `setattr`,
+/// `__dict__` or `eval`) is no evidence that it replaces this name, so only a
+/// rebinding the parse shows counts: enough for a relation that is reach only
+/// (#21238). Credit needs [`module_bindings_enumerated`] too.
+fn module_shows_rebound(function: &PythonOwner, name: &str) -> bool {
+    let facts = &function.class_facts;
+    facts
+        .module_rebound_names
+        .iter()
+        .chain(&facts.opaque_module_rebound_names)
+        .any(|rebound| rebound == name)
+}
+
+/// Whether every module-scope binding of the function's file is known.
+fn module_bindings_enumerated(function: &PythonOwner) -> bool {
+    !function
+        .class_facts
+        .module_rebound_names
+        .iter()
+        .any(|name| name == "*")
+}
+
 /// The owner is a top-level function, the only one of its name in its file,
-/// and still the binding that name resolves to there.
+/// and nothing its module shows binds that name again.
 pub(super) fn helper_owner_is_unique_top_level_function(
     owner: &PythonOwner,
     owners: &[PythonOwner],
@@ -1627,11 +1663,7 @@ pub(super) fn helper_owner_is_unique_top_level_function(
         // A later module-level binding (`is_adult = lambda ...`) replaces the
         // definition, so a route that calls the name runs the replacement,
         // not this function (#14150).
-        && !owner
-            .class_facts
-            .module_rebound_names
-            .iter()
-            .any(|name| name == "*" || name == &owner.name)
+        && !module_shows_rebound(owner, &owner.name)
         && owners
             .iter()
             .filter(|other| {
@@ -1672,11 +1704,7 @@ pub(super) fn cross_module_owner_binding<'o>(
         .filter(|other| other.alias == local)
         .count()
         != 1
-        || caller
-            .class_facts
-            .module_rebound_names
-            .iter()
-            .any(|name| name == "*" || name == local)
+        || module_shows_rebound(caller, local)
         || owners.iter().any(|other| {
             other.file == caller.file
                 && other.name == local
@@ -1766,11 +1794,7 @@ pub(super) fn cross_module_attribute_binding(
             .filter(|other| other.alias == local)
             .count()
             != 1
-        || caller
-            .class_facts
-            .module_rebound_names
-            .iter()
-            .any(|name| name == "*" || name == local)
+        || module_shows_rebound(caller, local)
         || owners.iter().any(|other| {
             other.file == caller.file
                 && other.name == local
@@ -3639,6 +3663,24 @@ pub(super) fn nested_reach_root(owner: &PythonOwner) -> Option<NestedReachRoot<'
         name,
         class: Some(class),
     })
+}
+
+/// The definition [`nested_reach_root`] names, when it is the only one of its
+/// qualified name in the file.
+fn nested_reach_root_owner<'o>(
+    owner: &PythonOwner,
+    owners: &'o [PythonOwner],
+) -> Option<&'o PythonOwner> {
+    let root = nested_reach_root(owner)?;
+    let qualified = match root.class {
+        Some(_) => format!("{}.{}", owner.class_path, root.name),
+        None => root.name.to_string(),
+    };
+    let mut matching = owners
+        .iter()
+        .filter(|other| other.file == owner.file && other.qualified_name == qualified);
+    let found = matching.next()?;
+    matching.next().is_none().then_some(found)
 }
 
 pub(super) fn body_calls_owner(body_text: &str, owner: &PythonOwner) -> bool {

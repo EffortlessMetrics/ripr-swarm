@@ -89,6 +89,51 @@ fn given_no_caller_test_when_the_private_helper_changes_then_it_stays_no_static_
     Ok(())
 }
 
+/// `helper` and its caller `run`, below `header`.
+fn module_with(header: &str, footer: &str) -> String {
+    format!(
+        "{header}def helper(name):\n    return name == 'x'\n\n\ndef run(name):\n    return helper(name)\n{footer}"
+    )
+}
+
+const RUN_TEST: &str =
+    "from src.version import run\n\n\ndef test_run():\n    assert run('x') is True\n";
+
+#[test]
+fn given_a_file_that_spells_a_dynamic_writer_when_a_helper_changes_then_its_callers_test_relates()
+-> Result<(), String> {
+    for header in [
+        "_SET = object.__setattr__\n\n\n",
+        "def store(target, value):\n    setattr(target, 'value', value)\n\n\n",
+        "def fields(target):\n    return target.__dict__\n\n\n",
+        "import sys\n\n\ndef loaded(name):\n    return name in sys.modules\n\n\n",
+        "from os.path import *\n\n\n",
+    ] {
+        assert_eq!(
+            helper_relations(&module_with(header, ""), RUN_TEST, "helper")?,
+            ["test_run via run as helper_owner_call"],
+            "{header}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn given_a_file_that_spells_a_dynamic_writer_when_the_helper_is_rebound_then_no_relation_exists()
+-> Result<(), String> {
+    let header = "_SET = object.__setattr__\n\n\n";
+    for footer in [
+        "\n\nhelper = str.isupper\n",
+        "\n\ndef helper(name):\n    return False\n",
+        "\n\ndef swap():\n    global helper\n    helper = str.isupper\n",
+        "\n\nimport src.version\nsrc.version.helper = str.isupper\n",
+    ] {
+        let relations = helper_relations(&module_with(header, footer), RUN_TEST, "helper")?;
+        assert!(relations.is_empty(), "{footer}: {relations:?}");
+    }
+    Ok(())
+}
+
 #[test]
 fn given_a_chain_of_top_level_callers_then_the_relation_follows_bounded_hops() -> Result<(), String>
 {

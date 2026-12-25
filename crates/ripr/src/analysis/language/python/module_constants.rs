@@ -263,22 +263,22 @@ pub(super) fn module_object_bindings(source: &SourceText<'_>, statements: &[Stmt
 /// when the module's bindings cannot be enumerated (a star import, a
 /// module-scope `match`, or a dynamic namespace writer), so no imported
 /// name is trusted (#14150).
-pub(super) fn module_rebound_names(source: &str, statements: &[Stmt]) -> Vec<String> {
+///
+/// The second list is empty unless the first is `*`: then it holds the names
+/// the walk still sees bound again, so a reader that only needs to know that
+/// some test may reach a function can tell `helper = other` from a file that
+/// merely spells `object.__setattr__` (#21238).
+pub(super) fn module_rebound_names(
+    source: &str,
+    statements: &[Stmt],
+) -> (Vec<String>, Vec<String>) {
     let facts = ModuleBindingFacts::of(source, statements);
+    let seen = facts.names_bound_again();
     if facts.opaque {
-        return vec!["*".to_string()];
+        (vec!["*".to_string()], seen)
+    } else {
+        (seen, Vec::new())
     }
-    let mut names: Vec<String> = facts
-        .counts
-        .iter()
-        .filter(|(_, count)| **count != 1)
-        .map(|(name, _)| name.clone())
-        .collect();
-    names.extend(facts.rebound.iter().cloned());
-    names.extend(facts.attributes.iter().cloned());
-    names.sort();
-    names.dedup();
-    names
 }
 
 /// A module-scope `NAME = <value>` binding nothing in the module rebinds,
@@ -641,6 +641,22 @@ impl ModuleBindingFacts {
             attributes: assigned_attribute_names(statements).into_iter().collect(),
             opaque: bindings.opaque || writes_namespace_dynamically(source),
         }
+    }
+
+    /// Every name bound other than once at module scope, by a walrus or a
+    /// `global` declaration, or written as a module attribute. Sorted, unique.
+    fn names_bound_again(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .counts
+            .iter()
+            .filter(|(_, count)| **count != 1)
+            .map(|(name, _)| name.clone())
+            .collect();
+        names.extend(self.rebound.iter().cloned());
+        names.extend(self.attributes.iter().cloned());
+        names.sort();
+        names.dedup();
+        names
     }
 
     /// Whether `name` is bound exactly once at module scope and nothing in
