@@ -721,6 +721,15 @@ fn closure_local(
     if matches!(initializer, ast::Expr::ClosureExpr(_)) {
         return false;
     }
+    // An edit beside the closure, such as a call taken out of the chain, is not
+    // a change of what the closure does.
+    let on_closure = initializer
+        .syntax()
+        .descendants()
+        .any(|node| ast::ClosureExpr::can_cast(node.kind()) && overlaps(&node));
+    if !on_closure {
+        return false;
+    }
     let names = bound_names(pattern.syntax());
     let reads = |node: &SyntaxNode| {
         node.descendants().any(|child| {
