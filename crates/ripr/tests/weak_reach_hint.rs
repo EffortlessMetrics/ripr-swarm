@@ -47,7 +47,7 @@ fn a_skipped_typescript_branch_names_the_missing_input_in_the_digest_and_card() 
         "{human}"
     );
     assert!(
-        human.contains("add the missing input described in the Next step above")
+        human.contains("no repair start offered: see the Safe next action above")
             && !human.contains("add or strengthen the test by hand"),
         "{human}"
     );

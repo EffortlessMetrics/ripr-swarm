@@ -314,6 +314,11 @@ fn assert_open_gap_starts(case: &str, base: Case) -> Result<(), String> {
     Ok(())
 }
 
+/// The one changed behavior is reported, with a verdict after the count. The
+/// Summary adds a separate `found` count only when it differs from the number of
+/// changed behaviors checked.
+const ONE_REPORTED: &str = "Summary: 1 changed behavior checked: 1 ";
+
 /// A negative: the same changed line, read as `summary_part`, never as noticed,
 /// and no repair start anywhere.
 fn assert_not_noticed(case: &str, base: Case, summary_part: &str) -> Result<(), String> {
@@ -489,7 +494,7 @@ fn an_argument_the_intermediate_function_changes_is_not_noticed() -> Result<(), 
             "app/src/lib.rs",
             "pub fn checkout(price: u32) -> u32 {\n    wscore::discount(price + 1)\n}\n",
         ),
-        "1 found",
+        ONE_REPORTED,
     )
 }
 
@@ -507,7 +512,7 @@ fn a_result_the_intermediate_function_changes_is_not_noticed() -> Result<(), Str
                 "app/tests/t.rs",
                 "use app::checkout;\n\n#[test]\nfn checkout_discounts() {\n    assert_eq!(checkout(100), 91);\n}\n",
             ),
-        "1 found",
+        ONE_REPORTED,
     )
 }
 
@@ -519,7 +524,7 @@ fn a_loose_check_is_not_an_exact_pin() -> Result<(), String> {
             "app/tests/t.rs",
             "use app::checkout;\n\n#[test]\nfn checkout_discounts() {\n    assert!(checkout(100) > 0);\n}\n",
         ),
-        "1 found",
+        ONE_REPORTED,
     )
 }
 
@@ -531,7 +536,7 @@ fn an_input_off_the_boundary_is_not_noticed() -> Result<(), String> {
             "app/tests/t.rs",
             "use app::checkout;\n\n#[test]\nfn checkout_discounts() {\n    assert_eq!(checkout(150), 140);\n}\n",
         ),
-        "1 found",
+        ONE_REPORTED,
     )
 }
 
@@ -680,7 +685,7 @@ fn an_imported_bare_call_keeps_the_argument_and_pin_rules() -> Result<(), String
     assert_not_noticed(
         "imported, transformed argument",
         Case::audit().with("app/src/lib.rs", &shifted),
-        "1 found",
+        ONE_REPORTED,
     )?;
     assert_not_noticed(
         "imported, off the boundary",
@@ -688,7 +693,7 @@ fn an_imported_bare_call_keeps_the_argument_and_pin_rules() -> Result<(), String
             "app/tests/t.rs",
             "use app::checkout;\n\n#[test]\nfn checkout_discounts() {\n    assert_eq!(checkout(150), 140);\n}\n",
         ),
-        "1 found",
+        ONE_REPORTED,
     )
 }
 
@@ -847,7 +852,7 @@ fn a_call_that_is_not_the_whole_tail_is_not_followed_as_a_forward() -> Result<()
                 "app/tests/t.rs",
                 "use app::checkout;\n\n#[test]\nfn checkout_discounts() {\n    assert_eq!(checkout(100), 91);\n}\n",
             ),
-        "1 found",
+        ONE_REPORTED,
     )
 }
 
@@ -1062,7 +1067,7 @@ fn a_public_module_call_keeps_the_argument_and_pin_rules() -> Result<(), String>
         pricing_with_app(
             "pub fn checkout(price: u32) -> u32 {\n    wscore::pricing::discount(price + 1)\n}\n",
         ),
-        "1 found",
+        ONE_REPORTED,
     )?;
     assert_not_noticed(
         "module path, off the boundary",
@@ -1070,7 +1075,7 @@ fn a_public_module_call_keeps_the_argument_and_pin_rules() -> Result<(), String>
             "app/tests/t.rs",
             "use app::checkout;\n\n#[test]\nfn checkout_discounts() {\n    assert_eq!(checkout(150), 140);\n}\n",
         ),
-        "1 found",
+        ONE_REPORTED,
     )?;
     assert_not_noticed(
         "module path, bound then shifted",
@@ -1081,7 +1086,7 @@ fn a_public_module_call_keeps_the_argument_and_pin_rules() -> Result<(), String>
             "app/tests/t.rs",
             "use app::checkout;\n\n#[test]\nfn checkout_discounts() {\n    assert_eq!(checkout(100), 91);\n}\n",
         ),
-        "1 found",
+        ONE_REPORTED,
     )
 }
 
