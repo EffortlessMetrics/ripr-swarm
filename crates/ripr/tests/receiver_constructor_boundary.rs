@@ -1053,6 +1053,18 @@ fn an_old_method_import_or_macro_that_gave_another_answer_is_not_overlooked() ->
             "use lo as limits;",
             false,
         ),
+        // The test's `Quota` was another type.
+        (
+            format!("pub mod api {{ pub use super::Quota; }}\n{literal}"),
+            "pub mod api { pub use super::Legacy as Quota; }",
+            false,
+        ),
+        // A getter with the field's name is no part of the comparison.
+        (
+            format!("impl Quota {{ pub fn limit(&self) -> u64 {{ self.limit }} }}\n{literal}"),
+            "impl Quota { }",
+            true,
+        ),
         // Edits that change no value.
         (
             format!("pub(crate) const fn unrelated() {{}}\n{literal}"),
@@ -1068,5 +1080,15 @@ fn an_old_method_import_or_macro_that_gave_another_answer_is_not_overlooked() ->
         let found = class(&new, removed, test)?;
         assert_eq!(found == "exposed", exposed, "{removed}: {found}\n{new}");
     }
+    Ok(())
+}
+
+#[test]
+fn two_methods_changed_in_one_diff_keep_their_receivers() -> Result<(), String> {
+    let source = "pub struct Size(pub u64);\nimpl Size {\n    pub fn big(&self) -> bool {\n        self.0 >= 10\n    }\n    pub fn low(&self) -> bool {\n        self.0 <= 5\n    }\n}\n";
+    let big = "@@ -4 +4 @@\n-        self.0 > 10\n+        self.0 >= 10\n";
+    let low = "@@ -7 +7 @@\n-        self.0 < 5\n+        self.0 <= 5\n";
+    let test = "assert_eq!(Size(10).big(), true);\n    assert_eq!(Size(5).low(), true);";
+    assert_eq!(rewritten_class(source, &[big, low], test)?, "exposed");
     Ok(())
 }

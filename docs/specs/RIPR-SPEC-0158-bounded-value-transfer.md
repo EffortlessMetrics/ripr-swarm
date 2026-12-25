@@ -523,21 +523,23 @@ constants. The two syntax trees must agree on:
 
 - the owner's signature and the items around it, with one comparison as the
   whole body on both sides;
-- every declaration of a name in play: a constant, type, macro, module or
-  function. The names in play are those the owner, the struct, the test, and
-  the constructors the test names use, and those that such a declaration uses
-  in turn. A method counts for the type it belongs to, a trait method for
-  every type;
-- every glob import from outside the standard library, every item macro call
-  except `thread_local!`, and every `impl` for the type of a trait that is
-  neither in the file nor a common standard one, when it sits in a module around
-  the owner, the type or a constructor;
+- every declaration of a name in play: a constant, type, macro or module. The
+  names in play are those the owner, the struct and the constructors the test
+  names use, and those that such a type, import, macro or module uses in turn;
+- every method called like the owner or such a constructor, in an `impl` for the
+  type or in a trait;
+- every import that mentions a name in play, every glob import from outside the
+  standard library, every item macro call except `thread_local!`, and every
+  `impl` for the type of a trait that is neither in the file nor a common
+  standard one. In a module that holds neither the owner, the type nor a
+  constructor, only the re-exports and the `impl`s count;
 - the file's own attributes.
 
 Otherwise the old answer is unknown. Comments, blank lines, a trailing comma,
 visibility, `const fn`, the order of the items, attributes such as `derive` and
-`doc`, and every other item the diff adds or removes do not count. The module the
-test sits in is read as it is now.
+`doc`, and every other item the diff adds, changes or removes do not count. That
+includes a value the test expects and another function it calls: when the diff
+changes one of those, the reading is the one any owner gets.
 
 Imports of the struct's name in other files do not decline the named-field
 read: the struct sits beside the owner, and the owner-pin receiver reader has

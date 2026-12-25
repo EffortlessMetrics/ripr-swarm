@@ -7,8 +7,9 @@
 //! below the owner marks the owner's own closing brace as added, and a deleted
 //! declaration has no line in the new file at all.
 //!
-//! Every difference counts unless [`Declaration::matters_to`] can say that it
-//! gives none of the names in play another meaning.
+//! What counts is the value the receiver stores, the boundary, and that the call
+//! runs the owner. A changed value the test expects, or a changed function it
+//! calls besides, is not looked at, here as for any other owner.
 
 use super::RustIndex;
 use super::record::attribute_keeps_fields;
@@ -17,7 +18,7 @@ use crate::analysis::facts::{FunctionContainer, FunctionSummary};
 use crate::analysis::syntax::parse_clean_source_file;
 use ra_ap_syntax::{
     AstNode, SyntaxKind, SyntaxNode, SyntaxToken,
-    ast::{self, HasGenericParams, HasName},
+    ast::{self, HasGenericParams, HasName, HasVisibility},
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -28,8 +29,12 @@ type Names = BTreeSet<String>;
 pub(in crate::analysis::classify) struct ReceiverSides {
     new: Side,
     old: Side,
-    /// The names the owner and the type use in either version.
+    /// The names the type and the owner use in either version.
     names: Names,
+    owner: String,
+    /// The type's functions without a receiver, in either version.
+    constructors: Names,
+    /// The answer for each set of constructors a test names.
     answers: BTreeMap<Names, bool>,
 }
 
@@ -84,31 +89,40 @@ impl ReceiverSides {
         let mut names = Names::from([self_ty.clone()]);
         names.extend(identifiers(new_owner.syntax()));
         names.extend(identifiers(old_owner.syntax()));
+        let constructors = [&new, &old]
+            .into_iter()
+            .flat_map(|file| file.syntax().descendants().filter_map(ast::Fn::cast))
+            .filter(|function| builds(function, self_ty))
+            .filter_map(|function| name_of(&function))
+            .collect();
         Some(Self {
             new: Side::read(&new, &new_owner, self_ty),
             old: Side::read(&old, &old_owner, self_ty),
             names,
+            owner: owner.name.clone(),
+            constructors,
             answers: BTreeMap::new(),
         })
     }
 
-    /// Whether the two versions give `test_body` the same receiver and the same
-    /// constants.
+    /// Whether the two versions give `test_body` the same receiver, the same
+    /// boundary and the same owner to call.
     pub(in crate::analysis::classify) fn agree_for(&mut self, test_body: &str) -> bool {
-        if self.new.file_attributes != self.old.file_attributes {
-            return false;
-        }
-        let test_names = test_identifiers(test_body);
-        if let Some(answer) = self.answers.get(&test_names) {
+        let mut called: Names = test_body
+            .split(|ch: char| !ch.is_alphanumeric() && ch != '_')
+            .filter(|word| self.constructors.contains(*word))
+            .map(str::to_string)
+            .collect();
+        called.insert(self.owner.clone());
+        if let Some(answer) = self.answers.get(&called) {
             return *answer;
         }
         let mut names = self.names.clone();
-        names.extend(test_names.iter().cloned());
         // A declaration in play brings the names it is written with into play.
         loop {
             let before = names.len();
             for declaration in self.new.declarations.iter().chain(&self.old.declarations) {
-                if declaration.matters_to(&names) {
+                if declaration.matters_to(&names, &called) {
                     names.extend(declaration.brings_in.iter().cloned());
                 }
             }
@@ -116,8 +130,9 @@ impl ReceiverSides {
                 break;
             }
         }
-        let answer = self.new.in_play(&names) == self.old.in_play(&names);
-        self.answers.insert(test_names, answer);
+        let answer = self.new.file_attributes == self.old.file_attributes
+            && self.new.in_play(&names, &called) == self.old.in_play(&names, &called);
+        self.answers.insert(called, answer);
         answer
     }
 }
@@ -134,7 +149,7 @@ struct Declaration {
 }
 
 enum Kind {
-    /// A constant, a type or a macro: it gives its own name a meaning.
+    /// A constant, a type, a module or a macro: it gives its own name a meaning.
     Named(String),
     /// A function in an `impl` for a type spelled with these names, or for a
     /// type parameter (`None`).
@@ -148,12 +163,13 @@ enum Kind {
 }
 
 impl Declaration {
-    /// Whether this item can give one of `names` a meaning.
-    fn matters_to(&self, names: &Names) -> bool {
+    /// Whether this item can give one of `names` a meaning, or is what a call of
+    /// one of `called` runs.
+    fn matters_to(&self, names: &Names, called: &Names) -> bool {
         match &self.kind {
             Kind::Named(name) | Kind::TraitImpl(name) => names.contains(name),
             Kind::Method(name, target) => {
-                names.contains(name)
+                called.contains(name)
                     && target
                         .as_ref()
                         .is_none_or(|target| !target.is_disjoint(names))
@@ -168,6 +184,7 @@ impl Side {
     fn read(file: &ast::SourceFile, owner: &ast::Fn, self_ty: &str) -> Self {
         let mut anchors = vec![owner.syntax().clone()];
         let mut local_traits = Names::new();
+        let mut spellings = Names::from([self_ty.to_string()]);
         for item in file.syntax().descendants().filter_map(ast::Item::cast) {
             match &item {
                 ast::Item::Struct(declared)
@@ -179,6 +196,11 @@ impl Side {
                     anchors.push(item.syntax().clone());
                 }
                 ast::Item::Trait(declared) => local_traits.extend(name_of(declared)),
+                ast::Item::TypeAlias(alias)
+                    if identifiers(alias.syntax()).any(|name| name == self_ty) =>
+                {
+                    spellings.extend(name_of(alias));
+                }
                 _ => {}
             }
         }
@@ -186,6 +208,7 @@ impl Side {
             anchors,
             self_ty,
             local_traits,
+            spellings,
             apart: false,
             declarations: Vec::new(),
         };
@@ -202,12 +225,12 @@ impl Side {
         }
     }
 
-    /// The declarations `names` depend on. Their order means nothing.
-    fn in_play(&self, names: &Names) -> Vec<(&[String], &str)> {
+    /// The declarations `names` and `called` depend on. Their order means nothing.
+    fn in_play(&self, names: &Names, called: &Names) -> Vec<(&[String], &str)> {
         let mut found: Vec<_> = self
             .declarations
             .iter()
-            .filter(|declaration| declaration.matters_to(names))
+            .filter(|declaration| declaration.matters_to(names, called))
             .map(|declaration| (declaration.path.as_slice(), declaration.text.as_str()))
             .collect();
         found.sort_unstable();
@@ -220,8 +243,11 @@ struct SideReader<'a> {
     anchors: Vec<SyntaxNode>,
     self_ty: &'a str,
     local_traits: Names,
-    /// Inside a module that holds no anchor. Its names stay in there, but a
-    /// method it gives the type does not.
+    /// The type's name and its aliases in the file.
+    spellings: Names,
+    /// Inside a module that holds no anchor. What it re-exports and the methods
+    /// it gives the type can reach a test; its other items cannot reach the
+    /// owner without an import of the module, which counts as a whole then.
     apart: bool,
     declarations: Vec<Declaration>,
 }
@@ -295,7 +321,7 @@ impl SideReader<'_> {
                 }
                 name_of(module)
             }
-            _ if self.apart => return,
+            ast::Item::Use(import) if self.apart && import.visibility().is_none() => return,
             ast::Item::Use(import) => {
                 let any_name = code_tokens(node)
                     .iter()
@@ -304,6 +330,14 @@ impl SideReader<'_> {
                 self.push(node, Kind::InScope { any_name }, tokens(node), all_names());
                 return;
             }
+            ast::Item::Const(item) if item.name().is_none() => {
+                // `const _: () = { impl .. };`
+                for block in node.descendants().filter_map(ast::Impl::cast) {
+                    self.read_impl(&block);
+                }
+                return;
+            }
+            _ if self.apart => return,
             ast::Item::MacroCall(call) => {
                 let any_name = !call.path().is_some_and(|path| {
                     matches!(
@@ -318,8 +352,18 @@ impl SideReader<'_> {
             ast::Item::Enum(item) => name_of(item),
             ast::Item::Union(item) => name_of(item),
             ast::Item::TypeAlias(item) => name_of(item),
-            ast::Item::Const(item) => name_of(item),
-            ast::Item::Static(item) => name_of(item),
+            // The readers take a constant only from a plain value.
+            ast::Item::Const(_) | ast::Item::Static(_) => {
+                let name = match item {
+                    ast::Item::Const(item) => name_of(item),
+                    ast::Item::Static(item) => name_of(item),
+                    _ => None,
+                };
+                if let Some(name) = name {
+                    self.push(node, Kind::Named(name), tokens(node), Names::new());
+                }
+                return;
+            }
             ast::Item::MacroRules(item) => name_of(item),
             ast::Item::MacroDef(item) => name_of(item),
             ast::Item::AsmExpr(_) | ast::Item::ExternBlock(_) | ast::Item::ExternCrate(_) => {
@@ -350,24 +394,34 @@ impl SideReader<'_> {
                 } else {
                     Names::new()
                 };
-                (Kind::Method(name, impl_target(block)), brings_in)
+                (Kind::Method(name, self.target_of(block)), brings_in)
             }
             // A trait with such a method matters wherever it is implemented.
             Some(ast::Item::Trait(declared)) => (
                 Kind::Method(name, None),
                 name_of(declared).into_iter().collect(),
             ),
-            _ if self.apart => return,
-            _ => (Kind::Named(name), Names::new()),
+            // Nothing the readers accept calls a free function.
+            _ => return,
         };
         self.push(node, kind, tokens(node), brings_in);
+    }
+
+    /// [`impl_target`], with the type's own name for each of its aliases.
+    fn target_of(&self, block: &ast::Impl) -> Option<Names> {
+        let mut target = impl_target(block)?;
+        if !target.is_disjoint(&self.spellings) {
+            target.insert(self.self_ty.to_string());
+        }
+        Some(target)
     }
 
     fn read_impl(&mut self, block: &ast::Impl) {
         let node = block.syntax();
         if let Some(implemented) = block.trait_() {
-            let concerns_type =
-                impl_target(block).is_none_or(|target| target.contains(self.self_ty));
+            let concerns_type = self
+                .target_of(block)
+                .is_none_or(|target| target.contains(self.self_ty));
             if concerns_type {
                 let name = trait_name(&implemented).unwrap_or_default();
                 if self.local_traits.contains(&name) {
@@ -387,28 +441,50 @@ impl SideReader<'_> {
 
 /// Standard traits whose methods a test does not reach by the name of an
 /// inherent method of the type.
-const STANDARD_TRAITS: [&str; 21] = [
+const STANDARD_TRAITS: [&str; 43] = [
     "Add",
+    "AddAssign",
+    "AsMut",
     "AsRef",
+    "Borrow",
+    "BorrowMut",
     "Clone",
     "Copy",
     "Debug",
     "Default",
+    "Deserialize",
     "Display",
+    "Div",
+    "DivAssign",
     "Drop",
     "Eq",
     "Error",
     "From",
+    "FromIterator",
     "FromStr",
     "Hash",
+    "Index",
+    "IndexMut",
+    "Into",
+    "IntoIterator",
+    "Iterator",
     "Mul",
+    "MulAssign",
+    "Neg",
+    "Not",
     "Ord",
     "PartialEq",
     "PartialOrd",
-    "Sub",
-    "TryFrom",
+    "Rem",
+    "RemAssign",
     "Serialize",
-    "Deserialize",
+    "Sub",
+    "SubAssign",
+    "Sum",
+    "ToString",
+    "TryFrom",
+    "TryInto",
+    "Write",
 ];
 
 /// The last segment of the path of an implemented trait.
@@ -580,25 +656,4 @@ fn identifiers(node: &SyntaxNode) -> impl Iterator<Item = String> {
         .into_iter()
         .filter(|token| token.kind() == SyntaxKind::IDENT)
         .map(|token| plain(token.text()))
-}
-
-/// The names a test uses, without its own. A body that does not parse alone
-/// gives every word of its text.
-fn test_identifiers(body: &str) -> Names {
-    let parsed = parse_clean_source_file(body).and_then(|parse| {
-        parse
-            .tree()
-            .syntax()
-            .descendants()
-            .find_map(ast::Fn::cast)
-            .and_then(|function| function.body())
-    });
-    match parsed {
-        Some(block) => identifiers(block.syntax()).collect(),
-        None => body
-            .split(|ch: char| !ch.is_alphanumeric() && ch != '_')
-            .filter(|word| !word.is_empty())
-            .map(str::to_string)
-            .collect(),
-    }
 }
