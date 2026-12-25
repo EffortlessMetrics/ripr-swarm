@@ -393,7 +393,26 @@ pub(in crate::analysis) fn owner_value_masked_by_wrapping_helper(
         helper_answer,
         owner_aliases: OnceCell::new(),
     };
+    // Only a read of the shape itself is withheld. Any other read of the
+    // wrapper (`.map(|v| !v)`, `.iter().any(..)`, `[0]`) may show the value.
     operands_flow(&reader, assertion, owner) == OwnerValueFlow::Masked
+        && compared_operands(assertion).is_some_and(|operands| {
+            operands.iter().all(|operand| {
+                parse_expression(operand).is_some_and(|operand| {
+                    reader.sink(&operand, 0) == Sink::Absent || reader.reads_helper_shape(&operand)
+                })
+            })
+        })
+}
+
+/// The compared operands of `assertion`: its macro's arguments without the
+/// message.
+fn compared_operands(assertion: &OracleFact) -> Option<Vec<String>> {
+    let operands = assertion_oracle_text(&assertion.text)?;
+    let ast::Expr::MacroExpr(invocation) = parse_expression(&operands)? else {
+        return None;
+    };
+    macro_arguments(&invocation.macro_call()?)
 }
 
 /// What the compared operands of `assertion` read of the owner's value.
@@ -401,18 +420,7 @@ fn operands_flow(reader: &Reader<'_>, assertion: &OracleFact, owner: &str) -> Ow
     if owner.is_empty() {
         return OwnerValueFlow::Absent;
     }
-    let Some(operands) = assertion_oracle_text(&assertion.text) else {
-        return OwnerValueFlow::Absent;
-    };
-    // The operand text is the assertion macro with its message arguments
-    // dropped: `assert_eq!(a, b)`.
-    let Some(ast::Expr::MacroExpr(invocation)) = parse_expression(&operands) else {
-        return OwnerValueFlow::Absent;
-    };
-    let Some(operands) = invocation
-        .macro_call()
-        .and_then(|call| macro_arguments(&call))
-    else {
+    let Some(operands) = compared_operands(assertion) else {
         return OwnerValueFlow::Absent;
     };
     let mut flow = OwnerValueFlow::Absent;
@@ -1528,6 +1536,93 @@ impl Reader<'_> {
             return self.any_value(parts);
         }
         self.unfollowed(expr.syntax())
+    }
+
+    /// #20329: whether `expr` is a read of the variant or the number of
+    /// elements of what a helper returned, bound to an unchanged local or not:
+    /// `wrap(over(10)).is_ok()`, `listed(over(10)).len()`, alone, negated or
+    /// compared with something that does not name the owner.
+    fn reads_helper_shape(&self, expr: &ast::Expr) -> bool {
+        match expr {
+            ast::Expr::ParenExpr(inner) => inner.expr(),
+            ast::Expr::PrefixExpr(inner) => inner.expr(),
+            ast::Expr::RefExpr(inner) => inner.expr(),
+            ast::Expr::BinExpr(compared)
+                if matches!(compared.op_kind(), Some(ast::BinaryOp::CmpOp(_))) =>
+            {
+                return compared
+                    .lhs()
+                    .zip(compared.rhs())
+                    .is_some_and(|(left, right)| {
+                        [(&left, &right), (&right, &left)]
+                            .into_iter()
+                            .any(|(read, other)| {
+                                self.reads_helper_shape(read) && self.sink(other, 0) == Sink::Absent
+                            })
+                    });
+            }
+            ast::Expr::MethodCallExpr(read) => {
+                let Some(name) = read.name_ref() else {
+                    return false;
+                };
+                if read
+                    .arg_list()
+                    .is_none_or(|list| list.args().next().is_some())
+                {
+                    return false;
+                }
+                let receiver = match name.text().as_ref() {
+                    "is_ok" | "is_err" | "is_some" | "is_none" | "len" | "is_empty" => {
+                        read.receiver()
+                    }
+                    "count" => match read.receiver() {
+                        Some(ast::Expr::MethodCallExpr(elements))
+                            if elements.name_ref().is_some_and(|name| {
+                                matches!(name.text().as_ref(), "iter" | "into_iter")
+                            }) =>
+                        {
+                            elements.receiver()
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                return receiver.is_some_and(|receiver| self.is_helper_result(receiver));
+            }
+            _ => None,
+        }
+        .is_some_and(|inner| self.reads_helper_shape(&inner))
+    }
+
+    /// Whether `expr` is the result of a helper [`helper_answer`] reads, or a
+    /// local bound once to it and never changed.
+    fn is_helper_result(&self, mut expr: ast::Expr) -> bool {
+        for _ in 0..LET_DEPTH * 2 {
+            let inner = match &expr {
+                ast::Expr::ParenExpr(inner) => inner.expr(),
+                ast::Expr::RefExpr(inner) => inner.expr(),
+                ast::Expr::AwaitExpr(inner) => inner.expr(),
+                ast::Expr::PathExpr(path) => {
+                    let name = path.syntax().text().to_string();
+                    (self.immutably_bound(&name) == Some(true))
+                        .then(|| self.single_let_initializer(&name))
+                        .flatten()
+                }
+                ast::Expr::CallExpr(call) => {
+                    return call.expr().is_some_and(|callee| {
+                        let callee = callee.syntax().text().to_string();
+                        let name = callee.trim_start_matches("r#");
+                        (self.helper_answer)(name).is_some() && !self.body_may_bind(name)
+                    });
+                }
+                _ => None,
+            };
+            match inner {
+                Some(inner) => expr = inner,
+                None => return false,
+            }
+        }
+        false
     }
 
     fn method_call(&self, call: &ast::MethodCallExpr, expr: &ast::Expr, depth: usize) -> Sink {

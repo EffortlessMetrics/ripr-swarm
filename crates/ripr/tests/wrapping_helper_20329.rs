@@ -64,6 +64,38 @@ const ROWS: &[(Reading, &str)] = &[
     (Catches, "assert_eq!(only(F(10)).is_some(), false);"),
     (Catches, "assert_eq!(kept(vec![F(10)]).len(), 0);"),
     (Catches, "assert_eq!(text(F(10)).len(), 5);"),
+    (Blind, "let r = wrap(F(10)); assert!(r.is_ok());"),
+    (Blind, "assert!(!wrap(F(10)).is_err());"),
+    (Blind, "assert!(listed(F(10)).len() == 1);"),
+    (Blind, "assert_eq!(listed(F(10)).iter().count(), 1);"),
+    // Any other read of the wrapper may show the value.
+    (Catches, "assert_eq!(wrap(F(10)).ok(), Some(false));"),
+    (Catches, "assert_eq!(wrap(F(10)).map(|v| !v), Ok(true));"),
+    (
+        Catches,
+        "assert_eq!(wrap(F(10)).map_or(0, |v| v as u8), 0);",
+    ),
+    (
+        Catches,
+        "assert_eq!(wrap(F(10)).ok().filter(|v| *v).is_some(), false);",
+    ),
+    (
+        Catches,
+        "assert_eq!(listed(F(10)).iter().any(|v| *v), false);",
+    ),
+    (
+        Catches,
+        "assert_eq!(listed(F(10)).iter().filter(|v| **v).count(), 0);",
+    ),
+    (
+        Catches,
+        "assert_eq!(listed(F(10)).iter().max(), Some(&false));",
+    ),
+    (Catches, "assert_eq!(listed(F(10))[0], false);"),
+    (
+        Catches,
+        "let mut m = listed(F(10)); m.retain(|v| *v); assert_eq!(m.len(), 0);",
+    ),
 ];
 
 /// The same for an `async` owner `G`, with `futures::FutureExt` in scope.
@@ -141,6 +173,8 @@ fn classes() -> Result<Vec<Vec<String>>, String> {
         .arg("--diff")
         .arg(root.join("change.patch"))
         .args(["--format", "json"])
+        // The whole report: the default size budget drops the last rows.
+        .env("RIPR_CHECK_FINDINGS_BYTES", "0")
         .output()
         .map_err(|error| format!("run ripr: {error}"));
     let _ = std::fs::remove_dir_all(&root);
