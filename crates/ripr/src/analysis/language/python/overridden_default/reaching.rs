@@ -89,7 +89,7 @@ pub(super) fn names_reaching_default(
         .map(|(offset, _)| offset)
         .collect();
     let mut units = Vec::new();
-    module_units(&module.body, &mut units);
+    module_units(&module.body, &owner.name, &mut units);
     let units: Vec<(Unit, Vec<&(String, usize)>)> = units
         .into_iter()
         .map(|unit| {
@@ -118,17 +118,17 @@ pub(super) fn names_reaching_default(
     }
 }
 
-fn module_units(statements: &[Stmt], units: &mut Vec<Unit>) {
+fn module_units(statements: &[Stmt], owner: &str, units: &mut Vec<Unit>) {
     for statement in statements {
         match statement {
             Stmt::Import(_) | Stmt::ImportFrom(_) => {}
-            Stmt::ClassDef(class) => class_units(class, units),
+            Stmt::ClassDef(class) => class_units(class, owner, units),
             _ => match function_parts(statement) {
                 Some((name, decorators)) => {
                     function_units(statement, vec![name.to_string()], decorators, units);
                 }
                 None => units.push(Unit {
-                    names: statement_names(statement),
+                    names: statement_names(statement, owner),
                     range: statement.range(),
                 }),
             },
@@ -172,7 +172,7 @@ fn function_units(
 /// A plain method runs by its name. Building, printing or comparing an
 /// instance runs a protocol method, and a base class or a decorator may run
 /// any method, so those go by the class name too.
-fn class_units(class: &ast::StmtClassDef, units: &mut Vec<Unit>) {
+fn class_units(class: &ast::StmtClassDef, owner: &str, units: &mut Vec<Unit>) {
     let name = class.name.to_string();
     let plain_class = class.decorator_list.is_empty()
         && class.keywords.is_empty()
@@ -201,9 +201,9 @@ fn class_units(class: &ast::StmtClassDef, units: &mut Vec<Unit>) {
                 }
                 function_units(statement, names, decorators, units);
             }
-            (Stmt::ClassDef(nested), None) => class_units(nested, units),
+            (Stmt::ClassDef(nested), None) => class_units(nested, owner, units),
             _ => {
-                let mut names = statement_names(statement);
+                let mut names = statement_names(statement, owner);
                 names.push(name.clone());
                 units.push(Unit {
                     names,
@@ -216,15 +216,16 @@ fn class_units(class: &ast::StmtClassDef, units: &mut Vec<Unit>) {
 
 /// What a module statement defines, binds or may change: the functions and
 /// classes it holds, the roots of its targets, and every name of a statement
-/// that is one expression (`ROWS.append(clip(X))`).
-fn statement_names(statement: &Stmt) -> Vec<String> {
+/// that is one expression but the owner's (`ROWS.append(clip(X))`): calling
+/// the owner there does not change what a later call of it does.
+fn statement_names(statement: &Stmt, owner: &str) -> Vec<String> {
     let statements = std::slice::from_ref(statement);
     let mut names = Vec::new();
     visit_statements(statements, &mut |inner| match inner {
         Stmt::ClassDef(class) => names.push(class.name.to_string()),
         Stmt::Expr(expression) => {
             visit_exprs_in_statements(&[Stmt::Expr(expression.clone())], &mut |expr| {
-                names.extend(name_of(expr))
+                names.extend(name_of(expr).filter(|name| name != owner));
             })
         }
         Stmt::Assign(assign) => {
@@ -275,9 +276,10 @@ fn target_names(target: &Expr, names: &mut Vec<String>) {
 /// Whether the test uses something of another file that can run the owner
 /// with a changed parameter left out. `reaching` holds the names of the
 /// owner's own file. Of another file only facts about its functions are at
-/// hand, so any call or reference there counts, any function of a file that
-/// holds the owner's module does, and so does a name the test takes from a file that imports the owner when that name is no function,
-/// class or import of the file: a module value may hold a result.
+/// hand, so any call or reference there counts, and any function of a file
+/// that holds the owner's module does. So does a name the test takes from a
+/// file that imports the owner when that name is no function, class or import
+/// of the file: a module value may hold a result.
 pub(super) fn test_reaches(
     test: &PythonTest,
     reaching: &BTreeSet<String>,

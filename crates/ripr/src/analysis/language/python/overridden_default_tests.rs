@@ -84,7 +84,10 @@ fn a_use_of_the_owner_that_is_no_full_call_keeps_the_credit() -> Result<(), Stri
     for (rest, use_of_it) in [
         ("def wrap(t): return clip(t)\n", "lib.wrap(X)"),
         ("def wrap(t):\n    return f\"{clip(t)}\"\n", "lib.wrap(X)"),
-        ("def wrap(ts):\n    return list(map(clip, ts))\n", "lib.wrap([X])[0]"),
+        (
+            "def wrap(ts):\n    return list(map(clip, ts))\n",
+            "lib.wrap([X])[0]",
+        ),
         ("def wrap(t, f=clip):\n    return f(t)\n", "lib.wrap(X)"),
         ("def pick(): return clip\n", "lib.pick()(X)"),
         ("short = clip\n", "lib.short(X)"),
@@ -103,7 +106,7 @@ fn a_use_of_the_owner_that_is_no_full_call_keeps_the_credit() -> Result<(), Stri
         ("TABLE = {\n    \"a\": clip(X),\n}\n", "lib.TABLE[\"a\"]"),
         ("HEAD, SIZE = clip(X), 1\n", "lib.HEAD"),
         ("ROWS = []\nROWS.append(clip(X))\n", "lib.ROWS[0]"),
-        ("if X:\n    HEAD = clip(X)\n", "lib.HEAD"),
+        ("if len(X):\n    HEAD = clip(X)\n", "lib.HEAD"),
         (
             "HEAD = None\n\n\ndef init():\n    global HEAD\n    HEAD = clip(X)\n\n\ninit()\n",
             "lib.HEAD",
@@ -120,7 +123,8 @@ fn a_use_of_the_owner_that_is_no_full_call_keeps_the_credit() -> Result<(), Stri
         let (class, _) = reading(&source, &test)?;
         assert_eq!(class, ExposureClass::Exposed, "{rest}");
         // The same file earns the test nothing while it leaves that use out.
-        let unused = "import lib\n\n\ndef test_clip():\n    assert lib.clip(\"abcdef\", 3) == \"abc\"\n";
+        let unused =
+            "import lib\n\n\ndef test_clip():\n    assert lib.clip(\"abcdef\", 3) == \"abc\"\n";
         let (class, _) = reading(&source, unused)?;
         assert_eq!(class, ExposureClass::WeaklyExposed, "{rest}");
     }
