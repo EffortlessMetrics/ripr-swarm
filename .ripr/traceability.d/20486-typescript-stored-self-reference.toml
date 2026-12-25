@@ -1,0 +1,9 @@
+[[extend]]
+id = "RIPR-SPEC-0027"
+code = [
+  "crates/ripr/src/analysis/language/typescript/boundary_selection.rs",
+  "crates/ripr/src/analysis/language/typescript/classifier.rs",
+]
+tests = [
+  "crates/ripr/tests/typescript_added_fallback.rs::a_function_storing_itself_on_the_returned_object_is_not_recursion",
+]
