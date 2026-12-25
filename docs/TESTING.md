@@ -112,9 +112,8 @@ To add an integration test file `crates/ripr/tests/<name>.rs` to its suite:
    selects, in sorted order.
 2. Add `{ name = "<name>", path = "tests/<name>.rs", test = false },` to the
    member list at the top of `crates/ripr/Cargo.toml`, in sorted order.
-3. Run `cargo test -p ripr --test suite_g_i integration_suite_membership::`.
-   It names any file that is in one list and not the other, or in the wrong
-   suite.
+3. Run `cargo test -p ripr --test integration_suite_membership`. It names any
+   file that is in one list and not the other, or in the wrong suite.
 
 A file that is in neither list still works: Cargo builds and runs it as its own
 program. That keeps a branch written before the suites existed passing, but
@@ -126,11 +125,15 @@ with `super::` or `self::`, not `crate::`, because `crate` is the suite root
 when the file is a module. Mount shared helpers the way the other files do,
 for example `#[path = "common/mod.rs"] mod common;`.
 
+Under `cargo test` the tests of a suite share one process (nextest starts one
+process per test). Two members that name scratch directories from the process
+id and a per-file counter therefore need different name prefixes.
+
 Keep a file as its own program when it needs its own process: it runs its own
 test executable again with `std::env::current_exe`, compares that executable's
-`--list` output with a frozen inventory, or changes the process environment or
-working directory. Under `cargo test` the tests of a suite share one process.
-Add such a file to `STANDALONE` in
+`--list` output with a frozen inventory, changes the process environment or
+working directory, or owns process-wide state such as a child subreaper. Add
+such a file to `STANDALONE` in
 `crates/ripr/tests/integration_suite_membership.rs` with the reason.
 
 ## Focused local iteration

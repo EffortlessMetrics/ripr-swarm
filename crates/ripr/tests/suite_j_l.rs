@@ -68,3 +68,5 @@ mod loop_range_bound;
 mod lossy_post_operation_pin;
 #[path = "lsp_parent_death_watchdog.rs"]
 mod lsp_parent_death_watchdog;
+#[path = "lsp_seam_degradation_spawn.rs"]
+mod lsp_seam_degradation_spawn;

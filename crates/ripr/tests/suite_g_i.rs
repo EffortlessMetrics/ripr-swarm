@@ -86,8 +86,6 @@ mod inline_tail_if_qualified_pin_16968;
 mod inline_tail_if_repeated_name_17463;
 #[path = "installed_python_typescript_journeys.rs"]
 mod installed_python_typescript_journeys;
-#[path = "integration_suite_membership.rs"]
-mod integration_suite_membership;
 #[path = "invisible_change.rs"]
 mod invisible_change;
 #[path = "invisible_change_let_bound_argument.rs"]

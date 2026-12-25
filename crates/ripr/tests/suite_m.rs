@@ -60,8 +60,6 @@ mod match_guard_edit;
 mod matches_eligibility;
 #[path = "mcp_cli_repair_parity.rs"]
 mod mcp_cli_repair_parity;
-#[path = "mcp_interrupts.rs"]
-mod mcp_interrupts;
 #[path = "mcp_refresh_work_budget.rs"]
 mod mcp_refresh_work_budget;
 #[path = "mcp_sdk.rs"]

@@ -96,6 +96,8 @@ mod error_sibling_pin_type_name_18691;
 mod evidence_only_change;
 #[path = "evidence_refusal_next_step.rs"]
 mod evidence_refusal_next_step;
+#[path = "expect_test_owner_pins.rs"]
+mod expect_test_owner_pins;
 #[path = "explain_assertions_not_observing.rs"]
 mod explain_assertions_not_observing;
 #[path = "explain_location_miss_cause.rs"]
@@ -146,6 +148,8 @@ mod focused_test_result;
 mod foreign_crate_call;
 #[path = "forwarded_closure_helper.rs"]
 mod forwarded_closure_helper;
+#[path = "framework_oracle_limit.rs"]
+mod framework_oracle_limit;
 #[path = "free_call_return_pin.rs"]
 mod free_call_return_pin;
 #[path = "full_path_same_name_type.rs"]

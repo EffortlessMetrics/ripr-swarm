@@ -14,8 +14,6 @@ mod name_only_related_test_miss;
 mod native_host_compiled_out_items;
 #[path = "native_host_test_gate.rs"]
 mod native_host_test_gate;
-#[path = "native_path_roots.rs"]
-mod native_path_roots;
 #[path = "nested_block_statement_family.rs"]
 mod nested_block_statement_family;
 #[path = "nested_cargo_root_repair_start.rs"]

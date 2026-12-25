@@ -14,6 +14,8 @@ mod cache_clear_safety;
 mod cache_differential;
 #[path = "cache_export_json_schema.rs"]
 mod cache_export_json_schema;
+#[path = "call_budget_limit.rs"]
+mod call_budget_limit;
 #[path = "call_budget_repo_exposure.rs"]
 mod call_budget_repo_exposure;
 #[path = "call_budget_slice_positive.rs"]

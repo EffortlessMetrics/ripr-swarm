@@ -8,7 +8,8 @@
 //! below refuse both, and refuse a file placed in the wrong suite.
 //!
 //! A file under `tests/` that is in neither list is still its own program and
-//! still runs. `docs/TESTING.md` ("Integration test suites") has the steps for
+//! still runs. So is this file: a suite that mounted it could drop it and
+//! switch the check off. `docs/TESTING.md` ("Integration test suites") has the steps for
 //! adding a file to a suite.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -20,13 +21,12 @@ use std::path::Path;
 const STANDALONE: &[(&str, &str)] = &[
     (
         "arbitrary_generator_shapes",
-        "mounts a module that writes process environment variables",
+        "mounts a helper that runs this test program again",
     ),
     (
         "boundary_gap_closure",
-        "one of its modules changes the process environment",
+        "one of its modules runs this test program again",
     ),
-    ("call_budget_limit", "runs its own test program again"),
     ("chaos_interrupted_runs", "runs its own test program again"),
     (
         "cli_smoke",
@@ -36,19 +36,25 @@ const STANDALONE: &[(&str, &str)] = &[
         "diff_file_contracts",
         "its inventory lists this program's own tests",
     ),
-    ("expect_test_owner_pins", "runs its own test program again"),
     (
         "first_pr_check_output_currentness",
         "its modules name items from the program root",
     ),
-    ("framework_oracle_limit", "runs its own test program again"),
     (
-        "lsp_lifecycle",
-        "its modules name items from the program root",
+        "integration_suite_membership",
+        "this check must not depend on a suite mounting it",
     ),
     (
-        "lsp_seam_degradation_spawn",
-        "runs its own test program again",
+        "lsp_lifecycle",
+        "its modules name items from the program root, and the Windows lane finds it by name",
+    ),
+    (
+        "mcp_interrupts",
+        "its subreaper must own only its own child processes",
+    ),
+    (
+        "native_path_roots",
+        "the Windows advisory lane finds its program by name",
     ),
     (
         "packaged_repair_cli",
@@ -60,11 +66,11 @@ const STANDALONE: &[(&str, &str)] = &[
     ),
     (
         "printed_command_paste",
-        "its shell helper runs its own test program again",
+        "its shell helper runs this test program again",
     ),
     (
         "quickcheck_generator_rendered",
-        "mounts a module that writes process environment variables",
+        "mounts a helper that runs this test program again",
     ),
     (
         "receiver_reach",
@@ -89,6 +95,21 @@ const STANDALONE: &[(&str, &str)] = &[
 /// suite therefore loads those files once per member.
 const SUITE_LINT_LINE: &str =
     "#![allow(clippy::duplicate_mod, reason = \"each member mounts shared helpers\")]";
+
+/// The suite roots. A file with another `suite_` name is an ordinary test.
+const SUITES: &[&str] = &[
+    "suite_a_b",
+    "suite_c",
+    "suite_d_f",
+    "suite_g_i",
+    "suite_j_l",
+    "suite_m",
+    "suite_n_p",
+    "suite_python",
+    "suite_q_r",
+    "suite_s_z",
+    "suite_typescript",
+];
 
 const BEGIN: &str = "# BEGIN suite members";
 const END: &str = "# END suite members";
@@ -144,6 +165,16 @@ fn manifest_members(manifest: &str) -> Result<Vec<String>, String> {
     }
     if !closed {
         return Err(format!("Cargo.toml has no `{BEGIN}` ... `{END}` block"));
+    }
+    let unbuilt = manifest
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#') && line.contains("test = false"))
+        .count();
+    if unbuilt != members.len() {
+        return Err(format!(
+            "Cargo.toml sets `test = false` on {unbuilt} lines but the suite member block holds {}; a target switched off outside the block never runs",
+            members.len()
+        ));
     }
     Ok(members)
 }
@@ -275,17 +306,18 @@ fn suite_roots_and_manifest_member_list_agree() -> Result<(), String> {
         else {
             continue;
         };
-        if stem.starts_with("suite_") {
+        if SUITES.contains(&stem) {
             suites.insert(stem.to_string(), suite_modules(stem, &read(&path)?)?);
         } else {
             files.insert(stem.to_string());
         }
     }
-    if members.len() < 600 || suites.len() < 11 {
+    if members.len() < 600 || suites.len() != SUITES.len() {
         return Err(format!(
-            "read {} members and {} suites; the lists were not read whole",
+            "read {} members and {} of {} suite roots; the lists were not read whole",
             members.len(),
-            suites.len()
+            suites.len(),
+            SUITES.len()
         ));
     }
     for (standalone, _) in STANDALONE {
@@ -426,6 +458,16 @@ fn the_manifest_reader_refuses_another_line_shape_and_a_missing_block() {
         Err(true)
     );
     assert_eq!(
+        manifest_members(&format!(
+            "{}[[test]]\nname = \"beta\"\ntest = false\n",
+            block("  { name = \"alpha\", path = \"tests/alpha.rs\", test = false },")
+        )),
+        Err(
+            "Cargo.toml sets `test = false` on 2 lines but the suite member block holds 1; a target switched off outside the block never runs"
+                .to_string()
+        )
+    );
+    assert_eq!(
         manifest_members("[package]\n"),
         Err(format!("Cargo.toml has no `{BEGIN}` ... `{END}` block"))
     );
@@ -460,9 +502,9 @@ fn the_suite_reader_refuses_a_mount_that_names_another_file_and_other_items() {
         Ok(names(&["alpha"]))
     );
     assert_eq!(
-        suite_modules("suite_a_b", "#![allow(dead_code, reason = \"wider\")]\n"),
+        suite_modules("suite_a_b", "#![recursion_limit = \"256\"]\n"),
         Err(
-            "suite_a_b: only `#[path]` and `mod` lines belong here: #![allow(dead_code, reason = \"wider\")]"
+            "suite_a_b: only `#[path]` and `mod` lines belong here: #![recursion_limit = \"256\"]"
                 .to_string()
         )
     );
@@ -484,7 +526,7 @@ fn each_name_selects_one_suite() {
         ("doctor_root", "suite_d_f"),
         ("fmt_width", "suite_d_f"),
         ("guarded_pin", "suite_g_i"),
-        ("integration_suite_membership", "suite_g_i"),
+        ("install_first_run", "suite_g_i"),
         ("json_field", "suite_j_l"),
         ("literal_pin", "suite_j_l"),
         ("mcp_stdio", "suite_m"),
@@ -498,6 +540,9 @@ fn each_name_selects_one_suite() {
     ];
     for (file, suite) in cases {
         assert_eq!(suite_for(file), Some(suite), "{file}");
+    }
+    for (_, suite) in cases {
+        assert!(SUITES.contains(&suite), "{suite}");
     }
     assert_eq!(suite_for(""), None);
     assert_eq!(suite_for("9lives"), None);
