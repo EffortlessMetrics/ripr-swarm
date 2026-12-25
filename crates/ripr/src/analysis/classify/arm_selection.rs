@@ -845,6 +845,7 @@ mod guard_entry;
 mod constant_name;
 mod let_bound_input;
 mod parent_scope;
+pub(in crate::analysis::classify) use parent_scope::cfg_value;
 use parent_scope::{ParentModule, ParentQuery, TestFileScopes};
 mod workspace_names;
 pub(super) use workspace_names::WorkspaceNameMemos;
