@@ -22,6 +22,16 @@ pub(crate) fn exact_changed_line(row: &Value) -> bool {
             .is_some_and(|s| !s.trim().is_empty())
 }
 
+/// A card with no test to suggest: a present `gap_state` other than
+/// `actionable` (a static limitation). The annotations print the same card
+/// as a notice, not a warning, and the publish plan never posts it inline.
+/// A card with no `gap_state` keeps its reading as a gap (#20318).
+pub(super) fn offers_no_test(row: &Value) -> bool {
+    row.get("gap_state")
+        .and_then(Value::as_str)
+        .is_some_and(|state| state != "actionable")
+}
+
 /// A report rendered by `review-comments --gap-ledger`. Its cards come from
 /// a gap ledger, not seams: each is anchored at its record's line with
 /// `gap_record_anchor`, and first-pr already reads them as the pull

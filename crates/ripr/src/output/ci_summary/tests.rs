@@ -1283,6 +1283,61 @@ fn the_pull_requests_own_verdict_comes_before_ripr_orientation() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn a_card_with_no_test_to_suggest_is_not_a_weak_spot_in_the_headline() -> TestResult {
+    // #20318: a static-limitation card is counted apart from the weak spots.
+    let mut limitation = card();
+    limitation["gap_state"] = json!("static_limitation");
+    limitation["seam"]["line"] = json!(91);
+    limitation["placement"]["line"] = json!(91);
+    limitation["missing_discriminator"] = json!("\"ab\" (equality boundary)");
+    let fixture = Fixture::new("headline-no-suggestion")?;
+    fixture.json(
+        "target/ripr/review/comments.json",
+        &json!({
+            "summary": {"comments": 1, "summary_only": 1},
+            "analysis_outcome": {"analysis_complete": true},
+            "comments": [card()],
+            "summary_only": [limitation.clone()],
+        }),
+    )?;
+    let summary = fixture.render(&[])?;
+    let head = block(&summary, HEADLINE);
+    assert!(
+        head.contains("**1 changed-behavior spot where the tests may not notice a wrong result.**"),
+        "{head}"
+    );
+    assert!(
+        head.contains("**RIPR has no test to suggest for 1 changed-behavior spot.**\n- First: `src/pricing.rs:91` in `pricing::discounted_total`"),
+        "{head}"
+    );
+    assert!(!head.contains("\"ab\""), "{head}");
+
+    let only = Fixture::new("headline-only-no-suggestion")?;
+    only.json(
+        "target/ripr/review/comments.json",
+        &json!({
+            "summary": {"comments": 0, "summary_only": 1},
+            "analysis_outcome": {"analysis_complete": true},
+            "comments": [],
+            "summary_only": [limitation],
+        }),
+    )?;
+    let summary = only.render(&[])?;
+    let head = block(&summary, HEADLINE);
+    assert!(
+        head.contains("**RIPR has no test to suggest for 1 changed-behavior spot.**"),
+        "{head}"
+    );
+    assert!(!head.contains("may not notice a wrong result"), "{head}");
+    assert!(
+        !head.contains("No changed-behavior spot with weak test evidence"),
+        "{head}"
+    );
+    assert!(!head.contains("Missing check"), "{head}");
+    Ok(())
+}
+
 /// A completed review report with no rows whose producer says the pull
 /// request changed preview-language files it does not list.
 fn preview_only_report() -> Value {
@@ -1452,7 +1507,12 @@ fn a_clean_run_is_not_reported_as_an_unfinished_one() -> TestResult {
     )?;
     let summary = unfinished.render(&[])?;
     let head = block(&summary, HEADLINE);
-    assert!(head.contains("did not complete"), "{head}");
+    // #20520: no recorded outcome is not an analysis that did not complete.
+    assert!(
+        head.contains("does not record whether the analysis completed"),
+        "{head}"
+    );
+    assert!(!head.contains("did not complete"), "{head}");
     assert!(!head.contains("No changed-behavior spot"), "{head}");
     unfinished.json(
         "target/ripr/review/comments.json",
