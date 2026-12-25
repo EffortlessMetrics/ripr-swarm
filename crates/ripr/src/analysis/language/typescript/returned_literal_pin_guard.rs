@@ -550,7 +550,8 @@ const REPLACING_WORDS: [&str; 18] = [
     "callcount",
     ".calls",
     "__proto__",
-    "defineproperty",
+    // `defineProperty`, `defineProperties`.
+    "definepropert",
     "__define",
     "proxy",
     "valueof",
@@ -763,6 +764,7 @@ fn binds_only(code: &str, name: &str, kept: impl Fn(&str, &str) -> bool) -> bool
 /// a definition can record that it was read.
 fn defines_a_read(source: &str, code: &str) -> bool {
     text_after_mentions(code, "get").any(|rest| rest.starts_with(char::is_whitespace))
+        || creates_with_a_getter(code)
         || READING_METHODS.iter().chain(&["toString"]).any(|method| {
             // Every mention must be a member read: `value.has(..)`, and
             // neither `{ has() {} }`, `{ 'has'() {} }` nor `value.has = ..`.
@@ -777,6 +779,18 @@ fn defines_a_read(source: &str, code: &str) -> bool {
             quotes_the_name(source, method)
                 || super::classifier::word_occurrences(code, method) > member_reads
         })
+}
+
+/// Whether `code` calls `Object.create` and holds a `get` that may be one of
+/// its descriptors: `Object.create(base, { b: { get: () => .. } })`.
+fn creates_with_a_getter(code: &str) -> bool {
+    let packed: String = code.chars().filter(|c| !c.is_whitespace()).collect();
+    packed.contains("Object.create(")
+        && [
+            "{get:", ",get:", "{get(", ",get(", "{get}", ",get}", "{get,", ",get,",
+        ]
+        .iter()
+        .any(|key| packed.contains(key))
 }
 
 /// Whether an imported file may hold an object that records what is read from

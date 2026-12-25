@@ -1337,6 +1337,98 @@ fn a_relaxed_clause_a_check_may_tell_keeps_its_verdict() -> Result<(), String> {
     Ok(())
 }
 
+/// The helper only forwards the object. Whether the check can notice the edit
+/// rests on what the helper, or a file it loads, runs while it loads.
+#[test]
+fn code_that_runs_while_a_helper_loads_keeps_exposed() -> Result<(), String> {
+    const RUN: &str = "Object.defineProperty(tracked, 'b', { get() { log.push(1); return 2; } })";
+    let data = "export const log: number[] = [];\nexport const tracked: any = { a: 1, b: 2 };\n";
+    let forwards =
+        "import { tracked, log } from './data';\nexport { tracked, log } from './data';\n";
+    let test = "import { expect, it } from 'vitest';\nimport { isScript } from '../src/script';\nimport { tracked, log } from './helpers';\n\nit('reads both', () => {\n  expect(isScript(tracked)).toBe(true);\n  expect(log).toHaveLength(1);\n});\n";
+    let new = "  return value.a === 1 || value.b === 2;";
+    let source = format!(
+        "// A pair.\n// Both parts count.\n\nexport function isScript(value: any): boolean {{\n{new}\n}}\n"
+    );
+    let install =
+        format!("import {{ tracked, log }} from './data';\n{RUN};\nexport const done = 1;\n");
+    let runs = ExposureClass::Exposed;
+    let waits = ExposureClass::WeaklyExposed;
+    for (label, code, class) in [
+        (
+            "load-static-field",
+            format!("class I {{ static r = {RUN}; }}"),
+            &runs,
+        ),
+        (
+            "load-static-block",
+            format!("export class I {{ static {{ {RUN}; }} }}"),
+            &runs,
+        ),
+        ("load-default", format!("export default {RUN};"), &runs),
+        ("load-namespace", format!("namespace N {{ {RUN}; }}"), &runs),
+        (
+            "load-extends",
+            format!("class I extends ({RUN} && Object) {{}}"),
+            &runs,
+        ),
+        (
+            "load-key",
+            format!("class I {{ [String({RUN})]() {{}} }}"),
+            &runs,
+        ),
+        (
+            "load-properties",
+            "Object.defineProperties(tracked, { b: { get: () => log.push(1) } });".to_string(),
+            &runs,
+        ),
+        (
+            "load-sibling",
+            "export { done } from './install';".to_string(),
+            &runs,
+        ),
+        // Controls: a method, an instance field and a function wait for a call.
+        (
+            "wait-method",
+            format!("export class I {{ go() {{ {RUN}; }} }}"),
+            &waits,
+        ),
+        (
+            "wait-field",
+            format!("export class I {{ r = {RUN}; }}"),
+            &waits,
+        ),
+        (
+            "wait-function",
+            format!("export const go = () => {RUN};"),
+            &waits,
+        ),
+    ] {
+        let finding = finding_beside(
+            label,
+            &source,
+            test,
+            vec![one_line(5, "  return value.a === 1 && value.b === 2;", new)],
+            &[
+                ("tests/helpers.ts", &format!("{forwards}{code}\n")),
+                ("tests/data.ts", data),
+                ("tests/install.ts", &install),
+            ],
+        )?;
+        assert_eq!(&finding.class, class, "{label}: {:?}", finding.missing);
+    }
+    let created = "export const log: number[] = [];\nconst b = { get: () => { log.push(1); return 2; } };\nexport const tracked = Object.create({ a: 1 }, { b });\n";
+    let finding = finding_beside(
+        "created",
+        &source,
+        test,
+        vec![one_line(5, "  return value.a === 1 && value.b === 2;", new)],
+        &[("tests/helpers.ts", created)],
+    )?;
+    assert_eq!(finding.class, runs, "{:?}", finding.missing);
+    Ok(())
+}
+
 /// `probe` with a braced body and no `return` gives `undefined`, so `&&` gives
 /// `undefined` where `||` gave `false`. `instanceof` may call a hook of the
 /// class, which can record that it ran.
