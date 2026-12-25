@@ -142,6 +142,7 @@ pub(in crate::analysis) use builder_override::{
     getter_plainly_reads_key, method_cannot_store, owner_touches_field_only_at, parameter_rebound,
     setter_plainly_writes,
 };
+pub(in crate::analysis) use call_identity::path_qualified_call_types;
 pub(in crate::analysis) use call_identity::{
     CallIdentityMemos, CallTarget, OwnerCallIdentity, SpelledPathIdentities, TestFileRootBinding,
     bare_owner_call_settles_on_owner, bound_free_owner_calls, calls_only_a_module_function,
@@ -198,6 +199,7 @@ pub(in crate::analysis) use gap_admission::{
     withhold_read_limited_workspace_gap, withhold_truncated_discovery_gap,
 };
 pub(in crate::analysis) use gated_doctest::withhold_gated_doctest_gap;
+pub(in crate::analysis) use helper_transfer::receivers_are_entry_type;
 #[cfg(test)]
 pub(in crate::analysis) use helper_transfer::resolve_chain;
 pub(in crate::analysis) use helper_transfer::{FieldProjectionReceipt, field_projection_receipt};

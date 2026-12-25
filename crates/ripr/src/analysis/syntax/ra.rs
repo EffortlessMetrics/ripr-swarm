@@ -2409,7 +2409,7 @@ fn production_owner_module_paths_in(
     paths
 }
 
-pub(super) fn module_attributes_require_test(module: &ast::Module) -> bool {
+pub(in crate::analysis) fn module_attributes_require_test(module: &ast::Module) -> bool {
     cfg_predicates::attributes_require_test(
         module.attrs().map(|attr| attr.syntax().text().to_string()),
     )
