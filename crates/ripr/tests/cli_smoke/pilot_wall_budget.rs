@@ -90,6 +90,7 @@ fn cold_file_budget_preserves_complete_cache_hits() -> TestResult {
                 ("RIPR_PILOT_MAX_COLD_FILES", limit),
                 ("RIPR_CACHE_DIR", cache),
                 ("RIPR_GENERATED_AT", "unix_ms:1796083200000"),
+                ("RIPR_REPO_EXPOSURE_LATENCY_TRACE", "1"),
             ],
         )
     };
@@ -103,7 +104,19 @@ fn cold_file_budget_preserves_complete_cache_hits() -> TestResult {
     let snapshot = root.join("target/ripr/pilot/repo-exposure.json");
     assert!(!snapshot.exists());
 
-    super::assert_success(&run("2")?);
+    // The first refusal records a corpus fingerprint. An unchanged rerun
+    // takes the fingerprint-miss path and still must not build the index.
+    let repeated = run("1")?;
+    super::assert_failure(&repeated);
+    let trace = String::from_utf8_lossy(&repeated.stderr);
+    assert!(trace.contains("no usable classified cache entry"), "{trace}");
+    assert!(!trace.contains("phase=index_"), "{trace}");
+
+    let built = run("2")?;
+    super::assert_success(&built);
+    // Positive control: a real build reports the phases refused runs omit.
+    let trace = String::from_utf8_lossy(&built.stderr);
+    assert!(trace.contains("phase=index_"), "{trace}");
     let at_limit = fs::read(&snapshot)?;
     let report: serde_json::Value = serde_json::from_slice(&at_limit)?;
     assert!(
