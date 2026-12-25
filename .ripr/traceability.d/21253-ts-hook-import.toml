@@ -1,0 +1,8 @@
+# Registers the tests for links through a hook-assigned dynamic import and beside a block that only declares names (#21253) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/hook_import_tests.rs::a_hook_assigned_dynamic_import_links_the_test",
+  "crates/ripr/src/analysis/language/typescript/tests/hook_import_tests.rs::a_name_written_any_other_way_stays_unlinked",
+  "crates/ripr/src/analysis/language/typescript/tests/hook_import_tests.rs::a_block_that_declares_a_name_leaves_the_import_linked",
+]
