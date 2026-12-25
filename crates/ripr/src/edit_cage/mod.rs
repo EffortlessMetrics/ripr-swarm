@@ -1662,7 +1662,8 @@ fn capture_repository_state(
         MAX_CAPTURE_PATHS,
         |path, ignored_path| {
             (python_tool_caches
-                && (is_python_tool_cache(path) || (ignored_path && is_python_env_run_output(path))))
+                && (is_python_tool_cache(path)
+                    || (ignored_path && is_tox_env_log(path) && is_plain_data_file(&root, path))))
                 || (typescript_runner_caches && ignored_path && is_ignored_vitest_cache_path(path))
         },
     )?;
@@ -2079,33 +2080,44 @@ fn is_importable_non_bytecode(file: &str) -> bool {
     IMPORTABLE.iter().any(|ext| file.ends_with(ext))
 }
 
-/// Whether `path` is run output inside a tox or nox environment tree (`.tox`,
-/// `.nox`): logs, scratch files, built sdists. Anything the environment can
-/// run or import stays observed: importable files and bytecode, an
-/// environment's `bin/` and `Scripts/` contents, and `pyvenv.cfg`. Matching is
-/// by path shape only; the capture applies it only to Git-ignored, untracked
-/// paths (#10801). Bytecode under `__pycache__` is [`is_python_tool_cache`]'s.
+/// Whether `path` has the one shape a reused tox environment was observed to
+/// write outside the interpreter and test-runner caches:
+/// `.tox/<env>/log/<name>.log` at the repository root (#10801).
 ///
-/// Creating or reinstalling into an environment rewrites observed files, so a
-/// verify run that does either is still refused.
-fn is_python_env_run_output(path: &str) -> bool {
-    let components = path.split('/').collect::<Vec<_>>();
-    let Some((file, parents)) = components.split_last() else {
-        return false;
-    };
-    let Some(env_root) = parents
-        .iter()
-        .position(|dir| matches!(*dir, ".tox" | ".nox"))
-    else {
-        return false;
-    };
-    !(parents[env_root + 1..]
-        .iter()
-        .any(|dir| matches!(*dir, "bin" | "Scripts"))
-        || *file == "pyvenv.cfg"
-        || file.ends_with(".pyc")
-        || file.ends_with(".pyo")
-        || is_importable_non_bytecode(file))
+/// This is an allowlist on purpose. An exempt path is never compared, so a
+/// shape that is not listed here stays observed: `tmp/`, `.tox-info.json`,
+/// built distributions, everything under `lib/`, `bin/` and `Scripts/`, any
+/// nested `.tox`, and all of `.nox/` (a reused nox environment writes only
+/// bytecode there). Matching is case-sensitive. The capture also requires the
+/// path to be Git-ignored, untracked and a plain data file
+/// ([`is_plain_data_file`]).
+fn is_tox_env_log(path: &str) -> bool {
+    matches!(
+        path.split('/').collect::<Vec<_>>().as_slice(),
+        [".tox", _, "log", file] if file.ends_with(".log")
+    )
+}
+
+/// Whether `relative` is a regular, non-executable file reached from `root`
+/// without crossing a symlink or Windows reparse point. A link would let an
+/// exempt name stand for content elsewhere, so it stays observed, as does
+/// anything that cannot be inspected.
+fn is_plain_data_file(root: &Path, relative: &str) -> bool {
+    let mut current = root.to_path_buf();
+    let mut components = relative.split('/').peekable();
+    while let Some(component) = components.next() {
+        current.push(component);
+        let Ok(metadata) = fs::symlink_metadata(&current) else {
+            return false;
+        };
+        if metadata.file_type().is_symlink() || is_windows_reparse_point(&metadata) {
+            return false;
+        }
+        if components.peek().is_none() {
+            return metadata.is_file() && !is_executable(&metadata);
+        }
+    }
+    false
 }
 
 /// Whether `path` is inside a Vitest cache directory under a `node_modules`
@@ -2428,6 +2440,23 @@ fn delta_and_line_ending_only_paths(
             && untracked(new)
             && before.policy.expects_python_tool_caches()
             && is_python_tool_cache(&path)
+        {
+            continue;
+        }
+        // The same for a saved tox log (#10801), which the filtered
+        // after-capture omits. Only an absent after side is skipped: a link,
+        // an executable or a no-longer-ignored file at that path is captured
+        // and stays observed.
+        if new.is_none()
+            && before.policy.expects_python_tool_caches()
+            && is_tox_env_log(&path)
+            && old.is_some_and(|state| {
+                state.index_entry.is_none()
+                    && matches!(
+                        &state.worktree_identity,
+                        WorktreeIdentity::IgnoredFileProbe { snapshot, .. } if !snapshot.executable
+                    )
+            })
         {
             continue;
         }
