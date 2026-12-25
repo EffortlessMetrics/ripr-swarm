@@ -212,18 +212,25 @@ fn turned_check(
 ) -> Option<(TextRange, bool, BTreeSet<String>)> {
     let body = test_body(test)?;
     let bound: BTreeSet<String> = body_bound_names(&body)?.into_iter().collect();
-    let plain_pytest = test.imports.iter().any(|import| {
-        import.imported == "pytest" && import.alias == "pytest" && import.source_module.is_empty()
-    });
     let rebinding = &test.constant_rebinding;
+    let mut pytest_imports = test
+        .imports
+        .iter()
+        .filter(|import| import.alias == "pytest")
+        .peekable();
+    let plain_pytest = pytest_imports.peek().is_some()
+        && pytest_imports
+            .all(|import| import.imported == "pytest" && import.source_module.is_empty());
     let builtin = |name: &str| {
-        (name != "pytest" || plain_pytest)
-            && !rebinding.module_bound.iter().any(|bound| bound == name)
+        let own_name = if name == "pytest" {
+            plain_pytest
+        } else {
+            !rebinding.module_bound.iter().any(|bound| bound == name)
+                && test.imports.iter().all(|import| import.alias != name)
+        };
+        own_name
             && !rebinding.rebinds(name)
-            && test
-                .imports
-                .iter()
-                .all(|import| import.imported != "*" && (import.alias != name || name == "pytest"))
+            && test.imports.iter().all(|import| import.imported != "*")
     };
     let names = TestNames {
         spellings,
