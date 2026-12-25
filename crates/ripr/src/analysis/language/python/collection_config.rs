@@ -692,6 +692,21 @@ impl ConftestRules {
                 }
                 true
             }
+            // `collect_ignore: Final[list[str]] = []`, as tox writes it.
+            Stmt::AnnAssign(assign) => {
+                let (Some(list), Some(name)) = (
+                    assign.value.as_deref().and_then(string_list),
+                    switch_name(&assign.target),
+                ) else {
+                    return false;
+                };
+                if branch {
+                    self.slot(name).extend(list);
+                } else {
+                    *self.slot(name) = list;
+                }
+                true
+            }
             Stmt::AugAssign(assign) if matches!(assign.op, ast::Operator::Add) => {
                 let (Some(list), Some(name)) =
                     (string_list(&assign.value), switch_name(&assign.target))
