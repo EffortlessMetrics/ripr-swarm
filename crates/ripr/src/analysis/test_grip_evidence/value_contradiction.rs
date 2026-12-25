@@ -437,6 +437,9 @@ pub(in crate::analysis) struct PointerReturnChange {
     /// name or glob-import beyond its parent (#16447), the both-versions
     /// comparison is not trusted.
     integer_names_trusted: bool,
+    /// #21280: the owner takes a `char`, so its texts and each call are read
+    /// with `char` values as code points.
+    reads_chars: bool,
     /// #19662: the comparison reads module integer consts as their
     /// literals. Before that reading such an owner kept no pin behind a
     /// collapsing step, so it credits a call only where both versions were
@@ -457,13 +460,14 @@ impl PointerReturnChange {
         }
         // #19705: byte literals are read as their `u8` integers on both
         // versions, and at each call in [`Self::refuses_call`].
-        let current = byte_literal::read_byte_literals(owner.body.as_str())
-            .map_or_else(|| owner.body.clone(), Into::into);
+        let reads_chars = char_literal::takes_char(owner.body.as_str());
         Some(Self {
-            current,
-            before: byte_literal::read_byte_literals(before).unwrap_or_else(|| before.to_string()),
-            after: byte_literal::read_byte_literals(after).unwrap_or_else(|| after.to_string()),
+            current: read_quoted_literals(owner.body.as_str(), reads_chars)
+                .map_or_else(|| owner.body.clone(), Into::into),
+            before: read_quoted_literals(before, reads_chars).unwrap_or_else(|| before.to_string()),
+            after: read_quoted_literals(after, reads_chars).unwrap_or_else(|| after.to_string()),
             baseline: OnceLock::new(),
+            reads_chars,
             integer_names_trusted,
             reads_module_constants: false,
         })
@@ -595,7 +599,7 @@ impl PointerReturnChange {
     /// of `call`.
     fn versions_at_call(&self, call: &str, test_body: Option<&str>) -> Option<(i128, i128)> {
         let baseline = self.folded_baseline()?;
-        let read_call = byte_literal::read_byte_literals(call);
+        let read_call = read_quoted_literals(call, self.reads_chars);
         let call = read_call.as_deref().unwrap_or(call);
         let open = call.find('(')?;
         let inside = super::delimited_contents_at(call, open)?;
@@ -615,6 +619,17 @@ impl PointerReturnChange {
         let unchanged = fold_call_arguments(baseline, arguments, owner_name, outer_path)?;
         Some((changed, unchanged))
     }
+}
+
+/// `text` with its byte literals read as integers (#19705), and with
+/// `reads_chars` its `char` values as code points (#21280). `None` when it
+/// holds none.
+fn read_quoted_literals(text: &str, reads_chars: bool) -> Option<String> {
+    let bytes = byte_literal::read_byte_literals(text);
+    let chars = reads_chars
+        .then(|| char_literal::read_chars(bytes.as_deref().unwrap_or(text)))
+        .flatten();
+    chars.or(bytes)
 }
 
 /// #17347: [`change_is_invisible_to_every_assertion`] after the module
@@ -867,8 +882,10 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
     // #19705: a byte literal in the owner or in a test is the `u8` integer
     // it spells; the reading below runs once on the rewritten texts, with
     // the same receiver readings.
+    // #21280: so is a `char` the owner takes, read as its code point.
     if let Some((owner, before, after, tests)) =
         byte_literal::read_in_change(owner, before, after, tests)
+            .or_else(|| char_literal::read_in_change(owner, before, after, tests))
     {
         let tests: Vec<&TestSummary> = tests.iter().collect();
         return change_is_invisible_at_receiver(
@@ -1776,6 +1793,20 @@ pub(in crate::analysis) fn owner_change_visibility_at_receiver(
     constructors: Option<&ReceiverConstructors>,
     index: Option<&RustIndex>,
 ) -> RangeChangeVisibility {
+    // #21280: a `char` the owner takes is read as its code point.
+    if let Some((owner, baseline, _, tests)) =
+        char_literal::read_in_change(owner, baseline, "", tests)
+    {
+        let tests: Vec<&TestSummary> = tests.iter().collect();
+        return owner_change_visibility_at_receiver(
+            &owner,
+            &baseline,
+            &tests,
+            owner_has_other_callers,
+            constructors,
+            index,
+        );
+    }
     let current = owner.body.as_str();
     if current == baseline {
         return RangeChangeVisibility::NotEstablished;
@@ -2662,19 +2693,17 @@ fn count_name_tokens(text: &str, name: &str) -> usize {
         .count()
 }
 
-/// Bounded witness inputs for a unary primitive integer owner.
+/// Bounded witness inputs for a unary primitive integer owner. A divisor or
+/// a saturation can hide a change below the small ones.
 pub(in crate::analysis) const SEPARATION_WIDE_GRID: [i128; 16] = [
     0, 1, 2, 3, 5, 6, 7, 10, 16, 31, 64, 100, 255, 1000, 4096, 65536,
 ];
 
 /// Whether `current` and `baseline` fold to different values at some call
-/// over a grid of integer arguments (every parameter takes each of
-/// [`SEPARATION_SMALL_GRID`]; a single parameter also takes the wider
-/// [`SEPARATION_WIDE_GRID`], so a change a divisor or a saturation hides below
-/// the small values still counts as a real difference). More than
-/// [`SEPARATION_MAX_PARAMETERS`] parameters are not searched.
+/// over a grid of integer arguments: every parameter takes each value of the
+/// [`separation_grid`], fixed values and the ones either version spells. More
+/// than [`SEPARATION_MAX_PARAMETERS`] parameters are not searched.
 fn versions_differ_on_small_inputs(current: &OwnerFold, baseline: &OwnerFold) -> bool {
-    const SEPARATION_SMALL_GRID: [i128; 8] = [0, 1, 2, 3, 5, 6, 7, 10];
     const SEPARATION_MAX_PARAMETERS: usize = 3;
     // #15272: a receiver field either version reads is an input like a
     // parameter. The fields lead, in sorted order, and the owner's own
@@ -2697,11 +2726,7 @@ fn versions_differ_on_small_inputs(current: &OwnerFold, baseline: &OwnerFold) ->
     {
         return false;
     }
-    let grid: &[i128] = if parameters == 1 {
-        &SEPARATION_WIDE_GRID
-    } else {
-        &SEPARATION_SMALL_GRID
-    };
+    let grid = separation_grid::separation_grid(parameters, current, baseline);
     let mut arguments = vec![grid[0]; parameters];
     let mut counters = vec![0usize; parameters];
     loop {
@@ -3591,6 +3616,9 @@ mod branch_index;
 mod branch_line;
 mod byte_literal;
 mod call_wrapper_peel;
+mod changed_condition;
+mod char_literal;
+pub(in crate::analysis) use changed_condition::condition_agrees_at_every_call;
 mod constructor_receiver;
 mod enum_cast_receiver;
 mod file_shadow;
@@ -3609,6 +3637,7 @@ mod module_const_inline;
 mod operand_change;
 mod owner_fold;
 mod row_argument;
+mod separation_grid;
 mod transformed_call;
 mod tuple_guard;
 mod tuple_pair;

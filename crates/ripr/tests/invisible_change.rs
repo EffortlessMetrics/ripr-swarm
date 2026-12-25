@@ -131,6 +131,186 @@ const MIN: &str =
     "pub fn capped(attempt: u32) -> u32 {\n    attempt.min(6)\n}\n\npub fn tail() {}\n";
 const MIN_OLD: &str = "    attempt.min(5)";
 
+/// The class of the predicate finding on `f`, whose condition changed from
+/// `>=` to `>` where `condition` holds `@`.
+fn boundary(
+    parameters: &str,
+    condition: &str,
+    body: &str,
+) -> Result<(ExposureClass, bool), String> {
+    let line = |operator: &str| format!("    if {} {{", condition.replace('@', operator));
+    let lib = format!(
+        "pub fn f({parameters}) -> i32 {{\n{}\n        1\n    }} else {{\n        2\n    }}\n}}\n",
+        line(">")
+    );
+    let test = format!("use invisible::f;\n\n#[test]\nfn pinned() {{\n    {body}\n}}\n");
+    let findings = findings(&lib, &line(">="), &test)?;
+    let finding = findings
+        .iter()
+        .find(|finding| finding.probe.family == ripr::domain::ProbeFamily::Predicate)
+        .ok_or_else(|| format!("premise: a predicate finding: {findings:?}"))?;
+    let agrees = reads_same_value(finding)
+        || finding
+            .ripr
+            .infect
+            .summary
+            .contains("the changed condition and its baseline give the same answer");
+    Ok((finding.class.clone(), agrees))
+}
+
+const WITH_CHAR: &str = "c: char, n: i32";
+const WITH_INTEGER: &str = "a: i32, n: i32";
+
+#[test]
+fn boundary_inputs_at_which_both_versions_agree_do_not_expose_the_change() -> Result<(), String> {
+    // Each body passes on both versions, although each passes the boundary.
+    for (parameters, condition, body) in [
+        // #21280: a `char` parameter decides the call at the boundary.
+        (
+            WITH_CHAR,
+            "c == 'a' && n @ 5",
+            "assert_eq!(f('a', 9), 1);\n    assert_eq!(f('c', 5), 2);",
+        ),
+        (
+            WITH_CHAR,
+            "c == 'a' || n @ 5",
+            "assert_eq!(f('a', 5), 1);\n    assert_eq!(f('z', 9), 1);",
+        ),
+        // #21289: the versions differ only at a larger value.
+        (
+            WITH_INTEGER,
+            "a > 0 && n @ 50",
+            "assert_eq!(f(1, 90), 1);\n    assert_eq!(f(0, 50), 2);",
+        ),
+        (
+            WITH_INTEGER,
+            "a > 0 || n @ 50",
+            "assert_eq!(f(0, 90), 1);\n    assert_eq!(f(1, 50), 1);",
+        ),
+        (
+            WITH_INTEGER,
+            "a == 97 && n @ 5",
+            "assert_eq!(f(97, 9), 1);\n    assert_eq!(f(99, 5), 2);",
+        ),
+        // #21302: the table passes the boundary only where `a` decides.
+        (
+            WITH_INTEGER,
+            "a > 0 && n @ 5",
+            "for (a, n, want) in [(0, 5, 2), (1, 9, 1)] {\n        assert_eq!(f(a, n), want);\n    }",
+        ),
+        (
+            WITH_INTEGER,
+            "a > 0 && n @ 5",
+            "let cases = [(0, 5), (1, 0)];\n    for (a, n) in cases {\n        assert_eq!(f(a, n), 2);\n    }",
+        ),
+        (
+            WITH_INTEGER,
+            "a > 0 || n @ 5",
+            "for (a, n) in [(1, 5), (0, 9)] {\n        assert!(f(a, n) == 1);\n    }",
+        ),
+        (
+            WITH_CHAR,
+            "c == 'a' && n @ 5",
+            "for (c, n, want) in [('b', 5, 2), ('a', 9, 1)] {\n        assert_eq!(f(c, n), want);\n    }",
+        ),
+    ] {
+        assert_eq!(
+            boundary(parameters, condition, body)?,
+            (ExposureClass::WeaklyExposed, true),
+            "{condition}: {body}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn one_boundary_input_at_which_the_versions_differ_keeps_the_credit() -> Result<(), String> {
+    for (parameters, condition, body) in [
+        (
+            WITH_CHAR,
+            "c == 'a' && n @ 5",
+            "assert_eq!(f('a', 5), 2);\n    assert_eq!(f('c', 5), 2);",
+        ),
+        (
+            WITH_CHAR,
+            "c == 'a' || n @ 5",
+            "assert_eq!(f('a', 5), 1);\n    assert_eq!(f('z', 5), 2);",
+        ),
+        (
+            WITH_INTEGER,
+            "a > 0 && n @ 50",
+            "assert_eq!(f(1, 50), 2);\n    assert_eq!(f(0, 50), 2);",
+        ),
+        (
+            WITH_INTEGER,
+            "a > 0 || n @ 50",
+            "assert_eq!(f(0, 50), 2);\n    assert_eq!(f(1, 50), 1);",
+        ),
+        (
+            WITH_INTEGER,
+            "a > 0 && n @ 5",
+            "for (a, n, want) in [(0, 5, 2), (1, 5, 2)] {\n        assert_eq!(f(a, n), want);\n    }",
+        ),
+    ] {
+        assert_eq!(
+            boundary(parameters, condition, body)?,
+            (ExposureClass::Exposed, false),
+            "{condition}: {body}"
+        );
+    }
+    Ok(())
+}
+
+/// The class of the predicate finding on `f`, which returns `ty` through
+/// `yes` and `no`.
+fn typed_boundary((ty, yes, no): (&str, &str, &str), body: &str) -> Result<ExposureClass, String> {
+    let lib = format!(
+        "pub fn f(a: i32, n: i32) -> {ty} {{\n    if a > 0 && n > 5 {{\n        {yes}\n    }} else {{\n        {no}\n    }}\n}}\n"
+    );
+    let test = format!("use invisible::f;\n\n#[test]\nfn pinned() {{\n    {body}\n}}\n");
+    let findings = findings(&lib, "    if a > 0 && n >= 5 {", &test)?;
+    let finding = findings
+        .iter()
+        .find(|finding| finding.probe.family == ripr::domain::ProbeFamily::Predicate)
+        .ok_or_else(|| format!("premise: a predicate finding: {findings:?}"))?;
+    Ok(finding.class.clone())
+}
+
+/// #21311: the changed condition is compared at each call, whatever the owner
+/// returns.
+#[test]
+fn a_boundary_needs_a_separating_input_whatever_the_owner_returns() -> Result<(), String> {
+    for (returns, agreeing, separating) in [
+        (
+            ("&'static str", "\"big\"", "\"small\""),
+            "assert_eq!(f(1, 9), \"big\");\n    assert_eq!(f(0, 5), \"small\");",
+            "assert_eq!(f(1, 5), \"small\");\n    assert_eq!(f(0, 5), \"small\");",
+        ),
+        (
+            ("Option<i32>", "Some(n)", "None"),
+            "assert_eq!(f(1, 9), Some(9));\n    assert_eq!(f(0, 5), None);",
+            "for (a, n, want) in [(0, 5, None), (1, 5, None)] {\n        assert_eq!(f(a, n), want);\n    }",
+        ),
+        (
+            ("Result<i32, String>", "Err(\"big\".to_string())", "Ok(n)"),
+            "for (a, n, want) in [(0, 5, Ok(5)), (0, 9, Ok(9))] {\n        assert_eq!(f(a, n), want);\n    }",
+            "for (a, n, want) in [(0, 5, Ok(5)), (1, 5, Ok(5))] {\n        assert_eq!(f(a, n), want);\n    }",
+        ),
+    ] {
+        assert_eq!(
+            typed_boundary(returns, agreeing)?,
+            ExposureClass::WeaklyExposed,
+            "{agreeing}"
+        );
+        assert_eq!(
+            typed_boundary(returns, separating)?,
+            ExposureClass::Exposed,
+            "{separating}"
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn macro_use_modules_preserve_the_same_value_reading_unless_they_may_rebind() -> Result<(), String>
 {
