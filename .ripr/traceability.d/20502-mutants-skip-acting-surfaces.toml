@@ -1,0 +1,14 @@
+# The gate, review comments, pilot and repair honor an owner opt-out (#20502).
+[[extend]]
+id = "RIPR-SPEC-0450"
+tests = [
+  "crates/ripr/tests/mutants_skip_acting_surfaces.rs::gate_and_review_comments_leave_out_an_opted_out_owner",
+  "crates/ripr/tests/mutants_skip_acting_surfaces.rs::pilot_and_repair_do_not_start_on_an_opted_out_owner",
+  "crates/ripr/tests/mutants_skip_acting_surfaces.rs::listing_surfaces_leave_out_an_opted_out_owner_and_say_so",
+]
+code = [
+  "crates/ripr/src/app/agent_brief.rs",
+  "crates/ripr/src/app/task_first.rs",
+  "crates/ripr/src/cli/commands/pilot.rs",
+  "crates/ripr/src/output/review_comments/mod.rs",
+]

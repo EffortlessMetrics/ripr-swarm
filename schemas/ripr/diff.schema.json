@@ -236,6 +236,16 @@
         "$ref": "#/$defs/changed_seam"
       }
     },
+    "owner_opt_outs": {
+      "description": "Emitted only when a changed finding is left out of `changed_seams` because its owner, or a scope enclosing it, carries `#[mutants::skip]` (#20502).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["withheld", "reason"],
+      "properties": {
+        "withheld": { "type": "integer", "minimum": 1 },
+        "reason": { "enum": ["owner_mutants_skip"] }
+      }
+    },
     "preview_languages": {
       "description": "Omitted when empty; never `null` and never an empty array.",
       "type": "array",

@@ -2104,6 +2104,7 @@ fn write_test_stub_refuses_symlinked_tests_dir() -> Result<(), String> {
         input_setup: None,
     };
     let resolution = TestStubResolution {
+        owner_opted_out: false,
         seam_id: "seam".to_string(),
         owner: "clamp_to".to_string(),
         source: String::new(),

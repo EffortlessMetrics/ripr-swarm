@@ -6222,6 +6222,7 @@ fn e2e_review_comments_doc_with_outcome(
         fully_judged_changed_functions: Vec::new(),
         omitted_static_limited: 0,
         omitted_strongly_gripped: 0,
+        owner_opt_outs: Default::default(),
     };
     let config = crate::config::RiprConfig::default();
     let context = ReviewCommentsRenderContext {

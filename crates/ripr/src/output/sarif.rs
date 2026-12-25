@@ -6,6 +6,7 @@
 
 use crate::analysis::ClassifiedSeam;
 use crate::analysis::SeamLimitInfo;
+use crate::analysis::owner_opt_out::RepoOwnerOptOuts;
 use crate::analysis::seams::SeamGripClass;
 use crate::analysis_outcome::{AnalysisLimitation, AnalysisOutcome, AnalysisOutcomeKind};
 use crate::app::CheckOutput;
@@ -485,9 +486,13 @@ pub(crate) fn render_repo_seams_sarif_with_budget(
     // Ordinals are assigned over every classified seam, before the severity
     // filter, so a neighbour's class or an `off` setting never renumbers it.
     let ordinals = seam_ordinals(classified);
+    // #20502: an opted-out owner gets no alert, as in every other `repo-*`
+    // format; the run properties disclose what was withheld.
+    let mut owner_opt_outs = RepoOwnerOptOuts::default();
     let results = classified
         .iter()
         .zip(ordinals)
+        .filter(|(entry, _)| !owner_opt_outs.record(&entry.seam))
         .filter_map(|(entry, ordinal)| seam_result(entry, ordinal, config, anchor))
         .collect::<Vec<_>>();
     let (results, results_bound) = bound_sarif_results(results, results_budget);
@@ -496,6 +501,7 @@ pub(crate) fn render_repo_seams_sarif_with_budget(
         results,
         limit_info,
         evidence_limitations,
+        &owner_opt_outs,
         results_bound.as_ref(),
     )
 }
@@ -621,6 +627,7 @@ fn sarif_document_repo_seam(
     results: Vec<Value>,
     limit_info: Option<&SeamLimitInfo>,
     evidence_limitations: &[AnalysisLimitation],
+    owner_opt_outs: &RepoOwnerOptOuts,
     results_bound: Option<&SarifResultsBound>,
 ) -> String {
     let mut props = Map::new();
@@ -663,6 +670,10 @@ fn sarif_document_repo_seam(
     }
     if !limitations.is_empty() {
         props.insert("limitations".to_string(), Value::Array(limitations));
+    }
+    if let Some(disclosure) = crate::output::repo_exposure::repo_owner_opt_outs_json(owner_opt_outs)
+    {
+        props.insert("owner_opt_outs".to_string(), disclosure);
     }
     if let Some(bound) = results_bound {
         insert_sarif_bound_properties(&mut props, bound, "limited_results_bound");

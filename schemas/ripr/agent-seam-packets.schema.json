@@ -28,6 +28,28 @@
       "maxItems": 1,
       "items": {"$ref": "#/$defs/refusal_limitation"}
     },
+    "owner_opt_outs": {
+      "description": "Emitted only when at least one seam was withheld because its owner, or a scope enclosing it, carries `#[mutants::skip]` (#20502).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["withheld", "reason", "seam_ids", "owners"],
+      "properties": {
+        "withheld": { "type": "integer", "minimum": 1 },
+        "reason": { "enum": ["owner_mutants_skip"] },
+        "seam_ids": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^[0-9a-f]{16}$" }
+        },
+        "owners": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
     "packets_total": {"type": "integer", "minimum": 0},
     "packets": {"type": "array", "items": {"$ref": "#/$defs/packet"}},
     "next": {"$ref": "#/$defs/next"}

@@ -107,6 +107,12 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
         );
         disclose_check_reading(&mut disclosure, &resolution.seam_id, &reading);
     }
+    if resolution.owner_opted_out {
+        disclosure.warnings.push(format!(
+            "seam {} is in code marked `#[mutants::skip]`: `ripr check` leaves it out, so this stub is optional and ripr offers no repair for it",
+            resolution.seam_id
+        ));
+    }
     if let Some(note) = &resolution.at_note {
         disclosure.warnings.insert(0, note.clone());
     }

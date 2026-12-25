@@ -1,6 +1,7 @@
 mod bounded;
 pub(crate) use bounded::{BoundedAgentBrief, RETENTION_OVERFLOW_WARNING};
 
+use crate::analysis::owner_opt_out::{OwnerOptOutReason, RepoOwnerOptOuts};
 use crate::analysis::seams::{SeamGripClass, SeamKind};
 use crate::analysis::test_grip_evidence::{RelatedTestGrip, RelationConfidence};
 use crate::analysis::{ClassifiedSeam, RepoSeam};
@@ -317,6 +318,10 @@ pub(crate) struct AgentBriefSelection<'a> {
     /// (#20321). A consumer reading an absent gap in one of them does not
     /// have to refuse on that count, which covers the whole diff scope.
     pub(crate) fully_judged_changed_functions: Vec<AgentBriefJudgedFunction>,
+    /// The part of `omitted_by_policy` withheld because the seam's owner, or
+    /// a scope enclosing it, carries `#[mutants::skip]` (#20502). The ids and
+    /// owners let a baseline consumer read their absence as withheld.
+    pub(crate) owner_opt_outs: RepoOwnerOptOuts,
 }
 
 /// A changed function and its span (#20321).
@@ -425,7 +430,9 @@ impl AgentBriefWithheldChangedGap {
             AgentBriefOmission::EvidenceLimited(class)
             | AgentBriefOmission::PanicOutcomeUnresolved(class)
             | AgentBriefOmission::FrameworkOracleUnresolved(class) => class,
-            AgentBriefOmission::ConfiguredOff(_) | AgentBriefOmission::NotActionable(_) => {
+            AgentBriefOmission::OwnerOptedOut(_)
+            | AgentBriefOmission::ConfiguredOff(_)
+            | AgentBriefOmission::NotActionable(_) => {
                 return None;
             }
         };
@@ -481,6 +488,23 @@ impl<'a> AgentBriefPolicy<'a> {
         self.config.severity().for_seam_in(class, file)
     }
 
+    /// Why agent results leave this seam out: its owner opted out (#20502),
+    /// or [`Self::omission_reason_for_class`] for its class and file. The one
+    /// question every packet, card and repair-start surface asks about a seam
+    /// it holds, so an opted-out owner is refused by all of them or none.
+    pub(crate) fn omission_reason_for_entry(self, entry: &ClassifiedSeam) -> Option<String> {
+        entry
+            .seam
+            .owner_opt_out()
+            .map(|reason| {
+                format!(
+                    "{} and is not included in agent results",
+                    owner_opt_out_clause(reason, "belongs")
+                )
+            })
+            .or_else(|| self.omission_reason_for_class(entry.class, Some(entry.seam.file())))
+    }
+
     pub(crate) fn omission_reason_for_class(
         self,
         class: SeamGripClass,
@@ -505,6 +529,16 @@ impl<'a> AgentBriefPolicy<'a> {
         }
 
         None
+    }
+}
+
+/// "belongs to an owner that opted out ..." with the caller's verb form.
+fn owner_opt_out_clause(reason: OwnerOptOutReason, verb: &str) -> String {
+    match reason {
+        OwnerOptOutReason::MutantsSkip => format!(
+            "{verb} to code marked `#[mutants::skip]` ({})",
+            reason.as_str()
+        ),
     }
 }
 
@@ -575,6 +609,7 @@ pub(crate) fn select_agent_brief_seams<'a>(
         ),
         omitted_static_limited: direct.omitted_static_limited,
         omitted_strongly_gripped: direct.omitted_strongly_gripped,
+        owner_opt_outs: direct.owner_opt_outs,
     }
 }
 
@@ -702,8 +737,9 @@ struct AgentBriefCandidateSelection<'a> {
     withheld_changed_gaps: Vec<AgentBriefWithheldChangedGap>,
     omitted_static_limited: usize,
     omitted_strongly_gripped: usize,
-    /// Normalized file and line of each static-limited omission.
+    /// Normalized file and line of each static-limited or opted-out omission.
     unjudged_lines: BTreeSet<(String, usize)>,
+    owner_opt_outs: RepoOwnerOptOuts,
 }
 
 fn direct_candidates<'a>(
@@ -721,6 +757,7 @@ fn direct_candidates<'a>(
             omitted_static_limited: 0,
             omitted_strongly_gripped: 0,
             unjudged_lines: BTreeSet::new(),
+            owner_opt_outs: RepoOwnerOptOuts::default(),
         };
     }
 
@@ -732,6 +769,7 @@ fn direct_candidates<'a>(
     let mut omitted_static_limited = 0usize;
     let mut omitted_strongly_gripped = 0usize;
     let mut unjudged_lines = BTreeSet::new();
+    let mut owner_opt_outs = RepoOwnerOptOuts::default();
     let mut more_omissions: Vec<(AgentBriefOmission, usize)> = Vec::new();
     let mut named_groups: Vec<(AgentBriefOmission, String)> = Vec::new();
     let normalized_working_set = NormalizedAgentBriefWorkingSet::new(working_set);
@@ -752,6 +790,10 @@ fn direct_candidates<'a>(
                 unjudged_lines.insert(seam_line_key(&entry.seam));
             }
             omitted_strongly_gripped += usize::from(omission.is_strongly_gripped());
+            if owner_opt_outs.record(&entry.seam) {
+                // Withheld, not judged: its absence is no sign that it closed.
+                unjudged_lines.insert(seam_line_key(&entry.seam));
+            }
             // A large diff can match thousands of hidden seams; name
             // the first few and count the rest per reason.
             if named_omissions < AGENT_BRIEF_MAX_NAMED_OMISSIONS {
@@ -793,6 +835,7 @@ fn direct_candidates<'a>(
         omitted_static_limited,
         omitted_strongly_gripped,
         unjudged_lines,
+        owner_opt_outs,
     }
 }
 
@@ -1331,6 +1374,10 @@ fn is_agent_result_visible(class: SeamGripClass) -> bool {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum AgentBriefOmission {
+    /// The owner, or a scope enclosing it, carries `#[mutants::skip]`
+    /// (#20502). Asked before the class: the opt-out holds whatever the
+    /// tests currently grip.
+    OwnerOptedOut(OwnerOptOutReason),
     ConfiguredOff(SeamGripClass),
     NotActionable(SeamGripClass),
     /// A gap-class seam whose evidence stages are opaque or unknown
@@ -1353,7 +1400,7 @@ impl AgentBriefOmission {
             | Self::PanicOutcomeUnresolved(_)
             | Self::FrameworkOracleUnresolved(_) => true,
             Self::NotActionable(class) => class.is_static_limitation(),
-            Self::ConfiguredOff(_) => false,
+            Self::OwnerOptedOut(_) | Self::ConfiguredOff(_) => false,
         }
     }
 
@@ -1368,6 +1415,9 @@ impl AgentBriefOmission {
     }
 
     fn for_entry(entry: &ClassifiedSeam, policy: AgentBriefPolicy<'_>) -> Option<Self> {
+        if let Some(reason) = entry.seam.owner_opt_out() {
+            return Some(Self::OwnerOptedOut(reason));
+        }
         if matches!(
             policy.severity_for(entry.class, entry.seam.file()),
             ConfigSeverity::Off
@@ -1400,6 +1450,10 @@ impl AgentBriefOmission {
     /// Predicate for one named seam: "seam X at f:l <reason>".
     fn reason(self) -> String {
         match self {
+            Self::OwnerOptedOut(reason) => format!(
+                "{} and is not included in agent brief results",
+                owner_opt_out_clause(reason, "belongs")
+            ),
             Self::ConfiguredOff(class) => format!(
                 "is configured off for {} seams and is not included in agent brief results",
                 class.as_str()
@@ -1426,6 +1480,10 @@ impl AgentBriefOmission {
     /// Predicate shared by several named seams: "seams X at f:l, Y at f:l <reason>".
     fn plural_reason(self) -> String {
         match self {
+            Self::OwnerOptedOut(reason) => format!(
+                "{} and are not included in agent brief results",
+                owner_opt_out_clause(reason, "belong")
+            ),
             Self::ConfiguredOff(class) => format!(
                 "are configured off for {} seams and are not included in agent brief results",
                 class.as_str()
@@ -1457,6 +1515,10 @@ impl AgentBriefOmission {
             ("seams", "are")
         };
         match self {
+            Self::OwnerOptedOut(reason) => format!(
+                "{count} more matching {noun} {} and {verb} not included in agent brief results",
+                owner_opt_out_clause(reason, if count == 1 { "belongs" } else { "belong" })
+            ),
             Self::ConfiguredOff(class) => format!(
                 "{count} more matching {noun} {verb} configured off for {} seams and not \
                  included in agent brief results",

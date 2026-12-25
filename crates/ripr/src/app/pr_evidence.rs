@@ -703,6 +703,9 @@ fn pr_evidence_packet(
                 let mut reachable_unrevealed = 0;
                 let mut no_static_path = 0;
                 for finding in findings {
+                    if withheld_by_owner(finding) {
+                        continue;
+                    }
                     if finding.get("source_currentness").and_then(Value::as_str)
                         != Some("candidate_current")
                     {
@@ -726,6 +729,15 @@ fn pr_evidence_packet(
             )
         });
     let severe_gaps = weakly_exposed + reachable_unrevealed + no_static_path;
+    let owner_withheld = check_value
+        .get("findings")
+        .and_then(Value::as_array)
+        .map_or(0, |findings| {
+            findings
+                .iter()
+                .filter(|finding| withheld_by_owner(finding))
+                .count()
+        });
     let ripr_severe_gap = severe_gaps > 0;
     let mut warnings = Vec::new();
     if check_summary.is_none() {
@@ -743,7 +755,7 @@ fn pr_evidence_packet(
     };
     let targeted_mutation_route = targeted_mutation_route(check_value, ripr_severe_gap);
 
-    json!({
+    let mut packet = json!({
         "schema_version": "0.1",
         "tool": "ripr",
         "kind": "pr_evidence",
@@ -798,7 +810,19 @@ fn pr_evidence_packet(
             "This packet does not post review comments or execute mutation.",
             "Public badge state must not be derived from this diff-scoped packet."
         ]
-    })
+    });
+    // Emitted only when the author opted code out, so every other packet stays
+    // byte-identical.
+    if owner_withheld > 0 {
+        packet["summary"]["withheld_by_owner_opt_out"] = json!(owner_withheld);
+    }
+    packet
+}
+
+/// Whether `ripr check` withheld this finding because its changed owner
+/// carries `#[mutants::skip]` (#20502). It is no obligation to route.
+fn withheld_by_owner(finding: &Value) -> bool {
+    finding.get("withheld_by").is_some_and(Value::is_string)
 }
 
 fn targeted_mutation_route(check_value: &Value, required: bool) -> Value {
@@ -811,6 +835,9 @@ fn targeted_mutation_route(check_value: &Value, required: bool) -> Value {
         .into_iter()
         .flatten()
     {
+        if withheld_by_owner(finding) {
+            continue;
+        }
         let Some(classification) = finding.get("classification").and_then(Value::as_str) else {
             continue;
         };
@@ -1186,7 +1213,14 @@ fn render_pr_evidence_markdown(packet: &Value) -> String {
     out.push_str(&format!("- weakly_exposed: {weakly_exposed}\n"));
     out.push_str(&format!("- reachable_unrevealed: {reachable_unrevealed}\n"));
     out.push_str(&format!("- no_static_path: {no_static_path}\n"));
-    out.push_str(&format!("- severe gaps: {severe_gaps}\n\n"));
+    out.push_str(&format!("- severe gaps: {severe_gaps}\n"));
+    let owner_withheld = count_field(summary, "withheld_by_owner_opt_out");
+    if owner_withheld > 0 {
+        out.push_str(&format!(
+            "- left out, marked `#[mutants::skip]`: {owner_withheld}\n"
+        ));
+    }
+    out.push('\n');
 
     out.push_str("## Targeted Mutation\n\n");
     out.push_str(&format!(

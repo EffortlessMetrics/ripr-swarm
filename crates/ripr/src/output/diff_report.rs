@@ -192,6 +192,10 @@ pub(crate) struct DiffReport {
     pub(crate) summary: DiffSummary,
     pub(crate) changed_files: Vec<DiffChangedFile>,
     pub(crate) changed_seams: Vec<DiffChangedSeam>,
+    /// How many changed findings are left out of `changed_seams` because
+    /// their owner opted out with `#[mutants::skip]` (#20502).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) owner_opt_outs: Option<DiffOwnerOptOuts>,
     /// Advisory disclosures for preview-language files in the analyzed scope.
     ///
     /// Empty when only Rust (stable) files were in scope. Non-empty entries
@@ -214,6 +218,14 @@ impl From<AnalysisOutcome> for DiffAnalysisOutcome {
             outcome,
         }
     }
+}
+
+/// The changed findings `ripr diff` withholds by owner opt-out, in the shape
+/// `ripr check` uses for its own count.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub(crate) struct DiffOwnerOptOuts {
+    pub(crate) withheld: usize,
+    pub(crate) reason: String,
 }
 
 fn diff_projection_status(
@@ -243,9 +255,19 @@ pub(crate) fn build_diff_report(
     changed_files: Vec<DiffChangedFile>,
     receipt_path: String,
 ) -> DiffReport {
+    let withheld_ids = output
+        .owner_opt_outs
+        .iter()
+        .map(|opt_out| opt_out.finding_id.as_str())
+        .collect::<std::collections::BTreeSet<_>>();
+    let owner_opt_outs = output.owner_opt_outs.first().map(|first| DiffOwnerOptOuts {
+        withheld: output.owner_opt_outs.len(),
+        reason: first.reason.as_str().to_string(),
+    });
     let changed_seams = output
         .findings
         .iter()
+        .filter(|finding| !withheld_ids.contains(finding.id.as_str()))
         .map(|finding| DiffChangedSeam {
             seam_id: finding.id.clone(),
             canonical_gap_id: finding
@@ -318,6 +340,7 @@ pub(crate) fn build_diff_report(
         },
         changed_files,
         changed_seams,
+        owner_opt_outs,
         preview_languages: output
             .preview_language_advisories
             .iter()
@@ -454,6 +477,12 @@ fn render_diff_report_human_unescaped(report: &DiffReport) -> String {
                 out.push_str(&format!("    evidence: {evidence}\n"));
             }
         }
+    }
+    if let Some(opt_outs) = &report.owner_opt_outs {
+        out.push_str(&format!(
+            "  {} left out: the changed code is marked `#[mutants::skip]`\n",
+            opt_outs.withheld
+        ));
     }
     out
 }

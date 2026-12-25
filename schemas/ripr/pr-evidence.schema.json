@@ -132,6 +132,11 @@
           "type": "integer",
           "minimum": 0
         },
+        "withheld_by_owner_opt_out": {
+          "description": "Emitted only when at least one changed finding is left out of the gap counts because its owner, or a scope enclosing it, carries `#[mutants::skip]` (#20502).",
+          "type": "integer",
+          "minimum": 1
+        },
         "severe_gaps": {
           "type": "integer",
           "minimum": 0

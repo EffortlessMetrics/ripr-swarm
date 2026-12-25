@@ -1244,6 +1244,9 @@ fn no_eligible_seam_message(
         NoEligibleChange::OpenOnChange => format!(
             "Next: each changed spot below says what it still needs; write that test by hand (`{check}` shows the detail)"
         ),
+        NoEligibleChange::OwnerOptedOut => format!(
+            "Nothing to do for this change: the changed code is marked `#[mutants::skip]`, so ripr leaves it out, as `{check}` does. To repair it, remove the attribute first"
+        ),
         NoEligibleChange::Other => format!(
             "Next: `ripr pilot --root {root}` explores the whole repository; when this branch has changed code, `{check}` names a gap in it to test by hand"
         ),
