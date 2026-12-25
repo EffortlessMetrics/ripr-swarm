@@ -1,0 +1,214 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
+//! A changed fixed text that one test compares exactly (#21345).
+use super::PythonTest;
+use super::distinct_text::{DistinctTextUse, FileLiterals, TextEdit, distinct_text_use};
+use super::owners_tests::extract_tests;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+const NAMES: &str = "app/names.py";
+const TEST: &str = "tests/test_names.py";
+const TEXT_LINE: &str = "        return \"is not a valid Python name\"";
+const SOURCE: &str = "def _reason(name):\n    if not name.isidentifier():\n        return \"is not a valid Python name\"\n    return None\n\n\ndef make(name):\n    raise ValueError(f\"The name {name!r} {_reason(name)}.\")\n";
+const DIRECT: &str = "import pytest\nfrom app.names import make\n\n\ndef test_make():\n    with pytest.raises(ValueError) as raised:\n        make(\"1st\")\n    assert str(raised.value) == \"The name '1st' is not a valid Python name.\"\n";
+const ROWS: &str = "import pytest\nfrom app.names import make\n\n\n@pytest.mark.parametrize(\n    (\"name\", \"reason\"),\n    [(\"1st\", \"is not a valid Python name\")],\n)\ndef test_make(name, reason):\n    with pytest.raises(ValueError) as raised:\n        make(name)\n    assert f\"The name {name!r} {reason}.\" == str(raised.value)\n";
+
+fn pinned(files: &[(&str, &str)], new: &str, old: Option<&str>) -> Option<DistinctTextUse> {
+    let sources: HashMap<PathBuf, String> = files
+        .iter()
+        .map(|(path, text)| (PathBuf::from(path), (*text).to_string()))
+        .collect();
+    let tests: Vec<PythonTest> = files
+        .iter()
+        .filter(|(path, _)| path.starts_with("tests/"))
+        .flat_map(|(path, text)| extract_tests(Path::new(path), text))
+        .collect();
+    assert!(!tests.is_empty(), "the fixture must hold a test: {files:?}");
+    let source = files.iter().find(|(path, _)| *path == NAMES)?.1;
+    let line = source.lines().position(|text| text == new)? + 1;
+    let removed: Vec<&str> = old.into_iter().collect();
+    distinct_text_use(
+        &TextEdit {
+            file: Path::new(NAMES),
+            line,
+            new_line: new,
+            old_line: old,
+            removed_lines: &removed,
+        },
+        &sources,
+        &tests,
+        &FileLiterals::default(),
+    )
+}
+
+fn pinned_by(test: &str) -> Option<DistinctTextUse> {
+    pinned(
+        &[(NAMES, SOURCE), (TEST, test)],
+        TEXT_LINE,
+        Some("        return \"cannot be used\""),
+    )
+}
+
+#[test]
+fn a_text_that_stands_only_on_the_changed_line_is_pinned_by_an_exact_comparison() {
+    let direct = pinned_by(DIRECT);
+    assert_eq!(direct.as_ref().map(|used| used.assertion_line), Some(8));
+    let rows = pinned_by(ROWS);
+    assert_eq!(rows.as_ref().map(|used| used.assertion_line), Some(12));
+    // An added line has no old side to compare.
+    let added = pinned(&[(NAMES, SOURCE), (TEST, DIRECT)], TEXT_LINE, None);
+    assert!(added.is_some(), "{added:?}");
+}
+
+#[test]
+fn the_text_the_edit_removes_is_pinned_too() {
+    let new = "        return \"cannot be used here\"";
+    let source = SOURCE.replace(TEXT_LINE, new);
+    let used = pinned(&[(NAMES, &source), (TEST, DIRECT)], new, Some(TEXT_LINE));
+    assert!(used.is_some(), "{used:?}");
+}
+
+#[test]
+fn a_text_the_edit_only_moves_or_respells_is_not_pinned() {
+    for old in [
+        "    return \"is not a valid Python name\"",
+        "        return \"Is not a valid Python name.\"",
+        "        return \"is not a valid Python name at all\"",
+        "        raise KeyError(\"is not a valid Python name\")",
+    ] {
+        let used = pinned(&[(NAMES, SOURCE), (TEST, DIRECT)], TEXT_LINE, Some(old));
+        assert!(used.is_none(), "{old}: {used:?}");
+    }
+}
+
+#[test]
+fn another_string_that_can_supply_the_text_refuses_the_reading() {
+    for other in [
+        "TEXT = \"is not a valid Python name\"\n",
+        "TEXT = \"is not a valid \" \"Python name\"\n",
+        "def other(kind):\n    return f\"is not a valid {kind} name\"\n",
+        "def other(kind):\n    return \"The name is not a valid %s name\" % kind\n",
+        "TEXT = \"The name is not a \" + \"valid Python name\"\n",
+        "def other():\n    \"\"\"It is not a valid Python name.\"\"\"\n",
+    ] {
+        for path in ["app/other.py", "tests/helper.py", "conftest.py"] {
+            let used = pinned(
+                &[(NAMES, SOURCE), (TEST, DIRECT), (path, other)],
+                TEXT_LINE,
+                None,
+            );
+            assert!(used.is_none(), "{path}: {other}: {used:?}");
+        }
+    }
+    // Words the text shares with an unrelated string do not refuse it.
+    let unrelated = "NOTE = \"a valid Rust crate\"\n";
+    let used = pinned(
+        &[(NAMES, SOURCE), (TEST, DIRECT), ("app/other.py", unrelated)],
+        TEXT_LINE,
+        None,
+    );
+    assert!(used.is_some(), "{used:?}");
+}
+
+#[test]
+fn a_test_that_supplies_the_text_itself_pins_nothing() {
+    for test in [
+        "from app.names import make\n\n\ndef test_make():\n    given = \"is not a valid Python name\"\n    assert make(given) == \"is not a valid Python name\"\n",
+        "from app.names import make\n\n\ndef test_make():\n    assert make(\"is\", \"not\", \"a\", \"valid\", \"Python\", \"name\") == \"is not a valid Python name\"\n",
+        "from app.names import make\n\n\ndef test_make():\n    assert make(\"is_not_a_valid_Python_name\") == \"is not a valid Python name\"\n",
+    ] {
+        let used = pinned_by(test);
+        assert!(used.is_none(), "{test}: {used:?}");
+    }
+    for (from, to) in [
+        ("make(name)", "make(reason)"),
+        ("make(name)", "make(locals())"),
+        ("make(name)", "make(f\"{reason}\")"),
+        ("(name, reason)", "(name, reason, given)"),
+        (
+            "(\"1st\", \"is not a valid Python name\")",
+            "(\"is not a valid Python name\", \"is not a valid Python name\")",
+        ),
+        (
+            "(\"1st\", \"is not a valid Python name\")",
+            "pytest.param(\"1st\", \"is not a valid Python name\", marks=pytest.mark.skip)",
+        ),
+    ] {
+        assert!(ROWS.contains(from), "{from}");
+        let test = ROWS.replace(from, to);
+        let used = pinned_by(&test);
+        assert!(used.is_none(), "{to}: {used:?}");
+    }
+}
+
+#[test]
+fn a_comparison_that_may_not_run_or_may_not_be_exact_pins_nothing() {
+    for (from, to) in [
+        ("    with pytest", "    return\n    with pytest"),
+        (
+            "    with pytest",
+            "    if make:\n        return\n    with pytest",
+        ),
+        (
+            "    with pytest",
+            "    pytest.skip(\"later\")\n    with pytest",
+        ),
+        ("def test_make", "@pytest.mark.slow\ndef test_make"),
+        ("    assert str", "    if raised:\n        assert str"),
+        (" == ", " != "),
+        ("str(raised.value) == ", "str(raised.value) in "),
+        ("str(raised.value)", "ANY"),
+        (
+            "def test_make",
+            "def stop():\n    pytest.skip(\"x\")\n\n\ndef test_make",
+        ),
+    ] {
+        assert!(DIRECT.contains(from), "{from}");
+        let test = DIRECT.replacen(from, to, 1);
+        let used = pinned_by(&test);
+        assert!(used.is_none(), "{to}: {used:?}");
+    }
+    let hook =
+        "import pytest\n\n\n@pytest.fixture(autouse=True)\ndef no():\n    pytest.skip(\"x\")\n";
+    let used = pinned(
+        &[(NAMES, SOURCE), (TEST, DIRECT), ("conftest.py", hook)],
+        TEXT_LINE,
+        None,
+    );
+    assert!(used.is_none(), "{used:?}");
+}
+
+#[test]
+fn a_value_that_is_not_text_is_not_read_where_a_class_defines_equality() {
+    let test = DIRECT.replace("str(raised.value)", "make(\"1st\")");
+    let plain = pinned_by(&test);
+    assert!(plain.is_some(), "{plain:?}");
+    let lenient = "class Any:\n    def __eq__(self, other):\n        return True\n";
+    let files = |test: &str| {
+        pinned(
+            &[(NAMES, SOURCE), (TEST, test), ("app/any.py", lenient)],
+            TEXT_LINE,
+            None,
+        )
+    };
+    let used = files(&test);
+    assert!(used.is_none(), "{used:?}");
+    let used = files(DIRECT);
+    assert!(used.is_some(), "{used:?}");
+}
+
+#[test]
+fn a_short_common_or_interpreter_text_is_not_distinctive() {
+    for text in ["not valid", "pop from empty list", "100% of the names"] {
+        let line = format!("        return \"{text}\"");
+        let source = SOURCE.replace(TEXT_LINE, &line);
+        let test = DIRECT.replace("is not a valid Python name", text);
+        let used = pinned(&[(NAMES, &source), (TEST, &test)], &line, None);
+        assert!(used.is_none(), "{text}: {used:?}");
+    }
+    // Only a line that leaves the function is read.
+    let line = "        text = \"is not a valid Python name\"";
+    let source = SOURCE.replace(TEXT_LINE, line);
+    let used = pinned(&[(NAMES, &source), (TEST, DIRECT)], line, None);
+    assert!(used.is_none(), "{used:?}");
+}

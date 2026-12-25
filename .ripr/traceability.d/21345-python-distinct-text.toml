@@ -1,0 +1,16 @@
+# RIPR-SPEC-0028: a changed fixed text a test compares exactly (#21345).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/distinct_text_tests.rs::a_text_that_stands_only_on_the_changed_line_is_pinned_by_an_exact_comparison",
+  "crates/ripr/src/analysis/language/python/distinct_text_tests.rs::the_text_the_edit_removes_is_pinned_too",
+  "crates/ripr/src/analysis/language/python/distinct_text_tests.rs::a_text_the_edit_only_moves_or_respells_is_not_pinned",
+  "crates/ripr/src/analysis/language/python/distinct_text_tests.rs::another_string_that_can_supply_the_text_refuses_the_reading",
+  "crates/ripr/src/analysis/language/python/distinct_text_tests.rs::a_test_that_supplies_the_text_itself_pins_nothing",
+  "crates/ripr/src/analysis/language/python/distinct_text_tests.rs::a_comparison_that_may_not_run_or_may_not_be_exact_pins_nothing",
+  "crates/ripr/src/analysis/language/python/distinct_text_tests.rs::a_value_that_is_not_text_is_not_read_where_a_class_defines_equality",
+  "crates/ripr/src/analysis/language/python/distinct_text_tests.rs::a_short_common_or_interpreter_text_is_not_distinctive",
+]
+fixtures = [
+  "fixtures/python_distinct_text_compared_exactly",
+]

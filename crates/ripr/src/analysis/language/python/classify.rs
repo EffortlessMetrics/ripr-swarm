@@ -35,7 +35,9 @@ use super::handler_entry;
 use super::imported_call_operator::imported_call_credits;
 use super::loop_entry;
 use super::message_pin;
-use super::module_value::{ModuleConstantEvidence, ModuleEdit, module_constant_evidence};
+use super::module_value::{
+    ModuleConstantEvidence, ModuleEdit, ModuleValueCredit, module_constant_evidence,
+};
 use super::no_behavior::{
     BracketLine, bare_string_statement_text, changed_default_overridden_params,
     format_param_name_list, is_annotation_only_def_change, is_annotation_only_var_change,
@@ -217,6 +219,9 @@ pub(super) struct PythonNoBehaviorContext<'a> {
     /// The changed line is a deleted decorator of the function owner it is
     /// classified for (`deleted_lines::decorated_owner`, #18097).
     pub(super) removed_decorator: bool,
+    /// The test comparison that holds only while the changed `return` or
+    /// `raise` line supplies its fixed text (`distinct_text.rs`, #21345).
+    pub(super) distinct_text: Option<&'a super::distinct_text::DistinctTextUse>,
 }
 
 /// An old declaration line (`def`, `async def`, `class` or a decorator) in
@@ -866,7 +871,7 @@ fn classify_change_for_owner_inner<'a>(
     // assertion is the credited oracle.
     let mut imported_call = false;
     let mut module_constant = ModuleConstantEvidence::default();
-    let module_value = if owner.is_module_owner() && no_behavior.sole_line_replacement {
+    let mut module_value = if owner.is_module_owner() && no_behavior.sole_line_replacement {
         module_constant = owner_source
             .map(|source| {
                 module_constant_evidence(
@@ -923,6 +928,28 @@ fn classify_change_for_owner_inner<'a>(
     } else {
         Vec::new()
     };
+    let mut distinct_text = false;
+    if module_value.is_empty()
+        && let Some(used) = no_behavior.distinct_text
+        // The text says where the value came from. A related test of the same
+        // file says that these tests reach the owner at all.
+        && related_candidates
+            .iter()
+            .any(|candidate| candidate.test.file == used.test_file)
+        && let Some((test, assertion)) = all_tests
+            .iter()
+            .find_map(|test| Some((test, used.assertion(test)?)))
+    {
+        distinct_text = true;
+        module_value.push(ModuleValueCredit {
+            test,
+            assertion,
+            constant: owner.name.clone(),
+            old: used.old.clone(),
+            new: used.new.clone(),
+            reader: None,
+        });
+    }
     let bool_credit = if no_behavior.sole_line_replacement {
         owner_source.and_then(|source| {
             let module_owner = owners
@@ -1512,7 +1539,7 @@ fn classify_change_for_owner_inner<'a>(
     .filter(|limit| {
         module_value.is_empty()
             || (limit.evidence != LAMBDA_LIMIT_EVIDENCE
-                && !(imported_call && limit.evidence == IMPORTED_NAME_LIMIT_EVIDENCE)
+                && !((imported_call || distinct_text) && limit.evidence == IMPORTED_NAME_LIMIT_EVIDENCE)
                 && !owner.decorators.iter().any(|decorator| {
                     limit.evidence == format!("static_limit decorator_indirection: `{decorator}`")
                 }))
@@ -1527,7 +1554,9 @@ fn classify_change_for_owner_inner<'a>(
                 missing: "Static limit `missing_import_graph`: the module string changed, but the preview adapter cannot resolve a reached reader and a deciding assertion under its binding, activation and value limits. The consumer path is unknown.".to_string(),
             })
     })
-    .or_else(&fallback_limits);
+    // Every one of these limits says how the test reaches the line is not
+    // known; a text only that line supplies answers it.
+    .or_else(|| (!distinct_text).then(&fallback_limits).flatten());
     // #15490: a plain `@property` getter that membership-tests `self.<attr>`
     // is an indirection only until the membership rule names an altered
     // member no constructed instance carries; that gap is the finding.
@@ -4127,19 +4156,27 @@ fn classify_change_for_owner_inner<'a>(
             } else {
                 "fails"
             };
-            evidence.push(format!(
-                "{prefix}: `{}` {} -> {}{} {outcome} `{}` ({})",
-                credit.constant,
-                credit.old,
-                credit.new,
-                credit
-                    .reader
-                    .as_ref()
-                    .map(|reader| format!(" through `{reader}`"))
-                    .unwrap_or_default(),
-                credit.assertion.text,
-                test.name
-            ));
+            evidence.push(if distinct_text {
+                format!(
+                    "distinct_text: the project writes the compared text only on this line; \
+                     `{}` holds only while the line supplies it ({})",
+                    credit.assertion.text, test.name
+                )
+            } else {
+                format!(
+                    "{prefix}: `{}` {} -> {}{} {outcome} `{}` ({})",
+                    credit.constant,
+                    credit.old,
+                    credit.new,
+                    credit
+                        .reader
+                        .as_ref()
+                        .map(|reader| format!(" through `{reader}`"))
+                        .unwrap_or_default(),
+                    credit.assertion.text,
+                    test.name
+                )
+            });
         }
         if let Some(reading) = module_constant
             .weak_reads

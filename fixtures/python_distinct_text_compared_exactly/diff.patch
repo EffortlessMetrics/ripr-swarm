@@ -1,0 +1,12 @@
+diff --git a/app/names.py b/app/names.py
+--- a/app/names.py
++++ b/app/names.py
+@@ -4,7 +4,7 @@ class BadNameError(ValueError):
+ 
+ def _reason(name):
+     if not name.isidentifier():
+-        return "cannot be used here"
++        return "is not a valid Python name"
+     if name == "class":
+         return "is a reserved Python word"
+     return None

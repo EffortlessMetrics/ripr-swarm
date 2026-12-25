@@ -327,6 +327,7 @@ mod derived_expectation;
 mod doctest_eval;
 mod doctest_tests;
 pub(crate) use doctest_tests::PythonDoctestInputs;
+mod distinct_text;
 mod dunder_truthiness;
 mod guard_activation;
 mod guard_atoms;
@@ -2568,6 +2569,13 @@ impl PythonAdapter {
                 .iter()
                 .filter(|changed| matches!(route(&changed.path), Some(LanguageId::Python)))
                 .count();
+        // Every line the diff removes, for a changed fixed text (#21345).
+        let removed_texts: Vec<&str> = changed_files
+            .iter()
+            .flat_map(|changed| &changed.removed_lines)
+            .map(|removed| removed.text.as_str())
+            .collect();
+        let file_literals = distinct_text::FileLiterals::default();
         for changed in python_changed_files {
             if absent_changed_paths.contains(&normalized_path(&changed.path)) {
                 any_non_evidence_file = true;
@@ -2802,7 +2810,20 @@ impl PythonAdapter {
                         .is_some_and(|(def_line, header_end)| {
                             (def_line..=header_end).contains(&added.line)
                         });
+                let distinct_text = distinct_text::distinct_text_use(
+                    &distinct_text::TextEdit {
+                        file: &changed.path,
+                        line: added.line,
+                        new_line: &added.text,
+                        old_line: old_line_text,
+                        removed_lines: &removed_texts,
+                    },
+                    &workspace_read.sources,
+                    &all_tests,
+                    &file_literals,
+                );
                 let no_behavior = PythonNoBehaviorContext {
+                    distinct_text: distinct_text.as_ref(),
                     new_line_in_docstring: line_is_in_ranges(added.line, new_docstring_ranges),
                     new_line_in_multiline_string: string_line_ranges
                         .as_deref()
@@ -3138,6 +3159,8 @@ mod assertion_selection_tests;
 mod bool_oracle_tests;
 #[cfg(test)]
 mod derived_expectation_tests;
+#[cfg(test)]
+mod distinct_text_tests;
 #[cfg(test)]
 mod known_equality_helpers_tests;
 

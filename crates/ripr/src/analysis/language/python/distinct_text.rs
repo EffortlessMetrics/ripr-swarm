@@ -1,0 +1,883 @@
+//! A changed fixed text that one test compares exactly (#21345).
+//!
+//! `return "is a Python keyword"` can lie several calls below the function a
+//! test uses, too far for the call reading. The text itself shows where the
+//! value came from: when it stands on the changed line and nowhere else a
+//! value could be built from, a passing `==` whose expected side holds the
+//! text ran that line, and fails once the text is gone. No call is evaluated.
+//!
+//! The reading holds only for a changed `return` or `raise` line, and only
+//! while every other source of the text is ruled out:
+//!
+//! * the text is one run of at least three words, without `{`, `}` or `%`,
+//!   and is not a message the interpreter raises itself;
+//! * no other string of the workspace holds it, or holds a run of two or
+//!   more of its words that a template could complete. Test functions are
+//!   left out of that search, since no other test reads their locals;
+//! * inside the crediting test the text stands only on the expected side of
+//!   the comparison, or in the literal `parametrize` cells of one argument
+//!   that the body names only there;
+//! * the comparison is a plain statement of the test body with no `return`,
+//!   `raise` or skip before it, in a test with no other decorators.
+
+use super::expr_full_name;
+use super::source_facts::parse_module_result;
+use super::{PythonAssertion, PythonTest};
+use rustpython_parser::ast::{self, CmpOp, Constant, Expr, Mod, Ranged, Stmt};
+use rustpython_parser::{Mode, StringKind, Tok, lexer::lex};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+/// Fewer words than this can stand in a program for many reasons.
+const MIN_WORDS: usize = 3;
+
+/// Runs of words CPython's own errors use. A test can see such a text without
+/// the project's line.
+const INTERPRETER_TEXTS: [&str; 28] = [
+    "Expecting value",
+    "Expecting property name",
+    "Extra data",
+    "Invalid control character",
+    "index out of range",
+    "from an empty",
+    "from empty",
+    "not in list",
+    "does not match",
+    "not supported between",
+    "object is not",
+    "object has no",
+    "has no attribute",
+    "unexpected keyword argument",
+    "positional argument",
+    "takes no arguments",
+    "invalid literal for",
+    "could not convert",
+    "division by zero",
+    "values to unpack",
+    "is not defined",
+    "changed size during",
+    "changed during iteration",
+    "No such file",
+    "No module named",
+    "must be str",
+    "must be real number",
+    "out of range",
+];
+
+/// Names that stop a test at run time.
+const STOPPING_NAMES: [&str; 6] = [
+    "skip",
+    "skipTest",
+    "SkipTest",
+    "xfail",
+    "importorskip",
+    "exit",
+];
+
+/// Names that hand a test its own arguments, or compare equal to anything.
+const REFUSED_TEST_NAMES: [&str; 8] = [
+    "locals", "vars", "eval", "exec", "request", "inspect", "fail", "ANY",
+];
+
+/// One string token of a file.
+struct Literal {
+    range: Range<usize>,
+    line: usize,
+    /// The value between the quotes; an f-string keeps its `{...}` fields.
+    value: String,
+    /// The value of the whole run of adjacent strings this one belongs to,
+    /// and where that run starts.
+    joined: Rc<str>,
+    run_start: usize,
+    formatted: bool,
+    /// The whole statement is this string: a docstring, never a value a
+    /// template completes.
+    docstring: bool,
+    /// The statement that holds the string starts with `return` or `raise`.
+    leaves_function: bool,
+}
+
+/// What the reading needs of one file.
+struct FileText {
+    literals: Vec<Literal>,
+    /// Where the file names a runtime skip.
+    stops: Vec<usize>,
+}
+
+/// The strings of each file read once per run.
+#[derive(Default)]
+pub(super) struct FileLiterals {
+    by_file: RefCell<HashMap<PathBuf, Option<Rc<FileText>>>>,
+}
+
+impl Literal {
+    fn holds(&self, text: &str) -> bool {
+        self.joined.contains(text)
+    }
+
+    /// Whether a fixed part of two or more words is a piece of `text`, so a
+    /// template or a concatenation could build the text from it.
+    fn completes(&self, text: &str) -> bool {
+        !self.docstring
+            && template_runs(&self.value)
+                .iter()
+                .any(|run| run_builds(run, text))
+    }
+}
+
+impl FileLiterals {
+    fn of(&self, file: &Path, source: &str) -> Option<Rc<FileText>> {
+        if let Some(known) = self.by_file.borrow().get(file) {
+            return known.clone();
+        }
+        let read = literals(source).map(Rc::new);
+        self.by_file
+            .borrow_mut()
+            .insert(file.to_path_buf(), read.clone());
+        read
+    }
+}
+
+/// The edit whose text is read.
+pub(super) struct TextEdit<'a> {
+    pub(super) file: &'a Path,
+    pub(super) line: usize,
+    pub(super) new_line: &'a str,
+    pub(super) old_line: Option<&'a str>,
+    /// Every line the whole diff removes.
+    pub(super) removed_lines: &'a [&'a str],
+}
+
+/// The comparison that pins the changed text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct DistinctTextUse {
+    pub(super) test_file: PathBuf,
+    pub(super) test_line: usize,
+    pub(super) assertion_line: usize,
+    pub(super) old: String,
+    pub(super) new: String,
+}
+
+impl DistinctTextUse {
+    /// The assertion of `test` this use names.
+    pub(super) fn assertion<'t>(&self, test: &'t PythonTest) -> Option<&'t PythonAssertion> {
+        if test.file != self.test_file || test.line != self.test_line {
+            return None;
+        }
+        let mut found = test
+            .assertions
+            .iter()
+            .filter(|assertion| assertion.line == self.assertion_line);
+        let first = found.next()?;
+        found.next().is_none().then_some(first)
+    }
+}
+
+/// The test comparison that notices the changed text, or None when any other
+/// source of the text cannot be ruled out.
+pub(super) fn distinct_text_use(
+    edit: &TextEdit<'_>,
+    sources: &HashMap<PathBuf, String>,
+    tests: &[PythonTest],
+    memo: &FileLiterals,
+) -> Option<DistinctTextUse> {
+    let source = sources.get(edit.file)?;
+    // Most changed lines hold no quote or do not leave their function.
+    if !edit.new_line.contains(['"', '\'']) {
+        return None;
+    }
+    let own = memo.of(edit.file, source)?;
+    // The changed string, when the line holds exactly one distinctive text.
+    let mut on_line = own
+        .literals
+        .iter()
+        .filter(|literal| literal.line == edit.line && literal.leaves_function)
+        .filter(|literal| !literal.value.contains('\n'))
+        .filter_map(|literal| Some((literal, distinct_run(literal)?)));
+    let changed = on_line.next();
+    if on_line.next().is_some() {
+        return None;
+    }
+    let leaves = own
+        .literals
+        .iter()
+        .any(|literal| literal.line == edit.line && literal.leaves_function);
+    if !leaves {
+        return None;
+    }
+    let new_text = changed.as_ref().map(|(_, text)| text.clone());
+    let old_text = edit.old_line.and_then(|old| {
+        let mut found = line_literals(old)
+            .iter()
+            .filter_map(distinct_run)
+            .collect::<Vec<_>>();
+        (found.len() == 1).then(|| found.pop()).flatten()
+    });
+    let new_after = new_text.filter(|text| {
+        // The old side must not hold the text in any form.
+        let plain = letters(text);
+        !edit
+            .removed_lines
+            .iter()
+            .any(|removed| removed.contains(text.as_str()) || letters(removed).contains(&plain))
+    });
+    let old_before = old_text.filter(|text| {
+        !letters(edit.new_line).contains(&letters(text))
+            && edit
+                .removed_lines
+                .iter()
+                .filter(|removed| removed.contains(text.as_str()))
+                .count()
+                == 1
+    });
+    [(new_after, true), (old_before, false)]
+        .into_iter()
+        .filter_map(|(text, is_new)| Some((text?, is_new)))
+        .find_map(|(text, is_new)| {
+            let used = pinned_in(&text, sources, tests, memo)?;
+            let own_literal = changed
+                .as_ref()
+                .filter(|_| is_new)
+                .map(|(literal, _)| literal.run_start);
+            stands_alone(&text, edit.file, own_literal, sources, tests, memo).then(|| {
+                let shown = |line: Option<&str>| line.unwrap_or("(absent)").trim().to_string();
+                DistinctTextUse {
+                    old: shown(edit.old_line),
+                    new: shown(Some(edit.new_line)),
+                    ..used
+                }
+            })
+        })
+}
+
+/// The longest run of a literal outside its template fields, when it is
+/// distinctive enough to identify the line.
+fn distinct_run(literal: &Literal) -> Option<String> {
+    if literal.value.contains(['%', '\\']) {
+        return None;
+    }
+    let run = template_runs(&literal.value)
+        .into_iter()
+        .max_by_key(|run| run.split_whitespace().count())?;
+    (run.split_whitespace().count() >= MIN_WORDS
+        && !INTERPRETER_TEXTS.iter().any(|known| run.contains(known)))
+    .then(|| run.to_string())
+}
+
+/// The fixed parts of a text that may be a template: between `{...}` fields
+/// and `%` conversions.
+fn template_runs(value: &str) -> Vec<&str> {
+    let mut runs = Vec::new();
+    for (index, part) in value.split('%').enumerate() {
+        // `%-5.2f` and `%(name)s` end at the conversion letter.
+        let part = if index == 0 {
+            part
+        } else {
+            let after_key = part
+                .strip_prefix('(')
+                .and_then(|rest| rest.split_once(')'))
+                .map_or(part, |(_, rest)| rest);
+            after_key
+                .find(|character: char| character.is_ascii_alphabetic())
+                .and_then(|letter| after_key.get(letter + 1..))
+                .unwrap_or_default()
+        };
+        runs.extend(part.split(['{', '}']).map(str::trim));
+    }
+    runs.retain(|run| !run.is_empty());
+    runs
+}
+
+/// Whether two or more words of `run` are a part of `text` that another
+/// string could complete: the run lies in the text, ends with the text's
+/// start or starts with its end.
+fn run_builds(run: &str, text: &str) -> bool {
+    let words: Vec<&str> = run.split_whitespace().collect();
+    if words.len() < 2 {
+        return false;
+    }
+    if text.contains(run) {
+        return true;
+    }
+    let of_text: Vec<&str> = text.split_whitespace().collect();
+    (2..=words.len().min(of_text.len())).any(|count| {
+        words.ends_with(of_text.get(..count).unwrap_or_default())
+            || words.starts_with(of_text.get(of_text.len() - count..).unwrap_or_default())
+    })
+}
+
+fn letters(text: &str) -> String {
+    text.chars()
+        .filter(|character| character.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// The string tokens of a file, or None when it does not lex.
+fn literals(source: &str) -> Option<FileText> {
+    let mut found: Vec<Literal> = Vec::new();
+    let mut stops = Vec::new();
+    let mut line = 1;
+    let mut counted = 0;
+    let mut depth = 0_usize;
+    let mut starts_statement = true;
+    let mut leaves_function = false;
+    // Strings that so far are the whole statement.
+    let mut whole_statement: Vec<usize> = Vec::new();
+    let mut run: Option<usize> = None;
+    for token in lex(source, Mode::Module) {
+        let (token, range) = token.ok()?;
+        if !matches!(token, Tok::String { .. }) {
+            join_run(&mut found, &mut run);
+        }
+        match &token {
+            Tok::Newline => {
+                for index in whole_statement.drain(..) {
+                    found[index].docstring = true;
+                }
+                starts_statement = true;
+                continue;
+            }
+            Tok::Indent | Tok::Dedent | Tok::EndOfFile => {
+                starts_statement = true;
+                whole_statement.clear();
+                continue;
+            }
+            Tok::Semi => {
+                starts_statement = true;
+                whole_statement.clear();
+                continue;
+            }
+            Tok::Lpar | Tok::Lsqb | Tok::Lbrace => depth += 1,
+            Tok::Rpar | Tok::Rsqb | Tok::Rbrace => depth = depth.saturating_sub(1),
+            Tok::Name { name } if STOPPING_NAMES.contains(&name.as_str()) => {
+                stops.push(usize::from(range.start()));
+            }
+            _ => {}
+        }
+        if starts_statement {
+            leaves_function = matches!(token, Tok::Return | Tok::Raise);
+        }
+        if let Tok::String { value, kind, .. } = &token {
+            let start = usize::from(range.start());
+            line += source.get(counted..start)?.matches('\n').count();
+            counted = start;
+            if starts_statement || !whole_statement.is_empty() {
+                whole_statement.push(found.len());
+            }
+            let first = *run.get_or_insert(found.len());
+            let run_start = found.get(first).map_or(start, |head| head.range.start);
+            found.push(Literal {
+                range: start..usize::from(range.end()),
+                line,
+                value: value.clone(),
+                joined: Rc::from(value.as_str()),
+                run_start,
+                formatted: matches!(kind, StringKind::FString | StringKind::RawFString),
+                docstring: false,
+                leaves_function,
+            });
+        } else {
+            whole_statement.clear();
+        }
+        // `if x: return "..."` starts a statement after its header's colon.
+        starts_statement = depth == 0 && matches!(token, Tok::Colon);
+    }
+    join_run(&mut found, &mut run);
+    Some(FileText {
+        literals: found,
+        stops,
+    })
+}
+
+/// Gives each string of the run that starts at `run` the text of the whole
+/// run, and ends the run.
+fn join_run(found: &mut [Literal], run: &mut Option<usize>) {
+    let Some(members) = run.take().and_then(|first| found.get_mut(first..)) else {
+        return;
+    };
+    if members.len() < 2 {
+        return;
+    }
+    let joined: Rc<str> = members
+        .iter()
+        .map(|member| member.value.as_str())
+        .collect::<String>()
+        .into();
+    for member in members {
+        member.joined = Rc::clone(&joined);
+    }
+}
+
+/// The string tokens of one line, which may open or close a bracket.
+fn line_literals(line: &str) -> Vec<Literal> {
+    lex(line.trim(), Mode::Module)
+        .map_while(Result::ok)
+        .filter_map(|(token, range)| match token {
+            Tok::String { value, kind, .. } => Some(Literal {
+                range: usize::from(range.start())..usize::from(range.end()),
+                line: 1,
+                joined: Rc::from(value.as_str()),
+                run_start: usize::from(range.start()),
+                value,
+                formatted: matches!(kind, StringKind::FString | StringKind::RawFString),
+                docstring: false,
+                leaves_function: false,
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether no string of the workspace but the changed one can supply `text`.
+fn stands_alone(
+    text: &str,
+    changed_file: &Path,
+    changed_start: Option<usize>,
+    sources: &HashMap<PathBuf, String>,
+    tests: &[PythonTest],
+    memo: &FileLiterals,
+) -> bool {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let pairs: Vec<String> = words.windows(2).map(|pair| pair.join(" ")).collect();
+    sources.iter().all(|(file, source)| {
+        // A file that writes no two words of the text side by side holds
+        // neither the text nor a run a template could complete.
+        if !pairs.iter().any(|pair| source.contains(pair.as_str())) {
+            return true;
+        }
+        let Some(read) = memo.of(file, source) else {
+            return false;
+        };
+        let mut test_spans: Option<Vec<Range<usize>>> = None;
+        read.literals.iter().all(|literal| {
+            if file == changed_file && changed_start == Some(literal.run_start) {
+                return true;
+            }
+            if !literal.holds(text) && !literal.completes(text) {
+                return true;
+            }
+            // No other test reads a test's own strings; the crediting test is
+            // read on its own.
+            test_spans
+                .get_or_insert_with(|| test_function_spans(file, source, tests))
+                .iter()
+                .any(|span| span.contains(&literal.range.start))
+        })
+    })
+}
+
+/// The spans of the collected test functions of one file, decorators included.
+fn test_function_spans(file: &Path, source: &str, tests: &[PythonTest]) -> Vec<Range<usize>> {
+    let Ok(Mod::Module(module)) = parse_module_result(file, source) else {
+        return Vec::new();
+    };
+    functions(&module.body)
+        .filter(|function| {
+            tests
+                .iter()
+                .any(|test| test.file == file && test.name == function.name)
+        })
+        .map(|function| function.span())
+        .collect()
+}
+
+/// A module-level function or a method of a module-level class.
+struct Function<'a> {
+    name: &'a str,
+    arguments: &'a ast::Arguments,
+    body: &'a [Stmt],
+    decorators: &'a [Expr],
+    class_decorators: &'a [Expr],
+    range: Range<usize>,
+}
+
+impl Function<'_> {
+    fn span(&self) -> Range<usize> {
+        let start = self
+            .decorators
+            .first()
+            .map_or(self.range.start, |first| usize::from(first.start()));
+        start.min(self.range.start)..self.range.end
+    }
+}
+
+fn functions(body: &[Stmt]) -> impl Iterator<Item = Function<'_>> {
+    fn of<'a>(statement: &'a Stmt, class_decorators: &'a [Expr]) -> Option<Function<'a>> {
+        let range = usize::from(statement.start())..usize::from(statement.end());
+        match statement {
+            Stmt::FunctionDef(function) => Some(Function {
+                name: function.name.as_str(),
+                arguments: &function.args,
+                body: &function.body,
+                decorators: &function.decorator_list,
+                class_decorators,
+                range,
+            }),
+            Stmt::AsyncFunctionDef(function) => Some(Function {
+                name: function.name.as_str(),
+                arguments: &function.args,
+                body: &function.body,
+                decorators: &function.decorator_list,
+                class_decorators,
+                range,
+            }),
+            _ => None,
+        }
+    }
+    body.iter().flat_map(|statement| {
+        let methods: Vec<Function<'_>> = match statement {
+            Stmt::ClassDef(class) => class
+                .body
+                .iter()
+                .filter_map(|member| of(member, &class.decorator_list))
+                .collect(),
+            other => of(other, &[]).into_iter().collect(),
+        };
+        methods
+    })
+}
+
+/// The first test that compares a value it did not write with `text`.
+fn pinned_in(
+    text: &str,
+    sources: &HashMap<PathBuf, String>,
+    tests: &[PythonTest],
+    memo: &FileLiterals,
+) -> Option<DistinctTextUse> {
+    tests.iter().find_map(|test| {
+        if !test.activation_controls.is_empty() || test.collected_from.is_some() {
+            return None;
+        }
+        let source = sources.get(&test.file)?;
+        if !source.contains(text) || source.contains("pytestmark") {
+            return None;
+        }
+        let Ok(Mod::Module(module)) = parse_module_result(&test.file, source) else {
+            return None;
+        };
+        let mut named = functions(&module.body).filter(|function| {
+            function.name == test.name
+                && (line_of(source, function.span().start)..=line_of(source, function.range.end))
+                    .contains(&test.line)
+        });
+        let function = named.next()?;
+        if named.next().is_some() {
+            return None;
+        }
+        let read = memo.of(&test.file, source)?;
+        if !runs_to_the_end(&test.file, source, &function, &read, sources, tests, memo) {
+            return None;
+        }
+        // `str(...)` cannot answer `==` for itself; another value can when
+        // some class of the workspace defines the comparison.
+        let text_only = sources
+            .iter()
+            .any(|(_, source)| source.contains("def __eq__"));
+        let assertion_line = pinning_assertion(text, source, &function, &read.literals, text_only)?;
+        test.assertions
+            .iter()
+            .any(|assertion| assertion.line == assertion_line)
+            .then(|| DistinctTextUse {
+                test_file: test.file.clone(),
+                test_line: test.line,
+                assertion_line,
+                old: String::new(),
+                new: String::new(),
+            })
+    })
+}
+
+/// Whether no skip a fixture, hook or helper calls can end the test early:
+/// neither its own file, outside the other tests, nor a `conftest.py` names
+/// one.
+fn runs_to_the_end(
+    file: &Path,
+    source: &str,
+    function: &Function<'_>,
+    read: &FileText,
+    sources: &HashMap<PathBuf, String>,
+    tests: &[PythonTest],
+    memo: &FileLiterals,
+) -> bool {
+    let own = function.span();
+    let spans = if read.stops.is_empty() {
+        Vec::new()
+    } else {
+        test_function_spans(file, source, tests)
+    };
+    read.stops
+        .iter()
+        .all(|stop| !own.contains(stop) && spans.iter().any(|span| span.contains(stop)))
+        && sources.iter().all(|(other, source)| {
+            other.file_name().is_none_or(|name| name != "conftest.py")
+                || memo
+                    .of(other, source)
+                    .is_some_and(|read| read.stops.is_empty())
+        })
+}
+
+fn line_of(source: &str, offset: usize) -> usize {
+    source
+        .get(..offset)
+        .map_or(0, |before| before.matches('\n').count() + 1)
+}
+
+/// The line of the comparison in `function` that holds only while the
+/// project supplies `text`.
+fn pinning_assertion(
+    text: &str,
+    source: &str,
+    function: &Function<'_>,
+    literals: &[Literal],
+    text_only: bool,
+) -> Option<usize> {
+    if !function.class_decorators.is_empty() {
+        return None;
+    }
+    let argument = text_argument(text, function)?;
+    let span = function.span();
+    let held: Vec<&Literal> = literals
+        .iter()
+        .filter(|literal| {
+            span.contains(&literal.range.start) && (literal.holds(text) || literal.completes(text))
+        })
+        .collect();
+    let body_start = usize::from(function.body.first()?.start());
+    if held
+        .iter()
+        .filter(|literal| literal.range.start < body_start)
+        .count()
+        != argument.as_ref().map_or(0, |argument| argument.cells)
+    {
+        return None;
+    }
+    let name = argument.as_ref().map(|argument| argument.name.as_str());
+    let mut expected: Vec<Range<usize>> = Vec::new();
+    let mut lines = Vec::new();
+    for statement in function.body {
+        let Stmt::Assert(assertion) = statement else {
+            continue;
+        };
+        let Expr::Compare(compare) = assertion.test.as_ref() else {
+            continue;
+        };
+        let ([CmpOp::Eq], [right]) = (compare.ops.as_slice(), compare.comparators.as_slice())
+        else {
+            continue;
+        };
+        let left = compare.left.as_ref();
+        let (side, read) = match (holds_text(left, text, name), holds_text(right, text, name)) {
+            (true, false) => (left, right),
+            (false, true) => (right, left),
+            _ => continue,
+        };
+        if text_only
+            && !matches!(read, Expr::Call(call)
+                if matches!(call.func.as_ref(), Expr::Name(name) if name.id.as_str() == "str"))
+        {
+            continue;
+        }
+        expected.push(usize::from(side.start())..usize::from(side.end()));
+        lines.push(usize::from(statement.start()));
+    }
+    let first = *lines.first()?;
+    let in_expected = |offset: usize| expected.iter().any(|side| side.contains(&offset));
+    if held
+        .iter()
+        .any(|literal| literal.range.start >= body_start && !in_expected(literal.range.start))
+    {
+        return None;
+    }
+    // The test's other strings, put together, must not spell the text either.
+    let supplied: String = literals
+        .iter()
+        .filter(|literal| {
+            span.contains(&literal.range.start)
+                && !literal.docstring
+                && !in_expected(literal.range.start)
+                && (literal.range.start >= body_start || !literal.holds(text))
+        })
+        .map(|literal| letters(&literal.value))
+        .collect();
+    if supplied.contains(&letters(text)) {
+        return None;
+    }
+    if let Some(name) = name
+        && literals.iter().any(|literal| {
+            literal.formatted
+                && (body_start..span.end).contains(&literal.range.start)
+                && literal.value.contains(name)
+                && !in_expected(literal.range.start)
+        })
+    {
+        return None;
+    }
+    for token in lex(source, Mode::Module) {
+        let (token, range) = token.ok()?;
+        let offset = usize::from(range.start());
+        if offset < body_start {
+            continue;
+        }
+        if offset >= span.end {
+            break;
+        }
+        match token {
+            Tok::Return | Tok::Raise | Tok::Yield if offset < first => return None,
+            Tok::Name { name: read }
+                if REFUSED_TEST_NAMES.contains(&read.as_str())
+                    || (name == Some(read.as_str()) && !in_expected(offset)) =>
+            {
+                return None;
+            }
+            _ => {}
+        }
+    }
+    Some(line_of(source, first))
+}
+
+struct TextArgument {
+    name: String,
+    /// How many of its cells hold the text.
+    cells: usize,
+}
+
+/// The `parametrize` argument whose cells hold the text: `Some(None)` when no
+/// decorator holds it, None when the decorators are not read.
+#[allow(
+    clippy::option_option,
+    reason = "an unreadable decorator differs from an unused one"
+)]
+fn text_argument(text: &str, function: &Function<'_>) -> Option<Option<TextArgument>> {
+    let mut found: Option<TextArgument> = None;
+    for decorator in function.decorators {
+        let Expr::Call(call) = decorator else {
+            return None;
+        };
+        if expr_full_name(call.func.as_ref()).as_deref() != Some("pytest.mark.parametrize")
+            || call.keywords.iter().any(|keyword| {
+                keyword
+                    .arg
+                    .as_ref()
+                    .is_none_or(|name| name.as_str() != "ids")
+            })
+        {
+            return None;
+        }
+        let [names, rows] = call.args.as_slice() else {
+            return None;
+        };
+        let names = argument_names(names)?;
+        let rows = elements(rows)?;
+        if rows.is_empty() {
+            return None;
+        }
+        for row in rows {
+            let cells: Vec<&Expr> = if names.len() == 1 {
+                vec![row]
+            } else {
+                elements(row)?.iter().collect()
+            };
+            if cells.len() != names.len() {
+                return None;
+            }
+            for (name, cell) in names.iter().zip(cells) {
+                if !holds_text(cell, text, None) {
+                    continue;
+                }
+                match &mut found {
+                    Some(argument) if argument.name == *name => argument.cells += 1,
+                    Some(_) => return None,
+                    None => {
+                        found = Some(TextArgument {
+                            name: name.clone(),
+                            cells: 1,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    if found.is_some() {
+        // A fixture can ask for the argument by its name.
+        let parameters = function.arguments;
+        let supplied: Vec<String> = function
+            .decorators
+            .iter()
+            .filter_map(|decorator| match decorator {
+                Expr::Call(call) => argument_names(call.args.first()?),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        if !parameters.posonlyargs.is_empty()
+            || !parameters.kwonlyargs.is_empty()
+            || parameters.vararg.is_some()
+            || parameters.kwarg.is_some()
+            || parameters.args.iter().any(|parameter| {
+                let name = parameter.def.arg.as_str();
+                name != "self" && !supplied.iter().any(|known| known == name)
+            })
+        {
+            return None;
+        }
+    }
+    Some(found)
+}
+
+fn argument_names(names: &Expr) -> Option<Vec<String>> {
+    if let Some(text) = constant_text(names) {
+        let names: Vec<String> = text
+            .split(',')
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_string)
+            .collect();
+        return (!names.is_empty()).then_some(names);
+    }
+    elements(names)?
+        .iter()
+        .map(|name| constant_text(name).map(str::to_string))
+        .collect()
+}
+
+fn elements(expr: &Expr) -> Option<&[Expr]> {
+    match expr {
+        Expr::Tuple(tuple) => Some(&tuple.elts),
+        Expr::List(list) => Some(&list.elts),
+        _ => None,
+    }
+}
+
+fn constant_text(expr: &Expr) -> Option<&str> {
+    match expr {
+        Expr::Constant(constant) => match &constant.value {
+            Constant::Str(value) => Some(value),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Whether a display spells `text`, or shows the argument `name`, where an
+/// exact comparison needs it.
+fn holds_text(expr: &Expr, text: &str, name: Option<&str>) -> bool {
+    match expr {
+        Expr::Constant(_) => constant_text(expr).is_some_and(|value| value.contains(text)),
+        Expr::Name(read) => name == Some(read.id.as_str()),
+        Expr::JoinedStr(joined) => joined.values.iter().any(|part| match part {
+            Expr::FormattedValue(field) => {
+                field.format_spec.is_none()
+                    && matches!(field.value.as_ref(), Expr::Name(read) if name == Some(read.id.as_str()))
+            }
+            other => constant_text(other).is_some_and(|value| value.contains(text)),
+        }),
+        Expr::Tuple(tuple) => tuple.elts.iter().any(|part| holds_text(part, text, name)),
+        Expr::List(list) => list.elts.iter().any(|part| holds_text(part, text, name)),
+        Expr::Dict(dict) => dict.values.iter().any(|part| holds_text(part, text, name)),
+        _ => false,
+    }
+}
