@@ -463,6 +463,7 @@ fn classify_with_owner(
                     {
                         return None;
                     }
+                    let syntax = candidate_index.owner_pin_syntax();
                     evaluate_const_flow(
                         change,
                         &const_readers,
@@ -475,6 +476,27 @@ fn classify_with_owner(
                             )
                         },
                         assoc_type.as_deref(),
+                        &|test| {
+                            test.assertions.iter().all(|oracle| {
+                                !const_readers.iter().any(|reader| {
+                                    super::classify::mentions_call(&oracle.text, &reader.name)
+                                }) || binding_return_assertion_runs(syntax, test, oracle, index)
+                            })
+                        },
+                        &|test| {
+                            probe.changed_const_name().is_some_and(|name| {
+                                super::classify::const_items_are_plain(
+                                    &facts.source,
+                                    name,
+                                    &const_readers,
+                                )
+                            }) && super::classify::test_calls_the_readers(
+                                test,
+                                &const_readers,
+                                index,
+                                syntax,
+                            )
+                        },
                     )
                 });
         }
