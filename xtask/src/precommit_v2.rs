@@ -1455,17 +1455,24 @@ const RIPR_CONTRACT_TESTS_REMEDY: &str = "Rerun: cargo test -p ripr --locked --n
 /// Environment switches that turn the two tests into writers: the first
 /// rewrites `docs/CLI_REFERENCE.md` when set to any value, the second deletes
 /// baseline lines when set to `1`. `precommit` does not write source files, so
-/// it refuses to run the tests under either instead of passing after a
-/// rewrite.
+/// it refuses to run the tests under an active switch instead of passing
+/// after a rewrite.
 const RIPR_CONTRACT_TEST_WRITE_SWITCHES: &[&str] =
     &["RIPR_BLESS_CLI_REFERENCE", "RIPR_PRUNE_REFUSAL_BASELINE"];
 
-/// The first write switch present in the environment, if any.
-fn ripr_contract_tests_write_switch(is_set: impl Fn(&str) -> bool) -> Option<&'static str> {
+/// The first write switch that is active in the environment, if any. The
+/// tests' own readings are mirrored: the bless switch acts on any value, the
+/// prune switch only on `1`.
+fn ripr_contract_tests_write_switch(
+    value: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Option<&'static str> {
     RIPR_CONTRACT_TEST_WRITE_SWITCHES
         .iter()
         .copied()
-        .find(|name| is_set(name))
+        .find(|name| match value(name) {
+            Some(value) => *name != "RIPR_PRUNE_REFUSAL_BASELINE" || value == "1",
+            None => false,
+        })
 }
 
 fn is_ripr_contract_tests(command: &str) -> bool {
@@ -1517,8 +1524,8 @@ fn run_ripr_contract_tests(
         &args.iter().map(String::as_str).collect::<Vec<_>>(),
         root,
     );
-    if let Some(switch) = ripr_contract_tests_write_switch(|name| std::env::var_os(name).is_some())
-    {
+    if let Some(switch) = ripr_contract_tests_write_switch(|name| std::env::var_os(name)) {
+        report.skipped.push(RIPR_CONTRACT_TESTS_NOT_RUN.to_string());
         return fail_with_report(
             root,
             report,
@@ -3361,7 +3368,7 @@ mod tests {
         const NAME: &str = "ripr_contract_tests_refuse_to_run_under_a_bless_or_prune_switch";
         if let Some(root) = std::env::var_os(CHILD_ROOT) {
             let root = PathBuf::from(root);
-            let switch = ripr_contract_tests_write_switch(|name| std::env::var_os(name).is_some())
+            let switch = ripr_contract_tests_write_switch(|name| std::env::var_os(name))
                 .ok_or("the child has no write switch set")?;
             let mut cargo_tests = 0_usize;
             let result = run_composition_in(
@@ -3388,6 +3395,10 @@ mod tests {
             let report = fs::read_to_string(root.join(REPORT_JSON))
                 .map_err(|error| format!("read report: {error}"))?;
             require(
+                report.contains(RIPR_CONTRACT_TESTS_NOT_RUN),
+                format!("{switch}: the report does not list the tests as unrun: {report}"),
+            )?;
+            require(
                 report.contains("\"status\": \"incomplete_evidence\"")
                     || report.contains("\"status\":\"incomplete_evidence\""),
                 format!("{switch}: report status: {report}"),
@@ -3396,9 +3407,19 @@ mod tests {
             return Ok(());
         }
         require(
-            ripr_contract_tests_write_switch(|_| false).is_none()
-                && ripr_contract_tests_write_switch(|name| name == "RIPR_PRUNE_REFUSAL_BASELINE")
-                    == Some("RIPR_PRUNE_REFUSAL_BASELINE"),
+            ripr_contract_tests_write_switch(|_| None).is_none()
+                // The prune switch rewrites only under `1`; the bless switch
+                // under any value, including an empty one.
+                && ripr_contract_tests_write_switch(|name| {
+                    (name == "RIPR_PRUNE_REFUSAL_BASELINE").then(|| "0".into())
+                })
+                .is_none()
+                && ripr_contract_tests_write_switch(|name| {
+                    (name == "RIPR_PRUNE_REFUSAL_BASELINE").then(|| "1".into())
+                }) == Some("RIPR_PRUNE_REFUSAL_BASELINE")
+                && ripr_contract_tests_write_switch(|name| {
+                    (name == "RIPR_BLESS_CLI_REFERENCE").then(Default::default)
+                }) == Some("RIPR_BLESS_CLI_REFERENCE"),
             "write switch detection".to_string(),
         )?;
         let executable = std::env::current_exe().map_err(|error| error.to_string())?;
@@ -3416,7 +3437,18 @@ mod tests {
                 &executable,
                 &[NAME, "--nocapture"].map(str::to_string),
                 Path::new("."),
-                &[(CHILD_ROOT, &root.display().to_string()), (switch, "0")],
+                &[
+                    (CHILD_ROOT, &root.display().to_string()),
+                    // The value each test acts on: any for bless, `1` for prune.
+                    (
+                        switch,
+                        if *switch == "RIPR_PRUNE_REFUSAL_BASELINE" {
+                            "1"
+                        } else {
+                            "0"
+                        },
+                    ),
+                ],
                 &other,
                 std::time::Duration::from_secs(120),
                 "precommit contract-test write switch control",

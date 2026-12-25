@@ -518,11 +518,12 @@ The relocation indirect-owner list check
 (`mechanical_relocation.py indirect-owners --check`) is not part of local
 `precommit`: it needs `python3`, which `cargo xtask precommit` does not spawn.
 `precommit` refuses to run the two tests, with an incomplete-evidence failure
-that names the variable, while `RIPR_BLESS_CLI_REFERENCE` or
-`RIPR_PRUNE_REFUSAL_BASELINE` is set: under either the tests rewrite files and
-pass, and `precommit` does not write source files. The scratch repository that
-`refusal_next_step` builds ignores inherited `GIT_*` variables, so a run from
-the managed Git hook cannot reach the caller's index or repository.
+that names the variable, while `RIPR_BLESS_CLI_REFERENCE` is set to any value
+or `RIPR_PRUNE_REFUSAL_BASELINE` is set to `1`: under either the tests rewrite
+files and pass, and `precommit` does not write source files. The scratch repository that
+`refusal_next_step` builds ignores inherited `GIT_*` variables and runs no
+hooks, so a run from the managed Git hook cannot reach the caller's index or
+repository.
 
 `precommit` is the cheap non-mutating guardrail. It checks formatting, spec
 format and numbering, and the policy surfaces that should fail quickly before

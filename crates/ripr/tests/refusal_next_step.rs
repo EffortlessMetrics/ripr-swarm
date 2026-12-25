@@ -1183,7 +1183,16 @@ fn scratch_repo(tag: &str) -> Result<PathBuf, String> {
         vec!["config", "user.email", "t@example.com"],
         vec!["config", "user.name", "t"],
         vec!["add", "-A"],
-        vec!["-c", "commit.gpgsign=false", "commit", "-q", "-m", "init"],
+        vec![
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "commit",
+            "-q",
+            "-m",
+            "init",
+        ],
     ] {
         let mut git = Command::new("git");
         git.args(&args).current_dir(&dir);
