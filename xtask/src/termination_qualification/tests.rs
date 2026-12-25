@@ -1301,13 +1301,17 @@ mod unix_stubs {
             "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'ripr 0.0.0 (stub)'; exit 0; fi\nsleep 600\n",
         )?;
         let mut options = stub_options(&root, binary);
-        options.deadline = Duration::from_secs(1);
+        // The stub sleeps for ten minutes on every route, so any deadline
+        // ends each launch the same way. Every row and control launch waits
+        // the deadline out, so it is kept short.
+        options.deadline = Duration::from_millis(200);
         let packet = build_packet(&options)?;
         let _ = fs::remove_dir_all(&root);
-        if packet
-            .rows
-            .iter()
-            .any(|row| row.result != RowResult::NonterminalDeadline)
+        if packet.rows.is_empty()
+            || packet
+                .rows
+                .iter()
+                .any(|row| row.result != RowResult::NonterminalDeadline)
         {
             return Err("every row of a hanging binary must be nonterminal_deadline".to_string());
         }

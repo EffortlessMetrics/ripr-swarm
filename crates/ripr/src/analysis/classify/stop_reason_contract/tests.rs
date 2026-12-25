@@ -113,7 +113,13 @@ fn reserved_wire_stop_reasons_have_no_production_push_sites() -> Result<(), Stri
             continue;
         }
         let token = stringify_token(&entry.reason);
+        // An identifier holds no whitespace, so a file that never spells the
+        // variant's own name has no emission site however the path is split.
+        let variant = token.rsplit("::").next().unwrap_or(token);
         for (path, source) in &sources {
+            if !source.contains(variant) {
+                continue;
+            }
             if path.ends_with("classify/stop_reason_contract.rs")
                 || path.ends_with("classify/stop_reason_contract/tests.rs")
             {

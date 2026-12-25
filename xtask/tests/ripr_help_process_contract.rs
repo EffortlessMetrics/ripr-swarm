@@ -297,8 +297,20 @@ fn timeout_reaps_primary_and_terminates_descendant() -> Result<(), String> {
 #[test]
 fn timeout_retains_primary_and_every_cleanup_error() -> Result<(), String> {
     let mut failures = Vec::new();
-    for (group, reap) in [(true, false), (false, true), (true, true)] {
-        let error = timeout_control(false, group, reap)?;
+    // Each control waits out the whole budget in its own scratch root with
+    // its own fixture process, so the three waits run side by side.
+    let controls = [(true, false), (false, true), (true, true)];
+    let outcomes = std::thread::scope(|scope| {
+        let running =
+            controls.map(|(group, reap)| scope.spawn(move || timeout_control(false, group, reap)));
+        running.map(|control| {
+            control
+                .join()
+                .map_err(|_| "timeout control thread panicked".to_string())
+        })
+    });
+    for ((group, reap), outcome) in controls.into_iter().zip(outcomes) {
+        let error = outcome??;
         if !error.contains("help proof command exceeded 8s")
             || !error.contains("Ok(None)")
             || (group && !error.contains("injected group cleanup failure"))

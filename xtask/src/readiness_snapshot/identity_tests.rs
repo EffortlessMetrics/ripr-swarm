@@ -3,14 +3,16 @@ use std::path::PathBuf;
 
 use super::identity::{collect_identity_inputs_for_commit, git_rev_parse, git_worktree_clean};
 
-struct Fixture {
+/// A small committed repository that becomes the process working directory
+/// until it is dropped. It holds the test working-directory write guard.
+pub(super) struct Fixture {
     root: PathBuf,
     previous: PathBuf,
     _guard: crate::CwdWriteGuard<'static>,
 }
 
 impl Fixture {
-    fn new() -> Result<Self, String> {
+    pub(super) fn new() -> Result<Self, String> {
         let guard = crate::acquire_test_cwd_write_guard();
         let previous = std::env::current_dir().map_err(|e| e.to_string())?;
         let stamp = std::time::SystemTime::now()
