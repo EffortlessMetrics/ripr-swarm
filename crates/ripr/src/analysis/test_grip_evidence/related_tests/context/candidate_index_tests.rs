@@ -584,3 +584,109 @@ fn new_queries_inspect_only_indexed_candidates() {
     assert!(index.name_candidates("absent", 4097).is_empty());
     assert!(index.name_candidates("target_absent", 4097).is_empty());
 }
+
+/// The index-wide tables read one file or function at a time, so the pooled
+/// read must fold to the tables the in-line walk builds, entry for entry
+/// (#13738).
+#[test]
+fn pooled_index_tables_match_the_in_line_tables() -> Result<(), String> {
+    use crate::analysis::rust_index::{RaRustSyntaxAdapter, RustSyntaxAdapter};
+    let mut files = vec![(
+        PathBuf::from("src/pricing.rs"),
+        (0..24)
+            .map(|n| format!("pub fn quote_total_{n}(x: i32) -> i32 {{ x + {n} }}\n"))
+            .collect::<String>(),
+    )];
+    for n in 0..24 {
+        files.push((
+            PathBuf::from(format!("src/caller_{n}.rs")),
+            format!(
+                "use crate::pricing;\n\
+                 use crate::pricing::quote_total_{n} as aliased_{n};\n\
+                 use crate::support_{n}::check_quote_total_{n} as checked_{n};\n\
+                 pub fn price_through_module_{n}(x: i32) -> i32 {{ pricing::quote_total_{n}(x) }}\n\
+                 pub fn price_through_alias_{n}(x: i32) -> i32 {{ aliased_{n}(x) }}\n\
+                 #[test]\nfn t_{n}() {{ assert_eq!(checked_{n}(1), 1); }}\n"
+            ),
+        ));
+        files.push((
+            PathBuf::from(format!("src/tests/support_{n}.rs")),
+            format!("pub fn check_quote_total_{n}(x: i32) -> i32 {{ quote_total_{n}(x) }}\n"),
+        ));
+    }
+    let mut tests = Vec::new();
+    let mut functions = Vec::new();
+    let mut parsed = Vec::new();
+    for (path, source) in files {
+        let facts = RaRustSyntaxAdapter.summarize_file(&path, &source)?;
+        tests.extend(facts.tests.iter().cloned());
+        functions.extend(facts.functions.iter().cloned());
+        parsed.push((path, facts));
+    }
+    let mut index = RustIndex::from_owned(crate::analysis::facts::OwnedRustIndex {
+        tests,
+        functions,
+        ..Default::default()
+    });
+    for (path, facts) in parsed {
+        index.insert_file_only(path, facts);
+    }
+
+    let tables = |fan_out: bool| {
+        let shared = SharedIndexTables::build(&index, fan_out);
+        let wrappers = helper_owner_calls_by_file_with_fanout(&index, &shared, true, fan_out);
+        let strict = helper_owner_calls_by_file_with_fanout(&index, &shared, false, fan_out);
+        let by_module_path = helper_owner_calls_by_module_path(&index, &strict.any_spelling);
+        let affinity = TargetAffinityOwnerCalls::build(&index, &shared, fan_out);
+        [
+            (
+                "module aliases",
+                format!("{:?}", shared.module_import_aliases_by_file),
+            ),
+            (
+                "function aliases",
+                format!("{:?}", shared.direct_function_import_aliases_by_file),
+            ),
+            (
+                "helper calls, wrappers",
+                format!("{:?}", wrappers.any_spelling),
+            ),
+            (
+                "free helper calls, wrappers",
+                format!("{:?}", wrappers.free_spelling),
+            ),
+            ("helper calls", format!("{:?}", strict.any_spelling)),
+            ("free helper calls", format!("{:?}", strict.free_spelling)),
+            (
+                "helper aliases",
+                format!(
+                    "{:?}",
+                    direct_helper_import_aliases_by_file(&index, &by_module_path, fan_out)
+                ),
+            ),
+            (
+                "owner aliases",
+                format!("{:?}", direct_owner_import_aliases_by_file(&index, fan_out)),
+            ),
+            ("affinity by package", format!("{:?}", affinity.by_package)),
+            (
+                "affinity by module",
+                format!("{:?}", affinity.by_module_path),
+            ),
+            (
+                "free affinity by package",
+                format!("{:?}", affinity.free_by_package),
+            ),
+            (
+                "free affinity by module",
+                format!("{:?}", affinity.free_by_module_path),
+            ),
+        ]
+    };
+    let in_line = tables(false);
+    for (table, text) in &in_line {
+        assert_ne!(text, "{}", "the fixture must fill the {table} table");
+    }
+    assert_eq!(tables(true), in_line);
+    Ok(())
+}
