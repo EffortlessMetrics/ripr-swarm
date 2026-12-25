@@ -310,6 +310,19 @@ fn a_value_that_depends_on_its_type_is_not_noticed() -> Result<(), String> {
     )
 }
 
+/// A crate's own `Some` function gives the arm another value than it spells.
+/// A method called `format` changes nothing.
+#[test]
+fn a_rebound_std_name_is_not_read() -> Result<(), String> {
+    let test = "assert_eq!(factor(\"m\"), Some(1000000));";
+    let nested = |item: &str| {
+        format!("{test}\n    }}\n    mod other {{\n        {item}\n    }}\n    fn rest() {{")
+    };
+    assert_not_noticed("function", &ADDED, &nested("fn r#Some() {}"))?;
+    assert_not_noticed("macro", &ADDED, &nested("macro_rules! format { () => {} }"))?;
+    assert_noticed("method", &ADDED, &nested("fn format() {}"))
+}
+
 /// The old key of a renamed arm now takes the fallback. The test fails with
 /// the old line, but it does not check the value the finding names.
 #[test]

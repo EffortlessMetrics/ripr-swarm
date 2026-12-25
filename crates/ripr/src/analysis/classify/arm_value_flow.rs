@@ -139,7 +139,6 @@ pub(in crate::analysis) fn evaluate_arm_value_flow(
     if !matches!(head, "Option" | "Result")
         || !builtin_type_unshadowed(head, index, syntax)
         || !signature_leaves_primitive_name(&new.scrutinee, owner, index)
-        || std_names_are_rebound(index)
     {
         return None;
     }
@@ -164,23 +163,31 @@ pub(in crate::analysis) fn evaluate_arm_value_flow(
                 assertion: oracle.text.clone(),
             })
         })
+        // Last: it reads every file of the workspace.
+        .filter(|_| !std_names_are_rebound(index))
 }
 
 /// Whether the workspace gives a std variant's name, or `format!`, another
 /// meaning: `fn Some(..)`, `const None: ..`, `use wrap as Ok`,
 /// `macro_rules! format`.
 fn std_names_are_rebound(index: &RustIndex) -> bool {
-    let names = ["Some", "None", "Ok", "Err", "format"];
     index.files().values().any(|facts| {
         let masked = mask_comments_and_strings(&facts.source);
         let mut before = "";
         masked
             .split(|character: char| !(character.is_alphanumeric() || character == '_'))
-            .filter(|word| !word.is_empty())
+            // `r#Some` splits into `r` and `Some`.
+            .filter(|word| !word.is_empty() && *word != "r")
             .any(|word| {
-                let declares = matches!(before, "fn" | "const" | "static" | "as" | "macro_rules");
+                let rebinds = match word {
+                    "Some" | "None" | "Ok" | "Err" => {
+                        matches!(before, "fn" | "const" | "static" | "as")
+                    }
+                    "format" => matches!(before, "macro_rules" | "as"),
+                    _ => false,
+                };
                 before = word;
-                declares && names.contains(&word)
+                rebinds
             })
     })
 }

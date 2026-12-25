@@ -1130,12 +1130,12 @@ Closed form. Outside it the value keeps its ordinary reading:
   `Some`, `None`, `Ok`, `Err`, and a string literal's `to_string()` or
   `to_owned()`. `into()` is not read: what it makes depends on the type.
 - A `<<` is read when its result fits the narrowest integer of a return type
-  that names only std types; in an argument, or under any other type, when it
-  is at most 127.
+  that names only std types (`usize` counts as 32 bits, 128-bit types as 64);
+  in an argument, or under any other type, when it is at most 127.
 - The old value may be unread inside a different variant (`Err(format!(..))`
   against `Ok(2)`), unless evaluating it may leave the function.
 - No file of the workspace declares or imports another item under the name
-  `Some`, `None`, `Ok`, `Err` or `format`.
+  `Some`, `None`, `Ok` or `Err`, or another `format!`.
 - The call names the function directly and reaches it under the RIPR-SPEC-0197
   free-call rule, and the assertion surely runs.
 - No readable assertion of the function in the same test fails with the new
