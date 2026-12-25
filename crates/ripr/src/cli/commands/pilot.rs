@@ -529,16 +529,22 @@ fn run_pilot(mut options: PilotOptions, output: PilotOutput) -> Result<(), Strin
         .with_evidence_limitations(folded.evidence_limitations)
         .with_scope_limitations(scope_limitations)
         .with_seams_counted(&classified, folded.caveat_limit);
-    // #15278: a changed spot the inventory reads as gripped may still hold a
-    // gap `ripr check` reports for the changed lines. Check runs only when
-    // such a spot exists, inside what is left of pilot's deadline.
     // The summary reads `status: complete`, so seams withdrawn by a mid-run
     // change must not reach it as "no detected grip gaps".
     analysis::refuse_withdrawn_evidence(&classified, "pilot")?;
-    let check_reads_open = crate::app::task_first::count_gripped_seams_check_reads_open(
-        &classified,
-        |entry| current_change.touches(entry),
-        || {
+    // #15278: a changed spot the inventory reads as gripped may still hold a
+    // gap `ripr check` reports for the changed lines. Check runs only when
+    // such a spot exists, inside what is left of pilot's deadline.
+    // #16230: the same run also tells whether check reads a gap on a changed
+    // spot pilot withholds, which check can lead with and pilot never ranks.
+    let check_findings = classified
+        .iter()
+        .any(|entry| {
+            current_change.touches(entry)
+                && (entry.class == analysis::seams::SeamGripClass::StronglyGripped
+                    || current_change.touches_withheld(entry))
+        })
+        .then(|| {
             check_findings_within_deadline(
                 rescope_check,
                 &input.root,
@@ -546,9 +552,23 @@ fn run_pilot(mut options: PilotOptions, output: PilotOutput) -> Result<(), Strin
                 &config,
                 spent_timeout_ms.saturating_sub(elapsed_ms(analysis_started)),
             )
-        },
+        })
+        .flatten();
+    let check_reads_open = crate::app::task_first::count_gripped_seams_check_reads_open(
+        &classified,
+        |entry| current_change.touches(entry),
+        || check_findings.clone(),
     );
-    let current_change = current_change.with_check_reads_open(check_reads_open);
+    let check_reads_withheld_gap = check_findings.as_deref().map_or(0, |findings| {
+        crate::app::task_first::count_withheld_seams_check_reads_as_gap(
+            &classified,
+            |entry| current_change.touches_withheld(entry),
+            findings,
+        )
+    });
+    let current_change = current_change
+        .with_check_reads_open(check_reads_open)
+        .with_check_reads_withheld_gap(check_reads_withheld_gap);
     let budget_started = Instant::now();
     let mut pilot_budget_info = if options.unbounded_seam_limits {
         None
