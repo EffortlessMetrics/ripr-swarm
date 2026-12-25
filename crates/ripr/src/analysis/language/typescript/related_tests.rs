@@ -4290,6 +4290,19 @@ fn reaching_module_entry_positions(
             {
                 return None;
             }
+            if entry.callback_factory.as_ref().is_some_and(|factory| {
+                callback_product_passed(
+                    test,
+                    owner,
+                    stand_in,
+                    factory,
+                    reexport_index,
+                    alias_map,
+                    workspace_root,
+                )
+            }) {
+                return Some(position);
+            }
             let receiver = entry
                 .cross_module
                 .as_ref()
@@ -4331,21 +4344,9 @@ fn reaching_module_entry_positions(
                 )
                 .map(|_| position);
             }
-            let reached =
-                owner_call_relation(test, stand_in, reexport_index, alias_map, workspace_root)
-                    .is_some_and(TypeScriptRelationKind::uses_oracle)
-                    || entry.callback_factory.as_ref().is_some_and(|factory| {
-                        callback_product_passed(
-                            test,
-                            owner,
-                            stand_in,
-                            factory,
-                            reexport_index,
-                            alias_map,
-                            workspace_root,
-                        )
-                    });
-            reached.then_some(position)
+            owner_call_relation(test, stand_in, reexport_index, alias_map, workspace_root)
+                .is_some_and(TypeScriptRelationKind::uses_oracle)
+                .then_some(position)
         })
         .collect()
 }

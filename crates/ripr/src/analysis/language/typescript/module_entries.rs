@@ -1446,6 +1446,7 @@ fn collect_variables<'a>(
                 let References {
                     referenced, bound, ..
                 } = references;
+                let node = nodes.entry(name).or_default();
                 push_unbound(&mut node.references, referenced, &bound);
                 names.push(name);
             }
