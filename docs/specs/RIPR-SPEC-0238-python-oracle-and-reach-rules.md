@@ -3252,6 +3252,24 @@ mutant calibrates the rule; ripr reports only the static shape.
     attributes and never imports the class keeps the card. The finding
     stays `weakly_exposed`; only the repair placement is withheld.
 
+37. **An assertion that only one version passes is credited** (#21049).
+    When a one-line edit of a module-level, undecorated function would stay
+    `weakly_exposed` although an assertion on its result reaches it, both versions
+    of the function are evaluated on the calls a related test makes. The
+    finding becomes `exposed`, with every stage yes, when one `assert` of
+    `==`, `is` or a bare truth value, or one `assertEqual`, `assertIs`,
+    `assertIsNone`, `assertTrue` or `assertFalse`, holds for exactly one
+    version while its other side has the same value on both. So after
+    `text = value.strip()`, `assert f(" abc ") == "short"` is credited for
+    `len(text) <= 3` made `len(text) < 3`, and `f(" ab ")` is not. The
+    test's statements are read in order, through literal locals,
+    parametrize rows and `for` over a literal table, up to the first one
+    that may leave the test; a name the test binds to something unread has
+    no value. A loop, a method, an imported call and
+    everything else the evaluation does not read keep the class as it was.
+    The finding names the assertion and both results. The tests are
+    `crates/ripr/tests/python_computed_value_21049.rs`.
+
 ### Verdict ladder
 
 No finding is produced for docstring, comment or blank changes, header-only

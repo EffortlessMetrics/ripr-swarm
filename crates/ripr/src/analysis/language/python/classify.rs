@@ -3122,6 +3122,52 @@ fn classify_change_for_owner_inner<'a>(
             }],
         )
     };
+    // #21049: the rules above tie an assertion to the edit by its text. Where
+    // the changed line reads a value the function computes itself, running
+    // both versions on the tested call can still name an assertion that only
+    // one of them passes.
+    let separating_assertion = (static_limit.is_none()
+        && matches!(
+            class,
+            ExposureClass::WeaklyExposed | ExposureClass::InfectionUnknown
+        )
+        // `assert f(x) is None` ranks below an exact value.
+        && strongest_strength >= OracleStrength::Weak.rank()
+        && no_behavior.sole_line_replacement)
+        .then(|| {
+            super::version_run::separating_assertion(
+                owner,
+                super::version_run::WitnessSite {
+                    source: owner_source?,
+                    line,
+                    old_line_text: old_line_text?,
+                },
+                &related_candidates,
+            )
+        })
+        .flatten();
+    let (class, reach_state, observe_state, discriminate_state) = match &separating_assertion {
+        Some(sentence) => {
+            missing = vec![sentence.clone()];
+            boundary_downgraded = false;
+            connective_downgraded = false;
+            call_variant_downgraded = false;
+            term_downgraded = false;
+            guarded_arm_downgraded = false;
+            table_downgraded = false;
+            band_downgraded = false;
+            message_pin_downgraded = false;
+            class_attr_downgraded = false;
+            self_container_downgraded = false;
+            (
+                ExposureClass::Exposed,
+                StageState::Yes,
+                StageState::Yes,
+                StageState::Yes,
+            )
+        }
+        None => (class, reach_state, observe_state, discriminate_state),
+    };
     let missing_branch = if class == ExposureClass::WeaklyExposed
         && static_limit.is_none()
         && let Some(old) = old_line_text
@@ -3751,6 +3797,8 @@ fn classify_change_for_owner_inner<'a>(
             "Static limit `{}` prevents a safe Python discriminator claim.",
             limit.kind.as_str()
         )
+    } else if let Some(sentence) = &separating_assertion {
+        sentence.clone()
     } else if matches!(class, ExposureClass::Exposed) {
         format!(
             // #7752: the article follows the oracle-kind label ("an `exact_value`").
