@@ -227,3 +227,59 @@ fn each_field_of_a_record_reads_as_an_integer_of_its_own() {
         );
     }
 }
+
+#[test]
+fn a_float_reads_as_its_millionths() {
+    assert_eq!(
+        reading(
+            "x",
+            "f64",
+            ("x > 12.5 && y > x", "-0.000001 <= x && y > x"),
+            &[
+                "12.5",
+                "-3.0",
+                "4.",
+                "7f64",
+                "1_000.25_f64",
+                "&2.0",
+                "1e3",
+                "0.1234567",
+                "1234567890.0",
+                "x",
+                "f64::MAX",
+                "2.0 * 3.0",
+            ],
+        ),
+        Some((
+            "x > 12500000 && y > x".to_string(),
+            "-1 <= x && y > x".to_string(),
+            vec![integer("x", "i64")],
+            vec![numbers(&[
+                Some("12500000"),
+                Some("-3000000"),
+                Some("4000000"),
+                Some("7000000"),
+                Some("1000250000"),
+                Some("2000000"),
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            ])],
+        ))
+    );
+    for conditions in [
+        ("x * 2.0 > 5.0", "x > 5.0"),
+        ("-x > 5.0", "x > 5.0"),
+        ("x.abs() > 5.0", "x > 5.0"),
+        ("x > 1e3", "x > 5.0"),
+        ("x > 5.0 + 1.0", "x > 5.0"),
+        ("x > limit()", "x > 5.0"),
+    ] {
+        assert_eq!(reading("x", "f64", conditions, &[]), None, "{conditions:?}");
+    }
+    // Two literals may be one `f32`.
+    assert_eq!(reading("x", "f32", ("x > 5.0", "x >= 5.0"), &[]), None);
+}

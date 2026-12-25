@@ -1,6 +1,7 @@
 //! The operands of a changed condition that are not integers themselves but
 //! are read as one: a field of a record, the variant of a plain enum, a `bool`,
-//! the length of a string or a list, and whether an `Option` holds a value.
+//! the length of a string or a list, whether an `Option` holds a value, and an
+//! `f64`.
 //!
 //! `kind == Kind::Paid && total > 50` turns at one variant and one integer.
 //! With `kind` given the number of its variant, the condition is one over
@@ -8,7 +9,7 @@
 
 use crate::analysis::syntax::parse_clean_source_file_memoized;
 use ra_ap_syntax::{
-    AstNode, TextRange, ast,
+    AstNode, SyntaxNode, TextRange, ast,
     ast::{BinaryOp, CmpOp, HasArgList, HasGenericArgs, HasName},
 };
 
@@ -27,6 +28,9 @@ pub(super) enum Operand {
     Length,
     /// One for `Some(..)` and zero for `None`.
     Presence,
+    /// The argument's millionths. An `f64` that is only compared, with literals
+    /// and with others read this way, answers as they do.
+    Millionths,
 }
 
 /// Any variant that neither version names compares unequal to all that they do.
@@ -62,6 +66,9 @@ pub(super) fn read_operands(
     };
     if plain == "bool" {
         return read("u8", Operand::Truth);
+    }
+    if plain == "f64" {
+        return read("i64", Operand::Millionths);
     }
     if plain == "str" || plain == "String" || plain.starts_with('[') || plain.starts_with("Vec<") {
         return read("usize", Operand::Length);
@@ -186,6 +193,7 @@ impl Operand {
                     .position(|named| *named == variant)
                     .unwrap_or(UNNAMED_VARIANT)
             }
+            Self::Millionths => return Some(millionths(&borrowed()?)?.to_string()),
             Self::Length => length(&borrowed()?)?,
             Self::Presence => match borrowed()? {
                 ast::Expr::PathExpr(path) if path.syntax().text() == "None" => 0,
@@ -232,6 +240,18 @@ fn rewrite(condition: &str, name: &str, operand: &Operand) -> Option<String> {
                     .chain(comparison.rhs())
                     .find(|side| side.syntax().text_range() != compared.syntax().text_range())?;
                 edits.push((own.syntax().text_range(), name.to_string()));
+            }
+            Operand::Millionths => {
+                let (own, other) = comparison_sides(&read)?;
+                // `*x` compares as `x` does.
+                edits.push((own.text_range(), name.to_string()));
+                match &other {
+                    ast::Expr::PathExpr(_) => {}
+                    literal => edits.push((
+                        literal.syntax().text_range(),
+                        millionths(literal)?.to_string(),
+                    )),
+                }
             }
             Operand::Length | Operand::Presence => {
                 let call = ast::MethodCallExpr::cast(parent)?;
@@ -283,9 +303,8 @@ fn compared_variants(condition: &str, name: &str) -> Option<Vec<String>> {
     (variants.is_empty() || variants.len() == count).then_some(variants)
 }
 
-/// The `==` or `!=` that `read` is a side of, its other side, and the variant
-/// which that side names. `*read` is a side too.
-fn variant_comparison(read: &ast::PathExpr) -> Option<(ast::BinExpr, ast::Expr, String)> {
+/// The side of a comparison that is `read` or `*read`, and the other side.
+fn comparison_sides(read: &ast::PathExpr) -> Option<(SyntaxNode, ast::Expr)> {
     let mut own = read.syntax().clone();
     if let Some(deref) = own.parent().and_then(ast::PrefixExpr::cast)
         && deref.op_kind() == Some(ast::UnaryOp::Deref)
@@ -293,11 +312,46 @@ fn variant_comparison(read: &ast::PathExpr) -> Option<(ast::BinExpr, ast::Expr, 
         own = deref.syntax().clone();
     }
     let comparison = own.parent().and_then(ast::BinExpr::cast)?;
-    if !matches!(comparison.op_kind()?, BinaryOp::CmpOp(CmpOp::Eq { .. })) {
+    if !matches!(comparison.op_kind()?, BinaryOp::CmpOp(_)) {
         return None;
     }
     let (left, right) = (comparison.lhs()?, comparison.rhs()?);
     let other = if *left.syntax() == own { right } else { left };
+    Some((own, other))
+}
+
+/// The millionths of a decimal literal such as `-12.5`. `None` for an exponent,
+/// for a digit below a millionth, and for ten digits or more before the point,
+/// so that two literals that differ here are two values of an `f64`.
+fn millionths(value: &ast::Expr) -> Option<i64> {
+    if let ast::Expr::PrefixExpr(negated) = value {
+        let positive = negated.expr()?;
+        return (negated.op_kind()? == ast::UnaryOp::Neg
+            && matches!(positive, ast::Expr::Literal(_)))
+        .then(|| millionths(&positive))?
+        .map(|number| -number);
+    }
+    let ast::Expr::Literal(literal) = value else {
+        return None;
+    };
+    let text = literal.syntax().text().to_string().replace('_', "");
+    let text = text.strip_suffix("f64").unwrap_or(&text);
+    let (whole, part) = text.split_once('.').unwrap_or((text, ""));
+    let digits = |text: &str| text.bytes().all(|byte| byte.is_ascii_digit());
+    if whole.is_empty() || whole.len() > 9 || part.len() > 6 || !digits(whole) || !digits(part) {
+        return None;
+    }
+    format!("{whole}{part:0<6}").parse().ok()
+}
+
+/// The `==` or `!=` that `read` is a side of, its other side, and the variant
+/// which that side names. `*read` is a side too.
+fn variant_comparison(read: &ast::PathExpr) -> Option<(ast::BinExpr, ast::Expr, String)> {
+    let (own, other) = comparison_sides(read)?;
+    let comparison = own.parent().and_then(ast::BinExpr::cast)?;
+    if !matches!(comparison.op_kind()?, BinaryOp::CmpOp(CmpOp::Eq { .. })) {
+        return None;
+    }
     let variant = variant_of(&other)?;
     Some((comparison, other, variant))
 }

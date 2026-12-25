@@ -652,7 +652,8 @@ value, the finding is at most `weakly_exposed` and names
 Each part is read as an integer when its operand stands for one (#21394): a
 field of a record argument (`&Point { a: 1, n: 50 }`), the variant of an enum
 argument compared with `Kind::Paid`, a `bool`, the `len()` or `is_empty()` of a
-string or list, and the `is_some()` or `is_none()` of an `Option`. An argument
+string or list, the `is_some()` or `is_none()` of an `Option`, and an
+`f64` that is only compared, by its millionths (#21321). An argument
 that does not spell the value, another method, arithmetic beside a field, and an
 enum whose `PartialEq` the workspace writes by hand are not read. When the whole
 owner is read too and returns the same value on both versions, the call does not

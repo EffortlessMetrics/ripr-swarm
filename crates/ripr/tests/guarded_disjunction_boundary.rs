@@ -560,6 +560,7 @@ const FIELD_AND_LIMIT: &str = "pub struct Point {\n    pub on: bool,\n    pub n:
 const FLAG_AND_COUNT: &str = "pub fn f(on: bool, n: u32) -> u32 {\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n";
 const TEXT_AND_COUNT: &str = "pub fn f(s: &str, n: u32) -> u32 {\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n";
 const OPTION_AND_COUNT: &str = "pub fn f(o: Option<u8>, n: u32) -> u32 {\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n";
+const TWO_FLOATS: &str = "pub fn f(a: f64, n: f64) -> u32 {\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n";
 
 /// #21394: a part of the condition that reads a variant, a field, a `bool`, a
 /// length or an `Option` decides with the changed part which call separates
@@ -622,6 +623,12 @@ fn a_boundary_call_beside_a_part_that_is_no_integer_is_exposed() -> Result<(), S
                 "o.is_some() && n > 50",
                 "assert_eq!(app::f(Some(1), 50), 2);",
             ),
+            (
+                TWO_FLOATS,
+                "a > 0.0 && n >= 12.5",
+                "a > 0.0 && n > 12.5",
+                "assert_eq!(app::f(0.5, 12.5), 2);",
+            ),
         ],
         "exposed",
     )
@@ -673,6 +680,12 @@ fn a_boundary_value_that_the_other_part_shuts_out_is_not_exposed() -> Result<(),
             "o.is_some() && n >= 50",
             "o.is_some() && n > 50",
             "assert_eq!(app::f(None, 50), 2);",
+        ),
+        (
+            TWO_FLOATS,
+            "a > 0.0 && n >= 12.5",
+            "a > 0.0 && n > 12.5",
+            "assert_eq!(app::f(0.0, 12.5), 2);",
         ),
     ] {
         let class = predicate_class(owner, old, new, body)?;
