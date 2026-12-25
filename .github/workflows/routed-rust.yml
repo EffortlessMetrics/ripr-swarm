@@ -33,6 +33,11 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # Git waits forever on a connection that goes silent. One such fetch ended a
+  # merge group's admission and stopped every group behind it (#17438). Give up
+  # after 30 silent seconds; actions/checkout and our own fetches then retry.
+  GIT_HTTP_LOW_SPEED_LIMIT: '1'
+  GIT_HTTP_LOW_SPEED_TIME: '30'
 
 jobs:
   detect-docs-only:
@@ -328,6 +333,14 @@ jobs:
           resolve=$(cat <<'RESOLVE_QUEUED_PR'
           set -euo pipefail
           pr="$PR_NUMBER" head="$PR_HEAD_SHA" labels="$PR_LABELS" queue_entry="" constituents="[]" tip_docs_only=""
+          download_ref() {
+            local try
+            for try in 1 2 3; do
+              timeout --kill-after=5s 120s git fetch --no-tags "$@" && return 0
+              [ "$try" = 3 ] || { echo "::warning::git fetch $* failed (try $try of 3); trying again" >&2; sleep 2; }
+            done
+            return 1
+          }
           classify_constituent_docs() {
             local files_json="$1" expected="$2" path count
             count="$(jq -r 'length' <<<"$files_json")"
@@ -354,9 +367,9 @@ jobs:
             [[ "$GROUP_HEAD_REF" =~ /pr-([0-9]+)-([0-9a-f]{40})$ ]] || { echo "::error::merge group ref names no queued PR: $GROUP_HEAD_REF"; exit 1; }
             ref_pr="${BASH_REMATCH[1]}" ref_sha="${BASH_REMATCH[2]}"
             [[ "$GROUP_BASE_SHA" =~ ^[0-9a-f]{40}$ ]] && [[ "$GROUP_HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::merge group base or head sha is invalid"; exit 1; }
-            { [ "$(git rev-parse --is-shallow-repository)" = false ] || git fetch --no-tags --unshallow origin "$GROUP_HEAD_SHA"; } || { echo "::error::cannot complete history to bind the queued commit to PR #${ref_pr}"; exit 1; }
-            git cat-file -e "${GROUP_BASE_SHA}^{commit}" 2>/dev/null || git fetch --no-tags origin "$GROUP_BASE_SHA"
-            git cat-file -e "${GROUP_HEAD_SHA}^{commit}" 2>/dev/null || git fetch --no-tags origin "$GROUP_HEAD_SHA"
+            { [ "$(git rev-parse --is-shallow-repository)" = false ] || download_ref --unshallow origin "$GROUP_HEAD_SHA"; } || { echo "::error::cannot complete history to bind the queued commit to PR #${ref_pr}"; exit 1; }
+            git cat-file -e "${GROUP_BASE_SHA}^{commit}" 2>/dev/null || download_ref origin "$GROUP_BASE_SHA"
+            git cat-file -e "${GROUP_HEAD_SHA}^{commit}" 2>/dev/null || download_ref origin "$GROUP_HEAD_SHA"
             git merge-base --is-ancestor "$GROUP_BASE_SHA" "$GROUP_HEAD_SHA" || { echo "::error::group base $GROUP_BASE_SHA is not an ancestor of group head $GROUP_HEAD_SHA"; exit 1; }
             [ "$(git rev-parse --is-shallow-repository)" = false ] || { echo "::error::queue history remains shallow for PR #${ref_pr}"; exit 1; }
             commits="$(git rev-list --reverse "${GROUP_BASE_SHA}..${GROUP_HEAD_SHA}")"
@@ -379,7 +392,7 @@ jobs:
               if classify_constituent_docs "$c_files" "$(jq -r '.changed_files' <<<"$current")"; then c_docs_only=true; fi
               c_head="$(jq -r '.head.sha' <<<"$current")"
               [[ "$c_head" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::PR #${c_pr} head sha is invalid: $c_head"; exit 1; }
-              fetched="$(git fetch --no-tags origin "refs/pull/${c_pr}/head" && git rev-parse FETCH_HEAD)" && [ "$fetched" = "$c_head" ] || { echo "::error::refs/pull/${c_pr}/head (${fetched:-unfetched}) is not the live head $c_head of PR #${c_pr}"; exit 1; }
+              fetched="$(download_ref origin "refs/pull/${c_pr}/head" && git rev-parse FETCH_HEAD)" && [ "$fetched" = "$c_head" ] || { echo "::error::refs/pull/${c_pr}/head (${fetched:-unfetched}) is not the live head $c_head of PR #${c_pr}"; exit 1; }
               merged="$(git merge-tree --write-tree "$expected_parent" "$c_head")" && [ "${merged%%$'\n'*}" = "$(git rev-parse "${c_sha}^{tree}")" ] || { echo "::error::queued commit ${c_sha} is not PR #${c_pr} head $c_head merged onto ${expected_parent}"; exit 1; }
               queue=$(gh api graphql -f query='query($number:Int!){repository(owner:"EffortlessMetrics",name:"ripr-swarm"){pullRequest(number:$number){headRefOid mergeQueueEntry{id}}}}' -F number="$c_pr")
               c_queue_entry=$(jq -er --arg head "$c_head" 'select(.errors == null) | .data.repository.pullRequest | select(.headRefOid == $head) | .mergeQueueEntry.id | select(type == "string" and length > 0)' <<<"$queue")
