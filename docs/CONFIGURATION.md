@@ -134,7 +134,7 @@ file with `ripr config validate`.
 
 When `languages.enabled` is set, a section for a language it does not list
 (`[languages.rust]`, `[languages.python]`, `[languages.typescript]`,
-`[typescript]`) has no effect. The file still loads, and `ripr config
+`[typescript]`, and the `producer` key of `[perl]`) has no effect. The file still loads, and `ripr config
 validate`, `ripr check` and `ripr doctor` print a warning that names the
 section: add the language to `languages.enabled`, or remove the section.
 
@@ -1677,6 +1677,12 @@ Managed mode invokes the configured external exporter when it is available;
 otherwise the Perl language run is reported as unavailable while other enabled
 languages continue. The accepted managed producer values are
 `perl-ripr-facts`, `perllsp`, and `perl-lsp`.
+
+An explicit `[languages] enabled` list that leaves `perl` out switches managed
+mode off (#20507): the exporter is not run, the result carries no Perl
+limitation, and `ripr check`, `ripr doctor` and `ripr config validate` warn
+that `[perl] producer` has no effect. Without an explicit list the `producer`
+key is itself the opt-in. `--perl-facts` is not affected.
 
 | Key | Type | Default | Effect |
 | --- | --- | --- | --- |

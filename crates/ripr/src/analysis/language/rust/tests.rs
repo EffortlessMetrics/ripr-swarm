@@ -6330,8 +6330,8 @@ fn a_changed_orphan_opted_in_as_production_like_stays_indexed() {
 
 #[test]
 fn the_unreached_test_file_pass_stores_its_module_scans() -> Result<(), String> {
-    // #11613: the pass parsed every loaded file on every check. The next
-    // check finds the scan of each unchanged file in the stored bundle.
+    // #11613: the pass parsed every file that declares a module on every
+    // check. The next check finds each unchanged one in the stored bundle.
     use crate::analysis::seam_cache::{RepoModuleTreeScanCache, module_tree_scan_key};
     let root = std::env::temp_dir().join(format!(
         "ripr-mention-scans-{}-{}",
@@ -6373,13 +6373,13 @@ fn the_unreached_test_file_pass_stores_its_module_scans() -> Result<(), String> 
         .map(|(path, _)| path.to_string_lossy().replace('\\', "/"))
         .collect::<Vec<_>>();
     assert_eq!(kept, ["src/lib.rs", "src/a.rs"]);
-    for (path, text) in &files[1..] {
-        assert_eq!(
-            stored.get(&module_tree_scan_key(text)),
-            Some(&crate::analysis::syntax::rust_module_tree_scan(text)),
-            "{path}"
-        );
-    }
+    let (_, declares) = files[1];
+    assert_eq!(
+        stored.get(&module_tree_scan_key(declares)),
+        Some(&crate::analysis::syntax::rust_module_tree_scan(declares))
+    );
+    // A file that spells no module edge needs no scan and stores none.
+    assert_eq!(stored.get(&module_tree_scan_key(files[2].1)), None);
     Ok(())
 }
 
@@ -7615,4 +7615,90 @@ fn probe_and_oracle_limit_sequence_lets_ffi_replace_wrapper_error() {
         Some(StaticLimitKind::CrossLanguageOracleVisibilityUnresolved),
         "cross-language must replace a Rust-gap wrapper-error limitation"
     );
+}
+
+/// Loaded files for the mention-read tests: `count` files, every one with a
+/// declaration, a path literal and an `include!`, plus edge-free neighbours.
+fn mention_read_fixture(count: usize) -> Vec<(PathBuf, Vec<u8>)> {
+    (0..count)
+        .map(|n| {
+            let source = if n % 3 == 0 {
+                format!("fn plain_{n}() -> u8 {{ 1 }}\n")
+            } else {
+                format!(
+                    "mod child_{n};\n#[path = \"moved/target_{n}.rs\"]\nmod moved_{n};\n\
+                     include!(\"frag_{n}.rs\");\n#[test]\nfn check_{n}() {{}}\n"
+                )
+            };
+            (
+                PathBuf::from(format!("pkg/src/file_{n}.rs")),
+                source.into_bytes(),
+            )
+        })
+        .collect()
+}
+
+/// #13738: the pool reads each file's mentions as the in-line loop does, in
+/// input order.
+#[test]
+fn parallel_mention_reads_equal_the_in_line_reads() {
+    let loaded = mention_read_fixture(96);
+    let files: Vec<&(PathBuf, Vec<u8>)> = loaded.iter().collect();
+    let root = Path::new("/nonexistent-ripr-root");
+    let in_line = super::read_file_mentions(root, &files, false);
+    assert_eq!(super::read_file_mentions(root, &files, true), in_line);
+    assert_eq!(in_line.len(), 96);
+    assert_eq!(in_line[0], super::FileMentions::default());
+    assert_eq!(in_line[1].declared, ["child_1", "moved_1"]);
+    assert_eq!(in_line[1].path_stems, ["target_1", "frag_1"]);
+    assert_eq!(
+        in_line[1].targets,
+        [
+            PathBuf::from("pkg/src/child_1.rs"),
+            PathBuf::from("pkg/src/child_1/mod.rs"),
+            PathBuf::from("pkg/src/file_1/child_1.rs"),
+            PathBuf::from("pkg/src/file_1/child_1/mod.rs"),
+            PathBuf::from("pkg/src/moved/target_1.rs"),
+            PathBuf::from("pkg/src/frag_1.rs"),
+        ]
+    );
+}
+
+/// The merged mentions do not depend on how many files are read at once:
+/// a set past the fan-out bound merges to what its files give one by one.
+#[test]
+fn mentions_of_a_fanned_out_set_equal_the_union_of_single_file_mentions() {
+    use std::collections::{BTreeMap, BTreeSet};
+    let loaded = mention_read_fixture(super::MENTION_FAN_OUT_MIN_FILES * 2);
+    let root = Path::new("/nonexistent-ripr-root");
+    let whole = super::mentioned_module_names(root, loaded.iter(), &mut BTreeMap::new());
+    let mut declared = BTreeMap::new();
+    let mut path_stems = BTreeSet::new();
+    let mut path_targets = BTreeMap::new();
+    for file in &loaded {
+        let one = super::mentioned_module_names(root, std::iter::once(file), &mut BTreeMap::new());
+        for (package, names) in one.declared {
+            let merged: &mut BTreeMap<String, BTreeSet<PathBuf>> =
+                declared.entry(package).or_default();
+            for (name, files) in names {
+                merged.entry(name).or_default().extend(files);
+            }
+        }
+        path_stems.extend(one.path_stems);
+        for (target, files) in one.path_targets {
+            let merged: &mut BTreeSet<PathBuf> = path_targets.entry(target).or_default();
+            merged.extend(files);
+        }
+    }
+    assert_eq!(whole.declared, declared);
+    assert_eq!(whole.path_stems, path_stems);
+    assert_eq!(whole.path_targets, path_targets);
+    assert!(
+        whole
+            .path_targets
+            .contains_key(Path::new("pkg/src/moved/target_1.rs")),
+        "{:?}",
+        whole.path_targets.keys().take(8).collect::<Vec<_>>()
+    );
+    assert!(whole.mentions(&None, "child_1"));
 }
