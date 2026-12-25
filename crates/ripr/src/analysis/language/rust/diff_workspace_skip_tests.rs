@@ -20,7 +20,7 @@ impl Fixture {
             .duration_since(UNIX_EPOCH)
             .map_err(|error| error.to_string())?
             .as_nanos();
-        let root = std::env::temp_dir().join(format!(
+        let root = crate::testing::checkout_temp_dir().join(format!(
             "ripr-rust-skip-workspace-{label}-{stamp}-{}",
             std::process::id()
         ));
