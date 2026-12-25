@@ -161,18 +161,13 @@ fn non_literal_table_stays_unresolved() -> Result<(), String> {
     let computed = table_test("  [999, \"silver\"],\n  [base + 1, \"gold\"],");
     assert_eq!(
         observed_and_expected(&computed),
-        vec![(
-            Some("loyaltyTier(999)".to_string()),
-            Some("\"silver\"".to_string()),
-            false,
-            7
-        )]
+        vec![(Some("loyaltyTier(points)".to_string()), None, true, 7)]
     );
     Ok(())
 }
 
-/// A non-ASCII parameter or body fails closed: the row substitution scans
-/// ASCII identifiers only.
+/// A name with a non-ASCII letter resolves like an ASCII one (#21281). A
+/// no-break space beside the parameter could hide it, so it fails closed.
 #[test]
 fn non_ascii_table_names_resolve() {
     let parameter = "import { loyaltyTier } from \"../src/tier\";\n\ntest.each([\n  [999, \"silver\"],\n])(\"%i\", (pointsé, tier) => {\n  expect(loyaltyTier(pointsé)).toBe(tier);\n});\n";
@@ -194,6 +189,12 @@ fn non_ascii_table_names_resolve() {
             false,
             7
         )]
+    );
+    let spaced = "import { loyaltyTier } from \"../src/tier\";\n\ntest.each([\n  [999, \"silver\"],\n])(\"%i\", (points, tier) => {\n  expect(loyaltyTier(\u{a0}points)).toBe(tier);\n});\n";
+    assert!(
+        observed_and_expected(spaced)
+            .iter()
+            .all(|(_, expected, _, _)| expected.is_none())
     );
 }
 

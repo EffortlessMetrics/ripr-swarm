@@ -639,8 +639,10 @@ fn arithmetic_established(
 /// `expression` in `body`, each with a plain identifier value. Shorthand
 /// `operand,` names a field of the same name.
 fn sibling_initializers<'a>(body: &'a str, expression: &str) -> Option<Vec<(&'a str, &'a str)>> {
-    let at = body.find(expression.trim())?;
-    if body[at + 1..].contains(expression.trim()) {
+    let expression = expression.trim();
+    let at = body.find(expression)?;
+    let first = expression.chars().next()?;
+    if body[at + first.len_utf8()..].contains(expression) {
         return None;
     }
     let open = enclosing_open_brace(body, at)?;

@@ -84,9 +84,11 @@ fn assertion_spans(masked: &str) -> Vec<(usize, usize)> {
             at += 1;
             continue;
         }
-        let word_end = masked[at..]
-            .find(|c: char| !(crate::analysis::is_name_letter(c) || c == '_'))
-            .map_or(masked.len(), |len| at + len);
+        // The same byte rule as the check above, so the scan always advances.
+        let word_end = bytes[at..]
+            .iter()
+            .position(|byte| !is_ident_byte(*byte))
+            .map_or(bytes.len(), |len| at + len);
         let word = &masked[at..word_end];
         let after = masked[word_end..].trim_start();
         let is_head = match word {

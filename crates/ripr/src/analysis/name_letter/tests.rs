@@ -22,7 +22,6 @@ fn letters_digits_and_accents_of_every_script_continue_a_name() {
 fn punctuation_and_spaces_end_a_name() {
     for ch in " _$.-(\u{a0}\u{2028}\u{3000}→“’…、。«".chars() {
         assert!(!is_name_letter(ch), "{ch:?}");
-        assert!(!is_name_letter(&ch), "{ch:?}");
     }
 }
 

@@ -94,20 +94,41 @@ fn classes(fixture: &str, from: &str, to: &str) -> Result<Vec<String>, String> {
     Ok(classes)
 }
 
+/// Where `fixture` reads differently once `name` holds a non-ASCII letter.
+fn differences((fixture, name): &(&str, &str)) -> Result<Vec<String>, String> {
+    let expected = classes(fixture, name, &format!("{name}z"))?;
+    if expected.is_empty() {
+        return Err(format!("{fixture} has no finding"));
+    }
+    let mut wrong = Vec::new();
+    for letter in LETTERS {
+        for spelled in [format!("{name}{letter}"), format!("{letter}{name}")] {
+            let found = classes(fixture, name, &spelled)?;
+            if found != expected {
+                wrong.push(format!("{fixture} {spelled}: {found:?}, not {expected:?}"));
+            }
+        }
+    }
+    Ok(wrong)
+}
+
 #[test]
 fn a_non_ascii_letter_in_a_name_keeps_the_verdict() -> Result<(), String> {
     let mut wrong = Vec::new();
-    for (fixture, name) in CASES {
-        let expected = classes(fixture, name, &format!("{name}z"))?;
-        assert!(!expected.is_empty(), "{fixture} has a finding");
-        for letter in LETTERS {
-            for spelled in [format!("{name}{letter}"), format!("{letter}{name}")] {
-                let found = classes(fixture, name, &spelled)?;
-                if found != expected {
-                    wrong.push(format!("{fixture} {spelled}: {found:?}, not {expected:?}"));
-                }
-            }
-        }
+    for cases in CASES.chunks(4) {
+        let results = std::thread::scope(|scope| {
+            let runs: Vec<_> = cases
+                .iter()
+                .map(|case| scope.spawn(|| differences(case)))
+                .collect();
+            runs.into_iter()
+                .map(|run| {
+                    run.join()
+                        .unwrap_or_else(|_panic| Err("a case panicked".to_string()))
+                })
+                .collect::<Result<Vec<_>, String>>()
+        })?;
+        wrong.extend(results.into_iter().flatten());
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     Ok(())

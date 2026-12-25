@@ -97,3 +97,14 @@ fn a_non_assertion_underscore_const_is_not_a_guard() {
     let named = "const _X: usize = 2;\nconst _X2: () = assert!(true);\n";
     assert!(!guard(named, 2, None));
 }
+
+/// A character outside ASCII that no name can hold (`“`, a no-break space)
+/// must not stop the scan (#21281).
+#[test]
+fn assertion_spans_pass_a_stray_character_that_is_not_a_letter() {
+    for stray in ["“", "\u{a0}", "€", "\u{2028}"] {
+        let source = format!("{stray} fn a() {{}} const _: () = assert!(N > 1);");
+        let found = super::assertion_spans(&source);
+        assert_eq!(found.len(), 1, "{stray:?}");
+    }
+}

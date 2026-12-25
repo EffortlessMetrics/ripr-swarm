@@ -1071,3 +1071,16 @@ fn only_a_plain_binary_initializer_is_read() {
         assert_eq!(binary_field_initializer(expression), None, "{expression}");
     }
 }
+
+/// A repeat of the expression is looked for past its first character, however
+/// many bytes that character takes (#21281).
+#[test]
+fn sibling_initializers_read_an_expression_that_starts_with_a_wide_letter() {
+    let once = "Quote { net: subtotal, tax: étax }";
+    assert_eq!(
+        super::sibling_initializers(once, "étax"),
+        Some(vec![("net", "subtotal"), ("tax", "étax")])
+    );
+    let twice = "Quote { net: étax, tax: étax }";
+    assert_eq!(super::sibling_initializers(twice, "étax"), None);
+}
