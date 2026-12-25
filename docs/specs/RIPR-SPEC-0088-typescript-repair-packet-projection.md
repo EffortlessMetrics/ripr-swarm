@@ -231,6 +231,14 @@ Canonical gap: `<canonical_gap_id>`
 Authority: preview advisory only
 ```
 
+The two commands name the selected workspace root (#4001): `--root .` is bound
+to it, and a nested package's verify command changes to that package's
+directory under it. A command without `--root` for a root-level package is
+shown as recorded, relative to the workspace. A command that is not a safe
+payload, or names another root, is replaced by `not shown: the recorded command
+cannot be bound to this workspace root`; a withheld verify command also
+withholds the receipt command that records it.
+
 ### LSP code action
 
 A new code action `"Copy TypeScript repair instructions for an AI agent"` is added when the

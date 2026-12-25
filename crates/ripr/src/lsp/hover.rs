@@ -13,6 +13,7 @@ use crate::output::agent_seam_packets::{
     suggested_assertion_for_classified_seam, targeted_test_brief_outline_for_classified_seam,
 };
 use crate::output::first_useful_action::DEFAULT_FIRST_USEFUL_ACTION_OUT;
+use crate::output::gap_decision_ledger::{GapRecord, preview_receipt_write_command};
 use crate::output::human::{plain_observation_wording, plain_stop_condition};
 use crate::output::markdown::code_span;
 use crate::output::placeholder_assertion::fill_in_note_line;
@@ -219,7 +220,7 @@ pub(super) fn diagnostic_hover_response(diagnostic: &Diagnostic) -> Hover {
 
 #[cfg(test)]
 pub(super) fn finding_hover_response(finding: &Finding, diagnostic: &Diagnostic) -> Hover {
-    finding_hover_response_among(finding, diagnostic, &[])
+    finding_hover_response_among(Path::new("/workspace"), finding, diagnostic, &[])
 }
 
 /// Hover for a finding whose diagnostic shares the cursor position with
@@ -227,12 +228,15 @@ pub(super) fn finding_hover_response(finding: &Finding, diagnostic: &Diagnostic)
 /// projected onto the same current-file position, so the hover of the first
 /// finding would otherwise hide the rest: the other removed code is listed
 /// under it with its old-file line.
+///
+/// `root` is the snapshot's workspace root, which copied commands name.
 pub(super) fn finding_hover_response_among(
+    root: &Path,
     finding: &Finding,
     diagnostic: &Diagnostic,
     others: &[&Finding],
 ) -> Hover {
-    let mut value = finding_hover_markdown(diagnostic, finding);
+    let mut value = finding_hover_markdown(root, diagnostic, finding);
     if let Some(note) = other_removed_code_note(others) {
         value.push_str("\n\n");
         value.push_str(&note);
@@ -822,7 +826,7 @@ fn value_at<'a>(value: &'a Value, path: &[&str]) -> Option<&'a Value> {
     Some(current)
 }
 
-fn finding_hover_markdown(diagnostic: &Diagnostic, finding: &Finding) -> String {
+fn finding_hover_markdown(root: &Path, diagnostic: &Diagnostic, finding: &Finding) -> String {
     let classification = diagnostic
         .code
         .as_ref()
@@ -830,7 +834,7 @@ fn finding_hover_markdown(diagnostic: &Diagnostic, finding: &Finding) -> String 
         .unwrap_or_else(|| "static exposure".to_string());
     let mut lines = vec![hover_header(&classification), String::new()];
     push_preview_boundary(&mut lines, finding);
-    push_preview_actionability(&mut lines, finding);
+    push_preview_actionability(&mut lines, root, finding);
     if let Some(disclosure) = finding.source_currentness_disclosure() {
         lines.push(format!("**Source:** {disclosure}"));
         lines.push(String::new());
@@ -1095,7 +1099,7 @@ fn push_preview_boundary(lines: &mut Vec<String>, finding: &Finding) {
     lines.push(String::new());
 }
 
-fn push_preview_actionability(lines: &mut Vec<String>, finding: &Finding) {
+fn push_preview_actionability(lines: &mut Vec<String>, root: &Path, finding: &Finding) {
     let Some(actionability) = preview_actionability_for(finding) else {
         return;
     };
@@ -1134,26 +1138,22 @@ fn push_preview_actionability(lines: &mut Vec<String>, finding: &Finding) {
 
     // §PR8 (RIPR-SPEC-0088): a ready packet adds a "Repair packet" section
     // with the full work-packet from the shared GapRecord projection.
-    push_ts_repair_packet_section(lines, finding);
+    push_ts_repair_packet_section(lines, root, finding);
 }
 
 /// Push a `## Repair instructions (TypeScript preview, advisory)` hover section for
 /// an actionable TypeScript finding (RIPR-SPEC-0088 §PR8).
-fn push_ts_repair_packet_section(lines: &mut Vec<String>, finding: &Finding) {
+fn push_ts_repair_packet_section(lines: &mut Vec<String>, root: &Path, finding: &Finding) {
     let Some(record) = typescript_gap_record_for(finding) else {
         return;
     };
     lines.push("## Repair instructions (TypeScript preview, advisory)".to_string());
-    if let Some(verify) = record.verification_commands.first() {
-        // #18019: a nested package's command runs from its package directory.
-        let verify = crate::output::python_repair_card::rooted_verify_display(
-            record.verify_cwd.as_deref(),
-            verify,
-        );
-        lines.push(format!("Verify: {}", code_span(&verify)));
+    let (verify, receipt) = ts_repair_packet_commands(root, &record);
+    if let Some(verify) = verify {
+        lines.push(format!("Verify: {}", verify.hover_text()));
     }
-    if let Some(receipt) = &record.receipt_command {
-        lines.push(format!("Receipt: {}", code_span(receipt)));
+    if let Some(receipt) = receipt {
+        lines.push(format!("Receipt: {}", receipt.hover_text()));
     }
     if let Some(route) = &record.repair_route {
         let edit_surface = allowed_edit_surface_for_gap_route(route);
@@ -1171,6 +1171,55 @@ fn push_ts_repair_packet_section(lines: &mut Vec<String>, finding: &Finding) {
     }
     lines.push("Authority: preview advisory only".to_string());
     lines.push(String::new());
+}
+
+/// The record's verify and receipt commands as the hover may show them
+/// (#4001): safe payloads bound to `root`, or withheld. The receipt records
+/// that the verify command ran, so it is withheld with it.
+fn ts_repair_packet_commands(
+    root: &Path,
+    record: &GapRecord,
+) -> (Option<RecordedCommand>, Option<RecordedCommand>) {
+    let nested = record
+        .verify_cwd
+        .as_deref()
+        .filter(|cwd| !cwd.trim().is_empty());
+    let verify = record.verification_commands.first().map(|recorded| {
+        match (RecordedCommand::bind(root, recorded), nested) {
+            // #18019: a nested package's command runs from its package
+            // directory, named under the workspace root. A directory that
+            // does not resolve inside the workspace withholds the command.
+            (RecordedCommand::Bound(command), Some(cwd)) => {
+                crate::output::markdown::verify_command_clipboard_for_record(
+                    root,
+                    &serde_json::json!({ "verify_cwd": cwd }),
+                    &command,
+                )
+                .map_or(RecordedCommand::Withheld, RecordedCommand::Bound)
+            }
+            (command, _) => command,
+        }
+    });
+    let receipt = record.receipt_command.as_ref().map(|recorded| {
+        if verify == Some(RecordedCommand::Withheld) {
+            return RecordedCommand::Withheld;
+        }
+        if nested.is_none() {
+            return RecordedCommand::bind(root, recorded);
+        }
+        // The receipt quotes the producer's `(cd -- <dir> && ...)` wrapper,
+        // whose `&&` the payload check refuses even as quoted data. The
+        // wrapper is renderer-owned, so check the same receipt without it.
+        let mut unwrapped = record.clone();
+        unwrapped.verify_cwd = None;
+        match RecordedCommand::bind(root, &preview_receipt_write_command(&unwrapped)) {
+            RecordedCommand::Bound(_) if *recorded == preview_receipt_write_command(record) => {
+                RecordedCommand::Bound(recorded.clone())
+            }
+            _ => RecordedCommand::Withheld,
+        }
+    });
+    (verify, receipt)
 }
 
 fn push_missing_actionability_fields(
@@ -1744,23 +1793,24 @@ struct FirstUsefulActionHover {
     missing_discriminator: Option<String>,
     target: Option<String>,
     related_test: Option<String>,
-    verify_command: Option<FirstActionCommand>,
-    receipt_command: Option<FirstActionCommand>,
+    verify_command: Option<RecordedCommand>,
+    receipt_command: Option<RecordedCommand>,
 }
 
-/// A command the first-useful-action report recorded, as the hover may show
-/// it (#4001). The report is a repository file and records portable
-/// `--root .` commands; a command copied from the editor runs wherever it is
-/// pasted, so it is shown only once it names the selected workspace root.
+/// A command a report or repair record carries, as the hover may show it
+/// (#4001). Producers record portable `--root .` commands; a command copied
+/// from the editor runs wherever it is pasted, so it is shown only once it
+/// names the selected workspace root. A command without `--root` is
+/// workspace-relative by producer contract and is shown as recorded.
 #[derive(Debug, Clone, Eq, PartialEq)]
-enum FirstActionCommand {
+enum RecordedCommand {
     /// Safe payload, bound to the selected workspace root.
     Bound(String),
     /// Recorded, but not a safe payload or not bindable to this root.
     Withheld,
 }
 
-impl FirstActionCommand {
+impl RecordedCommand {
     fn bind(root: &Path, recorded: &str) -> Self {
         super::gap_artifacts::command_payload_is_safe(root, recorded)
             .then(|| super::gap_artifacts::bind_portable_command(root, recorded))
@@ -1827,11 +1877,11 @@ fn first_useful_action_for_seam(root: &Path, seam_id: &str) -> Option<FirstUsefu
         verify_command: commands
             .and_then(|commands| commands.get("verify"))
             .and_then(string_value)
-            .map(|recorded| FirstActionCommand::bind(root, recorded)),
+            .map(|recorded| RecordedCommand::bind(root, recorded)),
         receipt_command: commands
             .and_then(|commands| commands.get("receipt"))
             .and_then(string_value)
-            .map(|recorded| FirstActionCommand::bind(root, recorded)),
+            .map(|recorded| RecordedCommand::bind(root, recorded)),
     })
 }
 
@@ -2063,3 +2113,6 @@ mod plain_hover_summary_tests;
 
 #[cfg(test)]
 mod witness_change_lines_tests;
+
+#[cfg(test)]
+mod typescript_repair_hover_tests;

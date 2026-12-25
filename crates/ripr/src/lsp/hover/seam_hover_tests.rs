@@ -526,7 +526,7 @@ fn gap_diagnostic_hover_recognizes_serialized_command_spec() -> Result<(), Strin
     Ok(())
 }
 
-fn unique_hover_root(label: &str) -> Result<PathBuf, String> {
+pub(super) fn unique_hover_root(label: &str) -> Result<PathBuf, String> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|err| format!("system time before epoch: {err}"))?;
