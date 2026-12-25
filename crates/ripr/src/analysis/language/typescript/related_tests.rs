@@ -8272,13 +8272,13 @@ fn heuristic_relation(
     if !heuristic_relation_allowed(test, owner, alias_map, workspace_root) {
         return None;
     }
-    // A called renamed key still names a possible path when the whole-file
-    // rule cannot authenticate every use of the object (for example, a
-    // second named import or passing the default object to a helper).
-    if owner
-        .default_object_keys
-        .iter()
-        .any(|key| key != &owner.name)
+    // A called key still names a possible path when the whole-file rule
+    // cannot authenticate every use of the object (for example, a second
+    // named import, passing the default object to a helper, or a call of a
+    // sibling that could replace the member). The key may be the owner's own
+    // name (`utils.toJSONObject(` beside `utils.isFormData(` in axios,
+    // #21212): the test calls it, so the reach is unresolved, never absent.
+    if !owner.default_object_keys.is_empty()
         && test.imports_in_file.iter().any(|import| {
             !import.namespace
                 && import.imported.as_deref() == Some("default")
@@ -8286,8 +8286,7 @@ fn heuristic_relation(
                 && !enclosing_scope_shadows(test, &import.local)
                 && import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root)
                 && owner.default_object_keys.iter().any(|key| {
-                    key != &owner.name
-                        && contains_member_call_name(&test.body_text, &import.local, key)
+                    contains_member_call_name(&test.body_text, &import.local, key)
                         && !test
                             .function_replacements_in_file
                             .iter()
