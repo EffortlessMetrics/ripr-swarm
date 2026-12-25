@@ -1124,7 +1124,7 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
                 let_bound_argument::with_let_bound_literals(test.body.as_str(), call_arguments);
             // #20188: `const A: u32 = 2;` beside `owner(A, A)` is `owner(2, 2)`.
             let call_arguments =
-                module_const_argument::with_test_file_constants(test, index, call_arguments);
+                const_argument::with_test_file_constants(test, index, call_arguments);
             // An argument neither version flattens may be a bound spelling of
             // an absorbing zero (#17988). `None` leaves the call to the row
             // table reading below.
@@ -3547,6 +3547,7 @@ mod branch_index;
 mod branch_line;
 mod byte_literal;
 mod call_wrapper_peel;
+mod const_argument;
 mod constructor_receiver;
 mod enum_cast_receiver;
 mod file_shadow;
@@ -3557,7 +3558,6 @@ pub(in crate::analysis) use constructor_receiver::ReceiverConstructors;
 pub(in crate::analysis) use enum_cast_receiver::ReceiverDiscriminants;
 pub(in crate::analysis) use helper_call::FoldHelpers;
 mod let_bound_argument;
-mod module_const_argument;
 mod module_const_inline;
 mod owner_fold;
 mod transformed_call;
