@@ -10974,13 +10974,13 @@ pub(crate) struct OwnerLineContext<'a> {
     /// imports the owner (#18359): the `missing` line a `no_static_path`
     /// finding reads as unknown instead.
     pub(crate) computed_module_load: Option<String>,
-    /// #21293: a test that uses something whose code leads to the owner, set
-    /// only when no test relates to it.
-    pub(crate) caller_reach: Option<super::caller_reach::CallerReach>,
     /// Every path the diff changes (#18936). A related test in one of them
     /// may be new or re-expected, so nothing says it held before the edit.
     pub(crate) changed_paths: Vec<PathBuf>,
     pub(super) named_object_sites: Vec<super::named_object_calls::Site>,
+    /// #21293: a test that uses something whose code leads to the owner, set
+    /// only when no test relates to it.
+    pub(crate) caller_reach: Option<super::caller_reach::CallerReach>,
     /// The package's manifest declares a test runner ripr does not recognise
     /// (#16962), so an empty relation set does not establish that no test
     /// reaches the owner; a `no_static_path` finding becomes unknown and names
@@ -11036,9 +11036,9 @@ pub(crate) fn owner_line_context<'a>(
         cross_module_fan_in_limited: false,
         collection_member_scan: CollectionMemberScan::default(),
         computed_module_load: None,
-        caller_reach: None,
         changed_paths: Vec::new(),
         named_object_sites: Vec::new(),
+        caller_reach: None,
         unrecognized_runner: None,
     }
 }
