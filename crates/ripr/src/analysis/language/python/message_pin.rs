@@ -36,12 +36,14 @@
 //! counts as not discriminating, alongside the match-both patterns. That
 //! reading needs `str()` of the raised exception to be its one message
 //! argument, so it applies only to an untouched builtin class other than
-//! `KeyError`, and only when no `try` / `with` of the owner encloses the
-//! changed raise (it could re-raise the message wrapped); otherwise it fails
-//! open as before. Under the same conditions, an assertion that expects only
-//! builtin classes the raised class is not an instance of
-//! (`pytest.raises(IndexError)` against `raise ValueError(..)`) never catches
-//! the changed raise and counts as not discriminating as well (#17580).
+//! `KeyError`, or to a same-file class that only names such a builtin as its
+//! base (`class ParseError(ValueError): pass`, #17973), and only when no
+//! `try` / `with` of the owner encloses the changed raise (it could re-raise
+//! the message wrapped); otherwise it fails open as before. Under the same
+//! conditions, an assertion that expects only builtin classes the raised class
+//! is not an instance of (`pytest.raises(IndexError)` against
+//! `raise ValueError(..)`) never catches the changed raise and counts as not
+//! discriminating as well (#17580).
 //!
 //! The same reading covers the two-step form `msg = "..."` then
 //! `raise Exc(msg)` (the attrs `default_if_none` instance of #9185). The
@@ -77,6 +79,8 @@ use rustpython_parser::{Mode, Parse, Tok, lexer::lex};
 use std::path::Path;
 
 pub(super) mod argument_raise;
+pub(super) mod membership;
+mod owner_run;
 
 /// Why a message-only change to a `raise` is not discriminated.
 pub(super) struct MessagePinGap {
@@ -114,6 +118,11 @@ pub(super) fn python_message_pin_gap(
     if old_message == new_message {
         return None;
     }
+    let membership = membership::has_membership(related_candidates)
+        .then(|| {
+            membership::MembershipChange::read(line_text, old_line_text, owner, owner_source, line)
+        })
+        .flatten();
     let mut both: Vec<String> = Vec::new();
     let mut neither: Vec<String> = Vec::new();
     let mut other_class: Vec<String> = Vec::new();
@@ -136,7 +145,35 @@ pub(super) fn python_message_pin_gap(
         .filter(|candidate| candidate.relation.uses_oracle())
     {
         for assertion in &candidate.test.assertions {
-            if !is_strong_error_variant(assertion) || !focus.admits(assertion) {
+            if !focus.admits(assertion) {
+                continue;
+            }
+            if let (Some(members), Some(change)) =
+                (&assertion.exception_message_membership, &membership)
+            {
+                let accepts = match change.held_by(members) {
+                    (true, true) => Some(&mut both),
+                    (false, false) => Some(&mut neither),
+                    (false, true) => return None,
+                    (true, false) if change.is_pinned_by(candidate, assertion) => return None,
+                    // Another raise may pass this check, so it is no pin.
+                    (true, false) => None,
+                };
+                let pattern = format!(
+                    "membership in ({})",
+                    members
+                        .iter()
+                        .map(|member| format!("{member:?}"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+                if let Some(accepts) = accepts
+                    && !accepts.contains(&pattern)
+                {
+                    accepts.push(pattern);
+                }
+            }
+            if !is_strong_error_variant(assertion) {
                 continue;
             }
             // An assertion that expects only builtin classes the changed raise
@@ -269,7 +306,8 @@ pub(super) fn python_message_pin_gap(
 
 /// Whether `str()` of a `raise Exc("message")` is exactly `message`: `Exc` is
 /// a builtin exception class (not `KeyError`, which quotes its argument) that
-/// neither the owner module nor the owner's own scope binds, so a custom
+/// neither the owner module nor the owner's own scope binds, or a plain
+/// same-file subclass of one ([`plain_message_class`]), so a custom
 /// `__str__` cannot reshape the text an `assertRaisesRegex` / `match=`
 /// pattern searches.
 fn builtin_str_is_message(
@@ -277,9 +315,7 @@ fn builtin_str_is_message(
     owner_source: Option<&str>,
     exception: &str,
 ) -> bool {
-    if (exception != "BaseException" && builtin_exception_parent(exception).is_none())
-        || exception == "KeyError"
-    {
+    if exception == "KeyError" {
         return false;
     }
     let Some(source) = owner_source else {
@@ -288,8 +324,67 @@ fn builtin_str_is_message(
     let Ok(Mod::Module(module)) = parse_module_result(Path::new("<module>"), source) else {
         return false;
     };
-    ModuleBindingFacts::of(source, &module.body).unbound(exception)
-        && owner_scope_leaves_unbound(Some(source), owner, &[exception])
+    let facts = ModuleBindingFacts::of(source, &module.body);
+    let class_keeps_message = if is_builtin_exception(exception) {
+        facts.unbound(exception)
+    } else {
+        plain_message_class(exception, &module.body, &facts, 0)
+    };
+    class_keeps_message && owner_scope_leaves_unbound(Some(source), owner, &[exception])
+}
+
+fn is_builtin_exception(name: &str) -> bool {
+    name == "BaseException" || builtin_exception_parent(name).is_some()
+}
+
+/// Whether `name` is a same-file exception class that cannot reshape its
+/// message (#17973): bound exactly once in the module, by a top-level
+/// `class` with no decorator or keyword, one base and a body of only `pass`,
+/// `...` or a docstring, whose base is an unbound builtin exception class
+/// other than `KeyError` or another such class. `str()` of
+/// `raise ParseError("message")` is then `message`, as for the builtin. A
+/// class with any method or attribute, several bases, an imported base or a
+/// second binding is not read, and neither is any class of a module that
+/// assigns a dunder attribute (`ParseError.__str__ = render`).
+fn plain_message_class(
+    name: &str,
+    module_body: &[Stmt],
+    facts: &ModuleBindingFacts,
+    depth: usize,
+) -> bool {
+    if depth >= 4 || !facts.bound_once(name) || facts.assigns_dunder() {
+        return false;
+    }
+    let Some(class) = module_body.iter().find_map(|statement| match statement {
+        Stmt::ClassDef(class) if class.name.as_str() == name => Some(class),
+        _ => None,
+    }) else {
+        return false;
+    };
+    let body_is_empty = class.body.iter().all(|statement| match statement {
+        Stmt::Pass(_) => true,
+        Stmt::Expr(expr) => matches!(
+            expr.value.as_ref(),
+            Expr::Constant(ast::ExprConstant {
+                value: ast::Constant::Str(_) | ast::Constant::Ellipsis,
+                ..
+            })
+        ),
+        _ => false,
+    });
+    let [Expr::Name(base)] = class.bases.as_slice() else {
+        return false;
+    };
+    let base = base.id.as_str();
+    body_is_empty
+        && class.decorator_list.is_empty()
+        && class.keywords.is_empty()
+        && base != "KeyError"
+        && if is_builtin_exception(base) {
+            facts.unbound(base)
+        } else {
+            plain_message_class(base, module_body, facts, depth + 1)
+        }
 }
 
 /// Whether any related test may rebind `exception` where the owner looks it
@@ -1155,7 +1250,8 @@ fn changed_message_values(
     if let (Some((old_exception, old_message)), Some((new_exception, new_message))) = (
         single_raise_message(old_line_text),
         single_raise_message(line_text),
-    ) {
+    ) && raise_exception_context_matches(old_line_text, line_text)
+    {
         return (old_exception == new_exception).then_some((
             new_exception,
             old_message,
@@ -1344,6 +1440,48 @@ fn raised_through_local_at(
     }
 }
 
+fn expr_is_none_literal(expr: &Expr) -> bool {
+    matches!(
+        expr,
+        Expr::Constant(ast::ExprConstant {
+            value: ast::Constant::None,
+            ..
+        })
+    )
+}
+
+#[derive(PartialEq, Eq)]
+enum RaiseExceptionContext {
+    Absent,
+    FromNone,
+    Other,
+}
+
+fn raise_exception_context(line: &str) -> Option<RaiseExceptionContext> {
+    let text = line.trim();
+    if !text.starts_with("raise ") {
+        return None;
+    }
+    let Ok(Mod::Module(module)) = parse_module_result(Path::new("<raise-context>"), text) else {
+        return None;
+    };
+    let [Stmt::Raise(raise)] = module.body.as_slice() else {
+        return None;
+    };
+    Some(match raise.cause.as_deref() {
+        None => RaiseExceptionContext::Absent,
+        Some(cause) if expr_is_none_literal(cause) => RaiseExceptionContext::FromNone,
+        Some(_) => RaiseExceptionContext::Other,
+    })
+}
+
+fn raise_exception_context_matches(old_line: &str, new_line: &str) -> bool {
+    matches!(
+        (raise_exception_context(old_line), raise_exception_context(new_line)),
+        (Some(left), Some(right)) if left == right
+    )
+}
+
 /// The 1-based line of the raise a message edit changes: the changed line
 /// itself, or for the two-step `name = "..."` form the later
 /// `raise Exc(name)` it resolves through (#17580 review). `None` when the
@@ -1376,7 +1514,9 @@ fn single_raise_argument(line: &str) -> Option<(String, RaiseArgument)> {
     let [Stmt::Raise(raise)] = module.body.as_slice() else {
         return None;
     };
-    if raise.cause.is_some() {
+    if let Some(cause) = raise.cause.as_deref()
+        && !expr_is_none_literal(cause)
+    {
         return None;
     }
     let Expr::Call(call) = raise.exc.as_deref()? else {

@@ -3,12 +3,15 @@
 
 use super::*;
 use crate::provider_contract::{
-    BoundaryFamilyV1, CrossLanguageEdgeDirectionV1, CrossLanguageEdgeProducerRegistrationV1,
-    CrossLanguageEdgeRegistryErrorV1, CrossLanguageEdgeRegistryV1, CrossLanguageEdgeV1,
-    CrossLanguageGeneratedArtifactV1, CrossLanguageProjectIdentityV1, CrossLanguageSubjectV1,
-    EdgeCurrentnessV1, EdgeDispositionV1, EdgeExactnessV1, EdgeLimitationV1, EdgeNonClaimV1,
-    EdgeProducerBasisV1, EdgeStrengthV1, LoadedCrossLanguageEdgeRegistryV1,
-    RIPR_CROSS_LANGUAGE_EDGE_REGISTRY_SCHEMA_VERSION,
+    BoundaryFamilyV1, CrossLanguageEdgeDirectionV1, CrossLanguageEdgeRegistryErrorCodeV1,
+    CrossLanguageEdgeRegistryErrorV1, CrossLanguageEdgeV1, CrossLanguageGeneratedArtifactV1,
+    CrossLanguageProjectIdentityV1, CrossLanguageSubjectV1, EdgeCurrentnessV1, EdgeDispositionV1,
+    EdgeExactnessV1, EdgeLimitationV1, EdgeNonClaimV1, EdgeProducerBasisV1, EdgeStrengthV1,
+};
+#[cfg(test)]
+use crate::provider_contract::{
+    CrossLanguageEdgeProducerRegistrationV1, CrossLanguageEdgeRegistryV1,
+    LoadedCrossLanguageEdgeRegistryV1, RIPR_CROSS_LANGUAGE_EDGE_REGISTRY_SCHEMA_VERSION,
     analyze_cross_language_edge_registry_currentness, cross_language_edge_registry_semantic_digest,
 };
 use sha2::{Digest, Sha256};
@@ -16,8 +19,29 @@ use sha2::{Digest, Sha256};
 const PRODUCER: &str = "typescript.bun.configured_bridge";
 const FAMILY: BoundaryFamilyV1 = BoundaryFamilyV1::ManualRegisteredBridge;
 
+pub(crate) use crate::analysis::language::registered_edge_evidence::REGISTERED_EDGE_EVIDENCE_PREFIX;
+
+/// Digest of the fixed preview binding descriptor (not a workspace config
+/// snapshot). Identifies the configured-bridge registration the producer owns.
+pub(crate) fn configured_preview_config_digest() -> String {
+    const DESCRIPTOR: &str =
+        "typescript.bun.configured_preview.v1|configured_bridge|preview_advisory_only";
+    format!("sha256:{:x}", Sha256::digest(DESCRIPTOR.as_bytes()))
+}
+
+/// Placeholder project identity for configured Bun preview seams until the
+/// workspace supplies explicit registration metadata on every snapshot.
+pub(crate) fn configured_preview_project() -> CrossLanguageProjectIdentityV1 {
+    CrossLanguageProjectIdentityV1 {
+        project_id: "typescript.bun.configured_preview.v1".into(),
+        package_id: Some("configured_bridge".into()),
+        config_digest: configured_preview_config_digest(),
+    }
+}
+
 /// The project/configuration owner supplies the registered pair separately
 /// from the observed sources. A matching filename cannot register a binding.
+#[cfg(test)]
 #[derive(Clone, Copy)]
 pub(crate) struct BunBinding<'a> {
     pub profile: TypeScriptBunBridgeProfileKind,
@@ -35,6 +59,7 @@ pub(crate) struct Source<'a> {
 
 /// One changed seam. Paths are repository relative. An absent seam on the
 /// base or head is represented by omitting its input from that snapshot.
+#[cfg(test)]
 #[derive(Clone, Copy)]
 pub(crate) struct BunInput<'a> {
     pub binding: Option<BunBinding<'a>>,
@@ -59,24 +84,22 @@ pub(crate) struct NativeBridge {
     generated: Vec<CrossLanguageGeneratedArtifactV1>,
 }
 
-#[derive(Debug)]
-pub(crate) struct BunShadow {
-    pub native: Vec<NativeBridge>,
-    pub registered: LoadedCrossLanguageEdgeRegistryV1,
-}
-
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum ProjectionError {
+    #[cfg(test)]
     Profile,
+    #[cfg(test)]
     Project,
     Artifact,
     Registry(CrossLanguageEdgeRegistryErrorV1),
+    #[cfg(test)]
     Parity {
         edge_id: String,
         difference: Difference,
     },
 }
 
+#[cfg(test)]
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Difference {
     Membership,
@@ -84,6 +107,13 @@ pub(crate) enum Difference {
     Authority,
     Legs,
     NonClaims,
+}
+
+#[cfg(test)]
+#[derive(Debug)]
+pub(crate) struct BunShadow {
+    pub native: Vec<NativeBridge>,
+    pub registered: LoadedCrossLanguageEdgeRegistryV1,
 }
 
 impl From<CrossLanguageEdgeRegistryErrorV1> for ProjectionError {
@@ -114,7 +144,7 @@ fn subject(input: Source<'_>, language: &str, id: String) -> CrossLanguageSubjec
         language: language.into(),
         subject_id: id,
         subject_body_digest: format!("sha256:{:x}", Sha256::digest(input.text.as_bytes())),
-        display_name: None,
+        display_name: Some(normalized_path(input.path)),
         project: input.project.clone(),
     }
 }
@@ -135,6 +165,7 @@ fn external_id(file: &str, facts: &[TypeScriptBunArrayBufferFact]) -> String {
     format!("{file}#sha256:{:x}", digest.finalize())
 }
 
+#[cfg(test)]
 fn native_bridge(input: BunInput<'_>) -> Result<Option<NativeBridge>, ProjectionError> {
     let line = input
         .line
@@ -210,6 +241,14 @@ fn non_claims() -> Vec<EdgeNonClaimV1> {
     .collect()
 }
 
+fn registered_edge_advisory_verdict(hint: &TypeScriptBunBridgeHint) -> TypeScriptBunBridgeVerdict {
+    if hint.confidence == TypeScriptBunBridgeConfidence::Unknown {
+        TypeScriptBunBridgeVerdict::BridgeUnknown
+    } else {
+        hint.verdict
+    }
+}
+
 impl NativeBridge {
     fn id(&self) -> String {
         format!(
@@ -254,15 +293,16 @@ impl NativeBridge {
                 EdgeStrengthV1::Unsupported,
             )
         };
+        let advisory_verdict = registered_edge_advisory_verdict(&self.hint);
         let mut limitations = vec![EdgeLimitationV1 {
             limitation_id: "preview_advisory_only".into(),
-            category: self.hint.verdict.as_str().into(),
-            message: self.hint.verdict.expected_action().into(),
+            category: advisory_verdict.as_str().into(),
+            message: advisory_verdict.expected_action().into(),
         }];
         limitations.extend(missing.iter().map(|leg| EdgeLimitationV1 {
             limitation_id: (*leg).into(),
             category: "missing_graph_leg".into(),
-            message: self.hint.verdict.cross_language_state().into(),
+            message: advisory_verdict.cross_language_state().into(),
         }));
         CrossLanguageEdgeV1 {
             edge_id: self.id(),
@@ -294,8 +334,97 @@ impl NativeBridge {
     }
 }
 
+pub(crate) struct ResolvedBunBridgeInput<'a> {
+    pub hint: TypeScriptBunBridgeHint,
+    pub facts: Vec<TypeScriptBunArrayBufferFact>,
+    pub line: usize,
+    pub rust_path: &'a Path,
+    pub rust_line_text: &'a str,
+    pub external_path: &'a Path,
+    /// Full external test file body used for `target.subject_body_digest`.
+    pub external_source_text: &'a str,
+    pub project: &'a CrossLanguageProjectIdentityV1,
+    pub currentness: EdgeCurrentnessV1,
+}
+
+/// Build a checked registered edge from an already-resolved native hint (#6434).
+pub(crate) fn native_bridge_from_resolved_hint(
+    input: ResolvedBunBridgeInput<'_>,
+) -> Result<NativeBridge, ProjectionError> {
+    let ResolvedBunBridgeInput {
+        hint,
+        facts,
+        line,
+        rust_path,
+        rust_line_text,
+        external_path,
+        external_source_text,
+        project,
+        currentness,
+    } = input;
+    let generated = artifacts(&[])?;
+    if normalized_path(rust_path) != hint.rust_file {
+        return Err(ProjectionError::Registry(
+            CrossLanguageEdgeRegistryErrorV1 {
+                code: CrossLanguageEdgeRegistryErrorCodeV1::CompletenessConflict,
+                message: "rust path did not match configured bridge profile".into(),
+            },
+        ));
+    }
+    let source = subject(
+        Source {
+            project,
+            path: rust_path,
+            text: rust_line_text,
+        },
+        "rust",
+        format!(
+            "{}:{}:{}:{}",
+            hint.rust_file, line, hint.rust_owner, hint.rust_boundary
+        ),
+    );
+    let ts_file = normalized_path(external_path);
+    let target = subject(
+        Source {
+            project,
+            path: external_path,
+            text: external_source_text,
+        },
+        "typescript",
+        external_id(&ts_file, &facts),
+    );
+    Ok(NativeBridge {
+        hint,
+        facts,
+        line,
+        source,
+        target,
+        currentness,
+        generated,
+    })
+}
+
+pub(crate) fn registered_edge_for_resolved_hint(
+    input: ResolvedBunBridgeInput<'_>,
+) -> Result<CrossLanguageEdgeV1, ProjectionError> {
+    Ok(native_bridge_from_resolved_hint(input)?.edge())
+}
+
+pub(crate) fn registered_edge_evidence_line(
+    edge: &CrossLanguageEdgeV1,
+) -> Result<String, ProjectionError> {
+    let json = serde_json::to_string(edge).map_err(|error| {
+        ProjectionError::Registry(CrossLanguageEdgeRegistryErrorV1 {
+            code: CrossLanguageEdgeRegistryErrorCodeV1::CompletenessConflict,
+            message: error.to_string(),
+        })
+    })?;
+    Ok(format!("{REGISTERED_EDGE_EVIDENCE_PREFIX}{json}"))
+}
+
 /// Produce both views from one read of the native bridge facts. No card,
 /// finding, classifier or repair consumer runs this shadow projection.
+#[cfg(test)]
 pub(crate) fn project_bun_edges(inputs: &[BunInput<'_>]) -> Result<BunShadow, ProjectionError> {
     let mut native = Vec::new();
     for &input in inputs {
@@ -330,6 +459,7 @@ pub(crate) fn project_bun_edges(inputs: &[BunInput<'_>]) -> Result<BunShadow, Pr
     Ok(shadow)
 }
 
+#[cfg(test)]
 impl BunShadow {
     /// Check effective authority after registry-wide currentness and conflict
     /// analysis. A demotion is a discrepancy to review, never a new verdict.
@@ -408,11 +538,12 @@ impl BunShadow {
                 return Err(fail(Difference::Authority));
             }
             let missing = row.missing();
+            let advisory_verdict = registered_edge_advisory_verdict(&row.hint);
             if edge.first_unresolved_leg.as_deref() != missing.first().copied()
                 || edge.limitations.first().is_none_or(|l| {
                     l.limitation_id != "preview_advisory_only"
-                        || l.category != row.hint.verdict.as_str()
-                        || l.message != row.hint.verdict.expected_action()
+                        || l.category != advisory_verdict.as_str()
+                        || l.message != advisory_verdict.expected_action()
                 })
                 || edge.limitations.len() != missing.len() + 1
                 || edge
@@ -423,7 +554,7 @@ impl BunShadow {
                     .any(|(l, leg)| {
                         l.limitation_id != leg
                             || l.category != "missing_graph_leg"
-                            || l.message != row.hint.verdict.cross_language_state()
+                            || l.message != advisory_verdict.cross_language_state()
                     })
             {
                 return Err(fail(Difference::Legs));

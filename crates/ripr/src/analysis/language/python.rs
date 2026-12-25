@@ -316,6 +316,7 @@ mod class_attr_pin;
 mod class_attr_reader;
 mod classify;
 mod coarse_projection;
+mod computed_argument;
 mod conditional_defs;
 mod conditional_expression;
 mod constructor_store;
@@ -339,6 +340,7 @@ mod integer_expression;
 mod known_equality_helpers;
 mod later_raise;
 mod line_index;
+mod local_receivers;
 mod loop_entry;
 mod loop_walk;
 mod match_alternatives;
@@ -411,6 +413,7 @@ mod probe_shape;
 mod property_read;
 mod reexports;
 mod related_tests;
+mod replaced_checks;
 mod repo;
 mod returned_dict_local;
 mod route_apps;
@@ -496,6 +499,8 @@ pub(in crate::analysis::language) use source_utils::is_test_file as is_python_te
 use source_utils::{is_test_file, normalized_path};
 mod callee_patch;
 mod collection_config;
+mod collection_item_filter;
+mod collection_item_keywords;
 mod decorator_guidance;
 mod fixture_substitution;
 mod fixtures;
@@ -506,11 +511,13 @@ mod module_callees;
 mod receiver_attribute_calls;
 mod same_class_callees;
 mod static_limits;
+mod str_affix_guard;
 mod string_transform;
 mod template_registration;
 mod term_activation;
 mod test_activation;
 mod truthiness_swap;
+mod unrelated_patch;
 use static_limits::{
     PrefixScan, PythonStaticLimit, has_identifier_boundary, line_prefix_before,
     python_callee_start_has_boundary, python_prefix_hides_code,
@@ -539,7 +546,7 @@ use workspace::{line_is_in_ranges, owner_for_changed_line, visit_workspace_with_
 pub(crate) struct PythonAdapter;
 
 /// Publish one production Python finding after the shared witness retain hook
-/// (#4790 / #6426 parity with Rust `push_retained_finding`).
+/// (#4790 / #6426 parity with the Rust adapter).
 pub(in crate::analysis::language::python) fn publish_production_finding(
     findings: &mut Vec<Finding>,
     finding: Finding,
@@ -947,6 +954,10 @@ struct PythonTest {
     /// Receivers the test's class builds once in a setup hook (`self.stock =
     /// Stock(5)`); empty outside an unambiguous class (#9417).
     setup_receivers: Vec<setup_receivers::SetupReceiver>,
+    /// Plain classes the test's module defines, with their own method names
+    /// (#17644); shared by every test of the module.
+    #[serde(default)]
+    module_classes: std::sync::Arc<Vec<local_receivers::TestModuleClass>>,
     /// Definitions the `fixtures` parameters resolve to, in the test's module
     /// or a `conftest.py` up its directory chain. Filled by the workspace
     /// pass (`fixtures.rs`); empty until then.
@@ -1126,6 +1137,12 @@ struct PythonAssertion {
     /// non-exception assertion or a cached fact written before this field.
     #[serde(default)]
     exception_body_end: Option<usize>,
+    /// Literal members of a rule 14 membership check on `str(N.value)` /
+    /// `str(N.exception)` joined after the `with` item (#17436). Credit
+    /// engages only when the changed raise's old message is one member and
+    /// its new message is not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    exception_message_membership: Option<Vec<String>>,
     /// How many items the `with` header that holds this exception assertion
     /// lists (`with pytest.raises(E), open(path):` lists two). Another item
     /// runs before the body and can raise the expected error itself
@@ -2097,7 +2114,11 @@ impl PythonAdapter {
             &mut all_tests,
             &module_attribute_writes,
         );
-        collection_config::apply_collection_config(&mut all_tests, &options.root);
+        collection_config::apply_collection_config(
+            &mut all_tests,
+            &workspace_read.sources,
+            &options.root,
+        );
         // Project-relative names (#13675) are indexed before the re-export
         // pass so a nested project's initializer may name its modules by them
         // (`from pkg.core import limit`, #13737).
@@ -3074,6 +3095,8 @@ mod unreachable_assertion_tests;
 mod wildcard_expected_tests;
 
 #[cfg(test)]
+mod and_short_circuit_tests;
+#[cfg(test)]
 mod arm_activation_tests;
 #[cfg(test)]
 mod enclosing_exit_tests;
@@ -3083,6 +3106,8 @@ mod handler_entry_tests;
 mod integer_expression_tests;
 #[cfg(test)]
 mod loop_entry_tests;
+#[cfg(test)]
+mod str_affix_guard_tests;
 
 #[cfg(test)]
 mod local_helper_reach_tests;
@@ -3222,6 +3247,8 @@ mod receiver_attribute_call_tests;
 mod same_class_caller_reach_tests;
 
 #[cfg(test)]
+mod computed_argument_tests;
+#[cfg(test)]
 mod constructor_store_tests;
 #[cfg(test)]
 mod imported_literal_tests;
@@ -3307,6 +3334,8 @@ mod import_adds_binding_tests;
 mod loop_walk_tests;
 #[cfg(test)]
 mod range_activation_tests;
+#[cfg(test)]
+mod replaced_checks_tests;
 #[cfg(test)]
 mod table_readers_tests;
 #[cfg(test)]

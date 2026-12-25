@@ -27,6 +27,7 @@ use super::related_tests::{
 use super::sink_alignment::CreditedAssertion;
 use super::source_utils::{SourceText, signature_colon_end};
 use super::template_registration::is_template_registration_decorator;
+use super::unrelated_patch::unrelated_literal_patch;
 use super::{
     PythonImport, PythonOracleShape, PythonOwner, PythonTest, expr_full_name,
     split_python_assignment,
@@ -334,6 +335,11 @@ pub(super) fn static_limit_for_focused_change(
                     "Static limit `test_activation_unresolved`: a `conftest.py` above related test `{}` sets `collect_ignore`, `collect_ignore_glob` or a collection hook in a form the Python preview adapter does not evaluate, so static evidence does not establish that pytest collects the test. Inspect that conftest, or give the ignore list as plain string literals.",
                     test.qualified_name
                 )
+            } else if decorator == super::collection_item_filter::CONTROL {
+                format!(
+                    "Static limit `decorator_indirection`: a discovered `conftest.py` filters session items in `pytest_collection_modifyitems` and may deselect related test `{}`. Check the collected items for the intended pytest invocation.",
+                    test.qualified_name
+                )
             } else if decorator == COLLECT_IGNORE {
                 format!(
                     "Static limit `test_activation_unresolved`: a `conftest.py` `collect_ignore` / `collect_ignore_glob` entry (possibly behind a conditional) may exclude related test `{}`, so static evidence does not establish that pytest collects it. Add an independent collected test or inspect the conftest.",
@@ -378,6 +384,9 @@ pub(super) fn static_limit_for_focused_change(
                 old_line_text,
                 line_text,
             ) => {}
+            // A patch of a name the owner cannot reach substitutes
+            // nothing the test pins for this owner (#9098).
+            None if unrelated_literal_patch(candidate.test, owner, owner_source) => {}
             None => mocked = true,
         }
     }

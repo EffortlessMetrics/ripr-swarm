@@ -1892,13 +1892,15 @@ fn ts_effect_observed_may_reach_changed_statement(
         && let Some((receiver, method)) = ts_spied_method_of_local(test, &root)
         && ts_identifier_occurrences(&test.body_text, receiver.split('.').next().unwrap_or("")) == 1
     {
-        let source =
-            workspace_root.and_then(|root| std::fs::read_to_string(root.join(&owner.file)).ok());
+        let source = workspace_root
+            .and_then(|root| super::read_source_text(&root.join(&owner.file)))
+            .map(super::bounded_read::normalize_crlf);
         // The test file's hooks, helpers and module statements must not be
         // able to forward a sibling method to the spied one.
         let receiver_root = receiver.split('.').next().unwrap_or("");
         let test_file_is_quiet = workspace_root
-            .and_then(|root| std::fs::read_to_string(root.join(&test.file)).ok())
+            .and_then(|root| super::read_source_text(&root.join(&test.file)))
+            .map(super::bounded_read::normalize_crlf)
             .is_some_and(|text| {
                 effect_target::receiver_is_only_spied_in_test_file(&text, receiver_root, &root)
                     && super::spy_test_file_names::file_names_are_known(
@@ -1971,8 +1973,9 @@ fn ts_effect_observed_may_reach_changed_statement(
             None => effect_target::ObservedRoot::Opaque,
         }
     };
-    let source =
-        workspace_root.and_then(|root| std::fs::read_to_string(root.join(&owner.file)).ok());
+    let source = workspace_root
+        .and_then(|root| super::read_source_text(&root.join(&owner.file)))
+        .map(super::bounded_read::normalize_crlf);
     effect_target::observed_may_reach_changed_statement(
         observed,
         binding,
@@ -12039,9 +12042,16 @@ fn classify_resolved_owner_once(
     // the same value later feeds the boundary-input evidence line.
     // #10399: the boundary is the comparison the edit changed, never a
     // neighbouring one on the same line.
-    let boundary_text =
-        typescript_changed_boundary_text(file, &probe_shape.family, old_line_text, line_text);
-    let boundary_text = boundary_text.as_ref();
+    let (selected, column) =
+        boundary_selection::changed_boundary(file, &probe_shape.family, old_line_text, line_text);
+    let operand_on_line = column.is_none_or(|column| {
+        boundary_selection::comparison_starts_at_column(owner, line, line_text, column)
+    });
+    let boundary_text = if operand_on_line {
+        selected.as_ref()
+    } else {
+        ""
+    };
     // #18978: when the edit changes only a comparison's constant, the old
     // and new code agree at the new constant; the discriminating input
     // comes from both constants, or the boundary is withheld.
@@ -12178,6 +12188,16 @@ fn classify_resolved_owner_once(
     let boundary_witnessed = !strong_oracle_present
         || ts_predicate_boundary_witnessed_by_rows(&predicate_boundary, &predicate_activations)
         || exact_return_observer.is_some();
+    // An off-boundary argument in the test does not establish a miss when
+    // the owner may call itself with another input (#18223). Keep positive
+    // witnesses and the row's existing unresolved activation.
+    let recursive_boundary_unresolved = !boundary_witnessed
+        && matches!(predicate_boundary, TsPredicateBoundary::Parsed { .. })
+        && owner
+            .source_text
+            .as_deref()
+            .and_then(mock_payload_guard::masked_owner_body)
+            .is_some_and(|body| boundary_selection::names_itself(&body, &owner.name));
     // RIPR-SPEC-0254 rule 2: some strong assertion calls the owner with a
     // changed key.
     let lookup_witnessed = lookup_change.as_ref().is_none_or(|change| {
@@ -12625,6 +12645,11 @@ fn classify_resolved_owner_once(
         } else if call_argument_field_unobserved {
             format!(
                 "The changed field is part of an argument passed to a call outside the project, not part of what `{}` returns; an exact assertion on its result passes on both versions when that call is stubbed. Assert the argument the call receives, for example with `toHaveBeenCalledWith`.",
+                owner.name
+            )
+        } else if recursive_boundary_unresolved {
+            format!(
+                "The body of `{}` refers to its own name. A recursive call can reach the changed comparison with a different input, so the test's written arguments do not establish a missing boundary case.",
                 owner.name
             )
         } else if boundary_witnessed {
@@ -13200,6 +13225,7 @@ fn classify_resolved_owner_once(
     // an input that cannot tell the versions apart, so no target shape is
     // named and the repair packet stays withheld.
     let missing_discriminators = if matches!(class, ExposureClass::WeaklyExposed)
+        && !recursive_boundary_unresolved
         && has_owner_call_evidence
         && static_limit.is_none()
         && boundary_arm_operand.is_none()
@@ -13331,6 +13357,35 @@ fn classify_resolved_owner_once(
         &mut related,
     );
 
+    // #6594. Rule 4 grades the payload for this edit. The row retains the
+    // extracted assertion (#5525). A changed cause can also set message_only
+    // even when both messages read the same, so require a distinct pair.
+    let message_payload_unconfirmed = error_facts.message_only
+        && matches!(
+            (&error_facts.old_message, &error_facts.new_message),
+            (Some(old), Some(new)) if old != new
+        )
+        && probe_shape.family == ProbeFamily::ErrorPath
+        && strongest_kind == OracleKind::BroadError
+        && !missing_discriminators.is_empty()
+        && related.iter().any(|row| {
+            row.oracle_kind == OracleKind::ExactErrorVariant
+                && row.oracle_strength == OracleStrength::Strong
+        });
+    // A payload that does tell the messages apart got no credit because its
+    // callback could not be tied to a call of the owner (#18869). The gap is
+    // that call, not the asserted message.
+    let separating_payload_untied = message_payload_unconfirmed
+        && related_candidates.iter().any(|candidate| {
+            candidate_observes_owner_call(candidate)
+                && candidate.test.assertions.iter().any(|assertion| {
+                    matches!(assertion.oracle_kind, OracleKind::ExactErrorVariant)
+                        && assertion
+                            .error_payload
+                            .as_ref()
+                            .is_some_and(|payload| error_payload_credits(payload, &error_facts))
+                })
+        });
     if named_object_site.is_some() {
         for site in &context.named_object_sites {
             // A dynamic title can be a real registration without an indexed
@@ -13436,6 +13491,22 @@ fn classify_resolved_owner_once(
     {
         "An exact assertion was extracted, but this evidence does not establish discrimination of the changed appended value."
             .to_string()
+    } else if message_payload_unconfirmed && error_payload_callback_mismatch {
+        // #19535 names the callback as the gap. Its payload may well tell
+        // the two messages apart, so do not say that it cannot.
+        format!(
+            "The extracted `exact_error_variant` assertion checks a callback that does not call `{}`. Effective oracle kind: `broad_error` (rank {strongest_strength}).",
+            owner.name
+        )
+    } else if separating_payload_untied {
+        format!(
+            "The extracted `exact_error_variant` assertion is not tied to a call of `{}`. Effective oracle kind: `broad_error` (rank {strongest_strength}).",
+            owner.name
+        )
+    } else if message_payload_unconfirmed {
+        format!(
+            "The extracted `exact_error_variant` assertion does not establish a difference between the two messages. Effective oracle kind: `broad_error` (rank {strongest_strength})."
+        )
     } else {
         format!(
             "Strongest extracted oracle kind: `{}` (rank {})",
@@ -13567,6 +13638,12 @@ fn classify_resolved_owner_once(
     let discriminate =
         StageEvidence::new(discriminate_state, Confidence::Low, &discriminate_summary);
 
+    let error_advice_form = super::oracle::throws_advice::throws_advice_form(
+        related_candidates
+            .iter()
+            .filter(|candidate| candidate_observes_owner_call(candidate))
+            .map(|candidate| candidate.test),
+    );
     let recommended = if let Some(limit) = &static_limit {
         // #17401: the limit's `repair_route` names analyzer work ("add
         // import graph support"), which a user cannot do; the next step is
@@ -13659,6 +13736,18 @@ fn classify_resolved_owner_once(
             "TypeScript preview advisory: the related test asserts inside a callback the extractor cannot resolve (a `.then` with a rejection handler or an async `forEach`); that evidence cannot show whether a new assertion is needed, so check it by hand. No repair packet is emitted.".to_string()
         }
         ExposureClass::NoStaticPath => no_static_path_recommendation(owner),
+        // The Jest form of the broad-error advice offers a class reference,
+        // which already failed to separate these messages. The other runners'
+        // forms name the exact message, so they keep their own next step.
+        // When the callback is the gap, the asserted message may already match
+        // only one of them, so that case keeps its next step below.
+        _ if message_payload_unconfirmed
+            && !error_payload_callback_mismatch
+            && !separating_payload_untied
+            && error_advice_form == super::oracle::throws_advice::ThrowsAdviceForm::Jest =>
+        {
+            "Check the thrown or rejected message with an assertion that matches only one of the old and new messages.".to_string()
+        }
         _ if push_raw_eligible && strongest_strength < OracleStrength::Strong.rank() => {
             "TypeScript preview advisory: use an input changed by the edit and assert the appended element; no actionable repair packet is emitted.".to_string()
         }
@@ -13667,18 +13756,16 @@ fn classify_resolved_owner_once(
         // independent of relation credit, so the next step names the proof
         // the related test still lacks. The relation uncertainty stays
         // disclosed in `missing` and the related-test evidence lines.
+        ExposureClass::WeaklyExposed if recursive_boundary_unresolved || !operand_on_line => {
+            "Trace the values reaching the changed comparison from the existing test before choosing another input.".to_string()
+        }
         _ if let Some(discriminator) = missing_discriminators.first()
             && matches!(strongest_kind, OracleKind::BroadError)
             && error_payload_callback_mismatch =>
         {
             super::oracle::throws_advice::payload_callback_mismatch_recommendation(
                 &owner.name,
-                super::oracle::throws_advice::throws_advice_form(
-                    related_candidates
-                        .iter()
-                        .filter(|candidate| candidate_observes_owner_call(candidate))
-                        .map(|candidate| candidate.test),
-                ),
+                error_advice_form,
                 &discriminator.value,
             )
         }
@@ -13686,12 +13773,7 @@ fn classify_resolved_owner_once(
             && matches!(strongest_kind, OracleKind::BroadError) =>
         {
             super::oracle::throws_advice::broad_error_recommendation(
-                super::oracle::throws_advice::throws_advice_form(
-                    related_candidates
-                        .iter()
-                        .filter(|candidate| candidate_observes_owner_call(candidate))
-                        .map(|candidate| candidate.test),
-                ),
+                error_advice_form,
                 &discriminator.value,
             )
         }
@@ -13756,11 +13838,11 @@ fn classify_resolved_owner_once(
             has_related_test: has_oracle_eligible_relation,
             has_heuristic_related_test: !has_oracle_eligible_relation
                 && !related_candidates.is_empty(),
-            // The push witness starts from a raw exact assertion. Its
-            // change-specific credit is weak because observation is not
-            // established, not because the test has no exact assertion.
-            strong_oracle_present: strongest_strength >= OracleStrength::Strong.rank()
-                || push_raw_eligible,
+            // Both guards can withhold observation from a raw exact
+            // assertion. Keep that distinction in the confidence reasons.
+            strong_oracle_present: strong_oracle_present
+                || push_raw_eligible
+                || message_payload_unconfirmed,
             boundary_input_matched: boundary_witnessed || loop_count_credit.is_some(),
         },
     );
@@ -13892,7 +13974,7 @@ fn classify_resolved_owner_once(
         evidence.push(fact.evidence_line());
     }
     for hint in &bun_bridge_hints {
-        evidence.extend(hint.evidence_lines());
+        evidence.extend(hint.typescript_path_bridge_evidence_lines());
     }
     if let Some(limit) = &static_limit {
         evidence.extend(limit.evidence.iter().cloned());
@@ -14762,7 +14844,8 @@ fn ts_passed_closure(
         return None;
     }
     let owner = context.owner;
-    let source = std::fs::read_to_string(root.join(&owner.file)).ok()?;
+    let source =
+        super::bounded_read::normalize_crlf(super::read_source_text(&root.join(&owner.file))?);
     super::passed_closure_guard::changed_line_in_passed_closure(
         &owner.file,
         &source,
@@ -15158,6 +15241,7 @@ fn ts_excluded_guard_inputs(
                     defaults: &defaults,
                     options: &options,
                     arguments: &resolved_arguments,
+                    test_file: &test.file,
                 };
                 if !call_excludes_arm(&inputs, conditions) {
                     return None;
@@ -17079,6 +17163,7 @@ pub(crate) fn ts_dropped_term_witness(
                                         defaults,
                                         options,
                                         arguments: &arguments,
+                                        test_file: &candidate.test.file,
                                     },
                                     exits,
                                 )
@@ -18420,8 +18505,8 @@ fn ts_rule8_mocked_changed_callee(
             files.push(candidate.test.file.as_path());
         }
     }
-    let mut exposing: Vec<&TypeScriptTest> = Vec::new();
-    let mut contributing: Vec<&TypeScriptTest> = Vec::new();
+    let mut exposing = Vec::new();
+    let mut contributing = Vec::new();
     for file in files {
         let in_file =
             |candidate: &TypeScriptRelatedCandidate<'_>| candidate.test.file.as_path() == file;
@@ -18437,7 +18522,7 @@ fn ts_rule8_mocked_changed_callee(
         let Some(representative) = subset
             .iter()
             .find(|candidate| candidate.relation.uses_oracle())
-            .map(|candidate| candidate.test)
+            .copied()
         else {
             continue;
         };
