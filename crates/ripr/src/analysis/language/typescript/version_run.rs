@@ -180,7 +180,7 @@ impl<'a> Version<'a> {
             run,
             owner,
             name,
-            literals: facts::LineLiterals::read(program, line),
+            literals: facts::LineLiterals::read(program, line, span.start..span.end),
             facts,
         })
     }
@@ -239,10 +239,18 @@ fn separating_call<'a>(old: &mut Version<'a>, new: &mut Version<'a>) -> Option<O
             tested.push(call.clone());
         }
     }
-    let mut words = old.literals.words.clone();
-    words.extend(new.literals.words.iter().cloned());
-    let mut numbers = old.literals.numbers.clone();
-    numbers.extend(&new.literals.numbers);
+    let mut words: Vec<String> = Vec::new();
+    for word in old.literals.words.iter().chain(&new.literals.words) {
+        if !words.contains(word) {
+            words.push(word.clone());
+        }
+    }
+    let mut numbers: Vec<f64> = Vec::new();
+    for number in old.literals.numbers.iter().chain(&new.literals.numbers) {
+        if !numbers.contains(number) {
+            numbers.push(*number);
+        }
+    }
     let mut probes = 0;
     let mut unwritten = false;
     for call in tested {

@@ -238,7 +238,8 @@ impl<'a> Visit<'a> for FileFacts {
     }
 }
 
-/// The literals written on one line.
+/// The literals written on one line, and after them the ones on the owner's
+/// other lines: a changed default may decide only above a limit written there.
 #[derive(Default)]
 pub(super) struct LineLiterals {
     pub(super) words: Vec<String>,
@@ -249,12 +250,19 @@ pub(super) struct LineLiterals {
 }
 
 impl LineLiterals {
-    pub(super) fn read(program: &Program<'_>, line: &Range<u32>) -> Self {
-        let mut literals = Self {
-            line: line.clone(),
-            ..Self::default()
+    pub(super) fn read(program: &Program<'_>, line: &Range<u32>, owner: Range<u32>) -> Self {
+        let on = |line: Range<u32>| {
+            let mut literals = Self {
+                line,
+                ..Self::default()
+            };
+            literals.visit_program(program);
+            literals
         };
-        literals.visit_program(program);
+        let mut literals = on(line.clone());
+        let others = on(owner);
+        literals.words.extend(others.words);
+        literals.numbers.extend(others.numbers);
         literals
     }
 
