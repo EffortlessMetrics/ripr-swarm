@@ -13,7 +13,7 @@ use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::{FunctionContainer, TestFact};
 use crate::analysis::rust_index::{self, FunctionSummary, RustIndex};
 use crate::domain::{Finding, RelatedTest, StaticLimitKind};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// A test that holds a value of the changed method's type.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -80,9 +80,13 @@ impl Dispatch {
 /// The test names the type, or calls a function whose every definition in the
 /// index returns it. A value bound with `let _ =` is dropped at once and is no
 /// evidence.
+///
+/// `owner_file` is the changed file as the probe spells it, from the analysis
+/// root; the package lookup does not read the index's own shorter paths.
 pub(super) fn test_holding_the_value(
     index: &RustIndex,
     owner: &FunctionSummary,
+    owner_file: &Path,
     packages: &PropertyMacroMentionIndex<'_>,
     own_reading: &[&RelatedTest],
 ) -> Option<HeldValue> {
@@ -104,7 +108,7 @@ pub(super) fn test_holding_the_value(
     let holders: Vec<HeldValue> = index
         .tests()
         .iter()
-        .filter(|test| !is_ignored(test) && packages.same_known_package(&owner.file, &test.file))
+        .filter(|test| !is_ignored(test) && packages.same_known_package(owner_file, &test.file))
         .filter_map(|test| {
             let maker = value_source(test, self_type, &makers, dispatch)?;
             Some(HeldValue {

@@ -162,9 +162,10 @@ fn a_maker_with_two_return_types_names_no_limit() -> Result<(), String> {
 }
 
 /// A test that calls the method by name comes first, and the advice says so.
+/// Two types have a `next`, so ripr does not read which one that call runs.
 #[test]
 fn a_test_that_calls_the_name_is_the_one_to_check() -> Result<(), String> {
-    let extension = "\npub trait Counted: Sized {\n    fn counted(self) -> Count {\n        count(1)\n    }\n}\nimpl Counted for u32 {}\n";
+    let extension = "\npub trait Counted: Sized {\n    fn counted(self) -> Count {\n        count(1)\n    }\n}\nimpl Counted for u32 {}\npub struct Never;\nimpl Iterator for Never {\n    type Item = u32;\n    fn next(&mut self) -> Option<u32> {\n        None\n    }\n}\n";
     let findings = check(
         "calls_the_name",
         &format!("{COUNT}{extension}"),

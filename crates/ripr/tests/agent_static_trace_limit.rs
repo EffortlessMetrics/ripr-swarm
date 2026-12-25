@@ -121,14 +121,17 @@ fn infection_unknown_static_trace_limit_shares_its_action_across_surfaces() -> R
     // action. Pin the action itself, not the pre-reconciliation field.
     // #18998: the reaching test lives in the owner's own file, so the action
     // names the direct-test route instead of saying tests cannot close it.
-    let action = "ripr cannot trace entry `order_discount` -> owner `is_bulk` through a transitive Rust helper path, so it cannot tell whether the existing tests notice this change. `is_bulk` is declared in src/lib.rs, where the test `discount_boundary` already lives: a test there that calls it directly and asserts its result is one ripr can read. Inspect the existing assertions first; this limitation does not establish a missing test";
+    // #21363: it opens with the sentence TypeScript and Python findings share.
+    let action = "No test calls `is_bulk` directly, but `src/lib.rs` uses `order_discount`, whose code appears to lead to it. ripr cannot tell whether that test would notice this change. Check `discount_boundary` (line ";
+    let route = "before you write a new test. `is_bulk` is declared in src/lib.rs, where the test `discount_boundary` already lives: a test there that calls it directly and asserts its result is one ripr can read. This limitation does not establish a missing test";
+    let shows = |text: &str| text.contains(action) && text.contains(route);
 
     let human = render_check(&output, &OutputFormat::Human)?;
-    assert!(flowed(&human).contains(action), "{human}");
+    assert!(shows(&flowed(&human)), "{human}");
     let human_full = render_check(&output, &OutputFormat::HumanFull)?;
-    assert!(flowed(&human_full).contains(action), "{human_full}");
+    assert!(shows(&flowed(&human_full)), "{human_full}");
     let agent = render_check(&output, &OutputFormat::Agent)?;
-    assert!(agent.contains(action), "{agent}");
+    assert!(shows(&agent), "{agent}");
     assert!(
         agent.contains("missing test; static advisory, not runtime proof"),
         "{agent}"
@@ -139,7 +142,7 @@ fn infection_unknown_static_trace_limit_shares_its_action_across_surfaces() -> R
     );
 
     let explain = explain_finding_with_input(input.clone(), &finding.id)?;
-    assert!(flowed(&explain).contains(action), "{explain}");
+    assert!(shows(&flowed(&explain)), "{explain}");
 
     let root = workspace.0.display().to_string();
     let diff = workspace.0.join("diff.patch").display().to_string();
@@ -166,7 +169,7 @@ fn infection_unknown_static_trace_limit_shares_its_action_across_surfaces() -> R
         agent_explain.starts_with("#ripr explain agent static-advisory class=infection_unknown"),
         "{agent_explain}"
     );
-    assert!(agent_explain.contains(action), "{agent_explain}");
+    assert!(shows(&agent_explain), "{agent_explain}");
     assert!(
         agent_explain.contains("missing test; static advisory, not runtime proof"),
         "{agent_explain}"

@@ -271,9 +271,13 @@ same limits as the other classes.
 When a traced witness names the limit on a finding whose related tests are
 linked by proximity only, the next step reads the same as for TypeScript and
 Python (#21293): "No test calls `width` directly, but `tests/persist.rs` uses
-`persist`, whose code leads to it. ripr cannot tell whether that test would
-notice this change." The words claim no execution: ripr read the call path and
-did not check that the test's input takes it.
+`persist`, whose code appears to lead to it. ripr cannot tell whether that test
+would notice this change." The words claim no execution: ripr read the call path
+and did not check that the test's input takes it. "Appears" stays because the
+Rust path is followed by name, and a shadowing module or macro can give the
+test's `persist` another meaning. Human output, the agent packet and MCP print
+this sentence as it is written, followed by the usual note that the limitation
+does not establish a missing test.
 
 ## Non-Goals
 

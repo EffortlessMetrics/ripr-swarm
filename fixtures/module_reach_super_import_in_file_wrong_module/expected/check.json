@@ -126,8 +126,8 @@
       "stop_reasons": ["infection_evidence_unknown", "transitive_reach_unresolved"],
       "oracle_kind": "unknown",
       "oracle_strength": "none",
-      "recommended_next_step": "ripr cannot trace entry `order_discount` -> owner `is_bulk` through a transitive Rust helper path, so it cannot tell whether the existing tests notice this change. `is_bulk` is declared in src/lib.rs, where the test `discount_boundary` already lives: a test there that calls it directly and asserts its result is one ripr can read. Inspect the existing assertions first; this limitation does not establish a missing test.",
-      "suggested_next_action": "ripr cannot trace entry `order_discount` -> owner `is_bulk` through a transitive Rust helper path, so it cannot tell whether the existing tests notice this change. `is_bulk` is declared in src/lib.rs, where the test `discount_boundary` already lives: a test there that calls it directly and asserts its result is one ripr can read. Inspect the existing assertions first; this limitation does not establish a missing test.",
+      "recommended_next_step": "No test calls `is_bulk` directly, but `src/lib.rs` uses `order_discount`, whose code appears to lead to it. ripr cannot tell whether that test would notice this change. Check `discount_boundary` (line 19) before you write a new test. `is_bulk` is declared in src/lib.rs, where the test `discount_boundary` already lives: a test there that calls it directly and asserts its result is one ripr can read. This limitation does not establish a missing test.",
+      "suggested_next_action": "No test calls `is_bulk` directly, but `src/lib.rs` uses `order_discount`, whose code appears to lead to it. ripr cannot tell whether that test would notice this change. Check `discount_boundary` (line 19) before you write a new test. `is_bulk` is declared in src/lib.rs, where the test `discount_boundary` already lives: a test there that calls it directly and asserts its result is one ripr can read. This limitation does not establish a missing test.",
       "language": "rust",
       "static_limit_kind": "rust_transitive_reach_unresolved",
       "static_limitation": {
@@ -256,8 +256,8 @@
       "stop_reasons": ["transitive_reach_unresolved"],
       "oracle_kind": "unknown",
       "oracle_strength": "none",
-      "recommended_next_step": "ripr cannot trace entry `order_discount` -> owner `is_bulk` through a transitive Rust helper path, so it cannot tell whether the existing tests notice this change. `is_bulk` is declared in src/lib.rs, where the test `discount_boundary` already lives: a test there that calls it directly and asserts its result is one ripr can read. Inspect the existing assertions first; this limitation does not establish a missing test.",
-      "suggested_next_action": "ripr cannot trace entry `order_discount` -> owner `is_bulk` through a transitive Rust helper path, so it cannot tell whether the existing tests notice this change. `is_bulk` is declared in src/lib.rs, where the test `discount_boundary` already lives: a test there that calls it directly and asserts its result is one ripr can read. Inspect the existing assertions first; this limitation does not establish a missing test.",
+      "recommended_next_step": "No test calls `is_bulk` directly, but `src/lib.rs` uses `order_discount`, whose code appears to lead to it. ripr cannot tell whether that test would notice this change. Check `discount_boundary` (line 19) before you write a new test. `is_bulk` is declared in src/lib.rs, where the test `discount_boundary` already lives: a test there that calls it directly and asserts its result is one ripr can read. This limitation does not establish a missing test.",
+      "suggested_next_action": "No test calls `is_bulk` directly, but `src/lib.rs` uses `order_discount`, whose code appears to lead to it. ripr cannot tell whether that test would notice this change. Check `discount_boundary` (line 19) before you write a new test. `is_bulk` is declared in src/lib.rs, where the test `discount_boundary` already lives: a test there that calls it directly and asserts its result is one ripr can read. This limitation does not establish a missing test.",
       "language": "rust",
       "static_limit_kind": "rust_transitive_reach_unresolved",
       "static_limitation": {
