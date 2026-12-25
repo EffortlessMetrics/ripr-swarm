@@ -964,7 +964,7 @@ pub(in crate::analysis) fn drop_receivers_built_by_changed_code(
     owner_fn: Option<&FunctionSummary>,
     changed: Option<(
         &crate::analysis::diff::ChangedFile,
-        &std::collections::BTreeSet<std::path::PathBuf>,
+        &super::ChangedRustFiles,
     )>,
     index: &crate::analysis::rust_index::RustIndex,
     activation: &mut ActivationEvidence,

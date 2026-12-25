@@ -1228,6 +1228,14 @@ fn a_constructor_in_another_file_the_diff_changes_is_not_read() -> Result<(), St
     let operator = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -6 +6 @@\n-        n > self.0\n+        n >= self.0\n";
     let spare = "diff --git a/src/spare.rs b/src/spare.rs\n--- a/src/spare.rs\n+++ b/src/spare.rs\n@@ -2 +2 @@\n-    1\n+    2\n";
     let build = "diff --git a/src/build.rs b/src/build.rs\n--- a/src/build.rs\n+++ b/src/build.rs\n@@ -4 +4 @@\n-        Size(v / 2)\n+        Size(v)\n";
+    // `build` was another, now deleted file's stand-in.
+    let replaced = "diff --git a/src/halve.rs b/src/halve.rs\ndeleted file mode 100644\n--- a/src/halve.rs\n+++ /dev/null\n@@ -1,6 +0,0 @@\n-use super::*;\n-impl Size {\n-    pub const fn of(v: u64) -> Self {\n-        Size(v / 2)\n-    }\n-}\n";
+    let swapped = operator.replace(
+        "@@ -6 +6 @@",
+        "@@ -1 +1 @@\n-mod halve;\n+mod build;\n@@ -6 +6 @@",
+    );
+    let finding = predicate_finding_in(&files, &format!("{replaced}{swapped}"))?;
+    assert_ne!(finding["classification"], "exposed", "{finding}");
     for (hunk, exposed) in [("", true), (spare, true), (build, false)] {
         let finding = predicate_finding_in(&files, &format!("{hunk}{operator}"))?;
         assert_eq!(finding["classification"] == "exposed", exposed, "{finding}");

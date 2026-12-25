@@ -62,7 +62,7 @@ mod multi_site_tests;
 #[cfg(test)]
 mod receiver_shape_tests;
 mod receiver_value;
-pub(in crate::analysis) use receiver_value::single_tuple_field_type;
+pub(in crate::analysis) use receiver_value::{ChangedRustFiles, single_tuple_field_type};
 pub(in crate::analysis::classify) use receiver_value::{
     ReceiverSides, RecordType, integer_literal, integer_max, is_integer_type, is_receiver_cell,
     project_receiver_field, receiver_cell_value,

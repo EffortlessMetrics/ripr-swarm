@@ -4042,7 +4042,9 @@ impl RustAdapter {
                 .with_analysis_root(&options.root)
                 .with_withheld_macro_bindings(std::mem::take(&mut withheld_macro_bindings))
                 .with_diff_touched(diff_touched.clone())
-                .with_changed_files(changed_files.iter().map(|file| file.path.clone()).collect())
+                .with_changed_files(classify::ChangedRustFiles::from_changed_files(
+                    changed_files,
+                ))
                 .with_changed_consts(classify::ChangedConsts::from_changed_files(
                     &analyzable_changed_files,
                 ))

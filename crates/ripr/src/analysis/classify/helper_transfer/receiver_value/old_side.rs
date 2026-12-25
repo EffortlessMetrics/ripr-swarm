@@ -22,9 +22,40 @@ use ra_ap_syntax::{
     ast::{self, HasGenericParams, HasName, HasVisibility},
 };
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 type Names = BTreeSet<String>;
+
+/// The files a diff changes, for a constructor whose old text is not read.
+#[derive(Clone, Debug, Default)]
+pub(in crate::analysis) struct ChangedRustFiles {
+    paths: BTreeSet<PathBuf>,
+    /// The diff takes a module declaration out or rewrites it, so an untouched
+    /// file may stand in for one the old code had.
+    module_replaced: bool,
+}
+
+impl ChangedRustFiles {
+    pub(in crate::analysis) fn from_changed_files(files: &[ChangedFile]) -> Self {
+        let declares = |text: &str| {
+            text.trim_start().starts_with("#[path")
+                || text
+                    .split(|ch: char| !ch.is_alphanumeric() && ch != '_')
+                    .any(|word| word == "mod")
+        };
+        Self {
+            paths: files.iter().map(|file| file.path.clone()).collect(),
+            module_replaced: files
+                .iter()
+                .flat_map(|file| &file.removed_lines)
+                .any(|line| declares(&line.text)),
+        }
+    }
+
+    fn may_change(&self, file: &Path) -> bool {
+        self.module_replaced || self.paths.contains(file)
+    }
+}
 
 /// What the owner's file declares after and before the diff, once the owner
 /// itself is known to differ only in its comparison.
@@ -36,8 +67,8 @@ pub(in crate::analysis::classify) struct ReceiverSides {
     owner: String,
     /// The type's functions without a receiver, in either version.
     constructors: Names,
-    /// The type's functions without a receiver in another file the diff changes.
-    /// Their old text is not read.
+    /// The type's constructors in another file whose old text may differ. It is
+    /// not read.
     changed_elsewhere: Names,
     /// The constants and re-exports only one of the two files declares.
     changed_constants: Names,
@@ -59,7 +90,7 @@ impl ReceiverSides {
         index: &RustIndex,
         owner: &FunctionSummary,
         changed: &ChangedFile,
-        changed_files: &BTreeSet<PathBuf>,
+        changed_files: &ChangedRustFiles,
         line: usize,
         before: &str,
     ) -> Option<Self> {
@@ -104,24 +135,25 @@ impl ReceiverSides {
             .filter(|function| builds(function, self_ty))
             .filter_map(|function| name_of(&function))
             .collect();
+        let changed_elsewhere = index
+            .functions()
+            .iter()
+            .filter(|function| {
+                function.file != owner.file
+                    && !function.item.has_self_param
+                    && changed_files.may_change(&function.file)
+                    && matches!(&function.item.container,
+                        FunctionContainer::Inherent { self_ty: of } if of == self_ty)
+            })
+            .map(|function| function.name.clone())
+            .collect();
         Some(Self {
             new: Side::read(&new, &new_owner, self_ty, index),
             old: Side::read(&old, &old_owner, self_ty, index),
             names,
             owner: owner.name.clone(),
             constructors,
-            changed_elsewhere: index
-                .functions()
-                .iter()
-                .filter(|function| {
-                    function.file != owner.file
-                        && !function.item.has_self_param
-                        && changed_files.contains(&function.file)
-                        && matches!(&function.item.container,
-                            FunctionContainer::Inherent { self_ty: of } if of == self_ty)
-                })
-                .map(|function| function.name.clone())
-                .collect(),
+            changed_elsewhere,
             changed_constants: changed_constants(&new, &old, &path_of(new_owner.syntax())),
             answers: BTreeMap::new(),
         })
@@ -131,10 +163,15 @@ impl ReceiverSides {
     /// boundary and the same owner to call.
     pub(in crate::analysis::classify) fn agree_for(&mut self, test_body: &str) -> bool {
         let words = || test_body.split(|ch: char| !ch.is_alphanumeric() && ch != '_');
-        if words().any(|word| {
-            self.changed_constants.contains(word) || self.changed_elsewhere.contains(word)
-        }) {
+        if words().any(|word| self.changed_constants.contains(word)) {
             return false;
+        }
+        if !self.changed_elsewhere.is_empty() {
+            let compact: String = test_body.split_whitespace().collect();
+            let names = |name: &String| compact.contains(&format!("::{name}("));
+            if self.changed_elsewhere.iter().any(names) {
+                return false;
+            }
         }
         let mut called: Names = words()
             .filter(|word| self.constructors.contains(*word))
