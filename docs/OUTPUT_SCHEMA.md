@@ -13305,7 +13305,14 @@ Field contract:
   that affected the candidate.
 - `decisions[].policy.baseline_identity` - identity used for baseline
   comparison. Matching prefers `canonical_gap_id` before legacy seam, source,
-  ID, dedupe-key, and path/line/static-class fallback identities.
+  ID, dedupe-key, and path/line/static-class fallback identities. Two different
+  canonical gap ids never join through a later identity, and one baseline entry
+  covers one gap (RIPR-SPEC-0014 § Baseline Comparison).
+- `decisions[].check_gap_id` - optional and additive. The readable
+  `gap:rust:...` id that `ripr check` prints for the same Rust gap, derived from
+  the guidance card's seam. It joins a baseline written by
+  `ripr baseline create --from-check`. Omitted when the source card does not
+  carry the seam's file, owner, kind and expression, and for other languages.
 - `decisions[].baseline_match_kind` - optional disclosure recorded when the
   baseline match happened only through the legacy path/line/static-class
   fallback identity. The sole allowed value is `"legacy_path_line_class"`.

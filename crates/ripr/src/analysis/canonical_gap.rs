@@ -290,6 +290,20 @@ pub(crate) fn producer_gap_id_names_seam(item: &str, entry: &ClassifiedSeam) -> 
     )
 }
 
+/// The gap id `ripr check` prints for a Rust seam, from the seam facts a review
+/// card carries. `None` for another language or an unknown seam kind.
+pub(crate) fn check_gap_id_for_seam(
+    file: &str,
+    owner: &str,
+    kind: &str,
+    expression: &str,
+) -> Option<String> {
+    if !file.ends_with(".rs") {
+        return None;
+    }
+    rust_gap_id_for_seam_shape(file, owner, SeamKind::from_str(kind)?, expression)
+}
+
 fn missing_discriminator_key(entry: &ClassifiedSeam) -> String {
     let mut missing = entry
         .evidence

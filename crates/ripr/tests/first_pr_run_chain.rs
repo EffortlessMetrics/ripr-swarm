@@ -254,7 +254,15 @@ fn default_first_pr_stays_analysis_free_with_an_unchanged_disclosure() -> Result
     assert!(output.status.success());
     let stdout = stdout_of(&output);
     assert!(stdout.starts_with(DEFAULT_DISCLOSURE), "{stdout}");
-    assert!(!stdout.contains("run-chain"), "{stdout}");
+    assert!(!stdout.contains("run-chain step"), "{stdout}");
+    // #20681: the run that stops at a missing artifact names the flag that
+    // makes the artifacts.
+    assert!(
+        stdout.contains(
+            "Or let first-pr run these steps: add `--run-chain` to the `ripr first-pr` command you just ran."
+        ),
+        "{stdout}"
+    );
     // Nothing was analyzed: no chain artifact exists, only the packet.
     assert!(!root.join("target/ripr/reports/repo-exposure.json").exists());
     assert!(
@@ -754,7 +762,21 @@ fn assert_unknown_preview_chain(extension: &str, language: &str) -> Result<(), S
         result["selected"]["reason_code"],
         "source_currentness_unavailable"
     );
-    assert!(stdout_of(&output).contains(reason));
+    // #20681: the finding's own limit leads and is printed once, and the
+    // state does not read as a broken artifact.
+    let stdout = stdout_of(&output);
+    assert_eq!(stdout.matches(reason).count(), 1, "{stdout}");
+    assert!(stdout.contains("State: manual review needed\n"), "{stdout}");
+    assert!(
+        stdout
+            .contains("Recovery reason: The check has no finding that comes with a ready repair."),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("not the same as nothing left to do"),
+        "{stdout}"
+    );
+    assert!(!stdout.contains("add `--run-chain`"), "{stdout}");
     assert!(!stdout_of(&output).contains("projected no records"));
     // The advisory row does not manufacture a current no-action success.
     let checked = ripr(&root, &["first-pr", "--base", "main", "--check"])?;

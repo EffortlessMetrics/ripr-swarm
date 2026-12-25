@@ -437,9 +437,27 @@ fn write_first_pr(repo: &Path, options: &FirstPrOptions) -> Result<(), String> {
         "{}",
         start_here_cli_summary(options.command, &packet, &json_path, &markdown_path)
     );
+    if let Some(hint) = run_chain_hint(options, &packet) {
+        println!("{hint}");
+    }
     println!("Wrote {}", crate::output::path::human_path(&json_path));
     println!("Wrote {}", crate::output::path::human_path(&markdown_path));
     Ok(())
+}
+
+/// How to skip the one-command-at-a-time recovery of a missing artifact:
+/// `--run-chain` runs those same commands (#20681). `None` when this run
+/// already asked for it or supplied a check output, which the flag refuses.
+fn run_chain_hint(options: &FirstPrOptions, packet: &Value) -> Option<String> {
+    (packet["selected"]["state"] == "missing_artifact"
+        && !options.run_chain
+        && options.check_output.is_none())
+    .then(|| {
+        format!(
+            "Or let first-pr run these steps: add `--run-chain` to the `ripr {}` command you just ran.",
+            options.command
+        )
+    })
 }
 
 /// The packet `--check` validates lives under the root, or under the
