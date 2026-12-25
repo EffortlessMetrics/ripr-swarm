@@ -1,0 +1,34 @@
+# Repository guard ledger for automatic workflows.
+#
+# A fast-forward promotion makes the frozen ripr-swarm tree the public
+# EffortlessMetrics/ripr tree byte for byte, so every workflow here also lands
+# in public ripr. `cargo xtask check-workflows` (tools/repo-policy/src/
+# repository_guard.rs) refuses a workflow with an automatic event (schedule,
+# pull_request, merge_group, push and so on) unless every job opens its `if:`
+# with `guard`, the file is a source-only workflow carrying `source_guard`, or
+# the file is listed below with a reason.
+#
+# A guarded job on a pull request or merge queue event may not produce a
+# required context of public ripr's settings contract: skipped there, it would
+# report as passing.
+
+schema_version = "1.0"
+swarm_repository = "EffortlessMetrics/ripr-swarm"
+guard = "github.repository == 'EffortlessMetrics/ripr-swarm'"
+source_guard = "(github.repository == 'EffortlessMetrics/ripr' || (github.event_name == 'workflow_dispatch' && inputs.rehearse_in_swarm))"
+public_required_settings = ".github/source-settings.yml"
+
+# Public ripr runs each of these on a schedule today (public main 12d091327f),
+# on hosted runners with secrets it already holds, so after the fast-forward the
+# swarm copy replaces public's own and keeps that run.
+[[runs_in_both]]
+path = ".github/workflows/droid-security-scan.yml"
+reason = "public ripr runs a weekly droid security scan today with the same FACTORY_API_KEY and MINIMAX_API_KEY secrets"
+
+[[runs_in_both]]
+path = ".github/workflows/source-of-truth.yml"
+reason = "public ripr runs the weekly source-of-truth check today; hosted runner, no secrets"
+
+[[runs_in_both]]
+path = ".github/workflows/windows-advisory.yml"
+reason = "public ripr runs the daily Windows advisory today; hosted runner, no secrets"

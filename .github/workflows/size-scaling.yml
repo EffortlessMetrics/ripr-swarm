@@ -42,6 +42,7 @@ concurrency:
 
 jobs:
   size-scaling:
+    if: github.repository == 'EffortlessMetrics/ripr-swarm'
     runs-on: ubuntu-latest
     # 11 cells x 3 steps x the 3-minute step deadline is 99 minutes in the worst
     # case, plus the release build; the report is written only after the last
@@ -88,6 +89,7 @@ jobs:
   # runner instead of a stored number from another runner class. `baseline_ref` and `candidate_ref` exist so
   # the negative control (a pre-fix build as candidate) can run on a hosted runner.
   warm-ab:
+    if: github.repository == 'EffortlessMetrics/ripr-swarm'
     runs-on: ubuntu-latest
     # Worst case: 5 pins (2 of this repository, 3 external) x (2 cold + 2x3 warm
     # checks) x the 10-minute check deadline is 400 minutes, which exceeds the
