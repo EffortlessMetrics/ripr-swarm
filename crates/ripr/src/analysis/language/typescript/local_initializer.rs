@@ -15,19 +15,26 @@
 
 use super::{TypeScriptTest, parse::parse_on_worker, source_type_for};
 use oxc_allocator::Allocator;
-use oxc_ast::ast::{BindingPattern, Expression, VariableDeclarator};
+use oxc_ast::ast::{Argument, BindingPattern, Expression, VariableDeclarator};
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
 use oxc_span::{GetSpan, SourceType};
 
 use std::collections::{HashMap, HashSet};
 
-type InitializerEnds = HashMap<usize, usize>;
+#[derive(Clone, Copy)]
+pub(super) struct LocalInitializer {
+    pub(super) end: usize,
+    /// Relative offsets of a sole direct `expect` and its local argument.
+    pub(super) observer: Option<(usize, usize)>,
+}
+
+type InitializersByOffset = HashMap<usize, LocalInitializer>;
 
 struct CachedBody {
     file: std::path::PathBuf,
     source: String,
-    ends: InitializerEnds,
+    ends: InitializersByOffset,
 }
 
 thread_local! {
@@ -37,7 +44,7 @@ thread_local! {
 
 /// The name offset binds the caller's declaration to the initializer
 /// in the parsed test. No match means the caller must withhold credit.
-pub(super) fn initializer_end(test: &TypeScriptTest, name_start: usize) -> Option<usize> {
+pub(super) fn initializer(test: &TypeScriptTest, name_start: usize) -> Option<LocalInitializer> {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     (&test.file, &test.body_text).hash(&mut hasher);
@@ -59,7 +66,7 @@ pub(super) fn initializer_end(test: &TypeScriptTest, name_start: usize) -> Optio
         let mut finder = Initializers::default();
         finder.visit_program(&parsed.program);
         let writes = super::module_entries::reassigned_names(&parsed.program.body);
-        let mut ends = InitializerEnds::new();
+        let mut ends = InitializersByOffset::new();
         for (name, start, end, mutable) in finder.values {
             if finder.duplicates.contains(name)
                 || writes.contains(name)
@@ -67,7 +74,11 @@ pub(super) fn initializer_end(test: &TypeScriptTest, name_start: usize) -> Optio
             {
                 continue;
             }
-            ends.insert(start, end);
+            let observer = finder
+                .direct_observation
+                .filter(|(observed, _, _)| finder.expect_count == 1 && *observed == name)
+                .map(|(_, call, arg)| (call, arg));
+            ends.insert(start, LocalInitializer { end, observer });
         }
         Some(ends)
     })
@@ -100,6 +111,8 @@ struct Initializers<'a> {
     bindings: HashSet<&'a str>,
     duplicates: HashSet<&'a str>,
     direct_eval: bool,
+    expect_count: usize,
+    direct_observation: Option<(&'a str, usize, usize)>,
 }
 
 impl<'a> Visit<'a> for Initializers<'a> {
@@ -127,6 +140,20 @@ impl<'a> Visit<'a> for Initializers<'a> {
     }
 
     fn visit_call_expression(&mut self, call: &oxc_ast::ast::CallExpression<'a>) {
+        // Keep the actual read, even when comments or a line break
+        // separate the argument from the start of the assertion.
+        if matches!(&call.callee, Expression::Identifier(id) if id.name == "expect") {
+            self.expect_count += 1;
+            if let [Argument::Identifier(id)] = call.arguments.as_slice()
+                && !call.optional
+            {
+                self.direct_observation = Some((
+                    id.name.as_str(),
+                    call.span.start as usize,
+                    id.span.start as usize,
+                ));
+            }
+        }
         // Direct eval can replace a local without a write in this tree.
         self.direct_eval |= !call.optional
             && matches!(
