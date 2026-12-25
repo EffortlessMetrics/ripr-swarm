@@ -7,7 +7,7 @@ mod build_feature_reuse;
 mod discarded_matcher_honesty;
 mod evidence_promotion_semantic_assertions;
 mod evidence_promotion_semantics;
-mod fixture_cache;
+pub(crate) mod fixture_cache;
 mod fixture_variants;
 mod operand_callee_honesty;
 mod packaged_repair_receipt;
@@ -30246,6 +30246,11 @@ fn spec_numbering_detects_duplicate_spec_ids() -> Result<(), String> {
 
 #[test]
 fn report_commands_dispatch_through_report_facades() -> Result<(), String> {
+    // An instrument error must not count as an actionable report diagnostic.
+    let packed = crate::test_binary::packed_ripr_binary()?;
+    if let Some(binary) = &packed {
+        crate::run_output(binary, &["--version"])?;
+    }
     with_temp_cwd("report-dispatch", |_| {
         let commands = vec![
             XtaskCommand::PrSummary,
@@ -30285,6 +30290,16 @@ fn report_commands_dispatch_through_report_facades() -> Result<(), String> {
         ];
 
         for command in commands {
+            if packed.is_some() && matches!(command, XtaskCommand::AgentSeamPackets(_)) {
+                dispatch::execute(command)?;
+                let path = "target/ripr/reports/agent-seam-packets.json";
+                let bytes = fs::read(path).map_err(|e| e.to_string())?;
+                let report: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+                assert_eq!(report["scope"], "repo");
+                assert_eq!(report["run_status"], "complete");
+                assert!(report["packets"].is_array());
+                continue;
+            }
             let label = format!("{command:?}");
             match dispatch::execute(command) {
                 Ok(()) => {}
