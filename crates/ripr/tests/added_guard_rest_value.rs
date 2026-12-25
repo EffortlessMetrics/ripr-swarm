@@ -1599,4 +1599,57 @@ fn t0() {
 }
 "#,
     },
+    Case {
+        name: "literal_ok_arm_leaves_the_parse_signed",
+        hunk: r#"@@ -1,9 +1,12 @@
+ #[derive(Debug, PartialEq, Clone)]
+ pub enum E { Invalid(usize), Other }
+ 
+ pub fn parse(s: &str) -> Result<u32, E> {
++    if s == "-0" {
++        return Err(E::Invalid(0));
++    }
+     match s.parse() {
+         Ok(0) => Ok(0),
+         _ => Err(E::Invalid(0)),
+     }
+ }
+"#,
+        test: r#"use added_guard::*;
+
+#[test]
+fn t0() {
+    assert_eq!(parse("-0"), Err(E::Invalid(0)));
+}
+"#,
+    },
+    Case {
+        name: "converter_type_parameter_named_like_the_enum",
+        hunk: r#"@@ -1,14 +1,17 @@
+ #[derive(Debug, PartialEq, Clone)]
+ pub enum E { Invalid(usize), Other }
+ pub trait Mk {
+     #[allow(non_snake_case)]
+     fn Invalid(n: usize) -> Self;
+ }
+ impl Mk for E {
+     fn Invalid(_: usize) -> E { E::Other }
+ }
+ fn conv<E: Mk>(_e: std::num::ParseIntError) -> E { E::Invalid(0) }
+ 
+ pub fn parse(s: &str) -> Result<u32, E> {
++    if s == "-1" {
++        return Err(E::Invalid(0));
++    }
+     s.parse().map_err(conv)
+ }
+"#,
+        test: r#"use added_guard::*;
+
+#[test]
+fn t0() {
+    assert_eq!(parse("-1"), Err(E::Invalid(0)));
+}
+"#,
+    },
 ];

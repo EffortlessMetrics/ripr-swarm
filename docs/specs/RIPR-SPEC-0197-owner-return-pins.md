@@ -6242,9 +6242,11 @@ every unmet condition keeps the earlier reading, `exposed` included. Tests are
 not read: the proof is about the owner alone.
 
 1. The guard is a direct statement of the body, has no `else`, holds only
-   `return Err(X);`, and the diff removes no line of the owner.
+   `return Err(X);`, and is the file's only change outside a top-level inline
+   `mod` (a test module): a diff that also edits the converter, the helper or
+   the rest of the owner is credited by those edits' own findings.
 2. The condition is `p == "lit"` (either side) or `p.is_empty()`, where `p` is
-   the owner's only parameter, a `&str` that no binding in the body rebinds.
+   the owner's only parameter, a shared `&str` that no binding in the body rebinds.
    The literal has no escape and no prefix. A `String` is not read, since a
    trait method named `parse` on it would win over `str::parse`.
 3. `X` is a declared variant of a workspace enum, bare or over literals.
@@ -6257,18 +6259,21 @@ not read: the proof is about the owner alone.
    `.or_else(|_| Err(X))`; a `match` on `text.parse()` whose every arm that is
    not `Ok(..)` alternatives only gives `Err(X)` and has no arm guard; or a
    call `h(text)` of a helper of this shape. `f` holds only `X`.
-6. `f` or `h` is read only when the owner is a top-level item of its file and
-   the name has exactly one `fn` definition anywhere in that file, a plain
-   top-level one that no binding or `use` takes. There is no second helper
-   level.
-7. The owner is a top-level item of its file, the file has no top-level glob
-   `use`, item macro call or `macro_rules!`, and nothing in it defines, binds
+6. `f` or `h` is read only when the name has exactly one `fn` definition
+   anywhere in the file, a plain top-level one with no attribute and no
+   generic parameter, that no binding or `use` takes. There is no second
+   helper level.
+7. The owner is a top-level item of its file with no attribute, no generic
+   parameter and no nested `fn`. The file has no top-level glob `use`,
+   `extern crate`, item macro call or `macro_rules!`, and nothing in it defines, binds
    or imports `Ok`, `Err`, `Result`, `str` or an integer type name (a `fn`,
    `struct`, `enum`, `type`, generic parameter or `use` of that name counts).
    Those names then mean what they usually mean.
 8. The parsed type is an integer read from a turbofish, or from the
-   `Result<T, _>` return when the value reaches it unconverted. The literal
-   certainly fails to parse as it:
+   `Result<T, _>` return when the value reaches it unconverted: directly, or
+   through a `match` whose every `Ok` arm is `Ok(name) => Ok(name)` with at
+   least one such arm (a literal pattern such as `Ok(0) => Ok(0)` leaves the
+   type open). The literal certainly fails to parse as it:
    empty, `-` for an unsigned type, or a character that is no digit or sign. A
    literal with whitespace or `+`, or an overflowing number, is not judged.
 

@@ -12,7 +12,9 @@
 //! function, whatever the tests assert. Anything else keeps the reading it
 //! had.
 
-use ra_ap_syntax::ast::{self, HasArgList, HasGenericArgs, HasModuleItem, HasName};
+use ra_ap_syntax::ast::{
+    self, HasArgList, HasGenericArgs, HasGenericParams, HasModuleItem, HasName,
+};
 use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode};
 
 use crate::analysis::diff::ChangedFile;
@@ -49,6 +51,8 @@ struct Guard {
     position: usize,
     condition: ast::Expr,
     returned: ast::Expr,
+    /// The new-side lines the `if` statement spans.
+    lines: std::ops::RangeInclusive<usize>,
 }
 
 /// Whether the added predicate `probe` must lose a credited discriminator.
@@ -59,7 +63,7 @@ pub(in crate::analysis) fn added_guard_agreement(
     index: &RustIndex,
 ) -> Option<AddedGuardAgreement> {
     let guard = added_guard(probe, owner, changed)?;
-    parse_already_gives(&guard, owner, index).then(|| AddedGuardAgreement {
+    parse_already_gives(&guard, owner, changed, index).then(|| AddedGuardAgreement {
         returned: guard.returned.syntax().text().to_string(),
     })
 }
@@ -125,6 +129,7 @@ fn added_guard(probe: &Probe, owner: &FunctionSummary, changed: &ChangedFile) ->
         condition: branch.condition()?,
         owner: function,
         position,
+        lines,
         returned: returned.expr()?,
     })
 }
@@ -133,7 +138,12 @@ fn added_guard(probe: &Probe, owner: &FunctionSummary, changed: &ChangedFile) ->
 /// takes one literal of it that certainly fails to parse, and the body around
 /// the guard is aliases and one tail that maps that failed parse to the
 /// guard's error.
-fn parse_already_gives(guard: &Guard, owner: &FunctionSummary, index: &RustIndex) -> bool {
+fn parse_already_gives(
+    guard: &Guard,
+    owner: &FunctionSummary,
+    changed: &ChangedFile,
+    index: &RustIndex,
+) -> bool {
     let Some(file) = index.files().get(&owner.file) else {
         return false;
     };
@@ -148,6 +158,7 @@ fn parse_already_gives(guard: &Guard, owner: &FunctionSummary, index: &RustIndex
         .is_none_or(|body| has_attribute(body.syntax()))
         || crate::analysis::classifier::file_may_rebind_primitive_type(&file.source)
         || !scope_is_plain(owner, &file.source)
+        || !guard_is_the_only_change(guard, changed, &file.source)
     {
         return false;
     }
@@ -176,12 +187,16 @@ fn scope_is_plain(owner: &FunctionSummary, source: &str) -> bool {
     let Some(file) = parse_clean_source_file(source).map(|parsed| parsed.tree()) else {
         return false;
     };
-    if !owner_is_top_level(owner, &file, source) {
+    // An attribute on the owner may rewrite it; a type parameter may take a
+    // name the error is spelled with.
+    if top_level_owner(owner, &file, source).is_none_or(|function| {
+        has_attribute(function.syntax()) || function.generic_param_list().is_some()
+    }) {
         return false;
     }
     let relied_on = |text: &str| RELIED_ON.contains(&text.trim_start_matches("r#"));
     let opened = file.items().any(|item| match item {
-        ast::Item::MacroCall(_) => true,
+        ast::Item::MacroCall(_) | ast::Item::ExternCrate(_) => true,
         ast::Item::Use(import) => import
             .syntax()
             .descendants()
@@ -204,20 +219,63 @@ fn scope_is_plain(owner: &FunctionSummary, source: &str) -> bool {
     !opened && !taken
 }
 
-/// Whether the owner is a plain top-level `fn` item of its file.
-fn owner_is_top_level(owner: &FunctionSummary, file: &ast::SourceFile, source: &str) -> bool {
+/// Whether the diff changes nothing else the proof reads: every other changed
+/// line of the file lies inside a top-level inline `mod` (a test module),
+/// which a top-level owner, converter or helper cannot see without an import.
+fn guard_is_the_only_change(guard: &Guard, changed: &ChangedFile, source: &str) -> bool {
+    let Some(file) = parse_clean_source_file(source).map(|parsed| parsed.tree()) else {
+        return false;
+    };
     let line_at = |offset: usize| {
         let before = source.as_bytes().iter().take(offset);
         1 + before.filter(|byte| **byte == b'\n').count()
     };
-    file.items().any(|item| {
+    let modules: Vec<std::ops::RangeInclusive<usize>> = file
+        .items()
+        .filter_map(|item| match item {
+            ast::Item::Module(module) => {
+                let range = module.item_list()?.syntax().text_range();
+                Some(line_at(range.start().into())..=line_at(range.end().into()))
+            }
+            _ => None,
+        })
+        .collect();
+    changed
+        .added_lines
+        .iter()
+        .chain(&changed.removed_lines)
+        .map(|line| line.new_side_line)
+        .all(|line| guard.lines.contains(&line) || modules.iter().any(|m| m.contains(&line)))
+}
+
+/// The owner, when it is a plain top-level `fn` item of its file that holds
+/// no `fn` item of its own: a nested function of the same name would
+/// otherwise pass for it.
+fn top_level_owner(
+    owner: &FunctionSummary,
+    file: &ast::SourceFile,
+    source: &str,
+) -> Option<ast::Fn> {
+    let line_at = |offset: usize| {
+        let before = source.as_bytes().iter().take(offset);
+        1 + before.filter(|byte| **byte == b'\n').count()
+    };
+    file.items().find_map(|item| {
         let ast::Item::Fn(function) = item else {
-            return false;
+            return None;
         };
         let range = function.syntax().text_range();
-        function.name().is_some_and(|n| n.text() == owner.name)
+        let nested = function
+            .syntax()
+            .descendants()
+            .filter_map(ast::Fn::cast)
+            .count()
+            > 1;
+        (function.name().is_some_and(|n| n.text() == owner.name)
             && (line_at(range.start().into())..=line_at(range.end().into()))
                 .contains(&owner.start_line)
+            && !nested)
+            .then_some(function)
     })
 }
 
@@ -391,7 +449,11 @@ fn tail_target(
                 .flatten()
         }
         ast::Expr::MatchExpr(matched) => {
+            // The return type types the parse only through an arm that
+            // hands the parsed value on as it is: `Ok(v) => Ok(v)`. A
+            // literal pattern (`Ok(0) => Ok(0)`) leaves the type open.
             let mut passes_ok_through = true;
+            let mut passed_on = false;
             for arm in matched.match_arm_list()?.arms() {
                 let pattern = arm.pat()?;
                 let value = arm.expr()?;
@@ -404,16 +466,26 @@ fn tail_target(
                     let binding = compact(pattern.syntax())
                         .strip_prefix("Ok(")
                         .and_then(|rest| rest.strip_suffix(')'))
+                        .filter(|name| {
+                            name.chars().all(|c| c.is_alphanumeric() || c == '_')
+                                && name.starts_with(|c: char| c.is_lowercase() || c == '_')
+                                && *name != "_"
+                        })
                         .map(str::to_string);
-                    passes_ok_through &= binding
+                    let passes = binding
                         .is_some_and(|name| compact(value.syntax()) == format!("Ok({name})"));
+                    passes_ok_through &= passes;
+                    passed_on |= passes;
                 } else if error_of(&value, owner, index).as_deref() != Some(error) {
                     // This arm may match the failed parse and gives another
                     // value.
                     return None;
                 }
             }
-            parsed(matched.expr()?, declared.filter(|_| passes_ok_through))
+            parsed(
+                matched.expr()?,
+                declared.filter(|_| passes_ok_through && passed_on),
+            )
         }
         ast::Expr::CallExpr(call) if may_call => {
             let ast::Expr::PathExpr(path) = call.expr()? else {
@@ -438,14 +510,17 @@ fn ok_only(pattern: &ast::Pat) -> bool {
     }
 }
 
-/// A reference to `str`, by the whole type name. Its inherent `parse`,
+/// A shared reference to `str`, by the whole type name. Its inherent `parse`,
 /// `trim` and `is_empty` win over any trait method; on a `String` a trait
 /// method of the same name would win, so a `String` is not read.
 fn is_text(ty: &ast::Type) -> bool {
     match ty {
-        ast::Type::RefType(reference) => reference
-            .ty()
-            .is_some_and(|inner| compact(inner.syntax()) == "str"),
+        ast::Type::RefType(reference) => {
+            reference.mut_token().is_none()
+                && reference
+                    .ty()
+                    .is_some_and(|inner| compact(inner.syntax()) == "str")
+        }
         _ => false,
     }
 }
@@ -468,9 +543,7 @@ fn file_function(name: &str, owner: &FunctionSummary, index: &RustIndex) -> Opti
             .collect();
         named.into_iter()
     };
-    if !owner_is_top_level(owner, &file, source) {
-        return None;
-    }
+    top_level_owner(owner, &file, source)?;
     let taken = file.syntax().descendants().any(|node| {
         if let Some(pattern) = ast::IdentPat::cast(node.clone()) {
             pattern.name().is_some_and(|n| n.text() == name)
@@ -490,7 +563,12 @@ fn file_function(name: &str, owner: &FunctionSummary, index: &RustIndex) -> Opti
         .filter(|function| function.name().is_some_and(|n| n.text() == name))
         .count();
     let function = only(top_level(name))?;
-    (!taken && definitions == 1 && !has_attribute(function.syntax())).then_some(function)
+    // A type parameter may take a name the error is spelled with.
+    (!taken
+        && definitions == 1
+        && !has_attribute(function.syntax())
+        && function.generic_param_list().is_none())
+    .then_some(function)
 }
 
 /// `X` of `Err(X)`, `return Err(X)` or a block holding only that, when `X` is
