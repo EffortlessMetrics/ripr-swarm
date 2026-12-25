@@ -1015,6 +1015,9 @@ pub(crate) enum NamedConstant {
     Ambiguous,
     /// Not declared in the file.
     Undeclared,
+    /// Declared exactly once in the file, but not where the owner sees it
+    /// (#20577): in another module, another function's body or an `impl`.
+    OtherModule,
 }
 
 /// Look up `name` among the file's `const`/`static` declarations.
@@ -1075,6 +1078,9 @@ impl NamedConstant {
             NamedConstant::Opaque => "its initializer is not a plain integer literal",
             NamedConstant::Ambiguous => "the owner's file declares it more than once",
             NamedConstant::Undeclared => "it is not declared in the owner's file",
+            NamedConstant::OtherModule => {
+                "the owner's file declares it outside the owner's own module, so it may not be the one the owner reads"
+            }
         }
     }
 }
@@ -2731,6 +2737,9 @@ fn strip_comments_and_strings(source: &str) -> String {
     }
     out
 }
+
+mod owner_scope;
+pub(crate) use owner_scope::owner_scoped_constant;
 
 #[cfg(test)]
 mod tests;

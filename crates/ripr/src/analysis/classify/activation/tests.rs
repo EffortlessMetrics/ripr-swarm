@@ -1738,7 +1738,9 @@ fn constant_boundary_activation_for_owner(
         PathBuf::from("src/lib.rs"),
         crate::analysis::facts::FileFacts {
             path: PathBuf::from("src/lib.rs"),
-            source: format!("{constant_source}\n{}", owner.body).into(),
+            // The owner comes first so that its recorded first line (1) is
+            // its real line in this source (#20577 reads the owner's module).
+            source: format!("{}\n{constant_source}", owner.body).into(),
             ..Default::default()
         },
     );
@@ -1818,11 +1820,12 @@ fn given_field_assignment_to_named_constant_then_reversed_predicate_credits_boun
         crate::analysis::facts::FileFacts {
             path: PathBuf::from("src/lib.rs"),
             source: format!(
-                "pub struct Manifest {{ pub version: u32, }}\n\
+                "{}\n\
+                     pub struct Manifest {{ pub version: u32, }}\n\
                      impl Default for Manifest {{\n\
                          fn default() -> Self {{ Self {{ version: 0 }} }}\n\
                      }}\n\
-                     pub const CURRENT: u32 = 7;\n{}",
+                     pub const CURRENT: u32 = 7;\n",
                 owner.body
             )
             .into(),
@@ -1888,11 +1891,12 @@ fn field_named_constant_boundary_gathered(
         crate::analysis::facts::FileFacts {
             path: PathBuf::from("src/lib.rs"),
             source: format!(
-                "pub struct Manifest {{ pub version: u32, }}\n\
+                "{}\n\
+                     pub struct Manifest {{ pub version: u32, }}\n\
                      impl Default for Manifest {{\n\
                          fn default() -> Self {{ Self {{ version: 0 }} }}\n\
                      }}\n\
-                     pub const CURRENT: u32 = 7;\n{}",
+                     pub const CURRENT: u32 = 7;\n",
                 owner.body
             )
             .into(),
@@ -2120,7 +2124,7 @@ fn given_constant_minus_offset_boundary_then_boundary_is_the_offset_value_not_th
         PathBuf::from("src/lib.rs"),
         crate::analysis::facts::FileFacts {
             path: PathBuf::from("src/lib.rs"),
-            source: format!("const LIMIT: i32 = 10;\n{}", owner.body).into(),
+            source: format!("{}\nconst LIMIT: i32 = 10;", owner.body).into(),
             ..Default::default()
         },
     );

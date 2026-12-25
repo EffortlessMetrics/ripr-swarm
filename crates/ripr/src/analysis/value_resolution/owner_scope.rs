@@ -1,0 +1,248 @@
+//! #20577: a file's constant is the owner's only when the owner can see it.
+//!
+//! [`super::named_constant`] counts a name's declarations in the whole file.
+//! One declaration is not yet the binding the owner reads: the owner may
+//! import another constant of that name (`use limits::LIMIT;`, a multi-line
+//! `use`, a glob) while the file's one declaration sits in a different
+//! module. Reading that declaration's value then credits a test at a
+//! boundary the owner never compares against.
+//!
+//! The reading holds only in three placements, where Rust makes the
+//! declaration the owner's binding:
+//!
+//! - an item of the module that holds the owner: a named import of the same
+//!   name beside it does not compile (E0255), and a glob is shadowed by it;
+//! - an item of the owner's own body block;
+//! - an item of an inline module `m` beside the owner, when the owner's
+//!   module holds exactly one named import of the name and it is spelled
+//!   `use m::NAME;` (or `self::m::NAME`, also inside a `{..}` group).
+//!
+//! An owner whose body holds a `use` of its own may rebind the name, so it
+//! reads nothing. Everything else (another module, another function's body,
+//! an `impl` or trait item, a file that does not parse) answers
+//! [`NamedConstant::OtherModule`], which every consumer treats like an
+//! unreadable constant.
+
+use super::{NamedConstant, named_constant};
+use crate::analysis::syntax::parse_clean_source_file;
+use ra_ap_syntax::{
+    AstNode, SyntaxKind, SyntaxNode, TextSize,
+    ast::{self, HasName},
+};
+
+/// [`named_constant`] for the owner that starts on `owner_start_line`
+/// (1-based) of `file_source`: the file's single declaration of `name`
+/// counts only where that owner sees it.
+pub(crate) fn owner_scoped_constant(
+    file_source: &str,
+    name: &str,
+    owner_start_line: usize,
+) -> NamedConstant {
+    let lookup = named_constant(file_source, name);
+    if !lookup.is_declared_once() {
+        return lookup;
+    }
+    if declaration_is_in_owner_scope(file_source, name, owner_start_line) == Some(true) {
+        lookup
+    } else {
+        NamedConstant::OtherModule
+    }
+}
+
+/// `None` when the file, the owner or the declaration cannot be placed.
+fn declaration_is_in_owner_scope(
+    file_source: &str,
+    name: &str,
+    owner_start_line: usize,
+) -> Option<bool> {
+    let parse = parse_clean_source_file(file_source)?;
+    let root = parse.tree().syntax().clone();
+    let owner = owner_fn(&root, file_source, owner_start_line)?;
+    let mut declarations = root.descendants().filter(|node| {
+        ast::Const::cast(node.clone())
+            .and_then(|item| item.name())
+            .or_else(|| ast::Static::cast(node.clone()).and_then(|item| item.name()))
+            .is_some_and(|declared| declared.text() == name)
+    });
+    let declaration = declarations.next()?;
+    if declarations.next().is_some() {
+        return None;
+    }
+    // A `use` inside the owner may rebind the name for the body.
+    if owner
+        .descendants()
+        .any(|node| ast::Use::can_cast(node.kind()))
+    {
+        return Some(false);
+    }
+    // An item of the owner's body block itself, which the whole body sees.
+    // One in an inner block is visible in that block only.
+    let holder = declaration.parent()?;
+    let owner_body = ast::Fn::cast(owner.clone())
+        .and_then(|function| function.body())
+        .and_then(|body| body.stmt_list());
+    if owner_body.is_some_and(|body| body.syntax() == &holder) {
+        return Some(true);
+    }
+    // Otherwise an item of a module: the owner's, or one it imports from.
+    let module_item = match holder.kind() {
+        SyntaxKind::SOURCE_FILE => true,
+        SyntaxKind::ITEM_LIST => holder
+            .parent()
+            .is_some_and(|parent| ast::Module::can_cast(parent.kind())),
+        _ => false,
+    };
+    if !module_item {
+        return Some(false);
+    }
+    let declaring_module = enclosing_module(&declaration)?;
+    let owner_module = enclosing_module(&owner)?;
+    if declaring_module == owner_module {
+        return Some(true);
+    }
+    Some(imported_from_child_module(
+        &owner_module,
+        &declaring_module,
+        name,
+    ))
+}
+
+/// Whether `owner_module` binds `name` by exactly one named import, spelled
+/// `use m::NAME` or `use self::m::NAME`, where `m` is `declaring_module`, the
+/// only inline module of that name among `owner_module`'s own items.
+fn imported_from_child_module(
+    owner_module: &SyntaxNode,
+    declaring_module: &SyntaxNode,
+    name: &str,
+) -> bool {
+    let Some(child) = ast::Module::cast(declaring_module.clone()) else {
+        return false;
+    };
+    let Some(child_name) = child.name().map(|module| module.text().to_string()) else {
+        return false;
+    };
+    let items = module_items(owner_module);
+    if enclosing_module(declaring_module).as_ref() != Some(owner_module)
+        || items
+            .iter()
+            .filter(|item| {
+                ast::Module::cast((*item).clone())
+                    .and_then(|module| module.name())
+                    .is_some_and(|module| module.text() == child_name)
+            })
+            .count()
+            != 1
+    {
+        return false;
+    }
+    let mut bindings = Vec::new();
+    for item in &items {
+        if let Some(tree) = ast::Use::cast(item.clone()).and_then(|item| item.use_tree()) {
+            named_imports(&tree, &mut Vec::new(), name, &mut bindings);
+        }
+    }
+    match bindings.as_slice() {
+        [Some(path)] => {
+            let path = path.iter().map(String::as_str).collect::<Vec<_>>();
+            path == [child_name.as_str(), name] || path == ["self", child_name.as_str(), name]
+        }
+        _ => false,
+    }
+}
+
+/// The direct items of a module or of the file.
+fn module_items(module: &SyntaxNode) -> Vec<SyntaxNode> {
+    match ast::Module::cast(module.clone()) {
+        Some(module) => module
+            .item_list()
+            .map(|list| list.syntax().children().collect())
+            .unwrap_or_default(),
+        None => module.children().collect(),
+    }
+}
+
+/// Every leaf of `tree` that binds `name`: its full path, or `None` when the
+/// leaf cannot be read as a plain path (a rename to `name`, a missing path).
+/// Globs bind nothing a named import does not shadow, so they are skipped.
+fn named_imports(
+    tree: &ast::UseTree,
+    prefix: &mut Vec<String>,
+    name: &str,
+    bindings: &mut Vec<Option<Vec<String>>>,
+) {
+    let pushed = match tree.path() {
+        Some(path) => {
+            let segments = path
+                .segments()
+                .map(|segment| segment.syntax().text().to_string())
+                .collect::<Vec<_>>();
+            let count = segments.len();
+            prefix.extend(segments);
+            count
+        }
+        None => 0,
+    };
+    if let Some(list) = tree.use_tree_list() {
+        for inner in list.use_trees() {
+            named_imports(&inner, prefix, name, bindings);
+        }
+    } else if tree.star_token().is_none() {
+        match tree.rename() {
+            Some(rename) => {
+                if rename.name().is_some_and(|alias| alias.text() == name) {
+                    bindings.push(None);
+                }
+            }
+            None => {
+                if prefix.last().is_some_and(|last| last == name) {
+                    bindings.push(Some(prefix.clone()));
+                }
+            }
+        }
+    }
+    prefix.truncate(prefix.len() - pushed);
+}
+
+/// The function that owns `line` (1-based): the outermost `fn` whose item
+/// (attributes and doc comments included) has begun by that line and whose
+/// `fn` keyword has not yet passed. An owner's recorded first line may be
+/// either the item's first line or the keyword's.
+fn owner_fn(root: &SyntaxNode, source: &str, line: usize) -> Option<SyntaxNode> {
+    let line_start: usize = source
+        .split_inclusive('\n')
+        .take(line.checked_sub(1)?)
+        .map(str::len)
+        .sum();
+    let line_text = source.get(line_start..)?.lines().next()?;
+    let indent = line_text.len() - line_text.trim_start().len();
+    if line_text.trim().is_empty() {
+        return None;
+    }
+    let line_of = |offset: TextSize| {
+        source
+            .get(..usize::from(offset))
+            .map(|before| before.matches('\n').count() + 1)
+    };
+    let offset = TextSize::try_from(line_start + indent).ok()?;
+    let token = root.token_at_offset(offset).right_biased()?;
+    token
+        .parent_ancestors()
+        .filter(|node| {
+            ast::Fn::cast(node.clone()).is_some_and(|function| {
+                let keyword = function.fn_token().map(|token| token.text_range().start());
+                line_of(node.text_range().start()).is_some_and(|first| first <= line)
+                    && keyword.and_then(line_of).is_some_and(|last| line <= last)
+            })
+        })
+        .last()
+}
+
+/// The nearest `mod` item around `node`, or the file.
+fn enclosing_module(node: &SyntaxNode) -> Option<SyntaxNode> {
+    node.ancestors().skip(1).find(|ancestor| {
+        ast::Module::can_cast(ancestor.kind()) || ancestor.kind() == SyntaxKind::SOURCE_FILE
+    })
+}
+
+#[cfg(test)]
+mod tests;

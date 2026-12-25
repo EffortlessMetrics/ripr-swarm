@@ -3083,7 +3083,11 @@ pub(super) fn initializer_constants(
                 && !name_imported_in_file(&facts.source, name)
         })
         .filter_map(|name| {
-            let constant = crate::analysis::value_resolution::named_constant(&facts.source, &name);
+            let constant = crate::analysis::value_resolution::owner_scoped_constant(
+                &facts.source,
+                &name,
+                owner.start_line,
+            );
             if !constant.is_declared_once() {
                 return None;
             }
@@ -14022,7 +14026,13 @@ fn boundary_constant(
         .or_else(|| crate::analysis::value_resolution::constant_offset_operand(operand))?;
     let lookup = index.files().get(&owner.file).map_or(
         crate::analysis::value_resolution::NamedConstant::Undeclared,
-        |facts| crate::analysis::value_resolution::named_constant(&facts.source, name),
+        |facts| {
+            crate::analysis::value_resolution::owner_scoped_constant(
+                &facts.source,
+                name,
+                owner.start_line,
+            )
+        },
     );
     Some(BoundaryConstant {
         name: name.to_string(),
