@@ -845,7 +845,7 @@ impl<'a> ReachGraph<'a> {
     /// edges alone would let a function that reaches the owner only through
     /// a macro pass as unrelated to it. A std method sharing a workspace
     /// function's name is the reason this follows callers, not callees.
-    fn names_reaching_unbounded(&self, owner_name: &str) -> HashSet<&'a str> {
+    fn names_reaching_unbounded(&self, owner_name: &str) -> UnboundedReaching<'a> {
         let mut macro_users: Vec<(Option<HashSet<&'a str>>, Vec<&'a str>)> = Vec::new();
         let mut users_by_macro: HashMap<&str, Vec<&'a str>> = HashMap::new();
         for function in self.by_name.values().flatten() {
@@ -910,7 +910,10 @@ impl<'a> ReachGraph<'a> {
                 break;
             }
         }
-        reaching
+        UnboundedReaching {
+            names: reaching,
+            carrying_locals: Mutex::default(),
+        }
     }
 
     /// Whether the functions named `name` can run `owner_name` over
@@ -1578,7 +1581,25 @@ pub(in crate::analysis) struct OwnerReach<'g, 'a> {
     path_untraced: bool,
     /// Every name with a name path to the owner at any depth, built on the
     /// first assertion that asks (#11552).
-    unbounded_reaching: OnceLock<HashSet<&'a str>>,
+    unbounded_reaching: OnceLock<UnboundedReaching<'a>>,
+}
+
+/// Every name with a name path to one owner at any depth, and what was read
+/// with it.
+struct UnboundedReaching<'a> {
+    names: HashSet<&'a str>,
+    /// The locals that may carry the owner's result, by test body. They do
+    /// not depend on the assertion, so a test with many assertions is parsed
+    /// once (#7894).
+    carrying_locals: Mutex<HashMap<String, Arc<BTreeSet<String>>>>,
+}
+
+impl<'a> std::ops::Deref for UnboundedReaching<'a> {
+    type Target = HashSet<&'a str>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.names
+    }
 }
 
 impl OwnerReach<'_, '_> {
@@ -1745,6 +1766,42 @@ impl OwnerReach<'_, '_> {
             }
         }
         other_indexed
+    }
+
+    /// #7894: whether the value `assertion` reads may come from a call that
+    /// can run the owner, passed on through the test's locals
+    /// (`let c = build(3); let d = wrap(c);`). Such an assertion may still
+    /// observe the owner's result although it reads another function's.
+    pub(in crate::analysis) fn asserted_value_may_derive_from_owner(
+        &self,
+        test: &TestFact,
+        assertion: &OracleFact,
+    ) -> bool {
+        let closure = self
+            .unbounded_reaching
+            .get_or_init(|| self.graph.names_reaching_unbounded(&self.owner_name));
+        let is_source = |name: &str| {
+            self.graph
+                .function_may_run_owner(name, &self.owner_name, closure)
+        };
+        let known = closure
+            .carrying_locals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(test.body.as_str())
+            .cloned();
+        let carrying = known.unwrap_or_else(|| {
+            let carrying = Arc::new(super::derived_value::carrying_locals(
+                &test.body, &is_source,
+            ));
+            closure
+                .carrying_locals
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(test.body.to_string(), Arc::clone(&carrying));
+            carrying
+        });
+        super::derived_value::asserted_value_may_derive(&carrying, &assertion.text, &is_source)
     }
 
     /// #17875: whether every call of the owner's name in `assertion_text` is

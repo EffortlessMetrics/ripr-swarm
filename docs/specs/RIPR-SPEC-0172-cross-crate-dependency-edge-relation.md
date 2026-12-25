@@ -665,6 +665,34 @@ not here.
 - `crates/ripr/tests/crate_private_owner.rs::a_test_named_after_an_unexported_function_is_not_related`
 - `crates/ripr/tests/crate_private_owner.rs::an_unexported_inherent_method_relates_no_integration_test`
 
+## A file-root function shadows the owner in nested test modules (#10855)
+
+A test file may declare its own function with the owner's name at the file
+root and call it from a nested module:
+
+```rust
+fn discounted_total(_amount: i32, _threshold: i32) -> i32 { 90 }
+mod tests {
+    use super::*;
+    #[test]
+    fn t() { assert_eq!(discounted_total(100, 100), 90); }
+}
+```
+
+The call names the file's own function, so the test relates to no owner in
+another file. A glob import reaches a private function of a module the test is
+nested in, so `use super::*;`, `use super::super::*;` and, in an integration
+test, `use crate::*;` all count, as do `use super::name;` and the paths
+`super::name(..)` and `crate::name(..)`. An explicit import of the library's
+function, or a call spelled through the library, keeps its relation. A private
+function of a module the test is not nested in is not reachable by a glob and
+withholds nothing.
+
+Limit (missed credit, never a wrong one): a test body that glob-imports the
+library (`use mylib::*;`) beside a file-root function of the same name does
+call the library, but the call stays unresolved. So does a call beside a
+same-named function that a `cfg` disables.
+
 ## A call spelled through another crate is not a call of the workspace function (#16078)
 
 A call names the crate it runs. `pricing::discount(5)` with `pricing` a
