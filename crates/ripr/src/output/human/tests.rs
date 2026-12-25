@@ -4754,6 +4754,29 @@ fn digest_missing_line_does_not_contradict_an_exact_assertion_next_step() {
         "{digest}"
     );
 
+    // #15274: the changed-error entry contradicts only the step that says the
+    // changed error itself is already asserted.
+    finding.missing = vec!["No exact error variant discriminator was detected".to_string()];
+    for (step, missing) in [
+        (
+            "The related test `t` already asserts an exact value, `Err(E::V)`, which this line returns, but ripr could not confirm that this line returned it there.",
+            "No assertion was tied to the changed value",
+        ),
+        (
+            "The related test `t` already asserts an exact value; the gap is not the assertion shape.",
+            "No assertion of the exact error variant was detected",
+        ),
+    ] {
+        finding.recommended_next_step = Some(step.to_string());
+        let error = super::sections::render_finding_digest_with_config(
+            &finding,
+            &crate::config::RiprConfig::default(),
+            Path::new("."),
+        );
+        assert!(error.contains(&format!(": {missing}\n")), "{error}");
+    }
+
+    finding.missing = vec!["No strong discriminator was detected".to_string()];
     finding.recommended_next_step = Some("Add a boundary test.".to_string());
     let plain = super::sections::render_finding_digest_with_config(
         &finding,
