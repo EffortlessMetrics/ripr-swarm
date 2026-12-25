@@ -375,3 +375,50 @@ fn a_deciding_call_the_scan_cannot_read_keeps_the_verdict() -> Result<(), String
         Err(wrong.join("; "))
     }
 }
+
+/// #21472: a changed `if` that sets a local which the function returns.
+fn returned_local_class(result: &str, body: &str, expected: &str) -> Result<String, String> {
+    predicate_class(
+        &format!("pub fn cut(n: i32) -> {result} {{\n{body}\n    out\n}}\n"),
+        "n >= 5",
+        "n > 5",
+        &format!("assert_eq!(cut(5), {expected});"),
+    )
+}
+
+#[test]
+fn an_if_that_sets_the_returned_local_is_cleared_by_a_boundary_test() -> Result<(), String> {
+    for (result, body, expected) in [
+        (
+            "&'static str",
+            "    let mut out = \"low\";\n    if COND {\n        out = \"high\";\n    }",
+            "\"low\"",
+        ),
+        (
+            "i32",
+            "    let mut out = n * 2;\n    if COND {\n        out += 5;\n    }",
+            "10",
+        ),
+        (
+            "Vec<i32>",
+            "    let mut out = vec![1];\n    if COND {\n        out.push(n);\n    }",
+            "vec![1]",
+        ),
+        ("i32", "    let out = if COND { 2 } else { 1 };", "1"),
+    ] {
+        let class = returned_local_class(result, body, expected)?;
+        assert_eq!(class, "exposed", "{body}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_clamped_local_is_not_cleared_at_the_limit() -> Result<(), String> {
+    let class = returned_local_class(
+        "i32",
+        "    let mut out = n;\n    if COND {\n        out = 5;\n    }",
+        "5",
+    )?;
+    assert_ne!(class, "exposed");
+    Ok(())
+}

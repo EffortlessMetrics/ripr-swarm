@@ -251,6 +251,14 @@ in a function body does, not as the returned value. The lexical fallback
 that classifies such a line still reads its text the way it reads any
 function-body statement (a `?` reads `error_path`).
 
+A changed `if` that sets a local which the function returns reaches the return
+value when the branch always changes that local (#21472): it replaces a literal
+by a different one, adds or subtracts a nonzero integer literal, or appends to
+a list or string that the function builds, and nothing else can undo it before
+the tail. `let out = if c { 2 } else { 1 }; out` reads alike. A branch that may
+leave the value as it was, such as the clamp `if n > 50 { out = 50; }`, is not
+read this way.
+
 ### Base-owner cfg gates (#15003, #14952)
 
 A claim that compares a changed function's old and new body reads the
