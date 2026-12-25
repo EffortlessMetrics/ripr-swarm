@@ -236,8 +236,8 @@
       "stop_reasons": [],
       "oracle_kind": "exact_error_variant",
       "oracle_strength": "strong",
-      "recommended_next_step": "The related test `too_many_is_refused` already asserts an exact value, `Err(OrderError::TooMany(2))`, which this line returns, but ripr could not confirm that this line, not another path through `check`, returned it there. Undo only this line's change and run that test: if its assertion fails, the test already covers this line. If it still passes, look for an input that only this line answers with that error, and assert it.",
-      "suggested_next_action": "The related test `too_many_is_refused` already asserts an exact value, `Err(OrderError::TooMany(2))`, which this line returns, but ripr could not confirm that this line, not another path through `check`, returned it there. Undo only this line's change and run that test: if its assertion fails, the test already covers this line. If it still passes, look for an input that only this line answers with that error, and assert it.",
+      "recommended_next_step": "The related test `too_many_is_refused` already asserts an exact value, `Err(OrderError::TooMany(2))`, which this line returns, but ripr could not confirm that this line, not another path through `check`, returned it there. Undo only this line's change and run that test: if its assertion fails, the test already covers this line. If it still passes, look for an input whose result changes when you undo it, and assert that result.",
+      "suggested_next_action": "The related test `too_many_is_refused` already asserts an exact value, `Err(OrderError::TooMany(2))`, which this line returns, but ripr could not confirm that this line, not another path through `check`, returned it there. Undo only this line's change and run that test: if its assertion fails, the test already covers this line. If it still passes, look for an input whose result changes when you undo it, and assert that result.",
       "language": "rust",
       "source_currentness": "candidate_current"
     },
@@ -347,8 +347,8 @@
       "stop_reasons": [],
       "oracle_kind": "exact_error_variant",
       "oracle_strength": "strong",
-      "recommended_next_step": "The related test `too_many_is_refused` already asserts an exact value, `Err(OrderError::TooMany(2))`, which this line returns, but ripr could not confirm that this line, not another path through `check`, returned it there. Undo only this line's change and run that test: if its assertion fails, the test already covers this line. If it still passes, look for an input that only this line answers with that error, and assert it.",
-      "suggested_next_action": "The related test `too_many_is_refused` already asserts an exact value, `Err(OrderError::TooMany(2))`, which this line returns, but ripr could not confirm that this line, not another path through `check`, returned it there. Undo only this line's change and run that test: if its assertion fails, the test already covers this line. If it still passes, look for an input that only this line answers with that error, and assert it.",
+      "recommended_next_step": "The related test `too_many_is_refused` already asserts an exact value, `Err(OrderError::TooMany(2))`, which this line returns, but ripr could not confirm that this line, not another path through `check`, returned it there. Undo only this line's change and run that test: if its assertion fails, the test already covers this line. If it still passes, look for an input whose result changes when you undo it, and assert that result.",
+      "suggested_next_action": "The related test `too_many_is_refused` already asserts an exact value, `Err(OrderError::TooMany(2))`, which this line returns, but ripr could not confirm that this line, not another path through `check`, returned it there. Undo only this line's change and run that test: if its assertion fails, the test already covers this line. If it still passes, look for an input whose result changes when you undo it, and assert that result.",
       "language": "rust",
       "source_currentness": "candidate_current"
     },

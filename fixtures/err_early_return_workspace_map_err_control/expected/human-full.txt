@@ -24,7 +24,7 @@ Shared evidence and guidance
   E8 [findings 2, 3]: source assertion argument value 0 at line 5
   E9 [findings 2, 3]: source enum variant value AmountError::Negative at line 5
   E10 [findings 2, 3]: source function argument value text = "-1" at line 5
-  N1 [findings 2, 3]: The related test `a_leading_minus_is_refused_at_zero` already asserts an exact value, `Err(AmountError::Negative(0))`, which this line returns, but ripr could not confirm that this line, not another path through `parse_amount`, returned it there. Undo only this line's change and run that test: if its assertion fails, the test already covers this line. If it still passes, look for an input that only this line answers with that error, and assert it
+  N1 [findings 2, 3]: The related test `a_leading_minus_is_refused_at_zero` already asserts an exact value, `Err(AmountError::Negative(0))`, which this line returns, but ripr could not confirm that this line, not another path through `parse_amount`, returned it there. Undo only this line's change and run that test: if its assertion fails, the test already covers this line. If it still passes, look for an input whose result changes when you undo it, and assert that result
 
 Finding 1: WARNING ./src/lib.rs:16
   id: probe:src_lib.rs:predicate:e99cf1f0

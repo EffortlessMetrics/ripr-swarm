@@ -33,7 +33,7 @@ Start here:
     `Err(AmountError::Negative(0))`, which this line returns, but ripr could not confirm that this
     line, not another path through `parse_amount`, returned it there. Undo only this line's change
     and run that test: if its assertion fails, the test already covers this line. If it still
-    passes, look for an input that only this line answers with that error, and assert it
+    passes, look for an input whose result changes when you undo it, and assert that result
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak
     - reach yes: Related tests appear to reach parse_amount: a_leading_minus_is_refused_at_zero
     - infection yes: Reachable tests can plausibly activate this changed behavior

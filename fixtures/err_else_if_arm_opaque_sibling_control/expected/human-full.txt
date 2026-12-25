@@ -24,7 +24,7 @@ Shared evidence and guidance
   E8 [findings 1, 2]: source assertion argument value 2 at line 5
   E9 [findings 1, 2]: source enum variant value OrderError::TooMany at line 5
   E10 [findings 1, 2]: source function argument value count = 12 at line 5
-  N1 [findings 1, 2]: The related test `too_many_is_refused` already asserts an exact value, `Err(OrderError::TooMany(2))`, which this line returns, but ripr could not confirm that this line, not another path through `check`, returned it there. Undo only this line's change and run that test: if its assertion fails, the test already covers this line. If it still passes, look for an input that only this line answers with that error, and assert it
+  N1 [findings 1, 2]: The related test `too_many_is_refused` already asserts an exact value, `Err(OrderError::TooMany(2))`, which this line returns, but ripr could not confirm that this line, not another path through `check`, returned it there. Undo only this line's change and run that test: if its assertion fails, the test already covers this line. If it still passes, look for an input whose result changes when you undo it, and assert that result
 
 Finding 1: WARNING ./src/lib.rs:11
   id: probe:src_lib.rs:error_path:693e9f66
