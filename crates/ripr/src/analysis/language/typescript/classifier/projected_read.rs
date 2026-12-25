@@ -16,8 +16,8 @@
 //! of every oracle-eligible related test is read, none of them sees the
 //! change, and at least one hides a changed result behind its read. Any
 //! assertion the evaluator cannot read keeps the finding as it was: a
-//! non-literal argument, a regex, an optional chain, or a shadowed owner,
-//! `Math` or `parseInt`.
+//! non-literal argument, a regex, an optional chain, a shadowed owner, or a
+//! test file that may bind or replace the `Math` or `parseInt` it reads.
 //!
 //! A bare local is read through its initializer
 //! (`const cents = Math.round(tax(10)); expect(cents).toBe(2)`) under the
@@ -33,8 +33,8 @@ use super::{
     ts_test_local_is_mutated, unshadowed_owner_namespace_receivers,
 };
 
-/// Globals the projection reader folds; a test that binds one of these
-/// names may read something else.
+/// Globals the projection reader folds; a test file that binds, replaces or
+/// hands on one of these may read something else.
 const FOLDED_GLOBALS: [&str; 2] = ["Math", "parseInt"];
 
 /// Whether every strong related assertion reads the changed `return` through
@@ -113,6 +113,17 @@ pub(super) fn ts_projected_read_hides_change(
             }
             let local = observed_local_initializer(candidate.test, assertion);
             let observed = local.as_deref().unwrap_or(observed);
+            // The global the read folds is the built-in one only when nothing
+            // in the test file declares, replaces or hands it on.
+            let masked = ts_mask_literals_and_comments(observed);
+            let folded = FOLDED_GLOBALS
+                .iter()
+                .filter(|global| !identifier_offsets(&masked, global).is_empty());
+            for global in folded {
+                if !test_file_only_reads_global(candidate.test, workspace_root, global) {
+                    return false;
+                }
+            }
             let read = literal_eval::projected_read(
                 &owner.file,
                 &literal_eval::OwnerReturn {
@@ -132,6 +143,83 @@ pub(super) fn ts_projected_read_hides_change(
         }
     }
     hidden
+}
+
+/// Whether every use of the global `name` in the test file is a plain call of
+/// it (`parseInt(..)`) or a read of one of its members (`Math.round(..)`).
+///
+/// A declaration (`const Math = ..`, `function parseInt(..)`), an assignment
+/// (`Math.round = ..`), a hand-over (`vi.spyOn(Math, "round")`, `const M =
+/// Math`) and a quoted name (`vi.stubGlobal("Math", ..)`) are all something
+/// else. A file that cannot be read gives `false`, which keeps the credit.
+fn test_file_only_reads_global(
+    test: &TypeScriptTest,
+    workspace_root: Option<&Path>,
+    name: &str,
+) -> bool {
+    let Some(text) = workspace_root
+        .and_then(|root| {
+            crate::analysis::committed_source::read_source_bytes(root, &test.file)
+                .ok()
+                .flatten()
+        })
+        .and_then(super::super::decode_source_bytes)
+    else {
+        return false;
+    };
+    source_only_reads_global(&text, name)
+}
+
+fn source_only_reads_global(text: &str, name: &str) -> bool {
+    if ['"', '\'', '`']
+        .iter()
+        .any(|quote| text.contains(&format!("{quote}{name}{quote}")))
+    {
+        return false;
+    }
+    let masked = ts_mask_literals_and_comments(text);
+    identifier_offsets(&masked, name).into_iter().all(|start| {
+        let before = masked[..start].trim_end();
+        let rest = masked[start + name.len()..].trim_start();
+        if before.ends_with("function") {
+            return false;
+        }
+        if rest.starts_with('(') {
+            // A method head (`parseInt(s) { .. }`) binds no variable.
+            return true;
+        }
+        let Some(member) = rest.strip_prefix('.') else {
+            return false;
+        };
+        let after = member
+            .trim_start()
+            .trim_start_matches(|c: char| c.is_alphanumeric() || matches!(c, '_' | '$'))
+            .trim_start();
+        // `Math.round(..)`, or `Math.PI` in an expression; never a write.
+        after.starts_with('(')
+            || after.starts_with("==")
+            || !(before.ends_with("++")
+                || before.ends_with("--")
+                || before.ends_with("delete")
+                || after.starts_with("++")
+                || after.starts_with("--")
+                || after
+                    .trim_start_matches(['+', '-', '*', '/', '%', '&', '|', '^', '<', '>', '?'])
+                    .starts_with('='))
+    })
+}
+
+/// The byte offsets of `name` in `code` as a whole identifier.
+fn identifier_offsets(code: &str, name: &str) -> Vec<usize> {
+    let bytes = code.as_bytes();
+    code.match_indices(name)
+        .map(|(start, _)| start)
+        .filter(|&start| {
+            let end = start + name.len();
+            (start == 0 || !is_ident_byte(bytes[start - 1]))
+                && bytes.get(end).is_none_or(|&byte| !is_ident_byte(byte))
+        })
+        .collect()
 }
 
 /// The initializer of the bare local the assertion observes, when the local

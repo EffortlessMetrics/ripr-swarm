@@ -207,7 +207,7 @@ impl Projector<'_, '_> {
         match &call.callee {
             Expression::Identifier(callee) if callee.name == "parseInt" => {
                 match arguments.as_slice() {
-                    [Val::Str(text)] => parse_int(text),
+                    [Val::Str(text)] if !has_hex_prefix(text) => parse_int(text),
                     [Val::Str(text), radix] if whole(radix) == Some(10) => parse_int(text),
                     _ => None,
                 }
@@ -342,6 +342,14 @@ fn math_value(method: &str, arguments: &[Val]) -> Option<Val> {
         ("max", [first, rest @ ..]) => finite(rest.iter().fold(*first, |acc, n| acc.max(*n))),
         _ => None,
     }
+}
+
+/// Whether `parseInt(text)` without a radix reads base sixteen: `0x` or `0X`
+/// after leading spaces and a sign.
+fn has_hex_prefix(text: &str) -> bool {
+    let text = text.trim_start_matches(' ');
+    let digits = text.strip_prefix(['-', '+']).unwrap_or(text);
+    digits.starts_with("0x") || digits.starts_with("0X")
 }
 
 /// `parseInt(text, 10)`: leading spaces, a sign, then decimal digits.

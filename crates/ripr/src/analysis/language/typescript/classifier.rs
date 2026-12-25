@@ -12629,11 +12629,6 @@ fn classify_resolved_owner_once(
                 "The change writes `{parameter}.{field}`, which `{}` does not return; every related assertion checks only the returned value, so it passes on both versions. Assert `{parameter}.{field}` on the object the test passes in.",
                 owner.name
             )
-        } else if projected_read_hides_change {
-            format!(
-                "Every related assertion reads the result of `{}` through a part read, a rounding or a clamp that gives the same value for the old and the changed code on its literal inputs, so it passes on both versions. Assert the whole returned value, or use an input on which the read part differs.",
-                owner.name
-            )
         } else if returned_expression_unexercised {
             // RIPR-SPEC-0246 rule 11: when the same-outcome inputs are a
             // ternary comparison edit every observed call proves with a
@@ -12668,6 +12663,11 @@ fn classify_resolved_owner_once(
         } else if call_argument_field_unobserved {
             format!(
                 "The changed field is part of an argument passed to a call outside the project, not part of what `{}` returns; an exact assertion on its result passes on both versions when that call is stubbed. Assert the argument the call receives, for example with `toHaveBeenCalledWith`.",
+                owner.name
+            )
+        } else if projected_read_hides_change {
+            format!(
+                "Every related assertion reads the result of `{}` through a part read, a rounding or a clamp that gives the same value for the old and the changed code on its literal inputs, so it passes on both versions. Assert the whole returned value, or use an input on which the read part differs.",
                 owner.name
             )
         } else if recursive_boundary_unresolved {
@@ -13596,12 +13596,12 @@ fn classify_resolved_owner_once(
         "TypeScript preview adapter: strong oracle found but every exact assertion expects another arm's result; the changed arm's old result is not pinned.".to_string()
     } else if assigned_field_unreturned.is_some() {
         "TypeScript preview adapter: strong oracle found but the changed field write lands on a parameter the owner does not return; no assertion reads that field.".to_string()
-    } else if projected_read_hides_change {
-        "TypeScript preview adapter: strong oracle found but what it reads of the result is the same for the old and the changed code; the assertion does not discriminate the change.".to_string()
     } else if returned_expression_unexercised {
         "TypeScript preview adapter: strong oracle found but its literal inputs give the old and the changed code the same value; the assertion does not discriminate the change.".to_string()
     } else if call_argument_field_unobserved {
         "TypeScript preview adapter: strong oracle found but the changed field is passed to a call outside the project; no assertion observes that argument.".to_string()
+    } else if projected_read_hides_change {
+        "TypeScript preview adapter: strong oracle found but what it reads of the result is the same for the old and the changed code; the assertion does not discriminate the change.".to_string()
     } else if strongest_strength >= OracleStrength::Strong.rank() {
         // RIPR-SPEC-0098: strong oracle exists but observation guard failed.
         "TypeScript preview adapter: strong oracle found but no assertion's observed_expression flows from the changed sub-expression; observation_unverified — discriminate unknown.".to_string()

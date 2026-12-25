@@ -4013,9 +4013,11 @@ spread into an array literal, and the string and array part reads `slice`,
 `trim`, over printable ASCII text. Everything else keeps the reading the
 finding had: a read that differs (`Math.round(tax(250))`), a regex, an
 optional chain, a conditional, another call, a non-literal argument, a read
-past the end, a `toFixed` tie, an expected side that names the owner, a test
-that binds the owner's name, `Math` or `parseInt`, and a returned expression
-that names `String`, `JSON` or `Math`.
+past the end, a `toFixed` tie, `parseInt` of `0x` text without a radix, an
+expected side that names the owner, a test that binds the owner's name, a read
+through `Math` or `parseInt` in a test file that declares, assigns, spies on or
+hands on that global, and a returned expression that names `String`, `JSON` or
+`Math`.
 
 **Rule 25. A read of an unchanged child of a changed field is not witnessed
 (#14858).** When a changed field's new value is an object literal of simple

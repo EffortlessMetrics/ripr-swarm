@@ -69,6 +69,32 @@ fn a_read_that_drops_the_changed_part_hides_the_change() {
     }
 }
 
+/// `parseInt` without a radix reads `0x` text in base sixteen.
+#[test]
+fn parse_int_without_a_radix_leaves_hex_text_unread() {
+    for observed in [
+        r#"parseInt(f("0x1"))"#,
+        r#"parseInt(f("0X1"))"#,
+        r#"parseInt(f(" -0x1"))"#,
+    ] {
+        assert_eq!(
+            read(r#"name + "a""#, r#"name + "b""#, &["name"], observed),
+            None,
+            "{observed}"
+        );
+    }
+    // Base ten stops at the `x` on both versions.
+    assert_eq!(
+        read(
+            r#"name + "a""#,
+            r#"name + "b""#,
+            &["name"],
+            r#"parseInt(f("0x1"), 10)"#
+        ),
+        Some(ProjectedRead::Hidden)
+    );
+}
+
 /// The same reads on an input or an edit that the read does show.
 #[test]
 fn a_read_that_keeps_the_changed_part_sees_the_change() {

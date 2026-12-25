@@ -59,6 +59,11 @@ const FEE: Owner = Owner {
 /// The class of the finding on the changed return when the Vitest file's
 /// test body is `body`.
 fn class_of(owner: &Owner, body: &str) -> Result<String, String> {
+    class_with_setup(owner, "", body)
+}
+
+/// [`class_of`] with `setup` at the top level of the test file.
+fn class_with_setup(owner: &Owner, setup: &str, body: &str) -> Result<String, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let root = std::env::temp_dir().join(format!(
         "ripr-ts-projected-read-{}-{}",
@@ -79,7 +84,7 @@ fn class_of(owner: &Owner, body: &str) -> Result<String, String> {
         root,
         "src/m.test.ts",
         &format!(
-            "import {{ expect, it }} from \"vitest\";\nimport {{ f }} from \"./m\";\nimport * as ns from \"./m\";\n\nit(\"c\", () => {{\n  {body}\n}});\n"
+            "import {{ expect, it }} from \"vitest\";\nimport {{ f }} from \"./m\";\nimport * as ns from \"./m\";\n{setup}\nit(\"c\", () => {{\n  {body}\n}});\n"
         ),
     )?;
     write_file(
@@ -227,6 +232,9 @@ fn an_assertion_this_rule_cannot_read_keeps_the_reading() -> Result<(), String> 
         &[
             // A test that binds `Math` may read something else.
             "const Math = { round: (n: number) => n };\n  expect(Math.round(f(10))).toBe(2);",
+            // So does one that replaces a member of it.
+            "Math.round = (n) => n;\n  expect(Math.round(f(10))).toBe(2);",
+            "vi.spyOn(Math, \"round\").mockImplementation((n) => n);\n  expect(Math.round(f(10))).toBe(2);",
             // A non-literal argument.
             "const n = 10;\n  expect(Math.round(f(n))).toBe(2);",
             // A `toFixed` tie is not read.
@@ -234,4 +242,56 @@ fn an_assertion_this_rule_cannot_read_keeps_the_reading() -> Result<(), String> 
         ],
         "exposed",
     )
+}
+
+/// The same for a global the test file binds or replaces outside the test.
+#[test]
+fn a_global_the_test_file_replaces_keeps_the_reading() -> Result<(), String> {
+    let round = "expect(Math.round(f(10))).toBe(2);";
+    for (setup, body, expected) in [
+        ("const Math = { round: (n) => n };", round, "exposed"),
+        (
+            "beforeEach(() => { Math.round = (n) => n; });",
+            round,
+            "exposed",
+        ),
+        (
+            "beforeEach(() => { vi.spyOn(Math, \"round\").mockImplementation((n) => n); });",
+            round,
+            "exposed",
+        ),
+        (
+            "vi.stubGlobal(\"Math\", { round: (n) => n });",
+            round,
+            "exposed",
+        ),
+        // A read of another member replaces nothing.
+        ("const half = Math.PI / 2;", round, "weakly_exposed"),
+        // A replaced global the assertion does not read.
+        (
+            "const Math = { round: (n) => n };",
+            "expect(f(10) | 0).toBe(2);",
+            "weakly_exposed",
+        ),
+    ] {
+        let class = class_with_setup(&TAX, setup, body)?;
+        if class != expected {
+            return Err(format!(
+                "{setup} / {body}: expected {expected}, got {class}"
+            ));
+        }
+    }
+    let digits = "expect(parseInt(f(\"12\"))).toBe(12);";
+    for (setup, expected) in [
+        ("function parseInt(s) { return s; }", "exposed"),
+        ("", "weakly_exposed"),
+    ] {
+        let class = class_with_setup(&GREET, setup, digits)?;
+        if class != expected {
+            return Err(format!(
+                "{setup} / {digits}: expected {expected}, got {class}"
+            ));
+        }
+    }
+    Ok(())
 }
