@@ -57,6 +57,7 @@ Linked issues:
 - #16369 (a CommonJS export reaches the private helper it calls; rule 19)
 - #17783 (an inline CommonJS function export is an entry; `let`/`var` values; rule 19)
 - #17992 (an export name bound to another value is no relation to the same-named declaration; rule 19)
+- #20649 (a `const`-bound function as the CommonJS whole export; rule 19)
 - #16370 (runner loaded with TypeScript `import x = require()`)
 - #16431 (a `tape`, `ava` or `node:test` default bound under another name)
 - #16436 (the same default bound under a suite spelling)
@@ -3428,7 +3429,17 @@ exactly once and use the identifier `module` in no other way (no alias,
 line-broken `module . exports =`, `Object.assign(module, ...)`), and must not
 be an `eval`/`with` file; a second, conditional or non-function assignment
 therefore marks nothing. The `name` form also needs exactly one top-level
-function declaration of the name that the file never writes. A test binding
+function declaration of the name that the file never writes, or (#20649) one
+top-level `const name = (...) => ...` / `const name = function ...` and no
+other top-level declaration, import or binding pattern that spells the name:
+a `const` cannot be assigned again, so the binding is that function wherever
+it is read. The file must spell that name only as the declaration, the
+exported value, a callee or the object of a member access; a file that
+hands the function on as a value (`module.exports.name = name`, `name.name =
+name`, an argument, an alias) keeps the reading it had before, where its
+named bindings relate and the whole-module one does not. A `let` or `var`,
+and a `const` whose initializer is a call, a conditional, a parenthesized or
+cast expression or another name, keep the refusal. A test binding
 declared with `let`/`var` that the test file writes again is not a
 `require()` of the owner. `require()` of an ES module's `export default` stays
 a namespace object, not a call. Files that read the module object

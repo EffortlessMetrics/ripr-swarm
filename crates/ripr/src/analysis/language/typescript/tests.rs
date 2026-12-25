@@ -22659,6 +22659,7 @@ mod collection_member_hint_tests;
 mod committed_snapshot_tests;
 mod commonjs_barrel_tests;
 mod commonjs_class_receiver_tests;
+mod commonjs_const_whole_export_tests;
 mod commonjs_default_class_tests;
 mod commonjs_default_function_tests;
 mod commonjs_entry_alias_tests;

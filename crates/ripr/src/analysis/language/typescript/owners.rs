@@ -1,6 +1,7 @@
 //! Owner extraction for the TypeScript preview adapter.
 
 mod default_object;
+mod whole_export_const;
 
 use super::*;
 use oxc_ast::ast::{
@@ -1045,16 +1046,24 @@ fn mark_commonjs_default_binding(
             })
             .count()
     });
+    // `const name = (x) => ...` or `const name = function ...` is the same
+    // function under a binding nothing can rewrite (#20609).
+    let const_bound =
+        target.is_some_and(|name| whole_export_const::binds_one_function(program, name));
     // `module.exports = name;` of one declared function makes the whole export
     // that function whether or not the gate below holds; a named import or
     // member of it is then a property of the function, never the owner.
-    let declared = target.filter(|_| declarations == 1);
+    let declared = target.filter(|_| declarations + usize::from(const_bound) == 1);
+    let is_declared_owner = |owner: &TypeScriptOwner, name: &str| {
+        owner.class_name.is_none()
+            && owner.name == name
+            && (owner.owner_kind == OwnerKind::Function
+                || (const_bound && owner.owner_kind == OwnerKind::ArrowFunction))
+    };
+    // A `const`-bound function takes the marker only with the gate below
+    // (#20649): where the gate refuses, its named bindings read as before.
     for owner in owners.iter_mut() {
-        if declared.is_some_and(|name| {
-            owner.class_name.is_none()
-                && owner.owner_kind == OwnerKind::Function
-                && owner.name == name
-        }) {
+        if !const_bound && declared.is_some_and(|name| is_declared_owner(owner, name)) {
             owner.commonjs_whole_function = true;
         }
     }
@@ -1118,20 +1127,28 @@ fn mark_commonjs_default_binding(
             .filter(|(declared, _)| declared == name)
             .count()
     };
-    if spellings(&code) != 1
-        || spellings(&division_code) != 1
-        || super::tests_extract::identifier_written_strictly(&code, name)
-        || super::tests_extract::identifier_written_strictly(&division_code, name)
+    // A `const` binding has no `function name` declaration to count, a
+    // block-level one cannot rebind it, and nothing can assign it again. It
+    // is read only where the file never hands the function on as a value.
+    if const_bound
+        && !(whole_export_const::named_only_as_callee_or_object(&code, name)
+            && whole_export_const::named_only_as_callee_or_object(&division_code, name))
+    {
+        return;
+    }
+    if !const_bound
+        && (spellings(&code) != 1
+            || spellings(&division_code) != 1
+            || super::tests_extract::identifier_written_strictly(&code, name)
+            || super::tests_extract::identifier_written_strictly(&division_code, name))
     {
         return;
     }
     for owner in owners.iter_mut() {
-        if owner.class_name.is_none()
-            && owner.owner_kind == OwnerKind::Function
-            && owner.name == name
-        {
+        if is_declared_owner(owner, name) {
             owner.exported_as_default = true;
             owner.commonjs_default_export = true;
+            owner.commonjs_whole_function = true;
         } else if owner.owner_kind == OwnerKind::Method && owner.class_name.as_deref() == Some(name)
         {
             // A prototype method of the whole-export constructor (#17565):

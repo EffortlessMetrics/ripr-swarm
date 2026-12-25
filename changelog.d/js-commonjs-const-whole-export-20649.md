@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- JavaScript: `const name = (x) => ...` or `const name = function ...` followed by `module.exports = name;` is read as the module's whole export, like a `function name` declaration, so tests that require the module and call it relate to the function instead of every change reading `no_static_path`. A `let` or `var` binding, a redeclared name, an initializer that is not the function itself and a file that also exports the function under a name keep their earlier reading (#20649).
