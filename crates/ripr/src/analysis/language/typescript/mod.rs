@@ -57,6 +57,8 @@ mod actionability_proptest_tests;
 mod added_alternative_guard;
 #[cfg(test)]
 mod added_alternative_guard_tests;
+mod vitest_reexport;
+
 mod admission;
 #[cfg(test)]
 mod admission_tests;

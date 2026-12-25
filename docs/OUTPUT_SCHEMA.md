@@ -3516,10 +3516,10 @@ The evidence-first fields are additive in schema `0.2`:
     workspace. Array/object recognition includes Yarn object forms without
     member/glob/schema validation or package-manager execution. Falls back to
     `package_root`; absent when `package_root` is unresolved.
-  - `typescript_framework_hint: <jest|vitest|bun|mocha|node_test|ava>` — test
+  - `typescript_framework_hint: <jest|vitest|bun|mocha|node_test|ava|vite-plus>` — test
     framework detected from `package.json` deps/devDeps. Absent when no
     evidence-backed framework is found.
-  - `typescript_test_runner: <jest|vitest|bun|mocha|node_test|ava>` — dedicated
+  - `typescript_test_runner: <jest|vitest|bun|mocha|node_test|ava|vite-plus>` — dedicated
     evidence field for the detected test runner name. Always co-emitted with
     `typescript_framework_hint` when a framework is detected. Absent when no
     framework is found (fail-closed). Detected from `devDependencies`,
@@ -3565,7 +3565,7 @@ The evidence-first fields are additive in schema `0.2`:
     and `typescript_repair_packet.verify_cwd` name that package directory
     (#18019; not emitted on Windows).
     Command forms (RIPR-SPEC-0085 PR 3):
-    `<launch> jest --coverage=false <file>`, `<launch> vitest run <file>`, `bun test <file>`,
+    `<launch> jest --coverage=false <file>`, `<launch> vitest run <file>`, `<launch> vp test run <file>`, `bun test <file>`,
     `<launch> ava <file>`, `<launch> mocha <file>`, `node --test <file>`, `npm test -- <file>`,
     `pnpm test -- <file>`, `yarn test <file>`. `<launch>` is the package
     runner's local-binary launcher (`npx --no-install` for npm or an
@@ -21144,7 +21144,7 @@ repair-routing records. Python preview GapRecords accept bounded
 `python -m pytest ...` (and the earlier bare `pytest ...` form) and
 `python -m unittest ...` verification commands, and TypeScript preview
 GapRecords accept the local-only launcher forms (`npx --no-install`,
-`pnpm exec`, `yarn`, `bun run` followed by `jest`, `vitest run`, `ava` or `mocha`, plus
+`pnpm exec`, `yarn`, `bun run` followed by `jest`, `vitest run`, `vp test run`, `ava` or `mocha`, plus
 `bun test`, `node --test`, `npm|pnpm test --` and `yarn test`). After the
 runner, a verify command may name only package-relative test paths and node
 ids: an option token (`--config`, `-p`), an absolute or home path (`/`, `C:`,
