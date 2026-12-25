@@ -13,7 +13,7 @@ use crate::analysis::facts::{FunctionSummary, TestSummary};
 use crate::analysis::syntax::parse_clean_source_file_memoized;
 use ra_ap_syntax::{AstNode, ast, ast::HasGenericArgs, ast::HasName};
 
-const INTEGER_TYPES: [&str; 12] = [
+pub(super) const INTEGER_TYPES: [&str; 12] = [
     "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize",
 ];
 
@@ -63,7 +63,7 @@ pub(in crate::analysis) fn every_call_zeroes_a_factor_of_the_product(
         {
             return false;
         }
-        let Some(calls) = owner_calls(test.body.as_str(), &owner.name) else {
+        let Some(calls) = owner_calls(test.body.as_str(), &owner.name, false) else {
             return false;
         };
         let every_call_zeroes = calls.iter().all(|arguments| {
@@ -183,10 +183,10 @@ fn integer_parameters(owner_text: &str) -> Option<IntegerParameters> {
 }
 
 /// The argument lists of every mention of `owner_name` in the code of
-/// `body`, or `None` when a mention is not a plain call: a method call, a
-/// turbofish, a function value, or a path with a segment that is not a plain
-/// identifier.
-fn owner_calls(body: &str, owner_name: &str) -> Option<Vec<Vec<String>>> {
+/// `body`, or `None` when a mention is not a plain call: a method call
+/// (unless `method`), a turbofish, a function value, or a path with a segment
+/// that is not a plain identifier.
+pub(super) fn owner_calls(body: &str, owner_name: &str, method: bool) -> Option<Vec<Vec<String>>> {
     let masked = mask_comments_and_strings(body);
     let is_ident = |ch: char| ch.is_ascii_alphanumeric() || ch == '_';
     let mut calls = Vec::new();
@@ -203,7 +203,7 @@ fn owner_calls(body: &str, owner_name: &str) -> Option<Vec<Vec<String>>> {
             continue;
         }
         let lead = before.trim_end();
-        if lead.ends_with('.') {
+        if lead.ends_with('.') && !method {
             return None;
         }
         if let Some(path) = lead.strip_suffix("::") {

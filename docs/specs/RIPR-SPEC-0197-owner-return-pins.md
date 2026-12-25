@@ -5758,6 +5758,37 @@ operators with an absorbing operand and `min`/`max` at a bound are not read.
 Proof: `crates/ripr/tests/zero_factor_product_19699.rs` and the unit rows in
 `value_contradiction/zero_factor/tests.rs`.
 
+#### A right operand at which both operators agree (#20711)
+
+`x * 1` equals `x / 1` and `x + 0` equals `x - 0`. The same-value reading
+sees this for plain integers; it does not evaluate a float cast, a
+`T::from(..)` or a method on the operand. The changed operation gets weak
+infection evidence when all of these hold:
+
+1. The guards of the zero-factor reading above apply (its condition 1), and
+   the owner is a free function or a method of an inherent impl.
+2. The changed text and its `before` text are the same two operands around
+   `*` and `/`, or around `+` and `-`.
+3. The left operand reads as a primitive number from its own text: a cast to
+   a numeric type, a `T::from(..)` of one, a number literal, or a parameter
+   of a numeric type. A user type may give the two operators any meaning.
+4. Under casts, parentheses and `T::from(..)`, the right operand is a
+   parameter of a numeric type, or a no-argument method on a parameter. The
+   owner's body holds no macro call and nothing else binds the parameter.
+5. At least one related test names the owner, and every mention of the owner
+   in every such test is a call that passes `1` for `*` and `/` or `0` for
+   `+` and `-` (`1`, `1u64`, `1.0`). For a method, the call passes an enum
+   variant (`Unit::Byte`) and the type's one method of that name is a
+   `match self` whose arm for the variant is that literal, with no wildcard
+   or guard before it.
+
+One owner call with another operand, or with an operand that is not read
+(a `let`, a macro variable, an expression), keeps the reading. The reading
+only withholds credit.
+
+Proof: `crates/ripr/tests/unobserved_change.rs` and the unit rows
+in `value_contradiction/neutral_operand/tests.rs`.
+
 #### Integer widths in range-shaped tails (#17067)
 
 A membership endpoint or match pattern fits the subject parameter’s declared

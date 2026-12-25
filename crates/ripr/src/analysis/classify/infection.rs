@@ -1508,6 +1508,26 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                     Confidence::Medium,
                     "Every related test calls the owner with a literal zero for one factor of the changed product, so the product is zero whatever the other factor is; no test input shows how the factors combine",
                 )
+            } else if owner.zip(probe.before.as_deref()).is_some_and(|(owner, before)| {
+                matches!(probe.family, ProbeFamily::ReturnValue)
+                    && !integer_names_rebound
+                    && !owner_has_other_callers
+                    && !assertion_rebinding.after_module_resolution
+                    && crate::analysis::test_grip_evidence::every_call_leaves_the_right_operand_neutral(
+                        owner,
+                        before,
+                        &probe.expression,
+                        related_tests,
+                        index,
+                    )
+            }) {
+                // #20711: `x * 1 == x / 1` and `x + 0 == x - 0`, behind a
+                // conversion the same-value fold above does not evaluate.
+                StageEvidence::new(
+                    StageState::Weak,
+                    Confidence::Medium,
+                    "Every related test calls the owner with a right operand at which the old and the new operator give the same value, so no test input tells the operators apart",
+                )
             } else if let Some(call) = owner
                 .filter(|_| {
                     matches!(probe.family, ProbeFamily::ReturnValue) && !owner_has_other_callers

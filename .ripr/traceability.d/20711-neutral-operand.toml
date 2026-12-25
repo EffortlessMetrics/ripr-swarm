@@ -1,0 +1,7 @@
+# A right operand at which both operators agree (#20711).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/unobserved_change.rs::an_operand_where_both_operators_agree_does_not_expose_the_change",
+  "crates/ripr/tests/unobserved_change.rs::an_operand_where_the_operators_differ_keeps_the_credit",
+]

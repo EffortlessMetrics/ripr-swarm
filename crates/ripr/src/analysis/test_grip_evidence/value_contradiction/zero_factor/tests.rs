@@ -181,14 +181,21 @@ fn zero_literals_are_whole_integer_zeroes() {
 #[test]
 fn owner_mentions_are_read_from_code_only() {
     assert_eq!(
-        owner_calls("f(1, g(2, 3)); // f(9)\nlet s = \"f(8)\"; m::f(4,);", "f"),
+        owner_calls(
+            "f(1, g(2, 3)); // f(9)\nlet s = \"f(8)\"; m::f(4,);",
+            "f",
+            false
+        ),
         Some(vec![
             vec!["1".to_string(), "g(2, 3)".to_string()],
             vec!["4".to_string()],
         ])
     );
-    assert_eq!(owner_calls("x.f(1)", "f"), None);
-    assert_eq!(owner_calls("f::<u8>(1)", "f"), None);
-    assert_eq!(owner_calls("let g = f;", "f"), None);
-    assert_eq!(owner_calls("xf(1); f2(1); af_(1)", "f"), Some(Vec::new()));
+    assert_eq!(owner_calls("x.f(1)", "f", false), None);
+    assert_eq!(owner_calls("f::<u8>(1)", "f", false), None);
+    assert_eq!(owner_calls("let g = f;", "f", false), None);
+    assert_eq!(
+        owner_calls("xf(1); f2(1); af_(1)", "f", false),
+        Some(Vec::new())
+    );
 }

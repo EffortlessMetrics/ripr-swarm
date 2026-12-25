@@ -5,6 +5,7 @@
 //! - a brace inside a string is text, not a struct literal (#20707)
 //! - a `{:?}` rendering of an object the write never touches (#20713)
 //! - one owner value on both sides (#20712)
+//! - an operand at which the old and the new operator agree (#20711)
 
 use ripr::{CheckInput, ExposureClass, Mode, OutputFormat, ProbeFamily, check_workspace};
 use std::path::PathBuf;
@@ -246,4 +247,68 @@ fn a_written_value_or_a_second_field_still_pins_the_owner() -> Result<(), String
         ExposureClass::Exposed,
         &["assert_eq!(Pair::even(4).left(), Pair::even(4).right());"],
     )
+}
+
+const RATE: &str = "\
+#[derive(Clone, Copy)]
+pub enum Unit { Byte, Kilo }
+impl Unit {
+    pub const fn bytes(self) -> u64 { match self { Unit::Byte => 1, Unit::Kilo => 1000 } }
+}
+pub struct Size(pub u64);
+impl Size {
+    pub fn as_unit(&self, unit: Unit) -> f64 {
+        self.0 as f64 «*||/» unit.bytes() as f64
+    }
+}
+";
+const CAST: &str = "pub fn rate(n: u64, unit: u64) -> f64 {\n    n as f64 «*||/» unit as f64\n}\n";
+const FLOAT: &str = "pub fn rate(n: f64, unit: f64) -> f64 {\n    n «*||/» unit\n}\n";
+const FROM: &str =
+    "pub fn rate(n: u32, unit: u32) -> u64 {\n    u64::from(n) «*||/» u64::from(unit)\n}\n";
+const SHIFT: &str = "pub fn rate(n: u64, by: u64) -> f64 {\n    n as f64 «+||-» by as f64\n}\n";
+
+#[test]
+fn an_operand_where_both_operators_agree_does_not_expose_the_change() -> Result<(), String> {
+    for (lib, body) in [
+        (RATE, "assert_eq!(Size(17).as_unit(Unit::Byte), 17.0);"),
+        (CAST, "assert_eq!(rate(17, 1), 17.0);"),
+        (FLOAT, "assert_eq!(rate(17.0, 1.0), 17.0);"),
+        (FROM, "assert_eq!(rate(17, 1), 17);"),
+        (SHIFT, "assert_eq!(rate(17, 0), 17.0);"),
+    ] {
+        assert_rows(
+            lib,
+            ProbeFamily::ReturnValue,
+            ExposureClass::WeaklyExposed,
+            &[body],
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn an_operand_where_the_operators_differ_keeps_the_credit() -> Result<(), String> {
+    for (lib, body) in [
+        (
+            RATE,
+            "assert_eq!(Size(17).as_unit(Unit::Byte), 17.0);\n        assert_eq!(Size(17000).as_unit(Unit::Kilo), 17.0);",
+        ),
+        (CAST, "assert_eq!(rate(17, 2), 8.5);"),
+        (FLOAT, "assert_eq!(rate(17.0, 2.0), 8.5);"),
+        (FROM, "assert_eq!(rate(17, 2), 8);"),
+        (SHIFT, "assert_eq!(rate(17, 1), 16.0);"),
+        (
+            SHIFT,
+            "let by = 1;\n        assert_eq!(rate(17, by), 16.0);",
+        ),
+    ] {
+        assert_rows(
+            lib,
+            ProbeFamily::ReturnValue,
+            ExposureClass::Exposed,
+            &[body],
+        )?;
+    }
+    Ok(())
 }
