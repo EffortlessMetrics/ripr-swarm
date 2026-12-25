@@ -10,7 +10,9 @@ use super::super::discovery::resolve_relative_specifier;
 use super::{
     OracleKind, OracleStrength, OwnerKind, Path, PathBuf, TsAliasMap, TypeScriptOwner,
     TypeScriptRelatedCandidate,
-    owner_mentions::{another_test_may_run_owner, owner_call_left_unread},
+    owner_mentions::{
+        another_test_may_run_owner, expected_moves_with_owner, owner_call_left_unread,
+    },
     projected_read::{identifier_offsets, source_only_reads_global},
     ts_mask_literals_and_comments, ts_owner_call_names, unshadowed_owner_namespace_receivers,
 };
@@ -37,6 +39,7 @@ const CONTENT_MATCHERS: [&str; 8] = [
 #[derive(Default)]
 struct OwnerMentions<'a> {
     names: Vec<&'a str>,
+    expected: Vec<&'a str>,
     lines: Vec<usize>,
 }
 
@@ -122,6 +125,14 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
                 alias_map,
                 workspace_root,
             ));
+            named.expected.extend(
+                [
+                    &assertion.expected_value_or_variant,
+                    &assertion.dynamic_expected_text,
+                ]
+                .into_iter()
+                .filter_map(|text| text.as_deref()),
+            );
             if assertion.observed_start.is_none() {
                 named.lines.push(assertion.line);
             }
@@ -129,7 +140,12 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
     }
     for (file, named) in files.iter().zip(&mentions) {
         let observed: Vec<&str> = file.observed.iter().map(|o| o.text.as_str()).collect();
-        if owner_call_left_unread(&file.source, &named.names, &observed, &named.lines) {
+        if owner_call_left_unread(&file.source, &named.names, &observed, &named.lines)
+            || named
+                .expected
+                .iter()
+                .any(|text| expected_moves_with_owner(&file.source, &named.names, text))
+        {
             return None;
         }
     }

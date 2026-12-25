@@ -43,6 +43,28 @@ pub(super) fn owner_call_left_unread(
     })
 }
 
+/// `true` when the expected side reads a value that the file binds from an
+/// owner call (`const want = f(7); expect(f(5)).toBe(want)`): it moves with
+/// the edit.
+pub(super) fn expected_moves_with_owner(source: &str, names: &[&str], expected: &str) -> bool {
+    let code = ts_mask_literals_and_comments(source);
+    let expected = ts_mask_literals_and_comments(expected);
+    names.iter().any(|name| {
+        identifier_offsets(&code, name).into_iter().any(|at| {
+            let before = code.get(..at).unwrap_or_default();
+            let statement = before
+                .rfind([';', '\n'])
+                .map_or(before, |end| before.get(end + 1..).unwrap_or_default());
+            statement.split_once('=').is_some_and(|(binding, _)| {
+                binding
+                    .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+                    .filter(|word| !matches!(*word, "" | "const" | "let" | "var" | "export"))
+                    .any(|word| !identifier_offsets(&expected, word).is_empty())
+            })
+        })
+    })
+}
+
 /// `true` when a test file outside `judged` may run the owner in a way ripr
 /// does not relate: it names the owner and loads its module, or it loads a
 /// file that discovery leaves out, such as a build of the module.
@@ -177,6 +199,25 @@ mod tests {
             &["f"],
             &["f(1)"],
             &[6],
+        ));
+    }
+
+    #[test]
+    fn an_expected_side_bound_from_the_owner_moves_with_it() {
+        let moves =
+            |source: &str, expected: &str| expected_moves_with_owner(source, &["f"], expected);
+        assert!(moves(
+            "const want = f(7);\nexpect(f(5)).toBe(want);",
+            "want"
+        ));
+        assert!(moves("const [a, b]: number[] = f(7);", "[b]"));
+        assert!(!moves(
+            "const want = 5;\nexpect(f(want)).toBe(want);",
+            "want"
+        ));
+        assert!(!moves(
+            "const got = f(7);\nexpect(got).toBe('got');",
+            "'got'"
         ));
     }
 
