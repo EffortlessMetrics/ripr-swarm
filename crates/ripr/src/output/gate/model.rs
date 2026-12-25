@@ -77,6 +77,9 @@ pub(crate) enum GuidanceOrigin {
     EarlierCommand,
     /// This `gate check` run, for the head the caller named.
     ThisRun,
+    /// This `gate check` run, which failed for the given reason and left no
+    /// document.
+    ThisRunFailed(String),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

@@ -340,7 +340,7 @@ struct GateCheckPlan {
 ///
 /// Fail-closed contract: a stale guidance document from an earlier run is
 /// removed first, so a producer that fails before writing leaves no document
-/// and the gate's existing `config_error` path (exit 2) decides. A producer
+/// and the gate's `config_error` path (exit 2) decides, naming that failure. A producer
 /// that writes an incomplete or refused document is likewise a
 /// `config_error`. No decision is derived here; `evaluate_and_write` owns it.
 fn gate_check(args: &[String]) -> Result<(), CommandError> {
@@ -371,11 +371,10 @@ fn gate_check_with_producer(
         eprintln!(
             "ripr gate check: review-comments could not complete: {error}; the gate fails closed with config_error (exit 2)"
         );
-        // The evaluator then reports the guidance gate check itself just
-        // removed as "not found", which reads as a user mistake. Keep its
-        // written config_error report and exit status, but say what happened
-        // (#15257).
-        return evaluate_and_write(&plan.gate, &GuidanceOrigin::ThisRun).map_err(|failure| match failure {
+        // The evaluator writes the same failure into its config_error report
+        // (#20358). stderr already printed it above, so the exit message points
+        // there instead of repeating it (#15257).
+        return evaluate_and_write(&plan.gate, &GuidanceOrigin::ThisRunFailed(error)).map_err(|failure| match failure {
             CommandError::Failure(message)
                 if message.starts_with("ripr gate decision is config_error") =>
             {

@@ -79,7 +79,9 @@ either, `gate evaluate` exits 2. `--mode` defaults to `visible-only`, `--out` to
 
 Missing optional inputs remain visible as warnings, unknown confidence, or
 omitted input fields. Missing required inputs for the selected mode produce
-`config_error` with a repair-oriented Markdown report.
+`config_error` with a repair-oriented Markdown report. When `gate check` cannot
+produce its PR guidance, for example because the base does not resolve in a
+shallow checkout, both reports carry that failure and its next step (#20358).
 
 ## Modes
 

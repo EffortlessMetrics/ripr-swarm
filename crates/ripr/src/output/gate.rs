@@ -90,8 +90,16 @@ pub(crate) fn build_gate_decision_report_for(
         config_errors
             .push("gate evaluate requires --pr-guidance <path> or --gap-ledger <path>".to_string());
     }
-    let pr_guidance = match input.pr_guidance.as_ref() {
-        Some(path) => {
+    let pr_guidance = match (input.pr_guidance.as_ref(), guidance_origin) {
+        // The report is read on its own in CI, so it names the failure rather
+        // than the internal file that is missing because of it (#20358).
+        (Some(_), GuidanceOrigin::ThisRunFailed(failure)) => {
+            config_errors.push(format!(
+                "`ripr review-comments` could not complete, so there is no PR guidance to evaluate: {failure}"
+            ));
+            Value::Null
+        }
+        (Some(path), GuidanceOrigin::EarlierCommand | GuidanceOrigin::ThisRun) => {
             let pr_guidance_path = resolve_root_path(&input.root, path);
             // Read once: the bytes parsed here are the bytes the subject
             // hashes, so the receipt cannot bind the decision to contents
@@ -156,7 +164,7 @@ pub(crate) fn build_gate_decision_report_for(
                 }
             }
         }
-        None => Value::Null,
+        (None, _) => Value::Null,
     };
     let mut gap_ledger_coverage = None;
     let mut gap_ledger_refusal: Vec<String> = Vec::new();
