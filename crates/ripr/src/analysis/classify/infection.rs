@@ -1287,6 +1287,22 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                         literal.1.label()
                     ),
                 )
+            } else if let Some(summary) = unresolved_boundary
+                .is_none()
+                .then_some(())
+                .filter(|()| probe_literals.is_empty())
+                .and(owner)
+                .and_then(|owner| {
+                    entered_guard_constant_boundary_summary(probe, owner, related_tests, index)
+                })
+            {
+                // #20535: a guard on a pure insertion (every line of a
+                // whole-tree check) names no missing input once a test
+                // input enters it (#12414), which left a constant bound with
+                // no reading here. Its value is the one that entry was
+                // decided with, and every related call passes the guarded
+                // parameter a readable integer that is not that value.
+                StageEvidence::new(StageState::Weak, Confidence::Medium, summary)
             } else if probe_literals.is_empty() {
                 StageEvidence::new(
                     StageState::Unknown,
@@ -2858,6 +2874,112 @@ fn unresolved_boundary_summary(reason: &str) -> String {
         ""
     };
     format!("Changed boundary input is unresolved: {reason}; activation/infection is unknown{next}")
+}
+
+/// #20535: the weak reading for an inserted guard `param <op> CONST` whose
+/// constant ripr resolved (the #12414 guard reading needs that value to say
+/// a test enters it) when no related call passes the guarded parameter the
+/// constant's value. `None` unless the probe is such a guard, its bound is a
+/// named constant with one readable integer value, and every mention of the
+/// owner in every related test is a direct call that passes the guarded
+/// parameter a readable integer, none of them the bound, in a test body
+/// that calls nothing else and uses no macro but the plain assertions. A
+/// test that may reach the owner another way (a macro, a helper, a fixture,
+/// a computed argument) may sit on the boundary unseen, so this reading
+/// declines.
+fn entered_guard_constant_boundary_summary(
+    probe: &Probe,
+    owner: &FunctionSummary,
+    related_tests: &[&TestSummary],
+    index: &crate::analysis::rust_index::RustIndex,
+) -> Option<String> {
+    let (left, right) = comparison_operands(&probe.expression)?;
+    let name = [right.as_str(), left.as_str()]
+        .into_iter()
+        .find_map(crate::analysis::value_resolution::constant_operand_name)?;
+    let guard = super::arm_selection::GuardEntry::establish_inserted_predicate(
+        probe,
+        owner,
+        |bound_name| super::arm_selection::named_integer_bound(index, owner, bound_name),
+    )?;
+    let bound = guard.integer_bound()?;
+    let mut inputs = Vec::new();
+    for test in related_tests {
+        if !calls_only_the_owner_and_plain_assertions(test, &owner.name) {
+            return None;
+        }
+        inputs.extend(guard.integer_inputs(test)?);
+    }
+    if inputs.is_empty() || inputs.iter().any(|(value, _)| *value == bound) {
+        return None;
+    }
+    inputs.sort();
+    inputs.dedup();
+    let inputs = inputs
+        .into_iter()
+        .map(|(_, shown)| shown)
+        .collect::<Vec<_>>();
+    Some(format!(
+        "Related tests pass `{}` the values [{}], and none is the changed boundary {name} [{bound}]",
+        guard.parameter(),
+        list_or_unknown(&inputs)
+    ))
+}
+
+/// Whether the test's source calls nothing but `owner` and invokes no macro
+/// but `assert!`, `assert_eq!` and `assert_ne!` (#20535). Any other call or
+/// macro (a helper, a wrapper macro, a constructor, a method on the result)
+/// may run the owner with an input the test's own owner calls do not show,
+/// so a reading that says "no related call passes this value" declines.
+fn calls_only_the_owner_and_plain_assertions(test: &TestSummary, owner: &str) -> bool {
+    let masked = mask_comments_and_strings(&test.body);
+    let bytes = masked.as_bytes();
+    // A non-ASCII byte is part of a name, so `checké(1)` is not read as `(1)`.
+    let is_word = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || !byte.is_ascii();
+    let mut at = 0usize;
+    while at < bytes.len() {
+        if !is_word(bytes[at]) {
+            // A call on something that is not a name (`(f)(1)`, `x[0](1)`,
+            // `make()(1)`) is not an owner call either.
+            if bytes[at] == b'(' && masked[..at].trim_end().ends_with([')', ']', '}']) {
+                return false;
+            }
+            at += 1;
+            continue;
+        }
+        let start = at;
+        while at < bytes.len() && is_word(bytes[at]) {
+            at += 1;
+        }
+        let word = &masked[start..at];
+        let rest = masked[at..].trim_start();
+        let allowed = if rest.starts_with('!') && !rest.starts_with("!=") {
+            matches!(word, "assert" | "assert_eq" | "assert_ne")
+        } else if rest.starts_with('(')
+            || rest
+                .strip_prefix("::")
+                .is_some_and(|generics| generics.trim_start().starts_with('<'))
+        {
+            // The test's own name is allowed only as its declaration: a
+            // helper of the same name is a call like any other.
+            word == owner
+                || (word == test.name
+                    && masked[..start]
+                        .trim_end()
+                        .strip_suffix("fn")
+                        .is_some_and(|before| !before.ends_with(is_name_char)))
+        } else {
+            true
+        };
+        if !allowed {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_name_char(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_'
 }
 
 /// Numeric, char or byte: (quoted, byte-prefixed).
