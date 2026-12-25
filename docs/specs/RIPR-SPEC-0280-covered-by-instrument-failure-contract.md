@@ -47,7 +47,9 @@ Policy impact:
   specifies the local skip for an unaffected change set added by #14185. The
   preparation-reuse subsection specifies the boundary added by #13481, with
   its test mapping in `.ripr/traceability.d/8198-combined-preparation.toml`.
-  Rule 9 specifies the per-package skip added by #14201.
+  Rule 9 specifies the per-package skip added by #14201. Rule 8's exception
+  for small integration-test builds has its test mapping in
+  `.ripr/traceability.d/14201-small-integration-test-jobs.toml`.
   RIPR-SPEC-0191 continues to govern host-scoped `covered_by` selection.
 
 ## Problem
@@ -285,6 +287,60 @@ A host whose memory or CPU count cannot be read is left alone. The run says
 on stderr that the cap applies. Hosted `ci-policy` and the standalone
 `cargo xtask check-file-policy` never apply it.
 
+One kind of enumeration child is not held to one job (#14201). The cap exists
+to keep two large units apart, and a `covered_by` build or listing that
+selects only small integration tests of `ripr` has one: the `ripr` library.
+The test programs depend on it, so they start only once its metadata is
+written and compile beside its code generation, not beside its analysis. Such
+a child runs with `CARGO_BUILD_JOBS` set to the CPU count, at most 4 (the
+widest count measured). The decision is made from the host's memory and the
+child's arguments, and keeps the one-job cap unless all of these hold:
+
+- the host has at least 12 GiB of memory (the exception was measured on a
+  15 GB host, and the four-job build peaked 1.2 GB above the one-job build);
+- the arguments are `test`, exactly one `-p`/`--package` naming `ripr`, one
+  or more `--test NAME`, and otherwise only `--no-run`, `--locked`,
+  `--offline` and test-name filters before `--`;
+- every `NAME` is a plain identifier whose program source is readable and
+  at most 2 MiB: the root `crates/ripr/tests/NAME.rs` plus every file the
+  root mounts, one level deep, by a `#[path = "…"]` attribute or a
+  `mod name;` item that starts a line. A mount that cannot be read, a
+  `cfg_attr` that names `path` or does not end on its line, and a line that
+  starts with `include!` keep one job.
+
+So `--lib`, `--bin`, `--bins`, `--tests`, `--benches`, `--examples`,
+`--all-targets`, `--doc`, a selection with no `--test` (Cargo's default
+targets include the library unit tests), any other flag and any `xtask`
+selection keep one job. The mounts are read as text, line by line. Files that
+the mounted files mount themselves, a `mod` item a macro writes and the
+directory an inline module gives its children are not followed. The size limit is a guard,
+not a memory bound: the largest program in the measured build is `mcp_stdio`
+(0.46 MB with its mounts), and `cli_smoke` (3.1 MB with its mounts; 1.17 GB
+and 20 s to build alone at one job) is over the limit and keeps one job.
+
+Measured on a 4-core, 15 GB host after an edit under `crates/ripr/src`, for
+the nine-target build `cargo test --no-run -p ripr --test …`
+(`causal_delta_fixture`, `cross_crate_reach`, `kani_report_cli`, `mcp_stdio`,
+`npm_consumer`, `portable_consumer_packet`, `related_window_near_owner`,
+`starter_examples`, `uncertain_delivery_helper`):
+
+| Build | Jobs | Wall | Largest process | Container peak |
+| --- | --- | --- | --- | --- |
+| `CARGO_INCREMENTAL=0` | 1 | 252 s | 8.04 GB | 8.89 GB |
+| `CARGO_INCREMENTAL=0` | 4 | 193 s | 9.38 GB | 10.09 GB |
+| incremental, comment-only edit | 1 | 52 s | 6.34 GB | 11.81 GB |
+| incremental, comment-only edit | 4 | 46 s | 6.11 GB | 8.65 GB |
+
+The largest process is the `ripr` library `rustc` in every row. It is larger
+at four jobs because its own code generation runs in parallel, not because
+another unit ran beside it. That is also where the time goes: at one job the
+same rebuild with `mcp_stdio` as the only target took 249 s, so the nine test
+programs cost seconds and the saving is the library's own. The container
+figure includes page cache. A build with a cold `target/`, where dependencies
+also compile side by side, was not measured. One run per row; the saving is about a quarter of
+a full rebuild and little for an incremental one. The preparation key of each
+child carries the job count that child is started with.
+
 ### Rule 9: local `precommit` skips selectors of packages the change cannot reach
 
 A run that Rule 6 does not skip would still build every package's test
@@ -375,7 +431,11 @@ build and list every applicable selector.
    variable on the children, so recorded commands are unchanged and an
    explicit `CARGO_BUILD_JOBS` wins. One job, because two jobs was
    measured to pass once and fail once. Rejected: relying on each session to
-   remember the variable, and two jobs.
+   remember the variable, and two jobs. A build of only small `ripr`
+   integration tests has one large unit and is exempt (#14201). Rejected:
+   exempting `xtask` integration tests (they build the large `xtask` binary
+   and were not measured), and exempting by package alone with no bound on
+   the size of a test program.
 7. **Skip unreached packages by the same premise, disclosed.** Adopted:
    Rule 6's premise per package, with `#[path]`/`include!` reach followed and
    read conservatively as text. Rejected: skipping by the Cargo dependency
@@ -486,7 +546,11 @@ succeeds, the existing enumeration mode and packet acceptance checks apply.
    selector would go to the build-and-list path and fail there.
 11. Local `precommit` on a 4-core host with 16 GB: Cargo children run with
    `CARGO_BUILD_JOBS=1`. With `CARGO_BUILD_JOBS=4` set, or on a 32 GB host,
-   nothing is imposed.
+   nothing is imposed. On the 16 GB host the combined build
+   `cargo test --no-run -p ripr --test mcp_stdio --test npm_consumer` and
+   the listings of those two selectors run with `CARGO_BUILD_JOBS=4`;
+   adding `--lib` to the selection, or a test whose source with its
+   mounted files is over 2 MiB, puts it back to 1. On an 8 GB host all of them run with 1.
 12. Local `precommit` with only `crates/ripr/src/analysis/sort.rs` changed:
    the `xtask` and `repo-policy` selectors are not built and their rows say
    `package_unreached_by_local_change`; the `ripr` selectors are built and
@@ -518,7 +582,14 @@ effect and form part of the effective preparation context.
   change between the first listing and sibling reuse.
 - `xtask/src/policy/file_policy.rs`: the policy side of rules 6 and 7.
 - `xtask/src/policy/library_selector.rs`: the resolver side of rule 7.
-- `xtask/src/cargo_job_cap.rs`: rule 8.
+- `xtask/src/cargo_job_cap.rs`: rule 8, including
+  `only_integration_test_selections_of_ripr_are_recognized`,
+  `a_test_program_is_sized_with_the_files_its_root_mounts`,
+  `the_measured_targets_are_sized_on_the_real_tree`,
+  `a_large_or_unreadable_integration_test_keeps_the_cap` and
+  `job_envs_pair_the_cap_with_a_bounded_small_test_count` for its exception.
+- `xtask/src/policy/file_policy.rs::tests::covered_by_children_keep_the_job_cap_except_for_small_integration_tests`:
+  the environment each `covered_by` child is started with under rule 8.
 - `xtask/src/covered_by_reach.rs`: the reach side of rule 9.
 - `xtask/src/precommit_v2.rs::tests::unreached_packages_are_computed_only_for_a_bounded_local_change_set`
   and `composition_passes_unreached_packages_to_policy_and_discloses_them`:
@@ -551,8 +622,10 @@ effect and form part of the effective preparation context.
   `coverage_disclosure_items` (rule 6); `partition_resolved_in_source`
   (rule 7).
 - `xtask/src/policy/library_selector.rs`: `resolve_in_source` (rule 7).
-- `xtask/src/cargo_job_cap.rs`: `capped_jobs`, `local_precommit_envs`
-  (rule 8).
+- `xtask/src/cargo_job_cap.rs`: `capped_jobs`, `local_precommit_envs`,
+  `job_envs`, `JobEnvs::for_cargo_args`,
+  `selects_only_small_integration_tests`, `test_program_source_bytes`;
+  `xtask/src/policy/file_policy.rs`: `covered_by_child_envs` (rule 8).
 - `xtask/src/covered_by_reach.rs`: `unreached_packages`;
   `xtask/src/precommit_v2.rs`: `unreached_coverage_packages`;
   `xtask/src/policy/file_policy.rs`: `CoverageEnumeration::EnumerateReachedPackages`,
