@@ -1072,7 +1072,7 @@ pub(super) fn scope_binds_once(statements: &[Stmt], name: &str) -> bool {
 /// Every name the scope that holds `statements` binds, through the same
 /// statement walk as [`own_scope_expressions`]. A nested `def`, `async def`
 /// and `class` lends its own name only. Every statement kind is named.
-fn own_scope_bindings(statements: &[Stmt], out: &mut impl FnMut(&str)) {
+pub(super) fn own_scope_bindings(statements: &[Stmt], out: &mut impl FnMut(&str)) {
     for stmt in statements {
         match stmt {
             Stmt::FunctionDef(function) => out(function.name.as_str()),

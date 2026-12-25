@@ -1525,6 +1525,21 @@ fn classify_change_for_owner_inner<'a>(
                 &related_candidates,
             )
         })
+        .or_else(|| {
+            // #20580: a module-level edit no test relates to, in a module a
+            // test takes a name from, often through the package.
+            related_candidates
+                .is_empty()
+                .then(|| {
+                    super::static_limits::module_import_use_limit(
+                        owner,
+                        owners,
+                        owner_source,
+                        all_tests,
+                    )
+                })
+                .flatten()
+        })
     };
     // A literal keyword-argument line (`stacklevel=3,`) is read as the call it
     // continues (#16018), so the limits that look for that call see it.
@@ -3491,8 +3506,12 @@ fn classify_change_for_owner_inner<'a>(
         && static_limit
             .as_ref()
             .is_some_and(super::static_limits::is_caller_chain_cut_limit);
+    let module_import_reach = related_count == 0
+        && static_limit
+            .as_ref()
+            .is_some_and(super::static_limits::is_module_import_use_limit);
     let reach_not_established =
-        unbound_dunder_reach || generated_machine_reach || caller_walk_reach;
+        unbound_dunder_reach || generated_machine_reach || caller_walk_reach || module_import_reach;
     let reach_state = if reach_not_established {
         StageState::Unknown
     } else {
@@ -3508,6 +3527,8 @@ fn classify_change_for_owner_inner<'a>(
             "ripr related no test to `{}` or to any caller it followed, but a caller it did not follow may lead a test here; test reach is not established.",
             owner.name
         )
+    } else if module_import_reach {
+        "A Python test uses a name of this module, whose import runs the changed line; the preview adapter does not follow the value to the test.".to_string()
     } else if unbound_dunder_reach {
         format!(
             "`{}` may be reached through a dunder method Python invokes by syntax; the preview adapter cannot bind a test instance to its class, so test reach is not established.",
