@@ -23904,6 +23904,7 @@ tests = [
   "crates/ripr/tests/typescript_reindented_lines.rs::a_line_that_moves_between_unreported_blocks_keeps_its_finding",
   "crates/ripr/tests/typescript_reindented_lines.rs::a_new_else_answers_for_the_line_it_took",
   "crates/ripr/tests/typescript_reindented_lines.rs::reindented_template_text_keeps_its_finding",
+  "crates/ripr/tests/typescript_reindented_lines.rs::a_line_in_a_replaced_handler_keeps_its_finding",
   "crates/ripr/src/analysis/probes/rewrapped_statement/tests.rs::a_call_added_to_a_rewrapped_chain_keeps_only_its_line",
   "crates/ripr/src/analysis/probes/rewrapped_statement/tests.rs::neighbouring_statements_are_compared_one_by_one",
   "crates/ripr/src/analysis/probes/rewrapped_statement/tests.rs::a_removed_call_leaves_its_statement_whole",

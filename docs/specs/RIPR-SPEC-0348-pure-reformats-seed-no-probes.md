@@ -262,6 +262,9 @@ The adapter drops such a finding only when all of these hold:
 - every bracket that encloses it on one side only was opened by a changed line
   that has a finding of its own. A header wrapped over several lines counts as
   one: a finding on any of its lines answers for its body;
+- such blocks are on one side only: the line was wrapped or unwrapped. A line
+  that left one block and entered another (`.catch((e) => {` rewritten as
+  `.then(ok, (e) => {`) sits in new behavior and keeps its finding;
 - the line before it is the same on both sides, or does not decide whether the
   next line runs (an `if (ready)` without braces does), or has a finding of
   its own;
@@ -387,7 +390,6 @@ or that enters a block ripr reports nothing about keeps its finding.
   `crates/ripr/tests/python_reindented_lines.rs` (Rule 8): wrapped and
   unwrapped bodies, `try:` and nested blocks, and the controls that keep their
   finding.
-
 - `crates/ripr/src/analysis/probes/rewrapped_statement/tests.rs` (Rule 6):
   `a_call_added_to_a_rewrapped_chain_keeps_only_its_line` and
   `neighbouring_statements_are_compared_one_by_one` (example 10),
