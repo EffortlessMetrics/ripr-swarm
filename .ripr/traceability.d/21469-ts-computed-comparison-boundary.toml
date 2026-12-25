@@ -1,0 +1,7 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/returned_value_witness_tests.rs::an_input_on_the_boundary_of_a_computed_comparison_witnesses_it",
+  "crates/ripr/src/analysis/language/typescript/tests/returned_value_witness_tests.rs::a_computed_comparison_off_its_boundary_witnesses_nothing",
+  "crates/ripr/src/analysis/language/typescript/tests/returned_value_witness_tests.rs::a_replaced_math_function_witnesses_nothing",
+]

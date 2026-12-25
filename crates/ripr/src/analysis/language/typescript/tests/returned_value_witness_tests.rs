@@ -257,3 +257,118 @@ fn an_owner_the_return_may_not_decide_witnesses_nothing() -> Result<(), String> 
     )?);
     Ok(())
 }
+
+/// Whether the edit from `>` to `>=` at `@` in `discount`'s return is
+/// separated by `body`; `head` stands above the owner.
+fn boundary(label: &str, head: &str, expression: &str, body: &str) -> Result<bool, String> {
+    let old = format!("  return {};", expression.replace('@', ">"));
+    let new = format!("  return {};", expression.replace('@', ">="));
+    let owner =
+        format!("{head}export function discount(x: number, y = 0): unknown {{\n{new}\n}}\n");
+    separated_with(label, &owner, &old, &new, &test_source(body), true)
+}
+
+#[test]
+fn an_input_on_the_boundary_of_a_computed_comparison_witnesses_it() -> Result<(), String> {
+    for (expression, input) in [
+        ("(x) @ 100", "100, 1"),
+        ("x + 1 @ 100", "99, 1"),
+        ("100 @ 2 * x", "50, 1"),
+        ("x * x @ 100", "10, 1"),
+        ("x - y @ 100", "103, 3"),
+        ("Math.floor(x / 2) @ 100", "201, 1"),
+        ("x + 1 @ -5", "-6, 1"),
+    ] {
+        let expected = "  expect(discount(3, 1)).toBeDefined();\n";
+        let body = format!("{expected}  expect(discount({input})).toBe(false);");
+        assert!(boundary(expression, "", expression, &body)?, "{expression}");
+    }
+    let body = "  expect(discount(5, 1)).toBe('small');";
+    assert!(boundary("arms", "", "x * 2 @ 10 ? 'big' : 'small'", body)?);
+    Ok(())
+}
+
+#[test]
+fn a_computed_comparison_off_its_boundary_witnesses_nothing() -> Result<(), String> {
+    for (label, expression, body) in [
+        (
+            "below",
+            "x + 1 @ 100",
+            "  expect(discount(3, 1)).toBe(false);",
+        ),
+        (
+            "one above",
+            "x + 1 @ 100",
+            "  expect(discount(100, 1)).toBe(true);",
+        ),
+        (
+            "rounded",
+            "Math.floor(x / 2) @ 100",
+            "  expect(discount(202, 1)).toBe(true);",
+        ),
+        // 100 * 1.1 is 110.00000000000001.
+        (
+            "inexact",
+            "x * 1.1 @ 110",
+            "  expect(discount(100, 1)).toBe(true);",
+        ),
+        (
+            "switched off",
+            "x + 1 @ 100 && y",
+            "  expect(discount(99, 0)).toBe(false);",
+        ),
+        (
+            "same arms",
+            "x + 1 @ 100 ? 1 : 1",
+            "  expect(discount(99, 1)).toBe(1);",
+        ),
+        (
+            "omitted argument",
+            "x + 1 @ 100",
+            "  expect(discount(99)).toBe(false);",
+        ),
+        (
+            "text argument",
+            "x + 1 @ 100",
+            "  expect(discount('99', 1)).toBe(true);",
+        ),
+        // The assertion never runs.
+        (
+            "left before",
+            "x + 1 @ 100",
+            "  if (!discount(3, 1)) return;\n  expect(discount(99, 1)).toBe(false);",
+        ),
+        (
+            "never entered",
+            "x + 1 @ 100",
+            "  while (discount(3, 1)) {\n    expect(discount(99, 1)).toBe(false);\n  }",
+        ),
+    ] {
+        assert!(!boundary(label, "", expression, body)?, "{label}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_replaced_math_function_witnesses_nothing() -> Result<(), String> {
+    let floor = "Math.floor(x / 2) @ 100";
+    let plain = "  expect(discount(200, 1)).toBe(false);";
+    for (label, head) in [
+        ("own Math", "const Math = { floor: (_: number) => 3 };\n"),
+        ("imported Math", "import { Math } from './maths';\n"),
+        ("assigned", "Math.floor = () => 3;\n"),
+        (
+            "through the global",
+            "globalThis.Math = { floor: () => 3 } as any;\n",
+        ),
+        ("patched elsewhere", "import './patch';\n"),
+    ] {
+        assert!(!boundary(label, head, floor, plain)?, "{label}");
+    }
+    let spied = format!("  vi.spyOn(Math, 'floor').mockReturnValue(3);\n{plain}");
+    assert!(!boundary("spied", "", floor, &spied)?);
+    // Another use of the built-in object changes nothing.
+    let head = "// Math is not replaced here\nconst half = Math.round(Math.PI) / 2;\n";
+    assert!(boundary("read", head, floor, plain)?);
+    Ok(())
+}

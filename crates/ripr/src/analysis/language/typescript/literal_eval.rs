@@ -228,6 +228,101 @@ pub(crate) fn collapsed_arm_differs(
     .flatten()
 }
 
+/// Whether the literal `arguments` put some comparison of numbers in one of
+/// `expressions` exactly on its boundary: both of its sides evaluate to the
+/// same number (`x + 1 >= 100` at `99`, `Math.floor(x / 2) > 100` at `201`).
+/// There `>` and `>=` give different answers, whatever the sides are made of.
+pub(crate) fn a_comparison_is_on_its_boundary(
+    file: &Path,
+    expressions: [&str; 2],
+    params: &[String],
+    arguments: &[String],
+) -> bool {
+    struct Boundary<'e> {
+        env: &'e Env,
+        found: bool,
+    }
+    impl<'a> oxc_ast_visit::Visit<'a> for Boundary<'_> {
+        fn visit_binary_expression(&mut self, binary: &oxc_ast::ast::BinaryExpression<'a>) {
+            if binary.operator.is_equality() || binary.operator.is_compare() {
+                self.found |= matches!(
+                    (evaluate(&binary.left, self.env, 0), evaluate(&binary.right, self.env, 0)),
+                    (Some(Val::Num(left)), Some(Val::Num(right))) if left == right
+                );
+            }
+            oxc_ast_visit::walk::walk_binary_expression(self, binary);
+        }
+    }
+    if params.len() != arguments.len() {
+        return false;
+    }
+    let expressions = expressions.map(str::to_string);
+    let params = params.to_vec();
+    let arguments = arguments.to_vec();
+    parse_on_worker(file, "", move |file, _source, allocator| {
+        let mut env = Env::new();
+        for (name, argument) in params.into_iter().zip(&arguments) {
+            let argument = parse_expression(file, allocator, argument)?;
+            env.push((name, evaluate(&argument.expression, &Vec::new(), 0)?));
+        }
+        let mut boundary = Boundary {
+            env: &env,
+            found: false,
+        };
+        for expression in &expressions {
+            let expression = parse_expression(file, allocator, expression)?;
+            oxc_ast_visit::Visit::visit_expression(&mut boundary, &expression.expression);
+        }
+        Some(boundary.found)
+    })
+    .ok()
+    .flatten()
+    .unwrap_or(false)
+}
+
+/// Whether `Math` can only be the built-in object in `source`, with its
+/// functions as they are: every mention outside comments and strings reads a
+/// member (`Math.floor(x)`), and nothing names the global object, `eval` or
+/// `with`. `vi.spyOn(Math, "floor")` and `Math.floor = ..` refuse, and so
+/// does a module imported only for its side effects.
+pub(crate) fn math_is_untouched(source: &str) -> bool {
+    let masked = ts_mask_literals_and_comments(source);
+    let is_word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
+    let mut rest = masked.as_str();
+    let mut before = None;
+    while let Some(start) = rest.find(is_word) {
+        if start > 0 {
+            before = rest[..start].trim_end().chars().next_back().or(before);
+        }
+        let tail = &rest[start..];
+        let end = tail.find(|c| !is_word(c)).unwrap_or(tail.len());
+        let after = tail[end..].trim_start();
+        match &tail[..end] {
+            "globalThis" | "global" | "window" | "self" | "eval" | "with" | "Function"
+            | "Reflect" => return false,
+            // A module loaded only for what it does (`import "./patch"`).
+            "import" if after.starts_with(['"', '\'']) => return false,
+            "Math" if before != Some('.') => {
+                let Some(member) = after.strip_prefix('.').map(str::trim_start) else {
+                    return false;
+                };
+                let next = member.trim_start_matches(is_word).trim_start();
+                let written = next.starts_with('=') && !next.starts_with("==")
+                    || ["+=", "-=", "*=", "/=", "++", "--"]
+                        .iter()
+                        .any(|write| next.starts_with(write));
+                if written || next.len() == member.len() {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+        before = None;
+        rest = &tail[end..];
+    }
+    true
+}
+
 /// The numbers the old and the new `return` expression evaluate to for the
 /// literal `arguments` bound to `params`, or `None` when either side or any
 /// argument is outside the supported subset or does not evaluate to a number.

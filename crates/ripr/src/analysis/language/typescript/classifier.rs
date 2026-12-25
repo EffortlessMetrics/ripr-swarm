@@ -12175,11 +12175,13 @@ fn classify_resolved_owner_once(
     let predicate_activations: Vec<_> = row_evidence.iter().map(|row| row.activation).collect();
     // #16325: a conditional that gains a comparison clause names no single
     // boundary, so an exact assertion whose literal call input the old and
-    // new `return` evaluate differently is the witness instead.
+    // new `return` evaluate differently is the witness instead. So it is for
+    // a comparison of a computed value (`x + 1 >= 100`, #21469), which no
+    // argument stands next to.
     let exact_return_observer = if strong_oracle_present
         && probe_shape.specific
         && probe_shape.family == ProbeFamily::Predicate
-        && matches!(predicate_boundary, TsPredicateBoundary::Unparsed)
+        && !ts_predicate_boundary_witnessed_by_rows(&predicate_boundary, &predicate_activations)
         && lookup_change.is_none()
     {
         ts_changed_return_observer_index(

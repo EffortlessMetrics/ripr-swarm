@@ -15,7 +15,8 @@
 //! the fact a mutant run would observe for this call, computed instead of
 //! executed. The input must also sit at a comparison of the changed line:
 //! one argument is exactly a literal operand compared with its parameter
-//! (`5` against `years >= 5`). An input away from every compared literal
+//! (`5` against `years >= 5`), or both sides of a comparison evaluate to one
+//! number there (`99` for `x + 1 >= 100`, #21469). An input away from every compared literal
 //! (`price(150)` for `amount >= 100 ? 120 : amount` to
 //! `amount > 100 ? 130 : amount`) separates the versions only through a
 //! changed arm value, which tells nothing about the predicate.
@@ -24,7 +25,8 @@
 //! statement before the return (on the declaration line too), a reassigned parameter, a non-literal or
 //! non-scalar argument, an input off every compared literal, a wrapped or partial read of the result, a negated,
 //! loose, partial or asymmetric matcher, a shadowed owner name, a promise
-//! modifier, a fold of the `String`, `JSON` or `Math` globals, or any
+//! modifier, a fold of the `String` or `JSON` globals, a fold of `Math` where
+//! the owner's or the test's file does more than read its members, or any
 //! expression the evaluator cannot read grants nothing.
 
 use super::*;
@@ -36,6 +38,37 @@ fn strict_primitive_equality(assertion: &TypeScriptAssertion) -> bool {
         assertion.matcher.as_str(),
         "toBe" | "toEqual" | "toStrictEqual"
     ) || assertion.compares_reference_identity
+}
+
+/// A scalar literal, or a number with a minus sign (`-6`).
+fn is_signed_scalar_literal(value: &str) -> bool {
+    let number = value
+        .strip_prefix('-')
+        .filter(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
+    is_scalar_literal(number.unwrap_or(value))
+}
+
+/// Whether no statement of the masked test body can leave or skip a part of
+/// it, so an assertion written there runs: `if (!f(3)) return;` before the
+/// assertion would keep it from running on both versions.
+fn runs_straight_through(code: &str) -> bool {
+    !code
+        .split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
+        .any(|word| {
+            matches!(
+                word,
+                "if" | "else"
+                    | "return"
+                    | "throw"
+                    | "try"
+                    | "switch"
+                    | "while"
+                    | "for"
+                    | "do"
+                    | "break"
+                    | "continue"
+            )
+        })
 }
 
 /// Assertions of an oracle-eligible related test that strictly compare
@@ -85,12 +118,24 @@ fn separating_pins_and_first_observer(
     }
     // The evaluator folds `String`, `JSON` and `Math` as the built-in
     // globals and cannot see a module binding that rebinds one, so a grant
-    // never rests on a fold of them.
-    let mentions_global = |text: &str| {
-        text.split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
-            .any(|token| matches!(token, "String" | "JSON" | "Math"))
+    // never rests on a fold of the first two, and on `Math` only when neither
+    // file could have changed it.
+    let mentions = |name: &str| {
+        [old_expression, new_expression].iter().any(|text| {
+            text.split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
+                .any(|token| token == name)
+        })
     };
-    if mentions_global(old_expression) || mentions_global(new_expression) {
+    if mentions("String") || mentions("JSON") {
+        return (facts, first_observer);
+    }
+    let reads_math = mentions("Math");
+    let math_is_untouched = |file: &Path| {
+        workspace_root
+            .and_then(|root| super::bounded_read::read_small_source(root, file))
+            .is_some_and(|source| literal_eval::math_is_untouched(&source))
+    };
+    if reads_math && !math_is_untouched(&owner.file) {
         return (facts, first_observer);
     }
     let separates = |assertion: &TypeScriptAssertion| {
@@ -119,11 +164,12 @@ fn separating_pins_and_first_observer(
         // synchronous value cannot satisfy `.resolves` or `.rejects`. Trivia
         // may sit between the dot and the modifier, so it is read without
         // whitespace.
-        let code: String = ts_mask_literals_and_comments(&test.body_text)
-            .chars()
-            .filter(|c| !c.is_whitespace())
-            .collect();
+        let code_words = ts_mask_literals_and_comments(&test.body_text);
+        let code: String = code_words.chars().filter(|c| !c.is_whitespace()).collect();
         if code.contains(".resolves") || code.contains(".rejects") {
+            continue;
+        }
+        if reads_math && !math_is_untouched(&test.file) {
             continue;
         }
         let member_calls = renamed_default_member_calls(test, owner, alias_map, workspace_root);
@@ -171,14 +217,22 @@ fn separating_pins_and_first_observer(
             else {
                 continue;
             };
-            if !arguments
+            let expressions = [old_expression, new_expression];
+            let at_boundary = arguments
                 .iter()
                 .all(|argument| is_scalar_literal(argument.trim()))
-                || !argument_at_compared_literal(
-                    [old_expression, new_expression],
-                    &owner.params,
-                    &arguments,
-                )
+                && argument_at_compared_literal(expressions, &owner.params, &arguments)
+                || runs_straight_through(&code_words)
+                    && arguments
+                        .iter()
+                        .all(|argument| is_signed_scalar_literal(argument.trim()))
+                    && literal_eval::a_comparison_is_on_its_boundary(
+                        &owner.file,
+                        expressions,
+                        &owner.params,
+                        &arguments,
+                    );
+            if !at_boundary
                 || !observes_imported_owner_result(
                     test,
                     assertion,
@@ -490,10 +544,8 @@ pub(super) fn inline_array_return_witnessed(
         {
             return false;
         }
-        let code: String = ts_mask_literals_and_comments(&test.body_text)
-            .chars()
-            .filter(|c| !c.is_whitespace())
-            .collect();
+        let code_words = ts_mask_literals_and_comments(&test.body_text);
+        let code: String = code_words.chars().filter(|c| !c.is_whitespace()).collect();
         if code.contains(".resolves") || code.contains(".rejects") {
             return false;
         }
