@@ -336,6 +336,38 @@ fn categories(document: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// A root with its own `[workspace]` and `Cargo.lock` takes no Cargo input
+/// from a parent directory, so the run emits `portable_workspace_identity`
+/// (#10166) even when the test temp directory sits inside this checkout. The
+/// other fixtures have neither, so they may not reach the property.
+#[test]
+fn repo_exposure_json_with_a_portable_identity_conforms() -> Result<(), String> {
+    let schema = published_schema::read(EXPOSURE_SCHEMA)?;
+    let root = fixture_repo("portable-identity", false)?;
+    let document = (|| {
+        write(
+            &root,
+            "Cargo.toml",
+            b"[package]\nname = \"exposure_fixture\"\nversion = \"0.1.0\"\nedition = \"2024\"\n\n[workspace]\n",
+        )?;
+        write(
+            &root,
+            "Cargo.lock",
+            b"version = 4\n\n[[package]]\nname = \"exposure_fixture\"\nversion = \"0.1.0\"\n",
+        )?;
+        exposure(&root, &[], &[])
+    })();
+    let _ = std::fs::remove_dir_all(&root);
+    let document = document?;
+    if document["portable_workspace_identity"].as_str().is_none() {
+        return Err(format!(
+            "no portable_workspace_identity; run_status {}",
+            document["run_status"]
+        ));
+    }
+    conforms(&document, &schema)
+}
+
 /// Every form validates, and the runs reached the forms the schema
 /// distinguishes.
 #[test]
