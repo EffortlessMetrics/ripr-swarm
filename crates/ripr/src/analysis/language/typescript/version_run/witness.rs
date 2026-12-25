@@ -262,7 +262,7 @@ fn stated<'a>(pin: &Pin, allocator: &'a Allocator) -> Option<Value<'a>> {
 /// Whether every equality matcher tells `a` from `b`. Zeros of either sign, a
 /// missing member beside an `undefined` one, and the order of members are
 /// left out, because some matchers do not see them.
-fn differs(a: &Value<'_>, b: &Value<'_>) -> bool {
+fn differs<'a>(a: &Value<'a>, b: &Value<'a>) -> bool {
     match (a, b) {
         (Value::Num(a), Value::Num(b)) => a
             .partial_cmp(b)
@@ -273,7 +273,7 @@ fn differs(a: &Value<'_>, b: &Value<'_>) -> bool {
             a.len() != b.len() || a.iter().zip(b.iter()).any(|(a, b)| differs(a, b))
         }
         (Value::Obj(a), Value::Obj(b)) => {
-            let missing = |of: &[(String, Value<'_>)], in_other: &[(String, Value<'_>)]| {
+            let missing = |of: &[(String, Value<'a>)], in_other: &[(String, Value<'a>)]| {
                 of.iter().any(|(name, value)| {
                     !matches!(value, Value::Undefined)
                         && match in_other.iter().find(|(known, _)| known == name) {
