@@ -546,6 +546,33 @@ fn unpacking_an_attribute_mapping_is_not_a_dynamic_write() {
 }
 
 #[test]
+fn namespace_writer_scan_keeps_spaced_access_and_lexer_error_fallbacks() {
+    // The import alone writes nothing, so each writer decides its own row; it
+    // is there because a bare `patch` may count only where mock can bind it.
+    assert!(!super::writes_namespace_dynamically("import mock\n"));
+    for writer in super::DYNAMIC_NAMESPACE_WRITERS {
+        let source = format!("import mock\n{writer}\n");
+        assert!(super::writes_namespace_dynamically(&source), "{writer}");
+    }
+    for (source, expected) in [
+        ("def test_x():\n    assert 5 == 5\n", false),
+        ("sys . modules", true),
+        ("from mock import patch", false),
+        ("'unfinished setattr", true),
+        ("'unfinished", false),
+        ("f'{globals()}'", true),
+        ("# π\nsys . modules", true),
+        ("sys \\\n . modules", true),
+    ] {
+        assert_eq!(
+            super::writes_namespace_dynamically(source),
+            expected,
+            "{source}"
+        );
+    }
+}
+
+#[test]
 fn dynamic_namespace_writers_unresolve_owner_constants() -> Result<(), String> {
     for writer in [
         "importlib.reload(pricing)",

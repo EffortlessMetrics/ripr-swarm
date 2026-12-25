@@ -455,10 +455,14 @@ impl PointerReturnChange {
         if before == after || owner.body.matches(after).count() != 1 {
             return None;
         }
+        // #19705: byte literals are read as their `u8` integers on both
+        // versions, and at each call in [`Self::refuses_call`].
+        let current = byte_literal::read_byte_literals(owner.body.as_str())
+            .map_or_else(|| owner.body.clone(), Into::into);
         Some(Self {
-            current: owner.body.clone(),
-            before: before.to_string(),
-            after: after.to_string(),
+            current,
+            before: byte_literal::read_byte_literals(before).unwrap_or_else(|| before.to_string()),
+            after: byte_literal::read_byte_literals(after).unwrap_or_else(|| after.to_string()),
             baseline: OnceLock::new(),
             integer_names_trusted,
             reads_module_constants: false,
@@ -591,6 +595,8 @@ impl PointerReturnChange {
     /// of `call`.
     fn versions_at_call(&self, call: &str, test_body: Option<&str>) -> Option<(i128, i128)> {
         let baseline = self.folded_baseline()?;
+        let read_call = byte_literal::read_byte_literals(call);
+        let call = read_call.as_deref().unwrap_or(call);
         let open = call.find('(')?;
         let inside = super::delimited_contents_at(call, open)?;
         let arguments = super::split_top_level_commas(&inside);
@@ -858,6 +864,23 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
     integer_names_trusted: bool,
     index: Option<&RustIndex>,
 ) -> Option<InvisibilityReason> {
+    // #19705: a byte literal in the owner or in a test is the `u8` integer
+    // it spells; the reading below runs once on the rewritten texts, with
+    // the same receiver readings.
+    if let Some((owner, before, after, tests)) =
+        byte_literal::read_in_change(owner, before, after, tests)
+    {
+        let tests: Vec<&TestSummary> = tests.iter().collect();
+        return change_is_invisible_at_receiver(
+            &owner,
+            &before,
+            &after,
+            &tests,
+            receiver,
+            integer_names_trusted,
+            index,
+        );
+    }
     let ReceiverReadings {
         discriminants,
         constructors,
@@ -1500,10 +1523,35 @@ fn transformed_operand_fold_values(
 ///
 /// `after` is the changed expression and `before` its baseline text; the
 /// owner must hold `after` exactly once. Withholding only: any shape that
-/// does not fold (a receiver, a second owner call, a test local in the
-/// operand, a non-integer return, a same-name item or import in the test
-/// body) answers `false` and keeps the assertion's reading.
+/// does not fold (a receiver, a second owner call, a non-integer return, a
+/// same-name item or import in the test body) answers `false` and keeps the
+/// assertion's reading.
 pub(in crate::analysis) fn asserted_operand_collapses_change(
+    owner: &FunctionSummary,
+    before: &str,
+    after: &str,
+    test: &TestSummary,
+    oracle_text: &str,
+    rebind_a_read_name: &dyn Fn() -> bool,
+) -> bool {
+    // #20202: the text fold reads one integer-typed operand that spells the
+    // call; the evaluated reading also reads a `let` the operand names, a cast
+    // and a rendered value.
+    text_fold_collapses_change(owner, before, after, test, oracle_text)
+        || asserted_operand_hides_change(
+            owner,
+            &[],
+            Some((before, after)),
+            test,
+            oracle_text,
+            OperandFiles {
+                helper_ignores_argument: &|_| false,
+                rebind_a_read_name,
+            },
+        )
+}
+
+fn text_fold_collapses_change(
     owner: &FunctionSummary,
     before: &str,
     after: &str,
@@ -1742,13 +1790,22 @@ pub(in crate::analysis) fn owner_change_visibility_at_receiver(
             // so it never grants credit here.
             let trimmed = operand.trim();
             let called = trimmed.strip_suffix(".await").unwrap_or(trimmed);
+            let mut path_qualified = false;
             let (receiver, arguments) = match self_type.filter(|_| current_fold.has_receiver()) {
                 Some(self_type) => {
                     let (receiver, arguments) =
                         receiver_call(called, self_type, &owner.name, constructors)?;
                     (Some(receiver), arguments)
                 }
-                None => (None, owner_call_arguments(called, &owner.name)?),
+                // #20204: `app::owner(100)` agrees where `owner(100)` does. The
+                // path is not resolved here, so it is only read as agreeing.
+                None => match owner_call_arguments(called, &owner.name) {
+                    Some(arguments) => (None, arguments),
+                    None => {
+                        path_qualified = true;
+                        (None, qualified_owner_call_arguments(called, &owner.name)?)
+                    }
+                },
             };
             let changed =
                 current_fold.at(receiver.as_ref(), &current_fold.call_values(&arguments)?)?;
@@ -1759,11 +1816,13 @@ pub(in crate::analysis) fn owner_change_visibility_at_receiver(
                 CallReading::Agrees(call)
             } else {
                 // Only a bare call's scalar is read as separating. A
-                // receiver call, a record argument (#14840) or a tuple that
-                // differs stays unread, so the #15272 readings grant nothing.
+                // receiver call, a path-qualified call (#20204), a record
+                // argument (#14840) or a tuple that differs stays unread, so
+                // the #15272 readings grant nothing.
                 match (changed, &receiver) {
                     (Folded::Scalar(changed), None)
-                        if !current_fold.has_record_parameters()
+                        if !path_qualified
+                            && !current_fold.has_record_parameters()
                             && !baseline_fold.has_record_parameters() =>
                     {
                         CallReading::Separates(call, changed)
@@ -2225,7 +2284,17 @@ fn assertion_operands(oracle_text: &str, test_body: &str) -> Vec<ResolvedOperand
             .map(Vec::from)
             .unwrap_or_default(),
     };
-    resolve_operands(operands, oracle_text, test_body)
+    let mut operands = resolve_operands(operands, oracle_text, test_body);
+    // #19988: read after the `let`s, so `let e = (0u32, 4);` compares its
+    // tuple, and a table row's expected tuple stays a name.
+    if let [left, right] = operands.as_mut_slice()
+        && let Some((actual, expected)) =
+            tuple_pair::deciding_element(&left.text, &right.text, true)
+    {
+        left.text = actual;
+        right.text = expected;
+    }
+    operands
 }
 
 /// Each operand with a bare identifier replaced by the one `let` initializer
@@ -2584,6 +2653,11 @@ fn count_name_tokens(text: &str, name: &str) -> usize {
         .count()
 }
 
+/// Bounded witness inputs for a unary primitive integer owner.
+pub(in crate::analysis) const SEPARATION_WIDE_GRID: [i128; 16] = [
+    0, 1, 2, 3, 5, 6, 7, 10, 16, 31, 64, 100, 255, 1000, 4096, 65536,
+];
+
 /// Whether `current` and `baseline` fold to different values at some call
 /// over a grid of integer arguments (every parameter takes each of
 /// [`SEPARATION_SMALL_GRID`]; a single parameter also takes the wider
@@ -2592,9 +2666,6 @@ fn count_name_tokens(text: &str, name: &str) -> usize {
 /// [`SEPARATION_MAX_PARAMETERS`] parameters are not searched.
 fn versions_differ_on_small_inputs(current: &OwnerFold, baseline: &OwnerFold) -> bool {
     const SEPARATION_SMALL_GRID: [i128; 8] = [0, 1, 2, 3, 5, 6, 7, 10];
-    const SEPARATION_WIDE_GRID: [i128; 16] = [
-        0, 1, 2, 3, 5, 6, 7, 10, 16, 31, 64, 100, 255, 1000, 4096, 65536,
-    ];
     const SEPARATION_MAX_PARAMETERS: usize = 3;
     // #15272: a receiver field either version reads is an input like a
     // parameter. The fields lead, in sorted order, and the owner's own
@@ -3041,7 +3112,15 @@ fn equality_assertion_shape_uncached(oracle_text: &str) -> Option<(bool, Vec<Str
     if !asserts_equality && !asserts_inequality {
         return None;
     }
-    let arguments = equality_assertion_arguments(oracle_text)?;
+    let mut arguments = equality_assertion_arguments(oracle_text)?;
+    // #19988: a tuple compared with a tuple is decided by its one open
+    // element, so every reader of this shape sees that pair.
+    if let [left, right, ..] = arguments.as_mut_slice()
+        && let Some((actual, expected)) = tuple_pair::deciding_element(left, right, false)
+    {
+        *left = actual;
+        *right = expected;
+    }
     Some((asserts_inequality, arguments))
 }
 
@@ -3501,6 +3580,7 @@ impl FoldPlan {
 
 mod branch_index;
 mod branch_line;
+mod byte_literal;
 mod call_wrapper_peel;
 mod constructor_receiver;
 mod enum_cast_receiver;
@@ -3512,12 +3592,21 @@ pub(in crate::analysis) use constructor_receiver::ReceiverConstructors;
 pub(in crate::analysis) use enum_cast_receiver::ReceiverDiscriminants;
 pub(in crate::analysis) use helper_call::FoldHelpers;
 mod let_bound_argument;
+mod literal_range_input;
+pub(in crate::analysis) use literal_range_input::{
+    literal_range_call_may_pin, literal_range_operands_vary,
+};
 mod module_const_inline;
+mod operand_change;
 mod owner_fold;
 mod transformed_call;
 mod tuple_guard;
+mod tuple_pair;
 mod zero_factor;
 pub(in crate::analysis) use branch_line::skipped_branch_change;
+pub(in crate::analysis) use operand_change::{
+    OperandFiles, asserted_operand_hides_change, rebinds_a_read_name,
+};
 use owner_fold::{Folded, OwnerFold, receiver_call};
 pub(in crate::analysis) use tuple_guard::tuple_branch_reached;
 pub(in crate::analysis) use zero_factor::every_call_zeroes_a_factor_of_the_product;

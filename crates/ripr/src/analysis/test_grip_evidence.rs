@@ -30,6 +30,9 @@ pub(crate) mod summary;
 mod whole_value_field_pin;
 pub(crate) use snapshot_owner_binding::{BindingReach, local_is_owner_result_before, text_calls};
 pub(crate) use summary::retain_test_grip_summary;
+pub(in crate::analysis) use value_contradiction::{
+    literal_range_call_may_pin, literal_range_operands_vary,
+};
 mod oracle_summary_reading;
 pub(crate) use oracle_summary_reading::plain_strongest_oracle_reading;
 use oracle_summary_reading::{BRANCH_WITHHELD_NOTE, STRONGEST_ORACLE_SUMMARY_PREFIX};
@@ -48,17 +51,22 @@ use value_contradiction::{
 };
 pub(in crate::analysis) use value_contradiction::{
     InvisibilityReason, PointerReturnChange, RangeChangeVisibility, ReceiverConstructors,
-    ReceiverDiscriminants, ReceiverReadings, asserted_operand_collapses_change,
-    asserted_operand_separates_change, change_is_invisible_at_receiver,
-    change_is_invisible_to_every_assertion, change_is_invisible_with_module_constants,
-    every_call_zeroes_a_factor_of_the_product, every_owner_call_separates, fold_owner_body_at,
-    owner_change_visibility, owner_change_visibility_at_receiver, range_change_visibility,
-    reached_tail_pin_operands, return_seam_tail_reached_by_call,
-    returned_tuple_tail_reached_by_call, skipped_branch_change, tuple_branch_reached,
+    ReceiverDiscriminants, ReceiverReadings, SEPARATION_WIDE_GRID,
+    asserted_operand_collapses_change, asserted_operand_separates_change,
+    change_is_invisible_at_receiver, change_is_invisible_to_every_assertion,
+    change_is_invisible_with_module_constants, every_call_zeroes_a_factor_of_the_product,
+    every_owner_call_separates, fold_owner_body_at, owner_change_visibility,
+    owner_change_visibility_at_receiver, range_change_visibility, reached_tail_pin_operands,
+    return_seam_tail_reached_by_call, returned_tuple_tail_reached_by_call, skipped_branch_change,
+    tuple_branch_reached,
 };
 
 pub(in crate::analysis) use value_contradiction::FoldHelpers;
 use whole_value_field_pin::WholeValueFieldPin;
+
+pub(in crate::analysis) use value_contradiction::{
+    OperandFiles, asserted_operand_hides_change, rebinds_a_read_name,
+};
 
 pub(crate) use related_tests::CompactGripContext;
 use related_tests::{
@@ -73,12 +81,12 @@ pub(in crate::analysis) use value_contradiction::same_wrapped_literal_count;
 use super::classify::{
     assertion_observes_collection_argument, assertion_observes_direct_collection_for_probe,
     assertion_pins_pushed_collection_count, call_text_may_call_free_function,
-    direct_collection_mutation_receiver, is_ignored, observed_owner_call_rows_on_line,
-    owner_call_text, predicate_line_arms_all_agree, predicate_line_bool_guards,
-    qualified_owner_calls_resolve, reach_evidence as classify_reach_evidence,
-    related_tests_reach_owner_indirectly, relation_establishes_reach, test_calls_free_function,
-    test_count_pins_pushed_collection, test_counts_pushed_collection_argument,
-    whole_signature_parameters,
+    calls_only_a_module_function, direct_collection_mutation_receiver, free_function_call_text,
+    is_ignored, observed_owner_call_rows_on_line, owner_call_text, predicate_line_arms_all_agree,
+    predicate_line_bool_guards, qualified_owner_calls_resolve,
+    reach_evidence as classify_reach_evidence, related_tests_reach_owner_indirectly,
+    relation_establishes_reach, test_calls_free_function, test_count_pins_pushed_collection,
+    test_counts_pushed_collection_argument, whole_signature_parameters,
 };
 use super::facts::{CallFact, FunctionImplContext};
 use super::new_test_target::{self, NewTestTargetAdmission};
@@ -4217,11 +4225,30 @@ fn observed_value_facts_for_test(
     let env = super::value_resolution::ValueEnv::new(seam, value_facts);
     let mut expanded_lines: Vec<usize> = Vec::new();
     for call in indexed.test.body_calls() {
-        if call.name != owner_name || expanded_lines.contains(&call.line) {
+        if expanded_lines.contains(&call.line) {
             continue;
         }
-        let Some(argument_rows) = owner_call_rows_for_seam(call, indexed.test, context, owner_fn)
-        else {
+        let is_alias = call.name != owner_name;
+        // The alias names a free function. An associated owner resolves its
+        // own calls through its type; a free alias of the same name must not
+        // lend it arguments (#14508 review).
+        if is_alias && owner_fn.impl_context != FunctionImplContext::Free {
+            continue;
+        }
+        if is_alias && !context.is_direct_owner_alias(indexed, owner_name, &owner_fn.file, call) {
+            continue;
+        }
+        let argument_rows = if is_alias {
+            // The alias names a free function, so only a free-call spelling
+            // reaches it; `Rival::dt(..)` calls an associated function on
+            // another type and must not lend its arguments (#14508 review).
+            free_function_call_text(&call.text, &call.name)
+                .and_then(|text| call_arguments(text, &call.name))
+                .map(|args| vec![args])
+        } else {
+            owner_call_rows_for_seam(call, indexed.test, context, owner_fn)
+        };
+        let Some(argument_rows) = argument_rows else {
             continue;
         };
         if argument_rows.len() > 1 {
@@ -4317,6 +4344,14 @@ fn owner_call_rows_for_seam(
     owner_fn: &FunctionSummary,
 ) -> Option<Vec<Vec<String>>> {
     let owner_name = owner_fn.name.as_str();
+    // A renaming import is written as its path (#14558), so a free function's
+    // `crate::owner(..)` also names a same-named associated owner's call. It
+    // lends that owner nothing (#14508).
+    if owner_fn.impl_context != FunctionImplContext::Free
+        && calls_only_a_module_function(&call.text, owner_name)
+    {
+        return None;
+    }
     let first =
         owner_call_text(&call.text, owner_fn).and_then(|text| call_arguments(text, owner_name))?;
     let mut rows = vec![first];
@@ -4845,12 +4880,30 @@ fn boundary_equality_overlap_score(
 
     let mut score = 0;
     for call in indexed.test.body_calls() {
-        if call.name != owner_fn.name {
+        let is_alias = call.name != owner_fn.name;
+        // The alias names a free function; an associated owner's boundary
+        // can only be closed by its own calls (#14508 review).
+        if is_alias && owner_fn.impl_context != FunctionImplContext::Free {
             continue;
         }
-        let Some(args) = owner_call_text(&call.text, owner_fn)
-            .and_then(|text| call_arguments(text, &owner_fn.name))
-        else {
+        if is_alias && !context.is_direct_owner_alias(indexed, &owner_fn.name, &owner_fn.file, call)
+        {
+            continue;
+        }
+        let call_name = if is_alias {
+            call.name.as_str()
+        } else {
+            owner_fn.name.as_str()
+        };
+        let Some(args) = (if is_alias {
+            // Same free-call authority as the observed-value loop: a
+            // qualified `Rival::dt(..)` is not the aliased free function
+            // (#14508 review).
+            free_function_call_text(&call.text, call_name)
+                .and_then(|text| call_arguments(text, call_name))
+        } else {
+            owner_call_text(&call.text, owner_fn).and_then(|text| call_arguments(text, call_name))
+        }) else {
             continue;
         };
         let Some(left_arg) = args.get(left_operand.index) else {
@@ -5360,7 +5413,199 @@ fn guarded_boundary_unheld(
             })
         })
     });
-    (!held).then_some(describe)
+    if held {
+        return None;
+    }
+    let mut saw_guard_holding = false;
+    let mut all_guard_holding_resolved_away = true;
+    for indexed in tests {
+        let guard_literals = |argument: &str, call: &CallFact| {
+            let trimmed = argument.trim();
+            let mut literals = Vec::new();
+            if matches!(trimmed, "true" | "false") {
+                literals.push(trimmed.to_string());
+            }
+            literals.extend(
+                stable_local_values(seam, indexed, index, trimmed, call)
+                    .into_iter()
+                    .filter(|resolved| resolved == "true" || resolved == "false"),
+            );
+            literals
+        };
+        let guard_holds = |argument: &str, required: bool, call: &CallFact| {
+            let wanted = if required { "true" } else { "false" };
+            guard_literals(argument, call)
+                .iter()
+                .any(|resolved| resolved == wanted)
+        };
+        let guard_provably_fails = |argument: &str, required: bool, call: &CallFact| {
+            let wanted = if required { "false" } else { "true" };
+            guard_literals(argument, call)
+                .iter()
+                .any(|resolved| resolved == wanted)
+        };
+        for call in &indexed.test.calls {
+            let Some(text) = (call.name == owner_fn.name
+                && super::classify::qualified_owner_calls_resolve(
+                    index,
+                    owner_fn,
+                    indexed.test,
+                    &call.text,
+                    call.line,
+                ))
+            .then(|| owner_call_text(&call.text, owner_fn))
+            .flatten() else {
+                continue;
+            };
+            // The call names this owner, but which arguments it passes is not
+            // read (two owner calls share the line). It may sit on the
+            // boundary, so the boundary stays unresolved.
+            let Some(arguments) = single_owner_call(text, &owner_fn.name)
+                .and_then(|expr| call_arguments(expr, &owner_fn.name))
+            else {
+                all_guard_holding_resolved_away = false;
+                break;
+            };
+            let guards_hold = guards.iter().all(|(guard, required)| {
+                parameters
+                    .iter()
+                    .position(|parameter| parameter == guard)
+                    .and_then(|at| arguments.get(at))
+                    .is_some_and(|argument| guard_holds(argument, *required, call))
+            });
+            if !guards_hold {
+                let provably_fails = guards.iter().any(|(guard, required)| {
+                    parameters
+                        .iter()
+                        .position(|parameter| parameter == guard)
+                        .and_then(|at| arguments.get(at))
+                        .is_some_and(|argument| guard_provably_fails(argument, *required, call))
+                });
+                if !provably_fails {
+                    all_guard_holding_resolved_away = false;
+                }
+                continue;
+            }
+            saw_guard_holding = true;
+            let Some(argument) = arguments.get(tested_at) else {
+                all_guard_holding_resolved_away = false;
+                break;
+            };
+            let values: Vec<String> = if super::classify::guarded_boundary_argument_resolved(
+                owner_fn,
+                compared,
+                &boundary.token,
+                index,
+                argument.trim(),
+            ) {
+                vec![argument.trim().to_string()]
+            } else {
+                stable_local_values(seam, indexed, index, argument.trim(), call)
+            };
+            if values.is_empty()
+                || !values.iter().all(|resolved| {
+                    super::classify::guarded_boundary_argument_resolved(
+                        owner_fn,
+                        compared,
+                        &boundary.token,
+                        index,
+                        resolved,
+                    ) && !super::classify::guarded_boundary_argument_on_boundary(
+                        owner_fn,
+                        &boundary.token,
+                        value,
+                        index,
+                        resolved,
+                    )
+                })
+            {
+                all_guard_holding_resolved_away = false;
+                break;
+            }
+        }
+        if !all_guard_holding_resolved_away {
+            break;
+        }
+    }
+    if saw_guard_holding && all_guard_holding_resolved_away {
+        let on_boundary_without_guard = tests.iter().any(|indexed| {
+            indexed.test.calls.iter().any(|call| {
+                let Some(expr) = (call.name == owner_fn.name
+                    && super::classify::qualified_owner_calls_resolve(
+                        index,
+                        owner_fn,
+                        indexed.test,
+                        &call.text,
+                        call.line,
+                    ))
+                .then(|| owner_call_text(&call.text, owner_fn))
+                .flatten()
+                .and_then(|text| single_owner_call(text, &owner_fn.name)) else {
+                    return false;
+                };
+                let Some(arguments) = call_arguments(expr, &owner_fn.name) else {
+                    return false;
+                };
+                let guard_literals_for = |argument: &str| {
+                    let trimmed = argument.trim();
+                    let mut literals = Vec::new();
+                    if matches!(trimmed, "true" | "false") {
+                        literals.push(trimmed.to_string());
+                    }
+                    literals.extend(
+                        stable_local_values(seam, indexed, index, trimmed, call)
+                            .into_iter()
+                            .filter(|resolved| resolved == "true" || resolved == "false"),
+                    );
+                    literals
+                };
+                let guards_hold = guards.iter().all(|(guard, required)| {
+                    let wanted = if *required { "true" } else { "false" };
+                    parameters
+                        .iter()
+                        .position(|parameter| parameter == guard)
+                        .and_then(|at| arguments.get(at))
+                        .is_some_and(|argument| {
+                            guard_literals_for(argument)
+                                .iter()
+                                .any(|resolved| resolved == wanted)
+                        })
+                });
+                if guards_hold {
+                    return false;
+                }
+                arguments.get(tested_at).is_some_and(|argument| {
+                    super::classify::guarded_boundary_argument_on_boundary(
+                        owner_fn,
+                        &boundary.token,
+                        value,
+                        index,
+                        argument.trim(),
+                    ) || stable_local_values(seam, indexed, index, argument.trim(), call)
+                        .iter()
+                        .any(|resolved| {
+                            super::classify::guarded_boundary_argument_on_boundary(
+                                owner_fn,
+                                &boundary.token,
+                                value,
+                                index,
+                                resolved,
+                            )
+                        })
+                        || constant.is_some_and(|constant| {
+                            super::value_resolution::argument_names_constant(
+                                argument,
+                                &constant.name,
+                            )
+                        })
+                })
+            })
+        });
+        if !on_boundary_without_guard {
+            return None;
+        }
+    }
+    Some(describe)
 }
 
 /// The one owner call a test line holds, as `name(args)`. A line with two
@@ -6274,7 +6519,10 @@ fn effective_oracle_strength(
     // `macro_rules! assert_eq`) may compare nothing, so its extracted strength
     // is not evidence. Read it as unknown, never above what was extracted, and
     // before any rule below could grade it up.
-    if pin_syntax.assertion_macro_rebound(test, oracle, index) {
+    if pin_syntax
+        .rebound_assertion_macro_refusal(test, oracle, index)
+        .is_some()
+    {
         let withheld = if oracle.strength.rank() < OracleStrength::Unknown.rank() {
             oracle.strength.clone()
         } else {

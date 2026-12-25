@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Tests a `TestCase` subclass inherits from a mixin in a sibling test module
 //! (#17852, #6650), established end to end through `analyze_diff` on
 //! cachetools-shaped workspaces: `tests/__init__.py` defines
@@ -844,6 +845,11 @@ fn a_mark_hook_or_expectation_written_another_way_earns_no_credit() -> Result<()
             SIZE_MIXIN.to_string(),
             member("    def setUp(self):\n        super().setUp(*[self.skipTest(\"no\")])\n"),
         ),
+        (
+            "skip in a super argument",
+            SIZE_MIXIN.to_string(),
+            member("    def setUp(self):\n        super(self.skipTest(\"no\"), self).setUp()\n"),
+        ),
     ];
     let read = |label: &str, mixin: &str, consumer: &str| {
         analyze_one_line(
@@ -880,6 +886,26 @@ fn a_mark_hook_or_expectation_written_another_way_earns_no_credit() -> Result<()
             SIZE_MIXIN.replace(
                 assertion,
                 "        want = \"1 Byte\"\n        self.assertEqual(size(1), want)",
+            ),
+            SIZE_CONSUMER.to_string(),
+        ),
+        // The other class's `test_one` compares the changed code with itself,
+        // but no runner collects that class.
+        (
+            "literal local beside another self comparison",
+            format!(
+                "{}\n\n{}",
+                SIZE_MIXIN.replace(
+                    assertion,
+                    "        want = \"1 Byte\"\n        self.assertEqual(size(1), want)",
+                ),
+                SIZE_MIXIN
+                    .replace(
+                        assertion,
+                        "        want = size(1)\n        self.assertEqual(size(1), want)",
+                    )
+                    .replace("class SizeMixin", "class Unused")
+                    .replace("from pkg.sizes import size\n", "")
             ),
             SIZE_CONSUMER.to_string(),
         ),

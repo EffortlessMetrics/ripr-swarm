@@ -1828,6 +1828,23 @@ fn classify_change_for_owner_inner<'a>(
             {
                 return Some(read);
             }
+            if let (Some(old), Some(source)) = (old_line_text, owner_source)
+                && let Some(gap) = super::boundary::predicate_edit::same_result_gap(
+                    (line, line_text, old),
+                    owner,
+                    source,
+                    &related_candidates,
+                    &focus,
+                )
+                && super::constant_arithmetic::owner_paths_enumerated(
+                    owner,
+                    owner_source,
+                    &related_candidates,
+                    (owners, all_tests),
+                )
+            {
+                return Some(gap);
+            }
             let read = |candidates: &[PythonRelatedCandidate<'_>]| {
                 python_boundary_evidence(
                     line_text,
@@ -2126,6 +2143,17 @@ fn classify_change_for_owner_inner<'a>(
                     // #17965: the fall-through `return` of a search loop
                     // that provably every observed input returns inside.
                     loop_entry::python_unentered_loop_fallthrough_gap(
+                        owner,
+                        source,
+                        statement_line,
+                        related_candidates,
+                        &focus,
+                    )
+                })
+                .or_else(|| {
+                    // #17965: an `if` arm inside a loop body that no
+                    // observed element satisfies.
+                    loop_entry::python_unentered_in_loop_if_gap(
                         owner,
                         source,
                         statement_line,

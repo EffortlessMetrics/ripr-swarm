@@ -103,7 +103,8 @@
         "static_limits": [],
         "suggested_assertion_shape": "Exact-value evidence is present; verify it targets the changed discriminator.",
         "verify": {
-          "command": "npx --no-install jest --coverage=false tests/cart.test.js"
+          "command": "npx --no-install jest --coverage=false tests/cart.test.js",
+          "cwd": "shop"
         },
         "why_not_actionable": "related Jest/Vitest evidence already has a strong exact oracle; no repair packet should be emitted"
       },

@@ -94,11 +94,11 @@ pub(crate) const ADAPTER_PANIC_REASON_PREFIX: &str = "static limit adapter_panic
 /// findings, let alone an actionable repair signal. The panic payload is
 /// not echoed: it can quote repository text, and the installed panic hook
 /// has already reported it on stderr.
-fn contain_adapter_panic<T>(
+fn contain_adapter_panic<T, E: From<String>>(
     options: &AnalysisOptions,
     language: LanguageId,
-    run: impl FnOnce() -> Result<T, String>,
-) -> Result<T, String> {
+    run: impl FnOnce() -> Result<T, E>,
+) -> Result<T, E> {
     let contained = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         #[cfg(test)]
         injected_adapter_panic::fire(&options.root, language);
@@ -108,10 +108,10 @@ fn contain_adapter_panic<T>(
     let _ = options;
     match contained {
         Ok(result) => result,
-        Err(_payload) => Err(format!(
+        Err(_payload) => Err(E::from(format!(
             "{ADAPTER_PANIC_REASON_PREFIX}the {} adapter stopped on an internal error while analyzing this workspace; its findings are unavailable for this run",
             language.as_str()
-        )),
+        ))),
     }
 }
 
@@ -999,16 +999,20 @@ fn unanalyzed_source_files<'a>(
     (by_language, paths)
 }
 
-/// Canonical diff outcomes for changed languages without an adapter.
+/// Canonical outcomes and their measured file counts for changed languages without an adapter.
 pub(crate) fn unsupported_diff_outcomes<'a>(
     files: impl Iterator<Item = &'a diff::ChangedFile> + Clone,
     scope: &str,
-) -> Vec<LanguageAnalysisOutcomeV1> {
+) -> impl Iterator<Item = (LanguageAnalysisOutcomeV1, usize)> {
     unanalyzed_source_files(files)
         .0
         .into_iter()
-        .map(|(language, count)| LanguageAnalysisOutcomeV1::unsupported(language, count, scope))
-        .collect()
+        .map(move |(language, count)| {
+            (
+                LanguageAnalysisOutcomeV1::unsupported(language, count, scope),
+                count,
+            )
+        })
 }
 
 /// The typed limitation for changed source files in languages no ripr adapter
@@ -1350,7 +1354,7 @@ const DIFF_CHANGED_PYTHON_LINE_LIMIT: usize = 2_000;
 
 /// Env override for [`DIFF_CHANGED_PYTHON_LINE_LIMIT`]. Operators can raise
 /// it for larger runners or lower it to exercise the guard.
-pub(crate) const DIFF_CHANGED_PYTHON_LINE_LIMIT_ENV: &str = "RIPR_MAX_DIFF_CHANGED_PYTHON_LINES";
+pub(crate) use crate::diff_scope_guard::DIFF_CHANGED_PYTHON_LINE_LIMIT_ENV;
 
 /// Default ceiling on the number of added/removed TypeScript diff lines that
 /// may enter the TypeScript adapter (#10730). Counts the whole TS/JS source
@@ -1359,8 +1363,7 @@ pub(crate) const DIFF_CHANGED_PYTHON_LINE_LIMIT_ENV: &str = "RIPR_MAX_DIFF_CHANG
 const DIFF_CHANGED_TYPESCRIPT_LINE_LIMIT: usize = 2_000;
 
 /// Env override for [`DIFF_CHANGED_TYPESCRIPT_LINE_LIMIT`].
-pub(crate) const DIFF_CHANGED_TYPESCRIPT_LINE_LIMIT_ENV: &str =
-    "RIPR_MAX_DIFF_CHANGED_TYPESCRIPT_LINES";
+pub(crate) use crate::diff_scope_guard::DIFF_CHANGED_TYPESCRIPT_LINE_LIMIT_ENV;
 
 pub(crate) fn diff_changed_python_line_limit() -> Result<usize, String> {
     diff_changed_python_line_limit_from_env(diff_limit_env(DIFF_CHANGED_PYTHON_LINE_LIMIT_ENV))
@@ -1430,18 +1433,15 @@ pub(crate) fn language_admits_changed_path(
 }
 
 /// The `diff_scope_oversized` refusal for one preview language, in the same
-/// voice as the Rust guard's message. The exact `diff_scope_oversized:`
-/// prefix keeps `is_diff_scope_oversized`, the LSP limited-snapshot
-/// conversion and the CLI exit-2 path working unchanged (#10730). The named
-/// counts admit only files the adapter would probe.
+/// voice as the Rust guard's message. The typed guard keeps the LSP
+/// limited-snapshot conversion and the CLI exit-2 path working unchanged
+/// (#10730). The named counts admit only files the adapter would probe.
 fn enforce_changed_language_line_limit(
     changed_files: &[diff::ChangedFile],
     language: LanguageId,
-    language_label: &str,
-    limit_env: &str,
     line_limit: usize,
     language_config: &crate::config::LanguagesConfig,
-) -> Result<(), String> {
+) -> Result<(), CoreError> {
     let changed_line_count = changed_language_line_count(changed_files, language, language_config);
     if changed_line_count <= line_limit {
         return Ok(());
@@ -1450,15 +1450,13 @@ fn enforce_changed_language_line_limit(
         .iter()
         .filter(|file| language_admits_changed_path(&file.path, language, language_config))
         .count();
-    Err(format!(
-        "diff_scope_oversized: {changed_line_count} changed {language_label} lines across \
-         {changed_file_count} {language_label} files exceed the {limit_env} limit ({line_limit}); \
-         analysis was not run to protect runner memory before probe expansion. Repair route: \
-         reduce the diff scope, split the extraction PR, run a narrower diff, or raise the \
-         limit via {limit_env}=<number>. To analyze a subset, pass `--path <glob>` and/or \
-         `--exclude <glob>` to `ripr check` (repeatable, repository-relative; files left out \
-         are reported as not analyzed). From a pre-commit hook, set those flags in the \
-         hook's `args:`, or skip this hook for one commit with `SKIP=ripr git commit ...`."
+    Err(CoreError::from(
+        crate::diff_scope_guard::DiffScopeOversized::changed_lines(
+            language,
+            changed_line_count,
+            changed_file_count,
+            line_limit,
+        ),
     ))
 }
 
@@ -1467,7 +1465,7 @@ fn enforce_changed_language_line_limit(
 /// dispatch level — not inside the adapters — because a preview adapter
 /// failure is non-abort (recorded in `language_runs`), while this refusal is
 /// infra-class and must propagate exactly like the Rust guard's, so the
-/// `diff_scope_oversized` prefix handling (LSP conversion, CLI exit 2,
+/// typed diff-scope handling (LSP conversion, CLI exit 2,
 /// `--json` limited artifact) keeps working. Runs after the Rust adapter,
 /// over the selected partition when one exists (#13641), so an oversized
 /// diff degrades into `limited_partial_scope` and only a diff in which no
@@ -1479,13 +1477,11 @@ fn enforce_changed_preview_line_limits(
     languages: &[LanguageId],
     changed_files: &[diff::ChangedFile],
     language_config: &crate::config::LanguagesConfig,
-) -> Result<(), String> {
+) -> Result<(), CoreError> {
     if languages.contains(&LanguageId::Python) {
         enforce_changed_language_line_limit(
             changed_files,
             LanguageId::Python,
-            "Python",
-            DIFF_CHANGED_PYTHON_LINE_LIMIT_ENV,
             diff_changed_python_line_limit()?,
             language_config,
         )?;
@@ -1496,8 +1492,6 @@ fn enforce_changed_preview_line_limits(
         enforce_changed_language_line_limit(
             changed_files,
             LanguageId::TypeScript,
-            "TypeScript",
-            DIFF_CHANGED_TYPESCRIPT_LINE_LIMIT_ENV,
             diff_changed_typescript_line_limit()?,
             language_config,
         )?;
@@ -1528,6 +1522,7 @@ fn run_pipeline_for_diff_text(
         },
         diff_text,
     )
+    .map_err(|error| error.to_string())
 }
 
 /// [`run_pipeline_for_diff_text`] with the parsed `[languages]` repository
@@ -1544,14 +1539,14 @@ fn run_pipeline_for_diff_text_with_language_config(
     // the intake exclusion also covers that writer base (#8751).
     intake: DiffIntake<'_>,
     diff_text: &str,
-) -> Result<AnalysisResult, String> {
+) -> Result<AnalysisResult, CoreError> {
     let diff_scope = intake.scope;
     // #9331: the scope is applied as each section's path registers, so the
     // parse-time file bound measures only what was asked for.
     // #17936: the same pass records patterns that miss a file only by
     // letter case, for the refusal or the stderr note below.
     let letter_case_misses = LetterCaseMisses::default();
-    let mut parsed_diff = diff::parse_unified_diff_bounded_scoped(diff_text, |path| {
+    let mut parsed_diff = diff::parse_unified_diff_bounded_scoped_core(diff_text, |path| {
         letter_case_misses.observe(diff_scope, path);
         diff_scope.admits(path)
     })?;
@@ -1655,7 +1650,8 @@ fn run_pipeline_for_diff_text_with_language_config(
             diff_scope,
             &out_of_scope,
             letter_case_misses.note().as_deref(),
-        ));
+        )
+        .into());
     }
     // #17936: the run goes on, so a pattern that missed by letter case alone
     // (an `--exclude` that removed nothing) would otherwise have no signal.
@@ -1933,7 +1929,7 @@ fn run_pipeline_for_diff_text_with_language_config(
     // A larger diff degrades into `limited_partial_scope` above; this stays a
     // backstop, and refuses the whole diff when no file fits (no partition). The
     // refusal propagates like the Rust guard's, keeping the
-    // diff_scope_oversized prefix handling (LSP conversion, CLI exit 2,
+    // typed diff-scope handling (LSP conversion, CLI exit 2,
     // --json limited artifact) intact. The count admits only files each
     // adapter's generated-name and excluded-directory authorities would let
     // it probe.
@@ -1947,10 +1943,10 @@ fn run_pipeline_for_diff_text_with_language_config(
     let scope_label = diff_scope_label(partial_scope.as_ref());
     if let Some(limitation) = unanalyzed_source_language_limitation(&analysis_changed_files)? {
         limitations.push(limitation);
-        diff_outcomes.extend(unsupported_diff_outcomes(
-            analysis_changed_files.iter(),
-            &scope_label,
-        ));
+        diff_outcomes.extend(
+            unsupported_diff_outcomes(analysis_changed_files.iter(), &scope_label)
+                .map(|(outcome, _)| outcome),
+        );
     }
     // Otherwise the full diff is dispatched as before.
     let preview_changed_files: &[diff::ChangedFile] =

@@ -1145,7 +1145,12 @@ fn push_ts_repair_packet_section(lines: &mut Vec<String>, finding: &Finding) {
     };
     lines.push("## Repair instructions (TypeScript preview, advisory)".to_string());
     if let Some(verify) = record.verification_commands.first() {
-        lines.push(format!("Verify: {}", code_span(verify)));
+        // #18019: a nested package's command runs from its package directory.
+        let verify = crate::output::python_repair_card::rooted_verify_display(
+            record.verify_cwd.as_deref(),
+            verify,
+        );
+        lines.push(format!("Verify: {}", code_span(&verify)));
     }
     if let Some(receipt) = &record.receipt_command {
         lines.push(format!("Receipt: {}", code_span(receipt)));

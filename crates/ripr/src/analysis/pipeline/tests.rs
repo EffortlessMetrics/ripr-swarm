@@ -6,7 +6,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use super::super::AnalysisMode;
-use super::super::language::{is_diff_scope_oversized, with_forced_diff_limit_env};
+use super::super::language::with_forced_diff_limit_env;
 use crate::config::OraclePolicy;
 
 fn temp_root(name: &str) -> Result<PathBuf, String> {
@@ -66,6 +66,8 @@ fn draft_diff_options(root: PathBuf) -> AnalysisOptions {
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
     }
 }
 
@@ -183,6 +185,8 @@ fn sample_rust_diff_options(root: PathBuf) -> AnalysisOptions {
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
     }
 }
 
@@ -1177,6 +1181,8 @@ fn nonempty_unparseable_diff_projects_unsupported_outcome() -> Result<(), String
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &[LanguageId::Rust],
@@ -1908,6 +1914,8 @@ fn conflict_markers_in_unanalyzed_files_do_not_mark_the_run_unsupported() -> Res
                 git_candidate: None,
                 production_like_targets: Default::default(),
                 test_harnesses: Vec::new(),
+                scip_index_path: None,
+                scip_manifest_path: None,
             },
             &OraclePolicy::default(),
             &[LanguageId::Rust],
@@ -1958,6 +1966,8 @@ fn long_generated_paths_shorten_the_listing_instead_of_failing() -> Result<(), S
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &[LanguageId::Rust],
@@ -1989,6 +1999,8 @@ fn generated_skip_options(root: PathBuf) -> AnalysisOptions {
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
     }
 }
 
@@ -2495,6 +2507,8 @@ fn cargo_vendor_and_generator_header_changes_are_skipped_before_the_line_limit()
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &[LanguageId::Rust],
@@ -2544,6 +2558,8 @@ fn repo_pipeline_threads_typescript_handwritten_files_to_repo_mode() -> Result<(
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
     };
     let mut declared = crate::config::LanguagesConfig::default();
     declared.typescript.handwritten_files = vec!["dist/handwritten.ts".to_string()];
@@ -2620,6 +2636,8 @@ fn repo_mode_counts_cargo_vendor_crates_as_a_partial_rust_run() -> Result<(), St
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &[LanguageId::Rust],
@@ -2736,6 +2754,8 @@ fn diff_pipeline_discloses_pure_rename_scope() -> Result<(), String> {
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &[LanguageId::Rust],
@@ -2830,6 +2850,8 @@ fn diff_pipeline_discloses_submodule_only_scope() -> Result<(), String> {
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &[LanguageId::Rust],
@@ -2881,6 +2903,8 @@ fn deletion_index_run(
                 git_candidate: None,
                 production_like_targets: Default::default(),
                 test_harnesses: Vec::new(),
+                scip_index_path: None,
+                scip_manifest_path: None,
             },
             &OraclePolicy::default(),
             &[LanguageId::Rust],
@@ -3005,6 +3029,8 @@ fn diff_pipeline_is_callable() {
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &[LanguageId::Rust],
@@ -3033,6 +3059,8 @@ fn diff_pipeline_projects_parser_limitation_and_distinguishes_complete_zero() ->
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
     };
     let combined = "diff --cc src/lib.rs\n\
              index 1111111,2222222..3333333\n\
@@ -3116,6 +3144,8 @@ fn unchanged_lexical_test_file_projects_a_partial_outcome() -> Result<(), String
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
     };
     let result = run_pipeline_for_diff_text(
         &options,
@@ -3192,6 +3222,8 @@ fn lone_else_split_hunk_is_not_no_behavioral_candidates() -> Result<(), String> 
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         };
         let result = run_pipeline_for_diff_text(
             &options,
@@ -3236,6 +3268,8 @@ fn effective_base_binds_the_outcome_identity_to_the_loader_base() -> Result<(), 
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
     };
     let diff = "diff --git a/docs/readme.md b/docs/readme.md\n\
              --- a/docs/readme.md\n\
@@ -3308,6 +3342,8 @@ fn repo_pipeline_is_callable() {
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &[LanguageId::Rust],
@@ -3352,6 +3388,8 @@ fn diff_pipeline_does_not_abort_when_one_language_fails() -> Result<(), String> 
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &[LanguageId::Rust, LanguageId::Perl],
@@ -4004,6 +4042,8 @@ fn aggregate_options(root: PathBuf, diff_file: PathBuf) -> AnalysisOptions {
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
     }
 }
 
@@ -4502,6 +4542,8 @@ fn diff_pipeline_marks_integrity_failure_as_invalid() -> Result<(), String> {
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &[LanguageId::Rust, LanguageId::Perl],
@@ -4588,6 +4630,8 @@ fn diff_pipeline_types_threaded_producer_failure_as_failed_run() -> Result<(), S
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &[LanguageId::Rust, LanguageId::Perl],
@@ -4692,6 +4736,8 @@ index 0000000..1111111 100644
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &[LanguageId::TypeScript, LanguageId::Python],
@@ -4752,6 +4798,8 @@ fn diff_pipeline_attributes_changed_files_per_language() -> Result<(), String> {
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &[LanguageId::Rust, LanguageId::Python],
@@ -4812,6 +4860,8 @@ index 0000000..1111111 100644
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &[LanguageId::TypeScript],
@@ -4870,6 +4920,8 @@ fn diff_pipeline_summary_lists_changed_files_of_a_language_whose_adapter_errored
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &[LanguageId::Rust, LanguageId::Perl],
@@ -4946,6 +4998,8 @@ index 0000000..1111111 100644
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &[LanguageId::Rust],
@@ -4988,6 +5042,8 @@ fn excluded_path_advisory_options(root: &std::path::Path, diff_file: PathBuf) ->
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
     }
 }
 
@@ -5375,6 +5431,8 @@ index 0000000..1111111 100644
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &[LanguageId::TypeScript],
@@ -5435,6 +5493,8 @@ index 0000000..1111111 100644
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &[LanguageId::Rust],
@@ -5519,6 +5579,8 @@ fn not_enabled_limitation_names_javascript_only_when_javascript_files_are_presen
                 git_candidate: None,
                 production_like_targets: Default::default(),
                 test_harnesses: Vec::new(),
+                scip_index_path: None,
+                scip_manifest_path: None,
             },
             &OraclePolicy::default(),
             &[LanguageId::Rust],
@@ -5617,6 +5679,8 @@ fn diff_pipeline_emits_not_enabled_advisory_for_perl_without_adapter() -> Result
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &[LanguageId::Rust],
@@ -5692,6 +5756,8 @@ fn diff_pipeline_keeps_configured_unavailable_perl_disabled() -> Result<(), Stri
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &[LanguageId::Rust, LanguageId::Perl],
@@ -5740,6 +5806,8 @@ index 0000000..1111111 100644
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &[LanguageId::Rust],
@@ -5815,6 +5883,8 @@ fn diff_pipeline_skips_python_workspace_index_for_rust_only_diff() -> Result<(),
                 git_candidate: None,
                 production_like_targets: Default::default(),
                 test_harnesses: Vec::new(),
+                scip_index_path: None,
+                scip_manifest_path: None,
             },
             &OraclePolicy::default(),
             &[LanguageId::Rust, LanguageId::Python],
@@ -5861,6 +5931,8 @@ fn repo_pipeline_dispatches_enabled_preview_feature_adapters() -> Result<(), Str
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &[LanguageId::TypeScript, LanguageId::Python],
@@ -5906,6 +5978,8 @@ fn repo_pipeline_mixed_rust_python_keeps_per_language_counts() -> Result<(), Str
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &[LanguageId::Rust, LanguageId::Python],
@@ -5978,6 +6052,8 @@ fn repo_pipeline_records_partial_disclosure_for_python_parse_failures() -> Resul
             git_candidate: None,
             production_like_targets: Default::default(),
             test_harnesses: Vec::new(),
+            scip_index_path: None,
+            scip_manifest_path: None,
         },
         &OraclePolicy::default(),
         &[LanguageId::Python],
@@ -6396,7 +6472,8 @@ fn run_scoped(
             scope: &scope,
         },
         diff_text,
-    ))
+    )
+    .map_err(|error| error.to_string()))
 }
 
 /// #9331 fixture: one real edit plus more vendored sections than the
@@ -7047,13 +7124,12 @@ fn changed_python_line_limit_rejects_oversized_diff_before_probe_expansion() -> 
     let message = match enforce_changed_language_line_limit(
         &files,
         LanguageId::Python,
-        "Python",
-        DIFF_CHANGED_PYTHON_LINE_LIMIT_ENV,
         2,
         &crate::config::LanguagesConfig::default(),
     ) {
         Ok(()) => return Err("three changed Python lines should exceed limit two".to_string()),
-        Err(message) => message,
+        Err(error) if error.is_diff_scope_oversized() => error.to_string(),
+        Err(other) => return Err(format!("expected typed oversized refusal: {other}")),
     };
 
     for needle in [
@@ -7068,10 +7144,8 @@ fn changed_python_line_limit_rejects_oversized_diff_before_probe_expansion() -> 
             return Err(format!("missing `{needle}` in message: {message}"));
         }
     }
-    if !is_diff_scope_oversized(&message) {
-        return Err(format!(
-            "refusal must match is_diff_scope_oversized: {message}"
-        ));
+    if !message.starts_with("diff_scope_oversized:") {
+        return Err(format!("unexpected refusal text: {message}"));
     }
     Ok(())
 }
@@ -7079,14 +7153,12 @@ fn changed_python_line_limit_rejects_oversized_diff_before_probe_expansion() -> 
 #[test]
 fn changed_python_line_limit_accepts_at_limit() -> Result<(), String> {
     let files = vec![changed_line_file("pkg/mod.py", 1, 1)];
-    enforce_changed_language_line_limit(
+    Ok(enforce_changed_language_line_limit(
         &files,
         LanguageId::Python,
-        "Python",
-        DIFF_CHANGED_PYTHON_LINE_LIMIT_ENV,
         2,
         &crate::config::LanguagesConfig::default(),
-    )
+    )?)
 }
 
 #[test]
@@ -7097,15 +7169,14 @@ fn changed_typescript_line_limit_rejects_oversized_diff_before_probe_expansion()
     let message = match enforce_changed_language_line_limit(
         &files,
         LanguageId::TypeScript,
-        "TypeScript",
-        DIFF_CHANGED_TYPESCRIPT_LINE_LIMIT_ENV,
         2,
         &crate::config::LanguagesConfig::default(),
     ) {
         Ok(()) => {
             return Err("three changed TypeScript lines should exceed limit two".to_string());
         }
-        Err(message) => message,
+        Err(error) if error.is_diff_scope_oversized() => error.to_string(),
+        Err(other) => return Err(format!("expected typed oversized refusal: {other}")),
     };
 
     for needle in [
@@ -7120,10 +7191,8 @@ fn changed_typescript_line_limit_rejects_oversized_diff_before_probe_expansion()
             return Err(format!("missing `{needle}` in message: {message}"));
         }
     }
-    if !is_diff_scope_oversized(&message) {
-        return Err(format!(
-            "refusal must match is_diff_scope_oversized: {message}"
-        ));
+    if !message.starts_with("diff_scope_oversized:") {
+        return Err(format!("unexpected refusal text: {message}"));
     }
     Ok(())
 }
@@ -7131,14 +7200,12 @@ fn changed_typescript_line_limit_rejects_oversized_diff_before_probe_expansion()
 #[test]
 fn changed_typescript_line_limit_accepts_at_limit() -> Result<(), String> {
     let files = vec![changed_line_file("web/app.ts", 1, 1)];
-    enforce_changed_language_line_limit(
+    Ok(enforce_changed_language_line_limit(
         &files,
         LanguageId::TypeScript,
-        "TypeScript",
-        DIFF_CHANGED_TYPESCRIPT_LINE_LIMIT_ENV,
         2,
         &crate::config::LanguagesConfig::default(),
-    )
+    )?)
 }
 
 #[test]
@@ -7146,11 +7213,11 @@ fn preview_line_limits_pass_an_at_limit_diff() -> Result<(), String> {
     // An at-limit diff with every guard evaluated: no refusal, so the
     // dispatch-level check stays silent on ordinary diffs.
     let files = vec![changed_line_file("pkg/mod.py", 1, 1)];
-    enforce_changed_preview_line_limits(
+    Ok(enforce_changed_preview_line_limits(
         &[LanguageId::Rust, LanguageId::Python],
         &files,
         &crate::config::LanguagesConfig::default(),
-    )
+    )?)
 }
 
 #[test]
@@ -7514,7 +7581,7 @@ fn raised_typescript_limit_never_runs_over_limit_files_as_full_scope() -> Result
     )
     .err()
     .ok_or("every file over its limit must refuse, never run as full scope")?;
-    assert!(is_diff_scope_oversized(&refusal), "{refusal}");
+    assert!(refusal.starts_with("diff_scope_oversized:"), "{refusal}");
     assert!(
         refusal.contains(DIFF_CHANGED_TYPESCRIPT_LINE_LIMIT_ENV),
         "{refusal}"
@@ -7654,7 +7721,7 @@ fn oversized_python_diff_is_refused_before_python_analysis() -> Result<(), Strin
     )
     .err()
     .ok_or("an oversized Python diff must be refused")?;
-    assert!(is_diff_scope_oversized(&refusal), "{refusal}");
+    assert!(refusal.starts_with("diff_scope_oversized:"), "{refusal}");
     // #13641: no file fits, so the explicit nothing-fits refusal names
     // the Python limit (the `--json` basis follows it).
     assert!(
@@ -7684,7 +7751,7 @@ fn oversized_typescript_diff_is_refused_before_typescript_analysis() -> Result<(
     )
     .err()
     .ok_or("an oversized TypeScript diff must be refused")?;
-    assert!(is_diff_scope_oversized(&refusal), "{refusal}");
+    assert!(refusal.starts_with("diff_scope_oversized:"), "{refusal}");
     assert!(
         refusal.contains("2100 changed lines over the RIPR_MAX_DIFF_CHANGED_TYPESCRIPT_LINES"),
         "{refusal}"
