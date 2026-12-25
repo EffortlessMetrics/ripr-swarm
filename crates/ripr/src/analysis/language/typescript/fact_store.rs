@@ -34,9 +34,20 @@ use crate::analysis::seam_cache::{self, CacheLayer, CacheLoad};
 #[cfg(test)]
 pub(crate) use crate::analysis::language::adapter::render_fact_cache_line;
 
-/// On-disk schema version of a `typescript-file-facts` envelope. Any change
-/// to a serialized fact spelling (field rename, type change, new label) is
-/// a schema change: bump this so stale entries read as misses. `13`: module
+/// On-disk schema version of a `typescript-file-facts` envelope.
+///
+/// **When to bump (#20594).** A new, renamed or retyped fact field needs no
+/// new number. An entry's file name and its envelope both bind
+/// [`crate::build_identity::cache_identity`], which differs between any two
+/// builds whose sources differ, so a build opens only entries it wrote itself
+/// and can never read another build's field layout
+/// (`an_entry_from_another_build_is_never_served`). Bump only when the part
+/// read across builds changes: the leading envelope fields the retention
+/// prune and the known-path scan read (`typescript_file_fact_schema_version`,
+/// `analyzer_version`, `file_path`) or the directory layout.
+///
+/// History of the earlier rule, which bumped for every serialized fact
+/// spelling; do not add to it. `13`: module
 /// entries carry `closure` (#13592). `14`: test scope bindings carry
 /// `namespace_member_of` (#13592, implementation tables). `15`: module
 /// entries reach built values and module-private class methods (#15928).
