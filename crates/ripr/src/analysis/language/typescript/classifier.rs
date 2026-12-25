@@ -11397,7 +11397,26 @@ fn classify_resolved_owner_once(
             line_text,
             old_line_text,
         );
-    let probe_shape = if standalone_default {
+    // #20530: `f(n = 3) { return n * 2; }` holds the body on the signature
+    // line, so an edit to the default alone read as a changed return. The
+    // same method over three lines reads as a signature edit; read both so.
+    let signature_line_default =
+        (context.single_line_replacement && line == owner.start_line && line_text.contains('='))
+            .then(|| {
+                super::unused_default_guard::changed_default_binding(
+                    &owner.file,
+                    owner.source_text.as_deref()?,
+                    0,
+                    line_text,
+                    old_line_text?,
+                )
+            })
+            .flatten()
+            // A one-line body with more than one statement (`{ this.n += by;
+            // return this.n; }`) is no single value to compare: an exact
+            // assertion on a call that omits the default keeps its credit.
+            .filter(|binding| binding.returned_expression.is_some());
+    let probe_shape = if standalone_default || signature_line_default.is_some() {
         TypeScriptProbeShape::ambiguous_fallback()
     } else {
         probe_shape
@@ -12906,7 +12925,10 @@ fn classify_resolved_owner_once(
         let weak = matches!(verdict.class, ExposureClass::WeaklyExposed);
         let exposed = matches!(verdict.class, ExposureClass::Exposed);
         let is_predicate = matches!(probe_shape.family, ProbeFamily::Predicate);
-        let unmodeled_shape = if standalone_default {
+        let literal_default = signature_line_default
+            .as_ref()
+            .is_some_and(super::infection_shape::literal_default_changed);
+        let unmodeled_shape = if standalone_default || literal_default {
             Some(super::infection_shape::unmodeled_default_parameter())
         } else {
             super::infection_shape::ts_unmodeled_infection(old_line_text, line_text, is_predicate)
@@ -15830,7 +15852,7 @@ fn ts_owner_class_extends(source: &str, class_name: Option<&str>) -> bool {
 
 /// #16970: an ordinary class method is called on a receiver (`c.inc(1)`,
 /// `this.inc()`), not by its bare name.
-fn ts_default_method_owner(owner: &TypeScriptOwner) -> bool {
+pub(crate) fn ts_default_method_owner(owner: &TypeScriptOwner) -> bool {
     matches!(owner.owner_kind, OwnerKind::Method | OwnerKind::ClassMethod)
         && owner.method_kind == TypeScriptMethodKind::Ordinary
 }
@@ -15974,7 +15996,6 @@ struct TsDefaultCalls<'a> {
 
 fn ts_related_default_calls<'a>(
     context: &'a TsPostLadderContext<'_>,
-    methods: bool,
 ) -> Option<TsDefaultCalls<'a>> {
     use super::unused_default_guard::changed_default_parameter;
     let owner = context.owner;
@@ -15990,12 +16011,11 @@ fn ts_related_default_calls<'a>(
         context.line_text,
         context.old_line_text?,
     )?;
-    // #16970: with `methods`, an ordinary class method's member calls on
+    // #16970: an ordinary class method's member calls on
     // any receiver (`c.inc(1)`, `this.inc()`) are read; each must still
     // pass the position, and a bare reference that is not a call
-    // (`arr.map(c.inc)`) refuses. Without it (#14817 `default_applied`)
-    // a method owner keeps the function-only relations.
-    let method_owner = methods && ts_default_method_owner(owner);
+    // (`arr.map(c.inc)`) refuses.
+    let method_owner = ts_default_method_owner(owner);
     // A method the runtime calls with no argument the text scan sees
     // (`${c}` calls `toString()`) keeps the verdict (#16970 review).
     if method_owner && TS_IMPLICITLY_CALLED_METHODS.contains(&owner.name.as_str()) {
@@ -16197,7 +16217,7 @@ fn ts_related_default_calls<'a>(
 /// holds a `/` is refused by `ts_related_default_calls`, since an undercount
 /// would read a passed argument as omitted.
 fn ts_default_applied(context: &TsPostLadderContext<'_>) -> bool {
-    let Some(found) = ts_related_default_calls(context, false) else {
+    let Some(found) = ts_related_default_calls(context) else {
         return false;
     };
     // Every supplied argument must evaluate without throwing or running
@@ -16224,7 +16244,7 @@ fn ts_unused_default(context: &TsPostLadderContext<'_>) -> Option<TsUnusedDefaul
         change,
         calls: related_calls,
         test_files,
-    } = ts_related_default_calls(context, true)?;
+    } = ts_related_default_calls(context)?;
     let method_owner = ts_default_method_owner(owner);
     let references_are_calls = |masked: &str, name: &str, receivers: &[String]| {
         if method_owner {

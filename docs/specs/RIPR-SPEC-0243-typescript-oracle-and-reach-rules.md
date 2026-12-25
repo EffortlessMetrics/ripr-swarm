@@ -5853,6 +5853,26 @@ keys); do not take the next number.
   the bare call, the filled call, the ambiguous-argument controls, and the
   division, non-null, nested-template, second-import-name, other-route and
   namespace-default controls.
+- #20530: the reading of a default edit does not depend on how the owner's
+  lines are broken. `f(n = 3) { return n * 2; }` holds the body on the
+  signature line, so an edit to the default alone read as a changed return and
+  an exact assertion earned `exposed` whether or not a call applied the
+  default. An edit that differs only in one default value on the owner's first
+  line of an owner whose body is one returned expression is now read as the
+  signature edit it is, on one line or several. A one-line body with more
+  statements keeps the reading of its line.
+  `default_applied` covers an ordinary class method called on its class, on
+  `new Class(...)` or on a local bound once to it, under the receiver checks of
+  #15393. The value witness (#17065) reads an owner whose body is one returned
+  expression in any layout, including an expression-bodied arrow, and refuses
+  an `async` or generator owner and an expression it cannot evaluate, such as
+  one that reads `this`. Without the witness an applied default stays
+  `weakly_exposed`. A receiver the reader cannot place, such as one assigned in
+  `beforeEach`, keeps `infection_unknown`.
+  `crates/ripr/tests/typescript_default_applied.rs::a_method_default_reads_the_same_on_one_line_and_on_three`
+  pins both layouts for nine tests, and
+  `a_method_default_is_not_credited_through_another_receiver` pins another
+  class's method, a replaced member, an `async` method and a generator.
 - Planned: one unit test per changed example (5, 6, 7, 8, 13, 14, 16, 18,
   19, 22, 23, 24, 31, 32, 33, 34, 35), and a verdict corpus holding all
   35 examples, each with

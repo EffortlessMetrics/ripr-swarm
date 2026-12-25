@@ -146,6 +146,21 @@ pub(super) fn standalone_literal_default_changed(
         .is_some()
 }
 
+/// Whether the one changed default is a literal before and after the edit, as
+/// [`default_parameter_changed`] requires of the line text (#20530).
+pub(super) fn literal_default_changed(
+    binding: &super::unused_default_guard::ChangedDefaultBinding,
+) -> bool {
+    [&binding.old_defaults, &binding.new_defaults]
+        .iter()
+        .all(|defaults| {
+            defaults
+                .get(binding.change.index)
+                .and_then(Option::as_deref)
+                .is_some_and(is_literal)
+        })
+}
+
 /// Whether two lines have the same executable text (a trailing `//` comment
 /// and surrounding whitespace aside; the semicolon is part of the text) and
 /// both split into code and comment reliably (#10706).
