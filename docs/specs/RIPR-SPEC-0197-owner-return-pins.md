@@ -4462,8 +4462,12 @@ hand-written function with the same tails does.
   inventory only when it links a directory whose canonical path lies inside
   the root, outside any `.git`, and no listed manifest directory or Rust file
   lies at or below it (#17451: ripgrep's `HomebrewFormula -> pkg/brew`). A
-  file link is never inert, because its own name decides what Cargo reads
-  through it (`sub/Cargo.toml -> ../tmpl/sub.toml` is a manifest). A declared `[lib] path` whose `..` steps
+  file link's own name decides what Cargo reads through it
+  (`sub/Cargo.toml -> ../tmpl/sub.toml` is a manifest), so a file link is
+  inert only when its target is a regular file inside the root, outside any
+  `.git`, and neither the link's name nor the target's is `Cargo.toml` or a
+  `.rs` file, compared without ASCII case (rust-url's
+  `url/LICENSE-MIT -> ../LICENSE-MIT`). A declared `[lib] path` whose `..` steps
   back out of a symlink leaves the library-root inventory incomplete, since
   its lexical spelling would name another file than the one Cargo opens. A composition (`#[path]`, `include!`)
   of a withheld binary from any admitted file, nested packages included,

@@ -490,9 +490,19 @@ pub(crate) fn target_manifest_directories(workspace_root: &Path) -> Option<Vec<P
     let lexical_root = lexical(&normalize(workspace_root));
     if !listing.symlink_targets.is_empty() {
         let canonical_root = std::fs::canonicalize(workspace_root).ok()?;
-        let inert = listing.symlink_targets.iter().all(|target| {
-            symlink_is_inert_for_rust_targets(target, &listing, &lexical_root, &canonical_root)
-        });
+        let inert = listing
+            .symlink_paths
+            .iter()
+            .zip(&listing.symlink_targets)
+            .all(|(link, target)| {
+                symlink_is_inert_for_rust_targets(
+                    link,
+                    target,
+                    &listing,
+                    &lexical_root,
+                    &canonical_root,
+                )
+            });
         if !inert {
             return None;
         }
@@ -593,13 +603,9 @@ fn symlink_identity_spelling(path: &Path) -> String {
     spelled
 }
 
-/// Whether a symlink with canonical `target` can neither hide a manifest nor
-/// alias a Rust source from the complete including-targets listing.
-///
-/// Only a link to a directory can be inert: a file link's own name decides
-/// what Cargo reads through it (`sub/Cargo.toml -> ../tmpl/sub.toml` is a
-/// package manifest, `src/extra.rs -> ../notes/extra.txt` a Rust source),
-/// and neither name is listed (#17720 review).
+/// Whether the symlink at `link` with canonical `target` can neither hide a
+/// manifest nor alias a Rust source from the complete including-targets
+/// listing.
 ///
 /// The walk never follows symlinks, so a listed path has no symlink below
 /// the root and its canonical spelling is the canonical root joined with its
@@ -608,9 +614,21 @@ fn symlink_identity_spelling(path: &Path) -> String {
 /// manifest or Rust file lies at or below it, every path through the link
 /// names a file that is neither, so the link adds no manifest owner and no
 /// spelling of a Rust file. ripgrep's `HomebrewFormula -> pkg/brew` is such a
-/// link. A file target, a target outside the root, or one holding a manifest
-/// or Rust file keeps the inventory open.
+/// link.
+///
+/// A file link's own name decides what Cargo reads through it
+/// (`sub/Cargo.toml -> ../tmpl/sub.toml` is a package manifest,
+/// `src/extra.rs -> ../notes/extra.txt` a Rust source), and neither name is
+/// listed (#17720 review). So a file link is inert only when both its own
+/// name and its target's name are neither a manifest nor a Rust source: the
+/// path through the link then names exactly what a plain file of that name
+/// would, a file the listing never holds. rust-url's
+/// `url/LICENSE-MIT -> ../LICENSE-MIT` is such a link. A target outside the
+/// root, one inside `.git`, one that is neither a directory nor a regular
+/// file, or a directory holding a manifest or Rust file keeps the inventory
+/// open.
 fn symlink_is_inert_for_rust_targets(
+    link: &Path,
     target: &Path,
     listing: &WorkspaceListing,
     lexical_root: &Path,
@@ -622,8 +640,16 @@ fn symlink_is_inert_for_rust_targets(
     if relative
         .components()
         .any(|component| component.as_os_str() == ".git")
-        || !std::fs::metadata(target).is_ok_and(|metadata| metadata.is_dir())
     {
+        return false;
+    }
+    let Ok(metadata) = std::fs::metadata(target) else {
+        return false;
+    };
+    if metadata.is_file() {
+        return !names_manifest_or_rust_source(link) && !names_manifest_or_rust_source(target);
+    }
+    if !metadata.is_dir() {
         return false;
     }
     let reaches = |listed: &PathBuf| {
@@ -632,6 +658,19 @@ fn symlink_is_inert_for_rust_targets(
             .is_ok_and(|listed| canonical_root.join(listed).starts_with(target))
     };
     !listing.manifest_dirs.iter().any(reaches) && !listing.rust_files.iter().any(reaches)
+}
+
+/// Whether the last component of `path` is one Cargo or rustc reads by its
+/// name: `Cargo.toml`, or a `.rs` file. Compared without ASCII case, since a
+/// case-insensitive file system opens `cargo.toml` and `LIB.RS` for them. A
+/// path with no final name answers yes, which keeps its link refused.
+fn names_manifest_or_rust_source(path: &Path) -> bool {
+    path.file_name().is_none_or(|name| {
+        name.eq_ignore_ascii_case("Cargo.toml")
+            || Path::new(name)
+                .extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("rs"))
+    })
 }
 
 /// Manifest directories in the requested Cargo workspaces when the bounded
