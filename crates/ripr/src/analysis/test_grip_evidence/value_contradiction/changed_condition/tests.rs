@@ -133,9 +133,26 @@ fn a_condition_that_reads_more_than_unchanged_parameters_refuses() -> Result<(),
             "{parameters}: {edit:?}"
         );
     }
-    // The owner binds the name again, so the condition may read another value.
-    let current =
-        "pub fn owner(n: i32) -> i32 {\n    let n = n * 2;\n    if n > 5 { 1 } else { 2 }\n}";
+    Ok(())
+}
+
+#[test]
+fn a_condition_read_at_another_value_than_the_argument_refuses() -> Result<(), String> {
+    for (body, read) in [
+        ("if n > 5 { 1 } else { 2 }", true),
+        // The name is bound again.
+        ("let n = n * 2;\n    if n > 5 { 1 } else { 2 }", false),
+        // The owner calls itself with an argument of its own.
+        ("if n > 5 { 1 } else { owner(n + 1) }", false),
+    ] {
+        assert_eq!(reads_the_call_with(body)?, read, "{body}");
+    }
+    Ok(())
+}
+
+/// Whether the agreement of `n > 5` and `n >= 5` at `owner(4)` is read.
+fn reads_the_call_with(body: &str) -> Result<bool, String> {
+    let current = format!("pub fn owner(n: i32) -> i32 {{\n    {body}\n}}");
     let source = format!("{current}\n\n#[test]\nfn holds() {{\n    owner(4);\n}}\n");
     let facts = RaRustSyntaxAdapter
         .summarize_file(std::path::Path::new("src/lib.rs"), &source)
