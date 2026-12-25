@@ -741,6 +741,28 @@ impl<'m, 'a> Run<'m, 'a> {
                 self.read.insert("range".to_string());
                 builtins::range(&bounds).map(Value::List)
             }
+            // A view is no list, so it only counts where it is walked.
+            Expr::Call(call)
+                if matches!(call.func.as_ref(), Expr::Attribute(view)
+                    if matches!(view.attr.as_str(), "items" | "keys" | "values"))
+                    && call.args.is_empty()
+                    && call.keywords.is_empty() =>
+            {
+                let Expr::Attribute(view) = call.func.as_ref() else {
+                    return None;
+                };
+                let Value::Dict(entries) = self.value(&view.value, names)? else {
+                    return None;
+                };
+                let each = entries
+                    .into_iter()
+                    .map(|(key, value)| match view.attr.as_str() {
+                        "keys" => key,
+                        "values" => value,
+                        _ => Value::Tuple(vec![key, value]),
+                    });
+                Some(Value::List(each.collect()))
+            }
             Expr::Call(call) if self.pairs(call, names) => {
                 let Expr::Name(name) = call.func.as_ref() else {
                     return None;

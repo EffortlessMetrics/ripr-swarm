@@ -6,8 +6,7 @@ use rustpython_parser::ast::Mod;
 use std::path::Path;
 
 /// The module every row's function `f` stands in.
-const MODULE: &str =
-    "LIMIT = 5\nSHARED = [1]\n\n\ndef helper(value, by=10):\n    return value * by\n\n\ndef same(value):\n    return value\n\n\ndef f():\n";
+const MODULE: &str = "LIMIT = 5\nSHARED = [1]\n\n\ndef helper(value, by=10):\n    return value * by\n\n\ndef same(value):\n    return value\n\n\ndef f():\n";
 
 /// Expressions and their `repr`, printed by Python 3.13.
 const EXPRESSIONS: &[(&str, &str)] = &[
@@ -234,6 +233,10 @@ const BODIES: &[(&str, &str)] = &[
     ),
     ("return list(enumerate([5]))", "[(0, 5)]"),
     (
+        "held = {\"a\": 1, \"b\": 2}\nreturn (sum(held.values()), sorted(held.keys()))",
+        "(3, ['a', 'b'])",
+    ),
+    (
         "return list(zip([1, 2, 3], \"ab\"))",
         "[(1, 'a'), (2, 'b')]",
     ),
@@ -293,6 +296,7 @@ const UNREAD_BODIES: &[&str] = &[
     "items = [1, 2]\nfor x in items:\n    if x == 1:\n        items.append(3)\nreturn items",
     "k = 1\nout = 0\nfor x in (y * k for y in [1, 2]):\n    k += 1\n    out += x\nreturn out",
     "return list(reversed(enumerate([1])))",
+    "return {1: 2}.items()",
     // Another name may hold the same list.
     "items = [1]\nother = items\nitems.append(2)\nreturn other",
     "items = other = [1]\nitems.append(2)\nreturn other",
