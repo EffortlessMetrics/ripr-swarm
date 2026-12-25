@@ -1,0 +1,12 @@
+# The base-side owner lookup reads the old file once per function (#17226).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/src/analysis/diff/base_owner/tests.rs::checking_one_function_does_not_number_its_siblings",
+  "crates/ripr/src/analysis/diff/base_owner/tests.rs::a_line_extent_holds_exactly_the_offsets_numbered_as_that_line",
+  "crates/ripr/src/analysis/diff/source/tests.rs::one_pass_matches_the_line_by_line_edits",
+]
+code = [
+  "crates/ripr/src/analysis/diff/base_owner.rs",
+  "crates/ripr/src/analysis/diff/source.rs",
+]
