@@ -710,11 +710,9 @@ pub fn dec(d: &[u8], i: usize) -> Result<u8, E> {{
 #[test]
 fn a_pinned_error_from_the_changed_call_is_not_a_gap() -> Result<(), String> {
     let pin = "assert_eq!(dec(b\"12zz\", 1), Err(E::Bad { c: 'z', index: 2 }));";
-    for second in ["", "val(d[2 * i + 1], 2 * i + 1)?;"] {
-        let withheld = passed_index("", second, pin)?;
-        assert_eq!(withheld.class, ExposureClass::StaticUnknown, "{second}");
-        assert_eq!(limit(&withheld), Some("rust_pinned_shape_unresolved"));
-    }
+    let withheld = passed_index("", "", pin)?;
+    assert_eq!(withheld.class, ExposureClass::StaticUnknown);
+    assert_eq!(limit(&withheld), Some("rust_pinned_shape_unresolved"));
     // The same call inside the tail.
     let tail = owner_with_test(
         "#[derive(Debug, PartialEq)]
@@ -747,6 +745,16 @@ pub fn dec(d: &[u8], i: usize) -> Result<u8, E> {
         ),
         // Another function's `?` can return the pinned error.
         ("odd(d)?;", "", pin),
+        // So can an earlier or a later call of the same function.
+        ("val(d[0], 2)?;", "", pin),
+        ("", "val(d[2 * i + 1], 2 * i + 1)?;", pin),
+        // And an earlier call that returns its error without `?`.
+        (
+            "if let Err(error) = val(d[0], 2) { return Err(error); }",
+            "",
+            pin,
+        ),
+        ("if let Err(error) = odd(d) { return Err(error); }", "", pin),
         // Index 0 is the same before and after the change.
         (
             "",
@@ -759,6 +767,33 @@ pub fn dec(d: &[u8], i: usize) -> Result<u8, E> {
         assert_eq!(limit(&kept), None, "{guard} {body}");
     }
     Ok(())
+}
+
+/// #20971 review: the first, unchanged `parse(a)?` returns the pinned error, so
+/// the changed second call never runs and the test passes on both versions.
+#[test]
+fn a_pinned_error_the_first_of_two_calls_returns_keeps_the_gap() -> Result<(), String> {
+    let lib = owner_with_test(
+        "#[derive(Debug, PartialEq)]
+pub enum E { Bad }
+fn parse(s: &str) -> Result<i32, E> {
+    s.parse().map_err(|_| E::Bad)
+}
+pub fn sum(a: &str, b: &str) -> Result<i32, E> {
+    let x = parse(a)?;
+    let y = parse(b)?;
+    Ok(x + y)
+}",
+        "",
+        "assert_eq!(sum(\"bad\", \"1\"), Err(E::Bad));",
+    );
+    keeps_gap(
+        &lib,
+        8,
+        "    let y = parse(b.trim())?;",
+        "    let y = parse(b)?;",
+        ProbeFamily::ErrorPath,
+    )
 }
 
 #[test]
