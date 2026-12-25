@@ -42,6 +42,7 @@
 //! names the method is not detected.
 
 mod beside_owner_type;
+mod block_tail;
 mod call_term_fold;
 mod loop_range_bound;
 mod offset_core;
@@ -6584,6 +6585,54 @@ fn collect_exit_records(expression: &ast::Expr, records: &mut Vec<ast::RecordExp
     }
 }
 
+/// #20273: whether an added early `return Err(..);` may share its value
+/// with another exit of `owner`, so that an assertion naming the variant
+/// does not show the changed exit ran. `false` when the RIPR-SPEC-0197
+/// early `Err` gates read it as the owner's only source of that value
+/// (every other exit builds `Ok(..)` or a different variant of the same
+/// type, and the body has no `?`), and when the probe is no early
+/// `return Err(..)` this reader can place in the owner.
+pub(in crate::analysis) fn early_err_may_share_its_value(
+    probe: &Probe,
+    owner: &FunctionSummary,
+) -> bool {
+    // Only an added exit: a changed one (`E::A` to `E::B`) runs for the same
+    // inputs in both versions and returns its own old value there, whatever
+    // the other exits build.
+    if probe.before.is_some()
+        || !matches!(
+            probe.family,
+            ProbeFamily::ErrorPath | ProbeFamily::ReturnValue
+        )
+        || !probe
+            .expression
+            .trim()
+            .strip_prefix("return")
+            .is_some_and(|value| value.trim_start().starts_with("Err("))
+    {
+        return false;
+    }
+    // The probe's line can sit off the statement (a diff whose hunk lines
+    // name the function's first line), so the changed exit is the body's
+    // one line that spells it, else the probe's line.
+    let expression = probe.expression.trim();
+    let mut spelled = owner
+        .body
+        .lines()
+        .enumerate()
+        .filter(|(_, line)| line.trim() == expression)
+        .map(|(offset, _)| offset);
+    let changed_line = match (spelled.next(), spelled.next()) {
+        (Some(offset), None) => offset,
+        _ => match probe.location.line.checked_sub(owner.start_line) {
+            Some(offset) => offset,
+            None => return false,
+        },
+    };
+    // Which exits can build the value does not depend on the old text.
+    return_path_gate_from(&owner.body, expression, None, changed_line).is_none()
+}
+
 /// A changed whole returned closure can confirm observation only through
 /// its admitted application pin, even when the arithmetic model is unknown.
 pub(in crate::analysis) fn returned_closure_pin_required(
@@ -8246,6 +8295,7 @@ impl OwnerReturnPin {
         let expect_operands: [String; 2];
         let pointer_call;
         let path_value_call: Option<(usize, String)>;
+        let block_tail_call: Option<(usize, String)>;
         // RIPR-SPEC-0197: `assert!(owner(..) == v)` and its guard twin
         // `if owner(..) != v { return Err(..) }` read like `assert_eq!`. A
         // guard reads only its condition, never a macro inside its body,
@@ -8513,9 +8563,40 @@ impl OwnerReturnPin {
             } else {
                 None
             };
-            let operands = match (&pointer_call, &path_value_call) {
-                (Some((0, call)), _) | (_, Some((0, call))) => [call.as_str(), operands[1]],
-                (Some((1, call)), _) | (_, Some((1, call))) => [operands[0], call.as_str()],
+            // #20287: a plain block (or parenthesized) operand whose tail is
+            // the owner call reads as that call, bounded as the pointer
+            // reading above is and compared with a literal.
+            block_tail_call = (pointer_call.is_none()
+                && path_value_call.is_none()
+                && !self.awaited
+                && self.returns_scalar
+                && matches!(self.call, PinCall::Bare)
+                && matches!(self.path, ReturnPathGate::Any)
+                && (test.start_line..=test.end_line).contains(&assertion.line))
+            .then(|| {
+                [(0, 1), (1, 0)].into_iter().find_map(|(at, other)| {
+                    let call = block_tail::block_tail_reading(operands[at])?;
+                    helper_arguments::expected_literal(operands[other], index)?;
+                    self.awaited_call_shape(poll_context, &call, &self.name)?;
+                    self.pointer_mask_gate.admits(&call).then_some(())?;
+                    if self
+                        .pointer_return_change
+                        .as_ref()
+                        .is_some_and(|change| change.refuses_call(&call))
+                    {
+                        return None;
+                    }
+                    Some((at, call))
+                })
+            })
+            .flatten();
+            let operands = match (&pointer_call, &path_value_call, &block_tail_call) {
+                (Some((0, call)), _, _) | (_, Some((0, call)), _) | (_, _, Some((0, call))) => {
+                    [call.as_str(), operands[1]]
+                }
+                (Some((1, call)), _, _) | (_, Some((1, call)), _) | (_, _, Some((1, call))) => {
+                    [operands[0], call.as_str()]
+                }
                 _ => operands,
             };
             // trap-shine-debug-exact-control: the std rendering of a

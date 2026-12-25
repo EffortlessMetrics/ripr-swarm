@@ -2534,7 +2534,13 @@ mutant calibrates the rule; ripr reports only the static shape.
     parse-everything-or-refuse: a collection form the adapter cannot
     evaluate (a computed `collect_ignore`, a collection hook, a character
     class, an unparsable or unreadable file, `-o`, `-c` or `--rootdir` in
-    `addopts`) withholds credit for its scope. The detailed report directs the
+    `addopts`) withholds credit for its scope. One hook is read: a plain
+    undecorated `def pytest_collect_file(...)` whose body names no other
+    collection switch is inert (#20293), because pytest calls every
+    implementation of that hook and keeps every collector returned, so it can
+    add items for another file type and cannot stop a test module from being
+    collected. A decorated one (a hook wrapper may replace the combined
+    result), an assigned one or one held by a class still withholds credit. The detailed report directs the
     reader to check collection with `python -m pytest --collect-only -q`.
     With no `python_files` option, the module's own name decides (#20122):
     pytest selects `test_*.py` and `*_test.py`, and unittest also selects a
@@ -2589,6 +2595,34 @@ mutant calibrates the rule; ripr reports only the static shape.
     its `__test__` binding is unseen. A space-separated value of a known
     value-taking option (`--junitxml`, `--html`, `--log-file`,
     `--basetemp`, ...) is not treated as a positional path.
+    A skip raised by setup code controls the test the same way (#17964): a
+    fixture the test requests by parameter or `usefixtures`, an autouse
+    fixture of its module, its class or a chain `conftest.py`, a
+    `setup_module` / `setup_function` hook, a `setup_method` / `setUp` /
+    `setUpClass` / `setup_class` hook of the test's own class, and a chain
+    conftest's `pytest_runtest_setup` hook, when a top-level statement of
+    that body, before any `yield`, calls `pytest.skip(...)`,
+    `self.skipTest(...)` or `pytest.importorskip(...)` of a module that is
+    not always present. The finding is `static_unknown` with
+    `test_activation_unresolved`. A skip under an `if`, in a `try` or in a helper
+    the setup code calls, a hook inherited from a base class, and a fixture
+    the test does not run under control nothing. A test inherited from a mixin
+    in another module is read under the module that collects it: the setup
+    code of the module that writes the body does not run for it.
+    A fixture name means the definition pytest runs: the nearest of the
+    test's class, its module and each `conftest.py` upwards. A skipping
+    fixture that a nearer one replaces controls nothing, unless its
+    replacement requests its own name (`def gate(gate):`), directly or
+    through another fixture. A direct parametrize value replaces the fixture
+    of its name; an `indirect` one still runs it. A setup hook that a later
+    `def` of the same name replaces does not run. A definition replaces the outer ones only when nothing later in
+    its scope rebinds its name, no second decorator wraps it and its body
+    does not call `getfixturevalue`. A name that a nearer class or module may
+    bind in a way this read does not follow (an import, an `if`, an
+    assignment, a base class) replaces nothing, so the outer skip still
+    counts. `setup_module` in a conftest, `pytest_runtest_setup` in a test
+    module and `pytestmark` in a conftest have no effect in pytest and
+    control nothing.
 
     A decorator can use a runner alias imported earlier in the chosen arm of
     a literal boolean `if`, or in a `try` whose handlers consist solely of a
@@ -3275,6 +3309,22 @@ mutant calibrates the rule; ripr reports only the static shape.
     blocks nothing, so a module that writes only its own instance
     attributes and never imports the class keeps the card. The finding
     stays `weakly_exposed`; only the repair placement is withheld.
+
+35. **A literal environment fallback depends on a known key state** (#13723).
+    For a single changed string default returned by `os.environ.get`, a test
+    that supplies the same key with the built-in `monkeypatch.setenv` may
+    pass the same exact return assertion before and after the edit. The
+    finding is `weakly_exposed` and names the absent key as the missing
+    input. A test that explicitly removes the key with
+    `monkeypatch.delenv(key, raising=False)` earns `exposed` when its exact
+    assertion distinguishes the two returns. The read accepts a direct
+    lookup or one unformatted lookup surrounded by constant f-string text.
+    It requires a single related test, a literal key and values, an
+    unshadowed fixture, and a direct zero-argument call to an owner that
+    does nothing besides return the value. Other keys, ambient environment
+    values, configured plugins, uncertain fixture registrations, rebound
+    owner names and non-discriminating absent-key pins keep
+    the imported-name limitation.
 
 ### Verdict ladder
 
