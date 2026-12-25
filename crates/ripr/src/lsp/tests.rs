@@ -30343,8 +30343,8 @@ fn framed_push_client_marker_follows_the_clean_tree_across_open_documents() -> R
             if items != Some(1) || last["diagnostics"][0]["data"]["kind"] != "empty_scope" {
                 return Err(format!("{uri} must carry exactly one marker: {last}"));
             }
-            if last["diagnostics"][0]["severity"] != serde_json::json!(3) {
-                return Err(format!("the marker must be Information: {last}"));
+            if last["diagnostics"][0]["severity"] != serde_json::json!(4) {
+                return Err(format!("the marker must be a Hint: {last}"));
             }
         }
 
