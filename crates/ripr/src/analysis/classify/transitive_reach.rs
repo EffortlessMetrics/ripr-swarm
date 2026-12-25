@@ -159,7 +159,11 @@ pub(in crate::analysis) struct TransitiveReachIndex<'a> {
     /// within a run, but every seam of one owner asked again: on a repo-wide
     /// walk the repeated reverse walk was the largest single cost.
     reaching: Mutex<HashMap<String, ReachingSlot<'a>>>,
+    /// [`OwnerDispatch`] by owner name.
+    dispatch: Mutex<HashMap<String, DispatchSlot>>,
 }
+
+type DispatchSlot = Arc<OnceLock<Arc<OwnerDispatch>>>;
 
 /// One owner name's memoized reverse walk: filled once, shared by every seam
 /// of that owner.
@@ -1554,13 +1558,9 @@ impl OwnerCallers<'_> {
     }
 }
 
-/// The reverse name walk from one owner, for asking whether a test may run
-/// it ([`TransitiveReachIndex::owner_reach`]).
-pub(in crate::analysis) struct OwnerReach<'g, 'a> {
-    index: &'a RustIndex,
-    graph: &'g ReachGraph<'a>,
-    owner_name: String,
-    reaching: Arc<HashSet<&'a str>>,
+/// What an owner's name walk says about paths that leave no call fact, the
+/// same for every probe of one owner.
+struct OwnerDispatch {
     /// The owner is, or is reached from, a trait method the language calls
     /// without naming it, so any test may run it.
     implicit_dispatch: bool,
@@ -1581,6 +1581,16 @@ pub(in crate::analysis) struct OwnerReach<'g, 'a> {
     /// or a chain past `MAX_TRANSITIVE_DEPTH` reaches it. Any test may run it
     /// (#9167 review).
     path_untraced: bool,
+}
+
+/// The reverse name walk from one owner, for asking whether a test may run
+/// it ([`TransitiveReachIndex::owner_reach`]).
+pub(in crate::analysis) struct OwnerReach<'g, 'a> {
+    index: &'a RustIndex,
+    graph: &'g ReachGraph<'a>,
+    owner_name: String,
+    reaching: Arc<HashSet<&'a str>>,
+    dispatch: Arc<OwnerDispatch>,
     /// Every name with a name path to the owner at any depth, built on the
     /// first assertion that asks (#11552).
     unbounded_reaching: OnceLock<HashSet<&'a str>>,
@@ -1685,7 +1695,7 @@ impl OwnerReach<'_, '_> {
         assertion: &OracleFact,
         assertion_text: &str,
     ) -> bool {
-        if self.implicit_dispatch {
+        if self.dispatch.implicit_dispatch {
             return false;
         }
         let closure = self
@@ -1764,7 +1774,7 @@ impl OwnerReach<'_, '_> {
         assertion: &OracleFact,
         assertion_text: &str,
     ) -> bool {
-        if self.implicit_dispatch || self.path_untraced {
+        if self.dispatch.implicit_dispatch || self.dispatch.path_untraced {
             return false;
         }
         let closure = self
@@ -1911,7 +1921,10 @@ impl OwnerReach<'_, '_> {
             return false;
         };
         let name = name.as_str();
-        if self.implicit_dispatch || name == self.owner_name || self.reaching.contains(name) {
+        if self.dispatch.implicit_dispatch
+            || name == self.owner_name
+            || self.reaching.contains(name)
+        {
             return false;
         }
         let Some([candidate]) = self.graph.by_name.get(name).map(Vec::as_slice) else {
@@ -2091,10 +2104,10 @@ impl OwnerReach<'_, '_> {
     /// trait method leads to the owner rule it out. Macro bodies are the
     /// caller's concern.
     pub(in crate::analysis) fn test_may_reach(&self, test: &TestFact) -> bool {
-        if self.path_untraced {
+        if self.dispatch.path_untraced {
             return true;
         }
-        if self.implicit_dispatch && self.fmt_dispatch_may_run(test) {
+        if self.dispatch.implicit_dispatch && self.fmt_dispatch_may_run(test) {
             return true;
         }
         let owner_name = self.owner_name.as_str();
@@ -2109,7 +2122,7 @@ impl OwnerReach<'_, '_> {
             );
             reach_kind::reach_kind_counts_for_may_reach(
                 kind,
-                self.trait_dispatch_reachable,
+                self.dispatch.trait_dispatch_reachable,
                 self.graph.is_test_name(name),
             )
         })
@@ -2123,7 +2136,7 @@ impl OwnerReach<'_, '_> {
     /// format!("{}", 123u64))` does none of these. Any other implicit-dispatch
     /// method keeps the blanket reading.
     fn fmt_dispatch_may_run(&self, test: &TestFact) -> bool {
-        let Some(types) = &self.fmt_dispatch_types else {
+        let Some(types) = &self.dispatch.fmt_dispatch_types else {
             return true;
         };
         let body = test.body.as_str();
@@ -2184,11 +2197,11 @@ impl OwnerReach<'_, '_> {
     /// bare-name graph cannot tell it from an unrelated `u64::add` call, so
     /// that shape reads below a grip (a known limit, the fail-closed side).
     pub(in crate::analysis) fn name_walk_is_blind(&self, owner: &FunctionSummary) -> bool {
-        self.path_untraced || self.owner_dispatches_implicitly(owner)
+        self.dispatch.path_untraced || self.owner_dispatches_implicitly(owner)
     }
 
     fn owner_dispatches_implicitly(&self, owner: &FunctionSummary) -> bool {
-        if !self.implicit_dispatch {
+        if !self.dispatch.implicit_dispatch {
             // The per-name flag is a superset of the keyed reading.
             return false;
         }
@@ -2337,8 +2350,8 @@ impl OwnerReach<'_, '_> {
     /// Supplemental negative evidence for a changed field assignment. Keep
     /// the established opaque/deep and implicit dispatch allowances (#9225).
     pub(in crate::analysis) fn only_other_tests_use_owner(&self, test: &TestFact) -> bool {
-        !self.path_untraced
-            && !self.implicit_dispatch
+        !self.dispatch.path_untraced
+            && !self.dispatch.implicit_dispatch
             && test.generated.is_none()
             && self
                 .graph
@@ -2467,6 +2480,7 @@ impl<'a> TransitiveReachIndex<'a> {
             effect_methods: super::effect_carrier::EffectMethods::new(index),
             witnesses: WitnessMemo::default(),
             reaching: Mutex::new(HashMap::new()),
+            dispatch: Mutex::new(HashMap::new()),
         }
     }
 
@@ -3064,10 +3078,15 @@ impl<'a> TransitiveReachIndex<'a> {
         }))
     }
 
-    /// Drop the memoized reverse walks. They are recomputable, so a windowed
-    /// pass releases them at its window boundary with its other owner detail.
+    /// Drop the memoized reverse walks and what was read from them. They are
+    /// recomputable, so a windowed pass releases them at its window boundary
+    /// with its other owner detail.
     pub(in crate::analysis) fn clear_reaching_memo(&self) {
         self.reaching
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        self.dispatch
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clear();
@@ -3086,8 +3105,38 @@ impl<'a> TransitiveReachIndex<'a> {
     /// The names that may lead to `owner_name`, computed once so every
     /// same-file test of one probe reuses the reverse walk (#6297).
     pub(in crate::analysis) fn owner_reach(&self, owner_name: &str) -> OwnerReach<'_, 'a> {
-        let graph = self.graph();
         let reaching = self.names_reaching(owner_name);
+        OwnerReach {
+            index: self.index,
+            graph: self.graph(),
+            owner_name: owner_name.to_string(),
+            dispatch: self.owner_dispatch(owner_name, &reaching),
+            reaching,
+            unbounded_reaching: OnceLock::new(),
+        }
+    }
+
+    /// The memoized [`OwnerDispatch`] of `owner_name`. It reads only the
+    /// immutable index and graph, and for an owner a `fmt` impl reaches it
+    /// reads every indexed source, so the probes of one changed function
+    /// share it.
+    fn owner_dispatch(&self, owner_name: &str, reaching: &HashSet<&'a str>) -> Arc<OwnerDispatch> {
+        let slot = Arc::clone(
+            self.dispatch
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .entry(owner_name.to_string())
+                .or_default(),
+        );
+        Arc::clone(slot.get_or_init(|| Arc::new(self.compute_owner_dispatch(owner_name, reaching))))
+    }
+
+    fn compute_owner_dispatch(
+        &self,
+        owner_name: &str,
+        reaching: &HashSet<&'a str>,
+    ) -> OwnerDispatch {
+        let graph = self.graph();
         // A trait method the language calls without naming it (`format!`
         // calls `fmt`, `==` calls `eq`, `+` calls `add`, `for` calls `next`)
         // leaves no call fact, so an owner that is one, or is reached from
@@ -3110,7 +3159,7 @@ impl<'a> TransitiveReachIndex<'a> {
                 })
             });
         let fmt_dispatch_types = implicit_dispatch
-            .then(|| fmt_only_dispatch_types(graph, owner_name, &reaching))
+            .then(|| fmt_only_dispatch_types(graph, owner_name, reaching))
             .flatten()
             .map(|types| {
                 let sources: Vec<&str> = self
@@ -3138,11 +3187,7 @@ impl<'a> TransitiveReachIndex<'a> {
         let path_untraced = graph.macro_may_mention(owner_name)
             || reaching.iter().any(|name| graph.macro_may_mention(name))
             || graph.walk_past_bound(owner_name, |_| Some(())).is_some();
-        OwnerReach {
-            index: self.index,
-            graph,
-            owner_name: owner_name.to_string(),
-            reaching,
+        OwnerDispatch {
             implicit_dispatch,
             fmt_dispatch_types,
             trait_dispatch_reachable,
@@ -3150,7 +3195,6 @@ impl<'a> TransitiveReachIndex<'a> {
             // (`outer -> mac!(helper) -> helper -> owner`), hides a hop from
             // the name walk.
             path_untraced,
-            unbounded_reaching: OnceLock::new(),
         }
     }
 
