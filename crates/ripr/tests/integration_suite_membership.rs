@@ -42,7 +42,10 @@ const STANDALONE: &[(&str, &str)] = &[
         "its modules name items from the program root",
     ),
     ("framework_oracle_limit", "runs its own test program again"),
-    ("lsp_lifecycle", "its modules name items from the program root"),
+    (
+        "lsp_lifecycle",
+        "its modules name items from the program root",
+    ),
     (
         "lsp_seam_degradation_spawn",
         "runs its own test program again",
@@ -80,6 +83,12 @@ const STANDALONE: &[(&str, &str)] = &[
         "its inventory lists this program's own tests",
     ),
 ];
+
+/// The one attribute a suite root carries. Every member mounts the shared
+/// helper files itself, so that it also builds as its own program, and a
+/// suite therefore loads those files once per member.
+const SUITE_LINT_LINE: &str =
+    "#![allow(clippy::duplicate_mod, reason = \"each member mounts shared helpers\")]";
 
 const BEGIN: &str = "# BEGIN suite members";
 const END: &str = "# END suite members";
@@ -144,7 +153,7 @@ fn suite_modules(suite: &str, source: &str) -> Result<Vec<String>, String> {
     let mut modules = Vec::new();
     let mut pending: Option<String> = None;
     for line in source.lines() {
-        if line.is_empty() || line.starts_with("//!") {
+        if line.is_empty() || line.starts_with("//!") || line == SUITE_LINT_LINE {
             continue;
         }
         if let Some(file) = line
@@ -152,14 +161,18 @@ fn suite_modules(suite: &str, source: &str) -> Result<Vec<String>, String> {
             .and_then(|rest| rest.strip_suffix(".rs\"]"))
         {
             if pending.replace(file.to_string()).is_some() {
-                return Err(format!("{suite}: two `#[path]` lines in a row before {file}"));
+                return Err(format!(
+                    "{suite}: two `#[path]` lines in a row before {file}"
+                ));
             }
             continue;
         }
         let module = line
             .strip_prefix("mod ")
             .and_then(|rest| rest.strip_suffix(';'))
-            .ok_or_else(|| format!("{suite}: only `#[path]` and `mod` lines belong here: {line}"))?;
+            .ok_or_else(|| {
+                format!("{suite}: only `#[path]` and `mod` lines belong here: {line}")
+            })?;
         if pending.take().as_deref() != Some(module) {
             return Err(format!(
                 "{suite}: `mod {module};` needs `#[path = \"{module}.rs\"]` on the line above"
@@ -168,7 +181,9 @@ fn suite_modules(suite: &str, source: &str) -> Result<Vec<String>, String> {
         modules.push(module.to_string());
     }
     if let Some(file) = pending {
-        return Err(format!("{suite}: `#[path = \"{file}.rs\"]` has no `mod` line"));
+        return Err(format!(
+            "{suite}: `#[path = \"{file}.rs\"]` has no `mod` line"
+        ));
     }
     Ok(modules)
 }
@@ -221,7 +236,9 @@ fn problems(
             ));
         }
         if !files.contains(member) {
-            found.push(format!("Cargo.toml lists tests/{member}.rs, which does not exist"));
+            found.push(format!(
+                "Cargo.toml lists tests/{member}.rs, which does not exist"
+            ));
         }
     }
     for (standalone, reason) in STANDALONE {
@@ -245,9 +262,12 @@ fn suite_roots_and_manifest_member_list_agree() -> Result<(), String> {
     let tests = package.join("tests");
     let mut suites = BTreeMap::new();
     let mut files = BTreeSet::new();
-    let entries = fs::read_dir(&tests).map_err(|error| format!("list {}: {error}", tests.display()))?;
+    let entries =
+        fs::read_dir(&tests).map_err(|error| format!("list {}: {error}", tests.display()))?;
     for entry in entries {
-        let path = entry.map_err(|error| format!("list tests: {error}"))?.path();
+        let path = entry
+            .map_err(|error| format!("list tests: {error}"))?
+            .path();
         let Some(stem) = path
             .file_name()
             .and_then(|name| name.to_str())
@@ -296,7 +316,11 @@ fn an_agreeing_layout_has_no_problems() {
     let members = names(&["alpha", "beta"]);
     let files: BTreeSet<String> = members.iter().cloned().collect();
     assert_eq!(
-        problems(&members, &one_suite("suite_a_b", &["alpha", "beta"]), &files),
+        problems(
+            &members,
+            &one_suite("suite_a_b", &["alpha", "beta"]),
+            &files
+        ),
         Vec::<String>::new()
     );
 }
@@ -362,7 +386,11 @@ fn a_member_without_a_file_and_a_standalone_member_are_refused() {
 fn an_unsorted_or_repeated_list_is_refused() {
     let members = names(&["beta", "alpha", "alpha"]);
     let files: BTreeSet<String> = members.iter().cloned().collect();
-    let found = problems(&members, &one_suite("suite_a_b", &["alpha", "beta"]), &files);
+    let found = problems(
+        &members,
+        &one_suite("suite_a_b", &["alpha", "beta"]),
+        &files,
+    );
     assert_eq!(
         found,
         vec![
@@ -406,7 +434,10 @@ fn the_manifest_reader_refuses_another_line_shape_and_a_missing_block() {
 #[test]
 fn the_suite_reader_refuses_a_mount_that_names_another_file_and_other_items() {
     assert_eq!(
-        suite_modules("suite_a_b", "//! Doc.\n\n#[path = \"alpha.rs\"]\nmod alpha;\n"),
+        suite_modules(
+            "suite_a_b",
+            "//! Doc.\n\n#[path = \"alpha.rs\"]\nmod alpha;\n"
+        ),
         Ok(names(&["alpha"]))
     );
     assert_eq!(
@@ -420,6 +451,20 @@ fn the_suite_reader_refuses_a_mount_that_names_another_file_and_other_items() {
     assert_eq!(
         suite_modules("suite_a_b", "#[test]\nfn stray() {}\n"),
         Err("suite_a_b: only `#[path]` and `mod` lines belong here: #[test]".to_string())
+    );
+    assert_eq!(
+        suite_modules(
+            "suite_a_b",
+            &format!("{SUITE_LINT_LINE}\n\n#[path = \"alpha.rs\"]\nmod alpha;\n")
+        ),
+        Ok(names(&["alpha"]))
+    );
+    assert_eq!(
+        suite_modules("suite_a_b", "#![allow(dead_code, reason = \"wider\")]\n"),
+        Err(
+            "suite_a_b: only `#[path]` and `mod` lines belong here: #![allow(dead_code, reason = \"wider\")]"
+                .to_string()
+        )
     );
     assert_eq!(
         suite_modules("suite_a_b", "#[path = \"alpha.rs\"]\n"),

@@ -6,6 +6,8 @@
 //! `docs/TESTING.md` ("Integration test suites") says how to add a file
 //! and which files stay their own program.
 
+#![allow(clippy::duplicate_mod, reason = "each member mounts shared helpers")]
+
 #[path = "gap_decision_ledger_json_schema.rs"]
 mod gap_decision_ledger_json_schema;
 #[path = "gap_ledger_summary_buckets.rs"]

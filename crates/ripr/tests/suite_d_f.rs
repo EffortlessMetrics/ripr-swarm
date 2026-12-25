@@ -6,6 +6,8 @@
 //! `docs/TESTING.md` ("Integration test suites") says how to add a file
 //! and which files stay their own program.
 
+#![allow(clippy::duplicate_mod, reason = "each member mounts shared helpers")]
+
 #[path = "dead_context_assertion_admission.rs"]
 mod dead_context_assertion_admission;
 #[path = "debug_assertion_limit.rs"]

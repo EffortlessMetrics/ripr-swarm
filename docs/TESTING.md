@@ -82,9 +82,9 @@ never treated as a skip or a reason to lower exposure assertions.
 Most files directly under `crates/ripr/tests/` are not their own test program.
 Eleven suite programs, `crates/ripr/tests/suite_*.rs`, mount them as modules
 (#12914). One program per file cost about 250 MB of disk and one link each;
-647 files built that way took 46 minutes and would fill about 165 GB, and the
-eleven suites that hold the same tests build in 44 seconds and take 3.3 GB
-(4 CPUs, product library already built).
+built that way, 647 files took 9.5 minutes and about 165 GB, and the eleven
+suites that hold the same tests build in 44 seconds and take 3.3 GB (4 CPUs,
+product library already built).
 
 A file's name selects its suite:
 

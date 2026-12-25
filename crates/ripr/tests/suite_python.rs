@@ -6,6 +6,8 @@
 //! `docs/TESTING.md` ("Integration test suites") says how to add a file
 //! and which files stay their own program.
 
+#![allow(clippy::duplicate_mod, reason = "each member mounts shared helpers")]
+
 #[path = "python_argument_raise_first.rs"]
 mod python_argument_raise_first;
 #[path = "python_bom_source.rs"]

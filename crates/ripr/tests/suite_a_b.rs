@@ -6,6 +6,8 @@
 //! `docs/TESTING.md` ("Integration test suites") says how to add a file
 //! and which files stay their own program.
 
+#![allow(clippy::duplicate_mod, reason = "each member mounts shared helpers")]
+
 #[path = "actix_async_test_attribute.rs"]
 mod actix_async_test_attribute;
 #[path = "agent_command_journey.rs"]

@@ -6,6 +6,8 @@
 //! `docs/TESTING.md` ("Integration test suites") says how to add a file
 //! and which files stay their own program.
 
+#![allow(clippy::duplicate_mod, reason = "each member mounts shared helpers")]
+
 #[path = "macro_argument_item_shadow.rs"]
 mod macro_argument_item_shadow;
 #[path = "macro_emitted_owner_name.rs"]

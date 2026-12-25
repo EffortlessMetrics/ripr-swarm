@@ -6,6 +6,8 @@
 //! `docs/TESTING.md` ("Integration test suites") says how to add a file
 //! and which files stay their own program.
 
+#![allow(clippy::duplicate_mod, reason = "each member mounts shared helpers")]
+
 #[path = "javascript_commonjs_untaken_branch.rs"]
 mod javascript_commonjs_untaken_branch;
 #[path = "javascript_loose_literal_type_change.rs"]

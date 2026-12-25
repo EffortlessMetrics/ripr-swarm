@@ -6,6 +6,8 @@
 //! `docs/TESTING.md` ("Integration test suites") says how to add a file
 //! and which files stay their own program.
 
+#![allow(clippy::duplicate_mod, reason = "each member mounts shared helpers")]
+
 #[path = "name_only_related_test_miss.rs"]
 mod name_only_related_test_miss;
 #[path = "native_host_compiled_out_items.rs"]
