@@ -5172,6 +5172,7 @@ mod tests {
             fs::read(expected.join("CHANGELOG.md")).map_err(|error| error.to_string())?,
             before[5]
         );
+        assert_eq!(bless_log_listing(&expected)?, before[6], "no entry written");
         fs::remove_dir(expected.join("github.txt")).map_err(|error| error.to_string())?;
         // Both target and source missing still fails during planning, not copying.
         fs::remove_file(run.actual_dir.join("human.txt")).map_err(|error| error.to_string())?;
@@ -5187,6 +5188,7 @@ mod tests {
             fs::read(expected.join("CHANGELOG.md")).map_err(|error| error.to_string())?,
             before[5]
         );
+        assert_eq!(bless_log_listing(&expected)?, before[6], "no entry written");
         fs::remove_dir_all(dir).map_err(|error| error.to_string())
     }
 
