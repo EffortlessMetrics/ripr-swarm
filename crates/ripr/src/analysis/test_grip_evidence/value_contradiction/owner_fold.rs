@@ -27,7 +27,6 @@ use super::{
     FoldHelpers, Value, bool_payload_operand_range, fold_expression,
     fold_function_value_with_helpers, strip_parens,
 };
-use crate::analysis::syntax::parse_clean_source_file;
 use crate::analysis::syntax::parse_clean_source_file_memoized;
 use ra_ap_syntax::{
     AstNode, SyntaxKind, TextRange,
@@ -531,7 +530,7 @@ struct TupleComponent {
 /// arithmetic could fold an overflowing version equal to one that does not
 /// overflow (#16400).
 fn tuple_tail_components(text: &str) -> Option<Vec<TupleComponent>> {
-    let parse = parse_clean_source_file(text)?;
+    let parse = parse_clean_source_file_memoized(text)?;
     let function = parse
         .tree()
         .syntax()

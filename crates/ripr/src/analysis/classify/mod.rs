@@ -100,7 +100,7 @@ mod variant_field_pattern;
 
 pub(in crate::analysis) use absorbing_tail::absorbing_tail_sink;
 #[cfg(feature = "lang-python")]
-pub(in crate::analysis) use activation::sort_value_facts;
+pub(in crate::analysis) use activation::{are_one_literal, sort_value_facts};
 pub(in crate::analysis) use activation::{
     LocalBoundary, TestValueFacts, UnselectedArm, activation_and_boundary_input,
     assigned_field_gap_is_placed, assigned_field_is_unread, assigned_field_of,

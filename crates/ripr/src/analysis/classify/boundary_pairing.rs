@@ -894,7 +894,9 @@ fn test_pins_a_separating_list(
         super::call_identity::boundary_owner_calls_resolve(index, owner, test, &operands, site_line)
             && whole_owner_call_operands(test, &operands, owner, true)
                 .iter()
-                .any(|arguments| call_separates_the_edit(probe, owner, test, arguments, scope))
+                .any(|arguments| {
+                    call_separates_the_edit(probe, owner, test, arguments, scope) == Some(true)
+                })
     })
 }
 
@@ -1425,11 +1427,17 @@ fn assertion_observes_boundary_owner_call(
     } else {
         owner_call_sites(&subject, owner)
     };
-    if lists
+    let separated = lists
         .iter()
-        .any(|arguments| call_separates_the_edit(probe, owner, test, arguments, scope))
-    {
+        .map(|arguments| call_separates_the_edit(probe, owner, test, arguments, scope))
+        .collect::<Vec<_>>();
+    if separated.contains(&Some(true)) {
         return true;
+    }
+    // No call passes a value at which the versions differ, so the value at the
+    // boundary that the readings below look for shows nothing.
+    if !separated.is_empty() && separated.iter().all(|answer| *answer == Some(false)) {
+        return false;
     }
     // #13037: a comparison guarded by `&& flag` pairs only with a call that
     // sits on the boundary and holds every guard. A guarded shape the rule
@@ -2518,17 +2526,18 @@ pub(super) fn is_read_as_a_whole(owner: &FunctionSummary, condition: &str) -> bo
 }
 
 /// Whether the old and the new condition of `probe` answer differently for
-/// `arguments`.
+/// `arguments`: `None` when it is not read this way or not read at all.
 fn call_separates_the_edit(
     probe: &Probe,
     owner: &FunctionSummary,
     test: &TestSummary,
     arguments: &[String],
     scope: super::argument_fold::FoldScope<'_>,
-) -> bool {
-    probe.before.as_deref().is_some_and(|before| {
-        is_read_as_a_whole(owner, &probe.expression)
-            && crate::analysis::test_grip_evidence::condition_edit_separates_at(
+) -> Option<bool> {
+    let before = probe.before.as_deref()?;
+    is_read_as_a_whole(owner, &probe.expression)
+        .then(|| {
+            crate::analysis::test_grip_evidence::condition_edit_separates_at(
                 owner,
                 (before.trim(), probe.expression.trim()),
                 test,
@@ -2536,7 +2545,8 @@ fn call_separates_the_edit(
                 scope.index,
                 &|name| scope.owner_constant(owner, name),
             )
-    })
+        })
+        .flatten()
 }
 
 fn argument_list_activates_boundary(
@@ -2546,8 +2556,8 @@ fn argument_list_activates_boundary(
     arguments: &[String],
     scope: super::argument_fold::FoldScope<'_>,
 ) -> bool {
-    if call_separates_the_edit(probe, owner, test, arguments, scope) {
-        return true;
+    if let Some(separated) = call_separates_the_edit(probe, owner, test, arguments, scope) {
+        return separated;
     }
     let arg_values: Vec<Vec<String>> = arguments
         .iter()
