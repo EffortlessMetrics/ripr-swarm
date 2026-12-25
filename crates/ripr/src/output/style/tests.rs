@@ -51,3 +51,33 @@ fn severity_words_in_repository_lines_are_never_painted() {
     let styled = style_human_report(report, true);
     assert_eq!(styled, report);
 }
+
+#[test]
+fn a_console_that_prints_escapes_as_text_turns_auto_styling_off() {
+    let refuses = || false;
+    assert!(!ColorChoice::Auto.enabled_on(true, false, refuses));
+    assert!(ColorChoice::Always.enabled_on(true, false, refuses));
+    assert!(ColorChoice::Auto.enabled_on(true, false, || true));
+}
+
+#[test]
+fn the_console_is_left_alone_when_no_styling_reaches_it() {
+    for (choice, stdout_is_terminal, no_color_set) in [
+        (ColorChoice::Never, true, false),
+        (ColorChoice::Auto, true, true),
+        (ColorChoice::Always, true, true),
+        (ColorChoice::Auto, false, false),
+        (ColorChoice::Always, false, false),
+    ] {
+        let asked = std::cell::Cell::new(false);
+        let styled = choice.enabled_on(stdout_is_terminal, no_color_set, || {
+            asked.set(true);
+            true
+        });
+        assert!(
+            !asked.get(),
+            "{choice:?} {stdout_is_terminal} {no_color_set}"
+        );
+        assert_eq!(styled, choice.enabled(stdout_is_terminal, no_color_set));
+    }
+}

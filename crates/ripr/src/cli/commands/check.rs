@@ -2699,7 +2699,6 @@ fn check_inner(
     // first-run legend accounting below read the unstylized render.
     let rendered_for_write;
     let rendered = if matches!(format, OutputFormat::Human | OutputFormat::HumanFull) {
-        use std::io::IsTerminal as _;
         // Precedence: the --color flag wins over RIPR_COLOR; NO_COLOR
         // suppresses styling under every choice (ADR 0029).
         let choice = color_choice.unwrap_or_else(|| {
@@ -2707,10 +2706,7 @@ fn check_inner(
                 .map(|value| crate::output::style::ColorChoice::parse(&value))
                 .unwrap_or_default()
         });
-        let enabled = choice.enabled(
-            std::io::stdout().is_terminal(),
-            std::env::var_os("NO_COLOR").is_some(),
-        );
+        let enabled = choice.enabled_for_stdout();
         rendered_for_write = crate::output::style::style_human_report(&rendered, enabled);
         rendered_for_write.as_str()
     } else {
