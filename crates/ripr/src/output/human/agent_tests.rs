@@ -3526,6 +3526,45 @@ fn mixed_no_path_note_keeps_the_test_route_and_names_the_analyzer_limit() {
     );
 }
 
+/// #20570: a finding the producer refused to report as a gap names the existing
+/// assertion to check first. Both agent `stop=` lines carry that step instead
+/// of the co-located-test route, which had an agent write a second test. The
+/// typed stop reason decides, never the wording.
+#[test]
+fn unreported_gap_agent_stops_carry_the_producers_check_first_step() {
+    let step = "ripr could not read whether the assertions in `encodes` run as the standard `assert_eq!`, so it does not report a gap. Check that one of them compares the changed value; add a test only if none does.";
+    let mut withheld = trace_limited_infection_unknown("probe:withheld", 7);
+    withheld.class = ExposureClass::StaticUnknown;
+    withheld.static_limit_kind = Some(StaticLimitKind::RustAssertionContextUnresolved);
+    withheld.recommended_next_step = Some(step.to_string());
+    withheld.stop_reasons = vec![crate::domain::StopReason::GapEvidenceUnresolved];
+    let stops = |finding: &Finding| -> Vec<String> {
+        [rendered(&output(vec![finding.clone()])), explained(finding)]
+            .iter()
+            .map(|text| {
+                text.lines()
+                    .find(|line| line.starts_with("stop="))
+                    .unwrap_or_default()
+                    .to_string()
+            })
+            .collect()
+    };
+    let expected = format!(
+        "stop={}; static advisory, not runtime proof",
+        step.trim_end_matches('.')
+    );
+    assert_eq!(stops(&withheld), vec![expected.clone(), expected]);
+
+    let mut control = withheld.clone();
+    control.stop_reasons.clear();
+    for stop in stops(&control) {
+        assert!(
+            stop.contains("the documented route is a co-located test"),
+            "{stop}"
+        );
+    }
+}
+
 /// An incomplete run still names the explain drill-in for the finding the
 /// human `Next:` and the JSON `canonical_next_action` select, so `--format
 /// agent` is not the one surface without a route on a partial run.
