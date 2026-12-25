@@ -803,6 +803,11 @@ fn prepare_agent_brief_workflow_dir(root: &Path, selection: &mut AgentBriefSelec
         return;
     };
     let dir = root.join(relative);
+    // An existing directory needs nothing created, whatever its path
+    // resolves through: the printed redirects already work.
+    if dir.is_dir() {
+        return;
+    }
     let created = crate::atomic_file::ensure_path_within_root(
         root,
         &dir,

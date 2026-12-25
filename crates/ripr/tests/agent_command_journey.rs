@@ -864,6 +864,81 @@ fn brief_warns_when_it_cannot_create_the_workflow_directory() -> Result<(), Stri
     result
 }
 
+/// A `target` that links outside the analyzed root: the brief creates
+/// nothing through the link and says so, and stays quiet once the directory
+/// exists there.
+#[cfg(unix)]
+#[test]
+fn brief_creates_no_workflow_directory_through_a_link_out_of_the_root() -> Result<(), String> {
+    let base = unique_temp_workspace("brief-linked-target");
+    let result = (|| -> Result<(), String> {
+        let root = base.join("repo");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&root).map_err(|error| format!("create root: {error}"))?;
+        std::fs::create_dir_all(&outside).map_err(|error| format!("create outside: {error}"))?;
+        init_producer_fixture_repo(&root)?;
+        std::os::unix::fs::symlink(&outside, root.join("target"))
+            .map_err(|error| format!("link target: {error}"))?;
+        std::fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/boundary_gap/diff.patch"),
+            root.join("diff.patch"),
+        )
+        .map_err(|error| format!("copy brief diff: {error}"))?;
+        let args = [
+            "agent",
+            "brief",
+            "--root",
+            "repo",
+            "--diff",
+            "diff.patch",
+            "--json",
+        ];
+        let warned = |brief: &Value| {
+            brief["warnings"].as_array().is_some_and(|warnings| {
+                warnings
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .any(|warning| warning.starts_with("could not create target/ripr/workflow"))
+            })
+        };
+
+        let output = run_ripr(&base, &args)?;
+        assert_success(&output, "ripr agent brief with a linked target")?;
+        let brief: Value = serde_json::from_slice(&output.stdout)
+            .map_err(|error| format!("parse brief JSON: {error}"))?;
+        if brief
+            .pointer("/next/before_snapshot_command")
+            .is_none_or(Value::is_null)
+        {
+            return Err(format!("brief selected no seam: {brief}"));
+        }
+        if !warned(&brief) {
+            return Err(format!(
+                "brief did not warn about the linked target: {brief}"
+            ));
+        }
+        if outside.join("ripr/workflow").exists() {
+            return Err("the brief created the workflow directory outside the root".to_string());
+        }
+
+        std::fs::create_dir_all(outside.join("ripr/workflow"))
+            .map_err(|error| format!("create linked workflow dir: {error}"))?;
+        let output = run_ripr(&base, &args)?;
+        assert_success(
+            &output,
+            "ripr agent brief with an existing linked directory",
+        )?;
+        let brief: Value = serde_json::from_slice(&output.stdout)
+            .map_err(|error| format!("parse second brief JSON: {error}"))?;
+        if warned(&brief) {
+            return Err(format!("brief warned about an existing directory: {brief}"));
+        }
+        Ok(())
+    })();
+    cleanup(&base);
+    result
+}
+
 fn brief_artifact_command_journey(
     pointer: &str,
     artifact: &str,
