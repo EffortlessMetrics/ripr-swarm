@@ -10,6 +10,7 @@ use super::callee_patch::callee_only_patch;
 use super::caplog_text::{PythonLogEvidence, substitute_caplog_aliases};
 use super::cli_subcommand::CliSubcommand;
 use super::collection_config::{COLLECT_IGNORE, UNEVALUATED_CONFTEST};
+use super::conditional_defs::ConditionalDefinition;
 use super::effect_alignment::ChangedEffect;
 use super::fixtures::{inert_tool_fixture, literal_owner_instance_fixture};
 use super::forwarding_decorator::is_forwarding_decorator;
@@ -2536,6 +2537,25 @@ pub(super) fn caller_chain_cut_limit(
         missing: format!(
             "Static limit `python_transitive_reach_unresolved`: ripr related no test to `{}` or to any caller it followed, but its chain of callers goes further than ripr follows ({MAX_HELPER_CALLER_DEPTH} calls deep, {MAX_HELPER_CALLERS} callers); a test may reach it through a caller past that bound, so ripr does not read this edit as having no test path.",
             owner.name
+        ),
+    })
+}
+
+/// A definition a module-level `if` or `try` binds, where ripr cannot show it
+/// is the one that runs (#20409). No test evidence is graded against it.
+pub(super) fn conditional_definition_limit(owner: &PythonOwner) -> Option<PythonStaticLimit> {
+    let ConditionalDefinition::Unestablished { name } = &owner.conditional else {
+        return None;
+    };
+    let reason = format!(
+        "which definition of `{name}` runs is not established (another binding, a runtime condition or a rebind can replace it)"
+    );
+    Some(PythonStaticLimit {
+        kind: StaticLimitKind::UnsupportedSyntax,
+        evidence: format!("static_limit unsupported_syntax: {reason}"),
+        missing: format!(
+            "Static limit `unsupported_syntax`: the changed line is in `{}`, and {reason}, so ripr does not grade a test against this edit.",
+            owner.qualified_name
         ),
     })
 }

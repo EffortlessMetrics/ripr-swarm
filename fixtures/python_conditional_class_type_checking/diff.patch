@@ -1,0 +1,9 @@
+diff --git a/deadline.py b/deadline.py
+--- a/deadline.py
++++ b/deadline.py
+@@ -13,4 +13,4 @@
+         def shift(self, delay):
+             if self._when is None:
+-                raise RuntimeError("cannot shift: not scheduled")
++                raise RuntimeError("can not shift: not scheduled")
+             return self._when + delay

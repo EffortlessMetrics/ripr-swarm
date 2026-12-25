@@ -81,7 +81,7 @@ fn rebinds_by_named_expression(source: &str, bindings: &Bindings) -> bool {
 
 /// How the file binds the flag and the typing module aliases.
 #[derive(Default)]
-struct Bindings {
+pub(super) struct Bindings {
     /// `from typing import TYPE_CHECKING` or `TYPE_CHECKING = False`.
     flag_is_typing: bool,
     /// Local names bound by `import typing` / `import typing as t`.
@@ -93,6 +93,15 @@ struct Bindings {
 }
 
 impl Bindings {
+    /// The file's reading of the flag, or `None` when it binds it in a way
+    /// this module does not read.
+    pub(super) fn of(source: &str, statements: &[Stmt]) -> Option<Self> {
+        let mut bindings = Self::default();
+        bindings.read(statements);
+        (!bindings.unreadable && !rebinds_by_named_expression(source, &bindings))
+            .then_some(bindings)
+    }
+
     fn read(&mut self, statements: &[Stmt]) {
         for statement in statements {
             self.read_statement(statement);
@@ -305,7 +314,7 @@ impl Bindings {
     }
 
     /// Whether `test` reads the typing flag and nothing else.
-    fn is_flag_test(&self, test: &Expr) -> bool {
+    pub(super) fn is_flag_test(&self, test: &Expr) -> bool {
         match test {
             Expr::Name(name) => {
                 // Any other binding of the flag already made the file

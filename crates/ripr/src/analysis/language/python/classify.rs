@@ -22,6 +22,7 @@ use super::boundary::{BoundaryActivation, python_boundary_evidence};
 use super::call_chain::call_chain_credits;
 use super::caplog_text::{PythonLogVerdict, python_log_evidence};
 use super::class_attr_pin;
+use super::conditional_defs::ConditionalDefinition;
 use super::conditional_expression;
 use super::dataclass_default::dataclass_default_credits;
 use super::discriminators::{
@@ -1480,7 +1481,9 @@ fn classify_change_for_owner_inner<'a>(
         .as_deref()
         .filter(|_| super::no_behavior::is_literal_keyword_argument_line(line_text))
         .unwrap_or(line_text);
-    let static_limit = removed_decorator_limit(no_behavior.removed_decorator, line_text, owner)
+    // Which definition runs comes before anything about its tests (#20409).
+    let static_limit = super::static_limits::conditional_definition_limit(owner)
+        .or_else(|| removed_decorator_limit(no_behavior.removed_decorator, line_text, owner))
         .or_else(|| {
             static_limit_for_focused_change(
                 limit_text,
@@ -2504,9 +2507,19 @@ fn classify_change_for_owner_inner<'a>(
         })
         && !super::oracles::unittest_list::literal_change_discriminated(old_line_text, line_text);
 
-    let (class, reach_state, observe_state, discriminate_state, mut missing) = if static_limit
-        .is_some()
-    {
+    let (class, reach_state, observe_state, discriminate_state, mut missing) = if matches!(
+        owner.conditional,
+        ConditionalDefinition::Unestablished { .. }
+    ) {
+        // Related tests reach a name, not necessarily this definition of it.
+        (
+            ExposureClass::StaticUnknown,
+            StageState::Unknown,
+            StageState::Unknown,
+            StageState::Unknown,
+            Vec::new(),
+        )
+    } else if static_limit.is_some() {
         (
             ExposureClass::StaticUnknown,
             if module_constant.unresolved_string_read {

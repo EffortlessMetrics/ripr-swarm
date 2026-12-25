@@ -1043,7 +1043,7 @@ fn unreferenced_malformed_modules_do_not_erase_exact_credit() -> Check {
             .map(|(file, source)| (Path::new(file), *source)),
         false,
     );
-    super::conditional_defs::retain_workspace_certain(&mut owners, file, &foreign);
+    super::conditional_defs::retain_workspace_certain(&mut owners, file, &foreign, false);
     assert_eq!(
         owners
             .iter()
@@ -1321,7 +1321,16 @@ fn review_9861_replaced_version_guard_or_callable_keeps_module_abstention() -> C
             &[("tests/test_settings.py", test)],
             true,
         )?;
-        assert_abstains(&finding);
+        // Neither arm is certain, so both are owners that name the
+        // ambiguity (#20409) instead of the module-level abstention.
+        assert_eq!(finding.class, ExposureClass::StaticUnknown, "{finding:?}");
+        assert!(
+            finding.evidence.iter().any(
+                |line| line.contains("which definition of `versioned` runs is not established")
+            ),
+            "{:?}",
+            finding.evidence
+        );
     }
     Ok(())
 }
@@ -1395,7 +1404,7 @@ fn foreign_conditional_bindings_are_not_certain_owners() -> Check {
             [(Path::new("app.py"), writer)].into_iter(),
             false,
         );
-        super::conditional_defs::retain_workspace_certain(&mut owners, file, &foreign);
+        super::conditional_defs::retain_workspace_certain(&mut owners, file, &foreign, false);
         assert!(owners.iter().all(|owner| !owner.version_conditional));
     }
     let mut owners = owners_of(source);
@@ -1405,7 +1414,7 @@ fn foreign_conditional_bindings_are_not_certain_owners() -> Check {
         [(Path::new("app.py"), read)].into_iter(),
         false,
     );
-    super::conditional_defs::retain_workspace_certain(&mut owners, file, &foreign);
+    super::conditional_defs::retain_workspace_certain(&mut owners, file, &foreign, false);
     assert_eq!(
         owners
             .iter()

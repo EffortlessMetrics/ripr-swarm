@@ -1425,7 +1425,9 @@ binding (including walrus replacements), and no module-source write or
 uncertainty may replace `sys.version_info`, including an annotated attribute
 target. A definition in the dead arm stays with the `<module>` abstention.
 The workspace pass also withholds conditional-derived owners when another file
-may replace the callable or `sys.version_info`. Physical continuation indentation
+may replace the callable or `sys.version_info`. Definitions
+under other module-level conditions follow the Conditional Definition
+Amendment (#20409). Physical continuation indentation
 never makes a trailing `return` safe before the asserted value read; ordinary
 multiline setup remains eligible. A generator test lends no executed-body credit.
 Formatted strings remain uncertain in this bounded admission because their
@@ -3724,3 +3726,39 @@ input. The exception repair also retains its exception type and message check.
 The diagnosis requires direct, enumerable calls. A call that enters the
 branch, an unreadable argument or unresolved indirect reach withholds it.
 Assertion strength and the suggested test location keep their existing rules.
+
+## Conditional Definition Amendment (#20409)
+
+A `def` or `class` nested in a module-level `if` or `try` (at any depth of
+those two) is its own owner, as are the methods and nested functions it holds,
+instead of falling to the `<module>` owner. Such a definition is graded like a
+top-level one only while which definition runs is established:
+
+- its name has exactly one module-scope binding, counted over the module
+  without the arms a decided test never runs. Plain, augmented and annotated
+  assignment, `del`, a second `def`, `class` or `import`, `for`, `with ... as`
+  and `except ... as` targets, walrus, `global`, attribute writes, star
+  imports, dynamic namespace writers and a module `__getattr__` all leave it
+  unestablished;
+- no method of the class is assigned as an attribute in the module;
+- no other workspace file may rebind the name;
+- it is not under an `if` that compares `__name__`.
+
+A test is decided when it is a literal constant, `not` of a decided test, the
+Python 2/3 version shapes above, or `typing.TYPE_CHECKING`, read by the same
+closed recognizer as the type-checking-only blocks, so the `else` arm is the
+one that runs. A definition chosen by a flag or version test is withdrawn when
+another file may write `TYPE_CHECKING` or `version_info`, or the workspace holds
+its own `typing` module. The workspace checks run in diff analysis; repo
+evidence applies only the file's own checks. Definitions in
+an arm a decided test never runs are not named; their lines keep the
+`<module>` owner. Other version comparisons, platform tests and import
+fallbacks are not decided: which interpreter runs the tests is unknown.
+
+A top-level definition that a later `if` or `try` block may replace is also
+unestablished. An unestablished owner's findings read `static_unknown` with the
+`unsupported_syntax` limit naming the definition, with reach, observation and
+discrimination unknown, and its calls relate no test to the functions it calls.
+
+`with`, `for`, `while` and `match` blocks, and conditions inside a class body,
+keep their previous owners.

@@ -43,6 +43,7 @@ fn row_align_owner(name: &str) -> PythonOwner {
         class_facts: Default::default(),
         foreign_writes: Default::default(),
         version_conditional: false,
+        conditional: Default::default(),
         cli_subcommand: None,
         nested_called_by_parent: false,
         nested_result_discarded: false,

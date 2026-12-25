@@ -793,6 +793,10 @@ struct PythonOwner {
     foreign_writes: module_value::ForeignWrites,
     /// Owner admitted through a decided interpreter-version condition.
     version_conditional: bool,
+    /// Whether a module-level `if` or `try` decides which definition this
+    /// owner's name is bound to (`conditional_defs.rs`, #20409).
+    #[serde(default)]
+    conditional: conditional_defs::ConditionalDefinition,
     /// The click group this top-level function is registered on as a
     /// subcommand, and the name a test passes to the group to reach it
     /// (`cli_subcommand.rs`, #9226). `None` unless the file proves it.
@@ -2458,7 +2462,12 @@ impl PythonAdapter {
                     .collect(),
                 );
             }
-            conditional_defs::retain_workspace_certain(&mut all_owners, &changed.path, &foreign);
+            conditional_defs::retain_workspace_certain(
+                &mut all_owners,
+                &changed.path,
+                &foreign,
+                type_checking_block::workspace_may_shadow_typing(workspace_read.sources.keys()),
+            );
             for owner in all_owners
                 .iter_mut()
                 .filter(|owner| owner.is_module_owner() && owner.file == changed.path)

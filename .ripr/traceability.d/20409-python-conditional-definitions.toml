@@ -1,0 +1,15 @@
+# Registers conditionally defined Python owners (#20409) under RIPR-SPEC-0028.
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/conditional_defs/tests.rs::a_single_binding_under_if_or_try_is_its_own_definition",
+  "crates/ripr/src/analysis/language/python/conditional_defs/tests.rs::another_binding_or_a_rebind_leaves_the_definition_unestablished",
+  "crates/ripr/src/analysis/language/python/conditional_defs/tests.rs::a_type_checking_flag_decides_only_when_it_is_typings",
+  "crates/ripr/src/analysis/language/python/conditional_defs/tests.rs::a_later_block_that_may_replace_a_top_level_definition_marks_it",
+  "crates/ripr/src/analysis/language/python/conditional_defs/tests.rs::loops_with_blocks_and_nested_scopes_are_left_alone",
+  "crates/ripr/src/analysis/language/python/conditional_defs/tests.rs::conditional_members_are_owners_and_unestablished_ones_call_nothing",
+  "crates/ripr/src/analysis/language/python/conditional_defs/tests.rs::another_file_or_a_shadowed_typing_withdraws_a_conditional_definition",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/conditional_defs.rs",
+]
