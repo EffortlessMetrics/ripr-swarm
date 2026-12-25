@@ -92,6 +92,18 @@ struct FunctionAssertions {
     /// RIPR-SPEC-0197 (#19534): the verified same-file tolerance macro calls
     /// of this test, judged apart from every other assertion.
     tolerance: Option<ToleranceFacts>,
+    /// #20164: the branch-held bare `assert!` calls of this test that no
+    /// exit can skip. `None` when there are none.
+    branch_held: Option<BranchHeld>,
+}
+
+/// The assertions [`branch_held_before_any_exit`] accepted, with the text and
+/// macro names that reading answers for.
+#[derive(Clone, Debug)]
+struct BranchHeld {
+    body: BodyFingerprint,
+    macros: BTreeSet<String>,
+    keys: BTreeSet<AssertionKey>,
 }
 
 /// The verified tolerance macro calls of one test function and the gates that
@@ -409,6 +421,26 @@ impl OwnerPinAssertions {
                 None => Some(AssertionContextRefusal::UnidentifiedTest),
             },
         }
+    }
+
+    /// #20164: whether `assertion` sits in an `if` branch or `match` arm that
+    /// no exit can skip ([`branch_held_before_any_exit`]), in a test with no
+    /// function-level refusal other than a closure's own `return` or `?`.
+    pub(crate) fn branch_runs_before_any_exit(
+        &self,
+        function: (usize, usize, &str),
+        body: &str,
+        assertion: (usize, &str),
+        ambiguous_macros: &BTreeSet<String>,
+    ) -> bool {
+        self.functions
+            .get(&(function.0, function.1, function.2.to_string()))
+            .and_then(|facts| facts.branch_held.as_ref())
+            .is_some_and(|held| {
+                held.body == BodyFingerprint::of(body)
+                    && held.macros.is_disjoint(ambiguous_macros)
+                    && held.keys.contains(&(assertion.0, assertion.1.to_string()))
+            })
     }
 
     /// RIPR-SPEC-0197 (#19534): the verified tolerance macro calls of
@@ -5187,7 +5219,9 @@ fn owner_pin_assertions_with_matches(
         };
         // An outcome-settling attribute is named first wherever it sits: it
         // is evidence of a gap, which RIPR-SPEC-0240 must not withhold.
-        let ladder = |trusted: &[&str]| -> Option<AssertionContextRefusal> {
+        let ladder_reading = |trusted: &[&str],
+                              skip_closure_exits: bool|
+         -> Option<AssertionContextRefusal> {
             if let Some(attr) = function.attrs().find(|attr| {
                 attribute_settles_test_outcome(&attr.syntax().text().to_string())
                     && !(matches_context && matches_preserves_assertion_execution(attr, &function))
@@ -5210,9 +5244,10 @@ fn owner_pin_assertions_with_matches(
                 &empty_macros,
                 &json_uses,
                 LITERAL_NESTED_EXPANSIONS,
-                QualifiedPaths {
+                EscapeAllowances {
                     matches: matches_context,
                     drop_ins,
+                    skip_closure_exits,
                 },
                 operand_try,
             ) {
@@ -5242,6 +5277,7 @@ fn owner_pin_assertions_with_matches(
                 item_context_refusal(function.syntax(), default_features)
             }
         };
+        let ladder = |trusted: &[&str]| ladder_reading(trusted, false);
         let refusal = ladder(trusted);
         // #19186: every other refusal names a limit of the reading or a shape
         // that can keep the assertion from running; this one is read last so
@@ -5276,9 +5312,10 @@ fn owner_pin_assertions_with_matches(
                     &empty_macros,
                     &json_uses,
                     &[COMPARISON_NESTED_MACROS, LITERAL_NESTED_EXPANSIONS].concat(),
-                    QualifiedPaths {
+                    EscapeAllowances {
                         matches: false,
                         drop_ins,
+                        skip_closure_exits: false,
                     },
                     operand_try,
                 )
@@ -5295,6 +5332,21 @@ fn owner_pin_assertions_with_matches(
                 && !(is_test_function(&function)
                     && always_failing::always_failing_statement(&body, COMPARISON_NESTED_MACROS)
                         .is_some());
+        // #20164: a `return` or `?` inside a closure that does not hold the
+        // assertion cannot skip it, so that one refusal is read past here,
+        // with every later gate applied again.
+        let branch_held = (is_test_function(&function)
+            && !is_test_case_function(&function)
+            && match &refusal {
+                None => true,
+                Some(AssertionContextRefusal::ClosureExit) => {
+                    ladder_reading(trusted, true).is_none()
+                        && always_failing::always_failing_statement(&body, &[]).is_none()
+                }
+                Some(_) => false,
+            })
+        .then(|| branch_held_facts(&function, &process_names, source, &lines))
+        .flatten();
         if let (Some(refusal), false) = (&refusal, comparison_clean) {
             // Only test functions are queried (`#[test]`, `#[tokio::test]`);
             // a refused helper still counts toward duplicate detection. A
@@ -5328,6 +5380,7 @@ fn owner_pin_assertions_with_matches(
                             BTreeSet::new()
                         },
                         tolerance,
+                        branch_held,
                         ..FunctionAssertions::default()
                     },
                 );
@@ -5500,6 +5553,7 @@ fn owner_pin_assertions_with_matches(
                 unconditional_exit_line: unconditional_exit_start(&function, &process_names)
                     .map(|start| lines.line(start)),
                 tolerance,
+                branch_held,
             },
         );
     }
@@ -5564,6 +5618,163 @@ fn tolerance_function_facts(
         calls: own.iter().map(|(call, _)| call.clone()).collect(),
         macros: invoked_macro_names(function.syntax()),
     })
+}
+
+/// The bare `assert!` / `debug_assert!` calls of `function` that sit in a
+/// branch no exit can skip, keyed like `assertions`. Identical spellings on
+/// one line must all qualify.
+fn branch_held_facts(
+    function: &ast::Fn,
+    process_names: &StdProcessNames,
+    source: &str,
+    lines: &LineIndex,
+) -> Option<BranchHeld> {
+    let mut verdicts = BTreeMap::<AssertionKey, bool>::new();
+    for call in function
+        .syntax()
+        .descendants()
+        .filter_map(ast::MacroCall::cast)
+        .filter(|call| {
+            call.path().is_some_and(|path| {
+                matches!(
+                    path.syntax().text().to_string().as_str(),
+                    "assert" | "debug_assert"
+                )
+            })
+        })
+    {
+        let range = call.syntax().text_range();
+        let key = (
+            lines.line(range.start()),
+            slice_macro_call_text(source, range.start(), range.end()),
+        );
+        let held = branch_held_before_any_exit(call.syntax(), function, process_names);
+        *verdicts.entry(key).or_insert(true) &= held;
+    }
+    let keys: BTreeSet<AssertionKey> = verdicts
+        .into_iter()
+        .filter_map(|(key, held)| held.then_some(key))
+        .collect();
+    (!keys.is_empty()).then(|| BranchHeld {
+        body: BodyFingerprint::of(&slice_text(
+            source,
+            function
+                .fn_token()
+                .map_or_else(Default::default, |token| token.text_range().start()),
+            function.syntax().text_range().end(),
+        )),
+        macros: invoked_macro_names(function.syntax()),
+        keys,
+    })
+}
+
+/// #20164: whether `call` sits in an `if` branch or `match` arm of the test
+/// body that nothing written before it can skip. Only branches and plain
+/// blocks may hold it, so a loop, closure or `async` block around it refuses
+/// (a later `break` or `return` of a loop can skip the next iteration). Before
+/// it there is no `return`, `?`, `break`, `continue` or `yield` of the test
+/// itself (one inside another closure, `async` block or `fn` cannot leave the
+/// test), no process exit and no diverging root statement. An exit written
+/// after it cannot keep it from running.
+fn branch_held_before_any_exit(
+    call: &SyntaxNode,
+    function: &ast::Fn,
+    process_names: &StdProcessNames,
+) -> bool {
+    let Some(body) = function.body() else {
+        return false;
+    };
+    let mut node = call.clone();
+    let mut in_branch = false;
+    while node != *body.syntax() {
+        if node
+            .children()
+            .any(|child| ast::Attr::can_cast(child.kind()))
+        {
+            return false;
+        }
+        let Some(parent) = node.parent() else {
+            return false;
+        };
+        if let Some(branch) = ast::IfExpr::cast(parent.clone()) {
+            in_branch |= branch
+                .condition()
+                .is_none_or(|condition| *condition.syntax() != node);
+        } else if ast::MatchArm::can_cast(parent.kind()) {
+            in_branch = true;
+        } else if let Some(block) = ast::BlockExpr::cast(parent.clone()) {
+            if block.async_token().is_some()
+                || block.const_token().is_some()
+                || block.gen_token().is_some()
+                || block.try_block_modifier().is_some()
+                || block.label().is_some()
+                || block.syntax() != body.syntax()
+                    && nested_items_may_rebind(&block, function, call)
+            {
+                return false;
+            }
+        } else if !(ast::MacroExpr::can_cast(parent.kind())
+            || ast::ExprStmt::can_cast(parent.kind())
+            || ast::StmtList::can_cast(parent.kind())
+            || ast::ParenExpr::can_cast(parent.kind())
+            || ast::MatchArmList::can_cast(parent.kind())
+            || ast::MatchExpr::can_cast(parent.kind()))
+        {
+            return false;
+        }
+        node = parent;
+    }
+    let start = call.text_range().start();
+    if !in_branch || root_divergence_start(function, process_names).is_some_and(|at| at < start) {
+        return false;
+    }
+    let tokens: Vec<_> = body
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| !token.kind().is_trivia() && token.text_range().start() < start)
+        .collect();
+    let leaves_the_test = tokens.iter().any(|token| {
+        matches!(
+            token.kind(),
+            SyntaxKind::RETURN_KW
+                | SyntaxKind::BREAK_KW
+                | SyntaxKind::CONTINUE_KW
+                | SyntaxKind::YIELD_KW
+                | SyntaxKind::QUESTION
+        ) && !token
+            .parent_ancestors()
+            .take_while(|up| up != function.syntax())
+            .any(|up| {
+                ast::ClosureExpr::can_cast(up.kind())
+                    || ast::Fn::can_cast(up.kind())
+                    || ast::BlockExpr::cast(up).is_some_and(|block| block.async_token().is_some())
+            })
+    });
+    if leaves_the_test {
+        return false;
+    }
+    let exiting = exiting_helpers_of(process_names.exiting_functions(), function.syntax());
+    !calls_exiting_helper(&tokens, &exiting)
+        && !body
+            .syntax()
+            .descendants()
+            .filter(|earlier| earlier.text_range().start() < start)
+            .any(|earlier| {
+                if let Some(path) = ast::PathExpr::cast(earlier.clone()) {
+                    let path: String = path
+                        .syntax()
+                        .text()
+                        .to_string()
+                        .split_whitespace()
+                        .collect();
+                    return process_names.diverges(path.strip_prefix("::").unwrap_or(&path));
+                }
+                ast::CallExpr::cast(earlier.clone())
+                    .is_some_and(|call| hands_exit_through_pointer(&call, function, &exiting))
+                    || ast::MethodCallExpr::cast(earlier)
+                        .is_some_and(|call| process_names.hands_exit_to_option(&call, &exiting))
+            })
 }
 
 /// The earliest return from this function or root statement that diverges.
@@ -10245,17 +10456,18 @@ fn has_escape(
         empty,
         json_uses,
         &[],
-        QualifiedPaths {
+        EscapeAllowances {
             matches: qualified_matches,
             drop_ins: false,
+            skip_closure_exits: false,
         },
         OperandTry::MayLeave,
     )
 }
 
-/// Which qualified macro paths an escape scan reads as admitted.
+/// What an escape scan reads as admitted beyond its trusted macros.
 #[derive(Clone, Copy)]
-struct QualifiedPaths {
+struct EscapeAllowances {
     /// `std::matches!` / `core::matches!` inside a trusted macro's operands.
     matches: bool,
     /// A crate-qualified drop-in assertion (`pretty_assertions::assert_eq!`,
@@ -10264,6 +10476,9 @@ struct QualifiedPaths {
     /// file against the crate's manifests before any credit, as it does for
     /// `std::assert_eq!`.
     drop_ins: bool,
+    /// A closure's own `return` or `?` (#20164, see
+    /// [`branch_held_before_any_exit`]).
+    skip_closure_exits: bool,
 }
 
 /// How a `?` in a trusted macro's operands may leave the scanned body.
@@ -10305,10 +10520,10 @@ fn has_escape_among(
     empty: &BTreeMap<String, ast::MacroRules>,
     json_uses: &[ast::Use],
     plain_nested: &[&str],
-    qualified: QualifiedPaths,
+    allowed: EscapeAllowances,
     operand_try: OperandTry,
 ) -> Option<AssertionContextRefusal> {
-    let qualified_matches = qualified.matches;
+    let qualified_matches = allowed.matches;
     body.descendants().find_map(|node| {
         if let Some(call) = ast::MacroCall::cast(node.clone()) {
             // Discarded arguments are not executed. Cross-file/import/shadow
@@ -10323,7 +10538,7 @@ fn has_escape_among(
             let json_visible = literal_json_import_visible_among(json_uses, call.syntax());
             if (!is_trusted_macro(&path, trusted)
                 && !is_standard_qualified_macro(&path, &call, trusted)
-                && !(qualified.drop_ins && is_qualified_drop_in_macro(&path, &call, trusted)))
+                && !(allowed.drop_ins && is_qualified_drop_in_macro(&path, &call, trusted)))
                 || path == "json"
                     && (!json_visible
                         || !call
@@ -10353,15 +10568,15 @@ fn has_escape_among(
         // `loop` in `eager_path`: outside a loop that holds the assertion they
         // only leave a loop or labeled block the assertion is not inside.
         // Closure returns retain the existing conservative refusal, including
-        // returns in closures other than the selected one.
-        ((ast::ReturnExpr::can_cast(node.kind())
-            && node
-                .ancestors()
-                .any(|parent| ast::ClosureExpr::can_cast(parent.kind())))
-            || (ast::TryExpr::can_cast(node.kind())
-                && node
-                    .ancestors()
-                    .any(|parent| ast::ClosureExpr::can_cast(parent.kind())))
+        // returns in closures other than the selected one, except for the
+        // #20164 branch reading, which places them itself.
+        let in_closure = || {
+            node.ancestors()
+                .any(|parent| ast::ClosureExpr::can_cast(parent.kind()))
+        };
+        (!allowed.skip_closure_exits
+            && (ast::ReturnExpr::can_cast(node.kind()) || ast::TryExpr::can_cast(node.kind()))
+            && in_closure()
             || ast::YieldExpr::can_cast(node.kind()))
         .then_some(AssertionContextRefusal::ClosureExit)
     })
