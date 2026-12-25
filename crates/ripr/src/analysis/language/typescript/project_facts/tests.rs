@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 use super::super::tests::{ts_unique_tempdir, ts_write_file};
 use super::*;
 
