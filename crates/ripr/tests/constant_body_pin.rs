@@ -45,16 +45,8 @@ fn reads_exposed(case: &Case) -> Result<bool, String> {
     )
     .map_err(|e| e.to_string())?;
     let source = format!(
-        "pub {} {{\n    {}\n}}{}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn t() {{\n        {}\n    }}\n}}\n",
-        case.signature,
-        case.new,
-        // A method's signature opens its `impl` block.
-        if case.signature.contains("impl") {
-            " }"
-        } else {
-            ""
-        },
-        case.statements
+        "pub {} {{\n    {}\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn t() {{\n        {}\n    }}\n}}\n",
+        case.signature, case.new, case.statements
     );
     std::fs::write(root.join("src/lib.rs"), source).map_err(|e| e.to_string())?;
     let old: Vec<String> = case
@@ -88,7 +80,6 @@ fn reads_exposed(case: &Case) -> Result<bool, String> {
 
 const LEN: &str = "fn len(s: &[u32]) -> usize";
 const PARSE: &str = "fn p(s: &str) -> Option<u32>";
-const WRAPPED: &str = "struct E<S>(pub S); impl<S: AsRef<str>> E<S> { pub fn text(&self) -> String";
 const COUNT: &str = "fn n(s: &str) -> usize";
 const TEXT: &str = "fn up(s: &str) -> String";
 const LOOP: &str = "let mut out = String::new();\nfor c in s.chars() {\n    out.push(c);\n}\nout";
@@ -148,21 +139,6 @@ fn a_pin_on_the_constant_itself_is_not_credited() -> Result<(), String> {
             LOOP,
             "String::new()",
             "let expected = \"\";\n        assert_eq!(expected, up(\"\"));",
-        ),
-        // The expected value is not the call's own result.
-        case(
-            "added_to",
-            WRAPPED,
-            "text(self.0.as_ref())",
-            "String::new()",
-            "assert_eq!(\"a\", E(\"\").text() + \"a\");",
-        ),
-        case(
-            "method_same_text",
-            WRAPPED,
-            "text(self.0.as_ref())",
-            "\"xyzzy\".to_string()",
-            "assert_eq!(\"xyzzy\", E(\"xyzzy\").text());",
         ),
         // `?` returned `None` for this input before the change too.
         case(
@@ -242,15 +218,6 @@ fn a_pin_that_separates_the_constant_reads_exposed() -> Result<(), String> {
             "10",
             "20",
             "assert_eq!(n(), 20);",
-        ),
-        // The receiver is not one the pin reads, and the expected text is not
-        // the constant.
-        case(
-            "method_other_text",
-            WRAPPED,
-            "text(self.0.as_ref())",
-            "\"xyzzy\".to_string()",
-            "assert_eq!(\"hello\", E(\"hello\").text());",
         ),
         // The old body builds the other side whatever its payload is.
         case(

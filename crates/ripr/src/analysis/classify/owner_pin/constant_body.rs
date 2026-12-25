@@ -7,8 +7,6 @@
 //! another constant, or both versions are evaluated at the call and differ.
 //! An expected value that is not read as the constant keeps today's reading.
 
-use super::is_plain_or_std_macro;
-use crate::analysis::classify::reveal::assertion_comparison_operands;
 use crate::analysis::facts::FunctionSummary;
 use crate::analysis::syntax::parse_clean_source_file_memoized;
 use crate::analysis::test_grip_evidence::PointerReturnChange;
@@ -129,57 +127,6 @@ pub(in crate::analysis) fn returned_call_became_a_constant(
     matches!(probe.family, ProbeFamily::CallDeletion)
         && !probe.expression.trim_end().ends_with(';')
         && body_constant(&owner.body).is_some()
-}
-
-/// Whether `assertion` is an `assert_eq!` of a call named like `owner` with a
-/// constant of the same kind as, and other than, the one the whole new body of
-/// `owner` is. `up("a").len()` or `n("a") + 1` is not the owner's own result,
-/// and `"a"` says nothing about a returned `Some("a")`.
-pub(in crate::analysis) fn expects_another_constant_of(
-    owner: &FunctionSummary,
-    assertion: &str,
-) -> bool {
-    if !is_plain_or_std_macro(assertion, "assert_eq") {
-        return false;
-    }
-    let Some(new) = body_constant(&owner.body) else {
-        return false;
-    };
-    let Some([left, right]) = assertion_comparison_operands(assertion) else {
-        return false;
-    };
-    [(left, right), (right, left)]
-        .into_iter()
-        .any(|(call, expected)| {
-            calls_last(call, &owner.name)
-                && expression_constant(expected)
-                    .is_some_and(|expected| expected != new && same_kind(&expected, &new))
-        })
-}
-
-/// Whether the outermost expression of `text` is a call of `name`.
-fn calls_last(text: &str, name: &str) -> bool {
-    match tail_expression(&format!("fn probe() {{ {text}\n }}")) {
-        Some(ast::Expr::MethodCallExpr(call)) => {
-            call.name_ref().is_some_and(|called| called.text() == name)
-        }
-        Some(ast::Expr::CallExpr(call)) => match call.expr() {
-            Some(ast::Expr::PathExpr(path)) => path
-                .path()
-                .and_then(|path| path.segment()?.name_ref())
-                .is_some_and(|called| called.text() == name),
-            _ => false,
-        },
-        _ => false,
-    }
-}
-
-fn same_kind(left: &Constant, right: &Constant) -> bool {
-    match (side(left), side(right)) {
-        (Some(_), Some(_)) => true,
-        (None, None) => std::mem::discriminant(left) == std::mem::discriminant(right),
-        _ => false,
-    }
 }
 
 /// The constant that is the whole body of the function `definition`.
