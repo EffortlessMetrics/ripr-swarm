@@ -54,6 +54,9 @@ jobs:
     timeout-minutes: 240
     strategy:
       fail-fast: false
+      # Bound the burst: an uncapped matrix takes one runner per corpus crate at
+      # once (29 on a branch run), which can make merge-queue jobs wait (#20587).
+      max-parallel: 8
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     env:
       CARGO_TERM_COLOR: never
