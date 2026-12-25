@@ -289,6 +289,13 @@ pub(crate) fn ts_returned_literal_already_expected(
                 sources,
                 alias_map,
                 root,
+                |path| {
+                    let path = normalized_path(path);
+                    path != normalized_path(&owner.file)
+                        && changed_paths
+                            .iter()
+                            .any(|changed| normalized_path(changed) == path)
+                },
                 may_record_a_read,
             )
         })

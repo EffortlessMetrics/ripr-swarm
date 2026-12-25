@@ -1339,6 +1339,50 @@ fn a_relaxed_clause_a_check_may_tell_keeps_its_verdict() -> Result<(), String> {
 
 /// A helper file that hands the test an object recording what is read from it
 /// lets a second check notice an edit that returns the same value.
+/// The diff edits the object the test passes in as well, so nothing says the
+/// test passed on the old expression.
+#[test]
+fn an_imported_file_the_diff_also_edits_keeps_exposed() -> Result<(), String> {
+    const OLD: &str = "  return value.a === 1 && value.b === 2;";
+    let test = "import { expect, it } from 'vitest';\nimport { isScript } from '../src/script';\nimport { sample } from './helpers';\n\nit('reads both', () => {\n  expect(isScript(sample)).toBe(true);\n});\n";
+    let files = [
+        (
+            "tests/helpers.ts",
+            "export const sample = { a: 1, b: 0 };\n",
+        ),
+        ("tests/unused.ts", "export const other = 0;\n"),
+    ];
+    for (label, new) in [
+        ("edited-clause", "  return value.a === 1 || value.b === 2;"),
+        ("edited-literal", "  return true;"),
+    ] {
+        let source = format!(
+            "// A pair.\n// Both parts count.\n\nexport function isScript(value: any): boolean {{\n{new}\n}}\n"
+        );
+        for (edited, class) in [
+            ("tests/helpers.ts", ExposureClass::Exposed),
+            // Control: the test does not import this one.
+            ("tests/unused.ts", ExposureClass::WeaklyExposed),
+        ] {
+            let mut beside = one_line(1, "export const before = 2;", "export const after = 0;");
+            beside.path = PathBuf::from(edited);
+            let finding = finding_beside(
+                label,
+                &source,
+                test,
+                vec![one_line(5, OLD, new), beside],
+                &files,
+            )?;
+            assert_eq!(
+                finding.class, class,
+                "{label} {edited}: {:?}",
+                finding.missing
+            );
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn an_imported_file_that_may_record_the_read_keeps_exposed() -> Result<(), String> {
     const OLD: &str = "  return value.a === 1 && value.b === 2;";

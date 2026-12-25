@@ -13,6 +13,9 @@
 //! here over every workspace file that supplies a name the test imports. A
 //! barrel is followed by name, so a file it only happens to export as well
 //! says nothing. A file that cannot be found or read refuses.
+//!
+//! Such a file must also be one the diff leaves alone: with an edited input or
+//! helper, nothing says the test held on the old expression.
 
 use super::*;
 use oxc_ast::ast::{CallExpression, ImportDeclarationSpecifier, ImportExpression};
@@ -43,14 +46,16 @@ struct Module {
     common_js: bool,
 }
 
-/// `true` when no workspace file that supplies a name to `test_file` holds
-/// code for which `records` answers `true`. `records` gets the source and the
-/// same text with comments and strings masked.
+/// `true` when every workspace file that supplies a name to `test_file` is
+/// one for which `changed` answers `false`, and holds no code for which
+/// `records` answers `true`. `records` gets the source and the same text with
+/// comments and strings masked.
 pub(super) fn imports_no_recorder(
     test_file: &Path,
     sources: &HashMap<PathBuf, String>,
     alias_map: Option<&TsAliasMap>,
     root: &Path,
+    changed: impl Fn(&Path) -> bool,
     records: impl Fn(&str, &str) -> bool,
 ) -> bool {
     let by_module: HashMap<String, &PathBuf> = sources
@@ -105,7 +110,7 @@ pub(super) fn imports_no_recorder(
             let Some(module) = read_module(&path, source) else {
                 return false;
             };
-            if read.len() >= MAX_FILES {
+            if changed(&path) || read.len() >= MAX_FILES {
                 return false;
             }
             read.insert(path.clone(), module);
