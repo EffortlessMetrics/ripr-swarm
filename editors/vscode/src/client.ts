@@ -32,7 +32,7 @@ import type { WorkspaceRootPickItem } from './workspaceHelpers';
 import { statusText, statusSummary, canProjectFirstUsefulAction, workspaceStatusDeliveryBudgetLines } from './statusRender';
 import type { RiprStatusKind, RiprStatusState, FirstUsefulActionStatus } from './statusRender';
 import { RiprStatusBarController } from './statusBar';
-import { repairUnavailableMessage } from './repairUnavailableMessage';
+import { REPAIR_START_INSTEAD_OF_PACKET, repairUnavailableMessage } from './repairUnavailableMessage';
 import {
   REPAIR_COCKPIT_DETAILS_HEADER,
   missingRepairQueueLeadLine,
@@ -2057,6 +2057,10 @@ export class RiprClientController {
     }
     const diagnostic = containingGapDiagnostic(editor);
     if (!diagnostic) {
+      if (await this.cursorLineOffersRepairStart(editor)) {
+        this.runtime.showInformationMessage(REPAIR_START_INSTEAD_OF_PACKET);
+        return;
+      }
       this.runtime.showInformationMessage(repairUnavailableMessage(
         vscode.languages.getDiagnostics(editor.document.uri),
         editor.selection.active.line,
@@ -2092,6 +2096,29 @@ export class RiprClientController {
       return;
     }
     await vscode.commands.executeCommand(packetCommand.command, ...(packetCommand.arguments ?? []));
+  }
+
+  /** Whether the cursor line's Quick Fix has `Start repair: copy repair command`. */
+  private async cursorLineOffersRepairStart(editor: vscode.TextEditor): Promise<boolean> {
+    const line = editor.document.lineAt(editor.selection.active.line).range;
+    const hasFinding = vscode.languages
+      .getDiagnostics(editor.document.uri)
+      .some((diagnostic) => diagnostic.source === 'ripr' && diagnostic.range.intersection(line) !== undefined);
+    if (!hasFinding) {
+      return false;
+    }
+    try {
+      const actions = await vscode.commands.executeCommand<Array<vscode.CodeAction | vscode.Command>>(
+        'vscode.executeCodeActionProvider',
+        editor.document.uri,
+        line
+      );
+      return extractAgentRepairLoopTarget(actions ?? []) !== undefined;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.output.appendLine(`ripr copyRepairPacketAtCursor could not ask for a repair start: ${message}`);
+      return false;
+    }
   }
 
   async copyFirstPrVerifyCommand(): Promise<void> {

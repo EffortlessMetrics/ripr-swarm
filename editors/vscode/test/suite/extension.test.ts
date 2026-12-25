@@ -21,6 +21,7 @@ import {
   WITHHELD_FINDINGS_DIAGNOSTIC_CODE,
   withheldFindingsCodeActions
 } from '../../src/withheldFindingsAction';
+import { noFindingContextMessage } from '../../src/agentHandoff';
 import { hasUnsafeShellMetacharacter, redirectStaysInWorkspace, redirectTargetMatches, serverShellArg } from '../../src/packetJson';
 import {
   NO_RUNNING_SERVER_MESSAGE,
@@ -5980,6 +5981,92 @@ suite('Extension Smoke', () => {
       });
     } finally {
       await context.dispose();
+    }
+  });
+
+  test('copyContext names the line that has a finding when the cursor line has none (#20417)', async function (this: Mocha.Context) {
+    skipUnlessTrustedTestHost(this);
+    const relativePath = 'src/palette-other-line.rs';
+    const context = createControllerTestContext({
+      runRiprHandler: () => {
+        throw new Error(
+          `ripr: no finding matched "${relativePath}:3"; run \`ripr check --format json\` to list available finding ids. `
+          + `No finding is at line 3, but this run has a finding at another line of that file: it is at ${relativePath}:2. Retry with one of those locations`
+        );
+      },
+    });
+    try {
+      await withCursorFindings(relativePath, new vscode.Position(2, 0), [], async () => {
+        await context.controller.start();
+        await context.controller.copyContext();
+
+        assert.deepStrictEqual(context.warningMessages, []);
+        assert.deepStrictEqual(context.clipboardWrites, []);
+        assert.ok(
+          context.infoMessages.includes(
+            `ripr has no finding at ${relativePath}:3, but this run has a finding at another line of that file: `
+            + `it is at ${relativePath}:2. Put the cursor on a line with a finding and run Copy Context again.`
+          ),
+          context.infoMessages.join('\n')
+        );
+      });
+    } finally {
+      await context.dispose();
+    }
+  });
+
+  test('no-finding refusals of ripr context are told apart from failures (#20417)', () => {
+    const shared = noFindingContextMessage(
+      'no finding matched "src/a.rs:1"; run `ripr check` to list available finding ids. '
+      + 'No finding is at line 1, but this run has findings at another line of that file: src/a.rs:4 holds several findings, so select one there by its probe id',
+      'src/a.rs:1'
+    );
+    assert.ok(shared?.includes('src/a.rs:4 holds several findings. Put the cursor'), shared);
+    const bare = noFindingContextMessage('no finding matched "src/a.rs:1"; run `ripr check`', 'src/a.rs:1');
+    assert.ok(bare?.startsWith('ripr reported no finding at src/a.rs:1'), bare);
+    for (const failure of ['spawn ripr ENOENT', 'selector "src/a.rs:1" matched 2 findings', '']) {
+      assert.strictEqual(noFindingContextMessage(failure, 'src/a.rs:1'), undefined, failure);
+    }
+  });
+
+  test('copyRepairPacketAtCursor names the repair start the line offers (#20417)', async function (this: Mocha.Context) {
+    skipUnlessTrustedTestHost(this);
+    const relativePath = 'src/palette-repair-start.rs';
+    for (const offersStart of [true, false]) {
+      const context = createControllerTestContext({});
+      const provider = vscode.languages.registerCodeActionsProvider(
+        { language: 'rust', scheme: 'file' },
+        {
+          provideCodeActions() {
+            if (!offersStart) {
+              return [];
+            }
+            const action = new vscode.CodeAction('Start repair: copy repair command', vscode.CodeActionKind.QuickFix);
+            action.command = {
+              title: 'Start repair: copy repair command',
+              command: 'ripr.copyAgentRepairCommand',
+              arguments: [{ label: 'agent_repair', seam_id: '0123456789abcdef' }]
+            };
+            return [action];
+          }
+        }
+      );
+      try {
+        await withCursorFindings(relativePath, new vscode.Position(1, 0), [
+          { id: 'probe:src_palette.rs:predicate:a3120ca3', family: 'predicate', range: new vscode.Range(1, 11, 1, 17) },
+        ], async () => {
+          await context.controller.start();
+          await context.controller.copyRepairPacketAtCursor();
+
+          const last = context.infoMessages[context.infoMessages.length - 1] ?? '';
+          assert.strictEqual(last.includes('Start repair: copy repair command'), offersStart, last);
+          assert.strictEqual(last.includes('is not a test gap ripr can turn into a repair'), !offersStart, last);
+          assert.deepStrictEqual(context.clipboardWrites, []);
+        });
+      } finally {
+        provider.dispose();
+        await context.dispose();
+      }
     }
   });
 
