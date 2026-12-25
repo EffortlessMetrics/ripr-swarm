@@ -55,6 +55,10 @@ pub(crate) struct PackageDiscovery {
     /// `test_script_rejects_file_arg`, which is also true when the manifest
     /// names no test script at all (#15624, #17529).
     pub(crate) own_test_script_runs_file: bool,
+    /// The runner and shell-quoted config path that `scripts.test` passes
+    /// with `--config <path>`; the verify command passes the same config when
+    /// the resolved framework is that runner (#17346).
+    pub(crate) script_framework_config: Option<(TsFramework, String)>,
     /// How much manifest/lockfile evidence backed the resolution.
     pub(crate) confidence: TsPackageConfidence,
     /// Named limitations emitted when required evidence is absent.
@@ -257,6 +261,7 @@ pub(crate) fn resolve_package_discovery(
                 own_manifest_framework: None,
                 own_config_framework: None,
                 own_test_script_runs_file: false,
+                script_framework_config: None,
                 confidence: TsPackageConfidence::None,
                 limitations: vec![TsPackageLimitation::PackageRootNotFound],
             };
@@ -275,6 +280,7 @@ pub(crate) fn resolve_package_discovery(
             own_manifest_framework: None,
             own_config_framework: None,
             own_test_script_runs_file: false,
+            script_framework_config: None,
             confidence: TsPackageConfidence::None,
             limitations: vec![TsPackageLimitation::PackageRootNotFound],
         };
@@ -300,6 +306,7 @@ pub(crate) fn resolve_package_discovery(
                 own_manifest_framework: None,
                 own_config_framework: None,
                 own_test_script_runs_file: false,
+                script_framework_config: None,
                 confidence: TsPackageConfidence::None,
                 limitations: vec![limitation],
             };
@@ -375,6 +382,7 @@ pub(crate) fn resolve_package_discovery(
             .and_then(|facts| own_framework_from_dependencies(&facts.dep_names)),
         own_config_framework: detect_config_file_framework(&pkg_root),
         own_test_script_runs_file: own_test_script_runs_file(manifest_facts.as_ref()),
+        script_framework_config: script_config::script_framework_config(&pkg_json_text),
         confidence,
         limitations,
     }
@@ -1490,15 +1498,19 @@ pub(crate) fn verify_command_for_discovery(
         Some(TsFramework::Bun) => format!("bun test {file_str}"),
         Some(TsFramework::Vitest) => {
             let launch = local_binary_launcher(discovery.runner_hint);
-            format!("{launch} vitest run {file_str}")
+            let config = script_config_flag(discovery, TsFramework::Vitest);
+            format!("{launch} vitest run{config} {file_str}")
         }
         Some(TsFramework::Jest) => {
             // A single-file run cannot meet a global `coverageThreshold`, so
             // with `collectCoverage: true` Jest exits 1 after every test
             // passes. `--coverage=false` overrides it from any config form
             // (#17346).
+            // `scripts.test` may name the config (`jest --config <path>`);
+            // without it Jest finds none and cannot transform the file.
             let launch = local_binary_launcher(discovery.runner_hint);
-            format!("{launch} jest --coverage=false {file_str}")
+            let config = script_config_flag(discovery, TsFramework::Jest);
+            format!("{launch} jest{config} --coverage=false {file_str}")
         }
         Some(TsFramework::NodeTest) => {
             if node_test_cannot_load(test_file) {
@@ -1615,6 +1627,17 @@ fn package_relative_file_arg(discovery: &PackageDiscovery, test_file: &Path) -> 
     Some(shell_quote_file_arg(&normalized_path(&rel_file)))
 }
 
+/// ` --config <path>` when `scripts.test` passes `framework` that config,
+/// else empty (#17346).
+fn script_config_flag(discovery: &PackageDiscovery, framework: TsFramework) -> String {
+    match &discovery.script_framework_config {
+        Some((script_framework, path)) if *script_framework == framework => {
+            format!(" --config {path}")
+        }
+        _ => String::new(),
+    }
+}
+
 /// The package runner's launcher for a binary installed in the package's
 /// `node_modules/.bin`, never one that downloads a missing package. `npx` is
 /// npm's default and the fallback when no runner resolves; `--no-install`
@@ -1664,6 +1687,8 @@ fn to_relative(path: &Path, base: &Path) -> PathBuf {
 }
 
 // ─── Tests ────────────────────────────────────────────────────────────────────
+
+mod script_config;
 
 #[cfg(test)]
 mod tests;

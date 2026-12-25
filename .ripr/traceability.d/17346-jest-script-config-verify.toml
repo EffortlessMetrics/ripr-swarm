@@ -1,0 +1,13 @@
+# The Jest/Vitest verify command passes the config that scripts.test names (#17346).
+[[extend]]
+id = "RIPR-SPEC-0085"
+tests = [
+  "crates/ripr/tests/typescript_jest_script_config_verify.rs::jest_verify_command_passes_the_config_that_the_test_script_names",
+  "crates/ripr/tests/typescript_jest_script_config_verify.rs::jest_verify_command_adds_no_config_the_test_script_does_not_name",
+  "crates/ripr/src/analysis/language/typescript/package/script_config/tests.rs::a_plain_runner_config_keeps_its_path_and_case",
+  "crates/ripr/src/analysis/language/typescript/package/script_config/tests.rs::no_config_is_read_from_chains_other_runners_or_inline_json",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/package.rs",
+  "crates/ripr/src/analysis/language/typescript/package/script_config.rs",
+]
