@@ -1,4 +1,6 @@
-use super::{Outcome, elements_of, read, with_element_parameter, without_derefs};
+use super::{
+    Outcome, elements_of, loop_result_of_condition, read, with_element_parameter, without_derefs,
+};
 
 #[test]
 fn an_outcome_compares_what_the_function_returns() {
@@ -118,5 +120,22 @@ fn a_list_argument_gives_its_elements() {
         "&[4][..]",
     ] {
         assert_eq!(elements_of(other), None, "{other}");
+    }
+}
+
+#[test]
+fn a_counting_or_collecting_loop_names_its_result() {
+    let count = "fn f(v: &[i32]) -> u32 { let mut n = 0; for x in v { if *x > 5 { n += 1; } } n }";
+    assert_eq!(
+        loop_result_of_condition(count, "*x > 5").as_deref(),
+        Some("n")
+    );
+    // Another condition, and functions that return the answer itself.
+    assert_eq!(loop_result_of_condition(count, "*x > 6"), None);
+    for function in [
+        "fn f(v: &[i32]) -> bool { for x in v { if *x > 5 { return true; } } false }",
+        "fn f(v: &[i32]) -> usize { v.iter().filter(|x| *x > 5).count() }",
+    ] {
+        assert_eq!(loop_result_of_condition(function, "*x > 5"), None);
     }
 }

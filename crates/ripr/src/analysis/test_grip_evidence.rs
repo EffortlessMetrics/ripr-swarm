@@ -63,7 +63,7 @@ pub(in crate::analysis) use value_contradiction::{
 
 pub(in crate::analysis) use value_contradiction::{
     FoldHelpers, call_that_separates_the_edit, condition_agrees_at_every_call,
-    condition_edit_separates_at,
+    condition_edit_separates_at, loop_result_of_condition,
 };
 use whole_value_field_pin::WholeValueFieldPin;
 

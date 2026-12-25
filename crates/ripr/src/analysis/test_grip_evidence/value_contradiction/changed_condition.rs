@@ -25,6 +25,7 @@
 mod list_elements;
 mod operands;
 
+pub(in crate::analysis) use self::list_elements::loop_result_of_condition;
 use self::operands::{FIELD_PREFIX, Operand, ReadOperands, read_operands};
 use super::module_const_inline::{replace_words, screaming_identifiers};
 use super::owner_fold::{Folded, OwnerFold};

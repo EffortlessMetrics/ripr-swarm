@@ -809,3 +809,34 @@ fn a_boundary_element_is_credited_and_another_is_not() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// #21446: a comparison of a computed value is evaluated at the call too.
+#[test]
+fn a_comparison_of_a_computed_value_is_judged_at_the_call() -> Result<(), String> {
+    let owner = "pub fn f(a: i32, n: i32) -> i32 {\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n";
+    for (old, new, body, exposed) in [
+        (
+            "n % 50 != a",
+            "n % 50 == a",
+            "assert_eq!(app::f(1, 51), 1);",
+            true,
+        ),
+        (
+            "n % 50 == a",
+            "n % 10 == a",
+            "assert_eq!(app::f(1, 11), 1);",
+            true,
+        ),
+        // Both versions give the same remainder.
+        (
+            "n % 50 == a",
+            "n % 10 == a",
+            "assert_eq!(app::f(1, 51), 1);",
+            false,
+        ),
+    ] {
+        let class = predicate_class(owner, old, new, body)?;
+        assert_eq!(class == "exposed", exposed, "{new}, {body}: {class}");
+    }
+    Ok(())
+}

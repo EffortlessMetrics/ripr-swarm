@@ -11,7 +11,7 @@ use crate::analysis::rust_index::RustIndex;
 use crate::analysis::syntax::parse_clean_source_file_memoized;
 use ra_ap_syntax::{
     AstNode, SyntaxNode, TextRange, ast,
-    ast::{HasArgList, HasLoopBody, HasName},
+    ast::{HasArgList, HasGenericParams, HasLoopBody, HasName},
 };
 
 /// What the function returns, given which elements the condition accepts.
@@ -91,6 +91,23 @@ pub(super) fn separates_at(
         separates |= new.outcome.differs(&answers.0, &answers.1);
     }
     Some(separates)
+}
+
+/// The local that `function` returns when it is one loop that counts or
+/// collects the elements for which `condition` holds.
+pub(in crate::analysis) fn loop_result_of_condition(
+    function: &str,
+    condition: &str,
+) -> Option<String> {
+    let found = read(function)?;
+    let own = usize::from(found.condition.start())..usize::from(found.condition.end());
+    if found.outcome != Outcome::Number || function.get(own)? != condition {
+        return None;
+    }
+    let ast::Expr::PathExpr(result) = owner_of(function)?.body()?.tail_expr()? else {
+        return None;
+    };
+    Some(result.syntax().text().to_string())
 }
 
 fn owner_of(function: &str) -> Option<ast::Fn> {
