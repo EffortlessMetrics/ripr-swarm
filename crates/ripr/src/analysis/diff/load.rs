@@ -1302,14 +1302,15 @@ const PROMISOR_FETCH_REPAIR: &str = "This is a partial clone (for example \
     Re-run where Git can reach and authenticate to that remote, or analyze a full clone (in \
     GitHub Actions, remove `filter:` from actions/checkout).";
 
-/// [`PROMISOR_FETCH_REPAIR`] for a remote Git was not allowed to use. ripr
-/// limits on-demand fetches to HTTP and SSH (`git::LAZY_FETCH_PROTOCOLS`), so
-/// a `file://` remote that Git reaches fine is refused here (#21185).
+/// [`PROMISOR_FETCH_REPAIR`] for a transport Git was not allowed to use. ripr
+/// limits on-demand fetches to HTTP and SSH (`git::LAZY_FETCH_PROTOCOLS`), and
+/// Git's own default refuses `file://` for them, so a remote that `git fetch`
+/// reaches fine is refused here (#21185).
 const PROMISOR_TRANSPORT_REPAIR: &str = "This is a partial clone (for example \
-    `--filter=blob:none`): the file contents for this range were never downloaded, and while \
-    ripr runs, Git may fetch them only over HTTP or SSH, not over this remote's transport (the \
-    analysis did not run). Download them first by running the same `git diff` yourself (for \
-    example `git diff <base>...HEAD`), then re-run, or analyze a full clone.";
+    `--filter=blob:none`): the file contents for this range were never downloaded, and they \
+    are fetched on demand only over HTTP or SSH, not over this remote's transport (the analysis \
+    did not run). Download them once with `git fetch --refetch --no-filter origin` (name your \
+    remote if it is not `origin`), then re-run, or analyze a full clone.";
 
 /// The repair for a failed on-demand fetch, by the reason Git gave.
 fn promisor_fetch_repair(stderr: &str) -> &'static str {
