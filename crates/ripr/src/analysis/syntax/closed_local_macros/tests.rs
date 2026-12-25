@@ -175,3 +175,15 @@ fn a_crate_macro_that_may_hide_a_call_is_not_closed() {
         test_file,
     );
 }
+
+/// A name a macro input declares is a name the macro can call.
+#[test]
+fn a_declaration_counts_only_inside_a_macro_input() {
+    let inside = "fn t() { run! { fn price() {} } }";
+    assert!(macro_input_declares(inside, "price"));
+    assert!(!macro_input_declares(inside, "pric"));
+    assert!(!macro_input_declares(
+        "fn price() {} fn t() { run!(1); }",
+        "price"
+    ));
+}

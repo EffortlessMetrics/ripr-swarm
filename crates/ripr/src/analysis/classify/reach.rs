@@ -3,7 +3,7 @@ use super::super::rust_index::{FunctionSummary, RustIndex, TestSummary};
 use super::related_tests::{is_established_free_function, package_prefix};
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::syntax::external_docs::may_include_external_docs;
-use crate::analysis::syntax::{closed_local_macros, closed_visible_macros};
+use crate::analysis::syntax::{closed_local_macros, closed_visible_macros, macro_input_declares};
 use crate::domain::{
     CALLEE_ONLY_REACH_PREFIX, Confidence, PROXIMITY_ONLY_REACH_MARKER, RelationReason,
     StageEvidence, StageState,
@@ -109,7 +109,7 @@ pub(in crate::analysis) fn reach_evidence_reading_macros(
         let summary = proximity_look_summary(target, related_tests, diff_touched);
         if owner_anchored
             .iter()
-            .any(|test| may_call_through_a_macro(test, macros))
+            .any(|test| may_call_through_a_macro(test, target, macros))
             || owner_may_be_reached_unseen()
         {
             return StageEvidence::new(StageState::Weak, Confidence::Low, summary);
@@ -1486,10 +1486,10 @@ pub(in crate::analysis) fn invokes_opaque_macro(body: &str) -> bool {
     invoked_macro_names(body).any(|(name, _)| !TRANSPARENT_TEST_MACROS.contains(&name))
 }
 
-/// Whether `test` invokes a macro that may hide a call: one that neither
+/// Whether `test` invokes a macro that may hide a call of `owner`: one that neither
 /// [`invokes_unestablished_macro`] accepts nor a definition the test's file
 /// sees spells in full.
-fn may_call_through_a_macro(test: &TestSummary, macros: ProximityMacros<'_>) -> bool {
+fn may_call_through_a_macro(test: &TestSummary, owner: &str, macros: ProximityMacros<'_>) -> bool {
     if !invokes_unestablished_macro(&test.body, macros.0) {
         return false;
     }
@@ -1509,6 +1509,9 @@ fn may_call_through_a_macro(test: &TestSummary, macros: ProximityMacros<'_>) -> 
         return false;
     }
     let source = &file.data().source;
+    if macro_input_declares(source, owner) {
+        return true;
+    }
     let closed = closed_local_macros(source, TRANSPARENT_TEST_MACROS);
     if !closed.is_empty() && !invokes_macro_outside(&test.body, &rebound, &closed) {
         return false;

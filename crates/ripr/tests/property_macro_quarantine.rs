@@ -255,9 +255,12 @@ fn property_macro_quarantine_matches_runtime_collection_and_discrimination() -> 
             })?;
             std::fs::write(root.join("src/lib.rs"), &source).map_err(|error| error.to_string())?;
             assert_eq!(baseline.findings.len(), 1, "empty opaque ordinary baseline");
-            assert_eq!(report.findings[0].class, baseline.findings[0].class, "opaque declaration cannot add classification authority");
+            // The local `proptest!` is spelled out in the file, so with no input
+            // it hides no call (#17339). An input that names the owner keeps the
+            // answer undecided instead.
+            assert_eq!(baseline.findings[0].class, ExposureClass::NoStaticPath, "an empty input names no owner");
+            assert_eq!(report.findings[0].class, ExposureClass::InfectionUnknown, "opaque declaration cannot add classification authority");
             assert_eq!(report.findings[0].related_tests, baseline.findings[0].related_tests, "opaque declaration cannot add a relation");
-            assert_eq!(report.findings[0].ripr.reach.state, baseline.findings[0].ripr.reach.state, "opaque declaration cannot add reach authority");
         }
         if limit == Some("rust_macro_reach_unresolved") {
             for stage in ["reach", "infect", "propagate"] {
