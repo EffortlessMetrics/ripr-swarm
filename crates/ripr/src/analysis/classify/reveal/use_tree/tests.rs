@@ -25,9 +25,24 @@ fn brace_groups_expand_in_source_order() {
             pair("", "f")
         ]
     );
+    // Heads lose their whitespace; a leaf is only trimmed, and
+    // `flatten_use_items` joins its words.
     assert_eq!(
         leaves(" std :: { io , fmt :: Debug }"),
-        vec![pair("std::", "io"), pair("std::fmt::", "Debug")]
+        vec![pair("std::", "io"), pair("std::", "fmt :: Debug")]
+    );
+    let mut paths = Vec::new();
+    super::super::flatten_use_items("", " std :: { io , fmt :: Debug as D }", &mut paths);
+    let flat: Vec<(String, Option<String>)> = paths
+        .into_iter()
+        .map(|path| (path.path, path.alias))
+        .collect();
+    assert_eq!(
+        flat,
+        vec![
+            ("std::io".to_string(), None),
+            ("std::fmt::Debug".to_string(), Some("D".to_string()))
+        ]
     );
     // Empty items and empty groups give nothing.
     assert_eq!(leaves(" a::{}, , b,"), vec![pair("", "b")]);
