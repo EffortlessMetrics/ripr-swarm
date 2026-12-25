@@ -120,6 +120,7 @@ impl RefreshOrchestrator {
                 // starts analysis again. A follow-up keeps "in progress", so
                 // the start route never flashes between handed-off attempts.
                 backend.refresh_pending_marker_surfaces().await;
+                backend.mark_retained_lenses_stale().await;
                 return;
             };
             request = next;

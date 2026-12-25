@@ -1012,6 +1012,7 @@ fn list_actionable_items_interim_response_shape_is_closed() -> Result<(), String
             "selected",
             "selected_count",
             "snapshot_id",
+            "stale",
             "status",
             "suppression_disclosure",
             "total_count",
