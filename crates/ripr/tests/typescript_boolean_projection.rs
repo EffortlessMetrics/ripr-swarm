@@ -197,7 +197,11 @@ fn assert_rows(owner: (&str, &str, &str), rows: &[Row<'_>]) -> Result<(), String
 }
 
 const GET: (&str, &str, &str) = ("get", GET_OWNER, GET_OLD);
-const TEN: (&str, &str, &str) = ("ten", "export function ten() {\n  return 12;\n}\n", "  return 10;");
+const TEN: (&str, &str, &str) = (
+    "ten",
+    "export function ten() {\n  return 12;\n}\n",
+    "  return 10;",
+);
 
 #[test]
 fn a_truthiness_projection_compared_with_a_boolean_is_not_exact() -> Result<(), String> {

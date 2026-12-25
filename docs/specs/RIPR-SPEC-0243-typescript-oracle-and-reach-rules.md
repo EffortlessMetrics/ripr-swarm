@@ -3177,7 +3177,10 @@ Every other expression keeps the reading it had before this rule. A lossless
 projection still discriminates: `String(score(1))`, a character of it
 (`String(score(1))[0]`, `.charAt(0)`), `Number(score(1))`,
 `score(1) === 3`, `score(1) * 10`, `score(1) + 0`, `.toString()`, unary minus,
-member and index reads, and `??` / `||` fallbacks. Value-preserving wrappers
+member and index reads, and `??` / `||` fallbacks. A holding inequality is not
+one of them: `assert.strictEqual(score(1) !== 2, true)` rules out one value and
+rule 9b reads it weak (#19028), also when 2 is the old result and the test
+would catch that one edit. Value-preserving wrappers
 (`await`, parentheses, non-null `!`, `as T`, `satisfies T`, a receiver chain,
 type arguments, one-argument `Array.from` / `JSON.stringify`) are read through
 before the context is judged. When the owner appears more than once, one

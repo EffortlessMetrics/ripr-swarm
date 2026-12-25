@@ -149,8 +149,8 @@ impl TypeScriptChangedReturnLiteral {
         owner_names: &[&str],
         owner_receivers: &[String],
     ) -> Option<bool> {
-        let (base, projection) = split_comparison(observed.trim())
-            .or_else(|| split_projection(observed.trim()))?;
+        let (base, projection) =
+            split_comparison(observed.trim()).or_else(|| split_projection(observed.trim()))?;
         if !owner_names
             .iter()
             .any(|name| observed_is_one_owner_call_spelling(base, name, owner_receivers))
