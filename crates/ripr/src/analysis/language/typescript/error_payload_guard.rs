@@ -842,6 +842,11 @@ impl ErrorChangeFacts {
         self
     }
 
+    /// Whether an object payload is read by the properties the edit moves.
+    pub(crate) fn reads_moved_error_keys(&self) -> bool {
+        self.moved_error_keys.is_some()
+    }
+
     /// Whether another throw or reject site of the owner may throw
     /// `message` (#18868): a test that pins it can then pass on both
     /// versions by reaching that site instead of the changed one. An unread
