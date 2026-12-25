@@ -83,10 +83,11 @@ Before pushing your own branch update:
 Never force-push over external branch movement unless the maintainer explicitly
 asks for that operation.
 
-## Droid And Advisory Checks
+## Advisory Checks
 
-Droid and other advisory checks are review signals unless branch protection or a
-repo policy makes them required for the PR. Do not block a ready PR only because
+Advisory checks and bot reviews are review signals unless branch protection or a
+repo policy makes them required for the PR. Unresolved review threads, including
+bot threads, do block admission. Do not block a ready PR only because
 an advisory check is still running. Do inspect advisory failures when they touch
 the changed surface or identify a concrete regression risk.
 
