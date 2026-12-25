@@ -49,7 +49,7 @@ fn style_of_assertion(text: &str) -> Option<AssertionStyle> {
     let mut text = text.trim_start();
     // `await expect(p).rejects.toThrow()` and `return expect(..)` are still the
     // matcher's spelling; without this they fall back to the runner's style.
-    for keyword in ["await ", "return "] {
+    for keyword in ["return ", "await "] {
         if let Some(rest) = text.strip_prefix(keyword) {
             text = rest.trim_start();
         }
@@ -132,25 +132,61 @@ pub(super) fn respell(shape: &str, style: AssertionStyle) -> String {
     }
 }
 
+/// How the related Jest/Vitest test hands the rejection matcher to its runner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RejectionWait {
+    /// `await expect(...)` in an async callback.
+    Await,
+    /// `return expect(...)` in a block-bodied callback.
+    Return,
+    /// The whole expression in an expression-bodied arrow.
+    ImplicitReturn,
+}
+
+/// The runner-completion form named by rendered rejection assertion text.
+/// Only the analyzer's bare throw oracle is unprefixed enough to mean an
+/// expression-bodied arrow; other unprefixed rejection renderings keep the
+/// conservative awaited form.
+pub(super) fn rejection_wait(text: &str) -> RejectionWait {
+    let text = text.trim_start();
+    if text.starts_with("return ") {
+        RejectionWait::Return
+    } else if text.starts_with("await ") {
+        RejectionWait::Await
+    } else if matches!(
+        text.trim_end(),
+        "expect(...).rejects.toThrow()" | "expect(...).rejects.toThrowError()"
+    ) {
+        RejectionWait::ImplicitReturn
+    } else {
+        RejectionWait::Await
+    }
+}
+
 /// Whether the related assertion waits for a rejected promise
 /// (`t.throwsAsync(..)`, `assert.rejects(..)`, `expect(p).rejects..`).
 ///
 /// A synchronous throw check on such a call always fails: the call returns a
 /// promise and throws nothing.
 pub(super) fn is_rejection_assertion(text: &str) -> bool {
-    let text = text.trim_start();
-    let text = text.strip_prefix("await ").map_or(text, str::trim_start);
+    let mut text = text.trim_start();
+    for keyword in ["return ", "await "] {
+        if let Some(rest) = text.strip_prefix(keyword) {
+            text = rest.trim_start();
+        }
+    }
     ["t.throwsAsync(", "assert.rejects(", "t.assert.rejects("]
         .iter()
         .any(|call| text.starts_with(call))
         || (text.starts_with("expect(") && text.contains(").rejects."))
 }
 
-/// `shape` respelled for `style` in a test that waits for a rejection.
-/// Always awaited, because a rejection nobody waits for checks nothing. Only a
-/// throw shape changes; chai has no rejection form of its own and keeps the
-/// synchronous one.
-pub(super) fn respell_rejection(shape: &str, style: AssertionStyle) -> String {
+/// `shape` respelled for `style` in a test that waits for a rejection. The
+/// Jest/Vitest matcher keeps the related test's own runner-completion form so
+/// the packet stays paste-ready; a rejection nobody hands to the runner checks
+/// nothing. Only a throw shape changes; chai has no rejection form of its own
+/// and keeps the synchronous one.
+pub(super) fn respell_rejection(shape: &str, style: AssertionStyle, wait: RejectionWait) -> String {
     let spelled = respell(shape, style);
     let Some((value, Matcher::ToThrow, argument)) = matcher_parts(shape) else {
         return spelled;
@@ -162,13 +198,33 @@ pub(super) fn respell_rejection(shape: &str, style: AssertionStyle) -> String {
         AssertionStyle::Matcher => None,
         AssertionStyle::Chai => return spelled,
     };
-    renamed
+    let waiting = renamed
         .and_then(|(sync, waiting)| {
             let rest = spelled.strip_prefix(sync)?;
             Some(format!("await {waiting}{rest}"))
         })
         // The matcher's own spelling, or an argument `respell` left in it.
-        .unwrap_or_else(|| format!("await expect({value}).rejects.toThrow({argument})"))
+        .unwrap_or_else(|| format!("await expect({value}).rejects.toThrow({argument})"));
+    if style != AssertionStyle::Matcher {
+        return waiting;
+    }
+    match wait {
+        RejectionWait::Await => waiting,
+        RejectionWait::Return => {
+            if let Some(rest) = waiting.strip_prefix("await ") {
+                format!("return {rest}")
+            } else {
+                waiting
+            }
+        }
+        RejectionWait::ImplicitReturn => {
+            if let Some(rest) = waiting.strip_prefix("await ") {
+                rest.to_string()
+            } else {
+                waiting
+            }
+        }
+    }
 }
 
 /// The placeholder ripr writes where the reader fills in the expected value.

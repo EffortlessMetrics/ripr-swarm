@@ -1817,13 +1817,18 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
     };
     // #17346: paste-ready only in the related test's own assertion style.
     let style = assertion_style::assertion_style(finding, related_test.oracle.as_deref());
+    let rejection_wait = related_test
+        .oracle
+        .as_deref()
+        .map(assertion_style::rejection_wait)
+        .unwrap_or(assertion_style::RejectionWait::Await);
     let rejection = related_test
         .oracle
         .as_deref()
         .is_some_and(assertion_style::is_rejection_assertion);
     let assertion_shape = assertion_shape.map(|shape| {
         if rejection {
-            assertion_style::respell_rejection(&shape, style)
+            assertion_style::respell_rejection(&shape, style, rejection_wait)
         } else {
             assertion_style::respell(&shape, style)
         }

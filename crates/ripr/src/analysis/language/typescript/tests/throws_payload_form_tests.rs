@@ -279,6 +279,12 @@ fn the_broad_error_next_step_names_the_runner_form() -> Result<(), String> {
             ThrowsAdviceForm::Jest,
         ),
         (
+            "jest returned rejection",
+            "import { test, expect } from \"@jest/globals\";",
+            "return expect(parse(\"\")).rejects.toThrow()",
+            ThrowsAdviceForm::Jest,
+        ),
+        (
             "chai",
             "import { test } from \"node:test\";\nimport { assert } from \"chai\";",
             "assert.throws(() => parse(\"\"))",
