@@ -285,6 +285,13 @@ fn an_assertion_that_reads_the_changed_member_keeps_exposed() -> Result<(), Stri
                 "= \"y\"",
                 "from m import h\n\ndef test_p():\n    assert h(1).b == \"x\"\n",
             ),
+            (
+                "every attribute through __dict__",
+                OBJECT,
+                "= \"x\"",
+                "= \"y\"",
+                "from m import h\n\ndef test_p():\n    assert h(1).__dict__ == {\"a\": 1, \"b\": \"x\"}\n",
+            ),
         ],
         "exposed",
     )
@@ -345,6 +352,13 @@ fn a_store_that_can_reach_another_member_keeps_exposed() -> Result<(), String> {
                 "= \"x\"",
                 "= \"y\"",
                 attribute,
+            ),
+            (
+                "a recursive call reads it",
+                "def h(s):\n    out = {\"a\": 1}\n    if s > 0:\n        out[\"a\"] = h(0)[\"b\"]\n    out[\"b\"] = \"x\"\n    return out\n",
+                "= \"x\"",
+                "= \"y\"",
+                copied,
             ),
         ],
         "exposed",

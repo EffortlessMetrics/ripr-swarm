@@ -21,7 +21,9 @@
 //!   ([`plain_class`]), so storing one member cannot change another;
 //! - every other mention of the local in the owner is a store of a literal
 //!   member or a bare `return` of it. A read (`out["b"] = out["a"]`), a call
-//!   that takes it, an alias or a nested function keeps the credit.
+//!   that takes it, an alias or a nested function keeps the credit;
+//! - the owner does not mention its own name, so it cannot read the stored
+//!   member back from a recursive call.
 
 use super::bound_receiver_guard::leaf_statements;
 use super::method_result_local::{first_member_read, member_selector};
@@ -115,6 +117,17 @@ impl MemberStore {
             [Stmt::AsyncFunctionDef(function)] => &function.body,
             _ => return None,
         };
+        // An owner that calls itself may read the stored member from its own
+        // result and put it under the asserted one. Its `def` line names it
+        // once.
+        let own_name = owner.name.rsplit('.').next()?;
+        let named: usize = owner_lines
+            .iter()
+            .map(|text| whole_words(text, own_name).count())
+            .sum();
+        if named != 1 {
+            return None;
+        }
         // Every whole-word mention of the local, in code, strings (an
         // f-string reads it) and comments, must be one of the statements
         // accepted here; one mention left over keeps the credit.
@@ -185,9 +198,11 @@ impl MemberStore {
             for at in whole_words(&blank, name) {
                 let member = first_member_read(text, &blank, at + name.len(), called);
                 // An object stored by attribute is read by attribute, a dict
-                // by key; anything else is not read here.
+                // by key; anything else is not read here. A dunder such as
+                // `__dict__` can show every attribute at once.
                 let other = member.is_some_and(|member| {
                     member != self.selector
+                        && !member.starts_with(".__")
                         && member.starts_with('.') == self.selector.starts_with('.')
                 });
                 if !other || python_text_hides_code(text, at) {

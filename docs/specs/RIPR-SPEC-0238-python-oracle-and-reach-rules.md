@@ -1665,9 +1665,12 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    the old one did not. The local is a dict display, `dict(..)`,
    `SimpleNamespace(..)` or an instance of a same-file class with no base,
    property or attribute hook, and the undecorated owner mentions it only to
-   build it, store literal members and return it bare. The test uses a result
-   local nowhere but in its bind and its assertions, and compares with no
-   name taken from the result. The missing-check text names the stored member.
+   build it, store literal members and return it bare, and does not name
+   itself (a recursive call can read the stored member back). The test uses a
+   result local nowhere but in its bind and its assertions, reads no dunder of
+   the result (`__dict__`), and compares with no name taken from the result.
+   Known limit: a property the test itself assigns to the class
+   (`m.Out.c = property(..)`) is not read, so its credit is withheld. The missing-check text names the stored member.
    The bound-receiver credit reads the method's return value, so two shapes
    withhold it (#19409). A changed `self.<field>` store (`self.f = v`,
    `self.f += v`, `self.f: T = v`, `self.f[k] = v`, `self.f.g = v`, a tuple
