@@ -4256,6 +4256,18 @@ budget, ends the reading and leaves the class as it was. The rule only withdraws
 `typescript/version_run.rs`, `typescript/classifier/unseen_change.rs` and
 `typescript/classifier/owner_mentions.rs`.
 
+**A returned helper call that no tested input needs (#21242).** A larger edit can
+add `return uniqWith(result, comparator);` where no old line can stand in for
+it, because the old lines read names that are gone. The same question then
+compares the function with `return result;` in that place. When every assertion
+sees the same value and a nearby input separates the two, the finding reads
+`weakly_exposed` and names the call and an input that needs it. It reads only a
+`return` whose whole value is one call of a plain name with a first argument,
+written on one line. When every name of the old line is still in the function,
+the old line decides, so a test that tells the old line from the new one keeps
+its credit. The fixtures are `typescript_returned_helper_not_needed` and
+`typescript_returned_helper_needed_control`.
+
 **A line no exact test reaches earns no exact credit (#21282).** Asked at the
 same place, when the question above has no answer. `menu.add(false)` returns at
 `if (typeof item !== "object")`, before the added `this.label(item);`, so an

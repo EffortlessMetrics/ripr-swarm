@@ -50,6 +50,83 @@ pub(super) struct ReplacedLine<'a> {
     pub(super) number: usize,
     pub(super) text: &'a str,
     pub(super) old_text: Option<&'a str>,
+    /// The call `old_text` leaves out, when that text is not the old line.
+    pub(super) left_out: Option<(&'a str, &'a str)>,
+}
+
+/// Whether the old line could stand in the new owner: every name it reads is
+/// still there. Then the old line decides, also when a test tells it from the
+/// new one.
+pub(super) fn still_runs(old_line: &str, owner: &TypeScriptOwner) -> bool {
+    let Some(source) = owner
+        .source_text
+        .as_deref()
+        .map(ts_mask_literals_and_comments)
+    else {
+        return true;
+    };
+    ts_mask_literals_and_comments(old_line)
+        .split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
+        .filter(|word| !word.is_empty())
+        .all(|word| !identifier_offsets(&source, word).is_empty())
+}
+
+/// `return helper(result, same);` without its call, and the text of both:
+/// `("  return result;", "helper(result, same)", "result")`. A line of a
+/// larger edit has no old line to run, so the question is whether a tested
+/// input needs the call at all (#21242).
+pub(super) fn without_returned_call(line: &str) -> Option<(String, &str, &str)> {
+    let code = ts_mask_literals_and_comments(line);
+    if code.len() != line.len() {
+        return None;
+    }
+    let start = code.find(|c: char| !c.is_whitespace())?;
+    let rest = code.get(start..)?.strip_prefix("return ")?;
+    let call = rest.trim_end().strip_suffix(';')?.trim();
+    let at = start + "return ".len() + (rest.len() - rest.trim_start().len());
+    let open = call.find('(')?;
+    let callee = call.get(..open)?;
+    if callee.is_empty()
+        || !callee
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '$'))
+        || callee.starts_with(|c: char| c.is_ascii_digit())
+    {
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut first = None;
+    let mut close = None;
+    for (index, c) in call.char_indices().skip_while(|(index, _)| *index < open) {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    first.get_or_insert(index);
+                    close = Some(index);
+                    break;
+                }
+            }
+            ',' if depth == 1 => {
+                first.get_or_insert(index);
+            }
+            _ => {}
+        }
+    }
+    // Anything after the call reads its result (`helper(xs).length`).
+    if close? + 1 != call.len() {
+        return None;
+    }
+    let argument = line.get(at + open + 1..at + first?)?.trim();
+    if argument.is_empty() || argument.starts_with("...") {
+        return None;
+    }
+    Some((
+        format!("{}return {argument};", line.get(..start)?),
+        line.get(at..at + call.len())?,
+        argument,
+    ))
 }
 
 /// The sentence for a change that no related assertion can see.
@@ -199,7 +276,13 @@ pub(super) fn ts_change_unseen_by_tested_inputs(
     }) {
         return None;
     }
-    let (same, before, after) = if line.old_text.is_some() {
+    let without;
+    let (same, before, after) = if let Some((call, argument)) = line.left_out {
+        without = format!(
+            "the code returns the same value with `{argument}` in place of `{call}`, so it passes either way. Add an input that needs the call."
+        );
+        (without.as_str(), "without the call", "with it")
+    } else if line.old_text.is_some() {
         (
             "the old and the changed code return the same value, so it passes on both versions. Add an input on which the two versions differ.",
             "before the change",
@@ -361,4 +444,37 @@ fn imported_file(root: PathBuf, owner: &Path, changed_paths: &[PathBuf]) -> Load
             Some((file, source))
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::without_returned_call;
+
+    #[test]
+    fn a_returned_call_is_left_out_only_when_it_is_the_whole_value() {
+        let read = |line: &str| {
+            without_returned_call(line)
+                .map(|(text, call, argument)| format!("{text}|{call}|{argument}"))
+        };
+        assert_eq!(
+            read("  return uniqWith(result, comparator);").as_deref(),
+            Some("  return result;|uniqWith(result, comparator)|result")
+        );
+        assert_eq!(
+            read("  return tidy(join(a, \"),\"), 2);").as_deref(),
+            Some("  return join(a, \"),\");|tidy(join(a, \"),\"), 2)|join(a, \"),\")")
+        );
+        for line in [
+            "  return uniq(result).length;",
+            "  return uniq();",
+            "  return uniq(...results);",
+            "  return api.uniq(result);",
+            "  return uniq(a) + uniq(b);",
+            "  return result;",
+            "  uniq(result);",
+            "  return uniq(result, {",
+        ] {
+            assert_eq!(read(line), None, "{line}");
+        }
+    }
 }
