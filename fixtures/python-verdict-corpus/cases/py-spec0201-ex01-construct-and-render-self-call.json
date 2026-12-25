@@ -33,7 +33,7 @@
       "silent"
     ]
   },
-  "reasoning": "`return 2` becomes `return 3` in `Ledger._ledger_pad`. The test constructs `Ledger()` and asserts `render_ledger()` returns `\"|  |\"`; the edit pads three spaces and fails it. RIPR-SPEC-0201 example 1: ripr reaches the helper only through a `self.` call from the public method.",
+  "reasoning": "The test constructs `Ledger` and checks the exact padding in `\"|  |\"`. Changing `_ledger_pad` from 2 to 3 fails it. The single-return chain in RIPR-SPEC-0201 example 1 earns credit because the assertion changes truth value.",
   "labeling_observation": {
     "ripr_commit": "006eaf8",
     "full_checkout_verdict": "limited",
@@ -44,5 +44,6 @@
   },
   "spec_examples": [
     "RIPR-SPEC-0201#1"
-  ]
+  ],
+  "record_evidence": true
 }
