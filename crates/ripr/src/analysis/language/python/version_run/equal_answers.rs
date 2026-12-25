@@ -14,6 +14,7 @@
 //! when it has read every one of them: a call it cannot run, an argument it
 //! cannot read, or one call with two answers leaves the credit as it is.
 
+use super::super::boundary::integer_equivalent_rewrite;
 use super::super::constant_arithmetic::{RunOwnersAndTests, owner_paths_enumerated};
 use super::super::module_constants::{body_bound_names, visit_exprs_in_statements};
 use super::super::module_parse::parse_module_shared;
@@ -50,6 +51,10 @@ pub(in super::super) fn equal_answers(
         })
         .collect();
     let new_line = site.source.lines().nth(site.line.checked_sub(1)?)?;
+    // `x >= 3` made `x > 2`: the boundary rule asks for the bound to be pinned.
+    if integer_equivalent_rewrite(new_line, site.old_line_text) {
+        return None;
+    }
     let (seen, telling) = with_versions(owner, site, |old, new| {
         let mut reader = Reader {
             owner,
@@ -182,7 +187,7 @@ impl Reader<'_, '_> {
         }
         if !body.only_compares {
             rows.iter_mut()
-                .for_each(|row| row.retain(|_, value| !holds_container(value)));
+                .for_each(|row| row.retain(|_, value| !value.holds_container()));
         }
         self.block(&function.body, &mut body, &mut rows)?;
         (body.calls == expected).then_some(())
@@ -260,7 +265,7 @@ impl Reader<'_, '_> {
                         };
                         for item in items {
                             let mut row = row.clone();
-                            if holds_container(&item) && !within.only_compares {
+                            if item.holds_container() && !within.only_compares {
                                 return None;
                             }
                             bind(&each.target, item, &mut row)?;
@@ -302,7 +307,7 @@ impl Reader<'_, '_> {
                     for row in rows.iter_mut() {
                         let value = self
                             .value(&assign.value, row)
-                            .filter(|value| within.only_compares || !holds_container(value));
+                            .filter(|value| within.only_compares || !value.holds_container());
                         for target in &assign.targets {
                             forget_target(target, std::slice::from_mut(row));
                             if let Some(value) = &value {
@@ -396,7 +401,7 @@ impl Reader<'_, '_> {
             old.equals(&new)?
         } else {
             // One version may give a list the caller holds, the other a copy.
-            same(&old, &new) && (within.only_compares || !holds_container(&new))
+            same(&old, &new) && (within.only_compares || !new.holds_container())
         };
         if !alike {
             return None;
@@ -458,15 +463,6 @@ fn same(left: &Value, right: &Value) -> bool {
                     .zip(right)
                     .all(|(left, right)| same(&left.0, &right.0) && same(&left.1, &right.1))
         }
-        _ => false,
-    }
-}
-
-/// Whether the value is or holds something a test could change.
-fn holds_container(value: &Value) -> bool {
-    match value {
-        Value::List(_) | Value::Dict(_) => true,
-        Value::Tuple(items) => items.iter().any(holds_container),
         _ => false,
     }
 }

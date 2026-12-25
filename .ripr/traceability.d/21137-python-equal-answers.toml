@@ -1,11 +1,14 @@
-# RIPR-SPEC-0238 rule 38: an edit that every tested call answers alike (#21137).
+# RIPR-SPEC-0238 rule 37: an edit that every tested call answers alike (#21137).
 [[extend]]
 id = "RIPR-SPEC-0238"
 code = [
   "crates/ripr/src/analysis/language/python/version_run/equal_answers.rs",
-  "crates/ripr/src/analysis/language/python/version_run/formats.rs",
   "crates/ripr/src/analysis/language/python/version_run/telling_input.rs",
   "crates/ripr/src/analysis/language/python/version_run/growing.rs",
+  "crates/ripr/src/analysis/language/python/version_run/formats.rs",
+  "crates/ripr/src/analysis/language/python/version_run/builtins.rs",
+  "crates/ripr/src/analysis/language/python/version_run/witness.rs",
+  "crates/ripr/src/analysis/language/python/version_run.rs",
 ]
 tests = [
   "crates/ripr/src/analysis/language/python/version_run/tests.rs::a_body_returns_what_python_returns",

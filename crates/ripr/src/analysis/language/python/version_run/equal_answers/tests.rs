@@ -59,6 +59,9 @@ fn other_than(
 const RETURN: &str = "def f(n):\n    return EDIT\n";
 const LOCAL: &str = "def f(n):\n    text = EDIT\n    return text + \"!\"\n";
 
+const TWO: &str = "def f(n, flag=True):\n    return EDIT\n";
+const DEFAULT: &str = "def f(n, limit=EDIT):\n    return n > limit\n";
+
 /// Each edit with a call that gets one value from both lines, and a call that
 /// gets two.
 const PAIRS: &[(&str, &str, &str, &str, &str)] = &[
@@ -107,6 +110,58 @@ const PAIRS: &[(&str, &str, &str, &str, &str)] = &[
         "f([\"a\", \"b\"]) == \"a,b\"",
     ),
     (RETURN, "n ** 2", "n ** 3", "f(1) == 1", "f(2) == 4"),
+    // A comparison whose operand is computed (#21365).
+    (
+        RETURN,
+        "(n) > 9",
+        "(n) >= 9",
+        "f(3) is False",
+        "f(9) is False",
+    ),
+    (
+        RETURN,
+        "n + 1 > 9",
+        "n + 1 >= 9",
+        "f(3) is False",
+        "f(8) is False",
+    ),
+    (
+        RETURN,
+        "n * n < 9",
+        "n * n <= 9",
+        "f(5) is False",
+        "f(-3) is False",
+    ),
+    (
+        RETURN,
+        "len(n) > 2",
+        "len(n) >= 2",
+        "f(\"a\") is False",
+        "f(\"ab\") is False",
+    ),
+    // A condition with `and` or `or`, and a changed default.
+    (
+        TWO,
+        "n > 9 and flag",
+        "n >= 9 and flag",
+        "f(3) is False",
+        "f(9) is False",
+    ),
+    (
+        TWO,
+        "n > 9 and flag",
+        "n > 9 or flag",
+        "f(3, False) is False",
+        "f(3) is False",
+    ),
+    (
+        TWO,
+        "n > 9 or not flag",
+        "n >= 9 or not flag",
+        "f(3) is False",
+        "f(9) is False",
+    ),
+    (DEFAULT, "9", "8", "f(3) is False", "f(9) is False"),
     (
         RETURN,
         "{\"a\": 1, \"b\": 2}[n]",

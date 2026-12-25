@@ -78,6 +78,15 @@ impl Value {
         }
     }
 
+    /// Whether the value is or holds something that can be changed in place.
+    fn holds_container(&self) -> bool {
+        match self {
+            Self::List(_) | Self::Dict(_) => true,
+            Self::Tuple(items) => items.iter().any(Self::holds_container),
+            _ => false,
+        }
+    }
+
     /// The number a number or a `bool` stands for.
     fn number(&self) -> Option<Number> {
         match self {
@@ -181,7 +190,8 @@ fn float_text(value: f64) -> Option<String> {
     (value == 0.0 || (1e-4..1e15).contains(&value.abs())).then(|| format!("{value:?}"))
 }
 
-/// The value `key` holds, after comparing it with every key.
+/// The value `key` holds, after comparing it with every key. Python raises for
+/// a key that holds a list.
 fn entry<'v>(entries: &'v [(Value, Value)], key: &Value) -> Option<Option<&'v Value>> {
     let mut found = None;
     for (known, value) in entries {
@@ -189,7 +199,7 @@ fn entry<'v>(entries: &'v [(Value, Value)], key: &Value) -> Option<Option<&'v Va
             found = Some(value);
         }
     }
-    Some(found)
+    (!key.holds_container()).then_some(found)
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -628,7 +638,10 @@ impl<'m, 'a> Run<'m, 'a> {
                     // `in {1, 2}`: a set is read only where it is searched.
                     let right = match right {
                         Expr::Set(set) if matches!(op, ast::CmpOp::In | ast::CmpOp::NotIn) => {
-                            Value::Tuple(self.values(&set.elts, names)?)
+                            let items = Value::Tuple(self.values(&set.elts, names)?);
+                            // Python hashes both, and raises for a list.
+                            (!left.holds_container() && !items.holds_container())
+                                .then_some(items)?
                         }
                         right => self.value(right, names)?,
                     };

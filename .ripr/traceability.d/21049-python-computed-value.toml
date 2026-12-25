@@ -12,6 +12,7 @@ fixtures = [
 code = [
   "crates/ripr/src/analysis/language/python/version_run.rs",
   "crates/ripr/src/analysis/language/python/version_run/builtins.rs",
+  "crates/ripr/src/analysis/language/python/version_run/shared.rs",
   "crates/ripr/src/analysis/language/python/version_run/witness.rs",
 ]
 

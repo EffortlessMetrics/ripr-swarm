@@ -405,6 +405,24 @@ def test_case():
 
 const KEPT: &[Row] = &[
     Row {
+        name: "a later assertion no version passes",
+        module: r#"def f(value):
+    text = value.strip()
+    if @@:
+        return "short"
+    return text
+"#,
+        old: r#"len(text) <= 3"#,
+        new: r#"len(text) < 3"#,
+        test: r#"from MODULE import f
+
+
+def test_case():
+    assert f(" abc ") == "short"
+    assert f("abcd") == "short"
+"#,
+    },
+    Row {
         name: "off boundary",
         module: r#"def f(value):
     text = value.strip()
@@ -1066,6 +1084,33 @@ def f(value):
 from MODULE import f
 
 MODULE.LIMITS[0] = 9
+
+
+def test_case():
+    assert f(" abc ") == "short"
+"#,
+    },
+    Row {
+        name: "list changed by a fixture through its name as text",
+        module: r#"LIMITS = [3]
+
+
+def f(value):
+    text = value.strip()
+    if @@:
+        return "short"
+    return "long"
+"#,
+        old: r#"len(text) < LIMITS[0]"#,
+        new: r#"len(text) <= LIMITS[0]"#,
+        test: r#"import MODULE
+import pytest
+from MODULE import f
+
+
+@pytest.fixture(autouse=True)
+def _wide():
+    getattr(MODULE, "LIMITS")[0] = 9
 
 
 def test_case():

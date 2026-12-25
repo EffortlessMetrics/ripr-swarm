@@ -301,6 +301,17 @@ fn in_test(
         {
             return None;
         }
+        // A test that fails whichever version runs tells nothing apart.
+        let fails = |watcher: &Watcher<'_, '_, '_>| {
+            watcher
+                .seen
+                .iter()
+                .flatten()
+                .any(|seen| passes(seen) == Some(false))
+        };
+        if fails(&before) && fails(&after) {
+            return None;
+        }
         before
             .seen
             .iter()
@@ -618,6 +629,14 @@ impl Watcher<'_, '_, '_> {
     }
 }
 
+fn passes(seen: &Seen) -> Option<bool> {
+    let op = match seen.check {
+        Check::Equal => ast::CmpOp::Eq,
+        Check::Identical => ast::CmpOp::Is,
+    };
+    builtins::compare(&op, &seen.left, &seen.right)
+}
+
 type Shown = (usize, Option<String>, Option<String>);
 
 /// The assertion's line and both observed values, when it passes on exactly
@@ -626,13 +645,6 @@ fn separated(before: &Seen, after: &Seen) -> Option<Shown> {
     if before.line != after.line || before.check != after.check {
         return None;
     }
-    let passes = |seen: &Seen| {
-        let op = match seen.check {
-            Check::Equal => ast::CmpOp::Eq,
-            Check::Identical => ast::CmpOp::Is,
-        };
-        builtins::compare(&op, &seen.left, &seen.right)
-    };
     if passes(before)? == passes(after)? {
         return None;
     }
