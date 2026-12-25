@@ -120,6 +120,10 @@ answers `Some(true)`, `Some(false)` or `None` for one (seam, oracle) pair.
   That spelling is read as the bare call when
   `own_crate_qualified_owner_path` establishes it, the authority the diff
   reading uses. A path it does not establish answers `None`.
+- An owner whose body calls the owner again (`cut(p + 100)`, `Self::cut(..)`,
+  `self.cut(..)`, `.map(cut)`) answers `None`: the test's argument is not the
+  one the inner call folds, so either branch may run (#20682). A cycle through
+  another function is not followed.
 - For a same-file free call passing a literal one-field tuple struct, a
   comparison such as `a.0 > 100` can select the other arm of a tail `if`.
   The constructor and its primitive field type must be established, and both
@@ -498,6 +502,25 @@ signed or unsigned integer literal in the parameter's range. A later binding
 shadows the prior value. A mutable, attributed, explicitly typed or computed
 binding and an expression with an inner binding keep the existing fallback.
 This rule does not evaluate expressions, helpers or aliases.
+
+## Amendment (#16197): an unread `include!` beside the owner
+
+The "other branch" readings above (#15770 and #16524) refuse a file with an
+item macro call, because its expansion may run the owner. The owner-value pin
+looks past an unread `include!`, or a macro call that spells `assert_eq`, when
+rustc would refuse a rebound assertion in the related tests (E0659). With both
+rules in force, a test that takes the other branch read `exposed`.
+
+When the pin looks past such a site, `ripr check` asks the readings again
+without the item macro calls. If every related test skips the changed line,
+infection reads `unknown`: the expansion may run the owner with other inputs,
+but the credit would not be these tests'. The readings also follow a
+`#[macro_use]` module to its indexed file, as the same-value reading does
+(#17911), so a module that binds no assertion macro no longer refuses them.
+The agreeing-inputs reading of RIPR-SPEC-0197 (#15272), which compares both
+versions at every asserted input, looks past the same `include!`.
+`crates/ripr/tests/invisible_change.rs::an_unread_include_does_not_credit_inputs_where_both_versions_agree`
+covers these readings.
 
 ## Amendment (#18328): a neighbour test that never names the owner does not lift the reading
 

@@ -13,13 +13,14 @@ use super::{
 };
 use crate::analysis::syntax::parse_clean_source_file;
 use crate::analysis::syntax::run_memo::{self, Product};
-use ra_ap_syntax::{AstNode, ast, ast::HasName};
+use ra_ap_syntax::{AstNode, SyntaxKind, ast, ast::HasName};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
 /// The owner's branch structure, or `None` when the owner cannot be read
 /// (no clean parse, no function or body, a parameter that is not a plain
-/// name, an `if` without a then block). Each of those made the per-pair
+/// name, an `if` without a then block, a body that calls the owner again).
+/// Each of those made the per-pair
 /// answer `None` whatever the call. A rebound or mutated parameter is
 /// recorded per `if` instead, because a `let` in a block that closes before
 /// that `if`'s path shadows nothing its fold reads (#14569).
@@ -72,6 +73,31 @@ fn calls_a_method_on(block: &ast::BlockExpr, name: &str) -> bool {
         })
 }
 
+/// Whether `block`, the body of the function `name`, runs that function again
+/// (`cut(p + 100)`, `Self::cut(..)`, `self.cut(..)`, `.map(cut)`), also inside
+/// a macro. A local that shares the name is told apart by the call.
+fn calls_itself(block: &ast::BlockExpr, name: &str) -> bool {
+    let names_a_local = block
+        .syntax()
+        .descendants()
+        .filter_map(ast::IdentPat::cast)
+        .any(|binding| binding.name().is_some_and(|bound| bound.text() == name));
+    let tokens: Vec<_> = block
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| !token.kind().is_trivia())
+        .collect();
+    tokens.iter().enumerate().any(|(at, token)| {
+        token.kind() == SyntaxKind::IDENT
+            && token.text() == name
+            && (!names_a_local
+                || tokens
+                    .get(at + 1)
+                    .is_some_and(|next| matches!(next.text(), "(" | "::" | ":")))
+    })
+}
+
 impl BranchIndex {
     fn read(body: &str) -> Option<Self> {
         #[cfg(test)]
@@ -83,6 +109,10 @@ impl BranchIndex {
             .descendants()
             .find_map(ast::Fn::cast)?;
         let block = function.body()?;
+        // The test's argument is not the one a recursive call folds.
+        if calls_itself(&block, function.name()?.text()) {
+            return None;
+        }
         let mut names = Vec::new();
         for param in function.param_list()?.params() {
             let ast::Pat::IdentPat(ident) = param.pat()? else {

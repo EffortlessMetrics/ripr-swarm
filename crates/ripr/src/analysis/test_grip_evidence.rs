@@ -30,6 +30,9 @@ pub(crate) mod summary;
 mod whole_value_field_pin;
 pub(crate) use snapshot_owner_binding::{BindingReach, local_is_owner_result_before, text_calls};
 pub(crate) use summary::retain_test_grip_summary;
+pub(in crate::analysis) use value_contradiction::{
+    literal_range_call_may_pin, literal_range_operands_vary,
+};
 mod oracle_summary_reading;
 pub(crate) use oracle_summary_reading::plain_strongest_oracle_reading;
 use oracle_summary_reading::{BRANCH_WITHHELD_NOTE, STRONGEST_ORACLE_SUMMARY_PREFIX};
@@ -6713,6 +6716,7 @@ fn branch_gate_withholds(
                     test,
                     index,
                     false,
+                    crate::analysis::classify::UnreadItems::Refuse,
                 )
             })
             // #20682: the same call spelled through the package's own library

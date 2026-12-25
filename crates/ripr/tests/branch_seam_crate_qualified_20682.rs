@@ -91,6 +91,27 @@ const CASES: &[Case] = &[
         test: "#[test]\nfn t() {\n    assert_eq!(app::flag_flipped_in_parens(false), 111);\n}\n",
         seams: &[("111", true)],
     },
+    // The owner calls itself with another argument, so the test's call may
+    // enter the branch its own argument does not take.
+    Case {
+        owner: "recursive",
+        source: "pub fn recursive(price: u32) -> u32 {\n    if price >= 100 {\n        return 121;\n    }\n    if price > 5 {\n        return recursive(price + 100);\n    }\n    122\n}\n",
+        test: "#[test]\nfn t() {\n    assert_eq!(app::recursive(50), 121);\n}\n",
+        seams: &[("return 121", true)],
+    },
+    Case {
+        owner: "recursive_else",
+        source: "pub fn recursive_else(flag: bool) -> u32 {\n    if flag {\n        131\n    } else {\n        self::recursive_else(true)\n    }\n}\n",
+        test: "#[test]\nfn t() {\n    assert_eq!(app::recursive_else(false), 131);\n}\n",
+        seams: &[("131", true)],
+    },
+    // A local that shares the owner's name is not a call.
+    Case {
+        owner: "shared_name",
+        source: "pub fn shared_name(price: u32) -> u32 {\n    let shared_name = 1;\n    if price >= 100 {\n        141 + shared_name\n    } else {\n        142\n    }\n}\n",
+        test: "#[test]\nfn t() {\n    assert_eq!(app::shared_name(5), 142);\n}\n",
+        seams: &[("141 + shared_name", false), ("142", true)],
+    },
 ];
 
 fn write(path: &Path, text: &str) -> Result<(), String> {
