@@ -20,6 +20,11 @@
 //! same null-id `-32700`/`-32600` reply as before and the session keeps
 //! serving.
 //!
+//! A delimited frame whose headers the codec would refuse although the
+//! protocol allows them (a lowercase `content-length`, `charset=UTF-8`, a
+//! `Content-Type` without a charset, extra headers) reaches the codec with
+//! its `Content-Length` header only (#20778, `headers.rs`).
+//!
 //! Header-level violations keep the transport contract in
 //! `transport_bounds.rs`: a header block without a parseable
 //! `Content-Length` has no frame boundary to recover at, so from that point
@@ -27,6 +32,8 @@
 //! stops, exactly as before. The size caps are enforced upstream by
 //! `BoundedStdinReader`, which this adapter reads from, so a held frame is
 //! never larger than the transport's message cap.
+
+mod headers;
 
 use std::future::Future;
 use std::io;
@@ -113,6 +120,26 @@ fn replacement_frame(refusal: Refusal) -> Vec<u8> {
     let mut frame = format!("Content-Length: {}\r\n\r\n", body.len()).into_bytes();
     frame.extend_from_slice(body.as_bytes());
     frame
+}
+
+/// `frame` with its header block reduced to `Content-Length` when the
+/// codec would refuse a header the protocol allows (#20778); otherwise
+/// `frame` unchanged.
+fn with_normalized_header(frame: Vec<u8>, body_start: usize, length: usize) -> Vec<u8> {
+    let block_end = body_start.saturating_sub(HEADER_TERMINATOR.len());
+    let Some(mut normalized) = frame
+        .get(..block_end)
+        .and_then(|block| headers::normalized_header(block, length))
+    else {
+        return frame;
+    };
+    match frame.get(body_start..) {
+        Some(body) => {
+            normalized.extend_from_slice(body);
+            normalized
+        }
+        None => frame,
+    }
 }
 
 /// Ingress adapter; see the module docs.
@@ -204,7 +231,7 @@ impl<R> FrameRecoveryReader<R> {
         let frame = std::mem::replace(&mut self.buf, rest);
         self.out = match frame.get(body_start..).and_then(refusal) {
             Some(refused) => replacement_frame(refused),
-            None => frame,
+            None => with_normalized_header(frame, body_start, length),
         };
         self.out_pos = 0;
         self.frame = None;
