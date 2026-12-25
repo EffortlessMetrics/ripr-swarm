@@ -215,23 +215,23 @@ fn a_membership_or_read_another_element_may_satisfy_keeps_the_gap() -> Result<()
 #[test]
 fn a_test_that_may_skip_or_fake_the_assertion_keeps_the_gap() -> Result<(), String> {
     const INDEX: &str = "        assert_eq!(rows[1].total, 33);";
-    for (items, body, label) in [
+    for (items, body, label, class) in [
         (
             "    macro_rules! fake {\n        ($n:ident) => { let $n = [Row { total: 33 }, Row { total: 33 }]; };\n    }\n",
             format!("        let rows = rows(1, 1);\n        fake!(rows);\n{INDEX}"),
             "a macro statement rebinds the receiver",
+            // Its definition spells no exit, so ripr names the macro it does
+            // not expand instead of a gap (#20465).
+            ExposureClass::StaticUnknown,
         ),
         (
             "    macro_rules! assert_eq {\n        ($a:expr, $b:expr) => { let _ = (&$a, &$b); };\n    }\n",
             format!("        let rows = rows(1, 1);\n{INDEX}"),
             "a local assert_eq! that checks nothing",
+            ExposureClass::ReachableUnrevealed,
         ),
     ] {
-        assert_eq!(
-            field_class_with("0", items, &body)?,
-            ExposureClass::ReachableUnrevealed,
-            "{label}"
-        );
+        assert_eq!(field_class_with("0", items, &body)?, class, "{label}");
     }
     // RIPR-SPEC-0231 rule 8 (#7638): an assertion after `process::exit(..)`
     // never runs, so it is no oracle at all and the gap reads unrevealed.

@@ -2,43 +2,10 @@ ripr static RIPR exposure analysis
 mode: fast
 root: fixtures/rust_sibling_effect_oracle/input
 
-Summary: 2 changed behaviors checked on 1 candidate line: 0 appear noticed by tests, 0 partly noticed, 2 reached but not noticed, 0 no test path. 2 found, 0 suppressed by your settings (1 base-side evidence, not candidate edit targets)
+Summary: 2 changed behaviors checked on 1 candidate line: 0 appear noticed by tests, 0 partly noticed, 0 reached but not noticed, 0 no test path, 2 unclear. 2 found, 0 suppressed by your settings (1 base-side evidence, not candidate edit targets)
 
 Analysis outcome: findings below (analysis complete)
   Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 2 changed behavior(s) checked, 2 finding(s)
-
-Start here:
-  State: a test gap to inspect or repair
-  Safe next action: follow the Next step below; this is static advisory evidence only
-  File: ./src/sensors/ripr_limits.rs:137
-  Static exposure: unrevealed (severity: warning, confidence 0.79)
-  Why unrevealed: a related test asserts here, but ripr could not establish that the assertion runs and is the standard `assert_eq!`
-  Not credited: `assert_eq!` in
-    module_evidence_retains_single_pass_duplicates_benign_and_unavailable at
-    src/sensors/ripr_limits.rs:374: `json!` at src/sensors/ripr_limits.rs:101 mentions `format` in
-    its arguments, so its expansion may define it
-  Gap ID (for scripts): gap:rust:src/sensors/ripr_limits.rs:module_limit_evidence:side_effect:side_effect:.or_default
-  Changed behavior: .or_default()
-  Missing check (1 of 2): No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)
-  No discriminating test identified: the retained rows do not identify an observer (7 matched before the display limit).
-  Next step: ripr did not credit the `assert_eq!` in
-    module_evidence_retains_single_pass_duplicates_benign_and_unavailable at
-    src/sensors/ripr_limits.rs:374; the "not credited" note says why. If that assertion does run as
-    the standard macro, this is a static limit, not a missing test: confirm with a real mutation
-    run. Otherwise move the check onto a path that always runs
-  Evidence: reach yes · infection yes · propagation yes · observation no · assertion no
-    Terms: rerun with `--legend` for the stage, state and summary definitions
-    - reach yes: Related tests appear to reach module_limit_evidence: module_evidence_retains_single_pass_duplicates_benign_and_unavailable, module_note_line_byte_boundary_excludes_line_…
-    - infection yes: Reachable tests can plausibly activate this changed behavior
-    - 19 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/rust_sibling_effect_oracle/input --diff <cwd>/fixtures/rust_sibling_effect_oracle/diff.patch --mode fast probe:src_sensors_ripr_limits.rs:side_effect:fd0a4cd3
-  ripr context --root <cwd>/fixtures/rust_sibling_effect_oracle/input --diff <cwd>/fixtures/rust_sibling_effect_oracle/diff.patch --mode fast --at probe:src_sensors_ripr_limits.rs:side_effect:fd0a4cd3
-  no repair start offered: ripr cannot build a repair packet for this finding yet because it is still missing: a way to follow the changed value to something a test can check; a test input that reaches the changed code; follow the Next step above, then rerun `ripr check`
-No test stub here: the change shows up as a side effect or call, which needs an observer or mock ripr cannot write
-Write this test by hand: call the function, then assert the visible change the changed call makes (a changed value, state, or output); then rerun `ripr check`.
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
@@ -52,10 +19,43 @@ Write this test by hand: call the function, then assert the visible change the c
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
 
+Start here:
+  State: ripr cannot tell from reading the code whether tests would notice this
+  Safe next action: look at the reason below before adding a test
+  File: ./src/sensors/ripr_limits.rs:137
+  Static exposure: unknown (severity: note, confidence 0.64)
+  Why unknown: the analysis could not determine a static exposure state
+  Not credited: `assert_eq!` in
+    module_evidence_retains_single_pass_duplicates_benign_and_unavailable at
+    src/sensors/ripr_limits.rs:374: `json!` at src/sensors/ripr_limits.rs:101 mentions `format` in
+    its arguments, so its expansion may define it
+  Changed behavior: .or_default()
+  Analyzer limit: A related Rust test has an `assert_eq!`, but ripr could not read whether it runs
+    as the standard macro on the path that reaches this change (for example the file did not parse,
+    the test carries a feature `cfg`, or a glob import may rebind the macro). ripr does not claim a
+    gap; this is a named limitation, not a coverage claim
+  No discriminating test identified: the retained rows do not identify an observer (7 matched before the display limit).
+  Next step: ripr could not read whether the assertions in
+    `module_evidence_retains_single_pass_duplicates_benign_and_unavailable`
+    (src/sensors/ripr_limits.rs:337), `module_note_line_byte_boundary_excludes_line_terminators`
+    (src/sensors/ripr_limits.rs:194), `module_note_context_limit_counts_utf8_bytes`
+    (src/sensors/ripr_limits.rs:268) run as the standard `assert_eq!`, so it does not report a gap.
+    Check that one of them compares the changed value; add a test only if none does
+  Evidence: reach yes · infection yes · propagation yes · observation no · assertion no
+    - reach yes: Related tests appear to reach module_limit_evidence: module_evidence_retains_single_pass_duplicates_benign_and_unavailable, module_note_line_byte_boundary_excludes_line_…
+    - infection yes: Reachable tests can plausibly activate this changed behavior
+    - 20 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/rust_sibling_effect_oracle/input --diff <cwd>/fixtures/rust_sibling_effect_oracle/diff.patch --mode fast probe:src_sensors_ripr_limits.rs:side_effect:fd0a4cd3
+  ripr context --root <cwd>/fixtures/rust_sibling_effect_oracle/input --diff <cwd>/fixtures/rust_sibling_effect_oracle/diff.patch --mode fast --at probe:src_sensors_ripr_limits.rs:side_effect:fd0a4cd3
+  no repair start offered: this finding has no gap ID, so there is no gap to start a repair from; follow the Next step above
+
 Hidden:
   All 1 omitted finding(s) are base-side evidence, not candidate edit targets.
-    - ./src/sensors/ripr_limits.rs (old line 137) (unrevealed); kind: call_deletion; reason: No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)
+    - ./src/sensors/ripr_limits.rs (old line 137) (unknown: static analysis limited); kind: call_deletion; reason: A related Rust test has an `assert_eq!`, but ripr could not read whether it runs as the standard macro on the path that reaches this change (for example the file did not parse,…
   Hidden classes:
-    unrevealed = linked to a test, with no apparent check
+    unknown: static analysis limited = reading the code was not enough for ripr to judge (analysis limited, not a verdict)
   Full evidence: rerun with --format human-full
   Machine data: rerun with --format json
