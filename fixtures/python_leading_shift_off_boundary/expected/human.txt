@@ -34,8 +34,9 @@ Start here:
   Gap ID (for scripts): gap:python:src/lib.py:pages:predicate_boundary:predicate:count>=5
   Changed behavior: if count >= 5:
   Missing check: A strong Python oracle reaches `pages`, but static evidence does not place a
-    related test input at the changed predicate boundary. `pages` shifts `count` by a constant
-    before `count >= 5`, and the old and new comparison give the same result for every call's value
+    related test input at the changed predicate boundary. `pages` rebinds `count` to integer
+    arithmetic over the call's values before `count >= 5`, and the old and new comparison give the
+    same result for every call
   Related test: tests/test_lib.py:4 test_pages
   Suggested test file: tests/test_lib.py
   Suggested test: test_pages

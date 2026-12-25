@@ -61,7 +61,7 @@
         {"kind":"unknown","text":"if count >= 5:","line":3}
       ],
       "evidence": ["owner: pages", "owner_kind: function", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_lib.py", "suggested_test_name: test_pages", "suggested_test_node_id: tests/test_lib.py::test_pages", "suggested_verify_command: python -m pytest tests/test_lib.py::test_pages", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_pages)", "test_verify_command: python -m pytest tests/test_lib.py::test_pages (test_pages)", "related_test_relation: syntactic_call (test_pages)", "test_oracle: exact_value strong (test_pages)"],
-      "missing": ["A strong Python oracle reaches `pages`, but static evidence does not place a related test input at the changed predicate boundary. `pages` shifts `count` by a constant before `count >= 5`, and the old and new comparison give the same result for every call's value."],
+      "missing": ["A strong Python oracle reaches `pages`, but static evidence does not place a related test input at the changed predicate boundary. `pages` rebinds `count` to integer arithmetic over the call's values before `count >= 5`, and the old and new comparison give the same result for every call."],
       "assertion_texts": {
       },
       "activation": {

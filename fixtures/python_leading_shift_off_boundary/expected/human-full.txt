@@ -48,7 +48,7 @@ Evidence
   - related test tests/test_lib.py:4 test_pages uses strong exact value oracle: assert pages(5) == "few"
 
 Weakness
-  - A strong Python oracle reaches `pages`, but static evidence does not place a related test input at the changed predicate boundary. `pages` shifts `count` by a constant before `count >= 5`, and the old and new comparison give the same result for every call's value
+  - A strong Python oracle reaches `pages`, but static evidence does not place a related test input at the changed predicate boundary. `pages` rebinds `count` to integer arithmetic over the call's values before `count >= 5`, and the old and new comparison give the same result for every call
 
 Repair placement
   suggested file: tests/test_lib.py
