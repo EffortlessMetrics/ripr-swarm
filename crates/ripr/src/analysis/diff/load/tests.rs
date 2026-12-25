@@ -1471,6 +1471,214 @@ fn worktree_origin_cache_hits_are_attributed_to_the_cache_slot() -> std::io::Res
     Ok(())
 }
 
+/// One worktree load through the origin cache, as a test `io::Result`.
+fn load_worktree_for_cache_test(dir: &Path, base: Option<&str>) -> std::io::Result<LoadedDiff> {
+    load_worktree_diff_with_effective_base_core(dir, base, None)
+        .map_err(|error| std::io::Error::other(error.to_string()))
+}
+
+#[test]
+fn worktree_origin_cache_misses_when_a_branch_switch_changes_head() -> std::io::Result<()> {
+    // #10083: a branch switch that lands on another commit must re-resolve.
+    let _cache_test_guard = worktree_origin_cache_test_lock();
+    let dir = unique_fixture_root("worktree-origin-cache-branch-switch")?;
+    ignore_remove_dir_all(&dir);
+    init_git_repo(&dir, "main")?;
+    run_git_checked(&dir, &["branch", "earlier"])?;
+    fs::write(dir.join("README"), "second")?;
+    run_git_checked(&dir, &["add", "."])?;
+    run_git_checked(&dir, &["commit", "-m", "second"])?;
+    run_git_checked(&dir, &["branch", "base"])?;
+    let earlier_tip = run_git_checked(&dir, &["rev-parse", "--verify", "--quiet", "earlier"])?;
+    let base_tip = run_git_checked(&dir, &["rev-parse", "--verify", "--quiet", "base"])?;
+    assert_ne!(earlier_tip, base_tip, "the two branches must differ");
+
+    let first = load_worktree_for_cache_test(&dir, Some("base"))?;
+    assert_eq!(
+        first.merge_base_origin.as_deref(),
+        Some(base_tip.as_str()),
+        "on `main` the origin is the base tip"
+    );
+
+    run_git_checked(&dir, &["checkout", "--quiet", "earlier"])?;
+
+    let hits_before = worktree_origin_cache_hits(&dir, Some("base"));
+    let second = load_worktree_for_cache_test(&dir, Some("base"))?;
+    assert_eq!(
+        worktree_origin_cache_hits(&dir, Some("base")),
+        hits_before,
+        "a branch switch to another commit must miss the cache"
+    );
+    assert_eq!(
+        second.merge_base_origin.as_deref(),
+        Some(earlier_tip.as_str()),
+        "the re-resolved origin must follow the branch now checked out"
+    );
+    ignore_remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn worktree_origin_cache_serves_a_branch_switch_at_the_same_commit() -> std::io::Result<()> {
+    // #10083: the entry is validated on commit ids, not on the branch name.
+    // Two branches at one commit have the same merge base with `base`, so
+    // serving the entry is correct; the test binds that to a fresh merge-base.
+    let _cache_test_guard = worktree_origin_cache_test_lock();
+    let dir = unique_fixture_root("worktree-origin-cache-same-commit-switch")?;
+    ignore_remove_dir_all(&dir);
+    init_git_repo(&dir, "main")?;
+    run_git_checked(&dir, &["branch", "base"])?;
+    fs::write(dir.join("README"), "second")?;
+    run_git_checked(&dir, &["add", "."])?;
+    run_git_checked(&dir, &["commit", "-m", "second"])?;
+    run_git_checked(&dir, &["branch", "twin"])?;
+
+    let first = load_worktree_for_cache_test(&dir, Some("base"))?;
+
+    run_git_checked(&dir, &["checkout", "--quiet", "twin"])?;
+    assert_eq!(
+        run_git_checked(&dir, &["rev-parse", "--abbrev-ref", "HEAD"])?,
+        "twin",
+        "the fixture must have switched branches"
+    );
+
+    let hits_before = worktree_origin_cache_hits(&dir, Some("base"));
+    let second = load_worktree_for_cache_test(&dir, Some("base"))?;
+    assert_eq!(
+        worktree_origin_cache_hits(&dir, Some("base")),
+        hits_before + 1,
+        "a switch to a branch at the same commit keeps both verified commit ids"
+    );
+    let expected_origin = run_git_checked(&dir, &["merge-base", "base", "HEAD"])?;
+    assert_eq!(
+        second.merge_base_origin.as_deref(),
+        Some(expected_origin.as_str()),
+        "the served origin must equal a fresh merge-base on the new branch"
+    );
+    assert_eq!(second.merge_base_origin, first.merge_base_origin);
+    ignore_remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn worktree_origin_cache_misses_when_the_configured_base_is_edited() -> std::io::Result<()> {
+    // #10083: `analysis.base_ref` in ripr.toml is the configured base of a
+    // default-base load (#17771). Editing it must miss even though HEAD and
+    // both refs kept their commits.
+    let _cache_test_guard = worktree_origin_cache_test_lock();
+    let dir = unique_fixture_root("worktree-origin-cache-configured-base-edit")?;
+    ignore_remove_dir_all(&dir);
+    init_git_repo(&dir, "main")?;
+    run_git_checked(&dir, &["branch", "one"])?;
+    fs::write(dir.join("README"), "second")?;
+    run_git_checked(&dir, &["add", "."])?;
+    run_git_checked(&dir, &["commit", "-m", "second"])?;
+    run_git_checked(&dir, &["branch", "two"])?;
+    let one_tip = run_git_checked(&dir, &["rev-parse", "--verify", "--quiet", "one"])?;
+    let two_tip = run_git_checked(&dir, &["rev-parse", "--verify", "--quiet", "two"])?;
+    assert_ne!(one_tip, two_tip, "the two configured bases must differ");
+    let config = dir.join("ripr.toml");
+
+    fs::write(&config, "[analysis]\nbase_ref = \"one\"\n")?;
+    let first = load_worktree_for_cache_test(&dir, None)?;
+    assert_eq!(first.effective_base.as_deref(), Some("one"));
+    assert_eq!(first.merge_base_origin.as_deref(), Some(one_tip.as_str()));
+
+    // Control: with the file unchanged the entry is served, so the misses
+    // below are caused by the edits and not by a load that never caches.
+    let hits_before = worktree_origin_cache_hits(&dir, None);
+    let repeated = load_worktree_for_cache_test(&dir, None)?;
+    assert_eq!(repeated.effective_base.as_deref(), Some("one"));
+    assert_eq!(
+        worktree_origin_cache_hits(&dir, None),
+        hits_before + 1,
+        "an unchanged configured base must be served from the cache"
+    );
+
+    fs::write(&config, "[analysis]\nbase_ref = \"two\"\n")?;
+    let hits_before = worktree_origin_cache_hits(&dir, None);
+    let edited = load_worktree_for_cache_test(&dir, None)?;
+    assert_eq!(
+        worktree_origin_cache_hits(&dir, None),
+        hits_before,
+        "an edited configured base must miss the cache"
+    );
+    assert_eq!(edited.effective_base.as_deref(), Some("two"));
+    assert_eq!(edited.merge_base_origin.as_deref(), Some(two_tip.as_str()));
+
+    // A ripr.toml that cannot be parsed is refused by the full path; the
+    // entry stored for `two` a moment ago must not answer in its place.
+    fs::write(&config, "[analysis\n")?;
+    let hits_before = worktree_origin_cache_hits(&dir, None);
+    let refused = load_worktree_diff_with_effective_base_core(&dir, None, None);
+    assert!(
+        refused.is_err(),
+        "an invalid ripr.toml must be refused, not answered from the cache"
+    );
+    assert_eq!(worktree_origin_cache_hits(&dir, None), hits_before);
+
+    // Removing the file returns the load to the automatic search.
+    fs::remove_file(&config)?;
+    let hits_before = worktree_origin_cache_hits(&dir, None);
+    let automatic = load_worktree_for_cache_test(&dir, None)?;
+    assert_eq!(
+        worktree_origin_cache_hits(&dir, None),
+        hits_before,
+        "a removed configured base must miss the cache"
+    );
+    assert_eq!(automatic.effective_base.as_deref(), Some("main"));
+    ignore_remove_dir_all(&dir);
+    Ok(())
+}
+
+#[test]
+fn worktree_origin_cache_is_not_served_after_the_base_ref_is_deleted() -> std::io::Result<()> {
+    // #10083: a failed validation probe must fall through to the full path,
+    // which reports the missing base, and the stale entry must not come back
+    // when a ref of the same name reappears at another commit.
+    let _cache_test_guard = worktree_origin_cache_test_lock();
+    let dir = unique_fixture_root("worktree-origin-cache-base-deleted")?;
+    ignore_remove_dir_all(&dir);
+    init_git_repo(&dir, "main")?;
+    run_git_checked(&dir, &["branch", "base"])?;
+    fs::write(dir.join("README"), "second")?;
+    run_git_checked(&dir, &["add", "."])?;
+    run_git_checked(&dir, &["commit", "-m", "second"])?;
+
+    let first = load_worktree_for_cache_test(&dir, Some("base"))?;
+    let first_origin = first.merge_base_origin.clone();
+    assert!(
+        first_origin.is_some(),
+        "the first load must resolve an origin"
+    );
+
+    run_git_checked(&dir, &["branch", "-D", "base"])?;
+    let hits_before = worktree_origin_cache_hits(&dir, Some("base"));
+    let missing = load_worktree_diff_with_effective_base_core(&dir, Some("base"), None);
+    assert!(
+        missing.is_err(),
+        "a deleted base ref must be reported, not answered from the cache"
+    );
+    assert_eq!(worktree_origin_cache_hits(&dir, Some("base")), hits_before);
+
+    run_git_checked(&dir, &["branch", "base", "HEAD"])?;
+    let hits_before = worktree_origin_cache_hits(&dir, Some("base"));
+    let recreated = load_worktree_for_cache_test(&dir, Some("base"))?;
+    assert_eq!(
+        worktree_origin_cache_hits(&dir, Some("base")),
+        hits_before,
+        "a base ref recreated at another commit must miss the cache"
+    );
+    assert_ne!(recreated.merge_base_origin, first_origin);
+    let expected_origin = run_git_checked(&dir, &["merge-base", "base", "HEAD"])?;
+    assert_eq!(
+        recreated.merge_base_origin.as_deref(),
+        Some(expected_origin.as_str())
+    );
+    ignore_remove_dir_all(&dir);
+    Ok(())
+}
+
 #[test]
 fn resolve_analyzed_revisions_prefers_the_loader_ids_over_fresh_probes() -> std::io::Result<()> {
     let dir = unique_fixture_root("revisions-prefer-loaded")?;
