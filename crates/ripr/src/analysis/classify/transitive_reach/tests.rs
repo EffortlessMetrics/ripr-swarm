@@ -944,6 +944,7 @@ fn witness_pointer_uses_may_language_and_no_coverage_claim() {
         entry_symbol: "outer".to_string(),
         other_test_count: 0,
         via_derive: None,
+        corroborated: true,
     };
     let pointer = transitive_reach_witness_pointer(&witness);
     assert!(pointer.contains("test_uses_outer"));
@@ -966,6 +967,7 @@ fn witness_pointer_normalizes_backslashes_in_path() {
         entry_symbol: "outer".to_string(),
         other_test_count: 0,
         via_derive: None,
+        corroborated: true,
     };
     let pointer = transitive_reach_witness_pointer(&witness);
     assert!(pointer.contains("tests/sub/it.rs:3"));
@@ -982,6 +984,7 @@ fn witness_pointer_reports_plural_other_tests() {
         entry_symbol: "outer".to_string(),
         other_test_count: 2,
         via_derive: None,
+        corroborated: true,
     };
     assert!(transitive_reach_witness_pointer(&witness).contains("and 2 other tests"));
 }
@@ -995,6 +998,7 @@ fn transitive_reach_limitation_detail_names_edges_route_and_non_claim() {
         entry_symbol: "outer".to_string(),
         other_test_count: 0,
         via_derive: None,
+        corroborated: true,
     };
 
     let detail = transitive_reach_limitation_detail_lines(&witness, "inner");

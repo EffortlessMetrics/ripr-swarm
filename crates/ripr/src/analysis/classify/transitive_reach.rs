@@ -60,6 +60,9 @@ pub(in crate::analysis) struct TransitiveWitness {
     /// `entry_symbol` is the `#[proc_macro_derive(Name)]` function that
     /// expands it, rather than a function the test calls (#6924).
     pub via_derive: Option<String>,
+    /// Whether the test's call can be told to be this entry, and not just a
+    /// function of the same name (see `ReachGraph::entry_receiver_types`).
+    pub corroborated: bool,
 }
 
 /// A concrete pointer to a macro-blocked Rust reach candidate.
@@ -2867,13 +2870,14 @@ impl<'a> TransitiveReachIndex<'a> {
             }
         }
 
-        let (_, _, test_file, test_line, test_name, entry_symbol, via_derive) = best?;
+        let (rank, _, test_file, test_line, test_name, entry_symbol, via_derive) = best?;
         Some(TransitiveWitness {
             test_name: test_name.to_string(),
             test_file: test_file.to_path_buf(),
             test_line,
             entry_symbol: entry_symbol.to_string(),
             other_test_count: witness_count - 1,
+            corroborated: rank == 0 || via_derive.is_some(),
             via_derive,
         })
     }

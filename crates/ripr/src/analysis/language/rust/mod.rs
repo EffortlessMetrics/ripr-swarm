@@ -2580,6 +2580,15 @@ fn apply_rust_no_static_path_limit(
     dependency_edges: Option<&classify::DependencyEdgeContext<'_>>,
 ) {
     if needs_proximity_reach_limit(finding) {
+        if apply_rust_program_limit_over_name_match(
+            finding,
+            probe,
+            index,
+            property_macro_mentions,
+            transitive_reach,
+        ) {
+            return;
+        }
         apply_rust_proximity_reach_limit(finding, probe, index, transitive_reach, dependency_edges);
         // Last, so a traced witness is never displaced by these wider ones.
         if finding.static_limit_kind.is_none() {
@@ -2588,7 +2597,11 @@ fn apply_rust_no_static_path_limit(
         return;
     }
     if needs_owner_named_trait_limit(finding) || needs_untested_trait_method_limit(finding) {
-        apply_rust_trait_value_limit(finding, probe, index, property_macro_mentions);
+        if !apply_rust_trait_value_limit(finding, probe, index, property_macro_mentions)
+            && named_like_the_owner_elsewhere(finding)
+        {
+            apply_rust_program_limit(finding, probe, index, property_macro_mentions);
+        }
         return;
     }
     if needs_mixed_macro_reach_limit(finding) {
@@ -2606,6 +2619,15 @@ fn apply_rust_no_static_path_limit(
         // #19011: a `static_unknown` change with no related test, such as a
         // changed `const` read by a branch condition, names the test a
         // name-only call chain reaches its owner from. The class stays.
+        if apply_rust_program_limit_over_name_match(
+            finding,
+            probe,
+            index,
+            property_macro_mentions,
+            transitive_reach,
+        ) {
+            return;
+        }
         if let Some(owner_name) = owner_name_from_id(&probe.owner, &probe.location.file)
             && let Some(witness) = transitive_reach
                 .transitive_witness(&owner_name)
@@ -2625,7 +2647,15 @@ fn apply_rust_no_static_path_limit(
         return;
     };
 
-    if let Some(witness) = transitive_reach.transitive_witness(&owner_name) {
+    if apply_rust_program_limit_over_name_match(
+        finding,
+        probe,
+        index,
+        property_macro_mentions,
+        transitive_reach,
+    ) {
+        replace_witnessed_no_path_infection_summary(finding);
+    } else if let Some(witness) = transitive_reach.transitive_witness(&owner_name) {
         replace_witnessed_no_path_infection_summary(finding);
         apply_rust_transitive_reach_limit(finding, &owner_name, &witness, transitive_reach);
     } else if let Some(witness) = transitive_reach.macro_reach_witness(&owner_name) {
@@ -2689,14 +2719,78 @@ fn apply_rust_untraced_use_limit(
     if apply_rust_trait_value_limit(finding, probe, index, packages) {
         return true;
     }
-    if let Some(owner) = owner_name_from_id(&probe.owner, &probe.location.file)
-        && let Some(run) =
-            program_tests::program_run_by_package_tests(index, &probe.location.file, packages)
+    apply_rust_program_limit(finding, probe, index, packages)
+}
+
+/// The built-program half of [`apply_rust_untraced_use_limit`].
+fn apply_rust_program_limit(
+    finding: &mut Finding,
+    probe: &Probe,
+    index: &RustIndex,
+    packages: &oracles::PropertyMacroMentionIndex<'_>,
+) -> bool {
+    let changed = match owner_name_from_id(&probe.owner, &probe.location.file) {
+        Some(owner) => format!("`{owner}`"),
+        // A changed `const` or `static` has no owner.
+        None if program_tests::declares_a_value(&probe.expression) => {
+            "this declaration".to_string()
+        }
+        None => return false,
+    };
+    let Some(run) =
+        program_tests::program_run_by_package_tests(index, &probe.location.file, packages)
+    else {
+        return false;
+    };
+    program_tests::apply_limit(finding, &changed, &run);
+    true
+}
+
+/// The built-program limit, ahead of a call chain that rests on names alone
+/// (#21526). In a package of some size a chain of same-named functions leads
+/// from nearly any test to a `new` or a `record`, and naming that test sends
+/// the reader to the wrong file. A chain ripr can tell to be the owner's own
+/// keeps its place.
+fn apply_rust_program_limit_over_name_match(
+    finding: &mut Finding,
+    probe: &Probe,
+    index: &RustIndex,
+    packages: &oracles::PropertyMacroMentionIndex<'_>,
+    transitive_reach: &classify::TransitiveReachIndex<'_>,
+) -> bool {
+    let Some(owner) = probe
+        .owner
+        .as_ref()
+        .and_then(|id| index.functions().iter().find(|function| function.id == *id))
+    else {
+        return false;
+    };
+    let name = owner.name.as_str();
+    // Without any chain the other, more specific limits are asked first.
+    if transitive_reach
+        .transitive_witness(name)
+        .or_else(|| transitive_reach.deep_transitive_witness(name))
+        .is_none()
+        || transitive_reach
+            .transitive_witness_for_owner(owner)
+            .is_some_and(|witness| witness.corroborated)
     {
-        program_tests::apply_limit(finding, &owner, &run);
-        return true;
+        return false;
     }
-    false
+    apply_rust_program_limit(finding, probe, index, packages)
+}
+
+/// Whether every test that only shares the owner's name is in another file
+/// (#21526). `scrolling_the_log_stops_short_of_the_newest_line` says nothing
+/// about a `HttpMetrics::new` elsewhere. A test beside the owner that is named
+/// after it may well be the owner's own, so its gap stays.
+fn named_like_the_owner_elsewhere(finding: &Finding) -> bool {
+    let changed = finding.probe.location.file.as_path();
+    finding
+        .related_tests
+        .iter()
+        .filter(|test| test.relation_reason == Some(crate::domain::RelationReason::OwnerNamedTest))
+        .all(|test| !changed.ends_with(&test.file) && !test.file.ends_with(changed))
 }
 
 /// Repo-mode post-classify limits shared by [`repo`].

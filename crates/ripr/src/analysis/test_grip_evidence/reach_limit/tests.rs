@@ -253,6 +253,7 @@ fn transitive_summary_names_a_derive_entry_without_claiming_a_call() {
         entry_symbol: "derive_error".to_string(),
         other_test_count: 0,
         via_derive: Some("Error".to_string()),
+        corroborated: true,
     };
 
     let summary = transitive_summary("fmt_impl", &witness);
@@ -353,6 +354,7 @@ fn every_producer_summary_carries_a_token_summary_limit_kind_reads() {
             entry_symbol: "entry".to_string(),
             other_test_count: 0,
             via_derive: None,
+            corroborated: true,
         };
         summaries.push((
             transitive_summary("owner", &witness),

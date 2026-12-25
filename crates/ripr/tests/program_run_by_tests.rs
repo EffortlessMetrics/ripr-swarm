@@ -126,6 +126,126 @@ fn an_unclassified_line_behind_the_program_names_the_limit_too() -> Result<(), S
     Ok(())
 }
 
+/// A test elsewhere whose name holds the owner's name is no test of the
+/// owner; one beside the owner may be, so its gap stays.
+#[test]
+fn a_test_only_named_like_the_code_does_not_hide_the_limit() -> Result<(), String> {
+    let library = LIB.replace("double_it", "record");
+    let named = "    #[test]\n    fn scrolling_past_a_record_stops() {\n        assert_eq!(\"a\".len(), 1);\n    }\n";
+    let program = format!("{HARNESS}{NAMED}");
+    let elsewhere = check(
+        "named_elsewhere",
+        &[
+            ("src/lib.rs", format!("{library}\nmod other;\n")),
+            (
+                "src/other.rs",
+                format!("#[cfg(test)]\nmod tests {{\n{named}}}\n"),
+            ),
+            ("tests/lib.rs", program.clone()),
+        ],
+    )?;
+    assert!(limited(&elsewhere), "{elsewhere:?}");
+    let beside = check(
+        "named_beside",
+        &[
+            (
+                "src/lib.rs",
+                format!("{library}\n#[cfg(test)]\nmod tests {{\n{named}}}\n"),
+            ),
+            ("tests/lib.rs", program),
+        ],
+    )?;
+    assert!(!limited(&beside), "{beside:?}");
+    Ok(())
+}
+
+/// The sixth line is a `const` outside any function.
+#[test]
+fn a_constant_behind_the_program_names_the_limit_too() -> Result<(), String> {
+    let library =
+        "pub fn run(x: u32) -> u32 {\n    x + BASE\n}\n\n// The start.\nconst BASE: u32 = 4 * 3;\n";
+    let found = check(
+        "constant",
+        &[
+            ("src/lib.rs", library.to_string()),
+            ("tests/lib.rs", format!("{HARNESS}{NAMED}")),
+        ],
+    )?;
+    assert!(limited(&found), "{found:?}");
+    Ok(())
+}
+
+const METER: &str = "pub struct Meter;
+
+impl Meter {
+    pub fn record(x: u32) -> u32 {
+        // Three per unit.
+        x * 3
+    }
+}
+
+pub fn run(x: u32) -> u32 {
+    Meter::record(x)
+}
+
+mod other;
+";
+
+const LOG: &str = "struct Log(Vec<u32>);
+
+impl Log {
+    fn record(&mut self, x: u32) {
+        self.0.push(x);
+    }
+    fn scroll(&mut self) {
+        self.record(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn scrolls() {
+        let mut log = Log(Vec::new());
+        log.scroll();
+        assert_eq!(log.0.len(), 1);
+    }
+}
+";
+
+/// `scroll` calls another type's `record`. That chain of names is no reason to
+/// send the reader to `src/other.rs`; one that really leads to the change is.
+#[test]
+fn a_chain_of_same_named_functions_does_not_hide_the_limit() -> Result<(), String> {
+    let program = format!("{HARNESS}{NAMED}");
+    let names_only = check(
+        "chain_of_names",
+        &[
+            ("src/lib.rs", METER.to_string()),
+            ("src/other.rs", LOG.to_string()),
+            ("tests/lib.rs", program.clone()),
+        ],
+    )?;
+    assert!(limited(&names_only), "{names_only:?}");
+    let traced = check(
+        "chain_to_the_change",
+        &[
+            ("src/lib.rs", METER.to_string()),
+            (
+                "src/other.rs",
+                LOG.replace(
+                    "assert_eq!",
+                    "assert!(crate::run(2) > 0);\n        assert_eq!",
+                ),
+            ),
+            ("tests/lib.rs", program),
+        ],
+    )?;
+    assert!(!limited(&traced), "{traced:?}");
+    Ok(())
+}
+
 #[test]
 fn a_mention_of_the_program_that_is_not_code_names_no_limit() -> Result<(), String> {
     for (name, text) in [

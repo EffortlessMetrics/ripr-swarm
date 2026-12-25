@@ -48,10 +48,23 @@ pub(super) fn program_run_by_package_tests(
         .min_by(|a, b| (&a.file, a.line).cmp(&(&b.file, b.line)))
 }
 
+/// Whether the changed text is a `const` or `static` item.
+pub(super) fn declares_a_value(changed: &str) -> bool {
+    let mut words = changed.split_whitespace().peekable();
+    if words.peek().is_some_and(|word| word.starts_with("pub")) {
+        words.next();
+    }
+    match words.next() {
+        Some("static") => true,
+        Some("const") => words.next().is_some_and(|word| word != "fn"),
+        _ => false,
+    }
+}
+
 /// Names the limit on a finding whose tests ripr links by proximity only, or
 /// not at all. The finding's own next step, written for a
 /// gap, is replaced.
-pub(super) fn apply_limit(finding: &mut Finding, owner: &str, run: &ProgramRun) {
+pub(super) fn apply_limit(finding: &mut Finding, changed: &str, run: &ProgramRun) {
     let place = format!(
         "{}:{}",
         run.file.display().to_string().replace('\\', "/"),
@@ -59,7 +72,7 @@ pub(super) fn apply_limit(finding: &mut Finding, owner: &str, run: &ProgramRun) 
     );
     finding.static_limit_kind = Some(StaticLimitKind::RustSubprocessBinaryReachUnresolved);
     finding.evidence.push(format!(
-        "The integration tests of this package run its built program ({place}). ripr does not follow a test into a program it starts, so it can't tell whether one of them reaches `{owner}`."
+        "The integration tests of this package run its built program ({place}). ripr does not follow a test into a program it starts, so it can't tell whether one of them reaches {changed}."
     ));
     super::replace_unresolved_reach_advice(
         finding,

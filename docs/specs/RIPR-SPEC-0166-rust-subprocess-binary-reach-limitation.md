@@ -44,6 +44,16 @@ these hold:
   or `cargo_bin_cmd!`. A comment or a text does not count, and both files must
   have one known manifest in common.
 
+A related test that only has the owner's name in its own name does not stand in
+the way when it is in another file (#21526): `a_case_renders_its_record` says
+nothing about `HttpMetrics::record`. One in the owner's file does. A changed
+`const` or `static` outside any function carries the limitation too.
+
+The limitation goes before a transitive witness (RIPR-SPEC-0114) that rests on
+names alone. When a package has several functions of one name, a chain through
+another type's `record` leads from almost any test to the owner. A chain whose
+calls resolve to the owner keeps its place.
+
 The finding keeps its class, and no test is credited or related. Its next step
 points at the file and line that names the program and says that the
 limitation does not establish a missing test.
