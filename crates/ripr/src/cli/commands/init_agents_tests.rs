@@ -44,7 +44,7 @@ fn block_fits_the_budget_and_names_the_stop_rules() {
         "DONE",
         "STOP and report",
         "verify is refused with no gap row left: only `limits=` remain",
-        "`verify=refused` with gap rows (`gaps=` or `unconfirmed_gaps=` above 0): return to FIND while a gap is neither tested nor already noticed by a test (none left: STOP)",
+        "`verify=refused` with gap rows (`gaps=` or `unconfirmed_gaps=` above 0): return to FIND while a gap is neither tested nor already noticed by a test (none left: as below)",
         // #17745: listed unconfirmed rows are gaps, the existing suite runs
         // once, and `unanalyzed=` never means force-adding ignored files.
         "`unconfirmed_gaps=` rows are gaps too (advisory)",
@@ -60,6 +60,51 @@ fn block_fits_the_budget_and_names_the_stop_rules() {
         !AGENT_BLOCK.contains("with `gaps=0`") && !AGENT_BLOCK.contains("Analyzer limit"),
         "a STOP rule keyed on gaps=0 or human-only wording came back (#17745)"
     );
+}
+
+/// #20247: the block asks for the value the change is meant to produce and
+/// says to stop when the code returns something else. "What the changed code
+/// does now" had an agent copy a wrong boundary into a passing test, and the
+/// only guard was another test failing, which is unlikely on the lines ripr
+/// reports: no test appears to check them.
+#[test]
+fn block_asks_for_the_intended_value_and_stops_on_a_mismatch() {
+    for needle in [
+        "pinning what the change is meant to do",
+        "not copied from a run",
+        "does not intend, or another test fails, STOP and report it",
+        "STOP and report it",
+        "do not pin it",
+    ] {
+        assert!(AGENT_BLOCK.contains(needle), "block lost {needle:?}");
+    }
+    assert!(
+        !AGENT_BLOCK.contains("does now"),
+        "the block asks for whatever the changed code returns again"
+    );
+    for languages in [
+        AgentLanguages {
+            rust: false,
+            python: true,
+            ..AgentLanguages::RUST
+        },
+        AgentLanguages {
+            rust: false,
+            typescript: true,
+            ..AgentLanguages::RUST
+        },
+    ] {
+        let block = languages.block();
+        for needle in [
+            "Pin what the change is meant to do",
+            "not copied from a run",
+            "returns a value the change does not intend",
+            "STOP and report it, do not pin it",
+        ] {
+            assert!(block.contains(needle), "preview block lost {needle:?}");
+        }
+        assert!(!block.contains("does now"), "{block}");
+    }
 }
 
 #[test]
@@ -344,7 +389,7 @@ fn python_block_names_pytest_and_does_not_promise_guided_repair() {
         "a missing `verify=` line",
         "empty scope, no changed behavior, partial analysis",
         "verify is refused with no gap row left: only `limits=` remain",
-        "`verify=refused` with gap rows (`gaps=` or `unconfirmed_gaps=` above 0): return to FIND while a gap is neither tested nor already noticed by a test (none left: STOP)",
+        "`verify=refused` with gap rows (`gaps=` or `unconfirmed_gaps=` above 0): return to FIND while a gap is neither tested nor already noticed by a test (none left: as below)",
         // #17745: listed unconfirmed rows are gaps, the existing suite runs
         // once, and `unanalyzed=` never means force-adding ignored files.
         "`unconfirmed_gaps=` rows are gaps too (advisory)",
