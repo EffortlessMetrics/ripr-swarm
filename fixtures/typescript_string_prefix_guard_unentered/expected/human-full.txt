@@ -83,7 +83,7 @@ TypeScript repair packet (advisory)
   next capability needed: safe probe discriminator, repair kind, target shape, verify command, receipt command, and edit boundaries
 
 Next step
-  TypeScript preview advisory: the related test's check is already strong, but ripr cannot tie it to the changed line; exercise the changed branch with an input that flips it. No actionable repair packet is emitted until the target shape is explicit
+  TypeScript preview advisory: the related test's check is already strong, but ripr cannot tie it to the changed line; check by hand whether that test already notices this change, and only if it does not, exercise the changed branch with an input that flips it. No actionable repair packet is emitted until the target shape is explicit
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/typescript_string_prefix_guard_unentered/input --diff <cwd>/fixtures/typescript_string_prefix_guard_unentered/diff.patch --mode fast probe:src_index.ts:typescript_preview:3d3d6584
