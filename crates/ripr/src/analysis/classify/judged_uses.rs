@@ -1,9 +1,9 @@
 //! Whether an assertion that cannot tell two versions apart is all a test does
-//! with the changed function (#21241, #20444, #21251, #20854).
+//! with the changed function (#20444, #20854).
 //!
-//! `assert_eq!(scale(0), 0)` holds on both versions, but the same test may also
-//! check the function in another way: `check(scale(4))`, `if scale(4) != 12
-//! { panic!() }`, a loop on its result, or a call that overflows. The rules
+//! `assert_eq!(slug("a b"), 3)` holds with and without a new `.trim()`, but the
+//! same test may also check the function in another way: `check(slug(" a"))`,
+//! `if slug(" a") != 1 { panic!() }`, a loop on its result, or a call that overflows. The rules
 //! that refuse such an assertion therefore apply only when every use of the
 //! function in the test is inside an assertion they refuse. A result bound to a
 //! local that only those assertions read counts as inside. Any other use,
@@ -31,8 +31,9 @@ enum Use {
 }
 
 /// Whether every use of `owner`, and of each function and local `assertion`
-/// compares, is inside an assertion for which `judged` answers yes. A function that returns nothing may also be
-/// called as a statement, because such a call has no value to read.
+/// compares, is inside an assertion for which `judged` answers yes. A function
+/// that returns nothing may also be called as a statement, because such a call
+/// has no value to read.
 pub(in crate::analysis) fn every_use_is_judged(
     test: &TestSummary,
     owner: &FunctionSummary,

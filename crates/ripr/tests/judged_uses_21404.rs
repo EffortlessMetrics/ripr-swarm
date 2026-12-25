@@ -1,6 +1,5 @@
 //! An assertion that holds on both versions adds no credit, but the same test
-//! may check the changed function in another way (#21241, #20444, #21251,
-//! #20854). Those rules refuse the assertion only when it is all the test does
+//! may check the changed function in another way (#20444, #20854). Those rules refuse the assertion only when it is all the test does
 //! with the function.
 
 use ripr::{CheckInput, ExposureClass, Mode, OutputFormat, check_workspace};
@@ -73,50 +72,28 @@ fn classes(
         .collect())
 }
 
-const SCALE: (&str, &str, &str) = (
-    "pub fn w(n: i32) -> i32 {\n@\n}\n",
-    "    n * 2",
-    "    n * 3",
-);
 const SLUG: (&str, &str, &str) = (
     "fn inner(s: &str) -> usize {\n    s.len()\n}\npub fn slug(s: &str) -> usize {\n@\n}\n",
     "    inner(s)",
     "    inner(s.trim())",
 );
-const FIND: (&str, &str, &str) = (
-    "#[derive(Debug, PartialEq)]\npub enum E {\n    Plus,\n    Minus,\n}\npub fn parse(s: &str) -> Result<u32, E> {\n    if s.starts_with('+') {\n@\n    }\n    Ok(1)\n}\n",
-    "        return Err(E::Plus);",
-    "        return Err(E::Minus);",
-);
 
 #[test]
 fn a_check_beside_the_blind_assertion_keeps_the_credit() -> Result<(), String> {
-    let blind = "assert_eq!(w(0), 0);";
-    let check = "fn check(v: i32) {\n    assert_eq!(v, 12);\n}";
-    let slug = "assert_eq!(slug(\"a b\"), 3);";
-    for (change, top, beside, blind) in [
-        (SCALE, check, "check(w(4));", blind),
+    let check = "fn check(v: usize) {\n    assert_eq!(v, 1);\n}";
+    for (top, beside) in [
+        (check, "check(slug(\" a\"));"),
+        ("", "if slug(\" a\") != 1 {\n        panic!();\n    }"),
         (
-            SCALE,
             "",
-            "if w(4) != 12 {\n        panic!();\n    }",
-            blind,
-        ),
-        (SCALE, "", "w(1_000_000_000);", blind),
-        (
-            SCALE,
-            "",
-            "let mut i = 0;\n    while w(i) < 12 {\n        i += 1;\n    }\n    assert_eq!(i, 4);",
-            blind,
-        ),
-        (
-            SLUG,
-            "",
-            "if slug(\" a\") != 1 {\n        panic!();\n    }",
-            slug,
+            "let mut s = String::from(\" \");\n    while slug(&s) < 2 {\n        s.push('a');\n    }\n    assert_eq!(s.len(), 3);",
         ),
     ] {
-        let found = classes(change, top, &format!("{beside}\n    {blind}"))?;
+        let found = classes(
+            SLUG,
+            top,
+            &format!("{beside}\n    assert_eq!(slug(\"a b\"), 3);"),
+        )?;
         assert!(
             found.contains(&ExposureClass::Exposed),
             "{beside}: {found:?}"
@@ -127,16 +104,11 @@ fn a_check_beside_the_blind_assertion_keeps_the_credit() -> Result<(), String> {
 
 #[test]
 fn the_blind_assertion_alone_adds_none() -> Result<(), String> {
-    for (change, body) in [
-        (SCALE, "assert_eq!(w(0), 0);"),
-        (SCALE, "let got = w(0);\n    assert_eq!(got, 0);"),
-        (SLUG, "assert_eq!(slug(\"a b\"), 3);"),
-        (
-            FIND,
-            "assert_eq!(parse(\"1\").err().unwrap_or(E::Minus), E::Minus);",
-        ),
+    for body in [
+        "assert_eq!(slug(\"a b\"), 3);",
+        "let got = slug(\"a b\");\n    assert_eq!(got, 3);",
     ] {
-        let found = classes(change, "", body)?;
+        let found = classes(SLUG, "", body)?;
         assert!(
             !found.contains(&ExposureClass::Exposed),
             "{body}: {found:?}"

@@ -53,19 +53,14 @@ mod implicit_call;
 mod indirect_owner;
 mod judged_uses;
 mod sealed_assertion;
-mod test_fallback;
 mod unmoved_argument;
 mod unowned_literal;
-mod zero_factor;
 pub(in crate::analysis) use unowned_literal::withhold_unowned_literal_gap;
 
-// Equalities the diff itself lets hold on both versions (#21140, #20444, #21241,
-// #21251).
+// Equalities the diff itself lets hold on both versions (#21140, #20444).
 pub(in crate::analysis) use judged_uses::every_use_is_judged;
 pub(in crate::analysis) use sealed_assertion::compares_only_the_tests_own_values;
-pub(in crate::analysis) use test_fallback::{ChoiceOutcomes, expects_the_tests_own_fallback};
 pub(in crate::analysis) use unmoved_argument::CleanedArgument;
-pub(in crate::analysis) use zero_factor::ChangedFactor;
 
 mod infection;
 mod literal_assertion;

@@ -1613,22 +1613,12 @@ impl ClassifiedProbeEvidence {
         // below can still name the missing pairing as the reason.
         let own_values_refused = std::cell::Cell::new(false);
         let cleaned_argument = crate::analysis::classify::CleanedArgument::of(context);
-        let changed_factor = crate::analysis::classify::ChangedFactor::of(context);
-        let choice_outcomes = crate::analysis::classify::ChoiceOutcomes::of(context);
-        // #21241, #20444, #21251, #20854: whether the assertion reads the
+        // #20444, #20854: whether the assertion reads the
         // same on both versions.
         let reads_the_same = |test: &TestSummary, assertion: &str| {
             cleaned_argument
                 .as_ref()
                 .is_some_and(|cleaned| cleaned.leaves(test, assertion))
-                || changed_factor
-                    .as_ref()
-                    .is_some_and(|factor| factor.expects_zero(test, assertion))
-                || crate::analysis::classify::expects_the_tests_own_fallback(
-                    test,
-                    assertion,
-                    choice_outcomes.as_ref(),
-                )
                 || context
                     .moved_expectations
                     .zip(context.owner_fn)

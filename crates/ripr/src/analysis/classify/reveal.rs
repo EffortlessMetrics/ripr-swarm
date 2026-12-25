@@ -175,12 +175,10 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     pub(in crate::analysis) expected_reaches_owner: &'a dyn Fn(Option<&str>, &str) -> bool,
     /// Whether the diff itself lets the assertion hold on both versions: its
     /// expected side depends on another declaration the diff changes
-    /// ([`MovedExpectations`], #20854), or it compares only values the test
-    /// wrote itself ([`super::sealed_assertion`], #21140), or passes an argument the added or dropped cleaning method
-    /// gives back unchanged ([`super::unmoved_argument`], #20444), or expects
-    /// `0` from a product whose literal factor changed
-    /// ([`super::zero_factor`], #21241), or expects the fallback the test
-    /// wrote itself ([`super::test_fallback`], #21251).
+    /// ([`MovedExpectations`], #20854), it compares only values the test wrote
+    /// itself ([`super::sealed_assertion`], #21140), or it passes an argument
+    /// the added or dropped cleaning method gives back unchanged
+    /// ([`super::unmoved_argument`], #20444).
     pub(in crate::analysis) equality_may_hold_on_both:
         &'a dyn Fn(&TestSummary, &OracleFact) -> bool,
     /// RIPR-SPEC-0035: the value an expected operand `(test, operand)`

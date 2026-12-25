@@ -452,26 +452,7 @@ whose literal argument the method gives back unchanged is capped the same way
 method alters, an argument ripr cannot read and any other method keep today's
 reading.
 
-Given an owner whose one changed line is a product it returns and whose one
-difference is a literal factor other than zero, an assertion that expects `0`
-from one owner call is capped the same way (#21241): `self.n * 3` is `0` only
-when `self.n` is, and then `self.n * 2` was `0` as well. A new factor of `0`, a
-named factor, an added term, a division, an owner that calls itself and any other
-expected value keep today's reading.
-
-An equality that expects the fallback the test itself wrote is capped the same way
-(#21251): `assert_eq!(parse("1").err().unwrap_or(E::Minus), E::Minus)` holds when
-the call returns no error at all. `unwrap_or_else(|| D)` and a plain local bound to
-such a value are read alike. A fallback that differs from the expected value keeps
-today's reading. So does an equality on a changed condition whose two sides never
-compare the same value: with `if n > 10 { return Some(5); } None`,
-`assert_eq!(find(10).unwrap_or(0), 0)` fails on the version that returns `Some(5)`.
-Both sides must be read in full for that: literals, unit variants, or a plain
-parameter the test fills with a literal, and no `?`, loop, closure or statement
-macro in the function.
-
-The caps of #20854, #20444, #21241 and #21251 apply only when every use of the
-owner in the test, and of each other free function or local the assertion
+The caps of #20854 and #20444 apply only when every use of the owner in the test, and of each other free function or local the assertion
 compares, is inside an assertion they cap. A result bound to a local that
 only such assertions read counts as inside, and so does a statement call of an
 owner that returns nothing. Any other use, such as a helper call, an `if`, a loop,

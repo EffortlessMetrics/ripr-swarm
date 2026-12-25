@@ -1,5 +1,5 @@
 # An assertion that holds on both versions is refused only when it is all the
-# test does with the changed function (#21241, #20444, #21251, #20854).
+# test does with the changed function (#20444, #20854).
 [[extend]]
 id = "RIPR-SPEC-0035"
 tests = [
