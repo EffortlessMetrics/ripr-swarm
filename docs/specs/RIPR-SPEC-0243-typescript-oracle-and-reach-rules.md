@@ -4408,6 +4408,25 @@ rejected alternative. Any can be reversed later without touching the rest.
     computed arguments, strings, and calls inside expressions. Rule 19 reads
     the multi-statement, string and negative-argument shapes this list rejects,
     as a literal-argument rewrite of helpers this pass leaves untouched.
+19a. **Values bound outside the test (2026-12-25, #20704).** Adopted: a
+    `const` that a `describe` body or the file binds to a one-line call naming
+    an import is copied to the start of each test that reads it, on the line
+    that opens the test, before extraction. When the first statement of the
+    test is a declaration holding the only read, the call replaces the read.
+    The copy is then judged like a value the test computes itself. The source
+    stays as it is, and the test stays unlinked, when anything but that test
+    could change the value: a read outside a test (a hook, a helper, another
+    declaration), a write, an unknown method call or an escape in another
+    test, or a second binding of the name in the scope. The same holds when
+    the call reads a name the test binds or the file reassigns, `this`,
+    `arguments`, `await` or `yield`, installs a spy, or spans lines. A value
+    the call can fill (a mock, an array a callback pushes to, a store) may be
+    reset by the runner or a hook before the test, so no copy is made for a
+    test that reads one, nor when a hook, a helper or a write elsewhere
+    touches one. What Testing Library's `render` returns is never copied,
+    because the library unmounts it after each test. A
+    `<Local />` element in the test counts as a call of the default or named
+    import `Local`, as in the relation rules.
 20. **Failures a handler rethrows (2026-10-22, #9685).** Adopted. (a) A
     `try` whose handler is exactly `catch (e) { throw e; }` (one statement,
     throwing the very binding it caught, no `finally` that can replace the

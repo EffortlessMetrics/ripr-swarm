@@ -20938,6 +20938,45 @@ fn owner_extraction_gap_discloses_arrow_function_class_field() -> Result<(), Str
     )
 }
 
+/// #20705: a field value runs at construction. The line was dropped without a
+/// finding or a limitation, so the run read complete with nothing to check.
+#[test]
+fn owner_extraction_gap_discloses_class_field_initializer() -> Result<(), String> {
+    assert_owner_extraction_gap_disclosed(
+        "owner-gap-field-initializer",
+        "src/history.ts",
+        "export class History {\n  log: number[] = [];\n  readonly limit = this.log.length > 1 ? 10 : 20;\n}\n",
+        (3, "  readonly limit = this.log.length > 1 ? 10 : 20;"),
+        "class field initializer",
+    )?;
+    // A Svelte rune field, changed on a continuation line.
+    assert_owner_extraction_gap_disclosed(
+        "owner-gap-rune-field",
+        "src/history.svelte.ts",
+        "export class History {\n  log = $state([]);\n  readonly canUndo = $derived(\n    this.log.length > 1,\n  );\n}\n",
+        (4, "    this.log.length > 1,"),
+        "class field initializer",
+    )
+}
+
+/// The negative side of #20705: a field with no value has no runtime
+/// behavior, and a method beside a valued field keeps its own owner.
+#[test]
+fn no_owner_extraction_gap_for_a_typed_field_or_a_method_beside_one() -> Result<(), String> {
+    let source = "export class History {\n  limit = 20;\n  size?: number;\n  full(n: number): boolean {\n    return n >= this.limit;\n  }\n}\n";
+    for line in [3, 5] {
+        let gap = detect_owner_extraction_gap(
+            Path::new("src/history.ts"),
+            source,
+            &[line],
+            Path::new("."),
+            None,
+        );
+        assert_eq!(gap.map(|gap| gap.shape), None, "line {line}");
+    }
+    Ok(())
+}
+
 #[test]
 fn owner_extraction_gap_discloses_string_literal_method_key() -> Result<(), String> {
     assert_owner_extraction_gap_disclosed(
