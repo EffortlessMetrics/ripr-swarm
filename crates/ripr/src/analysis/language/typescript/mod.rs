@@ -869,6 +869,8 @@ impl TypeScriptAdapter {
         let mut all_owners: Vec<TypeScriptOwner> = Vec::new();
         let mut all_tests: Vec<TypeScriptTest> = Vec::new();
         let mut node_test_lines = std::collections::HashMap::new();
+        // Test files whose source names `node:test` (#20823).
+        let mut files_naming_node_test = std::collections::HashSet::new();
         let mut parse_limits: Vec<TypeScriptParseLimit> = Vec::new();
         let mut read_failures: Vec<TypeScriptReadFailure> = Vec::new();
         let mut extraction_gaps: Vec<TypeScriptTestExtractionGap> = Vec::new();
@@ -1355,6 +1357,9 @@ impl TypeScriptAdapter {
                 }
                 if let Some(local) = &facts.export_facts.plain_require_local {
                     plain_require_locals.insert(relative.clone(), local.clone());
+                }
+                if source.contains("node:test") {
+                    files_naming_node_test.insert(relative.clone());
                 }
                 let registrations = node_test_registration_lines(relative, source, &tests);
                 if !registrations.is_empty() {
@@ -2089,11 +2094,21 @@ impl TypeScriptAdapter {
                         }
                         _ => VerifyRoute::ChangedPackage,
                     };
+                    // #20823: `@types/node` alone does not make `node:test`
+                    // the runner of a test file that never names it.
+                    let names_node_test = best_test
+                        .as_ref()
+                        .is_none_or(|(file, _)| files_naming_node_test.contains(file));
+                    let test_package =
+                        test_package.map(|discovery| discovery.for_test_file(names_node_test));
                     let verify_discovery = match route {
-                        VerifyRoute::ChangedPackage => Some(&pkg_discovery),
-                        VerifyRoute::TestPackage => test_package.as_ref(),
+                        VerifyRoute::ChangedPackage => {
+                            Some(pkg_discovery.clone().for_test_file(names_node_test))
+                        }
+                        VerifyRoute::TestPackage => test_package.clone(),
                         VerifyRoute::NoRoute => None,
                     };
+                    let verify_discovery = verify_discovery.as_ref();
                     match verify_discovery {
                         Some(discovery) => finding.evidence.extend(discovery.evidence_lines()),
                         // No package names a runnable route: the related test's

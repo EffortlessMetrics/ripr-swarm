@@ -227,6 +227,19 @@ pub(crate) const PROXIMITY_ONLY_REACH_MARKER: &str = "; tests share only ";
 
 /// The Python producer's `python -m unittest` verify prefix.
 pub(crate) const PYTHON_UNITTEST_VERIFY_PREFIX: &str = "python -m unittest ";
+
+/// The shell-quoted label of a `<interpreter> -m unittest <label>` command
+/// whose interpreter is PATH `python` or the project venv's, the same set a
+/// pytest route may name (#20823).
+pub(crate) fn python_unittest_verify_label(command: &str) -> Option<&str> {
+    ripr_contract::domain::PYTEST_VERIFY_INTERPRETERS
+        .into_iter()
+        .find_map(|interpreter| {
+            command
+                .strip_prefix(interpreter)?
+                .strip_prefix(" -m unittest ")
+        })
+}
 /// Django's own runner (#18098): `manage.py test` takes the same dotted
 /// unittest label, so the producer swaps only this prefix for a Django test
 /// module whose project `manage.py` names the settings module.
@@ -242,7 +255,7 @@ pub(crate) fn python_django_manage_test_display(unittest_display: &str) -> Optio
 /// A Python verify command run by a unittest-style runner: `python -m
 /// unittest` or Django's `python manage.py test` (#18098).
 pub(crate) fn is_python_unittest_style_verify_command(command: &str) -> bool {
-    command.starts_with(PYTHON_UNITTEST_VERIFY_PREFIX)
+    python_unittest_verify_label(command).is_some()
         || command.starts_with(PYTHON_DJANGO_MANAGE_TEST_PREFIX)
 }
 
