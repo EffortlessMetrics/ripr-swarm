@@ -4939,6 +4939,9 @@ keys); do not take the next number.
   owner call makes the line `infection_unknown` instead of `weakly_exposed`.
   The finding names that test and credits nothing. The line stays
   `weakly_exposed` when it compares a parameter or a plain copy of one, when
+  it asks what text one starts with, ends with or holds
+  (`input.startsWith("data:")`), when it is an `if` on a parameter, its member
+  or the negation of one, when
   it is an `if` on a local that holds such a comparison, when it is an `if`
   whose arm has a `throw` among its statements, when it is a `case` whose
   label no related test names in any spelling, when it runs only behind a

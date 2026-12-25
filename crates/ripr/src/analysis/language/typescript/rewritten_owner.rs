@@ -17,7 +17,9 @@
 //! These keep the gap, because the finding knows something concrete:
 //! - a boundary on a parameter (`if (total > 100)`), where the missing input
 //!   can be written down. The comparison may be the value of a local
-//!   (`const big = total > 100;`), and the `if` may test that local;
+//!   (`const big = total > 100;`), and the `if` may test that local. A test of
+//!   a parameter itself (`if (httpOnly)`, `if (!options.raw)`) and of the text
+//!   it holds (`input.startsWith('data:')`) name their input in the same way;
 //! - an `if` whose arm throws: a test that compares a result never entered it;
 //! - a `case` whose label no related test names, in any spelling
 //!   (`v.isoTime()` names `"iso_time"`);
@@ -142,23 +144,80 @@ fn boundary_is_out_of_reach(owner: &TypeScriptOwner, boundary: &TsPredicateBound
             .any(|root| declares_local(owner, root))
 }
 
-/// Whether line `offset` of the owner compares a parameter, or tests a local
-/// that holds such a comparison.
+/// Whether line `offset` of the owner compares a parameter, tests one in an
+/// `if`, or tests a local that holds such a comparison.
 fn reads_a_parameter_boundary(owner: &TypeScriptOwner, masked: &str, offset: usize) -> bool {
     let Some(text) = masked.lines().nth(offset) else {
         return false;
     };
-    let tests_a_holder = || {
-        let Some(condition) = if_condition(text) else {
-            return false;
-        };
-        condition
-            .split(|ch| !is_word(ch))
-            .filter(|word| !word.is_empty())
-            .filter_map(|word| initializer(masked, word))
-            .any(|value| compares_a_parameter(owner, masked, value))
+    let names_an_input = |text: &str| {
+        compares_a_parameter(owner, masked, text) || looks_into_a_parameter(owner, masked, text)
     };
-    compares_a_parameter(owner, masked, text) || tests_a_holder()
+    names_an_input(text)
+        || if_condition(text).is_some_and(|condition| {
+            tests_a_parameter(owner, masked, condition)
+                || condition
+                    .split(|ch| !is_word(ch))
+                    .filter(|word| !word.is_empty())
+                    .filter_map(|word| initializer(masked, word))
+                    .any(names_an_input)
+        })
+}
+
+/// Whether an operand of `condition` is a parameter, its member, or the
+/// negation of one (`httpOnly && !options.raw`).
+fn tests_a_parameter(owner: &TypeScriptOwner, masked: &str, condition: &str) -> bool {
+    let mut depth = 0usize;
+    let end = condition.find(|ch| match ch {
+        '(' => {
+            depth += 1;
+            false
+        }
+        ')' if depth == 0 => true,
+        ')' => {
+            depth -= 1;
+            false
+        }
+        _ => false,
+    });
+    condition
+        .get(..end.unwrap_or(condition.len()))
+        .unwrap_or_default()
+        .split(['&', '|'])
+        .map(|operand| operand.trim().trim_start_matches(['!', '(', ' ']))
+        .map(|operand| operand.trim_end_matches([')', ' ']))
+        .any(|operand| {
+            operand
+                .chars()
+                .all(|ch| is_word(ch) || matches!(ch, '.' | '?'))
+                && root_identifier(operand)
+                    .is_some_and(|root| holds_a_parameter(owner, masked, root))
+        })
+}
+
+/// Whether `text` asks what a parameter starts with, ends with or holds, and
+/// writes that text down (`input.startsWith('data:')`).
+fn looks_into_a_parameter(owner: &TypeScriptOwner, masked: &str, text: &str) -> bool {
+    [".startsWith(", ".endsWith(", ".includes("]
+        .iter()
+        .flat_map(|method| {
+            text.match_indices(method)
+                .map(|(at, _)| (at, at + method.len()))
+        })
+        .any(|(at, argument)| {
+            let receiver = text.get(..at).unwrap_or_default();
+            let start = receiver
+                .rfind(|ch: char| !is_word(ch) && !matches!(ch, '.' | '?'))
+                .map_or(0, |found| {
+                    found + receiver[found..].chars().next().map_or(1, char::len_utf8)
+                });
+            text.get(argument..)
+                .is_some_and(|argument| argument.trim_start().starts_with(['"', '\'', '`']))
+                && receiver
+                    .get(start..)
+                    .and_then(root_identifier)
+                    .is_some_and(|root| holds_a_parameter(owner, masked, root))
+        })
 }
 
 /// Whether `text` holds a comparison with an operand on a parameter

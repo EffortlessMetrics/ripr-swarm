@@ -270,6 +270,47 @@ fn a_new_branch_no_test_enters_stays_a_gap() -> Result<(), String> {
     }
 }
 
+/// A condition on a parameter names the input a test would have to give.
+#[test]
+fn a_condition_on_a_parameter_names_its_input() -> Result<(), String> {
+    let old = "export function runs(x: string, raw?: boolean, options: any = {}): string {
+  let r = 'few';
+  return r;
+}
+";
+    let mut misses = Vec::new();
+    for (body, expected) in [
+        ("if (raw) {", "weakly_exposed"),
+        ("if (!raw) {", "weakly_exposed"),
+        ("if (isBig(x) && raw) {", "weakly_exposed"),
+        ("if (options.deep?.raw) {", "weakly_exposed"),
+        ("if (x.startsWith('data:')) {", "weakly_exposed"),
+        ("if (!options.kind.includes(\"x\")) {", "weakly_exposed"),
+        (
+            "const isData = x.endsWith('=');\n  if (isData) {",
+            "weakly_exposed",
+        ),
+        // The input is not in the condition.
+        ("if (isBig(x)) {", "infection_unknown"),
+        ("if (r) {", "infection_unknown"),
+        ("if (r.startsWith('data:')) {", "infection_unknown"),
+        ("if (x.startsWith(prefixOf(r))) {", "infection_unknown"),
+    ] {
+        let new = format!(
+            "export function runs(x: string, raw?: boolean, options: any = {{}}): string {{\n  let r = 'few';\n  {body}\n    r = 'huge';\n  }}\n  return r;\n}}\n"
+        );
+        let class = class_of(old, &new, "expect(runs('a')).toBe('few');", "if (")?;
+        if class != expected {
+            misses.push(format!("`{body}`: {class}"));
+        }
+    }
+    if misses.is_empty() {
+        Ok(())
+    } else {
+        Err(misses.join("\n"))
+    }
+}
+
 /// `true` and `null` tell too little about the lines that led to them.
 #[test]
 fn a_result_of_one_plain_value_does_not_make_a_line_unknown() -> Result<(), String> {
