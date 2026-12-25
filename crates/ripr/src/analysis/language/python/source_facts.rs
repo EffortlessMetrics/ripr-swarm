@@ -959,6 +959,12 @@ fn extract_source_facts_with(file: &Path, source: &str, workspace: bool) -> Pyth
         snapshot.generated_machines =
             super::generated_machine::collect_generated_machines(source, &module.body, &imports);
     }
+    // After the exported mixin tests join: their bodies read this module too.
+    let module_classes =
+        std::sync::Arc::new(super::local_receivers::plain_module_classes(&module.body));
+    for test in &mut snapshot.tests {
+        test.module_classes = std::sync::Arc::clone(&module_classes);
+    }
     snapshot.fixtures = super::fixtures::collect_fixture_defs(file, source, &module.body, &imports);
     snapshot.fixture_side_effects =
         super::fixtures::collect_fixture_side_effects(source, &module.body, &imports);

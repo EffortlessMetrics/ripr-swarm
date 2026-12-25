@@ -5337,6 +5337,9 @@ fn fingerprint_cache_lookup_ignores_corrupt_entry() -> Result<(), String> {
 
 #[test]
 fn fingerprint_rebuilt_key_is_byte_identical_to_freshly_computed_key() -> Result<(), String> {
+    // The key embeds the process-wide seam limit; hold its mutators so a
+    // concurrent pilot test cannot move it between the reads (#12421).
+    let _seam_limit_mutators = crate::analysis::seam_inventory::hold_seam_limit_mutators();
     let dir = isolated_dir("fingerprint-key-parity");
     ignore_remove_dir_all(&dir);
     let a = write_corpus_file(&dir, "src/a.rs", "pub fn a() -> i32 { 1 }\n")?;

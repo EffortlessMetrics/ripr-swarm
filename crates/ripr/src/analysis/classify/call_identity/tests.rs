@@ -80,6 +80,49 @@ fn decomposed_identifiers_never_read_as_a_bare_call() {
     assert!(call_qualifiers("fn t() { assert_eq!(x\u{203F}dulo(), 2); }", "dulo").is_empty());
 }
 
+fn settle_raw_named_owner(index: &RustIndex, test_name: &str) -> Option<CallTarget> {
+    let owner = index.functions().iter().find(|function| {
+        function.file == Path::new("src/lib.rs")
+            && crate::analysis::syntax::unraw_identifier(&function.name) == "weight"
+    })?;
+    let test = index.tests().iter().find(|test| test.name == test_name)?;
+    let identity = super::OwnerCallIdentity::new(owner, index.functions().iter(), index)?;
+    Some(identity.resolve_test(test, index))
+}
+
+/// #19605: a raw-declared owner resolves plain bare calls through scope keys.
+#[test]
+fn raw_declared_owner_resolves_plain_bare_calls() {
+    let lib = "\
+pub fn r#weight(x: u32) -> u32 {
+    x + 2
+}
+
+pub mod m {
+    pub fn weight(x: u32) -> u32 {
+        x + 1
+    }
+}
+";
+    // The fixture package is `modules` (see `index`): the owner test imports
+    // the raw-declared root function by its plain name, the rival test the
+    // same-named function of `m`.
+    let owner_only =
+        "use modules::weight;\n#[test]\nfn owner_only() {\n    assert_eq!(weight(4), 6);\n}\n";
+    let with_rival =
+        "use modules::m::weight;\n#[test]\nfn with_rival() {\n    assert_eq!(weight(4), 6);\n}\n";
+    let index_owner = index(&[("src/lib.rs", lib), ("tests/owner.rs", owner_only)]);
+    let index_rival = index(&[("src/lib.rs", lib), ("tests/rival.rs", with_rival)]);
+    assert_eq!(
+        settle_raw_named_owner(&index_owner, "owner_only"),
+        Some(CallTarget::Owner)
+    );
+    assert_eq!(
+        settle_raw_named_owner(&index_rival, "with_rival"),
+        Some(CallTarget::Other)
+    );
+}
+
 /// A raw identifier names the plain one (#14087): `r#render(..)` is a bare
 /// call of `render`, and raw path segments read as their plain names.
 #[test]
@@ -3910,4 +3953,21 @@ fn fanned_out_call_identity_readings_see_the_callers_overlay()
     assert_eq!(keys(true, true)?, committed_in_line);
     assert_eq!(keys(false, true)?, worktree_in_line);
     Ok(())
+}
+
+/// #19954: every test of a file asks the spelled-call guard about the same
+/// file, so the file is parsed for the first call only.
+#[test]
+fn the_spelled_call_guard_reads_a_test_file_once() {
+    let index = index(&[(
+        "src/lib.rs",
+        "pub struct C;\nimpl C {\n    pub fn check(qty: u32) -> bool { qty >= 10 }\n}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn one() { assert!(crate::C::check(10)); }\n    #[test]\n    fn two() { assert!(!crate::C::check(9)); }\n}\n",
+    )]);
+    let file = Path::new("src/lib.rs");
+    let first = spelled_inherent_owner::test_file_reading(&index, file);
+    let second = spelled_inherent_owner::test_file_reading(&index, file);
+    assert!(
+        matches!((&first, &second), (Some(first), Some(second)) if std::sync::Arc::ptr_eq(first, second)),
+        "the second call must reuse the first reading"
+    );
 }

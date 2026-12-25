@@ -1,0 +1,10 @@
+diff --git a/pkg/core.py b/pkg/core.py
+index b115a58..668e5c4 100644
+--- a/pkg/core.py
++++ b/pkg/core.py
+@@ -3,4 +3,4 @@ import os
+ 
+ def disabled():
+     value = os.environ.get("PKG_DISABLED", "")
+-    return value.casefold() in {"1", "true", "y"}
++    return value.casefold() in {"1", "true"}

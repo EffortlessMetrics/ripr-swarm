@@ -43,6 +43,7 @@
 //! either direction; the verdict stays with the existing oracle rules and the
 //! finding carries a named `boundary_activation: unresolved` limitation.
 
+pub(super) mod predicate_edit;
 pub(super) mod splat_length;
 
 use super::assertion_selection::{PythonAssertionFocus, select_relevant_assertion};
@@ -67,6 +68,8 @@ use crate::{
 use std::collections::BTreeMap;
 
 mod guarded_rebinding;
+mod later_rebinding;
+mod length_boundary;
 
 /// One strong related call to the owner with the literal value each bound
 /// parameter takes (an explicit argument or a literal default).
@@ -358,6 +361,18 @@ fn boundary_evidence_from_test_calls(
     focus: &PythonAssertionFocus,
 ) -> Option<PythonBoundaryEvidence> {
     let condition = predicate_condition(line_text);
+    if let Some(source) = owner_source
+        && let Some(read) = length_boundary::evidence(
+            line_text,
+            old_line_text,
+            owner,
+            source,
+            related_candidates,
+            focus,
+        )
+    {
+        return Some(read);
+    }
     let relational = relational_operators(&condition);
     let equality_gate = relational.is_empty();
     let (operators, old_equality_operands, negated) = if equality_gate {
@@ -527,6 +542,11 @@ fn boundary_evidence_from_test_calls(
             .as_ref()
             .filter(|_| negated)
             .map(|(old_left, old_right)| [(old_left, old_right), (old_right, old_left)]);
+        // `n == 1` -> `n <= 1` differs below the literal, not at it. A row
+        // that already splits the two versions there leaves nothing to name
+        // at equality, so the skipped rebinding must not place the operand.
+        let split_off_boundary =
+            !equality_gate && predicate_edit::splits_off_boundary(line_text, old_line_text, &rows);
         for (operand, other) in [(left, right), (right, left)]
             .into_iter()
             .chain(old_pairs.into_iter().flatten())
@@ -542,7 +562,9 @@ fn boundary_evidence_from_test_calls(
                 && name_rebound_in_owner(source, owner, operand)
                 && walk.is_none()
                 && !numeric_coercion_rebinding(source, owner, operand, &rows, small_bound)
-                && !guarded_rebinding::never_runs(source, owner, operand, &rows)
+                && (split_off_boundary
+                    || (!guarded_rebinding::never_runs(source, owner, operand, &rows)
+                        && !later_rebinding::only_after_the_condition(source, owner, line_text)))
             {
                 // The owner rebinds the operand (a loop counter such as
                 // `start -= 1`), so the call argument does not stay the
@@ -2309,6 +2331,7 @@ type CaseArguments = Vec<(String, String)>;
 /// the element literals of list-like arguments, the key literals of dict
 /// arguments, and whether an explicit argument was a bare name the reader
 /// could not bind (#15287).
+/// Last, the item count of each list or tuple display (#20255).
 type BoundArguments = (
     BTreeMap<String, Binding>,
     CaseArguments,
@@ -2316,16 +2339,19 @@ type BoundArguments = (
     BTreeMap<String, Vec<String>>,
     bool,
     LoopArguments,
+    BTreeMap<String, usize>,
 );
 
 /// Owner parameters whose argument is a test `for`-loop name over a closed
 /// literal sequence, with the values it takes (#18201).
 type LoopArguments = Vec<(String, Vec<String>)>;
 
-/// The element literals and dict key literals one call binds, by parameter.
+/// The element literals, dict key literals and display item counts one call
+/// binds, by parameter.
 type ArgumentDisplays<'a> = (
     &'a BTreeMap<String, Vec<String>>,
     &'a BTreeMap<String, Vec<String>>,
+    &'a BTreeMap<String, usize>,
 );
 
 /// A literal binding for one owner parameter in one test call.
@@ -2360,6 +2386,9 @@ pub(super) struct CallRow {
     /// display (`d` in `score({"k": 2})`), for the `dict.get` fallback rule
     /// (#16203).
     pub(super) dict_keys: BTreeMap<String, Vec<String>>,
+    /// The item count of each owner parameter bound to a list or tuple
+    /// display, whatever its items are (`length_boundary.rs`, #20255).
+    pub(super) lengths: BTreeMap<String, usize>,
 }
 
 /// Owner calls from related tests whose strongest assertion is strong: the
@@ -2595,6 +2624,7 @@ fn candidate_call_rows(
                     dict_keys,
                     mut unread_name,
                     loop_arguments,
+                    lengths,
                 )) = bind_call_arguments(
                     owner,
                     constants,
@@ -2634,16 +2664,33 @@ fn candidate_call_rows(
                                 })
                             })
                         });
+                        // A list the test also names elsewhere (`v.pop()`) may
+                        // not keep the row's item count (#20255).
+                        let measured: Vec<(String, String)> = case_arguments
+                            .iter()
+                            .filter(|(_, argname)| {
+                                length_boundary::named_once(&candidate.test.body_text, argname)
+                            })
+                            .cloned()
+                            .collect();
                         rows.extend(parametrize.cases.iter().enumerate().map(|(index, case)| {
-                            parametrize_case_row(
+                            let mut row = parametrize_case_row(
                                 &candidate.test.file,
                                 line,
                                 &text,
                                 &bindings,
-                                (&elements, &dict_keys),
+                                (&elements, &dict_keys, &lengths),
                                 &case_arguments,
                                 (index, case),
-                            )
+                            );
+                            for (parameter, argname) in &measured {
+                                row.lengths.extend(
+                                    case.get(argname)
+                                        .and_then(|value| length_boundary::display_length(value))
+                                        .map(|length| (parameter.clone(), length)),
+                                );
+                            }
+                            row
                         }));
                     }
                     _ => rows.extend(binding_sets.into_iter().map(|bindings| CallRow {
@@ -2654,6 +2701,7 @@ fn candidate_call_rows(
                         bindings,
                         elements: elements.clone(),
                         dict_keys: dict_keys.clone(),
+                        lengths: lengths.clone(),
                     })),
                 }
             }
@@ -2826,6 +2874,7 @@ fn bind_call_arguments(
     let mut bindings = BTreeMap::new();
     let mut elements = BTreeMap::new();
     let mut dict_keys = BTreeMap::new();
+    let mut lengths = BTreeMap::new();
     let mut case_arguments = Vec::new();
     let mut unread_name = false;
     let mut loop_arguments = Vec::new();
@@ -2870,6 +2919,9 @@ fn bind_call_arguments(
         bound_names.push(name.clone());
         if let Some(keys) = super::call_variant::literal_dict_keys(value) {
             dict_keys.insert(name.clone(), keys);
+        }
+        if let Some(length) = length_boundary::display_length(value) {
+            lengths.insert(name.clone(), length);
         }
         if let Some(literals) = literal_elements(value) {
             elements.insert(name, literals);
@@ -2951,6 +3003,7 @@ fn bind_call_arguments(
         dict_keys,
         unread_name,
         loop_arguments,
+        lengths,
     ))
 }
 
@@ -3006,7 +3059,7 @@ fn parametrize_case_row(
     line: usize,
     text: &str,
     bindings: &BTreeMap<String, Binding>,
-    (elements, dict_keys): ArgumentDisplays<'_>,
+    (elements, dict_keys, lengths): ArgumentDisplays<'_>,
     case_arguments: &[(String, String)],
     (index, case): (usize, &BTreeMap<String, String>),
 ) -> CallRow {
@@ -3050,6 +3103,7 @@ fn parametrize_case_row(
         bindings,
         elements,
         dict_keys,
+        lengths: lengths.clone(),
     }
 }
 

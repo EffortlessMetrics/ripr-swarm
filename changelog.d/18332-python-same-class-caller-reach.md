@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: a test no longer relates to a private method through another method of its class (`parser.parse(...)`, where `parse` calls `self._split`) when the test also binds `parser` to something else, for example as a parameter, a walrus, loop, comprehension or `except` target, an import, or a nested class. A call split across lines (`Parser("a")` then `.parse(...)`) now relates (#18332).

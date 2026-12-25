@@ -12,7 +12,7 @@ mod side_prefix;
 mod source;
 pub(crate) use base_owner::{
     ModuleDeclarations, OmittedGateSources, function_gates_provably, may_declare_module,
-    owner_may_be_swapped, verified_base_owner,
+    owner_has_same_path_twin, owner_may_be_swapped, verified_base_owner,
 };
 pub(crate) use copy_section::expand_copy_destinations;
 pub(crate) use source::{reconstruct_old_lines_with_origins, reconstruct_old_source};
