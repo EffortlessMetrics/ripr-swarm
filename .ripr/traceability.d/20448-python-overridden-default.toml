@@ -5,9 +5,12 @@ tests = [
   "crates/ripr/src/analysis/language/python/overridden_default_tests.rs::a_default_every_module_call_passes_is_not_exposed",
   "crates/ripr/src/analysis/language/python/overridden_default_tests.rs::a_test_that_can_use_the_default_keeps_the_credit",
   "crates/ripr/src/analysis/language/python/overridden_default_tests.rs::a_function_that_leaves_the_default_to_the_owner_keeps_the_credit",
+  "crates/ripr/src/analysis/language/python/overridden_default_tests.rs::a_use_of_the_owner_that_is_no_full_call_keeps_the_credit",
+  "crates/ripr/src/analysis/language/python/overridden_default_tests.rs::a_use_of_the_owner_in_another_file_keeps_the_credit",
 ]
 code = [
   "crates/ripr/src/analysis/language/python/overridden_default.rs",
+  "crates/ripr/src/analysis/language/python/overridden_default/reaching.rs",
 ]
 fixtures = [
   "fixtures/python_module_call_passes_changed_default",

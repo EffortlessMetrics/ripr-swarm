@@ -3260,9 +3260,19 @@ not apply, and the credit stays, when a test can use the default another way:
   `**kwargs`;
 - the function calls itself, directly or through its own module, without the
   parameter;
-- the test, a helper or a fixture names a function or module value of the
-  same file that runs the function without the parameter, or a function of
-  another file that calls it.
+- the test, a helper or a fixture names something of the same file that holds
+  a use of the function other than a call passing every changed parameter: a
+  function or method (with its decorators and parameter defaults), a class for
+  its constructor, other protocol methods and class body, or a name a module
+  statement binds or changes (`short = clip`, `FNS = {"c": clip}`,
+  `ROWS.append(clip(X))`). Whatever names one of those counts in turn. A use
+  inside an f-string counts, and so does the quoted name in a file that looks
+  names up (`globals()["clip"]`);
+- the test names something of another file that can run the function. Only the
+  calls and references of that file's functions are known, so each of them
+  counts; every function of a file that imports the function's module as an
+  object counts; and so does a name that is no function, class or import of a
+  file that imports the function, since it may hold a result.
 
 A changed signature default can be a fallback for an indexed lookup
 (#5573). For a single return of `items[i] if i < len(items) else default`

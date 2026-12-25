@@ -76,3 +76,103 @@ fn a_function_that_leaves_the_default_to_the_owner_keeps_the_credit() -> Result<
     assert_eq!(class, ExposureClass::WeaklyExposed);
     Ok(())
 }
+
+/// #20798 review: a use of the owner in its own file that is not a call
+/// passing the width can reach the default through whatever holds it.
+#[test]
+fn a_use_of_the_owner_that_is_no_full_call_keeps_the_credit() -> Result<(), String> {
+    for (rest, use_of_it) in [
+        ("def wrap(t): return clip(t)\n", "lib.wrap(X)"),
+        ("def wrap(t):\n    return f\"{clip(t)}\"\n", "lib.wrap(X)"),
+        ("def wrap(ts):\n    return list(map(clip, ts))\n", "lib.wrap([X])[0]"),
+        ("def wrap(t, f=clip):\n    return f(t)\n", "lib.wrap(X)"),
+        ("def pick(): return clip\n", "lib.pick()(X)"),
+        ("short = clip\n", "lib.short(X)"),
+        (
+            "FNS = {\"c\": clip}\n\n\ndef run(k, t):\n    return FNS[k](t)\n",
+            "lib.run(\"c\", X)",
+        ),
+        (
+            "def run(t):\n    return globals()[\"clip\"](t)\n",
+            "lib.run(X)",
+        ),
+        (
+            "def deco(f):\n    def inner(*a):\n        return clip(f(*a))\n\n    return inner\n\n\n@deco\ndef name(t):\n    return t\n",
+            "lib.name(X)",
+        ),
+        ("TABLE = {\n    \"a\": clip(X),\n}\n", "lib.TABLE[\"a\"]"),
+        ("HEAD, SIZE = clip(X), 1\n", "lib.HEAD"),
+        ("ROWS = []\nROWS.append(clip(X))\n", "lib.ROWS[0]"),
+        ("if X:\n    HEAD = clip(X)\n", "lib.HEAD"),
+        (
+            "HEAD = None\n\n\ndef init():\n    global HEAD\n    HEAD = clip(X)\n\n\ninit()\n",
+            "lib.HEAD",
+        ),
+        (
+            "class Title:\n    def __init__(self, t):\n        self.t = clip(t)\n\n\ndef build(t):\n    return Title(t)\n",
+            "lib.build(X).t",
+        ),
+    ] {
+        let source = format!("{CLIP}\n\nX = \"a\" * 90\n\n\n{rest}");
+        let test = format!(
+            "import lib\n\nX = \"a\" * 90\n\n\ndef test_clip():\n    assert lib.clip(\"abcdef\", 3) == \"abc\"\n    assert {use_of_it} == \"a\" * 78\n"
+        );
+        let (class, _) = reading(&source, &test)?;
+        assert_eq!(class, ExposureClass::Exposed, "{rest}");
+        // The same file earns the test nothing while it leaves that use out.
+        let unused = "import lib\n\n\ndef test_clip():\n    assert lib.clip(\"abcdef\", 3) == \"abc\"\n";
+        let (class, _) = reading(&source, unused)?;
+        assert_eq!(class, ExposureClass::WeaklyExposed, "{rest}");
+    }
+    Ok(())
+}
+
+/// The same through another file, of which only its functions are known.
+#[test]
+fn a_use_of_the_owner_in_another_file_keeps_the_credit() -> Result<(), String> {
+    let read = |other: &str, test: &str| -> Result<ExposureClass, String> {
+        let file = Path::new("lib.py");
+        let mut owners = extract_owners(file, CLIP);
+        owners.extend(extract_owners(Path::new("other.py"), other));
+        let test = format!(
+            "import lib\nimport other\n\nX = \"a\" * 90\n\n\ndef test_clip():\n    assert lib.clip(\"abcdef\", 3) == \"abc\"\n    assert {test}\n"
+        );
+        classify_change_with_source(
+            file,
+            1,
+            "def clip(text, width=80):",
+            Some("def clip(text, width=78):"),
+            &owners,
+            &extract_tests(Path::new("tests/test_lib.py"), &test),
+            Some(CLIP),
+        )
+        .map(|finding| finding.class)
+        .ok_or_else(|| "the default change should classify".to_string())
+    };
+    for (other, test) in [
+        (
+            "from lib import clip as c\n\n\ndef inner(t):\n    return c(t)\n\n\ndef outer(t):\n    return inner(t)\n",
+            "other.outer(X) == \"a\" * 78",
+        ),
+        (
+            "import lib\n\n\nclass Title:\n    def __init__(self, t):\n        self.t = lib.clip(t)\n",
+            "other.Title(X).t == \"a\" * 78",
+        ),
+        (
+            "import lib\n\n\ndef each(ts):\n    return list(map(lib.clip, ts))\n",
+            "other.each([X]) == [\"a\" * 78]",
+        ),
+        (
+            "from lib import clip\n\nHEAD = clip(\"a\" * 90)\n",
+            "other.HEAD == \"a\" * 78",
+        ),
+    ] {
+        assert_eq!(read(other, test)?, ExposureClass::Exposed, "{other}");
+    }
+    let apart = "from lib import clip\n\n\ndef title(t):\n    return clip(t)\n\n\ndef same(t):\n    return t\n";
+    assert_eq!(
+        read(apart, "other.same(1) == 1")?,
+        ExposureClass::WeaklyExposed
+    );
+    Ok(())
+}
