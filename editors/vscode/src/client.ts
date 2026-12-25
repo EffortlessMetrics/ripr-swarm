@@ -235,8 +235,12 @@ const RIPR_RELATED_TEST_LANGUAGE_BY_EXTENSION = new Map<string, 'rust' | 'typesc
   ['.rs', 'rust'],
   ['.ts', 'typescript'],
   ['.tsx', 'typescript'],
+  ['.mts', 'typescript'],
+  ['.cts', 'typescript'],
   ['.js', 'typescript'],
   ['.jsx', 'typescript'],
+  ['.mjs', 'typescript'],
+  ['.cjs', 'typescript'],
   ['.py', 'python']
 ]);
 const RIPR_CONFIG_RELATIVE_PATH = 'ripr.toml';
