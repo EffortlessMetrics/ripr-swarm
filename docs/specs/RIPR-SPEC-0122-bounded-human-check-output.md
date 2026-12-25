@@ -1365,6 +1365,17 @@ expands the same evidence; it does not settle an unclear class. It
 does not say "before treating this run as actionable", which read as
 "nothing to look at" for a removal that tests reach.
 
+A Rust test can still call a function the diff deleted whole (#20827). Its
+crate then no longer builds, so the `Safe next action` line names the function,
+the test and the test's location instead, and each row on that function says
+the same in place of its class words. The finding carries the sentence as its
+first missing check, keeps its class, and drops the `no_changed_rust_line` stop
+reason. This holds only for a free function whose every line is removed, when
+the workspace was read whole, no function, re-export or added line has the name
+any more, and the test's call or import starts at a workspace crate, `crate`,
+`super` or `self`. A method call, a local of the same name, a comment and a
+string do not count.
+
 Under that line the run lists what was removed (#15617). A
 `Removed code (static evidence on the old lines, not a test result):` heading
 is followed by one row per finding on a removed line: its file and line, the code

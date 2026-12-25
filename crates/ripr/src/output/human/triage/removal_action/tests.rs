@@ -148,3 +148,22 @@ fn rows_are_withheld_from_every_mix_that_is_not_removal_only() {
     assert_eq!(removal_only_rows(root, &[&unresolved]), None);
     assert_eq!(removal_only_rows(root, &[]), None);
 }
+
+/// #20827: the removal broke a test, so that test is the thing to name.
+#[test]
+fn a_test_that_still_calls_the_removed_function_is_the_next_action() {
+    let mut finding = removed(ExposureClass::NoStaticPath);
+    let call = "`tax` was removed, but the test `taxed` (tests/t.rs:3) still calls it; update or delete that call";
+    finding.missing.insert(0, call.to_string());
+    let plain = removed(ExposureClass::NoStaticPath);
+    assert_eq!(
+        removal_only_safe_action_line(&[&plain, &finding, &finding]),
+        Some(format!("  Safe next action: {call}\n"))
+    );
+    let rows = removal_only_rows(std::path::Path::new("."), &[&finding]);
+    assert!(
+        rows.as_deref()
+            .is_some_and(|rows| rows.contains(call) && !rows.contains("no test path")),
+        "{rows:?}"
+    );
+}
