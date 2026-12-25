@@ -173,6 +173,51 @@ fn markdown_selector_keeps_provisional_contract_paths() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn workflow_settings_change_requires_a_nonempty_libtest_receipt() -> TestResult {
+    let fixture = Fixture::new()?;
+    let protected = fixture.git(&["rev-parse", "HEAD"])?;
+    fixture.write("README.md", "Earlier sort key\n")?;
+    fixture.write("docs/CI.md", "Workflow settings\n")?;
+    let base = fixture.commit()?;
+    fixture.write("docs/how-to/triage-a-finding.md", "Prose tip\n")?;
+    let head = fixture.commit()?;
+    let script = docs_scope_shell("Markdown contract tests (ripr and repo-policy asserted docs)")?;
+    let (empty, calls) =
+        capability_calls_for_cohort(&fixture, &script, &protected, &base, &head, "0")?;
+    let name = "cli::commands::tests::generated_workflow_env_comments_match_the_gate_contract";
+    assert_eq!(
+        calls,
+        format!("test --locked -p ripr --lib {name} -- --exact --format=pretty --color=never\n")
+    );
+    assert_eq!(empty.status.code(), Some(1));
+    assert!(String::from_utf8(empty.stdout)?.contains("missing exact CI settings contract result"));
+
+    let receipt = format!("test {name} ... ok");
+    let (passed, calls) =
+        capability_calls_with_receipt(&fixture, &script, &protected, &base, &head, "0", &receipt)?;
+    assert!(passed.status.success(), "{passed:?}");
+    assert_eq!(
+        calls.lines().count(),
+        3,
+        "both existing Markdown test commands must still run"
+    );
+    let (failed, calls) =
+        capability_calls_with_receipt(&fixture, &script, &protected, &base, &head, "37", &receipt)?;
+    assert_eq!(
+        failed.status.code(),
+        Some(37),
+        "a passing line cannot override cargo failure"
+    );
+    assert_eq!(calls.lines().count(), 1);
+
+    // Once the prefix is landed, the same prose tip has no new settings obligation.
+    let (prose, calls) = capability_calls(&fixture, &script, &base, &head, "0")?;
+    assert!(prose.status.success(), "{prose:?}");
+    assert!(calls.is_empty());
+    Ok(())
+}
+
 fn capability_calls(
     fixture: &Fixture,
     script: &str,
@@ -190,6 +235,18 @@ fn capability_calls_for_cohort(
     base: &str,
     head: &str,
     cargo_exit: &str,
+) -> TestResult<(Output, String)> {
+    capability_calls_with_receipt(fixture, script, protected_main, base, head, cargo_exit, "")
+}
+
+fn capability_calls_with_receipt(
+    fixture: &Fixture,
+    script: &str,
+    protected_main: &str,
+    base: &str,
+    head: &str,
+    cargo_exit: &str,
+    receipt: &str,
 ) -> TestResult<(Output, String)> {
     let calls = fixture.root.join(".git/capability-calls");
     fs::write(&calls, "")?;
@@ -223,7 +280,7 @@ fn capability_calls_for_cohort(
     };
     fs::write(fixture.root.join(".git/scope-paths"), bytes)?;
     let script = format!(
-        "cargo() {{ if [ \"$*\" = 'policy qualification-scope paths' ]; then cat .git/scope-paths; return \"$SCOPE_EXIT\"; fi; printf '%s\\n' \"$*\" >> .git/capability-calls; return \"$CARGO_EXIT\"; }}\n{script}"
+        "cargo() {{ if [ \"$*\" = 'policy qualification-scope paths' ]; then cat .git/scope-paths; return \"$SCOPE_EXIT\"; fi; printf '%s\\n' \"$*\" >> .git/capability-calls; if [ -n \"$TEST_RECEIPT\" ]; then printf '%s\\n' \"$TEST_RECEIPT\"; fi; return \"$CARGO_EXIT\"; }}\n{script}"
     );
     let output = fixture.run(
         &script,
@@ -231,6 +288,7 @@ fn capability_calls_for_cohort(
             ("BASE_SHA", base),
             ("HEAD_SHA", head),
             ("CARGO_EXIT", cargo_exit),
+            ("TEST_RECEIPT", receipt),
             ("SCOPE_EXIT", scope_exit),
             ("TMPDIR", ".git/selector-temp"),
         ],
