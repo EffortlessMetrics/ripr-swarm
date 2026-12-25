@@ -173,6 +173,33 @@ fn a_config_without_a_language_list_keeps_detected_python() -> Result<(), String
     require(&screen, PYTHON_NOTE, true)
 }
 
+/// #17738: with no marker file and no root source, Python below root `test/`
+/// (singular) enables the preview as `tests/` does. A directory that only
+/// starts with the same letters does not.
+#[test]
+fn python_below_a_singular_test_directory_enables_the_preview() -> Result<(), String> {
+    for (directory, enabled) in [("test", true), ("testing", false)] {
+        let repo = Repo::create()?;
+        repo.git(&["rm", "-q", "over.py"])?;
+        for name in ["pkg", directory] {
+            std::fs::create_dir(repo.0.join(name)).map_err(|e| e.to_string())?;
+        }
+        repo.write("pkg/over.py", OLD_PYTHON)?;
+        repo.write(
+            &format!("{directory}/test_over.py"),
+            "from pkg.over import over\n\n\ndef test_over():\n    assert over(11)\n",
+        )?;
+        repo.git(&["add", "-A"])?;
+        repo.git(&["commit", "-q", "--no-gpg-sign", "-m", "layout"])?;
+        repo.write("pkg/over.py", NEW_PYTHON)?;
+        let screen = repo.check_change()?;
+        require(&screen, "Changed file(s) by language: python = 1\n", true)?;
+        require(&screen, "1 changed behavior checked", enabled)?;
+        require(&screen, PYTHON_NOTE, !enabled)?;
+    }
+    Ok(())
+}
+
 #[test]
 fn a_preview_language_keeps_the_pointer_and_its_note() -> Result<(), String> {
     let repo = Repo::create()?;
