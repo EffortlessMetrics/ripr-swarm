@@ -1,23 +1,18 @@
 # Required Linux test partitions
 
-`packed-nextest.py produce` binds the graph, binaries, libraries, build settings, plan, checkout and attempt.
-Each `read` and `verify-product` checks `PACKED_PRODUCER` without compiling. The gate fetches locked host dependencies,
+`packed-nextest.py produce` binds graph, binaries, libraries, build settings, plan, checkout and attempt.
+Each `read` and `verify-product` checks `PACKED_PRODUCER` without compiling. The gate fetches locked dependencies,
 runs `cargo build --locked --offline -p ripr --bin ripr` and uploads the CLI, native library identities and receipt for one day.
-The worker downloads one same-attempt upload by ID and verifies source, workspace, receipt, libraries and bytes.
-Result checks both jobs' transfer steps, upload ID, receipt and executable digests. Missing or stale input blocks execution.
-Charge preparation, compression, publication, wait, download and validation separately from concurrent execution.
+The worker verifies source, workspace, receipt, libraries and bytes on one same-attempt download by ID.
+Result requires both transfer steps, the upload ID and matching digests. Missing or stale input blocks execution.
+Count preparation, compression, upload, wait, download and validation separately.
+SARIF, mixed-language, pilot, report, scoreboard and both portable Guide compiles use this CLI. Outside the job Cargo selects it.
 
-The SARIF, mixed-language, pilot, report and scoreboard tests use that CLI. The portable Guide checks the same
-package and path for both standalone compiles, preserving archive, inventory, execution and missing-helper checks.
-Outside the packed job Cargo selects the candidate.
-
-`run-packed-partitions.sh parallel` uses sudo on one runner for private mount and PID
-namespaces with copy-on-write workspace, target and Git state at the original paths.
-Both readers execute candidate code without privileges or capabilities. The parent
-reaps both, keeps separate receipts and cleans scratch. Only queue failures stop a sibling.
-On a fresh Linux Actions runner without credentials, create `target` and run
-`bash tools/ci/run-packed-partitions.sh probe` to test concurrent writes, UID,
-capabilities, NoNewPrivs and cleanup. Verify coverage and cancellation separately.
+`run-packed-partitions.sh parallel` isolates both readers in private mount and PID namespaces via sudo.
+Workspace, target and Git paths use copy-on-write. Readers run without privileges or capabilities.
+The parent reaps both, retains separate receipts and cleans scratch. Only queue failures stop a sibling.
+On a fresh Linux runner without credentials create `target`, then run `bash tools/ci/run-packed-partitions.sh probe`
+to check concurrent writes, UID, capabilities, NoNewPrivs and cleanup. Test coverage and cancellation separately.
 
 ## Shard verifier executable transport
 

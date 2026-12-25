@@ -14,9 +14,8 @@ name: Rust Test Shards
 # than assumed: every shard must have exited zero with a fresh JUnit report naming
 # a test, and the two partition lists must be pairwise disjoint and equal the
 # full workspace list. A missing or cancelled shard is a failure, never a pass.
-# A single worker prepares native products once and executes the two hash partitions
-# concurrently on private overlay mounts. Each retains its own native commands,
-# inventory and JUnit. Readers never ask Cargo to prepare the workspace.
+# One worker builds the workspace. Two concurrent readers use private overlays
+# and retain separate native commands, inventory and JUnit without rebuilding.
 
 on:
   workflow_call:
@@ -418,9 +417,8 @@ jobs:
           if-no-files-found: error
           retention-days: 5
 
-      # The non-default Perl adapter has its own library-test obligation (#17207).
-      # Run it after both default-feature partitions have retained their results.
-      # Queue Perl requires both green readers; other events retain failure diagnostics.
+      # Test Perl separately after retaining both partitions (#17207). Queue
+      # runs require both readers to pass. Other events retain failure diagnostics.
       - name: Check native queue group before Perl library tests
         id: queue-perl-current
         if: ${{ !cancelled() && steps.queue-build-current.outcome != 'failure' && steps.queue-test-current.outcome != 'failure' && (github.event_name != 'merge_group' || steps.rust-test-shard.outcome == 'success') }}

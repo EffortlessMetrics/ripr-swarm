@@ -1304,10 +1304,14 @@ class QueuePredecessorResult(unittest.TestCase):
         route = ".github/workflows/routed-rust.yml"
         admission = (ROOT / route).read_text().split("  admission:\n", 1)[1].split("\n  admission-refusal-hygiene:", 1)[0]
         step = named_step(route, "Check native queue group before qualification")
-        self.assertIn("        if: github.event_name == 'merge_group'\n", step)
-        self.assertIn("        uses: ./.admission-trusted/.github/actions/queue-group-current\n", step)
+        early = named_step(route, "Check native queue ref before history fetch")
+        self.assertIn(early + "      - name: Resolve queued PR\n", admission)
+        self.assertNotIn("predecessors:", early)
+        for guard in (early, step):
+            self.assertIn("        if: github.event_name == 'merge_group'\n", guard)
+            self.assertIn("        uses: ./.admission-trusted/.github/actions/queue-group-current\n", guard)
+            self.assertNotIn("continue-on-error:", guard)
         self.assertIn("          predecessors: 'true'\n", step)
-        self.assertNotIn("continue-on-error:", step)
         self.assertLess(admission.index("git fetch --unshallow"), admission.index(step))
         self.assertLess(admission.index(step), admission.index("Compile and bind the protected qualification plan"))
         for permission in ("checks", "actions"):
