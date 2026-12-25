@@ -49,3 +49,16 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — javascript_prototype_method_instance_shadow_partial (5)
+
+Reason:
+RIPR-SPEC-0243: an owner shape ripr does not read is checked separately, not retried (#20705)
+
+Command:
+`cargo xtask goldens bless javascript_prototype_method_instance_shadow_partial --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
