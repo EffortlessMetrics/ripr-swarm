@@ -611,7 +611,7 @@ fn existing_target_error(path: &Path, root: &Path, ci: Option<&InitCi>) -> Strin
         // own jobs. Name the route that keeps them first (#20386).
         (
             format!(
-                "{path_display} already exists and ripr did not generate it; nothing was written. To keep it, print the ripr job with `{job_preview}` (it writes nothing), save the part after `# {path_display}` as `.gitlab/ripr.yml`, and add `- local: .gitlab/ripr.yml` to the `include:` list of your pipeline. If your pipeline sets `stages:` without `test`, give the job one of your stages. `{workflow}` replaces the whole file, including your jobs"
+                "{path_display} already exists and ripr did not generate it; nothing was written. To keep it, print the ripr job with `{job_preview}` (it writes nothing), save the lines after its `.gitlab-ci.yml` heading, without the closing `Rerun without --dry-run` line, as `.gitlab/ripr.yml`, and add `- local: .gitlab/ripr.yml` to the `include:` list of your pipeline. If your pipeline sets `stages:` without `test`, give the job one of your stages. `{workflow}` replaces the whole file, including your jobs"
             ),
             vec![&job_preview, &workflow],
         )

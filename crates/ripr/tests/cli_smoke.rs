@@ -20183,6 +20183,10 @@ fn init_ci_gitlab_offers_to_keep_a_pipeline_it_did_not_generate() -> Result<(), 
         assert!(stderr.contains("- local: .gitlab/ripr.yml"), "{stderr}");
         assert!(stderr.contains("--force --dry-run"), "{stderr}");
         assert!(stderr.contains("replaces the whole file"), "{stderr}");
+        assert!(
+            stderr.contains("without the closing `Rerun without --dry-run` line"),
+            "{stderr}"
+        );
     }
     let preview = run_ripr(&[
         "init",
@@ -20197,11 +20201,17 @@ fn init_ci_gitlab_offers_to_keep_a_pipeline_it_did_not_generate() -> Result<(), 
     let stdout = String::from_utf8_lossy(&preview.stdout);
     let job = stdout
         .rsplit_once(".gitlab-ci.yml\n")
-        .map(|(_, job)| job)
+        .and_then(|(_, job)| job.strip_suffix("\nRerun without --dry-run to apply.\n"))
         .ok_or_else(|| format!("no pipeline body: {stdout}"))?;
-    assert!(job.contains("\nripr-advisory:\n"), "{job}");
+    // What is left to save is comments, `ripr-advisory:` and its indented
+    // lines: any other line would not be YAML.
+    let top_level: Vec<&str> = job
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with(['#', ' ']))
+        .collect();
+    assert_eq!(top_level, ["ripr-advisory:"]);
     assert!(
-        !job.contains("\nvariables:"),
+        job.contains("\n  variables:\n    GIT_DEPTH:"),
         "an included file must not set variables for the other jobs: {job}"
     );
     assert_eq!(read()?, own);
