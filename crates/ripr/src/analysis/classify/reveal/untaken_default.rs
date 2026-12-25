@@ -32,7 +32,12 @@ pub(super) struct ChangedDefault {
 impl ChangedDefault {
     /// `None` unless one field's default literal is the whole difference.
     pub(super) fn read(probe: &Probe) -> Option<Self> {
-        let old = record_fields(probe.before.as_deref()?)?;
+        let before = probe.before.as_deref()?;
+        // Read for every probe, so the text answers first.
+        if !before.contains("unwrap_or") || !probe.expression.contains("unwrap_or") {
+            return None;
+        }
+        let old = record_fields(before)?;
         let new = record_fields(&probe.expression)?;
         if old.len() != new.len() {
             return None;
