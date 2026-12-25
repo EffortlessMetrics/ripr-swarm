@@ -1114,6 +1114,15 @@ reason = "Generated sources are checked by the generator contract."
 owner = "code-generation"
 ```
 
+**A path glob without `static_class` suppresses every exposure class under
+it**, including findings added later: `path = "src/**"` alone hides every
+exposure gap in `src/`. Keep the glob narrow and pair it with `static_class`.
+An entry takes one class, so write one entry per class you intend to suppress.
+`ripr review-comments` does not apply a `static_class` entry to its own seams
+(see below); to carry a narrowed suppression into review comments and the gate,
+pass it the `ripr check --format json` output produced with the same policy as
+`--check-output`.
+
 Finding ids hash the parsed expression, so editing a suppressed function
 changes its id and silently drops an id-keyed entry. To keep suppressing a
 function across edits, select it by owner with an exact `path` plus `function`
