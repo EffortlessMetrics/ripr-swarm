@@ -50,6 +50,7 @@ pub(crate) use owner_pin::dereferenced_identifier;
 pub(crate) use owner_pin::earlier_macro_takes_binding;
 pub(crate) use owner_pin::macro_binding_candidates;
 pub(crate) use owner_pin::module_declaration_unestablished_gate;
+pub(crate) use owner_pin::names_bound_in_literal_range_loops;
 pub(crate) use owner_pin::table_binds_input_around;
 pub(crate) use owner_pin::table_input_column_around;
 #[cfg(test)]
@@ -74,6 +75,7 @@ pub(crate) use owner_pin::{
     decimal_u8, is_test_scoped_trusted_macro, literal_check_syntax, literal_owner_syntax,
     qualified_drop_in_root,
 };
+pub(crate) use owner_pin::{LiteralRangeInputs, literal_range_inputs_at};
 #[cfg(test)]
 pub(crate) use owner_pin::{returns_leave_reads, returns_leave_the_function_uncached};
 pub(crate) use pattern_pin::{PatternPins, pattern_pins};
