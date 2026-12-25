@@ -157,12 +157,17 @@ changed message read "No reachable tests were found". The pin is credited, as
   writer of the old one. A test that still expects the old text is credited the
   other way round. The assertion then cannot hold with both texts, whatever the
   test's input is, so the input is not read.
+- One line. The changed line is the only changed line that supplies the pinned
+  text. When a selected literal and the tail that prints it both changed, or two
+  lines of one literal did, the text does not say which line the test needs, and
+  neither is credited.
 - Producer. The value is the `Err` of a direct call: `f(..).unwrap_err()`,
   `f(..).expect_err(..)`, `f(..).err().unwrap()`, or the test's only binding of a
   name to one of those. `f` is a free function declared in the same item list as
   the `impl`, returns `Result<_, T>` (or a plain alias of it declared there) with
   the `impl`'s bare self type, and is the function the test's call reaches (the
-  RIPR-SPEC-0197 call identity). No workspace type but an alias is named `Result`.
+  RIPR-SPEC-0197 call identity). No workspace type but an alias is named `Result`,
+  and no alias of that name is in the declaring file.
 - Formatting. One side is `v.to_string()`, or the test's only, immutable binding
   of a name to that, to `format!("{}", v)` or to `format!("{v}")`. The other side
   is a string literal, or `.to_string()` or `.to_owned()` of one. No `to_string`
@@ -173,7 +178,10 @@ changed message read "No reachable tests were found". The pin is credited, as
 
 Recorded limits, which keep the reading they had: a function in another file or
 module than the `impl`, an associated function or `str::parse`, a `match` or
-`map_err` that takes the error out, and a partial match such as `contains`.
+`map_err` that takes the error out, a partial match such as `contains`, a
+`type Result<T> = ..` alias in the declaring file, a call through a `pub use` of
+the function, another workspace function with its name, and a free `to_string`
+function anywhere in the workspace.
 
 ### A helper whose one caller is a `fmt` (#8999)
 

@@ -22,8 +22,9 @@
 
 use super::gap_admission::is_ignored;
 use super::owner_pin::{
-    OwnerPinSyntax, declaring_file_rebinds, targeted_free_call_reaches_owner,
-    type_declared_in_workspace, whole_word_offsets,
+    OwnerPinSyntax, declaring_file_rebinds, file_aliases_type, file_globs_outside_std,
+    file_renames_to, targeted_free_call_reaches_owner, type_declared_in_workspace,
+    whole_word_offsets,
 };
 use super::related_tests::is_display_fmt_owner;
 use super::reveal::assertion_comparison_operands;
@@ -99,6 +100,9 @@ pub(in crate::analysis) fn evaluate_display_text_flow<'a>(
     let (Some(edited), None) = (on_line.next(), on_line.next()) else {
         return None;
     };
+    if !edited.text_is_changed_on(probe.location.line, changed, &old) {
+        return None;
+    }
 
     let source = parse_clean_source_file(&facts.source)?;
     let file = source.tree();
@@ -106,10 +110,12 @@ pub(in crate::analysis) fn evaluate_display_text_flow<'a>(
         return None;
     }
     let (error_type, scope) = display_impl(&file, owner, &facts.source)?;
-    // A macro in the item list could declare the module's own `Result`.
+    // A macro in the item list, or in a module that a glob brings in, could
+    // declare the module's own `Result`.
     let macro_items = scope
         .children()
-        .any(|item| ast::MacroCall::can_cast(item.kind()));
+        .any(|item| ast::MacroCall::can_cast(item.kind()))
+        || file_globs_outside_std(&facts.source);
     if declaring_file_rebinds(&facts.source, "Result", false, index)
         || type_declared_in_workspace("Result", index)
         || (macro_items && syntax.macro_may_declare("Result", index))
@@ -195,6 +201,8 @@ struct Writer {
     fixed: Vec<String>,
     /// The lines of the text literal.
     lines: std::ops::RangeInclusive<usize>,
+    /// The lines of the tail's format literal around a selected text.
+    around: Option<std::ops::RangeInclusive<usize>>,
 }
 
 impl Writer {
@@ -217,6 +225,32 @@ impl Writer {
             remaining = &remaining[at + part.len()..];
         }
         remaining.ends_with(last.as_str())
+    }
+
+    /// Whether `line` is the one changed line this writer's text comes from. If
+    /// another line changed the text too, a test of the text says nothing about
+    /// this line alone.
+    fn text_is_changed_on(&self, line: usize, changed: &ChangedFile, old: &[Writer]) -> bool {
+        let elsewhere = changed.added_lines.iter().any(|added| {
+            added.line != line
+                && (self.lines.contains(&added.line)
+                    || self
+                        .around
+                        .as_ref()
+                        .is_some_and(|around| around.contains(&added.line)))
+        });
+        // A line taken out of a longer literal leaves no added line.
+        let removed = self.lines.end() > self.lines.start()
+            && !old.iter().any(|writer| {
+                writer.path == self.path
+                    && writer.lines.end() - writer.lines.start()
+                        == self.lines.end() - self.lines.start()
+            })
+            || self
+                .around
+                .as_ref()
+                .is_some_and(|around| around.end() > around.start());
+        !elsewhere && !removed
     }
 
     fn is_only_writer_of(&self, text: &str, all: &[Writer]) -> bool {
@@ -302,6 +336,7 @@ impl WriterReader<'_> {
                     path: path.to_string(),
                     fixed: fixed_text(&literal.value().ok()?)?,
                     lines: self.lines_of(literal.syntax())?,
+                    around: None,
                 });
                 Some(())
             }
@@ -386,7 +421,7 @@ impl WriterReader<'_> {
             return None;
         }
         let name = name.name()?.text().to_string();
-        let (before, after) = match tail {
+        let (before, after, around) = match tail {
             ast::Expr::MethodCallExpr(call) => {
                 let mut arguments = self.write_str_arguments(call)?;
                 let (Some(text), None) = (arguments.next(), arguments.next()) else {
@@ -409,7 +444,8 @@ impl WriterReader<'_> {
                     [text] => Some(text.clone()),
                     _ => None,
                 };
-                (whole(before)?, whole(after)?)
+                let around = self.lines_of(literal.syntax())?;
+                (whole(before)?, whole(after)?, Some(around))
             }
             _ => return None,
         };
@@ -420,6 +456,7 @@ impl WriterReader<'_> {
                 return None;
             };
             *text = format!("{before}{text}{after}");
+            writer.around = around.clone();
             found.push(writer);
         }
         Some(())
@@ -438,6 +475,7 @@ impl WriterReader<'_> {
                 path: path.to_string(),
                 fixed: vec![literal.value().ok()?.into_owned()],
                 lines: self.lines_of(literal.syntax())?,
+                around: None,
             });
             Some(())
         })
@@ -570,7 +608,8 @@ fn to_string_is_display(error_type: &str, index: &RustIndex) -> bool {
             indexed += 1;
             if super::related_tests::owner_trait_name(&function.id.0).is_some()
                 || !function.id.0.contains("::impl ")
-                || super::impl_self_type_name(&function.id.0).as_deref() == Some(error_type)
+                || super::impl_self_type_name(&function.id.0)
+                    .is_none_or(|name| name == error_type || !names_its_own_type(&name, index))
             {
                 return false;
             }
@@ -597,6 +636,16 @@ fn to_string_is_display(error_type: &str, index: &RustIndex) -> bool {
     }
     // A declaration the index does not hold is a macro's.
     declared == indexed
+}
+
+/// Whether every item named `name` is a type of its own, not another name of
+/// one (`type Failure = Error;`, `use super::Error as Failure;`).
+fn names_its_own_type(name: &str, index: &RustIndex) -> bool {
+    type_declared_in_workspace(name, index)
+        && !index.files().values().any(|facts| {
+            facts.source.contains(name)
+                && (file_aliases_type(&facts.source, name) || file_renames_to(&facts.source, name))
+        })
 }
 
 /// A `macro_rules! write` in a file that declares the owner's module is in

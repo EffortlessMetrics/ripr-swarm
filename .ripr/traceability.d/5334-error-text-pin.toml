@@ -6,6 +6,8 @@ tests = [
   "crates/ripr/tests/display_error_text.rs::a_text_the_changed_line_may_not_have_written_is_not_exposed",
   "crates/ripr/tests/display_error_text.rs::a_text_the_old_placeholder_could_hold_is_not_exposed",
   "crates/ripr/tests/display_error_text.rs::a_message_chosen_in_a_let_is_read_as_its_literals",
+  "crates/ripr/tests/display_error_text.rs::a_text_that_two_changed_lines_write_credits_neither",
+  "crates/ripr/tests/display_error_text.rs::a_result_that_a_globbed_macro_names_is_not_exposed",
 ]
 code = [
   "crates/ripr/src/analysis/classify/display_text_flow.rs",

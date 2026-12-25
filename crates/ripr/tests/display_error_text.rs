@@ -212,6 +212,11 @@ fn a_pin_of_the_whole_changed_error_text_is_exposed() -> Result<(), String> {
             ..ROW
         },
         Row {
+            name: "another type's own method",
+            extra: r#"pub struct Label; impl Label { pub fn to_string(&self) -> String { "duration was empty".into() } }"#,
+            ..ROW
+        },
+        Row {
             name: "escaped braces",
             empty: r#"write!(f, "{{}} TEXT")"#,
             body: r#"assert_eq!(parse("").unwrap_err().to_string(), "{} duration was empty");"#,
@@ -293,6 +298,11 @@ fn a_text_the_changed_line_may_not_have_written_is_not_exposed() -> Result<(), S
         Row {
             name: "a method that a macro declares",
             extra: r#"macro_rules! text { ($t:ident) => { impl $t { pub fn to_string(&self) -> String { "duration was empty".into() } } }; } text!(Error);"#,
+            ..ROW
+        },
+        Row {
+            name: "a method declared through another name of the type",
+            extra: r#"pub type Failure = Error; impl Failure { pub fn to_string(&self) -> String { "duration was empty".into() } }"#,
             ..ROW
         },
         Row {
@@ -387,5 +397,95 @@ fn a_message_chosen_in_a_let_is_read_as_its_literals() -> Result<(), String> {
         &version(twice, NEW, expected),
     )?;
     assert!(!classes.contains(&ExposureClass::Exposed), "{classes:?}");
+    Ok(())
+}
+
+/// The class of each changed line, in line order, of a library whose `fmt` body
+/// is `old` and then `new`.
+fn body_classes(old: &str, new: &str, test: &str) -> Result<Vec<ExposureClass>, String> {
+    let version = |body: &str| {
+        library(EMPTY, BAD, "", test).replace(
+            "        match self {
+            Error::Empty => write!(f, \"TEXT\"),
+            Error::Bad(n) => write!(f, \"bad {}\", n),
+        }
+",
+            body,
+        )
+    };
+    classes(&version(old), &version(new))
+}
+
+#[test]
+fn a_text_that_two_changed_lines_write_credits_neither() -> Result<(), String> {
+    // The prefix alone makes the text new; `Bad(0)` has no test.
+    let selected = |arm: &str, prefix: &str| {
+        format!(
+            "        let text = match self {{
+            {arm} => \"empty\",
+            Error::Bad(_) => \"bad\",
+        }};
+        write!(f, \"{prefix}{{text}}\")
+"
+        )
+    };
+    let test = r#"assert_eq!(parse("").unwrap_err().to_string(), "parse error: empty");"#;
+    let widened = "Error::Empty | Error::Bad(0)";
+    let both = body_classes(
+        &selected("Error::Empty", ""),
+        &selected(widened, "parse error: "),
+        test,
+    )?;
+    assert!(!both.contains(&ExposureClass::Exposed), "{both:?}");
+
+    // The first line of the literal makes the text new; the limit has no test.
+    let literal = |size: &str, first: &str, limit: usize| {
+        format!(
+            "        match self {{
+            Error::Empty => write!(f, \"empty\"),
+            Error::Bad(n) => write!(f, \"{first} \\
+                {size} {{}}\", if *n > {limit} {{ \"very\" }} else {{ \"a bit\" }}),
+        }}
+"
+        )
+    };
+    let test = r#"assert_eq!(parse("x").unwrap_err().to_string(), "too large a bit");"#;
+    let both = body_classes(
+        &literal("large", "very", 9),
+        &literal("large", "too", 5),
+        test,
+    )?;
+    assert!(!both.contains(&ExposureClass::Exposed), "{both:?}");
+    // Either line on its own is the one that writes it.
+    for old in [literal("large", "very", 9), literal("small", "too", 9)] {
+        let one = body_classes(&old, &literal("large", "too", 9), test)?;
+        assert!(
+            one.iter().all(|class| *class == ExposureClass::Exposed),
+            "{one:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_result_that_a_globbed_macro_names_is_not_exposed() -> Result<(), String> {
+    let version = |text: &str, outer: &str| {
+        let inner = library(&EMPTY.replace("TEXT", text), BAD, "", ROW.body).replacen(
+            "use std::fmt;\n",
+            "use super::*; use std::fmt;\n",
+            1,
+        );
+        format!("{outer}\npub mod error {{\n{inner}}}\n")
+    };
+    let read = |outer: &str| classes(&version(OLD, outer), &version(NEW, outer));
+    let plain = read("pub struct Located<E>(pub E);")?;
+    assert!(
+        plain.iter().all(|class| *class == ExposureClass::Exposed),
+        "{plain:?}"
+    );
+    let named = read(
+        "pub struct Located<E>(pub E); macro_rules! named { ($n:ident) => { pub type $n<T, E> = std::result::Result<T, Located<E>>; } } named!(Result);",
+    )?;
+    assert!(!named.contains(&ExposureClass::Exposed), "{named:?}");
     Ok(())
 }
