@@ -518,3 +518,34 @@ fn a_root_include_beside_listed_projects_adds_nothing() {
         vec!["src/a/tests.ts".to_string()]
     );
 }
+
+/// #21412: `check-dts` reads an `errors.ts` whose `// THROWS` lines must not
+/// compile, and nothing runs it. The name or the comment alone adds nothing.
+#[test]
+fn an_errors_file_that_expects_type_errors_is_a_test_file() {
+    let throws = "let $a = atom('1')\n  // THROWS Argument of type 'number'\n$a.set(1)\n";
+    let files = [
+        ("map/errors.ts", throws),
+        (
+            "src/errors.ts",
+            "// Every error THROWS\nexport class A {}\n",
+        ),
+        ("src/thrown.ts", throws),
+    ];
+    assert_eq!(added(("package.json", "{}"), &files), ["map/errors.ts"]);
+    // Product code with such a comment is imported (review of #21419).
+    for (importer, kept) in [
+        ("import { a } from \"./errors\";\n", 0),
+        ("export * from './errors.js';\n", 0),
+        ("const e = await import(\"@/map/errors\");\n", 0),
+        ("import { a } from \"../other/errors\";\n", 1),
+        ("import { a } from \"errors\";\n", 1),
+    ] {
+        let files = [("map/errors.ts", throws), ("map/app.ts", importer)];
+        assert_eq!(
+            added(("package.json", "{}"), &files).len(),
+            kept,
+            "{importer}"
+        );
+    }
+}

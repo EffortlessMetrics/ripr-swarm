@@ -297,6 +297,13 @@ Test discovery:
   participates, so the modern ESM/CJS suffixes `.mts`, `.cts`, `.mjs`, and
   `.cjs` are test files by the same `.test`/`.spec` convention rather than
   an unrouted gap.
+- files that only a type checker reads (#21412): sources under tsd's default
+  directory `test-d/` and the common variants (`test-dts/`, `dts-test/`,
+  `type-tests/`, `typetests/`, `__typetests__/`), and an `errors.ts` or
+  `errors.tsx` that holds a line starting with `// THROWS `, the comment
+  `check-dts` reads. Nothing runs them, so a change there gets no finding.
+  An `errors.ts` without that comment, or one that another workspace file may
+  import, stays a production file.
 
 Assertions / oracles the adapter must recognise:
 

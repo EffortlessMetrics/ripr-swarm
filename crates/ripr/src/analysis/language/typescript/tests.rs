@@ -1795,7 +1795,13 @@ fn is_test_file_matches_test_directory_convention() {
     assert!(is_test_file(Path::new("tests/utils.ts")));
     assert!(is_test_file(Path::new("src/__tests__/Header.tsx")));
     assert!(is_test_file(Path::new("packages/core/test/index.jsx")));
+    // Files only a type checker reads (#21412).
+    assert!(is_test_file(Path::new("test-d/hooks.ts")));
+    assert!(is_test_file(Path::new(
+        "packages/core/type-tests/index.tsx"
+    )));
     // Component match, not substring — these are NOT tests.
+    assert!(!is_test_file(Path::new("src/test-data/hooks.ts")));
     assert!(!is_test_file(Path::new("src/latest/feature.ts")));
     assert!(!is_test_file(Path::new("test-utils/helper.ts")));
     assert!(!is_test_file(Path::new("src/contest.ts")));
