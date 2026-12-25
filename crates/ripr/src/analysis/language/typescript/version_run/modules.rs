@@ -55,7 +55,10 @@ pub(super) fn link<'a>(
                         };
                         if let Some(module) = module(import.source.value.as_str()) {
                             let local = specifier.local().name.as_str();
-                            names.push((local, Binding::Import(module, text_of(imported, allocator))));
+                            names.push((
+                                local,
+                                Binding::Import(module, text_of(imported, allocator)),
+                            ));
                         }
                     }
                 }

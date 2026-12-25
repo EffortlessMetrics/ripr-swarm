@@ -89,6 +89,9 @@ pub(super) struct Example {
 const MAX_SOURCE: usize = 200_000;
 const MAX_ASSERTIONS: usize = 200;
 
+/// Rows one assertion may run under.
+const MAX_ROWS: usize = 400;
+
 /// `Some` when every observed expression has the same value on both versions
 /// and a nearby input separates them.
 pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) -> Option<Unseen> {
@@ -121,19 +124,23 @@ pub(super) fn change_is_unseen(owner: OwnerVersions, files: Vec<ObservingFile>) 
         let (mut old, mut new) = (old, new);
         for file in &files {
             let test = test_scope::TestFile::read(file, &owner.name, allocator)?;
+            let from = new.run.next_frame();
             for observed in &file.observed {
-                let before = test.value(observed, &mut old, allocator)?;
-                let after = test.value(observed, &mut new, allocator)?;
-                let alike = if observed.by_content {
-                    before.same_content(&after)
-                } else {
-                    before.same(&after) && !before.has_identity()
-                };
+                let before = test.values(observed, &mut old, allocator)?;
+                let after = test.values(observed, &mut new, allocator)?;
+                let alike = before.len() == after.len()
+                    && before.iter().zip(&after).all(|(before, after)| {
+                        if observed.by_content {
+                            before.same_content(after)
+                        } else {
+                            before.same(after) && !before.has_identity()
+                        }
+                    });
                 if !alike {
                     return None;
                 }
             }
-            test.leaves_alone(&new.run.shared)?;
+            test.leaves_alone(&new.run.shared, from)?;
             if !new.imported.is_empty() && !test.mocks_nothing() {
                 return None;
             }
@@ -203,13 +210,14 @@ impl<'a> Version<'a> {
     /// Whether every array or object constant the run read is private to its
     /// file and only read there.
     fn keeps_shared(&self) -> bool {
+        // The owner's file has the first frame, and each imported file the
+        // next one.
         std::iter::once(&self.facts)
             .chain(&self.imported)
-            .all(|facts| {
-                self.run
-                    .shared
-                    .iter()
-                    .all(|name| facts.only_reads(name) && !facts.exported.contains(*name))
+            .enumerate()
+            .all(|(frame, facts)| {
+                let mut shared = self.run.shared.iter().filter(|(file, _)| *file == frame);
+                shared.all(|(_, name)| facts.only_reads(name) && !facts.exported.contains(*name))
                     && self
                         .run
                         .globals
@@ -247,8 +255,8 @@ fn steady_names<'a>(
 /// values. The outer `None` means that no such call was found; the example is
 /// absent when it cannot be written down briefly.
 fn separating_call<'a>(old: &mut Version<'a>, new: &mut Version<'a>) -> Option<Option<Example>> {
-    const TESTED_CALLS: usize = 6;
-    const PROBES: usize = 600;
+    const TESTED_CALLS: usize = 40;
+    const PROBES: usize = 1_500;
     let mut tested: Vec<Vec<Value<'a>>> = Vec::new();
     for call in &new.run.owner_calls {
         let known = tested.iter().any(|known| {
@@ -259,71 +267,69 @@ fn separating_call<'a>(old: &mut Version<'a>, new: &mut Version<'a>) -> Option<O
         }
     }
     let hints = old.literals.joined(&new.literals);
-    let mut probes = 0;
-    let mut unwritten = false;
-    for call in tested {
+    // One argument of each tested call moved at a time, then two.
+    let mut single: Vec<Vec<Value<'a>>> = Vec::new();
+    let mut double: Vec<Vec<Value<'a>>> = Vec::new();
+    for call in &tested {
         let axes: Vec<Vec<Value<'a>>> = call
             .iter()
             .enumerate()
             .map(|(at, value)| {
                 let mut axis = near(value, &hints);
-                axis.extend(sharing_a_name(value, &call, at));
+                axis.extend(sharing_a_name(value, call, at));
                 if takes_any_type(&new.owner, at) {
                     axis.extend(other_types(value));
                 }
                 axis
             })
             .collect();
-        // One argument moved at a time, then two.
-        let mut inputs: Vec<Vec<Value<'a>>> = Vec::new();
         for (at, axis) in axes.iter().enumerate() {
             for value in axis {
                 let mut input = call.clone();
                 *input.get_mut(at)? = value.clone();
-                inputs.push(input);
+                single.push(input);
             }
         }
         for (at, axis) in axes.iter().enumerate() {
             for (other, second) in axes.iter().enumerate().skip(at + 1) {
                 for value in axis {
                     for with in second {
-                        if inputs.len() < PROBES {
+                        if double.len() < PROBES {
                             let mut input = call.clone();
                             *input.get_mut(at)? = value.clone();
                             *input.get_mut(other)? = with.clone();
-                            inputs.push(input);
+                            double.push(input);
                         }
                     }
                 }
             }
         }
-        for input in inputs {
-            probes += 1;
-            if probes > PROBES {
-                return unwritten.then_some(None);
-            }
-            let (before, after) = (old.owner.clone(), new.owner.clone());
-            let (Some(before), Some(after)) = (
-                old.run.call(&before, input.clone()),
-                new.run.call(&after, input.clone()),
-            ) else {
-                continue;
-            };
-            if before.same_content(&after) {
-                continue;
-            }
-            let written: Option<Vec<String>> = input.iter().map(Value::written).collect();
-            if let (Some(written), Some(before), Some(after)) =
-                (written, before.written(), after.written())
-            {
-                return Some(Some(Example {
-                    call: format!("{}({})", new.name, written.join(", ")),
-                    before,
-                    after,
-                }));
-            }
-            unwritten = true;
+    }
+    old.run.start_probes();
+    new.run.start_probes();
+    let mut unwritten = false;
+    for input in single.into_iter().chain(double).take(PROBES) {
+        let (before, after) = (old.owner.clone(), new.owner.clone());
+        let (Some(before), Some(after)) = (
+            old.run.call(&before, input.clone()),
+            new.run.call(&after, input.clone()),
+        ) else {
+            continue;
+        };
+        if before.same_content(&after) {
+            continue;
         }
+        let written: Option<Vec<String>> = input.iter().map(Value::written).collect();
+        if let (Some(written), Some(before), Some(after)) =
+            (written, before.written(), after.written())
+        {
+            return Some(Some(Example {
+                call: format!("{}({})", new.name, written.join(", ")),
+                before,
+                after,
+            }));
+        }
+        unwritten = true;
     }
     unwritten.then_some(None)
 }

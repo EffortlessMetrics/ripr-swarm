@@ -162,7 +162,7 @@ pub(super) fn string_method<'a>(
                 Some(Value::Regex(pattern)) => {
                     // A captured group is put into the result; an empty
                     // match follows its own rules.
-                    if pattern.captures || value.is_empty() {
+                    if pattern.captures > 0 || value.is_empty() {
                         return None;
                     }
                     let mut parts = Vec::new();
@@ -186,6 +186,35 @@ pub(super) fn string_method<'a>(
             let parts: Option<Vec<Value<'a>>> = parts.into_iter().map(text).collect();
             Some(Value::array(parts?))
         }
+        // A match with `g` is a list of texts; without it, the whole match
+        // and then its groups. `index`, `input` and `groups` are not modelled.
+        "match" if args.len() == 1 => {
+            let Value::Regex(pattern) = args.first()? else {
+                return None;
+            };
+            let parts: Option<Vec<Value<'a>>> = if pattern.global {
+                let found = pattern.matches(value, true)?;
+                if found.is_empty() || found.len() > ITEM_LIMIT {
+                    return found.is_empty().then_some(Value::Null);
+                }
+                found
+                    .into_iter()
+                    .map(|(start, end)| text(value.get(start..end)?))
+                    .collect()
+            } else {
+                let Some((whole, groups)) = pattern.capture(value, 0)? else {
+                    return Some(Value::Null);
+                };
+                std::iter::once(Some(whole))
+                    .chain(groups)
+                    .map(|part| match part {
+                        Some((start, end)) => text(value.get(start..end)?),
+                        None => Some(Value::Undefined),
+                    })
+                    .collect()
+            };
+            Some(Value::array(parts?))
+        }
         "replace" | "replaceAll" if args.len() == 2 => {
             let matches = match args.first()? {
                 Value::Str(needle) if needle.is_empty() => return None,
@@ -202,7 +231,7 @@ pub(super) fn string_method<'a>(
                     if name == "replaceAll" && !pattern.global {
                         return None;
                     }
-                    if pattern.captures && !matches!(args.get(1), Some(Value::Str(_))) {
+                    if pattern.captures > 0 && !matches!(args.get(1), Some(Value::Str(_))) {
                         return None;
                     }
                     pattern.matches(value, pattern.global)?
@@ -495,10 +524,7 @@ pub(super) fn builtin_member<'a>(object: &str, name: &str) -> Option<Value<'a>> 
 }
 
 /// `new Name(..)` of a built-in class that runs no code of the project.
-pub(super) fn constructed<'a>(
-    name: &str,
-    args: &[Value<'a>],
-) -> Option<(&'static str, Value<'a>)> {
+pub(super) fn constructed<'a>(name: &str, args: &[Value<'a>]) -> Option<(&'static str, Value<'a>)> {
     let literal = |value: &Value<'a>| !value.has_identity();
     Some(match name {
         "Object" if args.is_empty() => ("Object", Value::Obj(Rc::new(Vec::new()))),

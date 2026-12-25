@@ -160,6 +160,11 @@ impl<'a> Visit<'a> for FileFacts {
         walk::walk_spread_element(self, spread);
     }
 
+    fn visit_for_in_statement(&mut self, each: &ForInStatement<'a>) {
+        self.reads(&each.right);
+        walk::walk_for_in_statement(self, each);
+    }
+
     fn visit_for_of_statement(&mut self, each: &ForOfStatement<'a>) {
         self.reads(&each.right);
         walk::walk_for_of_statement(self, each);

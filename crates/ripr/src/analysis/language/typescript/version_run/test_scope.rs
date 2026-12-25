@@ -11,8 +11,33 @@ pub(super) struct TestFile<'a> {
     modules: Vec<&'a str>,
 }
 
-/// One scope around the assertion, outermost first.
-type Scopes<'a> = Vec<Vec<(&'a str, Binding<'a>)>>;
+/// The scopes around the assertion, outermost first.
+type Scopes<'a> = Vec<Scope<'a>>;
+
+/// One scope around the assertion: the names it holds, or a table that runs
+/// the code below it once for each row.
+enum Scope<'a> {
+    Names(Vec<(&'a str, Binding<'a>)>),
+    Rows(Rows<'a>),
+}
+
+struct Rows<'a> {
+    table: &'a Expression<'a>,
+    /// The names one row fills: one pattern takes the whole row, and an array
+    /// row of `it.each` fills the parameters in order.
+    names: Vec<&'a BindingPattern<'a>>,
+    kind: RowKind,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RowKind {
+    /// `for (const row of table)` and `table.forEach((row) => ..)`.
+    Item,
+    /// `for (const key in table)`.
+    Key,
+    /// `it.each(table)(name, (..row) => ..)`.
+    Spread,
+}
 
 impl<'a> TestFile<'a> {
     pub(super) fn read(
@@ -79,13 +104,14 @@ impl<'a> TestFile<'a> {
         })
     }
 
-    /// The value the assertion observes when `version` is under test.
-    pub(super) fn value(
+    /// The values the assertion observes when `version` is under test: one,
+    /// or one for each row of the tables it runs under.
+    pub(super) fn values(
         &self,
         observed: &Observed,
         version: &mut Version<'a>,
         allocator: &'a Allocator,
-    ) -> Option<Value<'a>> {
+    ) -> Option<Vec<Value<'a>>> {
         let expression = parsed(
             &self.path,
             &format!("({});", observed.text.trim()),
@@ -105,27 +131,25 @@ impl<'a> TestFile<'a> {
                 if !names.referenced().all(known) {
                     return None;
                 }
-                scopes.push(Vec::new());
+                scopes.push(Scope::Names(Vec::new()));
             }
         }
         let [Statement::ExpressionStatement(expression)] = expression.body.as_slice() else {
             return None;
         };
-        let mut frame = None;
-        for (depth, mut names) in scopes.into_iter().enumerate() {
-            if depth == 0 {
-                for owner in &self.owners {
-                    names.push((owner, Binding::Value(version.owner.clone())));
-                }
-                for module in &self.modules {
-                    let member = (version.name.to_string(), version.owner.clone());
-                    let whole = Value::Obj(std::rc::Rc::new(vec![member]));
-                    names.push((module, Binding::Value(whole)));
-                }
+        if let Some(Scope::Names(names)) = scopes.first_mut() {
+            for owner in &self.owners {
+                names.push((owner, Binding::Value(version.owner.clone())));
             }
-            frame = Some(version.run.frame(frame, true, names));
+            for module in &self.modules {
+                let member = (version.name.to_string(), version.owner.clone());
+                let whole = Value::Obj(std::rc::Rc::new(vec![member]));
+                names.push((module, Binding::Value(whole)));
+            }
         }
-        version.run.value(&expression.expression, frame?)
+        let mut values = Vec::new();
+        run_scopes(&scopes, None, &expression.expression, version, &mut values)?;
+        Some(values)
     }
 
     /// Whether the file leaves every module as it is.
@@ -133,11 +157,17 @@ impl<'a> TestFile<'a> {
         self.facts.mocked.is_empty()
     }
 
-    /// Whether the file only reads the arrays and objects a run took from it.
-    pub(super) fn leaves_alone(&self, shared: &BTreeSet<&'a str>) -> Option<()> {
+    /// Whether the file only reads the arrays and objects a run took from it,
+    /// in the frames that start at `from`.
+    pub(super) fn leaves_alone(
+        &self,
+        shared: &BTreeSet<(usize, &'a str)>,
+        from: usize,
+    ) -> Option<()> {
         shared
             .iter()
-            .all(|name| self.facts.only_reads(name))
+            .filter(|(file, _)| *file >= from)
+            .all(|(_, name)| self.facts.only_reads(name))
             .then_some(())
     }
 
@@ -153,7 +183,7 @@ impl<'a> TestFile<'a> {
         at: u32,
         scopes: &mut Scopes<'a>,
     ) -> Option<()> {
-        scopes.push(self.names(statements));
+        scopes.push(Scope::Names(self.names(statements)));
         let statement = statements.iter().find(|item| holds(item.span(), at))?;
         self.enter_statement(statement, at, scopes)
     }
@@ -179,16 +209,20 @@ impl<'a> TestFile<'a> {
                     .find(|taken| holds(taken.span(), at))?;
                 self.enter_statement(taken, at, scopes)
             }
-            Statement::ForOfStatement(each) if holds(each.body.span(), at) => {
-                let ForStatementLeft::VariableDeclaration(left) = &each.left else {
-                    return None;
-                };
-                let names = left
-                    .declarations
-                    .iter()
-                    .flat_map(|declarator| unread(&declarator.id))
-                    .collect();
-                scopes.push(names);
+            Statement::ForOfStatement(each) if !each.r#await && holds(each.body.span(), at) => {
+                scopes.push(Scope::Rows(Rows {
+                    table: &each.right,
+                    names: loop_pattern(&each.left)?,
+                    kind: RowKind::Item,
+                }));
+                self.enter_statement(&each.body, at, scopes)
+            }
+            Statement::ForInStatement(each) if holds(each.body.span(), at) => {
+                scopes.push(Scope::Rows(Rows {
+                    table: &each.right,
+                    names: loop_pattern(&each.left)?,
+                    kind: RowKind::Key,
+                }));
                 self.enter_statement(&each.body, at, scopes)
             }
             Statement::VariableDeclaration(declaration) => {
@@ -200,7 +234,7 @@ impl<'a> TestFile<'a> {
                 self.enter_expression(init, at, scopes)
             }
             Statement::FunctionDeclaration(function) => {
-                self.enter_function(&function.params, function.body.as_ref()?, at, scopes)
+                self.enter_function(&function.params, function.body.as_ref()?, None, at, scopes)
             }
             _ => None,
         }
@@ -210,9 +244,22 @@ impl<'a> TestFile<'a> {
         &self,
         params: &'a FormalParameters<'a>,
         body: &'a FunctionBody<'a>,
+        table: Option<(&'a Expression<'a>, RowKind)>,
         at: u32,
         scopes: &mut Scopes<'a>,
     ) -> Option<()> {
+        if let Some((table, kind)) = table
+            && params.rest.is_none()
+            && !params.items.is_empty()
+            && params.items.iter().all(|item| item.initializer.is_none())
+        {
+            scopes.push(Scope::Rows(Rows {
+                table,
+                names: params.items.iter().map(|item| &item.pattern).collect(),
+                kind,
+            }));
+            return self.enter_statements(&body.statements, at, scopes);
+        }
         let mut names: Vec<(&'a str, Binding<'a>)> = params
             .items
             .iter()
@@ -221,7 +268,7 @@ impl<'a> TestFile<'a> {
         if let Some(rest) = &params.rest {
             names.extend(unread(&rest.rest.argument));
         }
-        scopes.push(names);
+        scopes.push(Scope::Names(names));
         self.enter_statements(&body.statements, at, scopes)
     }
 
@@ -245,10 +292,10 @@ impl<'a> TestFile<'a> {
                 self.enter_expression(&inner.argument, at, scopes)
             }
             Expression::ArrowFunctionExpression(arrow) => {
-                self.enter_function(&arrow.params, &arrow.body, at, scopes)
+                self.enter_function(&arrow.params, &arrow.body, None, at, scopes)
             }
             Expression::FunctionExpression(function) => {
-                self.enter_function(&function.params, function.body.as_ref()?, at, scopes)
+                self.enter_function(&function.params, function.body.as_ref()?, None, at, scopes)
             }
             Expression::CallExpression(call) => {
                 let argument = call
@@ -258,6 +305,15 @@ impl<'a> TestFile<'a> {
                     .find(|argument| holds(argument.span(), at));
                 match argument {
                     Some(argument) if argument.span().start == at => Some(()),
+                    Some(Expression::ArrowFunctionExpression(arrow)) => {
+                        let table = table_of(&call.callee);
+                        self.enter_function(&arrow.params, &arrow.body, table, at, scopes)
+                    }
+                    Some(Expression::FunctionExpression(function)) => {
+                        let table = table_of(&call.callee);
+                        let body = function.body.as_ref()?;
+                        self.enter_function(&function.params, body, table, at, scopes)
+                    }
                     Some(argument) => self.enter_expression(argument, at, scopes),
                     None => self.enter_expression(&call.callee, at, scopes),
                 }
@@ -267,6 +323,87 @@ impl<'a> TestFile<'a> {
                 self.enter_expression(object, at, scopes)
             }
         }
+    }
+}
+
+/// Opens `scopes` from the outside in and adds the value of `observed` at the
+/// innermost one, once for each row on the way.
+fn run_scopes<'a>(
+    scopes: &[Scope<'a>],
+    frame: Option<usize>,
+    observed: &'a Expression<'a>,
+    version: &mut Version<'a>,
+    values: &mut Vec<Value<'a>>,
+) -> Option<()> {
+    let Some((scope, inner)) = scopes.split_first() else {
+        values.push(version.run.value(observed, frame?)?);
+        return (values.len() <= MAX_ROWS).then_some(());
+    };
+    let rows = match scope {
+        Scope::Names(names) => {
+            let frame = version.run.frame(frame, true, names.clone());
+            return run_scopes(inner, Some(frame), observed, version, values);
+        }
+        Scope::Rows(rows) => rows,
+    };
+    let items: Vec<Value<'a>> = match (rows.kind, version.run.value(rows.table, frame?)) {
+        (RowKind::Key, Some(Value::Obj(members))) => members
+            .iter()
+            .map(|(name, _)| text(name.clone()))
+            .collect::<Option<_>>()?,
+        (RowKind::Item | RowKind::Spread, Some(Value::Arr(items))) => items.to_vec(),
+        // The assertion may not read the row at all.
+        _ => {
+            let names = rows.names.iter().flat_map(|name| unread(name)).collect();
+            let frame = version.run.frame(frame, true, names);
+            return run_scopes(inner, Some(frame), observed, version, values);
+        }
+    };
+    for (at, item) in items.into_iter().enumerate() {
+        let frame = version.run.frame(frame, true, Vec::new());
+        let parts = match (rows.kind, item) {
+            (RowKind::Spread, Value::Arr(parts)) => parts.to_vec(),
+            // `forEach` also hands over the place of the row.
+            (RowKind::Item, item) => vec![item, Value::Num(at as f64)],
+            (_, item) => vec![item],
+        };
+        for (at, name) in rows.names.iter().enumerate() {
+            let part = parts.get(at)?.clone();
+            version.run.bind(name, part, frame)?;
+        }
+        run_scopes(inner, Some(frame), observed, version, values)?;
+    }
+    Some(())
+}
+
+/// The one pattern a loop head declares.
+fn loop_pattern<'a>(left: &'a ForStatementLeft<'a>) -> Option<Vec<&'a BindingPattern<'a>>> {
+    let ForStatementLeft::VariableDeclaration(left) = left else {
+        return None;
+    };
+    let [declarator] = left.declarations.as_slice() else {
+        return None;
+    };
+    Some(vec![&declarator.id])
+}
+
+/// The table a call runs its callback over: `table.forEach(..)`, or
+/// `it.each(table)(..)` and `describe.each(table)(..)`.
+fn table_of<'a>(callee: &'a Expression<'a>) -> Option<(&'a Expression<'a>, RowKind)> {
+    match callee {
+        Expression::StaticMemberExpression(member) if member.property.name == "forEach" => {
+            Some((&member.object, RowKind::Item))
+        }
+        Expression::CallExpression(call) => {
+            let Expression::StaticMemberExpression(member) = &call.callee else {
+                return None;
+            };
+            let [table] = call.arguments.as_slice() else {
+                return None;
+            };
+            (member.property.name == "each").then_some((table.as_expression()?, RowKind::Spread))
+        }
+        _ => None,
     }
 }
 

@@ -17,11 +17,17 @@ enum Node {
     /// `\b`, or `\B` when `false`.
     WordEdge(bool),
     Group(Vec<Vec<Node>>),
+    /// A group that captures, with its number from 0.
+    Capture(usize, Vec<Vec<Node>>),
+    /// `(?=..)`, or `(?!..)` when `false`.
+    Ahead(bool, Vec<Vec<Node>>),
     Repeat {
         node: Box<Node>,
         least: usize,
         most: usize,
         greedy: bool,
+        /// The captures inside, which each round starts without.
+        inside: std::ops::Range<usize>,
     },
 }
 
@@ -51,12 +57,15 @@ impl Set {
     }
 }
 
+/// Where a match lies, and where each group matched.
+type Captured = ((usize, usize), Vec<Option<(usize, usize)>>);
+
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Pattern {
     alternatives: Vec<Vec<Node>>,
     pub(super) global: bool,
-    /// Whether a group captures: `split` and a replacer see its text.
-    pub(super) captures: bool,
+    /// How many groups capture: `split` and a replacer see their text.
+    pub(super) captures: usize,
     fold: bool,
 }
 
@@ -68,7 +77,7 @@ impl Pattern {
         let mut reader = Reader {
             bytes: source.as_bytes(),
             at: 0,
-            captures: false,
+            captures: 0,
         };
         let alternatives = reader.alternatives(0)?;
         (reader.at == source.len()).then(|| Self {
@@ -82,10 +91,16 @@ impl Pattern {
     /// The first match at or after `from`. The outer `None` is a search that
     /// needs more work than allowed.
     pub(super) fn find(&self, text: &str, from: usize) -> Option<Option<(usize, usize)>> {
+        Some(self.capture(text, from)?.map(|(whole, _)| whole))
+    }
+
+    /// The first match with what each group captured.
+    pub(super) fn capture(&self, text: &str, from: usize) -> Option<Option<Captured>> {
         let mut run = Run {
             text: text.as_bytes(),
             fold: self.fold,
             steps: 0,
+            groups: vec![None; self.captures],
         };
         for start in from..=text.len() {
             let end = run.any(&self.alternatives, start, &mut |_, end| Some(end));
@@ -93,8 +108,9 @@ impl Pattern {
                 return None;
             }
             if let Some(end) = end {
-                return Some(Some((start, end)));
+                return Some(Some(((start, end), run.groups)));
             }
+            run.groups.fill(None);
         }
         Some(None)
     }
@@ -116,10 +132,17 @@ impl Pattern {
     }
 }
 
+/// What the text after `(` makes of a group.
+enum Opened {
+    Plain,
+    Ahead(bool),
+    Capture(usize),
+}
+
 struct Reader<'s> {
     bytes: &'s [u8],
     at: usize,
-    captures: bool,
+    captures: usize,
 }
 
 impl Reader<'_> {
@@ -146,8 +169,9 @@ impl Reader<'_> {
                 }
                 b')' => break,
                 _ => {
+                    let first = self.captures;
                     let node = self.atom(depth)?;
-                    let node = self.repeated(node)?;
+                    let node = self.repeated(node, first..self.captures)?;
                     alternatives.last_mut()?.push(node);
                 }
             }
@@ -164,22 +188,30 @@ impl Reader<'_> {
                 ranges: vec![(b'\n', b'\n'), (b'\r', b'\r')],
             })),
             b'(' => {
-                if self.peek() == Some(b'?') {
+                let opened = if self.peek() == Some(b'?') {
                     self.at += 1;
-                    if self.take()? != b':' {
-                        return None;
+                    match self.take()? {
+                        b':' => Opened::Plain,
+                        b'=' => Opened::Ahead(true),
+                        b'!' => Opened::Ahead(false),
+                        _ => return None,
                     }
                 } else {
-                    self.captures = true;
-                }
+                    self.captures += 1;
+                    Opened::Capture(self.captures - 1)
+                };
                 let alternatives = self.alternatives(depth + 1)?;
-                (self.take()? == b')').then_some(Node::Group(alternatives))
+                (self.take()? == b')').then_some(match opened {
+                    Opened::Plain => Node::Group(alternatives),
+                    Opened::Ahead(wanted) => Node::Ahead(wanted, alternatives),
+                    Opened::Capture(group) => Node::Capture(group, alternatives),
+                })
             }
             b'[' => self.class(),
             b'\\' => match self.take()? {
                 b'b' => Some(Node::WordEdge(true)),
                 b'B' => Some(Node::WordEdge(false)),
-                escaped => Some(Node::Set(escaped_set(escaped)?)),
+                escaped => Some(Node::Set(self.escape(escaped)?)),
             },
             b'*' | b'+' | b'?' | b'{' | b'}' | b']' => None,
             byte => Some(Node::Set(Set::one(byte))),
@@ -200,7 +232,7 @@ impl Reader<'_> {
                     let escaped = if escaped == b'b' {
                         Set::one(8)
                     } else {
-                        escaped_set(escaped)?
+                        self.escape(escaped)?
                     };
                     match (escaped.negated, escaped.ranges.as_slice()) {
                         (false, [(low, high)]) if low == high => *low,
@@ -216,7 +248,7 @@ impl Reader<'_> {
             if self.peek() == Some(b'-') && self.bytes.get(self.at + 1) != Some(&b']') {
                 self.at += 1;
                 let high = match self.take()? {
-                    b'\\' => match escaped_set(self.take()?)?.ranges.as_slice() {
+                    b'\\' => match self.escaped_byte()?.ranges.as_slice() {
                         [(low, high)] if low == high => *low,
                         _ => return None,
                     },
@@ -232,7 +264,7 @@ impl Reader<'_> {
         }
     }
 
-    fn repeated(&mut self, node: Node) -> Option<Node> {
+    fn repeated(&mut self, node: Node, inside: std::ops::Range<usize>) -> Option<Node> {
         let (least, most) = match self.peek() {
             Some(b'*') => (0, usize::MAX),
             Some(b'+') => (1, usize::MAX),
@@ -258,6 +290,10 @@ impl Reader<'_> {
             }
             _ => return Some(node),
         };
+        // A repeated look-ahead is a legacy form.
+        if matches!(node, Node::Ahead(..)) {
+            return None;
+        }
         self.at += 1;
         let greedy = self.peek() != Some(b'?');
         if !greedy {
@@ -268,7 +304,32 @@ impl Reader<'_> {
             least,
             most,
             greedy,
+            inside,
         })
+    }
+
+    fn escaped_byte(&mut self) -> Option<Set> {
+        let escaped = self.take()?;
+        self.escape(escaped)
+    }
+
+    /// The bytes the escape that starts with `escaped` accepts.
+    fn escape(&mut self, escaped: u8) -> Option<Set> {
+        let digits = match escaped {
+            b'0' if !self.peek().is_some_and(|byte| byte.is_ascii_digit()) => {
+                return Some(Set::one(0));
+            }
+            b'x' => 2,
+            b'u' => 4,
+            _ => return escaped_set(escaped),
+        };
+        let written = std::str::from_utf8(self.bytes.get(self.at..self.at + digits)?).ok()?;
+        if !written.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return None;
+        }
+        self.at += digits;
+        let byte = u8::from_str_radix(written, 16).ok()?;
+        byte.is_ascii().then(|| Set::one(byte))
     }
 
     fn number(&mut self) -> Option<usize> {
@@ -313,6 +374,7 @@ struct Run<'t> {
     text: &'t [u8],
     fold: bool,
     steps: usize,
+    groups: Vec<Option<(usize, usize)>>,
 }
 
 /// What follows a node; it receives the position the node ended at.
@@ -361,18 +423,38 @@ impl Run<'_> {
                 (edge == *wanted).then(|| next(self, at)).flatten()
             }
             Node::Group(alternatives) => self.any(alternatives, at, next),
+            Node::Capture(group, alternatives) => self.any(alternatives, at, &mut |run, end| {
+                let slot = run.groups.get_mut(*group)?;
+                let before = slot.replace((at, end));
+                let taken = next(run, end);
+                if taken.is_none() {
+                    *run.groups.get_mut(*group)? = before;
+                }
+                taken
+            }),
+            Node::Ahead(wanted, alternatives) => {
+                let before = self.groups.clone();
+                let held = self
+                    .any(alternatives, at, &mut |_, end| Some(end))
+                    .is_some();
+                if !held || !wanted {
+                    self.groups = before;
+                }
+                (held == *wanted).then(|| next(self, at)).flatten()
+            }
             Node::Repeat {
                 node,
                 least,
                 most,
                 greedy,
-            } => self.repeat(node, *least, *most, *greedy, at, next),
+                inside,
+            } => self.repeat((node, inside), *least, *most, *greedy, at, next),
         }
     }
 
     fn repeat(
         &mut self,
-        node: &Node,
+        (node, inside): (&Node, &std::ops::Range<usize>),
         least: usize,
         most: usize,
         greedy: bool,
@@ -391,16 +473,20 @@ impl Run<'_> {
         }
         if most > 0 {
             let more = most.saturating_sub(usize::from(most != usize::MAX));
+            let before = self.groups.clone();
+            self.groups.get_mut(inside.clone())?.fill(None);
             let taken = self.node(node, at, &mut |run, end| {
                 // An empty round ends the loop, as JavaScript does.
                 if end == at && least == 0 {
                     return None;
                 }
-                run.repeat(node, least.saturating_sub(1), more, greedy, end, next)
+                let least = least.saturating_sub(1);
+                run.repeat((node, inside), least, more, greedy, end, next)
             });
             if taken.is_some() {
                 return taken;
             }
+            self.groups = before;
         }
         if least == 0 && greedy {
             return next(self, at);

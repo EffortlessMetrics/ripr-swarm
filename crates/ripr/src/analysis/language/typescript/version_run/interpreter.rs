@@ -69,7 +69,7 @@ pub(super) struct Run<'a> {
     /// Built-in globals the run read.
     pub(super) globals: BTreeSet<&'static str>,
     /// Module or test `const`s that hold an array or an object.
-    pub(super) shared: BTreeSet<&'a str>,
+    pub(super) shared: BTreeSet<(usize, &'a str)>,
 }
 
 impl<'a> Run<'a> {
@@ -152,6 +152,11 @@ impl<'a> Run<'a> {
         Some(owner)
     }
 
+    /// Gives the probe inputs a budget of their own.
+    pub(super) fn start_probes(&mut self) {
+        self.steps = 0;
+    }
+
     fn step(&mut self) -> Option<()> {
         self.steps += 1;
         (self.steps <= STEP_LIMIT).then_some(())
@@ -168,6 +173,19 @@ impl<'a> Run<'a> {
             at = scope.parent;
         }
         None
+    }
+
+    /// The outermost frame around `frame`: the one of its file.
+    fn file_frame(&self, mut frame: usize) -> usize {
+        while let Some(parent) = self.frames.get(frame).and_then(|scope| scope.parent) {
+            frame = parent;
+        }
+        frame
+    }
+
+    /// The frame the next scope gets.
+    pub(super) fn next_frame(&self) -> usize {
+        self.frames.len()
     }
 
     fn read(&mut self, name: &'a str, frame: usize) -> Option<Value<'a>> {
@@ -199,7 +217,7 @@ impl<'a> Run<'a> {
             }
         };
         if lasting && matches!(value, Value::Arr(_) | Value::Obj(_)) {
-            self.shared.insert(name);
+            self.shared.insert((self.file_frame(at), name));
         }
         Some(value)
     }
@@ -272,7 +290,7 @@ impl<'a> Run<'a> {
     }
 
     /// Gives every name in `pattern` its part of `value`.
-    fn bind(
+    pub(super) fn bind(
         &mut self,
         pattern: &'a BindingPattern<'a>,
         value: Value<'a>,
