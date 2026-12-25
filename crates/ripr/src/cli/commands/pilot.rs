@@ -730,9 +730,10 @@ fn run_pilot(mut options: PilotOptions, output: PilotOutput) -> Result<(), Strin
             !rust_files.is_empty(),
         )
         .with_rust_exclusion(rust_excluded)
-        .with_declined_rust_files(declined_rust_files.clone())
-        .with_unchecked_rust_files(unparsed_rust_files, naming_skip_recovery);
+        .with_declined_rust_files(declined_rust_files.clone());
     let language_routes = withhold_check_routes_without_work_tree(language_routes, &input.root);
+    let language_routes =
+        language_routes.with_unchecked_rust_files(unparsed_rust_files, naming_skip_recovery);
     timings.record("language_scan", scan_started, None);
     let context = output::pilot::PilotSummaryContext {
         root: &input.root,
