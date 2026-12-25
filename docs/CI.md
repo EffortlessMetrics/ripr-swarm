@@ -618,7 +618,7 @@ remain in their producing workflows.
 | Workflow / artifact | Consumer and retained evidence |
 | --- | --- |
 | `future-clippy.yml` / `ripr-future-clippy` | Maintainer investigation of lint readiness and instrumentation failures. Native status and identity are also printed in the job summary; the scan log is streamed to the job log. |
-| `macos-advisory.yml` / `macos-advisory-logs-clippy`, `macos-advisory-logs-lib-build`, `macos-advisory-logs-lib-tests` (and the one-day `macos-advisory-lib-test-binary` handover) | Maintainer investigation of native Clippy and library-test outcomes. The job judges its local logs and statuses before upload and retains the verdict in its summary. |
+| `macos-advisory.yml` / `macos-advisory-logs-clippy`, `macos-advisory-logs-lib-build-N`, `macos-advisory-logs-lib-tests-N` (and the one-day `macos-advisory-lib-test-binary-lib-build-N` handovers) | Maintainer investigation of native Clippy and library-test outcomes. The job judges its local logs and statuses before upload and retains the verdict in its summary. |
 | `windows-gate.yml` / `ripr-windows-gate-subset` | Maintainer investigation of the subset logs and statuses. `Ripr Windows Gate Result` consumes job outputs, not the uploaded artifact. |
 | `kani.yml` / `ripr-kani` | Maintainer inspection of the per-harness report. `cargo xtask kani` prints the same report to the job log and judges the run before upload. |
 
@@ -1118,16 +1118,21 @@ printed commands, so macOS-only dead code behind `cfg(target_os = "linux")`
 gating (#8055, #8060), `/var` -> `/private/var` temp paths and APFS case or
 normalization behavior surfaced only on a maintainer's local run.
 
-- **What runs.** On `macos-15`, three jobs: `macos-advisory-clippy` (`cargo clippy -p ripr -p xtask --all-targets -- -D
-  warnings`), `macos-advisory-lib-build` (`cargo test -p ripr --lib --no-run`,
-  which hands the test executable over as an artifact) and
-  `macos-advisory-lib-tests`, which runs that executable from the package
-  directory. As steps of one job they were cancelled by the limit every night
+- **What runs.** On `macos-15`: `macos-advisory-clippy` (`cargo clippy -p ripr -p xtask --all-targets -- -D
+  warnings`), and the library tests in three parts. Each
+  `macos-advisory-lib-build-N` job runs `cargo test -p ripr --lib --no-run`
+  with `RIPR_LIB_TEST_AREAS` set to its part of the areas and hands the test
+  executable over as an artifact; `macos-advisory-lib-tests-N` runs that
+  executable from the package directory. Parts 1 and 2 name their areas and
+  part 3 takes every other gated area, so a new area cannot be left out.
+  Ungated tests run in every part, so the three totals do not add up to the
+  suite. As steps of one job they were cancelled by the limit every night
   from 2026-11-12, and the library tests did not fit a job of their own
   either: the `ripr` test build takes 24 to 36 minutes (one `rustc` that
   needs about 14 GB on a 7 GB runner) and the tests about 9 (#8391). From
   30 Nov the cold build ran past 37 minutes on three of four nightlies, so
-  its step may now run for 57 minutes. Clippy takes 18 to over 37 minutes
+  its step may now run for 57 minutes; it ran out of those as well on 17, 18
+  and 25 Dec, which is why it is split. Clippy takes 18 to over 37 minutes
   (it ran past its former 37-minute step on 4 Dec), so its step may also run
   for 57. The clippy and build jobs have a 60-minute limit; the test job
   keeps 40. A slower

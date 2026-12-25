@@ -59,6 +59,12 @@ concurrency:
 # test executable and hands it over as an artifact, `macos-advisory-lib-tests`
 # runs that executable. Both hosted jobs check out to the same path, so the
 # paths compiled into the executable hold in the second job.
+# By December one build no longer fit an hour: it ran out its 57 minutes on
+# 17 and 18 Dec and in both runs of 25 Dec. The library tests are therefore
+# built and run in three parts through `RIPR_LIB_TEST_AREAS` (#17707). Parts 1
+# and 2 name their areas; part 3 is every other gated area in the checkout, so
+# a new area is never left out. Ungated tests run in all three parts, so the
+# three totals do not add up to the size of the suite.
 # The integration suites (cli_smoke, portable_consumer*, mcp_stdio) are not run
 # here; the TMPDIR-symlink experiment from #8391 is separate follow-up.
 
@@ -74,7 +80,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        check: [clippy, lib-build]
+        check: [clippy, lib-build-1, lib-build-2, lib-build-3]
 
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -124,12 +130,34 @@ jobs:
           fi
           exit 0
 
-      # 57 minutes, under the 60-minute lib-build job limit. The one `rustc`
-      # needs about 14 GB on a 7 GB runner; observed builds took 24 to 36
-      # minutes until late November, then ran past 37 minutes on the 30 Nov,
-      # 2 Dec and 3 Dec nightlies (the 1 Dec build took 35 minutes).
+      - name: Select this part's library test areas
+        if: startsWith(matrix.check, 'lib-build-')
+        shell: bash
+        env:
+          CHECK: ${{ matrix.check }}
+        run: |
+          part_1="output,app,cli"
+          part_2="analysis::language,lsp"
+          named="$part_1,$part_2"
+          # `-a`: some test sources hold raw bytes, which grep would skip as binary.
+          areas=$(grep -arhoE --include='*.rs' '^#!\[cfg\(not\(ripr_lib_test_skip = "[^"]+"' "$GITHUB_WORKSPACE/crates/ripr/src" | cut -d '"' -f 2 | sort -u)
+          case "$CHECK" in
+            lib-build-1) selected="$part_1" ;;
+            lib-build-2) selected="$part_2" ;;
+            lib-build-3) selected=$(printf '%s\n' "$areas" | grep -vE "^(${named//,/|})(::|\$)" | paste -sd , - || true) ;;
+            *) selected="" ;;
+          esac
+          if [ -z "$selected" ]; then
+            echo "::error::no library test areas for $CHECK" >&2
+            exit 1
+          fi
+          echo "$CHECK: $selected"
+          printf 'RIPR_LIB_TEST_AREAS=%s\n' "$selected" >> "$GITHUB_ENV"
+
+      # 57 minutes, under the 60-minute lib-build job limit. Building every
+      # area at once needs about 14 GB in one `rustc` on a 7 GB runner.
       - name: Build the library test executable (advisory outcome)
-        if: matrix.check == 'lib-build'
+        if: startsWith(matrix.check, 'lib-build-')
         timeout-minutes: 57
         shell: bash
         run: |
@@ -177,7 +205,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Summarize and enforce library build evidence
-        if: matrix.check == 'lib-build'
+        if: startsWith(matrix.check, 'lib-build-')
         shell: bash
         run: |
           d="$RUNNER_TEMP/macos-advisory"
@@ -194,7 +222,7 @@ jobs:
             echo
             echo "| Check | Exit status | Detail |"
             echo "| --- | --- | --- |"
-            echo "| test -p ripr --lib --no-run | $(cat "$d/lib-build.status") | builds the executable the library test job runs |"
+            echo "| test -p ripr --lib --no-run (one part of three) | $(cat "$d/lib-build.status") | builds the executable the library test job runs |"
           } >> "$GITHUB_STEP_SUMMARY"
           if [ ! -s "$RUNNER_TEMP/macos-lib-binary/ripr-lib-tests" ]; then
             echo "::error::the library test executable was not built; the library test job has nothing to run"
@@ -202,10 +230,10 @@ jobs:
           fi
 
       - name: Hand over the library test executable
-        if: matrix.check == 'lib-build'
+        if: startsWith(matrix.check, 'lib-build-')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: macos-advisory-lib-test-binary
+          name: macos-advisory-lib-test-binary-${{ matrix.check }}
           path: ${{ runner.temp }}/macos-lib-binary/ripr-lib-tests
           if-no-files-found: error
           retention-days: 1
@@ -223,11 +251,15 @@ jobs:
   # the same test binary `cargo test -p ripr --lib` would run, started the way
   # Cargo starts it: from the package directory with `CARGO_MANIFEST_DIR` set.
   macos-advisory-lib-tests:
-    name: macos-advisory-lib-tests
+    name: macos-advisory-lib-tests-${{ matrix.part }}
     needs: macos-advisory
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'merge-ready') && (github.event.action == 'labeled' && github.event.label.name == 'merge-ready'))) && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'macos-ci') || contains(github.event.pull_request.labels.*.name, 'full-ci')) }}
     runs-on: macos-15
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
 
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -267,7 +299,7 @@ jobs:
       - name: Fetch the library test executable
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: macos-advisory-lib-test-binary
+          name: macos-advisory-lib-test-binary-lib-build-${{ matrix.part }}
           path: ${{ runner.temp }}/macos-lib-binary
 
       - name: Library tests (advisory outcome)
@@ -329,7 +361,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: macos-advisory-logs-lib-tests
+          name: macos-advisory-logs-lib-tests-${{ matrix.part }}
           path: ${{ runner.temp }}/macos-advisory/
           if-no-files-found: ignore
           retention-days: 14
