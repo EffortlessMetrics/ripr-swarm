@@ -257,7 +257,8 @@ fn given_a_diff_added_name_token_test_when_building_reach_evidence_then_it_is_na
     );
 
     let plain = reach_evidence(&related, Some(&owner), || false);
-    let with_diff = reach_evidence_with_diff(&related, Some(&owner), Some(&touched), || false);
+    let with_diff =
+        reach_evidence_with_diff(&related, Some(&owner), Some(&touched), None, || false);
 
     assert_eq!(
         plain.summary,
