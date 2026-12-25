@@ -535,15 +535,17 @@ constants. The two syntax trees must agree on:
   declares or a file that has such a method does. In a module that holds
   neither the owner, the type nor a constructor, only the re-exports and the
   `impl`s count;
-- every constant or static whose name the test spells, outside a `#[cfg(test)]`
-  module;
+- every constant, static and `pub use` whose name the test spells, with the items
+  around it, outside a `#[cfg(test)]` module;
 - the file's own attributes.
 
 Otherwise the old answer is unknown. Comments, blank lines, a trailing comma,
 visibility, `const fn`, the order of the items, attributes such as `derive` and
 `doc`, and every other item the diff adds, changes or removes do not count. That
-includes another function the test calls: when the diff changes one, the reading
-is the one any owner gets.
+includes what the test's expected value depends on without spelling its name (a
+function the test calls, a constant that another constant or an alias of the
+test's own stands for): when the diff changes one, the reading is the one any
+owner gets (#20854).
 
 Imports of the struct's name in other files do not decline the named-field
 read: the struct sits beside the owner, and the owner-pin receiver reader has

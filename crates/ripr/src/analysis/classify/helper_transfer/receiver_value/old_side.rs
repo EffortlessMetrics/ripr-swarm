@@ -8,8 +8,9 @@
 //! declaration has no line in the new file at all.
 //!
 //! What counts is the value the receiver stores, the boundary, and that the call
-//! runs the owner, and every constant the test names. A changed function the test
-//! calls besides is not looked at, here as for any other owner.
+//! runs the owner, and every constant and re-export the test names. What else an
+//! expected value depends on (a function the test calls, a constant behind a name
+//! that did not change) is not looked at, here as for any other owner (#20854).
 
 use super::RustIndex;
 use super::record::attribute_keeps_fields;
@@ -34,7 +35,7 @@ pub(in crate::analysis::classify) struct ReceiverSides {
     owner: String,
     /// The type's functions without a receiver, in either version.
     constructors: Names,
-    /// The constants the old file gave another value.
+    /// The constants and re-exports only one of the two files declares.
     changed_constants: Names,
     /// The answer for each set of constructors a test names.
     answers: BTreeMap<Names, bool>,
@@ -568,30 +569,63 @@ fn impl_target(block: &ast::Impl) -> Option<Names> {
     (!is_parameter).then(|| identifiers(ty.syntax()).collect())
 }
 
-/// The names of the constants whose old declaration the new file no longer has.
-/// Those of a `#[cfg(test)]` module belong to the test.
+/// The names of the constants and re-exports that one of the two files declares
+/// and the other does not, each compared with the items around it: an equal one
+/// in another module is another constant, and a new one can hide what a glob or a
+/// trait gave the name. Those of a `#[cfg(test)]` module belong to the test.
 fn changed_constants(new: &ast::SourceFile, old: &ast::SourceFile) -> Names {
-    let constants = |file: &ast::SourceFile| -> BTreeSet<(String, String)> {
-        file.syntax()
-            .descendants()
-            .filter_map(|node| {
-                let name = match ast::Item::cast(node.clone())? {
-                    ast::Item::Const(item) => name_of(&item),
-                    ast::Item::Static(item) => name_of(&item),
-                    _ => None,
-                }?;
-                let of_test = path_of(&node)
-                    .iter()
-                    .any(|head| head.contains("cfg ( test )"));
-                (!of_test).then(|| (name, tokens(&node)))
-            })
-            .collect()
+    type Declared = BTreeSet<(Vec<String>, String, String)>;
+    let constants = |file: &ast::SourceFile| {
+        let mut found = Declared::new();
+        for item in file.syntax().descendants().filter_map(ast::Item::cast) {
+            let own_text = |name: Option<String>| -> Vec<(String, String)> {
+                name.map(|name| (name, tokens(item.syntax())))
+                    .into_iter()
+                    .collect()
+            };
+            let named = match &item {
+                ast::Item::Const(item) => own_text(name_of(item)),
+                ast::Item::Static(item) => own_text(name_of(item)),
+                ast::Item::Use(import) if import.visibility().is_some() => imported(import),
+                _ => continue,
+            };
+            let path = path_of(item.syntax());
+            if path.iter().any(|head| head.contains("cfg ( test )")) {
+                continue;
+            }
+            for (name, text) in named {
+                found.insert((path.clone(), name, text));
+            }
+        }
+        found
     };
-    let new = constants(new);
-    constants(old)
-        .into_iter()
-        .filter(|constant| !new.contains(constant))
-        .map(|(name, _)| name)
+    let (new, old) = (constants(new), constants(old));
+    new.symmetric_difference(&old)
+        .map(|(_, name, _)| name.clone())
+        .collect()
+}
+
+/// Each name an import declares, with the path it stands for.
+fn imported(import: &ast::Use) -> Vec<(String, String)> {
+    import
+        .syntax()
+        .descendants()
+        .filter_map(ast::UseTree::cast)
+        .filter(|tree| tree.use_tree_list().is_none())
+        .filter_map(|tree| {
+            let mut segments = Vec::new();
+            for outer in tree.syntax().ancestors().filter_map(ast::UseTree::cast) {
+                if let Some(path) = outer.path() {
+                    segments.push(tokens(path.syntax()));
+                }
+            }
+            segments.reverse();
+            let name = match tree.rename() {
+                Some(rename) => name_of(&rename)?,
+                None => identifiers(tree.path()?.syntax()).last()?,
+            };
+            Some((name, segments.join(" :: ")))
+        })
         .collect()
 }
 

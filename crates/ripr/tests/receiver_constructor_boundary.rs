@@ -1121,3 +1121,67 @@ fn a_constant_the_test_expects_is_compared_with_its_old_value() -> Result<(), St
     );
     Ok(())
 }
+
+#[test]
+fn a_name_the_test_expects_that_now_means_another_constant_is_not_read() -> Result<(), String> {
+    // `false` and then `true` on both sides of each assertion.
+    let quota = "pub struct Quota {\n    pub limit: u64,\n}\nimpl Quota {\n    pub fn over(&self) -> bool {\n        self.limit >= 10\n    }\n}\n";
+    let twins = "pub mod a {\n    pub const OVER: bool = false;\n}\npub mod b {\n    pub const OVER: bool = true;\n}\n";
+    let base = "pub mod base {\n    pub const OVER: bool = false;\n}\n";
+    let class = |above: &str, line: usize, removed: Option<&str>, expected: &str| {
+        let new = format!("{above}{quota}");
+        let added = above.lines().nth(line - 1).ok_or("no such line")?;
+        let at = above.lines().count() + 6;
+        let (first, old_at) = match removed {
+            Some(removed) => (format!("@@ -{line} +{line} @@\n-{removed}\n+{added}\n"), at),
+            None => (format!("@@ -{},0 +{line} @@\n+{added}\n", line - 1), at - 1),
+        };
+        let operator =
+            format!("@@ -{old_at} +{at} @@\n-        self.limit > 10\n+        self.limit >= 10\n");
+        let test = format!("assert_eq!(Quota {{ limit: 10 }}.over(), {expected});");
+        rewritten_class(&new, &[&first, &operator], &test)
+    };
+    for (above, line, removed, expected, exposed) in [
+        // An equal constant stays in another module.
+        (
+            "pub mod want {\n    pub const OVER: bool = true;\n}\npub mod spare {\n    pub const OVER: bool = false;\n}\n".to_string(),
+            2,
+            Some("    pub const OVER: bool = false;"),
+            "want::OVER",
+            false,
+        ),
+        // A new constant hides the one a glob gave.
+        (
+            format!("{base}pub mod want {{\n    pub use super::base::*;\n    pub const OVER: bool = true;\n}}\n"),
+            6,
+            None,
+            "want::OVER",
+            false,
+        ),
+        // A new constant replaces a trait's default.
+        (
+            "pub struct K;\npub trait Want {\n    const OVER: bool = false;\n}\nimpl Want for K {\n    const OVER: bool = true;\n}\n".to_string(),
+            6,
+            None,
+            "<K as Want>::OVER",
+            false,
+        ),
+        // The name is re-exported from elsewhere.
+        (format!("{twins}pub use b::OVER;\n"), 7, Some("pub use a::OVER;"), "OVER", false),
+        (format!("{twins}pub use b as want;\n"), 7, Some("pub use a as want;"), "want::OVER", false),
+        (
+            format!("{twins}pub use b::{{OVER as WANT}};\n"),
+            7,
+            Some("pub use a::{OVER as WANT};"),
+            "WANT",
+            false,
+        ),
+        // The test does not spell what changed.
+        (format!("{twins}pub use b::OVER as SPARE;\n"), 7, Some("pub use a::OVER as SPARE;"), "b::OVER", true),
+        (format!("{twins}pub const SPARE: bool = true;\n"), 7, None, "b::OVER", true),
+    ] {
+        let found = class(&above, line, removed, expected)?;
+        assert_eq!(found == "exposed", exposed, "{expected}: {found}\n{above}");
+    }
+    Ok(())
+}
