@@ -119,7 +119,7 @@ Input artifacts:
 | --- | --- | --- |
 | Current policy operations JSON | required | Current ceiling, safe and blocked promotion modes, blockers, grouped actions, warnings, unknowns, and input artifact status. |
 | Policy history JSONL | optional | Prior policy snapshots for trend comparison. Missing history produces a single-snapshot report. |
-| Commit | optional | Human-supplied revision identity for the current snapshot. Missing commit is an unknown, not a failure. |
+| Commit | optional | Human-supplied revision for the current snapshot. Missing commit is an unknown, not a failure. In a Git work tree at the root, the full commit id the value names is recorded and a value naming no commit is refused (exit 2); where Git reads no work tree, only a full 40- or 64-character commit id is accepted, as typed (#20553). |
 | PR number | optional | Human-supplied PR identity for the current snapshot. Missing PR number is an unknown, not a failure. A supplied `--pr-number` must be a positive integer; other values are refused (exit 2) and echoed (#15259). |
 
 The optional durable history input path is:
@@ -145,7 +145,7 @@ The JSON report uses schema version `0.1`:
   "root": ".",
   "generated_at": "unix_ms:1778277000000",
   "current": {
-    "commit": "HEAD",
+    "commit": "8b5b7ac15c84e4b9c2c4a3f0f4e2a9d1c6b7e8f9",
     "pr_number": "123",
     "generated_at": "unix_ms:1778277000000",
     "recommended_mode": "acknowledgeable",
@@ -210,7 +210,7 @@ The JSON report uses schema version `0.1`:
     }
   },
   "example_append_record": {
-    "commit": "HEAD",
+    "commit": "8b5b7ac15c84e4b9c2c4a3f0f4e2a9d1c6b7e8f9",
     "pr_number": "123",
     "generated_at": "unix_ms:1778277000000",
     "current_policy_ceiling": "ready_for_acknowledgeable",

@@ -14465,6 +14465,12 @@ ripr policy history \
   --out-jsonl .ripr/policy-history.jsonl
 ```
 
+`--commit` takes a revision. When the root is a Git work tree, the report and
+the `--out-jsonl` line store the full commit id it names at run time, not the
+typed `HEAD`, branch or tag, and a value naming no commit is refused (exit 2).
+When Git reads no work tree at the root, only a full 40- or 64-character commit
+id is accepted, and it is stored as typed.
+
 The report writes:
 
 ```text
@@ -14495,7 +14501,7 @@ JSON shape:
   "root": ".",
   "generated_at": "unix_ms:1778277000000",
   "current": {
-    "commit": "HEAD",
+    "commit": "8b5b7ac15c84e4b9c2c4a3f0f4e2a9d1c6b7e8f9",
     "pr_number": "123",
     "generated_at": "unix_ms:1778277000000",
     "recommended_mode": "acknowledgeable",
@@ -14560,7 +14566,7 @@ JSON shape:
     }
   },
   "example_append_record": {
-    "commit": "HEAD",
+    "commit": "8b5b7ac15c84e4b9c2c4a3f0f4e2a9d1c6b7e8f9",
     "pr_number": "123",
     "generated_at": "unix_ms:1778277000000",
     "current_policy_ceiling": "ready_for_acknowledgeable",

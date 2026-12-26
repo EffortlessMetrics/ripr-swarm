@@ -1,0 +1,11 @@
+[[extend]]
+id = "RIPR-SPEC-0041"
+tests = [
+  "crates/ripr/tests/cli_smoke/root_anchored_outputs.rs::policy_history_records_the_commit_id_a_revision_names",
+  "crates/ripr/tests/cli_smoke/root_anchored_outputs.rs::policy_history_refuses_a_revision_that_names_no_commit",
+  "crates/ripr/tests/cli_smoke/root_anchored_outputs.rs::policy_history_without_a_work_tree_keeps_only_a_full_commit_id",
+]
+code = [
+  "crates/ripr/src/cli/commands/policy/reports.rs",
+  "crates/ripr/src/git.rs",
+]

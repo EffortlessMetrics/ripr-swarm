@@ -1,6 +1,7 @@
 use crate::cli::commands_context::ensure_command_root;
 use crate::output;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use super::super::{
     SuppliedInputReads, maybe_append_jsonl, policy_readiness_generated_at,
@@ -275,6 +276,48 @@ fn same_typed_file(a: &Path, b: &Path) -> bool {
             .filter(|part| !matches!(part, std::path::Component::CurDir)))
 }
 
+/// Cooperative ceiling for resolving the `policy history --commit` value.
+const HISTORY_COMMIT_DEADLINE: Duration = Duration::from_mins(1);
+
+/// The commit id a history record stores for `--commit value` (#20553).
+///
+/// A history is read after refs have moved, so a Git work tree records the full
+/// id the value names now. Without a work tree nothing can be resolved, and
+/// only a value that is already a full commit id is kept.
+fn history_commit_identity(root: &Path, value: &str) -> Result<String, String> {
+    let resolved = crate::git::rev_parse_commit(root, value, HISTORY_COMMIT_DEADLINE);
+    if let Ok(output) = &resolved
+        && output.status.success()
+    {
+        let id = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if is_full_commit_id(&id) {
+            return Ok(id);
+        }
+    }
+    let shown = crate::terminal_text::terminal_safe(value.to_string());
+    let root_shown = output::path::human_path(root);
+    match crate::git::probe_work_tree_root(root)? {
+        crate::git::WorkTreeRootProbe::Unverified if is_full_commit_id(value) => {
+            Ok(value.to_string())
+        }
+        crate::git::WorkTreeRootProbe::Unverified => Err(format!(
+            "policy history --commit `{shown}` cannot be resolved because Git reads no work tree at {root_shown}; pass the full 40- or 64-character commit id, or point --root at the Git checkout"
+        )),
+        crate::git::WorkTreeRootProbe::Root | crate::git::WorkTreeRootProbe::InsideWorkTree => {
+            // A spawn failure or timeout is not evidence about the revision.
+            resolved.map_err(|error| error.to_string())?;
+            Err(format!(
+                "policy history --commit `{shown}` does not name a commit at root {root_shown}; pass a commit id or a ref that exists in that repository"
+            ))
+        }
+    }
+}
+
+/// A whole SHA-1 or SHA-256 object id.
+fn is_full_commit_id(value: &str) -> bool {
+    matches!(value.len(), 40 | 64) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 pub(crate) fn policy_history(args: &[String]) -> Result<(), String> {
     let mut options = parse_policy_history_options(args)?;
     // #18181: the appended JSONL is a file ripr writes, so it is anchored with
@@ -300,6 +343,11 @@ pub(crate) fn policy_history(args: &[String]) -> Result<(), String> {
         .map(|path| output::path::anchor_under_root(&resolved_root, path));
     refuse_policy_history_output_naming_input(&options)?;
     ensure_command_root(&resolved_root, "policy history")?;
+    let commit = options
+        .commit
+        .as_deref()
+        .map(|value| history_commit_identity(&resolved_root, value))
+        .transpose()?;
     let mut reads = SuppliedInputReads::default();
     let input = output::policy_history::PolicyHistoryInput {
         root: options.root,
@@ -309,7 +357,7 @@ pub(crate) fn policy_history(args: &[String]) -> Result<(), String> {
             .history
             .as_ref()
             .map(|path| output::policy_history::display_path(path)),
-        commit: options.commit,
+        commit,
         pr_number: options.pr_number,
         current_json: reads.read_with_errno("--current", "policy operations", &options.current),
         history_jsonl: options

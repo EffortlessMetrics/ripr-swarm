@@ -971,6 +971,32 @@ pub(crate) fn discovered_work_tree_toplevel(dir: &Path, timeout: Duration) -> Op
     std::fs::canonicalize(top.trim_end_matches(['\r', '\n'])).ok()
 }
 
+/// `rev-parse --verify` of `revision` peeled to a commit, answered by the
+/// repository `dir` itself belongs to (#20553).
+///
+/// Inherited repository selectors are removed, as in
+/// [`discovered_work_tree_toplevel`], so a hook's `GIT_DIR` cannot resolve the
+/// revision in another repository. `--end-of-options` keeps a spelling that
+/// starts with `-` from being read as an option. A non-zero exit is `Ok`.
+pub(crate) fn rev_parse_commit(
+    dir: &Path,
+    revision: &str,
+    timeout: Duration,
+) -> Result<Output, CoreError> {
+    let object = format!("{revision}^{{commit}}");
+    let args = [
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        "--end-of-options",
+        object.as_str(),
+    ];
+    let (mut command, remaining) = git_command_within(dir, &args, Some(timeout));
+    clear_repository_selectors(&mut command);
+    let describe = format!("git commit resolution in {}", dir.display());
+    collect_output_with_deadline(command, remaining, &describe)
+}
+
 /// The enclosing index entry for this checkout, even when its own
 /// administrative directory belongs to another repository. Git reports stage
 /// entries relative to the parent, so a descendant gitlink does not count.
