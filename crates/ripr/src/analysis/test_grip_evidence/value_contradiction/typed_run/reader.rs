@@ -37,8 +37,17 @@ pub(super) struct Test {
 
 pub(super) struct Function {
     pub(super) parameters: Vec<(Option<String>, Type)>,
+    /// Which parameters are `&mut`, so that the caller sees what is left in
+    /// them.
+    pub(super) writes: Vec<bool>,
     pub(super) returns: Type,
     pub(super) body: Block,
+}
+
+/// A local, and the path to the part of it.
+pub(super) struct Place {
+    pub(super) local: String,
+    pub(super) steps: Vec<Step>,
 }
 
 /// A declared type, as far as a run uses it.
@@ -81,8 +90,8 @@ pub(super) enum Expression {
     Or(Box<Expression>, Box<Expression>),
     Compare(CmpOp, Box<Expression>, Box<Expression>),
     Arithmetic(ArithOp, Box<Expression>, Box<Expression>),
-    /// A local, the path to the part of it, and the value it takes.
-    Assign(String, Vec<Step>, Option<ArithOp>, Box<Expression>),
+    /// A place, and the value it takes.
+    Assign(Place, Option<ArithOp>, Box<Expression>),
     /// `let pattern = value` as a condition.
     Matches(Pattern, Box<Expression>),
     If(Box<Expression>, Block, Option<Box<Expression>>),
@@ -110,15 +119,19 @@ pub(super) enum Expression {
     Call(usize, Vec<Expression>),
     /// `receiver.name(..)`, and the places of the functions it may run by the
     /// type of the receiver. One that is not read has none, and an empty type
-    /// stands for all that are no record of the file.
+    /// stands for all that are no record of the file. Last, where the receiver
+    /// stands, for a function that writes it.
     Method(
         String,
         Box<Expression>,
         Vec<Expression>,
         Vec<(String, Option<usize>)>,
+        Option<Place>,
     ),
+    /// `&mut place` as an argument of a function that is read.
+    Lent(Place),
     /// `receiver.name(..)` that changes a local or a part of it in place.
-    Change(String, Vec<Step>, String, Vec<Expression>),
+    Change(Place, String, Vec<Expression>),
     /// `sum()` or `product()`, and the type that is spelled for it.
     Total(ArithOp, Type, Box<Expression>),
     /// Only as the last argument of a method.
@@ -211,9 +224,12 @@ impl Program {
             names: self.names.clone(),
             functions: (0..known).map(|_| None).collect(),
         };
+        let (mutable, _) = bound_names(test.syntax());
         let body = Reader {
             context,
             self_type: None,
+            mutable,
+            lent: Vec::new(),
             library: &mut library,
             in_test: true,
             imports,
@@ -252,21 +268,44 @@ fn read_function(
         _ => name,
     });
     library.functions.push(None);
+    let list = function.param_list()?;
+    let (mutable, names) = bound_names(function.syntax());
+    let mut lent = Vec::new();
+    let mut writes = Vec::new();
+    if let Some(receiver) = list.self_param() {
+        let by_reference = receiver.amp_token().is_some() && receiver.mut_token().is_some();
+        if by_reference {
+            lent.push("self".to_string());
+        }
+        writes.push(by_reference);
+    }
+    for parameter in list.params() {
+        let by_reference = is_lent(&parameter.ty()?);
+        if by_reference && let ast::Pat::IdentPat(name) = parameter.pat()? {
+            let name = name.name()?.text().to_string();
+            // Another binding of the name would be written in its place.
+            if names.iter().filter(|bound| **bound == name).count() > 1 {
+                return None;
+            }
+            lent.push(name);
+        }
+        writes.push(by_reference);
+    }
     let mut reader = Reader {
         context,
         self_type,
+        mutable,
+        lent,
         library,
         in_test: false,
         imports: None,
         invocation: None,
         in_closure: false,
     };
-    let list = function.param_list()?;
     let mut parameters = Vec::new();
     if let Some(receiver) = list.self_param() {
-        // `&mut self` and `mut self` write the record; `self: Box<Self>` is
-        // another type.
-        if receiver.mut_token().is_some() || receiver.ty().is_some() {
+        // `self: Box<Self>` is another type.
+        if receiver.ty().is_some() {
             return None;
         }
         let ty = Type::Record(self_type?.to_string());
@@ -278,19 +317,46 @@ fn read_function(
             Pattern::Name(name) => Some(name),
             _ => return None,
         };
-        parameters.push((name, reader.declared(&parameter.ty()?)?));
+        let ty = match parameter.ty()? {
+            ast::Type::RefType(reference) => reference.ty()?,
+            ty => ty,
+        };
+        parameters.push((name, reader.declared(&ty)?));
     }
     let returns = match function.ret_type() {
+        // A later write through it would change the argument.
+        Some(returned) if is_lent(&returned.ty()?) => return None,
         Some(returned) => reader.declared(&returned.ty()?)?,
         None => Type::Other,
     };
     let body = reader.block(&function.body()?, depth)?;
     *library.functions.get_mut(place)? = Some(Function {
         parameters,
+        writes,
         returns,
         body,
     });
     Some(place)
+}
+
+/// The names that `node` binds with `mut`, and every name it binds.
+fn bound_names(node: &SyntaxNode) -> (Vec<String>, Vec<String>) {
+    let mut mutable = Vec::new();
+    let mut all = Vec::new();
+    for bound in node.descendants().filter_map(ast::IdentPat::cast) {
+        if let Some(name) = bound.name() {
+            let name = name.text().to_string();
+            if bound.mut_token().is_some() {
+                mutable.push(name.clone());
+            }
+            all.push(name);
+        }
+    }
+    (mutable, all)
+}
+
+fn is_lent(ty: &ast::Type) -> bool {
+    matches!(ty, ast::Type::RefType(reference) if reference.mut_token().is_some())
 }
 
 /// The declared type, a shared reference as what it points to. `None` for
@@ -354,6 +420,11 @@ struct Reader<'a, 'c> {
     /// In a closure, which may not assign: an iterator runs it later, or not
     /// at all.
     in_closure: bool,
+    /// The names bound with `mut`. A name that is written without it stands
+    /// for a part of something else.
+    mutable: Vec<String>,
+    /// The `&mut` parameters, `self` included.
+    lent: Vec<String>,
 }
 
 impl Reader<'_, '_> {
@@ -610,8 +681,14 @@ impl Reader<'_, '_> {
     fn binary(&mut self, binary: &ast::BinExpr, depth: usize) -> Option<Expression> {
         let right = self.boxed(binary.rhs(), depth)?;
         if let BinaryOp::Assignment { op } = binary.op_kind()? {
-            let (name, steps) = self.place(binary.lhs()?, depth)?;
-            return Some(Expression::Assign(name, steps, op, right));
+            let left = binary.lhs()?;
+            let through = matches!(left, ast::Expr::PrefixExpr(_));
+            let place = self.place(left, depth)?;
+            // `v = other` lets a `&mut` parameter stand for something else.
+            if !through && place.steps.is_empty() && self.lent.contains(&place.local) {
+                return None;
+            }
+            return Some(Expression::Assign(place, op, right));
         }
         let left = self.boxed(binary.lhs(), depth)?;
         Some(match binary.op_kind()? {
@@ -624,7 +701,7 @@ impl Reader<'_, '_> {
     }
 
     /// The local an assignment writes, and the path to the part of it.
-    fn place(&mut self, mut target: ast::Expr, depth: usize) -> Option<(String, Vec<Step>)> {
+    fn place(&mut self, mut target: ast::Expr, depth: usize) -> Option<Place> {
         if self.in_closure {
             return None;
         }
@@ -632,6 +709,9 @@ impl Reader<'_, '_> {
         loop {
             target = match target {
                 ast::Expr::ParenExpr(inner) => inner.expr()?,
+                ast::Expr::PrefixExpr(prefix) if prefix.op_kind()? == UnaryOp::Deref => {
+                    prefix.expr()?
+                }
                 ast::Expr::FieldExpr(field) => {
                     steps.push(Step::Field(field_name(&field.name_ref()?)));
                     field.expr()?
@@ -642,8 +722,9 @@ impl Reader<'_, '_> {
                 }
                 ast::Expr::PathExpr(path) => {
                     steps.reverse();
-                    let name = path.path()?.as_single_name_ref()?.text().to_string();
-                    return Some((name, steps));
+                    let local = path.path()?.as_single_name_ref()?.text().to_string();
+                    let written = self.mutable.contains(&local) || self.lent.contains(&local);
+                    return written.then_some(Place { local, steps });
                 }
                 _ => return None,
             };
@@ -703,7 +784,10 @@ impl Reader<'_, '_> {
             return None;
         };
         let path = callee.path()?;
-        let mut arguments = self.all(call.arg_list()?.args(), depth)?;
+        let arguments = call.arg_list()?.args();
+        let mut arguments = arguments
+            .map(|argument| self.argument(&argument, depth))
+            .collect::<Option<Vec<_>>>()?;
         let segment = path.segment()?;
         if segment.generic_arg_list().is_some() {
             return None;
@@ -810,9 +894,9 @@ impl Reader<'_, '_> {
         }
         // One of a type or trait of the file is read below.
         if lists::changes(&name) && self.context.members(&name).is_empty() {
-            let (local, steps) = self.place(call.receiver()?, depth)?;
+            let place = self.place(call.receiver()?, depth)?;
             let arguments = self.all(call.arg_list()?.args(), depth)?;
-            return Some(Expression::Change(local, steps, name, arguments));
+            return Some(Expression::Change(place, name, arguments));
         }
         let receiver = self.receiver(&call.receiver()?, depth)?;
         if lists::advances(&name) && !matches!(receiver, Expression::Method(..)) {
@@ -822,7 +906,7 @@ impl Reader<'_, '_> {
         for argument in call.arg_list()?.args() {
             arguments.push(match &argument {
                 ast::Expr::ClosureExpr(closure) => self.closure(closure, depth)?,
-                other => self.expression(other, depth)?,
+                other => self.argument(other, depth)?,
             });
         }
         let total = match name.as_str() {
@@ -855,11 +939,29 @@ impl Reader<'_, '_> {
                 places.push((String::new(), None));
             }
         }
-        let called = Expression::Method(name, Box::new(receiver), arguments, places);
+        let place = self.place(call.receiver()?, depth);
+        let called = Expression::Method(name, Box::new(receiver), arguments, places, place);
         Some(match spelled {
             Some(ty) => Expression::Typed(ty, Box::new(called)),
             None => called,
         })
+    }
+
+    /// An argument, which may lend a place to the function.
+    fn argument(&mut self, argument: &ast::Expr, depth: usize) -> Option<Expression> {
+        let lent = match argument {
+            ast::Expr::RefExpr(lent) if lent.mut_token().is_some() => lent.expr()?,
+            // A `&mut` parameter goes on to the next function.
+            ast::Expr::PathExpr(path) => {
+                let name = path.path()?.as_single_name_ref();
+                if !name.is_some_and(|name| self.lent.contains(&name.text().to_string())) {
+                    return self.expression(argument, depth);
+                }
+                argument.clone()
+            }
+            _ => return self.expression(argument, depth),
+        };
+        Some(Expression::Lent(self.place(lent, depth)?))
     }
 
     /// What a method is called on: a value, or the iterator `(start..end)`.

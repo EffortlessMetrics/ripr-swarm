@@ -14,7 +14,7 @@
 //!
 //! Everything a run could do that the sources do not decide gives no answer: a
 //! function outside the owner's module, a method beyond a short list, another
-//! macro, a mutable reference, an attribute, a closure that assigns, a `collect`
+//! macro, a mutable reference that is kept or returned, an attribute, a closure that assigns, a `collect`
 //! into anything but a list or a text, and an input where the
 //! arithmetic leaves its type or anything else panics. The reading only
 //! withholds credit, so no answer keeps the reading of the test as it was.
@@ -155,8 +155,10 @@ fn runs_as_written(test: &TestSummary, owner: &FunctionSummary, index: &RustInde
         && !owner_name_rebinds_in_test(test, owner, Some(index))
 }
 
-/// What one input of the owner can hold.
+/// The values to try for one part of an argument that is no record.
 enum Input {
+    /// Only the one it has.
+    Fixed,
     Integer,
     Bool,
     Text,
@@ -164,7 +166,68 @@ enum Input {
     List(Vec<Data>),
 }
 
-/// Whether the two versions return different values at some input.
+/// The inputs of an owner with these parameters, in the order in which its
+/// arguments hold them. Where there are too many, those in fields that no
+/// version names keep one value, and so do the last ones.
+fn inputs_of(
+    parameters: &[(Option<String>, Type)],
+    versions: [&str; 2],
+    context: &Context<'_>,
+) -> Option<Vec<Input>> {
+    let mut inputs = Vec::new();
+    for (_, ty) in parameters {
+        add_inputs(ty, true, versions, context, &mut inputs)?;
+    }
+    let vary_all = inputs.len() <= MAX_INPUTS;
+    let mut varied = 0;
+    let inputs = inputs.into_iter().map(|(input, named)| {
+        let varies = (vary_all || named) && varied < MAX_INPUTS;
+        if !varies || matches!(input, Input::Fixed) {
+            return Input::Fixed;
+        }
+        varied += 1;
+        input
+    });
+    Some(inputs.collect())
+}
+
+/// Adds the inputs in a value of the type, each with whether a version names
+/// the parameter or field that holds it.
+fn add_inputs(
+    ty: &Type,
+    named: bool,
+    versions: [&str; 2],
+    context: &Context<'_>,
+    inputs: &mut Vec<(Input, bool)>,
+) -> Option<()> {
+    let input = match ty {
+        Type::Record(name) => {
+            for (field, ty) in context.record(name)?.fields() {
+                let named = versions
+                    .iter()
+                    .any(|version| code_name_tokens(version, field) > 0);
+                let ty = reader::declared(ty, None, context)?;
+                add_inputs(&ty, named, versions, context, inputs)?;
+            }
+            return Some(());
+        }
+        Type::Int(_) => Input::Integer,
+        Type::Bool => Input::Bool,
+        Type::Text => Input::Text,
+        Type::List(part) => {
+            let mut integers = separation_grid(1, versions[0], versions[1]);
+            integers.extend(SIGN_AND_WIDTH);
+            let spelled = spelled_parts(part, &integers, versions);
+            Input::List(example_lists(part, &spelled))
+        }
+        Type::Other => Input::Fixed,
+    };
+    inputs.push((input, named));
+    Some(())
+}
+
+/// Whether the two versions return different values, or leave different ones
+/// in what they may write, at some input.
 fn versions_differ(
     (current_text, current): &(&str, Program),
     (baseline_text, baseline): &(&str, Program),
@@ -172,32 +235,20 @@ fn versions_differ(
 ) -> bool {
     let differ = || {
         let parameters = &current.functions.first()?.parameters;
-        let types = parameters.iter().map(|(_, ty)| ty);
-        let zeros = types
-            .clone()
-            .map(|ty| example(ty, context, false, MAX_INPUTS))
+        let zeros = parameters
+            .iter()
+            .map(|(_, ty)| example(ty, context, false, MAX_INPUTS))
             .collect::<Option<Vec<Data>>>()?;
-        let mut inputs = Vec::new();
-        let mut integers = separation_grid(1, current_text, baseline_text);
+        let inputs = inputs_of(parameters, [current_text, baseline_text], context)?;
+        let varied = inputs.iter().filter(|input| !matches!(input, Input::Fixed));
+        let varied = varied.count();
+        let mut integers = separation_grid(varied, current_text, baseline_text);
         integers.extend(SIGN_AND_WIDTH);
-        for (ty, zero) in types.zip(&zeros) {
-            match ty {
-                Type::List(part) => {
-                    let spelled = spelled_parts(part, &integers, [current_text, baseline_text]);
-                    inputs.push(Input::List(example_lists(part, &spelled)));
-                }
-                _ => collect_inputs(zero, &mut inputs),
-            }
-        }
-        if inputs.len() > MAX_INPUTS {
-            return None;
-        }
-        let mut integers = separation_grid(inputs.len(), current_text, baseline_text);
-        integers.extend(SIGN_AND_WIDTH);
-        let texts = example_texts(inputs.len(), [current_text, baseline_text]);
+        let texts = example_texts(varied, [current_text, baseline_text]);
         let sizes: Vec<usize> = inputs
             .iter()
             .map(|input| match input {
+                Input::Fixed => 1,
                 Input::Integer => integers.len(),
                 Input::Bool => 2,
                 Input::Text => texts.len(),
@@ -206,21 +257,13 @@ fn versions_differ(
             .collect();
         for mut call in 0..sizes.iter().product::<usize>() {
             let mut chosen = Vec::new();
-            for size in &sizes {
-                chosen.push(call % size);
+            for (input, size) in inputs.iter().zip(&sizes) {
+                chosen.push((input, call % size));
                 call /= size;
             }
             let mut chosen = chosen.into_iter();
             let mut arguments = zeros.clone();
-            let mut lists = inputs.iter().filter_map(|input| match input {
-                Input::List(lists) => Some(lists),
-                _ => None,
-            });
-            for (argument, (_, ty)) in arguments.iter_mut().zip(parameters) {
-                if matches!(ty, Type::List(_)) {
-                    *argument = lists.next()?.get(chosen.next()?)?.clone();
-                    continue;
-                }
+            for argument in &mut arguments {
                 fill(argument, (&integers, &texts), &mut chosen)?;
             }
             let new = Machine::owner_at(current, arguments.clone());
@@ -287,36 +330,26 @@ fn empty(ty: &str) -> Option<Data> {
         .then_some(Data::Variant("None", None))
 }
 
-fn collect_inputs(value: &Data, inputs: &mut Vec<Input>) {
-    match value {
-        Data::Int(..) => inputs.push(Input::Integer),
-        Data::Bool(_) => inputs.push(Input::Bool),
-        Data::Text(_) => inputs.push(Input::Text),
-        Data::Record(_, fields) => {
-            for (_, field) in fields {
-                collect_inputs(field, inputs);
-            }
-        }
-        _ => {}
-    }
-}
-
-/// Puts the chosen values into `value`, in the order of [`collect_inputs`].
-fn fill(
+/// Puts the chosen values into `value`, in the order of [`add_inputs`].
+fn fill<'i>(
     value: &mut Data,
     (integers, texts): (&[i128], &[String]),
-    chosen: &mut std::vec::IntoIter<usize>,
+    chosen: &mut impl Iterator<Item = (&'i Input, usize)>,
 ) -> Option<()> {
-    match value {
-        Data::Int(number, _) => *number = *integers.get(chosen.next()?)?,
-        Data::Bool(truth) => *truth = chosen.next()? == 1,
-        Data::Text(text) => *text = texts.get(chosen.next()?)?.clone(),
-        Data::Record(_, fields) => {
-            for (_, field) in fields {
-                fill(field, (integers, texts), chosen)?;
-            }
+    if let Data::Record(_, fields) = value {
+        for (_, field) in fields {
+            fill(field, (integers, texts), chosen)?;
         }
-        _ => {}
+        return Some(());
+    }
+    let (input, at) = chosen.next()?;
+    match (value, input) {
+        (_, Input::Fixed) => {}
+        (Data::Int(number, _), Input::Integer) => *number = *integers.get(at)?,
+        (Data::Bool(truth), Input::Bool) => *truth = at == 1,
+        (Data::Text(text), Input::Text) => *text = texts.get(at)?.clone(),
+        (list, Input::List(lists)) => *list = lists.get(at)?.clone(),
+        _ => return None,
     }
     Some(())
 }

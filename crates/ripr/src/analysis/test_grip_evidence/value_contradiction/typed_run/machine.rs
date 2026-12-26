@@ -2,7 +2,7 @@
 
 use super::lists::{self, MAX_PARTS};
 use super::reader::{
-    Arm, Block, Expression, Function, Pattern, Program, Statement, Step, Test, Type,
+    Arm, Block, Expression, Function, Pattern, Place, Program, Statement, Step, Test, Type,
 };
 use super::values::{self, Data};
 use ra_ap_syntax::ast::ArithOp;
@@ -50,9 +50,11 @@ pub(super) struct Machine<'p> {
 }
 
 impl<'p> Machine<'p> {
-    /// The owner's result at `arguments`.
+    /// What the owner returns, and leaves in what it may write, at
+    /// `arguments`.
     pub(super) fn owner_at(program: &'p Program, arguments: Vec<Data>) -> Option<Data> {
-        Self::new(program).call(program.functions.first()?, arguments)
+        let (value, written) = Self::new(program).call(program.functions.first()?, arguments)?;
+        Some(result(value, written))
     }
 
     /// What the owner returned to the test, call by call, and whether an
@@ -85,49 +87,76 @@ impl<'p> Machine<'p> {
         }
     }
 
-    fn call(&mut self, function: &Function, arguments: Vec<Data>) -> Option<Data> {
+    /// What the function returns, and what it leaves in each parameter it may
+    /// write.
+    fn call(&mut self, function: &Function, arguments: Vec<Data>) -> Option<(Data, Vec<Data>)> {
         if arguments.len() != function.parameters.len() {
             return None;
         }
         let mut locals = Vec::new();
         for ((name, ty), argument) in function.parameters.iter().zip(arguments) {
-            let argument = typed(ty, argument)?;
-            if let Some(name) = name {
-                locals.push((name.clone(), argument));
-            }
+            // No name of a source is empty.
+            let name = name.clone().unwrap_or_default();
+            locals.push((name, typed(ty, argument)?));
         }
         let callers = std::mem::replace(&mut self.locals, locals);
         self.calls += 1;
         let outcome = self.block(&function.body);
         self.calls -= 1;
-        self.locals = callers;
-        match outcome? {
-            Outcome::Value(value) | Outcome::Return(value) => typed(&function.returns, value),
-            Outcome::Break | Outcome::Continue => None,
+        let left = std::mem::replace(&mut self.locals, callers);
+        let value = match outcome? {
+            Outcome::Value(value) | Outcome::Return(value) => typed(&function.returns, value)?,
+            Outcome::Break | Outcome::Continue => return None,
+        };
+        let mut written = Vec::new();
+        for ((writes, (_, ty)), (_, left)) in
+            function.writes.iter().zip(&function.parameters).zip(left)
+        {
+            if *writes {
+                written.push(typed(ty, left)?);
+            }
         }
+        Some((value, written))
     }
 
-    /// The function at `place`, of the program or of the test.
-    fn at(&mut self, place: usize, arguments: Vec<Data>) -> Option<Data> {
-        if place == 0 {
-            return self.owner(arguments);
-        }
-        let own = &self.program.functions;
+    /// The function at `place`, of the program or of the test. `lent` says
+    /// where the arguments that it may write stand.
+    fn at(&mut self, place: usize, arguments: Vec<Data>, lent: &[Option<&Place>]) -> Option<Data> {
+        let program = self.program;
+        let own = &program.functions;
         let function = match own.get(place) {
             Some(function) => function,
             None => self.functions.get(place.checked_sub(own.len())?)?,
         };
-        self.call(function, arguments)
-    }
-
-    fn owner(&mut self, arguments: Vec<Data>) -> Option<Data> {
-        let program = self.program;
         let from_the_test = self.calls == 0;
-        let value = self.call(program.functions.first()?, arguments)?;
-        if from_the_test {
-            self.returned.push(value.clone());
+        let (value, written) = self.call(function, arguments)?;
+        if place == 0 && from_the_test {
+            self.returned.push(result(value.clone(), written.clone()));
+        }
+        let mut written = written.into_iter();
+        for (writes, lent) in function.writes.iter().zip(lent) {
+            if *writes {
+                let lent = (*lent)?;
+                let path = self.path_to(lent)?;
+                *self.at_place(&lent.local, &path)? = written.next()?;
+            }
         }
         Some(value)
+    }
+
+    /// The path to a place, with the indices in it evaluated.
+    fn path_to<'e>(&mut self, place: &'e Place) -> Option<Vec<PathStep<'e>>> {
+        let mut path = Vec::new();
+        for step in &place.steps {
+            path.push(match step {
+                Step::Field(field) => PathStep::Field(field),
+                Step::Index(index) => match self.expression(index)? {
+                    Outcome::Value(index) => PathStep::Index(index.index()?),
+                    _ => return None,
+                },
+            });
+        }
+        Some(path)
     }
 
     fn block(&mut self, block: &Block) -> Option<Outcome> {
@@ -191,6 +220,7 @@ impl<'p> Machine<'p> {
             Expression::Call(..)
             | Expression::Method(..)
             | Expression::Total(..)
+            | Expression::Lent(_)
             | Expression::Change(..) => self.invocation(expression),
             _ => self.value(expression),
         }
@@ -283,18 +313,10 @@ impl<'p> Machine<'p> {
                 let right = value_of!(self.expression(right));
                 values::arithmetic(*op, &left, &right, unlinked)?
             }
-            Expression::Assign(name, steps, op, right) => {
+            Expression::Assign(place, op, right) => {
                 let right = value_of!(self.expression(right));
-                let mut path = Vec::new();
-                for step in steps {
-                    path.push(match step {
-                        Step::Field(field) => PathStep::Field(field),
-                        Step::Index(index) => {
-                            PathStep::Index(value_of!(self.expression(index)).index()?)
-                        }
-                    });
-                }
-                self.assign(name, &path, *op, right)?;
+                let path = self.path_to(place)?;
+                self.assign(&place.local, &path, *op, right)?;
                 Data::Unit
             }
             _ => return None,
@@ -437,9 +459,14 @@ impl<'p> Machine<'p> {
                 for argument in arguments {
                     found.push(value_of!(self.expression(argument)));
                 }
-                self.at(*place, found)?
+                let lent = arguments.iter().map(lent_place).collect::<Vec<_>>();
+                self.at(*place, found, &lent)?
             }
-            Expression::Method(name, receiver, arguments, places) => {
+            Expression::Lent(place) => {
+                let path = self.path_to(place)?;
+                self.at_place(&place.local, &path)?.clone()
+            }
+            Expression::Method(name, receiver, arguments, places, stands) => {
                 let mut found = vec![value_of!(self.expression(receiver))];
                 let (closure, arguments) = match arguments.split_last() {
                     Some((closure @ Expression::Closure(..), before)) => (Some(closure), before),
@@ -455,7 +482,15 @@ impl<'p> Machine<'p> {
                 };
                 match (place, closure) {
                     (Some(_), Some(_)) => return None,
-                    (Some((_, place)), None) => self.at((*place)?, found)?,
+                    (Some((_, place)), None) => {
+                        let mut lent = vec![stands.as_ref()];
+                        lent.extend(arguments.iter().map(lent_place));
+                        self.at((*place)?, found, &lent)?
+                    }
+                    // What the standard library would write is not read.
+                    (None, _) if arguments.iter().any(|lent| lent_place(lent).is_some()) => {
+                        return None;
+                    }
                     (None, Some(closure)) => {
                         self.adapted(name, found.first()?, found.get(1..)?, closure)?
                     }
@@ -474,21 +509,13 @@ impl<'p> Machine<'p> {
                 }
                 total
             }
-            Expression::Change(name, steps, method, arguments) => {
+            Expression::Change(place, method, arguments) => {
                 let mut found = Vec::new();
                 for argument in arguments {
                     found.push(value_of!(self.expression(argument)));
                 }
-                let mut path = Vec::new();
-                for step in steps {
-                    path.push(match step {
-                        Step::Field(field) => PathStep::Field(field),
-                        Step::Index(index) => {
-                            PathStep::Index(value_of!(self.expression(index)).index()?)
-                        }
-                    });
-                }
-                lists::change(method, self.at_place(name, &path)?, found)?
+                let path = self.path_to(place)?;
+                lists::change(method, self.at_place(&place.local, &path)?, found)?
             }
             _ => return None,
         }))
@@ -680,6 +707,23 @@ impl<'p> Machine<'p> {
             }
             _ => return None,
         })
+    }
+}
+
+/// All that a call gives its caller.
+fn result(value: Data, written: Vec<Data>) -> Data {
+    if written.is_empty() {
+        return value;
+    }
+    let mut parts = vec![value];
+    parts.extend(written);
+    Data::Tuple(parts)
+}
+
+fn lent_place(argument: &Expression) -> Option<&Place> {
+    match argument {
+        Expression::Lent(place) => Some(place),
+        _ => None,
     }
 }
 
