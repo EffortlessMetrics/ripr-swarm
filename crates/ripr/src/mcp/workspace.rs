@@ -3506,7 +3506,13 @@ fn check_failure(
         // The default base can resolve while `HEAD` does not (an orphan
         // branch beside `main`): that failure is untyped, and the same call
         // reproduces it, so the shared HEAD probe routes it too.
-        (crate::core_error::ANALYSIS_FAILED_IDENTITY, _) if head_is_unborn(root) => {
+        // A cancelled attempt was not failing for this reason, and the staged
+        // call itself already is the route: both keep the plain retry.
+        (crate::core_error::ANALYSIS_FAILED_IDENTITY, _)
+            if !error.is_analysis_cancelled()
+                && !(base == Some("HEAD") && source == RefreshSource::Worktree)
+                && head_is_unborn(root) =>
+        {
             unborn_head_recovery(root)
         }
         _ => check_retry_recovery(root, base, source),

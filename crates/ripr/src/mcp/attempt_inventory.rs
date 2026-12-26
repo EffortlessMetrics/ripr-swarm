@@ -119,7 +119,7 @@ pub(super) fn list_document(
         )
     })?;
     // The shared rule: only an absent or replaced root needs a restart. A
-    // permission failure falls through to the store read and keeps its cause.
+    // permission failure falls through to the store read's own refusal.
     if super::workspace::root_is_gone(root) {
         return Err(AttemptFailure::new(
             "workspace_unavailable",

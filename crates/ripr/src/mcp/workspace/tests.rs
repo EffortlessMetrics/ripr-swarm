@@ -1622,6 +1622,23 @@ fn check_failure_recovery_follows_the_cause_not_a_generic_retry() -> Result<(), 
         "{}",
         unborn_untyped.recovery
     );
+    // A cancelled attempt was not failing for want of a commit, and the
+    // staged call is already the route: both keep the retry.
+    let cancelled_unborn: CoreError = crate::analysis::cancellation::AnalysisCancellation {
+        kind: crate::analysis::cancellation::AnalysisAbortKind::Cancelled,
+    }
+    .into();
+    for (error, base, source) in [
+        (&cancelled_unborn, Some("main"), RefreshSource::Committed),
+        (&untyped, Some("HEAD"), RefreshSource::Worktree),
+    ] {
+        let failure = check_failure(error, &dir, base, source);
+        assert!(
+            failure.recovery.starts_with("retry ripr_refresh"),
+            "{}",
+            failure.recovery
+        );
+    }
     // A typed base failure with no commit asks for no other `base`.
     let unborn = check_failure(
         &CoreError::base_unresolvable("no such base"),
@@ -1754,7 +1771,7 @@ fn check_failure_recovery_follows_the_cause_not_a_generic_retry() -> Result<(), 
         "{}",
         typed.recovery
     );
-    // Control: a healthy repository with history keeps the retry route.
+    // Control: a repository with history keeps the retry route.
     let healthy = check_failure(&untyped, &dir, Some("main"), RefreshSource::Committed);
     assert!(
         healthy.recovery.starts_with("retry ripr_refresh"),
