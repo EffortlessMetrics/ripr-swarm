@@ -43,6 +43,9 @@ const ON_LOCAL: &str =
     "def test_full():\n    acct = Account(100)\n    assert acct.can_withdraw(100) is True\n";
 const OFF_INLINE: &str = "def test_half():\n    assert Account(100).can_withdraw(50) is True\n";
 
+/// A constructor that stores one less than its argument.
+const LOWER: &str = "\n\ndef _init(self, b):\n    self.balance = b - 1\n\n\n";
+
 #[test]
 fn a_constructor_argument_places_the_field_at_the_boundary() -> Result<(), String> {
     let owner = account("");
@@ -83,6 +86,19 @@ fn a_field_the_constructor_may_not_decide_is_not_read() -> Result<(), String> {
             "\n\ndef _get(self):\n    return self._b + 1\n\n\ndef _set(self, v):\n    self._b = v\n\n\nAccount.balance = property(_get, _set)\n",
         ),
         account("\n\ndef close():\n    del Account.can_withdraw\n"),
+        // Code of the module may change the class under another name.
+        account(&format!(
+            "{LOWER}for c in (Account,):\n    c.__init__ = _init\n"
+        )),
+        account(&format!("{LOWER}A = Account\nA.__init__ = _init\n")),
+        account(&format!(
+            "{LOWER}def patch(c):\n    c.__init__ = _init\n\n\npatch(Account)\n"
+        )),
+        // The name stands for something else when the test imports it.
+        account(
+            "\n\nclass Low(Account):\n    def __init__(self, b):\n        super().__init__(b - 1)\n\n\nAccount = Low\n",
+        ),
+        account("\n\n_A = Account\n\n\ndef Account(b):\n    return _A(b - 1)\n"),
     ];
     for owner in &owners {
         assert_ne!(
@@ -108,6 +124,23 @@ fn a_field_the_constructor_may_not_decide_is_not_read() -> Result<(), String> {
             classify(&owner, &format!("{IMPORTS}{tests}"))?,
             ExposureClass::Exposed,
             "{tests}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_module_that_only_reads_the_class_keeps_the_field() -> Result<(), String> {
+    for extra in [
+        "\n\ndef opened(n) -> Account:\n    made: Account = Account(n)\n    return made\n",
+        "\n\ndef same(o):\n    return isinstance(o, (Account, int))\n",
+        "\n\nclass Savings(Account):\n    rate = 2\n",
+        "\n\nWITHDRAW = Account.can_withdraw\n",
+    ] {
+        assert_eq!(
+            classify(&account(extra), &format!("{IMPORTS}{ON_INLINE}"))?,
+            ExposureClass::Exposed,
+            "{extra}"
         );
     }
     Ok(())

@@ -13,8 +13,9 @@
 //! - no other method of the class stores the field, lets `self` escape, or
 //!   the class binds the field at class scope (a class attribute, property
 //!   or descriptor), no statement of the module writes an attribute through
-//!   the class name (`Account.__init__ = _init`), and the module names no
-//!   `setattr`, `__dict__` or `vars(`;
+//!   the class name (`Account.__init__ = _init`), hands the class on as a
+//!   value (`patch(Account)`, `A = Account`) or binds its name again, and the
+//!   module names no `setattr`, `__dict__` or `vars(`;
 //! - the test runs under no code that substitutes an imported name (a
 //!   conftest's `p.m.Account.__init__ = _init`, `fixture_substitution`), and
 //!   its file writes no dunder or same-named attribute;
@@ -36,11 +37,14 @@ use super::{
 };
 use crate::analysis::language::python::OwnerKind;
 use crate::analysis::language::python::bool_oracle::count_bindings;
-use crate::analysis::language::python::module_constants::visit_exprs_in_statements;
+use crate::analysis::language::python::module_constants::{
+    visit_exprs_in_statements, visit_statement_exprs, visit_statements, walk_expr,
+};
 use crate::analysis::language::python::related_tests::import_source_module_matches_owner;
 use crate::analysis::language::python::sink_alignment::parse_test_function_scope;
 use crate::analysis::language::python::source_facts::{extract_source_facts, parse_module_result};
 use rustpython_parser::ast::{Expr, Stmt};
+use std::collections::BTreeSet;
 
 /// Adds a `self.<field>` binding to each of `rows` whose test builds the
 /// owner's receiver in a way this module reads. `fields` are the attribute
@@ -185,6 +189,7 @@ fn class_leaves_field_alone(
         .any(|marker| owner_source.contains(marker))
         || class_scope_bindings(&module, class, field) != 0
         || module_writes_through_class(&module, class)
+        || module_hands_class_on(&module, class)
     {
         return false;
     }
@@ -221,37 +226,85 @@ fn module_writes_through_class(module: &rustpython_parser::ast::Mod, class: &str
         return true;
     };
     let mut writes = false;
-    crate::analysis::language::python::module_constants::visit_statements(
-        &module.body,
-        &mut |statement| {
-            writes |= match statement {
-                Stmt::Assign(assign) => assign
-                    .targets
-                    .iter()
-                    .any(|target| target_reaches_class(target, class)),
-                Stmt::AugAssign(assign) => target_reaches_class(&assign.target, class),
-                Stmt::AnnAssign(assign) => target_reaches_class(&assign.target, class),
-                Stmt::Delete(delete) => delete
-                    .targets
-                    .iter()
-                    .any(|target| target_reaches_class(target, class)),
-                Stmt::For(for_statement) => target_reaches_class(&for_statement.target, class),
-                Stmt::AsyncFor(for_statement) => target_reaches_class(&for_statement.target, class),
-                Stmt::With(with) => with.items.iter().any(|item| {
-                    item.optional_vars
-                        .as_deref()
-                        .is_some_and(|target| target_reaches_class(target, class))
-                }),
-                Stmt::AsyncWith(with) => with.items.iter().any(|item| {
-                    item.optional_vars
-                        .as_deref()
-                        .is_some_and(|target| target_reaches_class(target, class))
-                }),
-                _ => false,
-            };
-        },
-    );
+    visit_statements(&module.body, &mut |statement| {
+        writes |= match statement {
+            Stmt::Assign(assign) => assign
+                .targets
+                .iter()
+                .any(|target| target_reaches_class(target, class)),
+            Stmt::AugAssign(assign) => target_reaches_class(&assign.target, class),
+            Stmt::AnnAssign(assign) => target_reaches_class(&assign.target, class),
+            Stmt::Delete(delete) => delete
+                .targets
+                .iter()
+                .any(|target| target_reaches_class(target, class)),
+            Stmt::For(for_statement) => target_reaches_class(&for_statement.target, class),
+            Stmt::AsyncFor(for_statement) => target_reaches_class(&for_statement.target, class),
+            Stmt::With(with) => with.items.iter().any(|item| {
+                item.optional_vars
+                    .as_deref()
+                    .is_some_and(|target| target_reaches_class(target, class))
+            }),
+            Stmt::AsyncWith(with) => with.items.iter().any(|item| {
+                item.optional_vars
+                    .as_deref()
+                    .is_some_and(|target| target_reaches_class(target, class))
+            }),
+            _ => false,
+        };
+    });
     writes
+}
+
+/// Whether the module binds the class name again (`Account = Low`) or uses the
+/// class as a value that code may change under another name: `A = Account`,
+/// `patch(Account)`, `for c in (Account,)`. A build, a read of an attribute, an
+/// `isinstance` check, a base class and an annotation leave the class alone.
+fn module_hands_class_on(module: &rustpython_parser::ast::Mod, class: &str) -> bool {
+    let rustpython_parser::ast::Mod::Module(module) = module else {
+        return true;
+    };
+    if count_bindings(&module.body, class) != 1 {
+        return true;
+    }
+    let mut harmless = BTreeSet::new();
+    let mut read = BTreeSet::new();
+    let named = |expression: &Expr| match expression {
+        Expr::Name(name) if name.id.as_str() == class => Some(name.range.start()),
+        _ => None,
+    };
+    let annotations = |statement: &Stmt| match statement {
+        Stmt::FunctionDef(function) => function.returns.clone(),
+        Stmt::AsyncFunctionDef(function) => function.returns.clone(),
+        Stmt::AnnAssign(assign) => Some(assign.annotation.clone()),
+        _ => None,
+    };
+    visit_statements(&module.body, &mut |statement| {
+        if let Stmt::ClassDef(definition) = statement {
+            harmless.extend(definition.bases.iter().filter_map(named));
+        }
+        if let Some(annotation) = annotations(statement) {
+            walk_expr(&annotation, &mut |part| harmless.extend(named(part)));
+        }
+        visit_statement_exprs(statement, &mut |expression| {
+            read.extend(named(expression));
+            match expression {
+                Expr::Attribute(attribute) => harmless.extend(named(&attribute.value)),
+                Expr::Call(call) => {
+                    harmless.extend(named(&call.func));
+                    let checks = matches!(call.func.as_ref(), Expr::Name(function)
+                        if matches!(function.id.as_str(), "isinstance" | "issubclass"));
+                    if checks {
+                        for argument in &call.args {
+                            walk_expr(argument, &mut |part| harmless.extend(named(part)));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        });
+    });
+    !read.is_subset(&harmless)
 }
 
 /// Whether a store target is an attribute or item of an object reached
@@ -304,15 +357,12 @@ fn calls_only_on_the_one_build(body_text: &str, names: &[String], method: &str) 
         nested |= matches!(expression, Expr::Lambda(_));
     });
     let mut nested_statement = false;
-    crate::analysis::language::python::module_constants::visit_statements(
-        &body,
-        &mut |statement| {
-            nested_statement |= matches!(
-                statement,
-                Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) | Stmt::ClassDef(_)
-            );
-        },
-    );
+    visit_statements(&body, &mut |statement| {
+        nested_statement |= matches!(
+            statement,
+            Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) | Stmt::ClassDef(_)
+        );
+    });
     if builds != 1 || nested || nested_statement {
         return false;
     }

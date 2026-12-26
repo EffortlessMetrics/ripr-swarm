@@ -1489,10 +1489,13 @@ as the constructor rows (#17850) read it; no other method stores the field or
 lets `self` escape, the class scope does not bind the name, no statement of
 the module assigns, augments or deletes an attribute reached through the
 class name (`Account.__init__ = _init`, `Account.balance = property(..)`),
-and the module names no `setattr`, `__dict__` or `vars(`. The test runs under
+hands the class on as a value (`A = Account`, `patch(Account)`) or binds its
+name again (`Account = Low`), and the module names no `setattr`, `__dict__` or
+`vars(`. The test runs under
 no fixture, hook, conftest or module code that substitutes an imported name
 (`fixture_substitution`), and its file writes no dunder or same-named
-attribute. The test imports the class from
+attribute. A conftest that changes the class under another name
+(`c = p.Account`, then `c.__init__ = _init`) is not seen. The test imports the class from
 the owner's module, builds it exactly once with arguments the constructor
 rows read whole, and calls the method only on that object: inline
 (`Account(100).can_withdraw(100)`) or through one local bound once to the
