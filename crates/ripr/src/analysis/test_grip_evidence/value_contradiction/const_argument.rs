@@ -29,6 +29,11 @@
 //!   the name in any scope without spelling a declaration, and its code is
 //!   ASCII with no raw identifier, so no other spelling declares the name.
 //!
+//! #21740: a `const` that the test `fn` or its module brings in by an item
+//! is read by Rust's item lookup instead, in any case of name (`{ use k::x;
+//! assert_eq!(dbl(x), 4) }`), by [`scoped_import`]. It reads only an
+//! unattributed literal integer const and keeps the name otherwise.
+//!
 //! The literal is the const's value in the analyzed tree. A diff that also
 //! retunes the const does not change the question asked of the owner's
 //! change: with the const as it now is, would the test notice the owner's
@@ -48,9 +53,11 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-/// `arguments` with each plain const-style name replaced by the integer
-/// literal the test file's one `const` of that name holds. A name the rule in
-/// the module documentation does not settle is kept as it is.
+mod scoped_import;
+
+/// `arguments` with each plain name replaced by the integer literal of the
+/// `const` it names. A name the rules in the module documentation do not
+/// settle is kept as it is.
 pub(super) fn with_test_file_constants(
     test: &TestSummary,
     index: Option<&RustIndex>,
@@ -58,7 +65,7 @@ pub(super) fn with_test_file_constants(
 ) -> Vec<String> {
     if !arguments
         .iter()
-        .any(|argument| is_constant_name(argument.trim()))
+        .any(|argument| is_plain_name(argument.trim()))
     {
         return arguments;
     }
@@ -69,23 +76,35 @@ pub(super) fn with_test_file_constants(
         return arguments;
     }
     let reading = FileReading::of(&test.file, &entry.data().source);
-    let Some((items, scope)) = reading
-        .items
-        .as_ref()
-        .and_then(|items| Some((items, items.test_scope(test)?)))
-    else {
+    let Some(items) = reading.items.as_ref() else {
         return arguments;
     };
+    let function = items.test_function(test);
+    let scope = items.test_scope(test);
     arguments
         .into_iter()
         .map(|argument| {
             let name = argument.trim();
-            if !is_constant_name(name) {
+            if !is_plain_name(name) {
                 return argument;
             }
-            items.constant(&scope, name).unwrap_or(argument)
+            let imported = function.and_then(|function| items.imported_value(function, name));
+            let test_file = || {
+                scope
+                    .as_ref()
+                    .filter(|_| is_constant_name(name))
+                    .and_then(|scope| items.constant(scope, name))
+            };
+            imported.or_else(test_file).unwrap_or(argument)
         })
         .collect()
+}
+
+fn is_plain_name(text: &str) -> bool {
+    text.starts_with(|first: char| first.is_ascii_alphabetic() || first == '_')
+        && text
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
 }
 
 /// An identifier in const style: an upper-case letter first, then upper-case
@@ -137,6 +156,9 @@ struct FileItems {
     /// Each `mod` item list a test was read in, with whether it reads the
     /// file's items (see [`module_reads_file_items`]).
     modules: RefCell<HashMap<SyntaxNode, bool>>,
+    /// What [`scoped_import::value`] read, per test `fn` and name: it walks
+    /// the whole `fn`, and each asserted call asks.
+    imported: RefCell<HashMap<(SyntaxNode, String), Option<String>>>,
 }
 
 /// Test files kept per thread. One owner's tests sit in few files.
@@ -214,6 +236,7 @@ impl FileItems {
             declarations,
             imports,
             modules: RefCell::new(HashMap::new()),
+            imported: RefCell::new(HashMap::new()),
         })
     }
 
@@ -222,9 +245,16 @@ impl FileItems {
         self.line_starts.partition_point(|start| *start <= offset)
     }
 
-    /// The scope of the test `fn`, or `None` when the test is not one whose
-    /// own text leaves the file's names alone.
-    fn test_scope(&self, test: &TestSummary) -> Option<TestScope> {
+    fn imported_value(&self, function: &ast::Fn, name: &str) -> Option<String> {
+        self.imported
+            .borrow_mut()
+            .entry((function.syntax().clone(), name.to_string()))
+            .or_insert_with(|| scoped_import::value(function, name))
+            .clone()
+    }
+
+    /// The one authored `fn` of the file that is `test`.
+    fn test_function(&self, test: &TestSummary) -> Option<&ast::Fn> {
         let name = test.name.rsplit("::").next().unwrap_or(&test.name);
         let mut found = self.functions.get(name)?.iter().filter(|function| {
             let range = function.syntax().text_range();
@@ -232,9 +262,13 @@ impl FileItems {
                 && test.start_line <= self.line_of(usize::from(range.end()))
         });
         let function = found.next()?;
-        if found.next().is_some() {
-            return None;
-        }
+        found.next().is_none().then_some(function)
+    }
+
+    /// The scope of the test `fn`, or `None` when the test is not one whose
+    /// own text leaves the file's names alone.
+    fn test_scope(&self, test: &TestSummary) -> Option<TestScope> {
+        let function = self.test_function(test)?;
         // An item written inside a macro argument is tokens, not a node.
         let range = function.syntax().text_range();
         let written = self
@@ -282,33 +316,39 @@ impl FileItems {
     fn constant(&self, scope: &TestScope, name: &str) -> Option<String> {
         let only = self.declarations.get(name)?.as_ref()?;
         let item = ast::Const::cast(only.syntax().parent()?)?;
-        if item.attrs().next().is_some() {
-            return None;
-        }
         let holder = item.syntax().parent()?;
         let visible = holder == scope.home
             || (scope.reads_file_items && ast::SourceFile::can_cast(holder.kind()));
         if !visible || self.imports.iter().any(|import| has_word(import, name)) {
             return None;
         }
-        let (Some(ty), Some(ast::Expr::Literal(literal))) = (item.ty(), item.body()) else {
-            return None;
-        };
-        let ty = ty.syntax().text().to_string();
-        let ty = ty.trim();
-        let max = integer_max(ty)?;
-        let text = literal.syntax().text().to_string();
-        let digits = text.strip_suffix(ty).unwrap_or(&text);
-        let well_formed = digits.starts_with(|ch: char| ch.is_ascii_digit())
-            && !digits.ends_with('_')
-            && digits.chars().all(|ch| ch.is_ascii_digit() || ch == '_');
-        if !well_formed {
-            return None;
-        }
-        let digits: String = digits.chars().filter(|ch| *ch != '_').collect();
-        let value: u128 = digits.parse().ok()?;
-        (value <= max).then_some(digits)
+        literal_of(&item)
     }
+}
+
+/// The decimal literal of an unattributed `const NAME: <integer type> =
+/// <literal>;` that fits its type.
+fn literal_of(item: &ast::Const) -> Option<String> {
+    if item.attrs().next().is_some() {
+        return None;
+    }
+    let (Some(ty), Some(ast::Expr::Literal(literal))) = (item.ty(), item.body()) else {
+        return None;
+    };
+    let ty = ty.syntax().text().to_string();
+    let ty = ty.trim();
+    let max = integer_max(ty)?;
+    let text = literal.syntax().text().to_string();
+    let digits = text.strip_suffix(ty).unwrap_or(&text);
+    let well_formed = digits.starts_with(|ch: char| ch.is_ascii_digit())
+        && !digits.ends_with('_')
+        && digits.chars().all(|ch| ch.is_ascii_digit() || ch == '_');
+    if !well_formed {
+        return None;
+    }
+    let digits: String = digits.chars().filter(|ch| *ch != '_').collect();
+    let value: u128 = digits.parse().ok()?;
+    (value <= max).then_some(digits)
 }
 
 /// The scope a test `fn` is a direct item of.
