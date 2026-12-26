@@ -682,6 +682,62 @@ second edit in the owner receives no additional credit. Only the proven
 assertion loses its unresolved dynamic argument limitation.
 `crates/ripr/tests/typescript_argument_boundary.rs` checks both cases.
 
+A JavaScript test can also observe the boundary through a callback argument
+(#21728). The supported CommonJS module declares and exports one synchronous
+function. The relative `require` must load that file. A directory request,
+a bare module shadow on disk or at HEAD, or an ambiguous package
+manifest earns no credit. An import without an extension in a Git checkout
+requires a successful lookup of the exact name at HEAD. An empty
+`.git` directory without HEAD does not establish a checkout. The lookup
+still applies if a parent directory is a checkout.
+
+The nearest package manifest sets the file format. Each manifest up to the
+analysis root must be a readable JSON object with unique string `name`
+and `type` fields when present. The check
+also excludes reserved bindings, possible numeric escapes and hashbangs.
+Any of these can prevent startup, for example when a byte order mark
+precedes the hashbang. Each declared `scripts.test` on the test's path
+must select that file from its own package directory. With no script,
+or a plain `node --test`, Node's default file patterns apply. Discovery
+skips names beginning with a dot, including directory names. An explicit
+literal path can select such a file and must name the file itself.
+Node can treat a package-relative path beginning with a hyphen as an
+option in the test subprocess. RIPR withholds callback credit and the
+bare Node verification command. A directory argument or a quoted
+reference in another file cannot establish selection. A preload
+can replace the assertion before any tests run and also precludes credit.
+
+If the capture matches but test selection is uncertain, the preview
+reports `static_unknown` and withholds the repair packet. It directs the
+reader to check how the test command runs the existing assertion. Even
+then, the card and assertion reference identify that check. A neighboring
+check of another input cannot supply the verification target. The
+unconfirmed test earns no observer credit.
+
+The function's only statement changes the upper bound in
+`if (n >= low && n <= high)` from `<=` to `<`. At `high` the lower bound must
+allow the original branch to send `n` to a method on the first parameter.
+The new branch must call that same method on the same receiver with a
+different integer. Only a single line replacement and safe integer literals
+qualify. The preview checks this shape for up to 16 related tests, with
+each source file at most 64 KiB.
+
+After the three plain imports, the test file may contain up to 16 top-level
+`node:test` registrations. Each must be a synchronous arrow function with
+an empty body, a strict equality check on equal integers or the same
+capture pattern with an expectation matching the original result.
+
+In the matching registration a fresh `let` local receives the method's sole
+parameter by direct assignment. The call takes the method on an inline
+object and the exact upper bound.
+The next statement must be `assert.strictEqual(local, high)` from
+`node:assert`. An extra write, a deferred method, a different receiver,
+a mismatch in the checked value or a check before the call earns no
+callback credit. A matching check reads `exposed` with no repair packet.
+When equally strong tests check other inputs, the preview card, verification
+command and assertion reference point to the test at the changed bound.
+`crates/ripr/tests/typescript_argument_boundary.rs` checks these cases.
+
 Three one-hop input resolutions credit the idiom shapes that reach the same
 boundary without changing the guards (#4104 E):
 

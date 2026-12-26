@@ -1,9 +1,8 @@
-//! A changed comparison reached with a mutable argument (#18988).
+//! A changed comparison observed through an argument (#18988, #21728).
 //!
-//! A call can fill a fresh byte array before it is checked, or compare a
-//! scalar with a field of an object it returns. Read only straight-line,
-//! literal cases where the old result equals the entire expected value and
-//! the change either throws before the write or produces a different object.
+//! A call can fill a byte array, update a returned object or pass a
+//! value to a callback. Read only literal cases where the old result
+//! equals the expected value and the edit changes it or throws.
 //! The same per-test proof clears the dynamic matcher limitation for that
 //! assertion alone.
 
@@ -14,6 +13,18 @@ use oxc_ast::ast::{
 };
 use std::collections::BTreeMap;
 
+mod callback;
+
+// As for a returned comparison, reparse only small sets of related tests.
+const MAX_CALLBACK_CANDIDATES: usize = 16;
+
+#[derive(Default)]
+pub(super) struct Witnesses {
+    pub(super) rows: Vec<bool>,
+    pub(super) callback_observer: Option<usize>,
+    pub(super) unconfirmed_callback: Option<usize>,
+}
+
 /// Test indices are local to this finding. Unrelated predicates avoid
 /// reparsing the owner and test bodies.
 pub(super) fn witnesses(
@@ -23,28 +34,49 @@ pub(super) fn witnesses(
     candidates: &[TypeScriptRelatedCandidate<'_>],
     alias_map: Option<&TsAliasMap>,
     workspace_root: Option<&Path>,
-) -> Vec<bool> {
+    single_edit_sources: Option<&callback::Sources>,
+) -> Witnesses {
     let (Some(previous), Some(source), Some(offset)) = (
         previous,
         owner.source_text.as_deref(),
         line.checked_sub(owner.source_start_line()),
     ) else {
-        return Vec::new();
+        return Witnesses::default();
     };
     if !matches!(family, ProbeFamily::Predicate)
         || !matches!(owner.owner_kind, OwnerKind::Function)
         || owner.params.len() != 2
         || !text.trim_start().starts_with("if")
         || source.lines().nth(offset).map(str::trim) != Some(text.trim())
-        || ![("<", "<="), (">", ">=")].iter().any(|(old, new)| {
-            previous.contains(old) && previous.trim().replacen(old, new, 1) == text.trim()
-        })
     {
-        return Vec::new();
+        return Witnesses::default();
     }
-    candidates
+    let flipped = |old: &str, new: &str| {
+        previous.contains(old) && previous.trim().replacen(old, new, 1) == text.trim()
+    };
+    let capture = if flipped("<=", "<") {
+        let Some((sources, root)) = single_edit_sources.zip(workspace_root) else {
+            return Witnesses::default();
+        };
+        if candidates.len() > MAX_CALLBACK_CANDIDATES || !candidates.iter().any(|candidate| matches!(
+            candidate.test.assertions.as_slice(), [assertion] if assertion.matcher == "strictEqual"
+        )) {
+            return Witnesses::default();
+        }
+        let Some(effect) = callback::changed_capture(owner, line, previous, sources) else {
+            return Witnesses::default();
+        };
+        Some((effect, sources, root))
+    } else if flipped("<", "<=") || flipped(">", ">=") {
+        None
+    } else {
+        return Witnesses::default();
+    };
+    let mut unconfirmed_callback = None;
+    let rows: Vec<_> = candidates
         .iter()
-        .map(|candidate| {
+        .enumerate()
+        .map(|(index, candidate)| {
             let test = candidate.test;
             let [assertion] = test.assertions.as_slice() else {
                 return false;
@@ -54,17 +86,8 @@ pub(super) fn witnesses(
                 TypeScriptRelationKind::DirectOwnerCall | TypeScriptRelationKind::ImportedOwnerCall
             ) || assertion.oracle_kind != OracleKind::ExactValue
                 || assertion.oracle_strength != OracleStrength::Strong
-                || !matches!(assertion.matcher.as_str(), "toEqual" | "toStrictEqual")
                 || !test.mocks_in_file.is_empty()
                 || local_identifier_declared_in_test_body(&test.body_text, &owner.name)
-                || test
-                    .scope_bindings
-                    .iter()
-                    .any(|binding| binding.name == "Uint8Array")
-                || test
-                    .imports_in_file
-                    .iter()
-                    .any(|import| import.local == "Uint8Array")
                 || !test.imports_in_file.iter().any(|import| {
                     import.local == owner.name
                         && import.imported.as_deref() == Some(owner.name.as_str())
@@ -76,6 +99,31 @@ pub(super) fn witnesses(
                             workspace_root,
                         )
                 })
+            {
+                return false;
+            }
+            if let Some((effect, sources, root)) = &capture {
+                if assertion.matcher != "strictEqual" {
+                    return false;
+                }
+                return match effect.observed_by(test, assertion, owner, sources, root) {
+                    Some(callback::Observation::Selected) => true,
+                    Some(callback::Observation::RunnerUnconfirmed) => {
+                        unconfirmed_callback.get_or_insert(index);
+                        false
+                    }
+                    None => false,
+                };
+            }
+            if !matches!(assertion.matcher.as_str(), "toEqual" | "toStrictEqual")
+                || test
+                    .scope_bindings
+                    .iter()
+                    .any(|binding| binding.name == "Uint8Array")
+                || test
+                    .imports_in_file
+                    .iter()
+                    .any(|import| import.local == "Uint8Array")
             {
                 return false;
             }
@@ -94,7 +142,13 @@ pub(super) fn witnesses(
             .flatten()
                 == Some(true)
         })
-        .collect()
+        .collect();
+    let callback_observer = capture.and_then(|_| rows.iter().position(|&matched| matched));
+    Witnesses {
+        rows,
+        callback_observer,
+        unconfirmed_callback: unconfirmed_callback.filter(|_| callback_observer.is_none()),
+    }
 }
 
 fn identifier<'a>(expr: &'a Expression<'_>) -> Option<&'a str> {
@@ -155,17 +209,7 @@ fn assertion<'a>(statement: &'a Statement<'a>) -> Option<(&'a Expression<'a>, &'
         .then_some((actual.as_expression()?, expected.as_expression()?))
 }
 
-fn discriminates(
-    function: &Expression<'_>,
-    registration: &Expression<'_>,
-    name: &str,
-    source: &str,
-    offset: usize,
-    previous: &str,
-) -> Option<bool> {
-    let Expression::FunctionExpression(function) = function else {
-        return None;
-    };
+fn parameters<'a>(function: &'a Function<'_>) -> Option<(&'a str, &'a str)> {
     let [first, second] = function.params.items.as_slice() else {
         return None;
     };
@@ -184,8 +228,43 @@ fn discriminates(
     {
         return None;
     }
-    let object = first_name.name.as_str();
-    let scalar = second_name.name.as_str();
+    Some((first_name.name.as_str(), second_name.name.as_str()))
+}
+
+fn registration_body<'a>(registration: &'a Expression<'a>) -> Option<&'a [Statement<'a>]> {
+    let Expression::CallExpression(test) = registration else {
+        return None;
+    };
+    let [
+        Argument::StringLiteral(_),
+        Argument::ArrowFunctionExpression(callback),
+    ] = test.arguments.as_slice()
+    else {
+        return None;
+    };
+    if !matches!(identifier(&test.callee)?, "it" | "test")
+        || test.optional
+        || callback.r#async
+        || !callback.params.items.is_empty()
+        || callback.params.rest.is_some()
+    {
+        return None;
+    }
+    Some(callback.body.statements.as_slice())
+}
+
+fn discriminates(
+    function: &Expression<'_>,
+    registration: &Expression<'_>,
+    name: &str,
+    source: &str,
+    offset: usize,
+    previous: &str,
+) -> Option<bool> {
+    let Expression::FunctionExpression(function) = function else {
+        return None;
+    };
+    let (object, scalar) = parameters(function)?;
     let [
         Statement::IfStatement(branch),
         writes @ ..,
@@ -227,25 +306,7 @@ fn discriminates(
     if old.trim() != previous {
         return None;
     }
-    let Expression::CallExpression(test) = registration else {
-        return None;
-    };
-    let [
-        Argument::StringLiteral(_),
-        Argument::ArrowFunctionExpression(callback),
-    ] = test.arguments.as_slice()
-    else {
-        return None;
-    };
-    if !matches!(identifier(&test.callee)?, "it" | "test")
-        || test.optional
-        || callback.r#async
-        || !callback.params.items.is_empty()
-        || callback.params.rest.is_some()
-    {
-        return None;
-    }
-    let statements = callback.body.statements.as_slice();
+    let statements = registration_body(registration)?;
     match &branch.test {
         Expression::LogicalExpression(_) => {
             buffer_case(name, object, scalar, branch, writes, statements)
