@@ -1,0 +1,2 @@
+<!-- section: Changed -->
+- `ripr agent stub` now copies the other inputs of a boundary stub from an existing test for methods and associated functions of an inherent impl, not only for free functions: a `till.tax(7, 825)` call on a `Till` the test builds, or `Till::fee(4, 25)`. A call whose receiver type is not provably the owner's, such as a same-named method on another type, is not copied (#17454).
