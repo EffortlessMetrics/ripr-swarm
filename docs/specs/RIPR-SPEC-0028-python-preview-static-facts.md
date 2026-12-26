@@ -3869,20 +3869,30 @@ tests and the mutant fails one.
 
 ## Module-Level Owner Stand-In Amendment (#21626)
 
-A test module that imports the owner and then binds the same name again at
+A test module that imports the owner and then replaces the name for good at
 module level (`def fee(*args, **kwargs): return 30` after
-`from shop import fee`) hands every call of that name in its tests to the
+`from shop import fee`) hands every later call of that bare name to the
 substitute. An assertion that spells the call already reads `orthogonal`
 (#8247). The same holds when the assertion reads the call another way: a
 local bound from it (`result = fee(10)`), a `pytest.raises` block around it,
 or captured output after it. No assertion of such a test observes the
 imported owner, so the finding is `weakly_exposed`.
 
-The reading needs the rebound name to be the one the test imported the owner
-under and the test to call it by that bare name. A test that also calls the
-owner through an attribute (`core.fee(10)`) keeps its reading, since that
-call still reaches the owner. The same tests without the module-level
-rebinding keep `exposed`.
+A name is replaced for good only when all of this is shown: every binding
+of the name in the module is a top-level import, `def`, `class` or one-name
+assignment; the last of them is a `def`, `class` or assignment written
+after a `from ... import` of the name; that statement names the name only
+as what it binds; and no other top-level statement besides an import, `def`
+or `class` names it. So a redefinition before the import, a repeated
+import, a binding under `if` or `try`, a `global` declaration, and a
+replacement that uses the import (`fee = logged(fee)`, a saved copy called
+from the new `def`) all keep the existing reading.
+
+The test itself must call the owner only under replaced names. A test that
+imports the owner again in its body, calls it through an attribute
+(`core.fee(10)`), or calls it under another imported name that is not
+replaced keeps its reading. The same tests without the module-level
+replacement keep `exposed`.
 
 ## Missing branch input guidance (#10705)
 

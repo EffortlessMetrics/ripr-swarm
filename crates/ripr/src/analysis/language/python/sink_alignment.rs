@@ -2669,34 +2669,65 @@ fn assertion_calls_stand_in(unit: &AlignmentUnit<'_>, owner: &PythonOwner) -> bo
         || module_stand_in_takes_the_calls(test, owner)
 }
 
-/// Whether the test's module binds the name it imported the owner under a
-/// second time (a later `def fee`, `fee = ...`), and the test reaches the
-/// owner only through that name. Every such call runs the stand-in, also one
-/// whose result the assertion reads through a local, a `pytest.raises` block
-/// or captured output rather than in its own text (#21626). A call through
-/// another spelling (`core.fee(...)`) may still reach the owner, so it keeps
-/// the reading.
+/// Whether the test reaches the owner only through names its module replaced
+/// for good after importing them (`module_constants::module_stand_in_names`:
+/// a later top-level `def fee`, `class fee` or `fee = ...` that does not use
+/// the import). Every such call runs the stand-in, also one whose result the
+/// assertion reads through a local, a `pytest.raises` block or captured
+/// output rather than in its own text (#21626). The test keeps its reading
+/// when it imports the owner again itself, calls it through an attribute
+/// (`core.fee(...)`), or calls it under a name that is not replaced.
 fn module_stand_in_takes_the_calls(test: &PythonTest, owner: &PythonOwner) -> bool {
+    let stand_ins = &test.constant_rebinding.module_stand_ins;
+    if stand_ins.is_empty() {
+        return false;
+    }
     let is_ident = |ch: char| ch.is_alphanumeric() || ch == '_';
-    let called = |name: &str, qualified: bool| {
-        let needle = format!("{name}(");
-        test.body_text.match_indices(&needle).any(|(idx, _)| {
-            let before = test.body_text[..idx].chars().next_back();
-            if qualified {
-                before == Some('.')
-            } else {
-                before.is_none_or(|ch| !is_ident(ch) && ch != '.')
-            }
+    // Comments spell no call. A `#` inside a string cuts a line short, which
+    // can only hide a call and keep the reading.
+    let code: String = test
+        .body_text
+        .lines()
+        .map(|line| line.split('#').next().unwrap_or(""))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let called = |name: &str| {
+        code.match_indices(name).any(|(idx, _)| {
+            let before = code[..idx].chars().next_back();
+            before.is_none_or(|ch| !is_ident(ch) && ch != '.')
+                && code[idx + name.len()..].trim_start().starts_with('(')
         })
     };
-    let mut aliases = test.imports.iter().filter_map(|import| {
-        (import.imported == owner.name
-            && import_source_module_matches_owner(import, owner, &test.file))
-        .then_some(import.alias.as_str())
+    // `.fee(`, `.fee (`: another way to the owner. Read on the whole text, so
+    // a comment or string only keeps the reading.
+    let attribute_call = test
+        .body_text
+        .match_indices(owner.name.as_str())
+        .any(|(idx, _)| {
+            test.body_text[..idx].trim_end().ends_with('.')
+                && test.body_text[idx + owner.name.len()..]
+                    .trim_start()
+                    .starts_with('(')
+        });
+    let imports_again = test.body_text.lines().any(|line| {
+        let line = line.trim_start();
+        line.starts_with("from ") || line.starts_with("import ")
     });
-    !called(&owner.name, true)
-        && aliases
-            .any(|alias| test.constant_rebinding.module_rebinds(alias) && called(alias, false))
+    if attribute_call || imports_again {
+        return false;
+    }
+    let mut called_aliases = test
+        .imports
+        .iter()
+        .filter(|import| {
+            import.imported == owner.name
+                && import_source_module_matches_owner(import, owner, &test.file)
+        })
+        .map(|import| import.alias.as_str())
+        .filter(|alias| called(alias))
+        .peekable();
+    called_aliases.peek().is_some()
+        && called_aliases.all(|alias| stand_ins.iter().any(|name| name == alias))
 }
 
 /// Whether `name` is bound in the test function's own scope by a substitute

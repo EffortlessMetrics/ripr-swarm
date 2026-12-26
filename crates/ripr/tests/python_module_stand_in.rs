@@ -186,6 +186,42 @@ fn tests_that_reach_the_imported_owner_keep_credit() -> Result<(), String> {
     if class != "exposed" {
         return Err(format!("`real` is the imported owner: {class}"));
     }
+    // Each of these binds the name twice without handing the calls to a
+    // substitute: the import comes last, the import is repeated, the second
+    // binding uses the import, may not run, or is only declared, the test
+    // imports the owner again, or a comment spells the call.
+    let two = "\n\n\n";
+    let bound_real = "def test_f():\n    result = real(10)\n    assert result == 30\n";
+    for module in [
+        format!("def f(*args):\n    return 30{two}from size import f{two}{BOUND}"),
+        format!("from size import f\nfrom size import f{two}{BOUND}"),
+        format!(
+            "from size import f\n\n_f = f{two}def f(amount):\n    return _f(amount){two}{BOUND}"
+        ),
+        format!("from size import f\n\nf = staticmethod(f){two}{BOUND}"),
+        format!("from size import f\n\nf = f{two}{BOUND}"),
+        format!(
+            "import os\nfrom size import f\n\nif os.environ.get('FAKE'):\n    f = lambda amount: 30{two}{BOUND}"
+        ),
+        format!("from size import f{two}def unused():\n    global f{two}{BOUND}"),
+        format!(
+            "from size import f{two}def f(*args):\n    return 30{two}def test_f():\n    from size import f\n    result = f(10)\n    assert result == 30\n"
+        ),
+        format!(
+            "from size import f\nfrom size import f as real{two}def f(*args):\n    return 30{two}def test_f():\n    f(1)\n    result = real(10)\n    assert result == 30\n"
+        ),
+        format!(
+            "from size import f\nfrom size import f as real{two}def f(*args):\n    return 30{two}def test_f():\n    # f(10) is replaced\n    result = real(10)\n    assert result == 30\n"
+        ),
+        format!("from size import f as real{two}{bound_real}"),
+    ] {
+        let class = class_of(FEE, "amount * 3", &module)?;
+        if class != "exposed" {
+            return Err(format!(
+                "the test reaches the owner: {class} for {module:?}"
+            ));
+        }
+    }
     // A call through the module still reaches the owner.
     let module = "import size\nfrom size import f\n\n\ndef f(*args):\n    return 30\n\n\ndef test_f():\n    result = size.f(10)\n    assert result == 30\n";
     let class = class_of(FEE, "amount * 3", module)?;

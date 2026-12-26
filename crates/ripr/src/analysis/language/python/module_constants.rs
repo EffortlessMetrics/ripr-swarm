@@ -768,6 +768,10 @@ pub(super) struct PythonTestRebinding {
     /// Shared by every test of the module: a per-test copy made a file with N
     /// tests hold N copies of N names (quadratic memory and sort time).
     pub(super) module_names: Arc<Vec<String>>,
+    /// Imported names the module then replaces for good: see
+    /// [`module_stand_in_names`] (#21626).
+    #[serde(default)]
+    pub(super) module_stand_ins: Arc<Vec<String>>,
     /// Every name the test's module binds at least once (imports, `def`,
     /// `class`, assignments, loop and `with` targets), so a builtin it replaces
     /// is visible even when bound a single time.
@@ -940,6 +944,7 @@ pub(super) fn python_test_rebinding(
         opaque: locals.is_none() || contains_nested_scope(body) || body_text.contains(":="),
         names: locals.unwrap_or_default(),
         module_names: Arc::default(),
+        module_stand_ins: Arc::default(),
         module_bound: Arc::default(),
         noncallable_literals: Arc::default(),
         module_opaque: false,
@@ -993,6 +998,129 @@ fn final_literal_names(statements: &[Stmt], globals: &[String], source: &str) ->
     literals.into_iter().collect()
 }
 
+/// How often `name` stands in `text` as a whole identifier.
+fn identifier_mentions(text: &str, name: &str) -> usize {
+    let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_' || byte >= 0x80;
+    text.match_indices(name)
+        .filter(|(start, _)| {
+            let end = start + name.len();
+            !text[..*start]
+                .as_bytes()
+                .last()
+                .is_some_and(|byte| is_ident(*byte))
+                && !text.as_bytes().get(end).is_some_and(|byte| is_ident(*byte))
+        })
+        .count()
+}
+
+/// Names a test module imports with `from ... import` and then replaces for
+/// good, so that every later call of the bare name runs the replacement and
+/// not the import (#21626). All of this must be shown:
+///
+/// - every binding of the name is a top-level statement: an import, a `def`,
+///   a `class` or a one-name assignment. A binding under `if` / `try` / a
+///   loop may not run, and `global` or a walrus may bind it elsewhere;
+/// - the last of them is a `def`, a `class` or an assignment, written after
+///   a `from ... import` of the name;
+/// - that statement names the name once, as what it binds. A body or value
+///   that uses the name may wrap the import (`fee = logged(fee)`);
+/// - no other top-level statement but an import, `def` or `class` names it,
+///   so no saved copy (`_fee = fee`) can carry the import into the stand-in.
+fn module_stand_in_names(
+    source: &str,
+    statements: &[Stmt],
+    counts: &std::collections::HashMap<&str, usize>,
+    globals: &[String],
+) -> Vec<String> {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Binding {
+        FromImport,
+        OtherImport,
+        Replacement,
+    }
+    let text_of = |stmt: &Stmt| {
+        let range = stmt.range();
+        source
+            .get(usize::from(range.start())..usize::from(range.end()))
+            .unwrap_or("")
+    };
+    // Per name: its top-level bindings in order, with the statement's index.
+    let mut bindings: std::collections::BTreeMap<&str, Vec<(Binding, usize)>> =
+        std::collections::BTreeMap::new();
+    for (index, stmt) in statements.iter().enumerate() {
+        match stmt {
+            Stmt::ImportFrom(import) => {
+                for alias in &import.names {
+                    let name = alias.asname.as_ref().unwrap_or(&alias.name).as_str();
+                    bindings
+                        .entry(name)
+                        .or_default()
+                        .push((Binding::FromImport, index));
+                }
+            }
+            Stmt::Import(import) => {
+                for alias in &import.names {
+                    let name = alias.asname.as_ref().map_or_else(
+                        || alias.name.as_str().split('.').next().unwrap_or(""),
+                        |name| name.as_str(),
+                    );
+                    bindings
+                        .entry(name)
+                        .or_default()
+                        .push((Binding::OtherImport, index));
+                }
+            }
+            Stmt::FunctionDef(function) => bindings
+                .entry(function.name.as_str())
+                .or_default()
+                .push((Binding::Replacement, index)),
+            Stmt::ClassDef(class) => bindings
+                .entry(class.name.as_str())
+                .or_default()
+                .push((Binding::Replacement, index)),
+            Stmt::Assign(assign) => {
+                if let [Expr::Name(target)] = assign.targets.as_slice() {
+                    bindings
+                        .entry(target.id.as_str())
+                        .or_default()
+                        .push((Binding::Replacement, index));
+                }
+            }
+            _ => {}
+        }
+    }
+    let walrus = walrus_target_names(source);
+    bindings
+        .into_iter()
+        .filter(|(name, found)| {
+            let Some(&(Binding::Replacement, last)) = found.last() else {
+                return false;
+            };
+            found.len() > 1
+                && found[..found.len() - 1]
+                    .iter()
+                    .any(|(binding, _)| *binding == Binding::FromImport)
+                && counts.get(name) == Some(&found.len())
+                && !globals.iter().any(|global| global == name)
+                && !walrus.contains(name)
+                && statements.iter().enumerate().all(|(index, stmt)| {
+                    if index == last {
+                        return identifier_mentions(text_of(stmt), name) == 1;
+                    }
+                    matches!(
+                        stmt,
+                        Stmt::Import(_)
+                            | Stmt::ImportFrom(_)
+                            | Stmt::FunctionDef(_)
+                            | Stmt::AsyncFunctionDef(_)
+                            | Stmt::ClassDef(_)
+                    ) || identifier_mentions(text_of(stmt), name) == 0
+                })
+        })
+        .map(|(name, _)| name.to_string())
+        .collect()
+}
+
 /// Add one test module's facts to each of its tests: names the module binds
 /// more than once or any of its functions declares `global`, attributes it
 /// assigns, and constructs that bind names the walk cannot enumerate.
@@ -1032,6 +1160,11 @@ pub(super) fn with_module_rebinding(
     module_names.sort();
     module_names.dedup();
     let module_names = Arc::new(module_names);
+    let module_stand_ins = Arc::new(if module.opaque || dynamic {
+        Vec::new()
+    } else {
+        module_stand_in_names(source, statements, &counts, &globals)
+    });
     // `collect_scope_bindings` does not record `:=` targets, and a module
     // statement such as `if TypeError := Exception: pass` binds a module
     // name. Every walrus target in the source is counted as bound: a
@@ -1070,6 +1203,7 @@ pub(super) fn with_module_rebinding(
         rebinding.names.sort();
         rebinding.names.dedup();
         rebinding.module_names = Arc::clone(&module_names);
+        rebinding.module_stand_ins = Arc::clone(&module_stand_ins);
         rebinding.module_opaque = module.opaque || dynamic;
         rebinding.unenumerable_bindings = module.opaque;
         rebinding.rewritten_names = Arc::clone(&rewritten_names);
