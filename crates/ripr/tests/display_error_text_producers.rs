@@ -663,14 +663,28 @@ fn an_optional_serde_derive_keeps_the_credit() -> Result<(), String> {
     if open.contains(&ExposureClass::Exposed) {
         return Err(format!("unknown derive: {open:?}"));
     }
-    // On a function, `error` is an attribute macro that may rewrite it.
-    let rewritten = ERROR.replace(
-        "    fn fmt",
-        "    #[cfg_attr(feature = \"x\", error)]\n    fn fmt",
+    // Without its derive, `error` is an attribute macro that may rewrite the
+    // function or add a `to_string` to the type.
+    for (from, to) in [
+        (
+            "    fn fmt",
+            "    #[cfg_attr(feature = \"x\", error)]\n    fn fmt",
+        ),
+        ("pub enum", "#[error]\npub enum"),
+    ] {
+        let rewritten = ERROR.replace(from, to);
+        let open = classes(&ROW, &[("src/error.rs", &rewritten), ("diff.patch", &diff)])?;
+        if open.contains(&ExposureClass::Exposed) {
+            return Err(format!("attribute macro on {to}: {open:?}"));
+        }
+    }
+    // An attribute on a variant or a field is always a helper.
+    let wrapped = format!(
+        "{ERROR}#[derive(Debug, thiserror::Error)]\npub enum Outer {{\n    #[error(\"outer\")]\n    Inner(#[from] std::io::Error),\n}}\n"
     );
-    let open = classes(&ROW, &[("src/error.rs", &rewritten), ("diff.patch", &diff)])?;
-    if open.contains(&ExposureClass::Exposed) {
-        return Err(format!("attribute macro: {open:?}"));
+    let kept = classes(&ROW, &[("src/error.rs", &wrapped)])?;
+    if kept.iter().any(|class| *class != ExposureClass::Exposed) {
+        return Err(format!("helper on a field: {kept:?}"));
     }
     Ok(())
 }
@@ -679,7 +693,7 @@ fn an_optional_serde_derive_keeps_the_credit() -> Result<(), String> {
 fn an_associated_type_is_no_other_name_of_the_error() -> Result<(), String> {
     let row = Row {
         name: "associated type",
-        other: "pub struct Id(pub u8);\nimpl Id { pub fn to_string(&self) -> String { \"id\".into() } }\nimpl TryFrom<i8> for Id {\n    type Error = std::num::TryFromIntError;\n    fn try_from(n: i8) -> Result<Id, Self::Error> { u8::try_from(n).map(Id) }\n}\npub trait Source { type DemoError; }\nimpl Source for Id { type DemoError = u8; }\n",
+        other: "pub struct Id(pub u8);\nimpl Id { pub fn to_string(&self) -> String { \"id\".into() } }\nimpl TryFrom<i8> for Id {\n    type Error = std::num::TryFromIntError;\n    fn try_from(n: i8) -> Result<Id, Self::Error> { u8::try_from(n).map(Id) }\n}\npub trait Source { type DemoError; }\nimpl Source for Id { type DemoError = [u8; { pub struct A; impl Source for A { type DemoError = u8; } 0 }]; }\n",
         ..ROW
     };
     require(&[row], true)

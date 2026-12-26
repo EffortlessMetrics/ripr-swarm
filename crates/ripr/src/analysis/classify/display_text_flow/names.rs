@@ -848,37 +848,54 @@ fn spelled(attr: &ast::Attr) -> String {
 /// Whether the attribute leaves its item as written. A plain `cfg` is inert
 /// here: the caller decides whether it holds.
 pub(super) fn is_inert(attr: &ast::Attr) -> bool {
-    // Derive helpers are for a type; on a function the name is an attribute macro's.
-    let on_type = attr
-        .syntax()
-        .ancestors()
-        .any(|node| ast::Adt::can_cast(node.kind()));
+    let holder = attr.syntax().parent();
+    // No attribute macro may sit on a variant or a field.
+    if holder.as_ref().is_some_and(|node| {
+        ast::Variant::can_cast(node.kind())
+            || ast::RecordField::can_cast(node.kind())
+            || ast::TupleField::can_cast(node.kind())
+    }) {
+        return true;
+    }
+    // On a type, a helper belongs to its derive; elsewhere the name is an
+    // attribute macro's.
+    let derives: String = holder
+        .filter(|node| ast::Adt::can_cast(node.kind()))
+        .map(|node| {
+            attributes(&node)
+                .map(|attr| spelled(&attr))
+                .filter(|text| text.contains("derive("))
+                .collect()
+        })
+        .unwrap_or_default();
     let text = attr.syntax().text().to_string();
     super::super::attributes_inert(&text)
         || cfg_attr_cannot_gate_item(&text)
         || attr.meta().is_some_and(|meta| match meta {
-            ast::Meta::CfgAttrMeta(gated) => gated.metas().all(|meta| adds_inert(&meta, on_type)),
-            meta => on_type && is_derive_helper(&meta),
+            ast::Meta::CfgAttrMeta(gated) => gated.metas().all(|meta| adds_inert(&meta, &derives)),
+            meta => is_derive_helper(&meta, &derives),
         })
 }
 
 /// Whether `meta`, added by a `cfg_attr`, leaves the item as written. A derive
 /// only adds items beside it, so any derive does; what those items are is not
 /// read.
-fn adds_inert(meta: &ast::Meta, on_type: bool) -> bool {
+fn adds_inert(meta: &ast::Meta, derives: &str) -> bool {
     match meta {
-        ast::Meta::CfgAttrMeta(gated) => gated.metas().all(|meta| adds_inert(&meta, on_type)),
+        ast::Meta::CfgAttrMeta(gated) => gated.metas().all(|meta| adds_inert(&meta, derives)),
         meta => {
             names_attribute(meta, &["derive"])
-                || (on_type && is_derive_helper(meta))
+                || is_derive_helper(meta, derives)
                 || cfg_attr_cannot_gate_item(&format!("#[cfg_attr(test, {})]", meta.syntax()))
         }
     }
 }
 
-/// Helpers of the serde and thiserror derives.
-fn is_derive_helper(meta: &ast::Meta) -> bool {
-    names_attribute(meta, &["serde", "error"])
+/// Helpers of the serde and thiserror derives, on a type with that derive.
+fn is_derive_helper(meta: &ast::Meta, derives: &str) -> bool {
+    (names_attribute(meta, &["serde"])
+        && (derives.contains("Serialize") || derives.contains("Deserialize")))
+        || (names_attribute(meta, &["error"]) && derives.contains("Error"))
 }
 
 fn names_attribute(meta: &ast::Meta, names: &[&str]) -> bool {

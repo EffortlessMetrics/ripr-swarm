@@ -743,7 +743,7 @@ fn without_associated_types(source: &str, name: &str) -> String {
     let Some(file) = parse_clean_source_file(source) else {
         return rest;
     };
-    let associated: Vec<_> = file
+    let mut associated: Vec<_> = file
         .tree()
         .syntax()
         .descendants()
@@ -755,6 +755,15 @@ fn without_associated_types(source: &str, name: &str) -> String {
         })
         .map(|item| std::ops::Range::<usize>::from(item.syntax().text_range()))
         .collect();
+    // One may hold another, in a block of its type.
+    let mut end = 0;
+    associated.retain(|range: &std::ops::Range<usize>| {
+        let outermost = range.start >= end;
+        if outermost {
+            end = range.end;
+        }
+        outermost
+    });
     for range in associated.into_iter().rev() {
         rest.replace_range(range, "");
     }
