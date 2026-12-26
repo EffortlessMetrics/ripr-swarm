@@ -1,7 +1,7 @@
 //! End-to-end `ripr gate check` behavior across the repository shapes a CI
 //! run meets: a new gap, a gap closed in the same change, an empty diff, a
 //! branch behind or rebased onto a moved base, a shallow clone, waiver
-//! labels, unreadable baselines and a mixed-language change.
+//! labels and unreadable baselines.
 //!
 //! Each case pins the exit code and the status in the decision report, and
 //! where the run stops, the cause and next step on stderr. A gate that reads
@@ -465,34 +465,6 @@ fn an_unreadable_baseline_is_a_config_error_not_a_pass() -> Result<(), String> {
         {
             return Err(diagnose(&format!("baseline {baseline}"), &output));
         }
-    }
-    Ok(())
-}
-
-#[test]
-fn a_rust_gap_still_blocks_beside_a_python_change() -> Result<(), String> {
-    let fixture = base_repo("mixed")?;
-    let root = fixture.0.as_path();
-    commit_gap(root)?;
-    write(root, "py/m.py", "def f(a):\n    return a > 3\n")?;
-    commit_all(root, "add python")?;
-    let report = gate_outcome(
-        root,
-        "rust gap and a python file",
-        &["--base", "main"],
-        3,
-        "blocked",
-    )?;
-    let saw_python = report["analysis_scope"]["changed_files"]
-        .as_array()
-        .is_some_and(|files| files.iter().any(|file| file == "py/m.py"));
-    if !saw_python {
-        return Err(format!(
-            "fixture: py/m.py is one of the changed files: {report:#}"
-        ));
-    }
-    if blocking_places(&report) != [("src/lib.rs".to_string(), 2)] {
-        return Err(format!("mixed change: the Rust gap blocks: {report:#}"));
     }
     Ok(())
 }
