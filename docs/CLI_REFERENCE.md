@@ -4354,7 +4354,7 @@ Options:
 Outputs:
   target/ripr/pr/repo-exposure.json  — PR evidence JSON packet
   target/ripr/pr/repo-exposure.md   — PR evidence Markdown panel
-  target/ripr/pr/pr.diff          — analyzed PR diff
+  target/ripr/pr/pr.diff          — repository-wide PR diff
 
 This packet is diff-scoped and advisory. It does not post review
 comments, edit source, or change gate semantics.
