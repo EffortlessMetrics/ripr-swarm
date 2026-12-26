@@ -4529,6 +4529,101 @@ mod line_break_names {
         Ok(())
     }
 
+    /// Attempt ids and file times differ from run to run; the rest may not.
+    fn without_run_values(text: &str) -> String {
+        let text: Vec<&str> = text
+            .split('\n')
+            .filter(|line| !line.contains("_unix_ms\""))
+            .collect();
+        let text = text.join("\n");
+        let mut parts = text.split("repair-attempt-");
+        let mut kept = parts.next().unwrap_or_default().to_string();
+        for part in parts {
+            kept.push_str("repair-attempt-X");
+            kept.push_str(part.trim_start_matches(|c: char| c.is_ascii_hexdigit()));
+        }
+        kept
+    }
+
+    /// Runs `commands` from a clean `target/`, without and then with
+    /// untracked files of `names` that no finding reads, and requires the same
+    /// stdout both times. Returns the clean stdout.
+    fn same_with_unrelated_files(
+        label: &str,
+        names: &[&str],
+        commands: &[&[&str]],
+    ) -> Result<Vec<String>, String> {
+        let scratch = Scratch::new(label)?;
+        let root = scratch.path.join("repo");
+        fs::create_dir(&root).map_err(|e| format!("mkdir failed: {e}"))?;
+        external_target_repo(&root, "extra.rs", "cap.rs")?;
+        let seam_id = first_seam(&root)?;
+        let pass = || -> Result<Vec<String>, String> {
+            let _ = fs::remove_dir_all(root.join("target"));
+            commands
+                .iter()
+                .map(|command| {
+                    let args: Vec<&str> = command
+                        .iter()
+                        .map(|arg| if *arg == "SEAM" { &seam_id } else { *arg })
+                        .collect();
+                    run(&root, &args).map(|ran| without_run_values(&ran.stdout))
+                })
+                .collect()
+        };
+        let clean = pass()?;
+        for name in names {
+            fs::write(root.join(name), "x\n").map_err(|e| format!("write {name:?} failed: {e}"))?;
+        }
+        for ((command, before), after) in commands.iter().zip(&clean).zip(pass()?) {
+            if *before != after {
+                return Err(format!(
+                    "{command:?} changed with unrelated files\n{before}\n---\n{after}"
+                ));
+            }
+        }
+        Ok(clean)
+    }
+
+    #[test]
+    fn path_line_breaks_leave_json_documents_unchanged() -> Result<(), String> {
+        let documents = same_with_unrelated_files(
+            "linebreak-json",
+            &["\n  \"", "{\n  \""],
+            &[
+                &["agent", "card", "--seam-id", "SEAM", "--json"],
+                &["agent", "start", "--seam-id", "SEAM", "--json"],
+                &["agent", "card", "--seam-id", "nope", "--json"],
+                &[
+                    "agent",
+                    "repair",
+                    "--phase",
+                    "before",
+                    "--seam-id",
+                    "SEAM",
+                    "--json",
+                ],
+                &["status", "--json"],
+                &["repair", "SEAM", "--json"],
+            ],
+        )?;
+        for document in documents {
+            serde_json::from_str::<serde_json::Value>(&document)
+                .map_err(|error| format!("not JSON: {error}\n{document}"))?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn path_line_breaks_leave_ripr_rows_unchanged() -> Result<(), String> {
+        same_with_unrelated_files(
+            "linebreak-rows",
+            &["\n#", "\n## ", "\n-", "\n  N"],
+            &[&["repair", "SEAM"], &["status"], &["agent", "status"]],
+        )?;
+        Ok(())
+    }
+
     #[test]
     fn path_line_breaks_stay_inside_one_row() -> Result<(), String> {
         let scratch = Scratch::new("linebreak")?;

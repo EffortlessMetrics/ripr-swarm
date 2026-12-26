@@ -269,6 +269,7 @@ pub(in crate::cli) fn drive_before_phase(
     // The advanced spelling keeps its failure semantics for the held-target
     // refusal; only the task-first façade maps it to a decision (#9033).
     let root = options.root.clone();
+    let json = options.json;
     let (attempt_id, stdout_document) =
         drive_before_phase_inner(options).map_err(|error| match error {
             BeforePhaseError::Refused(message) => CommandError::Failure(message),
@@ -276,10 +277,13 @@ pub(in crate::cli) fn drive_before_phase(
         })?;
     // The advanced spelling prints its success document immediately; only
     // the façade holds stdout across its follow-on card render (#7032).
-    print!(
-        "{}",
+    // The `--json` document is printed as serialized; only the summary is prose.
+    let stdout_document = if json {
+        stdout_document
+    } else {
         crate::app::printed_names::keep_listed_names_on_one_line(&root, stdout_document)
-    );
+    };
+    print!("{stdout_document}");
     Ok(attempt_id)
 }
 
