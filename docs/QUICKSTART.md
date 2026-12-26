@@ -122,9 +122,23 @@ Python (the PyPI name is `ripr-rs`; `pip install ripr` installs an unrelated
 project):
 
 ```bash
-uv tool install ripr-rs     # or: pipx install ripr-rs
-ripr --version
+uv tool install ripr-rs
+"$(uv tool dir --bin)/ripr" --version
 ```
+
+Or with pipx:
+
+```bash
+pipx install ripr-rs
+"$(pipx environment --value PIPX_BIN_DIR)/ripr" --version
+```
+
+Both put the executable into a directory of their own, which may not be on your
+PATH, so a bare `ripr` can be missing or can be another program. Either keep
+the full path above for every command below (including the follow-up commands
+`ripr check` prints, which start with a bare `ripr`), or run
+`uv tool update-shell` (for pipx, `pipx ensurepath`) once and open a new shell;
+it does not change the current one.
 
 JavaScript or TypeScript, as a project dev dependency:
 
