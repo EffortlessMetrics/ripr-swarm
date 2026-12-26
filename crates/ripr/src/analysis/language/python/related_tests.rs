@@ -5063,7 +5063,11 @@ fn client_app_source(
     {
         let app = client.application.spelled_name();
         // Another workspace file can assign onto this test's module.
-        if bindings.assigns_attribute(&client.name) || bindings.assigns_attribute(app) {
+        // A file that imports it holds the very client object the test uses.
+        if bindings.assigns_attribute(&client.name)
+            || bindings.assigns_attribute(app)
+            || bindings.imported_by_another_file()
+        {
             return None;
         }
         return Some((

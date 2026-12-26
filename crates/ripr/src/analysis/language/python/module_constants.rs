@@ -904,6 +904,14 @@ impl PythonTestRebinding {
                 .any(|written| written == name)
     }
 
+    /// Whether another workspace file imports this test's module, and so can
+    /// reach its module-level objects (#20397 review).
+    pub(super) fn imported_by_another_file(&self) -> bool {
+        self.foreign_attributes
+            .iter()
+            .any(|attribute| attribute == IMPORTED_BY_ANOTHER_FILE)
+    }
+
     /// Whether the test file may assign attribute `name` on another module,
     /// or another workspace file assigns it on this test's module (#11424).
     pub(super) fn assigns_attribute(&self, name: &str) -> bool {
@@ -1129,6 +1137,9 @@ pub(super) fn apply_foreign_module_attribute_writes(
     }
 }
 
+/// Stands in a foreign attribute list for "another file imports this module".
+pub(super) const IMPORTED_BY_ANOTHER_FILE: &str = "<imported>";
+
 /// Writes of `<module>.<attr>` in `statements`: attribute assignment,
 /// `setattr(<mod>, "NAME", ...)`, and `monkeypatch.setattr` (#11424).
 pub(super) fn module_attribute_writes(
@@ -1142,6 +1153,31 @@ pub(super) fn module_attribute_writes(
             collect_setattr_write(call, imports, &mut writes);
         }
     });
+    // #20397 review: a file that imports a module can reach every object in
+    // it (`from test_main import client` then `client.__init__(fake)`), which
+    // no attribute write shows. Record the import under a marker no
+    // identifier can equal; only readers that ask for it see it.
+    for import in imports {
+        let path = imported_module_path(import);
+        let mut modules = vec![path.clone(), import.source_module.clone()];
+        modules.extend(
+            [path.as_str(), import.source_module.as_str()]
+                .iter()
+                .filter_map(|module| module.rsplit('.').next())
+                .map(str::to_string),
+        );
+        modules.sort();
+        modules.dedup();
+        for module in modules {
+            let module = module.trim_start_matches('.').to_string();
+            if !module.is_empty() {
+                writes.push(PythonModuleAttributeWrite {
+                    module,
+                    attribute: IMPORTED_BY_ANOTHER_FILE.to_string(),
+                });
+            }
+        }
+    }
     writes.sort_by(|left, right| {
         left.module
             .cmp(&right.module)

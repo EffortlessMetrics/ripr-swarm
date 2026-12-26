@@ -1058,8 +1058,10 @@ pub(super) struct ModuleRouteClient {
 /// shadow, argument or alias refuses it. Every other spelling of the
 /// application must be a client construction's argument or a
 /// `dependency_overrides` access, which cannot replace a route handler.
-/// Writers this does not see (`setattr`, `patch`, a star import) make the
-/// test's bindings opaque, which the reader in `related_tests.rs` refuses.
+/// Writers this does not see (`setattr`, `patch`, a star import) make
+/// `module_rebound_names` answer `*`, which refuses every client here. Another
+/// workspace file that imports the test module is refused by the reader in
+/// `related_tests.rs`.
 pub(super) fn module_route_clients(source: &str, statements: &[Stmt]) -> Vec<ModuleRouteClient> {
     if !source.contains("TestClient") && !source.contains("AsyncClient") {
         return Vec::new();
@@ -1128,7 +1130,14 @@ pub(super) fn module_route_clients(source: &str, statements: &[Stmt]) -> Vec<Mod
                 else {
                     continue;
                 };
-                accounted.push(span);
+                // Only the bound name is taken out of the spelling scan: every
+                // other expression of the statement is read like the rest of
+                // the file (#20397 review, a second construction's arguments).
+                let target_range = target.range();
+                accounted.push((
+                    usize::from(target_range.start()),
+                    usize::from(target_range.end()),
+                ));
                 classes.push(class.id.to_string());
                 found.push(ModuleRouteClient {
                     name: target.id.to_string(),
@@ -1140,6 +1149,46 @@ pub(super) fn module_route_clients(source: &str, statements: &[Stmt]) -> Vec<Mod
     }
     if found.is_empty() {
         return found;
+    }
+    // The text scan below blanks strings, and with them the replacement
+    // fields of an f-string, which are code (#20397 review). A field that
+    // names a client, its class or its application can hand it anywhere.
+    let mut in_fields: Vec<String> = Vec::new();
+    super::module_constants::visit_exprs_in_statements(statements, &mut |expr| {
+        if let Expr::JoinedStr(joined) = expr {
+            for value in &joined.values {
+                super::module_constants::walk_expr(value, &mut |inner| {
+                    if let Expr::Name(name) = inner {
+                        in_fields.push(name.id.to_string());
+                    }
+                });
+            }
+        }
+    });
+    // A second import of the application's symbol under another name is an
+    // alias the spelling scan cannot follow.
+    let aliased = |name: &str| {
+        imported
+            .iter()
+            .find(|&&(bound, _, _)| bound == name)
+            .is_some_and(|&(_, module, symbol)| {
+                imported.iter().any(|&(other, other_module, other_symbol)| {
+                    other != name && other_module == module && other_symbol == symbol
+                })
+            })
+    };
+    found.retain(|client| {
+        let application = client.application.spelled_name();
+        !aliased(application)
+            && !in_fields
+                .iter()
+                .any(|name| name == &client.name || name == application)
+    });
+    if classes
+        .iter()
+        .any(|class| in_fields.iter().any(|name| name == class))
+    {
+        return Vec::new();
     }
     let rest: String = source
         .char_indices()
@@ -1245,7 +1294,15 @@ fn only_hands_over(text: &str, name: &str) -> bool {
         }
         let after = after.strip_prefix("()").map_or(after, str::trim_start);
         (after.starts_with(',') || after.starts_with(')'))
-            && HANDED_TO.iter().any(|head| before.ends_with(head))
+            && HANDED_TO.iter().any(|head| {
+                // `patch_TestClient(app)` is not a construction.
+                before.strip_suffix(head).is_some_and(|lead| {
+                    !lead
+                        .chars()
+                        .next_back()
+                        .is_some_and(|ch| is_python_identifier_char(ch) || ch == '.')
+                })
+            })
     })
 }
 

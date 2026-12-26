@@ -1132,6 +1132,7 @@ fn a_module_level_client_identifies_the_application() -> Result<(), String> {
         "client: TestClient = TestClient(app)",
         "client = TestClient(app)\nadmin = TestClient(app)",
         "app.dependency_overrides[len] = len\nclient = TestClient(app)",
+        "client = TestClient(app)\nlabel = f\"{len('x')} items\"",
     ] {
         assert_eq!(
             module_relation(&module_client(setup), "")?,
@@ -1182,6 +1183,16 @@ fn a_replaceable_module_level_client_stays_unidentified() -> Result<(), String> 
         "from unittest import mock\nclient = TestClient(app)\nmock.patch(\"tests.test_items.client\").start()",
         "client = TestClient(app)\nvars()[\"client\"] = Fake()",
         "from fakes import *\nclient = TestClient(app)",
+        // #20397 review: an f-string field and a second construction's
+        // arguments are code, an aliased import is the same application, and
+        // a name that only ends in `TestClient` constructs nothing.
+        "client = TestClient(app)\nlabel = f\"{patch_it(client)}\"",
+        "client = TestClient(app)\nlabel = f\"{rewire(app)}\"",
+        "client = TestClient(app)\nlabel = f\"{TestClient}\"",
+        "client = TestClient(app)\nadmin = TestClient(app, raise_server_exceptions=bool(patch_it(client)) or True)",
+        "client = TestClient(app)\nadmin = TestClient(app, base_url=str(rewire(app)))",
+        "from app.a import app as alias\nclient = TestClient(app)\nrewire(alias)",
+        "client = TestClient(app)\npatch_TestClient(app)",
         // Another application, or one the module replaces.
         "from app.b import other_app\nclient = TestClient(other_app)",
         "from app.b import other_app\napp = other_app\nclient = TestClient(app)",
@@ -1243,6 +1254,21 @@ fn a_fixture_that_can_patch_the_module_client_withholds_it() -> Result<(), Strin
     ] {
         assert_ne!(module_relation(&test, conftest)?, IDENTIFIED, "{conftest}");
     }
+    // #20397 review: a file that imports the test module holds the client
+    // object itself and can change it without naming an attribute.
+    for conftest in [
+        "from tests.test_items import client\n\nclient.__init__(None)\n",
+        "import tests.test_items\n",
+        "from tests import test_items\n",
+        "import test_items as shared\n",
+    ] {
+        assert_ne!(module_relation(&test, conftest)?, IDENTIFIED, "{conftest}");
+    }
+    // An import of some other module is not one of this test module.
+    assert_eq!(
+        module_relation(&test, "from tests import helpers\nimport tests\n")?,
+        IDENTIFIED
+    );
     let requested = test.replace("def test_items():", "def test_items(patched):");
     let conftest = "import pytest\nfrom app.a import app\n\n@pytest.fixture\ndef patched():\n    app.router.routes.clear()\n";
     assert_ne!(module_relation(&requested, conftest)?, IDENTIFIED);
