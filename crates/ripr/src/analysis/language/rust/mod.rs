@@ -263,9 +263,69 @@ fn selection_with_open_files(selected: &[PathBuf], open: &BTreeSet<PathBuf>) -> 
     selected.len() + open.iter().filter(|file| !selected.contains(file)).count()
 }
 
-/// Drops the files that hold tests and that no Cargo target's module tree
-/// reaches (#6965). rustc never compiles such a file, so its tests never
-/// run. A changed file is dropped when its own #4435 orphan check already
+/// Drops the [`unreached_test_files`] from a diff run's loaded files.
+fn drop_unreached_test_files(
+    root: &Path,
+    source_role_context: &workspace::SourceRoleContext,
+    changed_rust_paths: &[PathBuf],
+    test_harnesses: &[crate::config::TestHarnessRegistration],
+    loaded_files: Vec<(PathBuf, Vec<u8>)>,
+) -> Vec<(PathBuf, Vec<u8>)> {
+    let orphans = unreached_test_files(
+        root,
+        source_role_context,
+        changed_rust_paths,
+        test_harnesses,
+        &loaded_files,
+    );
+    if orphans.is_empty() {
+        return loaded_files;
+    }
+    loaded_files
+        .into_iter()
+        .filter(|(path, _)| !orphans.contains(&workspace::normalize_path(path)))
+        .collect()
+}
+
+/// The repo-scan form of the diff path's drop (#6979): no file is a changed
+/// one, and the index is already built, so the unreached files lose only
+/// their tests. Their functions stay, so repo seam seeding is unchanged.
+/// `keep` (a targeted rerun's named test file) keeps its tests so the caller
+/// can refuse it by name; the result says whether that file is unreached.
+pub(in crate::analysis) fn withhold_unreached_tests(
+    root: &Path,
+    test_harnesses: &[crate::config::TestHarnessRegistration],
+    index: &mut RustIndex,
+    keep: Option<&Path>,
+) -> bool {
+    let mut unreached = {
+        let sources = index
+            .files()
+            .iter()
+            .map(|(path, facts)| (path.clone(), facts.data().source.as_bytes()))
+            .collect::<Vec<_>>();
+        // With no changed path the walk reads nothing from a source-role
+        // context, so the default one is enough.
+        let context = workspace::SourceRoleContext::default();
+        let orphans = unreached_test_files(root, &context, &[], test_harnesses, &sources);
+        sources
+            .into_iter()
+            .map(|(path, _)| path)
+            .filter(|path| orphans.contains(&workspace::normalize_path(path)))
+            .collect::<BTreeSet<_>>()
+    };
+    let kept = keep.map(workspace::normalize_path);
+    let listed = unreached.len();
+    unreached.retain(|path| Some(workspace::normalize_path(path)) != kept);
+    crate::analysis::facts::withhold_tests_in_files(index, &unreached);
+    unreached.len() < listed
+}
+
+/// The files that hold tests ripr can show a default `cargo test` does not
+/// run, as normalized paths: no Cargo target's module tree reaches them, so
+/// rustc never compiles them (#6965), or only a switched-off target does
+/// (`test = false`, `harness = false`, unmet `required-features`; #8016,
+/// #19999). A changed file is dropped when its own #4435 orphan check already
 /// proved it unreached; an unchanged one when the walk below does. A file
 /// that spells neither `test` nor the last segment of a built-in test
 /// attribute or configured harness marker cannot register one (`#[test]`,
@@ -283,13 +343,13 @@ fn selection_with_open_files(selected: &[PathBuf], open: &BTreeSet<PathBuf>) -> 
 /// package outside the analyzed root that reaches in through `#[path]` or a
 /// `[[test]] path`, and `mod Foo;` resolving to `foo.rs` on a
 /// case-insensitive file system. Either can cost a compiled test its credit.
-fn drop_unreached_test_files(
+fn unreached_test_files<B: AsRef<[u8]> + Sync>(
     root: &Path,
     source_role_context: &workspace::SourceRoleContext,
     changed_rust_paths: &[PathBuf],
     test_harnesses: &[crate::config::TestHarnessRegistration],
-    loaded_files: Vec<(PathBuf, Vec<u8>)>,
-) -> Vec<(PathBuf, Vec<u8>)> {
+    loaded_files: &[(PathBuf, B)],
+) -> BTreeSet<String> {
     // `#[quickcheck]` or a registered `myco::spec` need not spell `test`
     // (#6984 review), so every test-producing attribute's last segment also
     // marks a test file.
@@ -367,8 +427,8 @@ fn drop_unreached_test_files(
     // them, so their walk stays inside the workspace: an input the unbuilt
     // root alone brings in is not read.
     let mut tree_only_suspects = Vec::new();
-    for (path, bytes) in &loaded_files {
-        let plain = plain_suspect(path, bytes);
+    for (path, bytes) in loaded_files {
+        let plain = plain_suspect(path, bytes.as_ref());
         if plain {
             plain_suspects.insert(workspace::normalize_path(path));
         }
@@ -391,7 +451,7 @@ fn drop_unreached_test_files(
         .filter(|path| !workspace::seeds_diff_probes(Path::new(path), source_role_context))
         .filter(|path| {
             loaded_files.iter().any(|(loaded, bytes)| {
-                workspace::normalize_path(loaded) == *path && holds_tests(bytes)
+                workspace::normalize_path(loaded) == *path && holds_tests(bytes.as_ref())
             })
         })
         .collect::<BTreeSet<_>>();
@@ -455,7 +515,7 @@ fn drop_unreached_test_files(
     orphans.extend(cargo_skipped_test_files(
         root,
         test_harnesses,
-        &loaded_files,
+        loaded_files,
         &holds_tests,
     ));
     // #19999: a test-holding file in the tree of an integration-test root
@@ -470,25 +530,19 @@ fn drop_unreached_test_files(
             .flat_map(|tree| workspace::shadowed_tree_files_running_tests_load(root, tree))
             .map(workspace::normalize_path)
             .collect::<BTreeSet<_>>();
-        for (path, bytes) in &loaded_files {
+        for (path, bytes) in loaded_files {
             let normalized = workspace::normalize_path(path);
             if shadowed_trees
                 .iter()
                 .any(|tree| tree.contains(path.as_path()))
-                && holds_tests(bytes)
+                && holds_tests(bytes.as_ref())
                 && !reached.contains(&normalized)
             {
                 orphans.insert(normalized);
             }
         }
     }
-    if orphans.is_empty() {
-        return loaded_files;
-    }
-    loaded_files
-        .into_iter()
-        .filter(|(path, _)| !orphans.contains(&workspace::normalize_path(path)))
-        .collect()
+    orphans
 }
 
 /// Test-holding files that a declared `[[test]]` target keeps out of
@@ -502,10 +556,10 @@ fn drop_unreached_test_files(
 /// the metadata probe reads the working tree, not the `HEAD` bytes the files
 /// were loaded from. A crate root or a file another file declares as a module
 /// is shared with a live target, so it keeps its tests.
-fn cargo_skipped_test_files(
+fn cargo_skipped_test_files<B: AsRef<[u8]> + Sync>(
     root: &Path,
     test_harnesses: &[crate::config::TestHarnessRegistration],
-    loaded_files: &[(PathBuf, Vec<u8>)],
+    loaded_files: &[(PathBuf, B)],
     holds_tests: &dyn Fn(&[u8]) -> bool,
 ) -> BTreeSet<String> {
     let mut skipped = BTreeSet::new();
@@ -522,7 +576,7 @@ fn cargo_skipped_test_files(
     let mut mentioned = None;
     let mut package_manifests = BTreeMap::new();
     for (path, bytes) in loaded_files {
-        if !holds_tests(bytes) {
+        if !holds_tests(bytes.as_ref()) {
             continue;
         }
         let Some(package) = owning_manifest_dir(root, path, &mut manifests) else {
@@ -894,26 +948,29 @@ fn file_mentions(path: &Path, bytes: &[u8]) -> FileMentions {
 /// reads were the longest single-threaded stretch of a warm `check`
 /// (#13738). `parallel` maps them over the rayon pool; the result is the
 /// same vector either way.
-fn read_file_mentions(files: &[&(PathBuf, Vec<u8>)], parallel: bool) -> Vec<FileMentions> {
+fn read_file_mentions<B: AsRef<[u8]> + Sync>(
+    files: &[&(PathBuf, B)],
+    parallel: bool,
+) -> Vec<FileMentions> {
     if parallel {
         files
             .par_iter()
-            .map(|(path, bytes)| file_mentions(path, bytes))
+            .map(|(path, bytes)| file_mentions(path, bytes.as_ref()))
             .collect()
     } else {
         files
             .iter()
-            .map(|(path, bytes)| file_mentions(path, bytes))
+            .map(|(path, bytes)| file_mentions(path, bytes.as_ref()))
             .collect()
     }
 }
 
-fn mentioned_module_names<'a>(
+fn mentioned_module_names<'a, B: AsRef<[u8]> + Sync + 'a>(
     root: &Path,
-    loaded_files: impl IntoIterator<Item = &'a (PathBuf, Vec<u8>)>,
+    loaded_files: impl IntoIterator<Item = &'a (PathBuf, B)>,
     manifests: &mut BTreeMap<PathBuf, bool>,
 ) -> MentionedModules {
-    let files: Vec<&(PathBuf, Vec<u8>)> = loaded_files.into_iter().collect();
+    let files: Vec<&(PathBuf, B)> = loaded_files.into_iter().collect();
     // A caller already on a pool worker reads in line: it runs beside its
     // siblings, and a nested fan-out would steal their work onto its stack.
     let parallel =

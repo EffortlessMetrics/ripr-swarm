@@ -1,0 +1,2 @@
+crates/ripr/tests/repo_unbuilt_test_credit.rs|Command::new|1|cli-tests|Runs the built ripr binary (`rerun --changed-test`) against an isolated temp workspace with a private RIPR_CACHE_DIR to prove a test a default cargo test does not run is refused on cold and warm runs. No shell, network, or user-repository mutation.
+crates/ripr/tests/repo_unbuilt_test_credit.rs|use std::process::Command|1|cli-tests|Import for the exact-binary spawn site described above.

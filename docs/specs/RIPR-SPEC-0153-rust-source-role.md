@@ -229,6 +229,28 @@ functions stay available for owner relations, activation input,
 sink/oracle evidence, and selectors. `TestFact` semantics are untouched
 — source role never registers a helper as an executable test selector.
 
+Repo scans apply the same walk (#6979), in the seam inventory and in repo
+findings. No file counts as changed there, and the walk runs on the built
+index: an unreached file loses its tests only, so its functions still seed
+repo seams as before. The `test = false`, `harness = false` and unmet
+`required-features` readings apply too: such a file is built, but a default
+`cargo test` does not run its tests. A targeted rerun that names a file this
+walk empties refuses with `changed_test_owner_unresolved`. A file whose tests
+index composition had already left out has none to select and stays
+`changed_test_unresolved` (RIPR-SPEC-0123).
+
+Known limits. ripr does not run build scripts, so it does not read module
+declarations that `build.rs` generates and a dynamic `include!`
+(`concat!(env!("OUT_DIR"), ...)`) pulls in; that include leaves the walk
+incomplete and the credit is kept. The target-key readings need `cargo
+metadata --offline` to accept the package; when it does not (for example a
+package inside a workspace that does not list it), the credit is kept. The repo
+seam cache does not key on a file the walk reads from outside its corpus hash: a
+non-`.rs` `include!` fragment, or a generated `.rs` file the corpus leaves out.
+After an edit to such a file that declares or drops a test module, a cached repo
+result keeps its earlier reading until the cache is cleared or another keyed
+input changes.
+
 A literal `#[path] mod` declared in a block (a function body, a `const` or
 `static` initializer, a closure) compiles its file, but libtest cannot name
 a test inside a block, so no test of that file, or of a file only it
@@ -652,6 +674,9 @@ fields between a `FunctionFact` and its paired executable `TestFact` via generat
   or added by the diff) and a `tests/` file that `autotests = false`
   leaves undeclared relate to nothing, while the declared file and the
   name-only `[[test]]` target keep their relation.
+- Repo scans (#6979): an undeclared file under `src/tests/` supplies no
+  related test to the repo seam inventory or to repo findings, while the
+  same file declared by `src/tests/mod.rs` keeps its relation.
 - Shadowed integration tests (#19189): `tests/gate.rs` and
   `tests/gate/main.rs` beside an explicit `[[test]] name = "gate" path =
   "checks/gate.rs"` (also under an explicit `autotests = true`) are not
