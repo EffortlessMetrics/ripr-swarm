@@ -87,7 +87,11 @@ matching ledger record because one canonical behavioral gap can have several
 seam records. It must not derive an ID from rendered location or test text.
 Matching records are grouped into stable-deduplicated anchored `file`/`owner`
 scopes; each scope is recomputed and the resulting seams are deduplicated by
-domain seam identity. `--changed-test` accepts a
+domain seam identity. For a Rust record with an explicit owner, a matching gap
+or seam ID must also belong to that owner or to a resolved immediate caller.
+A contradictory same-file owner yields `gap_scope_unresolved` for its record.
+
+`--changed-test` accepts a
 repository-relative test file or an unambiguous `path::test_node` selector
 within that file. An unknown or ambiguous node is a named limitation
 (`changed_test_unresolved`, `changed_test_owner_unresolved`, or
