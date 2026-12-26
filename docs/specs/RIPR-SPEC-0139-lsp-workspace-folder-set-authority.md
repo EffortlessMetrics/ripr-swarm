@@ -154,6 +154,17 @@ authority stays quarantined behind the typed `workspace_root_removed` block
 reason. Adding the first valid folder after a no-workspace state produces
 exactly one transition to `selected_single_root`.
 
+### Open documents after a transition
+
+A transition clears what every open document showed, and no open or save
+follows it. When at least one document is open, the handler therefore enters
+the interactive refresh path itself after the transition and the
+configuration reload. A transition to `selected_single_root` analyzes the new
+root. A transition to a state that blocks analysis starts none, and a push
+client gets the pending marker with its recovery route on each open document,
+so an empty list is never left to read as a clean result. With no document
+open nothing starts until the first open, as before.
+
 An interactive refresh that is waiting out its debounce reads the effective
 root again when it wakes, with the root epoch it submits. A root removed and a
 different folder added inside that window lands directly on
@@ -302,6 +313,9 @@ and no duplicate analysis runs.
   — fixture 4.
 - `crates/ripr/src/lsp/tests.rs::workspace_folder_transitions_remove_active_root_quarantines_repair_authority`
   — fixture 5: removal quarantines projections and repair authority.
+- `crates/ripr/tests/lsp_lifecycle/workspace_folder_reselection.rs::removing_the_extra_folder_analyzes_the_file_already_open`
+  and `::switching_the_folder_leaves_a_marker_on_the_file_already_open`
+  — over stdio, an open document after a transition gets findings or a marker.
 - `crates/ripr/src/lsp/tests.rs::workspace_folder_transitions_non_active_folder_removal_keeps_ambiguous_selection`
   — fixture 6.
 - `crates/ripr/src/lsp/tests.rs::workspace_folder_transitions_duplicate_and_contradictory_events_rejected_typed`

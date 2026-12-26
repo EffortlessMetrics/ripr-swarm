@@ -2567,6 +2567,34 @@ impl Backend {
             .await;
     }
 
+    /// A workspace-folder event that moved the root authority cleared what
+    /// every open document showed. No open or save follows such an event, so
+    /// without this a file already open kept an empty list, which reads as a
+    /// clean result, until the user happened to save. The interactive refresh
+    /// path analyzes the newly selected root, and for a root that still blocks
+    /// analysis (for example `root_changed` or `workspace_ambiguous`) it only
+    /// publishes the pending marker naming the route back. With no document
+    /// open the first open starts the analysis, as before.
+    async fn refresh_open_documents_after_root_transition(
+        &self,
+        previous: &WorkspaceRootAuthority,
+    ) {
+        let current = self.workspace_root_authority();
+        if current.state == previous.state && current.effective_root == previous.effective_root {
+            return;
+        }
+        let document_open = self
+            .quarantine
+            .documents
+            .lock()
+            .is_ok_and(|documents| !documents.documents.is_empty());
+        if !document_open {
+            return;
+        }
+        self.refresh_diagnostics(RefreshScope::Interactive, RefreshReason::DidOpen)
+            .await;
+    }
+
     /// Apply an authority derived from the stored workspace-folder set
     /// (#2036, RIPR-SPEC-0139). The application is bound to the folder-set
     /// epoch the authority was derived from: if a newer event advanced the
@@ -6660,6 +6688,8 @@ impl LanguageServer for Backend {
                 let previous = self.workspace_root_authority();
                 self.reject_workspace_folder_update(rejection).await;
                 self.disclose_blocked_root_transition(&previous).await;
+                self.refresh_open_documents_after_root_transition(&previous)
+                    .await;
                 return;
             }
         };
@@ -6722,6 +6752,8 @@ impl LanguageServer for Backend {
                 let previous = self.workspace_root_authority();
                 self.reject_workspace_folder_update(rejection).await;
                 self.disclose_blocked_root_transition(&previous).await;
+                self.refresh_open_documents_after_root_transition(&previous)
+                    .await;
                 return;
             }
             Some(Ok(folder_set_epoch)) => folder_set_epoch,
@@ -6797,6 +6829,8 @@ impl LanguageServer for Backend {
             }
         }
         self.reload_repository_config().await;
+        self.refresh_open_documents_after_root_transition(&previous)
+            .await;
     }
 
     async fn shutdown(&self) -> LspResult<()> {
