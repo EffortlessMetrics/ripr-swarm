@@ -1945,6 +1945,7 @@ suite('Extension Smoke', () => {
     { mode: 'opens', title: 'opens the fix-site test of the finding and copies its context when the settings offer no guided start (#21633)' },
     { mode: 'refused', title: 'keeps the settings reason when the related test cannot be opened (#21633)' },
     { mode: 'deferred', title: 'does not use the settings fallback for a deferred start (#21633)' },
+    { mode: 'far', title: 'does not jump to the test of a finding on another line (#21633)' },
   ]) {
     test(`startCurrentRepair ${title}`, async function (this: Mocha.Context) {
       skipUnlessTrustedTestHost(this);
@@ -1969,11 +1970,13 @@ suite('Extension Smoke', () => {
       const collection = vscode.languages.createDiagnosticCollection('ripr-start-settings-fallback');
       const disposables: vscode.Disposable[] = [];
       try {
-        await writeWorkspaceFile(relativePath, 'pub fn near() {}\n');
+        await writeWorkspaceFile(relativePath, 'pub fn near() {}\n\npub fn far() {}\n');
         await writeWorkspaceFile(testPath, '#[test]\nfn big_order() {}\n');
         const document = await vscode.workspace.openTextDocument(uri);
         const editor = await vscode.window.showTextDocument(document);
-        editor.selection = new vscode.Selection(new vscode.Position(0, 2), new vscode.Position(0, 2));
+        // 'far': the cursor is two lines below the only finding.
+        const cursor = new vscode.Position(mode === 'far' ? 2 : 0, 2);
+        editor.selection = new vscode.Selection(cursor, cursor);
         const diagnostic = new vscode.Diagnostic(
           new vscode.Range(new vscode.Position(0, 0), new vscode.Position(0, 12)),
           'weakly exposed',
@@ -2034,7 +2037,12 @@ suite('Extension Smoke', () => {
         assert.ok(!context.runRiprCalls.some((call) => call.args[0] === 'agent' && call.args[1] === 'repair'));
         if (mode === 'opens') {
           assert.strictEqual(active, testUri.toString(), 'the related test opens');
-          // The finding's own copy action ran before the test opened: the
+          assert.strictEqual(
+            vscode.window.activeTextEditor?.selection.active.line,
+            1,
+            'the fix-site line of the related test is selected'
+          );
+          // The finding's own copy action ran after the test opened: the
           // direct packet it carries is on the clipboard.
           assert.strictEqual(
             await waitForClipboardText((text) => text === 'settings fallback context'),

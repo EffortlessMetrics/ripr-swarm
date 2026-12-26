@@ -1260,8 +1260,13 @@ export class AgentHandoffController {
           // #21633: under settings that never offer a guided start, the
           // shown finding still has a related test and a context packet.
           // Use those instead of only asking for two setting changes.
+          // Only for a finding on the cursor line: the nearest finding can
+          // be far away, and a jump to its test would come as a surprise.
+          const cursorLine = editor.selection.active.line;
           if (
             blocked.reasonCode === REPAIR_START_NEEDS_SETTINGS_REASON
+            && finding.range.start.line <= cursorLine
+            && cursorLine <= finding.range.end.line
             && await this.tryOpenFindingRelatedTest(editor.document.uri, finding)
           ) {
             return;
