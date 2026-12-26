@@ -13325,6 +13325,19 @@ fn classify_resolved_owner_once(
             owner.name, change.reason
         )];
     }
+    // A statement inside a useCallback block looks like an immediate
+    // effect. Rendering the owner alone says nothing about invocation or
+    // which write a test observes (#21733). Do not suggest a repair target.
+    let unverified_callback =
+        static_limit.is_none() && hook_edit.as_ref().is_some_and(|edit| edit.block_callback);
+    if unverified_callback && verdict.class == ExposureClass::Exposed {
+        verdict.class = ExposureClass::WeaklyExposed;
+        verdict.observe_state = StageState::Weak;
+        verdict.discriminate_state = StageState::Weak;
+        verdict.missing = vec![
+            "A related test reaches the owner, but ripr could not tie its assertion to the changed statement inside the callback returned by `useCallback`.".to_string()
+        ];
+    }
     let TsLadderVerdict {
         class,
         observe_state,
@@ -13413,6 +13426,7 @@ fn classify_resolved_owner_once(
     // an input that cannot tell the versions apart, so no target shape is
     // named and the repair packet stays withheld.
     let missing_discriminators = if matches!(class, ExposureClass::WeaklyExposed)
+        && !unverified_callback
         && !recursive_boundary_unresolved
         && has_owner_call_evidence
         && static_limit.is_none()
@@ -13887,17 +13901,6 @@ fn classify_resolved_owner_once(
         step
     } else if literal_already_expected && matches!(class, ExposureClass::WeaklyExposed) {
         crate::domain::RETURNED_LITERAL_NEXT_STEP.to_string()
-    } else if let Some(edit) = &hook_edit
-        && infection.is_none()
-        && matches!(
-            class,
-            ExposureClass::WeaklyExposed
-                | ExposureClass::NoStaticPath
-                | ExposureClass::ReachableUnrevealed
-                | ExposureClass::Exposed
-        )
-    {
-        edit.step.to_string()
     } else {
         match &class {
         ExposureClass::Exposed => {
@@ -13965,6 +13968,11 @@ fn classify_resolved_owner_once(
         }
         ExposureClass::StaticUnknown if ladder_unresolved_unknown => {
             "TypeScript preview advisory: the related test asserts inside a callback the extractor cannot resolve (a `.then` with a rejection handler or an async `forEach`); that evidence cannot show whether a new assertion is needed, so check it by hand. No repair packet is emitted.".to_string()
+        }
+        ExposureClass::WeaklyExposed | ExposureClass::NoStaticPath | ExposureClass::ReachableUnrevealed
+            if infection.is_none() && let Some(edit) = &hook_edit =>
+        {
+            edit.step.to_string()
         }
         ExposureClass::NoStaticPath => no_static_path_recommendation(owner),
         // The Jest form of the broad-error advice offers a class reference,

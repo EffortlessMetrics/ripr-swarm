@@ -14,6 +14,7 @@ use oxc_span::{GetSpan, Span};
 pub(super) struct HookEdit {
     pub(super) step: &'static str,
     pub(super) call_effect: bool,
+    pub(super) block_callback: bool,
     pub(super) other_import: Option<TypeScriptImport>,
 }
 
@@ -104,11 +105,12 @@ pub(super) fn read(
                 None => import.imported.as_deref()?,
                 _ => continue,
             };
-            let (step, call_effect) = argument(hook, call, change, scan.inner)?;
+            let (step, call_effect, block_callback) = argument(hook, call, change, scan.inner)?;
             let other_import = remaining_import(&scan, call, source, &imports);
             return Some(HookEdit {
                 step,
                 call_effect,
+                block_callback,
                 other_import,
             });
         }
@@ -216,7 +218,7 @@ fn argument(
     call: &CallExpression<'_>,
     change: Span,
     inner: Option<Span>,
-) -> Option<(&'static str, bool)> {
+) -> Option<(&'static str, bool, bool)> {
     if call.arguments.iter().any(|a| a.as_expression().is_none()) {
         return None;
     }
@@ -267,5 +269,7 @@ fn argument(
     } else {
         false
     };
-    Some((step, call_effect))
+    let block_callback = hook == "useCallback"
+        && !matches!(arg, Expression::ArrowFunctionExpression(f) if f.expression);
+    Some((step, call_effect, block_callback))
 }

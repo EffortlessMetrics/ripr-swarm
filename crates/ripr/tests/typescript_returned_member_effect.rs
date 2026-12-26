@@ -711,3 +711,50 @@ fn other_imports_and_unsupported_hook_arguments_keep_the_limit() -> Result<(), S
     }
     Ok(())
 }
+
+#[test]
+fn a_render_alone_does_not_observe_an_uncalled_block_callback() -> Result<(), String> {
+    let test = "import { renderHook } from '@testing-library/react';
+import { expect, test } from 'vitest';
+import { useX } from '../src/m';
+test('initial state', () => {
+  const { result } = renderHook(() => useX());
+  expect(result.current.v).toBe(0);
+});";
+    for body in [
+        "() => { setV(8); }",
+        "function () { setV(8); }",
+        "() => { setV(8); setV(9); }",
+    ] {
+        let row = finding(
+            &format!(
+                "import {{ useCallback, useState }} from 'react';
+export function useX() {{
+  const [v, setV] = useState(0);
+  const go = useCallback({body}, []);
+  return {{ v, go }};
+}}"
+            ),
+            "setV(8)",
+            "setV(7)",
+            test,
+        )?;
+        assert_eq!(row["classification"], "weakly_exposed", "{row}");
+        assert_eq!(
+            row["preview_actionability"]["gap_state"], "unknown",
+            "{row}"
+        );
+        assert_eq!(
+            row["preview_actionability"]["repair_packet_ready"], false,
+            "{row}"
+        );
+        assert!(row["static_limit_kind"].is_null(), "{row}");
+        assert!(
+            row["recommended_next_step"]
+                .as_str()
+                .is_some_and(|step| step.contains("call the returned function")),
+            "{row}"
+        );
+    }
+    Ok(())
+}

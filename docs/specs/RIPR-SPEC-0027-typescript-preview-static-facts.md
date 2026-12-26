@@ -942,7 +942,10 @@ Nested functions, dependency arrays and ambiguous bindings retain the ordinary
 analysis. Other imported calls on the line still count. The next step names
 the returned function, render or dispatch to exercise. An otherwise ambiguous
 edit to a call argument in a concise `useCallback` body displays as a side
-effect. This gives no assertion credit for a React state update.
+effect. A statement in a block-bodied `useCallback` does not run when the
+owner merely renders. An otherwise exposed edit there stays weak without a
+repair target because this rule cannot tie a check to that invocation.
+This gives no assertion credit for a React state update.
 
 ### Strong check that is not tied to the changed line
 
