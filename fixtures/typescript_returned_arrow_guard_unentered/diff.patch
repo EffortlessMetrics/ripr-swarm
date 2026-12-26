@@ -1,0 +1,12 @@
+diff --git a/src/m.ts b/src/m.ts
+--- a/src/m.ts
++++ b/src/m.ts
+@@ -2,7 +2,7 @@
+   return {
+     match: (value: Set<number>) => {
+       if (value.size === 0) {
+-        return { matched: true };
++        return { matched: false };
+       }
+       return { matched: false };
+     },

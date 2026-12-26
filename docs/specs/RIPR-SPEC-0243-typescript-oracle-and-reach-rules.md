@@ -3081,6 +3081,22 @@ identifier and one unsigned decimal multiplier. It leaves exact assertions
 and arithmetic outside the call, such as `amount - 10`, on their existing
 paths. A proven unentered branch still takes precedence.
 
+A guard inside an arrow method of a returned object reads the arrow's own
+arguments (#21649). The owner body is a single `return` of an object literal
+without `this`, the changed line is inside the first statement of one of its
+arrow properties, an `if` whose condition calls and writes nothing, and the
+owner's module names the owner once. Every test file that names the owner
+imports only the owner and the test runner, and uses the owner and each
+`const` built from it only to call their methods. When every such call of
+that method provably leaves the condition false (or true, for an `else`
+arm), an `exposed` or `weakly_exposed` reading is withdrawn. A `new Set` of
+primitive literals reads its `.size`. Anything else keeps the verdict: a
+call that enters the guard, a computed argument, the object or the method
+passed on, a condition over a closure variable, a mock or a helper import.
+The fixture is
+`typescript_returned_arrow_guard_unentered`, and
+`tests/returned_method_guard_tests.rs` pins the controls.
+
 The `String` / `JSON.stringify` fold holds only for the built-in globals. It
 is refused, and the existing verdict kept, when an owner parameter is named
 `String` or `JSON`, or when the owner's file mentions either name in any
