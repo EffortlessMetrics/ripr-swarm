@@ -6128,6 +6128,9 @@ No comparison of the versions is made when an item that is no function uses the
 owner or renames it (a `static` table, a `const` value, an attribute, `use f as
 g`): a test may reach the owner through it without a name the search follows.
 
+A changed condition is run the same way as a returned value (#21597). Another
+type's method of the owner's name counts as no caller of the owner.
+
 Each changed line is compared with the rest of the change in place. When one
 diff edits two lines of a function and a test notices only one of them, the
 other reads weak.
