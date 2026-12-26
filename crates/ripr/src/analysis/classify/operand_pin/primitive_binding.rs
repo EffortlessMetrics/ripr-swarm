@@ -452,6 +452,44 @@ fn type_is_primitive_with(
     let Some(site) = type_site(&function, declared, site) else {
         return false;
     };
+    let scopes = enclosing_scopes(&site);
+    let derives = derives_have_root_context(owner, index);
+    if scopes
+        .iter()
+        .any(|scope| !closed_scope_with(scope, derives, memo_index))
+    {
+        return false;
+    }
+    scopes_leave_primitive_name(ty, &function, &scopes, owner, index)
+}
+
+/// Whether the type name `name` still means the primitive in `owner`'s
+/// signature: no generic parameter, item, import, glob or item macro in the
+/// scopes around the function may bind it. Unlike [`type_is_primitive`] this
+/// does not refuse attributes and derives, whose output it cannot see.
+pub(in crate::analysis::classify) fn signature_leaves_primitive_name(
+    name: &str,
+    owner: &FunctionSummary,
+    index: &RustIndex,
+) -> bool {
+    let Some(function) = function(owner, index) else {
+        return false;
+    };
+    let scopes = enclosing_scopes(function.syntax());
+    !scopes
+        .iter()
+        .flat_map(items)
+        .any(|item| matches!(item, ast::Item::MacroCall(_)))
+        && scopes_leave_primitive_name(name, &function, &scopes, owner, index)
+}
+
+fn scopes_leave_primitive_name(
+    ty: &str,
+    function: &ast::Fn,
+    scopes: &[SyntaxNode],
+    owner: &FunctionSummary,
+    index: &RustIndex,
+) -> bool {
     // Fn/impl/trait type parameters bind the type namespace. Const generics
     // and value parameters of the same name do not.
     if function.syntax().ancestors().any(|ancestor| {
@@ -469,14 +507,6 @@ fn type_is_primitive_with(
                     })
             })
     }) {
-        return false;
-    }
-    let scopes = enclosing_scopes(&site);
-    let derives = derives_have_root_context(owner, index);
-    if scopes
-        .iter()
-        .any(|scope| !closed_scope_with(scope, derives, memo_index))
-    {
         return false;
     }
     let scope_items = scopes.iter().map(items).collect::<Vec<_>>();

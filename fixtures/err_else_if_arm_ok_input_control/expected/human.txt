@@ -28,7 +28,7 @@ Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/err_else_if_arm_ok_input_control/input --diff <cwd>/fixtures/err_else_if_arm_ok_input_control/diff.patch --mode fast probe:src_lib.rs:error_path:693e9f66
   ripr context --root <cwd>/fixtures/err_else_if_arm_ok_input_control/input --diff <cwd>/fixtures/err_else_if_arm_ok_input_control/diff.patch --mode fast --at probe:src_lib.rs:error_path:693e9f66
-  no repair start offered: ripr cannot build a repair packet for this finding yet because it is still missing: a test assertion that observes the changed error variant; follow the Next step above, then rerun `ripr check`
+  no repair start offered: ripr cannot build a repair packet for this finding yet because it is still missing: a test assertion that observes the changed error variant; static confirmation that a test input reaches the changed code; follow the Next step above, then rerun `ripr check`
 Write a test for it:
   ripr agent stub --root <cwd>/fixtures/err_else_if_arm_ok_input_control/input --at src/lib.rs:11 --kind error_path
   Evidence terms:

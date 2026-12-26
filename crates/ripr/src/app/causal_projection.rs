@@ -212,7 +212,10 @@ impl CausalDeltaArtifact {
         subject: Option<&CausalDeltaSubject>,
     ) -> Result<CanonicalDeltaLoad<Self>, String> {
         let path = root.join(DEFAULT_CANONICAL_DELTA);
-        let text = match fs::read_to_string(&path) {
+        // A FIFO at the report path would block the open (#20526).
+        let text = match crate::bounded_input::refuse_special_cache_file(&path)
+            .and_then(|()| fs::read_to_string(&path))
+        {
             Ok(text) => text,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(CanonicalDeltaLoad::Absent);

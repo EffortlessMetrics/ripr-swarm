@@ -1,0 +1,4 @@
+[package]
+name = "rust_predicate_async_wrapper_masked_spawn_is_ok_fixture"
+version = "0.0.0"
+edition = "2024"

@@ -1986,6 +1986,44 @@ pub(super) fn path_target_from_attributes(attributes: &[String]) -> ModulePathTa
     }
 }
 
+/// The literals the top-level `mod name;` declarations of `source` whose
+/// `#[path]` target is a typed unknown can load, whatever the configuration
+/// (#20309): `["windows.rs", "unix.rs"]` for a module with one `cfg_attr` path
+/// per platform. `None` when the source is not parser-valid or one of them
+/// names its file in a way that is not a plain string literal.
+pub(crate) fn unresolved_module_path_literals(source: &str) -> Option<Vec<String>> {
+    let parse = parse_clean_source_file(source)?;
+    let mut literals = Vec::new();
+    for module in parse
+        .tree()
+        .syntax()
+        .descendants()
+        .filter_map(ast::Module::cast)
+        .filter(|module| module.item_list().is_none())
+    {
+        let attributes = module
+            .attrs()
+            .map(|attr| attr.syntax().text().to_string())
+            .collect::<Vec<_>>();
+        if path_target_from_attributes(&attributes) != ModulePathTarget::Unknown {
+            continue;
+        }
+        // Only a declaration directly in the file resolves beside it.
+        if module.syntax().parent().map(|parent| parent.kind()) != Some(SyntaxKind::SOURCE_FILE) {
+            return None;
+        }
+        for attribute in &attributes {
+            if attribute_path_name(attribute).as_deref() == Some("path") {
+                literals.push(attribute_string_literal(attribute)?);
+            } else if cfg_predicates::attributes_conditionally_introduce_path([attribute.as_str()])
+            {
+                literals.extend(cfg_predicates::conditional_path_literals(attribute)?);
+            }
+        }
+    }
+    Some(literals)
+}
+
 /// Returns the attribute's path name (`path` for `#[path = "..."]` and
 /// `#[r#path = "..."]`), using the same whitespace-insensitive normalization
 /// as the test-attribute classifier. The raw-identifier prefix is stripped so
@@ -2409,7 +2447,7 @@ fn production_owner_module_paths_in(
     paths
 }
 
-pub(super) fn module_attributes_require_test(module: &ast::Module) -> bool {
+pub(in crate::analysis) fn module_attributes_require_test(module: &ast::Module) -> bool {
     cfg_predicates::attributes_require_test(
         module.attrs().map(|attr| attr.syntax().text().to_string()),
     )
@@ -3363,7 +3401,7 @@ fn path_last_segment_name(path: &ast::Path) -> Option<String> {
     Some(ident_name(name_ref.text()).to_string())
 }
 
-fn use_tree_binds_name(tree: &ast::UseTree, name: &str) -> bool {
+pub(super) fn use_tree_binds_name(tree: &ast::UseTree, name: &str) -> bool {
     if let Some(rename) = tree.rename() {
         return rename
             .name()
