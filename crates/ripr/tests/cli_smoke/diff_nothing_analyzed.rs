@@ -704,6 +704,43 @@ fn an_empty_range_under_a_subdirectory_root_claims_only_what_it_read() -> TestRe
     Ok(())
 }
 
+/// From a workspace member, a bare `ripr check` widens to the enclosing
+/// workspace, so a typed `--root .` has to stay in the suggested command even
+/// though it spells the default (#20513).
+#[test]
+fn an_empty_range_keeps_a_typed_dot_root_from_a_workspace_member() -> TestResult {
+    let root = unique_external_workspace("diff-empty-range-dot-root")?;
+    let _cleanup = DeclaredHunkScratch(root.clone());
+    let member = root.join("member");
+    fs::create_dir_all(member.join("src"))?;
+    super::init_git_fixture_repo(&root)?;
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"member\"]\nresolver = \"2\"\n",
+    )?;
+    fs::write(
+        member.join("Cargo.toml"),
+        "[package]\nname = \"member\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )?;
+    fs::write(
+        member.join("src").join("lib.rs"),
+        "pub fn one() -> u8 { 1 }\n",
+    )?;
+    commit_all(&root)?;
+
+    for command in ["diff", "pr-evidence"] {
+        let stderr = empty_run_stderr(&member, &[command, "--base", "HEAD", "--root", "."])?;
+        assert!(
+            stderr.contains("run `ripr check --root .`,"),
+            "{command}: {stderr}"
+        );
+    }
+    // Without a typed `--root` there is none to carry.
+    let stderr = empty_run_stderr(&member, &["pr-evidence", "--base", "HEAD"])?;
+    assert!(stderr.contains("run `ripr check`,"), "{stderr}");
+    Ok(())
+}
+
 /// Committing does not move a range whose base follows `HEAD`, so the message
 /// must not ask for that; the step it does name has to leave the empty range.
 #[test]

@@ -5,6 +5,7 @@ id = "RIPR-SPEC-0083"
 tests = [
   "crates/ripr/tests/cli_smoke/diff_nothing_analyzed.rs::an_empty_git_range_names_the_range_not_a_diff_path",
   "crates/ripr/tests/cli_smoke/diff_nothing_analyzed.rs::an_empty_range_under_a_subdirectory_root_claims_only_what_it_read",
+  "crates/ripr/tests/cli_smoke/diff_nothing_analyzed.rs::an_empty_range_keeps_a_typed_dot_root_from_a_workspace_member",
   "crates/ripr/tests/cli_smoke/diff_nothing_analyzed.rs::the_empty_range_next_step_can_change_the_result",
   "crates/ripr/src/analysis/pipeline/tests.rs::git_range_input_is_restored_when_the_run_unwinds",
 ]

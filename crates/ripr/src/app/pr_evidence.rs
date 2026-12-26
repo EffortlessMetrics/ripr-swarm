@@ -30,6 +30,9 @@ const PR_DIFF: &str = "target/ripr/pr/pr.diff";
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct PrEvidenceOptions {
     pub(crate) root: String,
+    /// `true` when `--root` was typed, so a suggested command keeps it even
+    /// when it spells the default.
+    pub(crate) root_explicit: bool,
     pub(crate) base: String,
     /// `false` when `--base` was omitted: `base` then holds a placeholder
     /// until [`run_pr_evidence`] resolves the repository's default branch.
@@ -43,6 +46,7 @@ impl Default for PrEvidenceOptions {
     fn default() -> Self {
         Self {
             root: DEFAULT_ROOT.to_string(),
+            root_explicit: false,
             base: DEFAULT_BASE.to_string(),
             base_explicit: false,
             head: DEFAULT_HEAD.to_string(),
@@ -549,7 +553,7 @@ fn run_ripr_check(repo: &Path, options: &PrEvidenceOptions) -> Result<String, St
         git_candidate: None,
         scope: crate::analysis::DiffScopeFilter::default(),
     };
-    let typed_root = (options.root != DEFAULT_ROOT).then_some(options.root.as_str());
+    let typed_root = options.root_explicit.then_some(options.root.as_str());
     let output = crate::analysis::with_git_range_input(
         &options.base,
         &options.head,
