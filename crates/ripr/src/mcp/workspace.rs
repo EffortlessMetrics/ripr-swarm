@@ -3402,6 +3402,16 @@ fn head_is_unborn(root: &Path) -> bool {
     )
 }
 
+/// Whether no ref holds a commit. A probe that fails claims commits exist.
+fn repository_has_no_commit(root: &Path) -> bool {
+    crate::git::run_git_output_with_deadline(
+        root,
+        &["rev-list", "--max-count=1", "--all"],
+        mcp_git_timeout().ok().flatten(),
+    )
+    .is_ok_and(|output| output.status.success() && output.stdout.is_empty())
+}
+
 /// Leads a shared-check detail that names the CLI's `--base` flag (#15105),
 /// so an agent reading the detail alone maps it to this server.
 const CLI_BASE_FLAG_NOTE: &str = "CLI wording: `--base <ref>` is ripr_refresh's `base` argument, `--worktree` is `source: \"worktree\"`, commands run outside MCP";
@@ -3445,8 +3455,15 @@ fn check_failure(
         // source is the first-commit route the detail prints for the CLI.
         ("base_unresolvable", _) if head_is_unborn(root) => {
             let (git, place) = git_at(root);
+            // A first commit on an orphan branch shares no history with the
+            // other branches, so it is offered only where none exist.
+            let commit_first = if repository_has_no_commit(root) {
+                "; or commit once first, then retry ripr_refresh"
+            } else {
+                ""
+            };
             format!(
-                "the current branch has no commit yet, so it has no committed history to compare: stage the files to analyze with `{git} add <path>`{place}, then call ripr_refresh with {}; or commit once first, then retry ripr_refresh",
+                "the current branch has no commit yet, so it has no committed history to compare: stage the files to analyze with `{git} add <path>`{place}, then call ripr_refresh with {}{commit_first}",
                 refresh_retry_arguments(Some("HEAD"), RefreshSource::Worktree),
             )
         }

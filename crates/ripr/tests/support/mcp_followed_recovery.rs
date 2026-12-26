@@ -297,7 +297,24 @@ fn unborn_repository_recovery_names_steps_that_work() -> Result<(), String> {
     if recovery.contains("no commit yet") || !recovery.contains("different `base`") {
         return Err(format!("a born repository keeps its route: {recovery}"));
     }
-    Ok(())
+
+    // An orphan branch beside committed ones: a first commit there would
+    // share no history with them, so only the staged route is offered.
+    let (orphan, _orphan_guard) = scratch("orphan")?;
+    init_crate(&orphan)?;
+    commit_fixture(&orphan, "base")?;
+    fixture_git_ok(&orphan, &["branch", "-m", "trunk"])?;
+    fixture_git_ok(&orphan, &["checkout", "-q", "--orphan", "new"])?;
+    let mut session = self::session(&orphan)?;
+    let recovery = failure_text(&refresh(&mut session, json!({}))?, "recovery")?;
+    if !recovery.contains("no commit yet") || recovery.contains("commit once") {
+        return Err(format!("wrong orphan recovery: {recovery}"));
+    }
+    let printed = printed_arguments(&recovery);
+    let [call] = printed.as_slice() else {
+        return Err(format!("expected one call: {recovery}"));
+    };
+    require_completed(&refresh(&mut session, call.clone())?, "the orphan's call")
 }
 
 #[cfg(unix)]
