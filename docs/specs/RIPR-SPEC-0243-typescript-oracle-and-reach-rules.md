@@ -1074,6 +1074,9 @@ recognised. The negated matcher reads:
 - anything else, including snapshots: `unknown` / unknown with
   `typescript_custom_matcher_unresolved`.
 
+The row and hover text keep the negation (`expect(...).not.toThrow()`), so
+the reader is not told the test expects the opposite.
+
 A negated matcher operand is not an expected value: a negated assertion
 has no `expected_value_or_variant` and no `typescript_oracle_expected`
 evidence line, so RIPR-SPEC-0087 G-C never borrows it as a concrete

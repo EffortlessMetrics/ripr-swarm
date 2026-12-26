@@ -865,7 +865,10 @@ projects the same choice instead of the test's strongest assertion overall
 
 1. Keep the assertions whose oracle kind `ts_oracle_kind_matches_seam`
    admits for the changed probe family. No second family table exists.
-2. The strongest one wins. Equal strength is broken by the later source
+2. The strongest one wins. For a changed error, equal strength goes first
+   to a check that sees an error over one that only says nothing is thrown
+   (`.not.toThrow()`, `assert.doesNotThrow`, AVA `t.notThrows`). Any
+   remaining tie is broken by the later source
    line, then the rendered oracle text, observed expression, expected value,
    matcher and kind. The order of the assertion inventory never decides; the
    later line keeps the previous projection for equal candidates.
@@ -873,6 +876,11 @@ projects the same choice instead of the test's strongest assertion overall
    other fact read from it, come from that one assertion.
 4. A test whose assertions all observe another family shows no oracle
    (`unknown`) rather than the strongest wrong-family assertion.
+5. When an edit replaces only the thrown error, both versions throw for the
+   same inputs, so a check that nothing is thrown passes on both. Its row
+   reads `assertion_not_observing`, and a test that sees the error is named
+   before it. An added throw, or a check with an argument
+   (`.not.toThrow("a")`), keeps `weak_assertion`.
 
 Exposure verdicts and the aggregate strongest-family result are unchanged:
 the classifier already reads the same rule. Owner-level candidate ordering

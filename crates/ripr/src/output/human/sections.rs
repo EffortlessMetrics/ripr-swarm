@@ -952,7 +952,7 @@ pub(crate) struct FindingBlockStyle<'a> {
 /// sinks and sink texts) that contain `TypeScript`. A source value that the
 /// renderer wraps across lines is protected per line only where a whole
 /// value line appears; that residual is limited to values over a line long.
-pub(super) fn name_finding_language(finding: &Finding, rendered: String) -> String {
+pub(crate) fn name_finding_language(finding: &Finding, rendered: String) -> String {
     if finding.language != Some(LanguageId::JavaScript) || !rendered.contains("TypeScript") {
         return rendered;
     }
