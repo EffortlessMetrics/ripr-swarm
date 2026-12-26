@@ -1632,7 +1632,7 @@ fn a_run_with_nothing_to_examine_is_not_summarized_as_a_clean_run() -> TestResul
     let (run, summary) = machine_summary("no-scope", "json", &complete_json("no_scope", 0))?;
     assert!(
         summary.contains(
-            "**Nothing was examined (`no_scope`): zero findings here is not a clean result.**"
+            "**No changed behavior was checked (`no_scope`): zero findings here is not a clean result.**"
         ),
         "{summary}"
     );
@@ -1649,7 +1649,7 @@ fn a_run_with_nothing_to_examine_is_not_summarized_as_a_clean_run() -> TestResul
     let report = complete_json("no_behavioral_candidates", 0);
     let (run, summary) = machine_summary("docs-only", "json", &report)?;
     assert!(
-        summary.contains("**Nothing was examined (`no_behavioral_candidates`):"),
+        summary.contains("**No changed behavior was checked (`no_behavioral_candidates`):"),
         "{summary}"
     );
     assert!(!run.text().contains("::warning"), "{}", run.text());

@@ -111,8 +111,8 @@ the one remote ref that holds it, then the `Run ripr check` step runs with it:
 - writes the report to a fresh per-invocation file (output `report`) and the job
   log, a text report also to the job summary (a `json` or `sarif` report
   instead gets one summary line stating its analysis outcome and the number
-  of findings the analysis recorded; an incomplete analysis or a run with
-  nothing to examine is marked as not a clean result, with a warning
+  of findings the analysis recorded; an incomplete analysis or a run that
+  checked no changed behavior is marked as not a clean result, with a warning
   annotation for an incomplete analysis and for `no_scope`), and the exit
   status to output
   `exit-code`; `ripr check` exit codes are unchanged, so findings stay advisory;

@@ -363,7 +363,7 @@ runs:
         elif [ "$complete" = true ]; then
           case "$kind" in
             no_scope | no_changed_lines | no_behavioral_candidates)
-              outcome="**Nothing was examined (\`$kind\`): zero findings here is not a clean result.** ripr found no changed behavior to check in this diff."
+              outcome="**No changed behavior was checked (\`$kind\`): zero findings here is not a clean result.** ripr found no changed behavior to check in this diff."
               [ "$kind" != no_scope ] || warning="The $RIPR_INPUT_FORMAT report says ripr had nothing to check (no_scope); zero findings is not a clean result." ;;
             *) outcome="Analysis complete${kind:+ (\`$kind\`)}: $recorded." ;;
           esac

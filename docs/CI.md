@@ -2560,8 +2560,8 @@ to the job summary (cut at 60 KB). For a `json` or `sarif` report (and their
 `-compact` forms) a following step adds one line read from the report:
 `Analysis complete` with the outcome kind and the number of findings the
 analysis recorded (a bounded report, `"document_complete": false`, is said to
-hold only part of them, and SARIF `results` can list fewer); a bold `Nothing
-was examined ... not a clean result` line when the outcome is `no_scope`,
+hold only part of them, and SARIF `results` can list fewer); a bold `No
+changed behavior was checked ... not a clean result` line when the outcome is `no_scope`,
 `no_changed_lines` or `no_behavioral_candidates`; or a bold `Analysis
 incomplete ... this is not a clean result` line when the report says
 `"analysis_complete": false`. An incomplete analysis and `no_scope` also get
