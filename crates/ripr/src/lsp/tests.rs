@@ -24350,34 +24350,52 @@ fn receipt_status_reads_the_receipt_the_offered_command_writes() -> Result<(), S
         let uri = test_uri("file:///workspace/src/pricing.rs")?;
         let mut diagnostics =
             sample_workspace_diagnostics(root.clone(), uri, Vec::new(), Vec::new());
-        diagnostics
-            .snapshot
-            .gap_artifacts
-            .push(ValidatedGapArtifact::ActionableGaps(
-                ValidatedActionableGapsArtifact {
-                    common: ValidatedGapArtifactCommon {
-                        repair_kind: Some("AddBoundaryAssertion".to_string()),
-                        root: Some(".".to_string()),
-                        language: Some(LanguageId::Rust),
-                        language_status: Some(LanguageStatus::Stable),
-                        gap_state: Some("actionable".to_string()),
-                        related_paths: vec!["src/pricing.rs".to_string()],
-                        static_limit_kinds: Vec::new(),
-                        has_text_static_limit: false,
-                        verify_cwd: None,
+        // An already-observed gap comes first, as it can in seam order. The
+        // offered receipt command belongs to the second record.
+        let ledger = crate::output::gap_source_subject::with_source_subject_for_test(
+            &root,
+            serde_json::json!({
+                "schema_version": "0.1",
+                "tool": "ripr",
+                "kind": "gap_decision_ledger",
+                "root": ".",
+                "status": "advisory",
+                "records": [
+                    {
+                        "gap_id": "gap:rust:observed",
+                        "canonical_gap_id": "gap:rust:observed",
+                        "language": "rust",
+                        "language_status": "stable",
+                        "gap_state": "already_observed",
+                        "repairability": "no_action",
+                        "verification_commands": ["cargo test observed"],
                     },
-                    corpus_currentness: GapArtifactCorpusCurrentness::CurrentRustWorkspace,
-                    identities: vec![GapArtifactIdentity {
-                        canonical_gap_id: Some(GAP.to_string()),
-                        seam_id: None,
-                        finding_id: None,
-                    }],
-                    verify_commands: vec!["cargo test".to_string()],
-                    receipt_commands: vec![format!("ripr receipt write --gap {GAP}")],
-                    verify_command_specs: Vec::new(),
-                    receipt_command_specs: Vec::new(),
+                    {
+                        "gap_id": GAP,
+                        "canonical_gap_id": GAP,
+                        "language": "rust",
+                        "language_status": "stable",
+                        "gap_state": "actionable",
+                        "repairability": "repairable",
+                        "repair_route": { "route_kind": "AddBoundaryAssertion" },
+                        "verification_commands": ["cargo test"],
+                        "receipt_command": format!("ripr receipt write --gap {GAP}"),
+                        "projection_eligibility": { "lsp_diagnostic": { "eligible": true } },
+                    },
+                ],
+            }),
+        );
+        diagnostics.snapshot.gap_artifacts.push(
+            crate::lsp::gap_artifacts::validate_gap_artifact(
+                &ledger,
+                &crate::lsp::gap_artifacts::GapArtifactValidationContext {
+                    root: &root,
+                    enabled_languages: &[LanguageId::Rust],
+                    repo_config: &crate::config::RiprConfig::default(),
                 },
-            ));
+            )
+            .map_err(|err| format!("{err:?}"))?,
+        );
         if backend.refresh_plan(diagnostics).is_none() {
             return Err("expected refresh plan".to_string());
         }
@@ -24421,6 +24439,9 @@ fn receipt_status_reads_the_receipt_the_offered_command_writes() -> Result<(), S
                 .await
                 .map_err(|err| format!("collectWorkspaceStatus failed: {err}"))?
                 .ok_or("expected a workspace status")?;
+            let packet = &status["top_actionable_packet"];
+            assert_eq!(packet["canonical_gap_id"], GAP, "{status:#}");
+            assert_eq!(packet["repair_kind"], "AddBoundaryAssertion", "{status:#}");
             let summary = &status["receipt_status_summary"];
             assert_eq!(summary["receipt_status"], expected, "{status:#}");
             assert_eq!(

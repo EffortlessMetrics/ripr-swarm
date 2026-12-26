@@ -837,6 +837,21 @@ fn validate_first_useful_action(
     ))
 }
 
+/// The rows with the first one that offers a repair moved to the front. The
+/// editor's status reads the first identity, repair kind, file and commands
+/// of a report as one gap, but a row with nothing to repair carries no
+/// receipt command, so in file order those firsts could name different gaps
+/// (#20523). The other rows keep their order.
+fn offered_first(rows: &[Value], offers: impl Fn(&Value) -> bool) -> impl Iterator<Item = &Value> {
+    let lead = rows.iter().position(offers);
+    lead.and_then(|lead| rows.get(lead)).into_iter().chain(
+        rows.iter()
+            .enumerate()
+            .filter(move |(index, _)| Some(*index) != lead)
+            .map(|(_, row)| row),
+    )
+}
+
 fn validate_gap_decision_ledger(
     artifact: &Value,
     report_root: Option<&str>,
@@ -860,7 +875,17 @@ fn validate_gap_decision_ledger(
     let mut no_action_records = 0usize;
     let mut verify_cwd = None;
     let mut repair_kind = None;
-    for record in records {
+    for record in offered_first(records, |record| {
+        record_is_actionable_for_editor(record)
+            && record
+                .get("receipt_command")
+                .and_then(Value::as_str)
+                .is_some()
+            && record
+                .get("verification_commands")
+                .and_then(Value::as_array)
+                .is_some_and(|commands| commands.iter().any(Value::is_string))
+    }) {
         if identities.is_empty() {
             repair_kind = path_value(Some(record), &["repair_route", "route_kind"])
                 .and_then(Value::as_str)
@@ -980,7 +1005,17 @@ fn validate_actionable_gaps(
 
     let mut repair_kind = None;
 
-    for packet in packets {
+    for packet in offered_first(packets, |packet| {
+        packet_is_actionable(packet)
+            && packet
+                .get("verify_command")
+                .and_then(Value::as_str)
+                .is_some()
+            && packet
+                .get("receipt_command_or_path")
+                .and_then(Value::as_str)
+                .is_some_and(looks_like_command_payload)
+    }) {
         if identities.is_empty() {
             repair_kind = path_value(Some(packet), &["repair_kind"])
                 .and_then(Value::as_str)

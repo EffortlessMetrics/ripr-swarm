@@ -2223,6 +2223,66 @@ fn unstamped_rust_gap_ledger() -> Value {
     ledger
 }
 
+/// #20523: an already-observed gap can precede the gap the report offers to
+/// repair, and it carries a verify command of its own. The first identity,
+/// repair kind, file and commands still describe the offered gap.
+#[test]
+fn an_observed_gap_listed_first_does_not_lend_its_identity_to_the_offered_commands()
+-> Result<(), String> {
+    let mut ledger = unstamped_rust_gap_ledger();
+    let mut observed = no_action_gap_record();
+    observed["verification_commands"] = json!(["cargo test observed"]);
+    observed["anchor"] = json!({"file": "src/observed.rs", "line": 1});
+    ledger["records"]
+        .as_array_mut()
+        .ok_or("expected records")?
+        .insert(0, observed);
+    let mut report = unstamped_actionable_gaps_report();
+    let packets = report["packets"].as_array_mut().ok_or("expected packets")?;
+    let offered_gap = packets[0]["canonical_gap_id"].clone();
+    let offered_verify = packets[0]["verify_command"].clone();
+    packets[0]["receipt_command_or_path"] = json!("ripr agent receipt --root . --json");
+    packets.insert(
+        0,
+        json!({
+            "canonical_gap_id": "gap:rust:observed",
+            "gap_state": "already_observed",
+            "language": "rust",
+            "language_status": "stable",
+            "verify_command": "cargo test observed",
+        }),
+    );
+
+    for (artifact, gap, verify) in [
+        (
+            ledger,
+            json!("gap:rust:pricing"),
+            json!("ripr agent verify --root . --json"),
+        ),
+        (report, offered_gap, offered_verify),
+    ] {
+        let validated = validate_gap_artifact(&stamped(artifact), &context(&[LanguageId::Rust]))
+            .map_err(|err| format!("{err:?}"))?;
+        let ids = validated
+            .identities()
+            .iter()
+            .map(|identity| json!(identity.canonical_gap_id))
+            .collect::<Vec<_>>();
+        assert_eq!(ids, [gap, json!("gap:rust:observed")]);
+        assert_eq!(json!(validated.verify_commands().first()), verify);
+        assert_eq!(
+            validated.receipt_commands(),
+            ["ripr agent receipt --root . --json"]
+        );
+        assert!(validated.repair_kind().is_some());
+        assert_ne!(
+            validated.related_paths().first().map(String::as_str),
+            Some("src/observed.rs")
+        );
+    }
+    Ok(())
+}
+
 /// #4544: every file an actionable packet names is part of its subject,
 /// whatever shape `related_test_or_observer` takes, and `target_test` /
 /// `target_file` count too. Editing any of them makes the report stale.
