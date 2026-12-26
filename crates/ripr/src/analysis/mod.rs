@@ -1168,6 +1168,17 @@ impl PreviewLanguageAdvisory {
         self.enabled && self.file_count > 0 && self.non_success_run(language_runs).is_none()
     }
 
+    /// The `why` line machine reports carry for this advisory, analyzed or not:
+    /// one owner for the check JSON and the MCP answers (#20438).
+    pub(crate) fn report_why(&self, language_runs: &[LanguageRun]) -> String {
+        if self.analyzed(language_runs) {
+            "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
+                .to_string()
+        } else {
+            self.unaudited_why(language_runs)
+        }
+    }
+
     /// Recovery text for a not-enabled advisory whose adapter is not compiled
     /// into this ripr binary, or `None` when the adapter is compiled in (the
     /// `ripr.toml` enablement hint then applies). Text is owned by
@@ -1420,6 +1431,8 @@ pub(crate) struct ChangedLineOwner {
     pub(crate) file: PathBuf,
     pub(crate) line: usize,
     pub(crate) owner: String,
+    /// First and last line of the owner function's span.
+    pub(crate) owner_lines: (usize, usize),
 }
 
 pub(crate) fn owner_symbols_for_lines(
@@ -1467,6 +1480,7 @@ pub(crate) fn changed_line_ownership_for_lines(
                 file: file.clone(),
                 line: *line,
                 owner: function.id.to_string(),
+                owner_lines: (function.start_line, function.end_line),
             })
         })
         .collect::<Vec<_>>();
@@ -1478,6 +1492,7 @@ pub(crate) fn changed_line_ownership_for_lines(
                     file: file.clone(),
                     line: *line,
                     owner: function.id.to_string(),
+                    owner_lines: (function.start_line, function.end_line),
                 }
             })
         })

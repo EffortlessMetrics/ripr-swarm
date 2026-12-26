@@ -1942,8 +1942,8 @@ fn undeclared_src_file_is_outside_the_module_tree() -> Result<(), String> {
     Ok(())
 }
 
-/// Fail closed: an unresolvable `#[path]` may compile any file, so no
-/// file is reported outside the tree.
+/// Fail closed: a `#[path]` that is not a string literal may compile any
+/// file, so no file is reported outside the tree.
 #[test]
 fn unresolved_path_attribute_suppresses_the_outside_tree_marker() -> Result<(), String> {
     let root = temp_dir("orphan-unresolved-path")?;
@@ -1952,7 +1952,7 @@ fn unresolved_path_attribute_suppresses_the_outside_tree_marker() -> Result<(), 
         write(
             &root,
             "src/lib.rs",
-            "#[cfg_attr(feature = \"alt\", path = \"alt/elsewhere.rs\")]\nmod elsewhere;\n",
+            "#[cfg_attr(feature = \"alt\", path = concat!(\"alt/\", \"elsewhere.rs\"))]\nmod elsewhere;\n",
         )?,
         write(&root, "src/orphan.rs", "pub fn stranded() -> i32 { 2 }\n")?,
     ];
@@ -1961,6 +1961,35 @@ fn unresolved_path_attribute_suppresses_the_outside_tree_marker() -> Result<(), 
         crate::analysis::facts::build_index(&root, &files).map_err(|error| error.to_string())?;
 
     assert!(!outside_tree(&index, "src/orphan.rs"));
+    let _ = fs::remove_dir_all(&root);
+    Ok(())
+}
+
+/// #20309: a conditional `#[path]` that is a string literal names the one file
+/// it may compile, so only that file stays unreported.
+#[test]
+fn a_literal_conditional_path_leaves_other_files_outside_the_tree() -> Result<(), String> {
+    let root = temp_dir("orphan-literal-conditional-path")?;
+    write_manifest(&root)?;
+    let files = vec![
+        write(
+            &root,
+            "src/lib.rs",
+            "#[cfg_attr(feature = \"alt\", path = \"elsewhere_alt.rs\")]\nmod elsewhere;\n",
+        )?,
+        write(
+            &root,
+            "src/elsewhere_alt.rs",
+            "pub fn conditional() -> i32 { 1 }\n",
+        )?,
+        write(&root, "src/orphan.rs", "pub fn stranded() -> i32 { 2 }\n")?,
+    ];
+
+    let index =
+        crate::analysis::facts::build_index(&root, &files).map_err(|error| error.to_string())?;
+
+    assert!(outside_tree(&index, "src/orphan.rs"));
+    assert!(!outside_tree(&index, "src/elsewhere_alt.rs"));
     let _ = fs::remove_dir_all(&root);
     Ok(())
 }

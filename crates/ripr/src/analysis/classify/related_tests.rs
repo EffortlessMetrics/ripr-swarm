@@ -50,7 +50,7 @@ mod invoked_closure;
 mod iterator_dispatch;
 mod member_qualifier;
 mod module_helper;
-mod operator_dispatch;
+pub(in crate::analysis) mod operator_dispatch;
 mod parent_tuple_import;
 mod parse_dispatch;
 mod path_arg;

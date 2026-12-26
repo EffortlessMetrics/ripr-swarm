@@ -2374,6 +2374,13 @@ change.
    every refusal above applies unchanged and no new evaluator exists. `&&`,
    `||`, `!`, `!=`, ordering comparisons, `matches!`, `debug_assert!` and an
    Err-return guard twin keep their earlier reading.
+   An owner written on one line
+   (`fn plus(a: T, b: T) -> T { T(a.0 + b.0) }`) reads as the same owner
+   with its tail on its own line does (#19599).
+   The agreeing-operand rule also withholds the shared constructor name for operator syntax
+   (`T(2) + T(2)` for an `Add` owner), a `matches!` pattern, a bound result
+   and operands bound once to a literal (#19602). Operator syntax only
+   withholds here: it is never read as a pin of its own.
 
 ### Bool-owner pins
 
@@ -3142,6 +3149,41 @@ idx + 1 });` got no pin and read as a gap although
    - beside those pattern pins, a `field_construction` probe is credited
      only through the owner pin of rule 5, which needs a one-line brace
      payload.
+
+### Inserted text guards (#5305)
+
+An inserted `if name.starts_with('-') {`, `return Err(..);`, `}` is one
+behavior on three lines. The predicate has no value a test literal can equal,
+so its infection stage is unknown on its own. It reads `yes` when all hold:
+
+1. The `error_path` probe of the inserted return, classified in full, is
+   `exposed`.
+2. That return has an owner-return pin, so no other exit of the owner returns
+   the same error. The class alone does not say so for a variant without a
+   payload (#20273).
+3. That pin matched an assertion on the owner's own call. An assertion on
+   another function that returns the same error does not count.
+
+The test then ran the return, so its input made the condition true, and it
+is the same-test pair the boundary reading otherwise asks for. The guard is
+never read better than its return.
+
+The three lines must all be added, with no comment on the first two, no `else`
+on the closing line, and no line removed from the owner. The condition is one
+`starts_with`, `ends_with`, `contains` or `is_empty` call on a plain name,
+optionally negated, with one quoted string or char literal as its argument
+(none for `is_empty`). A raw string, an escape or `//` in the literal, and a
+returned error with a brace payload such as `E::At { p: 0 }`, are not read
+here. Comparisons and `&&`/`||` chains keep their own reading, which can name
+an input the tests do not try.
+
+A test that reads the error through `matches!(owner(..), Err(E::V))` or a
+wrapper that calls the owner does not match the pin, so its guard stays
+`infection_unknown`.
+
+Fixtures: `fixtures/err_early_return_converted_tail_exact_pin` (the guard reads
+`exposed`) and `fixtures/err_early_return_converted_same_variant_control` (the
+guard stays `infection_unknown`).
 
 ### Check-helper argument pins (RIPR-SPEC-0231 example 12)
 
@@ -5128,6 +5170,20 @@ assertions. This repair shares the existing callback without that larger migrati
     attribute, the column twice, a `let mut`, a second use of the local, a
     later binding of its name, any `use` inside the test function) keeps
     the reading it had.
+    An owner that calls itself is run again at each such call, each version
+    through its own text (#20229). Given `if n <= 1 { return 1; } n +
+    cut(n - 1)` changed from `n * cut(n - 1)`, `assert_eq!(cut(1), 1);`
+    and `for n in [0, 1] { assert_eq!(cut(n), 1); }` read
+    `weakly_exposed`, and `assert_eq!(cut(4), 24);` stays `exposed`. The
+    owner is a free function without generics whose parameters and
+    result have one integer type of 8 to 64 bits (not `usize` or
+    `isize`), that calls no helper function the fold reads (#18353) and
+    of which the diff replaces one line by one line. Its leading
+    statements are `if C { return E; }`, and its body holds no
+    attribute, no `!` or `-` directly before another, at most 160
+    tokens, 8 `if`s and 8 nested brackets. An owner call that needs more
+    than 12 nested or 64 calls in all has no value. Any other owner
+    keeps the reading it had.
 
 ## Test Mapping
 
@@ -5520,6 +5576,9 @@ assertions. This repair shares the existing callback without that larger migrati
   `fixtures/tail_comparison_boundary`, whose tests pin a free owner's
   unconditional tail.
 
+- Owners that call themselves (#20229):
+  `crates/ripr/tests/recursive_owner_same_value.rs` (inputs that agree,
+  inputs that separate the versions, and owners the fold does not run).
 - Let-bound lone-equality pins (#14085):
   `crates/ripr/tests/let_bound_lone_equality_pin.rs`
   (`a_let_bound_result_compared_by_a_lone_equality_pins_the_owner`,
