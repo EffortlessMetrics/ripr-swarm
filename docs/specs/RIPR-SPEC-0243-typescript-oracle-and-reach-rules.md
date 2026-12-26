@@ -3055,12 +3055,21 @@ method head, since a nested parameter can shadow the owner's), the observed
 value may call nothing but the owner directly, and `0` versus `-0` counts
 as different values.
 
-A strong assertion written entirely from literals on both sides
-(`expect("0 items").toEqual("0 items")`) holds no owner result and is skipped
-by this rule, so it cannot keep the existing verdict on its own (#21629). A
-literal actual beside a computed expected side (`expect("0 items")
-.toEqual(plural(0))`) is not skipped. A local bound to a literal is not read
-as a literal.
+A strong equality assertion with the same literal on both sides
+(`expect("0 items").toEqual("0 items")`) always passes, holds no owner result,
+and is skipped by this rule, so it cannot keep the existing verdict beside
+other assertions that agree on both versions (#21629). The two sides must be
+spelled alike, and an array or object literal counts only under a deep
+equality matcher. It is not skipped when the test counts its assertions
+(`expect.assertions`, `expect.hasAssertions`, `plan`), throws, or calls
+`.fail`, since the test may then fail because of where the assertion sits.
+Different literals (`expect(true).toBe(false)`, a failure marker) and a
+literal beside a computed side (`expect("0 items").toEqual(plural(0))`) are
+never skipped, and a local bound to a literal is not read as a literal. A test
+holding only the discarded call and the tautology, with no other test, reads
+`weakly_exposed` because no assertion observes the owner. Stated limit: only
+the test body is read, so an assertion count declared in a hook or setup file
+is not seen.
 
 A changed line inside a multi-line `return` (#12380) is judged on the
 enclosing expression, never on the line alone: the continuation line of a

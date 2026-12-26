@@ -102,7 +102,7 @@ fn ts_self_comparing_one_hop_local_downgrades() -> Result<(), String> {
 /// #21629: the `plural` edit `n === 1` -> `n <= 1` differs only at `n <= 0`.
 /// Exact assertions on `plural(1)` and `plural(3)` pass on both versions; only
 /// an assertion holding `plural(0)`'s result can notice it.
-fn plural_class_with_zero_row(label: &str, zero_row: &str) -> Result<ExposureClass, String> {
+fn plural_class(label: &str, tests: &str) -> Result<ExposureClass, String> {
     let line =
         |operator: &str| format!("  return `${{n}} item${{n {operator} 1 ? \"\" : \"s\"}}`;");
     let root = ts_unique_tempdir(label)?;
@@ -116,7 +116,7 @@ fn plural_class_with_zero_row(label: &str, zero_row: &str) -> Result<ExposureCla
     ts_write_file(
         &root.join("tests/plural.test.ts"),
         &format!(
-            "import {{ expect, test }} from \"vitest\";\nimport {{ plural }} from \"../src/plural\";\n\ntest(\"one\", () => {{\n  expect(plural(1)).toBe(\"1 item\");\n}});\n\ntest(\"three\", () => {{\n  expect(plural(3)).toBe(\"3 items\");\n}});\n\ntest(\"zero\", () => {{\n{zero_row}\n}});\n"
+            "import assert from \"node:assert\";\nimport {{ expect, test }} from \"vitest\";\nimport {{ plural }} from \"../src/plural\";\n\n{tests}"
         ),
     )?;
     let changed_line = |text: String| ChangedLine {
@@ -143,45 +143,111 @@ fn plural_class_with_zero_row(label: &str, zero_row: &str) -> Result<ExposureCla
         .ok_or_else(|| format!("{label}: expected a finding on the changed line"))
 }
 
-#[test]
-fn ts_literal_compared_with_literal_does_not_credit_a_discarded_call() -> Result<(), String> {
-    let rows = [
-        "  plural(0);\n  expect(\"0 items\").toEqual(\"0 items\");",
-        "  const label = plural(0);\n  expect(\"0 items\").toEqual(\"0 items\");",
-        "  plural(0);\n  expect(\"x\").toEqual(\"0 items\");",
-        "  plural(0);\n  expect(\"(0) items\").toBe(\"(0) items\");",
-        "  plural(0);\n  expect(0).toBe(0);",
-    ];
+fn zero_test(row: &str) -> String {
+    format!("test(\"zero\", () => {{\n{row}\n}});\n")
+}
+
+/// The zero row beside two exact tests that agree on both versions, or alone.
+fn assert_zero_rows(
+    label: &str,
+    rows: &[&str],
+    with_others: bool,
+    expected: ExposureClass,
+) -> Result<(), String> {
+    let others = "test(\"one\", () => {\n  expect(plural(1)).toBe(\"1 item\");\n});\n\ntest(\"three\", () => {\n  expect(plural(3)).toBe(\"3 items\");\n});\n\n";
     for (index, row) in rows.iter().enumerate() {
+        let others = if with_others { others } else { "" };
         assert_eq!(
-            plural_class_with_zero_row(&format!("literal-actual-{index}"), row)?,
-            ExposureClass::WeaklyExposed,
+            plural_class(
+                &format!("{label}-{index}"),
+                &format!("{others}{}", zero_test(row))
+            )?,
+            expected,
             "{row}"
         );
     }
     Ok(())
 }
 
-/// Controls for #21629: the zero row's result reaches an assertion, or a
-/// literal sits opposite a computed side.
+/// A call whose result is dropped, beside an assertion that always passes.
+const DISCARDING_ROWS: [&str; 7] = [
+    "  plural(0);\n  expect(\"0 items\").toEqual(\"0 items\");",
+    "  plural(0)\n  expect(\"(0) items\").toBe(\"(0) items\")",
+    "  plural(0);\n  expect(0).toBe(0);",
+    "  plural(0);\n  expect([1, 2]).toStrictEqual([1, 2]);",
+    "  plural(0);\n  expect(\"0 items\").to.equal(\"0 items\");",
+    "  plural(0);\n  assert.strictEqual(\"0 items\", \"0 items\");",
+    "  plural(0);\n  assert.deepStrictEqual(\"a\", \"a\");",
+];
+
+#[test]
+fn ts_literal_compared_with_literal_does_not_credit_a_discarded_call() -> Result<(), String> {
+    assert_zero_rows(
+        "literal-beside-others",
+        &DISCARDING_ROWS,
+        true,
+        ExposureClass::WeaklyExposed,
+    )?;
+    // The result reaches a local no assertion reads. The assertion under a
+    // condition on the result passes whether or not it runs.
+    assert_zero_rows(
+        "literal-unread",
+        &[
+            "  const label = plural(0);\n  expect(\"0 items\").toEqual(\"0 items\");",
+            "  if (plural(0) !== \"0 items\") {\n    expect(1).toBe(1);\n  }",
+        ],
+        true,
+        ExposureClass::WeaklyExposed,
+    )
+}
+
+/// The issue's zero test with no other test: no assertion observes the owner,
+/// so it reads `weakly_exposed` without rule 18.
+#[test]
+fn ts_lone_literal_assertion_beside_a_discarded_call_is_not_exposed() -> Result<(), String> {
+    assert_zero_rows(
+        "literal-alone",
+        &DISCARDING_ROWS,
+        false,
+        ExposureClass::WeaklyExposed,
+    )?;
+    assert_zero_rows(
+        "literal-alone-control",
+        &["  expect(plural(0)).toBe(\"0 items\");\n  expect(\"a\").toBe(\"a\");"],
+        false,
+        ExposureClass::Exposed,
+    )
+}
+
+/// Controls for #21629: the zero row's result reaches an assertion, a literal
+/// sits opposite a computed or different side, or the test can fail apart
+/// from the tautology.
 #[test]
 fn ts_literal_on_one_side_of_the_owner_result_stays_exposed() -> Result<(), String> {
-    let rows = [
-        "  expect(plural(0)).toEqual(\"0 items\");",
-        "  const s = plural(0);\n  expect(s).toEqual(\"0 items\");",
-        "  expect(\"0 items\").toEqual(plural(0));",
-        "  const s = plural(0);\n  expect(\"0 items\").toEqual(s);",
-        "  const s = plural(0);\n  expect(`${s}`).toBe(\"0 items\");",
-        "  expect(plural(0)).toBe(\"0 items\");\n  expect(\"a\").toBe(\"a\");",
-    ];
-    for (index, row) in rows.iter().enumerate() {
-        assert_eq!(
-            plural_class_with_zero_row(&format!("literal-control-{index}"), row)?,
-            ExposureClass::Exposed,
-            "{row}"
-        );
-    }
-    Ok(())
+    assert_zero_rows(
+        "literal-control",
+        &[
+            "  expect(plural(0)).toEqual(\"0 items\");",
+            "  const s = plural(0);\n  expect(s).toEqual(\"0 items\");",
+            "  expect(\"0 items\").toEqual(plural(0));",
+            "  const s = plural(0);\n  expect(\"0 items\").toEqual(s);",
+            "  const s = plural(0);\n  expect(`${s}`).toBe(\"0 items\");",
+            "  const s = plural(0);\n  expect([s]).toEqual([\"0 items\"]);",
+            "  const s = plural(0);\n  expect({ a: s }).toEqual({ a: \"0 items\" });",
+            "  const s = plural(0);\n  assert.strictEqual(s, \"0 items\");",
+            "  const s = plural(0);\n  expect(s).to.equal(\"0 items\");",
+            "  expect(plural(0)).toBe(\"0 items\");\n  expect(\"a\").toBe(\"a\");",
+            // Fails when it runs, so it is a failure marker.
+            "  plural(0);\n  expect(\"x\").toEqual(\"0 items\");",
+            "  if (plural(0) !== \"0 items\") {\n    expect(true).toBe(false);\n  }",
+            "  if (plural(0) !== \"0 items\") {\n    expect(1).toBe(2);\n  }",
+            // The test can fail without any assertion failing.
+            "  expect.assertions(1);\n  if (plural(0) !== \"0 items\") {\n    expect(1).toBe(1);\n  }",
+            "  if (plural(0) !== \"0 items\") {\n    throw new Error(\"zero\");\n  }\n  expect(1).toBe(1);",
+        ],
+        true,
+        ExposureClass::Exposed,
+    )
 }
 
 /// Whitespace outside string literals cannot hide the tautology (#8713).
