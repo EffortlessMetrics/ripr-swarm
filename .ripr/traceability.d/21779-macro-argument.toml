@@ -1,0 +1,10 @@
+# A method called in an assertion with a macro among its arguments (#21779).
+[[extend]]
+id = "RIPR-SPEC-0005"
+tests = [
+  "crates/ripr/tests/macro_argument_21779.rs::a_macro_argument_leaves_the_method_call_readable",
+  "crates/ripr/tests/macro_argument_21779.rs::a_macro_that_may_declare_the_type_keeps_the_call_open",
+]
+code = [
+  "crates/ripr/src/analysis/classify/related_tests.rs",
+]

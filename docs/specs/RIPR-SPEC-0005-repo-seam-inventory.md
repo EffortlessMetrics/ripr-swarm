@@ -425,7 +425,10 @@ Standard assertion macro operands are parsed as expressions using the original
 invocation's scope; diagnostic arguments do not supply receiver evidence.
 Operand-local items, including value constructors and type-name binders, withhold
 that outer-scope evidence. Only the parser's actual synthetic wrapper is exempt;
-a same-named nested function is still an item refusal.
+a same-named nested function is still an item refusal. A macro call in
+expression position (`Cart::new(vec![1, 2]).total()`) declares nothing outside
+its own expansion and leaves the operand readable; one that stands as a
+statement of a block in the operand may declare an item, so it refuses (#21779).
 Unsupported binding/pattern scopes and unresolved receiver value flow withhold
 direct credit. Actual enum-variant receivers and public-library integration
 calls remain admissible. This is an admission narrowing, not exact Rust type or
