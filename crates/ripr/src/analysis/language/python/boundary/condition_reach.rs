@@ -317,19 +317,22 @@ impl<'a> ConditionReach<'a> {
     }
 
     /// The conditions an input must meet to run the changed line, as one
-    /// condition, and whether no number meets them. Earlier exits are left out
-    /// of the text.
-    fn way_in(&self) -> (String, bool) {
-        let required: Vec<(&Atom, bool)> = self
-            .steps
-            .iter()
-            .filter_map(|step| match step {
-                Step::Require {
-                    atom, blocks_when, ..
-                } => Some((atom, !*blocks_when)),
-                Step::ExitChain { .. } => None,
-            })
-            .collect();
+    /// condition, and whether no number meets them. None when the way in is
+    /// more than plain comparisons of unrebound parameters with literals: an
+    /// earlier exit, a rebound name or a compound condition would make the
+    /// text name inputs that do not run the line.
+    fn way_in(&self) -> Option<(String, bool)> {
+        let mut required: Vec<(&Atom, bool)> = Vec::new();
+        for step in &self.steps {
+            let Step::Require {
+                atom, blocks_when, ..
+            } = step
+            else {
+                return None;
+            };
+            atom.plain.as_ref()?;
+            required.push((atom, !*blocks_when));
+        }
         let text = required
             .iter()
             .map(|(atom, wanted)| {
@@ -341,7 +344,7 @@ impl<'a> ConditionReach<'a> {
             })
             .collect::<Vec<_>>()
             .join(" and ");
-        (text, no_number_meets(&required))
+        Some((text, no_number_meets(&required)))
     }
 
     /// True when the changed line sits in or under an `elif` arm, where an
@@ -505,25 +508,39 @@ impl<'a> ConditionReach<'a> {
 /// the halves between them stand for every number.
 fn no_number_meets(required: &[(&Atom, bool)]) -> bool {
     let mut parameter = None;
-    let mut bounds = Vec::new();
-    for (atom, _) in required {
-        let Some((Side::Parameter(name), "<" | "<=" | ">" | ">=", Side::Literal(literal))) =
-            &atom.plain
-        else {
-            return false;
+    // Each condition as `parameter <op> bound`.
+    let mut orderings = Vec::new();
+    for (atom, wanted) in required {
+        let (name, op, literal) = match &atom.plain {
+            Some((Side::Parameter(name), op, Side::Literal(literal))) => (name, *op, literal),
+            Some((Side::Literal(literal), op, Side::Parameter(name))) => (
+                name,
+                match *op {
+                    "<" => ">",
+                    "<=" => ">=",
+                    ">" => "<",
+                    ">=" => "<=",
+                    other => other,
+                },
+                literal,
+            ),
+            _ => return false,
         };
+        if !matches!(op, "<" | "<=" | ">" | ">=") {
+            return false;
+        }
         let Ok(bound) = literal.parse::<i64>() else {
             return false;
         };
         if parameter.replace(name).is_some_and(|other| other != name) {
             return false;
         }
-        bounds.push(i128::from(bound));
+        orderings.push((op, i128::from(bound), *wanted));
     }
-    if !required.iter().any(|(_, wanted)| *wanted) {
+    if !orderings.iter().any(|(_, _, wanted)| *wanted) {
         return false;
     }
-    !bounds.iter().any(|bound| {
+    !orderings.iter().any(|(_, bound, _)| {
         (2 * bound - 2..=2 * bound + 2).any(|doubled| {
             let whole = doubled.div_euclid(2);
             let value = if doubled % 2 == 0 {
@@ -533,9 +550,8 @@ fn no_number_meets(required: &[(&Atom, bool)]) -> bool {
             } else {
                 format!("-{}.5", -whole - 1)
             };
-            required.iter().all(|(atom, wanted)| {
-                matches!(&atom.plain, Some((_, op, Side::Literal(literal)))
-                    if compare_literal_values(&value, op, literal) == Some(*wanted))
+            orderings.iter().all(|(op, bound, wanted)| {
+                compare_literal_values(&value, op, &bound.to_string()) == Some(*wanted)
             })
         })
     })
@@ -706,17 +722,24 @@ pub(in crate::analysis::language::python) fn earlier_arm_gap(
         return None;
     }
     let mut taken = Vec::new();
+    let mut conditions = Vec::new();
     for row in &rows {
         let (kind, condition) = reach.path_blocker(row)?;
         if kind == Kind::EarlierArm {
             taken.push(condition.to_string());
         }
+        conditions.push(format!("not ({condition})"));
     }
     taken.sort();
     taken.dedup();
-    // The whole way in, not only what kept the observed calls out: an input
-    // that gets past the earlier arm must still meet the arm's own condition.
-    let (way_in, no_input_runs) = reach.way_in();
+    conditions.sort();
+    conditions.dedup();
+    // The whole way in where it can be spelled, not only what kept the
+    // observed calls out: an input that gets past the earlier arm must still
+    // meet the arm's own condition. Otherwise what kept each call out.
+    let (way_in, no_input_runs) = reach
+        .way_in()
+        .unwrap_or_else(|| (conditions.join(" and "), false));
     if taken.is_empty() || !every_use_is_a_row(owner, candidates, tests, &rows) {
         return None;
     }
@@ -741,10 +764,8 @@ pub(in crate::analysis::language::python) fn earlier_arm_gap(
         discriminator: if no_input_runs { String::new() } else { way_in },
         observed_values,
         reason: if no_input_runs {
-            format!(
-                "an earlier arm (`{}`) takes every number that meets the changed arm's own condition",
-                taken.join("`, `")
-            )
+            "the earlier arms of the chain take every number that meets the changed arm's own condition"
+                .to_string()
         } else {
             format!(
                 "every strong related test input is kept off the changed line, some by an earlier arm (`{}`); the changed line never executes under an observed input",

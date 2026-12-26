@@ -453,6 +453,38 @@ fn an_arm_no_number_enters_asks_for_no_input() -> Result<(), String> {
     {
         return Err(format!("expected the whole way into the arm: {body}"));
     }
+    // A literal on the left is read the same way.
+    let flipped = |source: &str| source.replace("n > 3", "3 < n").replace("n > 5", "5 < n");
+    let body = finding(&flipped(&without), &flipped(ARMS), "'big'", &test)?;
+    if !body["missing"][0]
+        .as_str()
+        .unwrap_or("")
+        .contains("no test input can run the changed line")
+    {
+        return Err(format!("`5 < n` under `3 < n` is never entered: {body}"));
+    }
+    // A way in that is more than plain comparisons is not spelled as one
+    // condition: the text would name inputs that do not run the line.
+    for (arm, guard) in [
+        ("n < 0 or n > 5", ""),
+        ("n > 3", "    if n <= 5:\n        return 'x'\n"),
+    ] {
+        let old = format!(
+            "def f(n):\n{guard}    if n > 9:\n        return 'huge'\n    elif {arm}:\n        return 'big'\n    return 's'\n"
+        );
+        let new = old.replace("'big'", "'bigger'");
+        let body = finding(
+            &old,
+            &new,
+            "'bigger'",
+            &test_of(&["assert f(10) == 'huge'"]),
+        )?;
+        if body["classification"] != "weakly_exposed"
+            || body["missing_discriminators"][0]["value"] != "not (n > 9)"
+        {
+            return Err(format!("expected only what kept the call out: {body}"));
+        }
+    }
     Ok(())
 }
 
@@ -523,7 +555,7 @@ fn a_shifted_bound_an_earlier_exit_takes_is_no_target() -> Result<(), String> {
         "n > 99 ",
         &test_of(&["assert f(99) == 'small'", "assert f(100) == 'big'"]),
     )?;
-    if body.to_string().contains("n == 100") {
+    if body["classification"] != "exposed" || body.to_string().contains("n == 100") {
         return Err(format!("no call can place 100 on the line: {body}"));
     }
     Ok(())
