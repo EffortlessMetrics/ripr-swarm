@@ -22074,6 +22074,158 @@ fn resolved_findings_require_the_same_root_and_a_current_gap_before() -> Result<
     Ok(())
 }
 
+/// #21624: the row names a test only when the two snapshots show that test
+/// is new for the finding. A test that was already related while the gap was
+/// open is never credited with closing it, whatever its rows now read.
+#[test]
+fn resolved_findings_name_only_a_new_test() -> Result<(), String> {
+    let uri = test_uri("file:///workspace/src/pricing.rs")?;
+    let related = |name: &str, line: usize| RelatedTest {
+        name: name.to_string(),
+        file: PathBuf::from("tests/pricing.rs"),
+        line,
+        oracle: Some("expect(...).toBe(...)".to_string()),
+        oracle_kind: OracleKind::ExactValue,
+        oracle_strength: OracleStrength::Strong,
+        relation_reason: None,
+        relation_confidence: None,
+        miss: None,
+        miss_support: None,
+        role: crate::domain::RelatedTestRole::Contributing,
+    };
+    let snapshot = |finding: &Finding| {
+        sample_analysis_snapshot(
+            PathBuf::from("/workspace"),
+            uri.clone(),
+            Vec::new(),
+            vec![finding.clone()],
+        )
+    };
+    let named = |before: &Finding, after: &Finding| -> Result<Option<String>, String> {
+        let rows = super::resolved_findings::resolved_since(&snapshot(before), &snapshot(after));
+        let [row] = rows.as_slice() else {
+            return Err(format!("expected one row, got {}", rows.len()));
+        };
+        let text = super::resolved_findings::resolved_row_text(row);
+        match &row.test {
+            Some(test) if !text.ends_with(&format!(" (new related test: `{test}`)")) => {
+                return Err(format!("the text must carry the named test: {text}"));
+            }
+            None if text.contains('`') => {
+                return Err(format!("no test, so the text names none: {text}"));
+            }
+            _ => {}
+        }
+        Ok(row.test.clone())
+    };
+    let boundary = "keeps price at the boundary";
+
+    let mut gap = sample_finding();
+    gap.related_tests = vec![related("leaves small totals", 5)];
+    let mut exposed = gap.clone();
+    exposed.class = ExposureClass::Exposed;
+
+    // The reported case: the old test is listed first, and one test was
+    // added. The added test is the one named.
+    let mut one_added = exposed.clone();
+    one_added.related_tests.push(related(boundary, 11));
+    assert_eq!(
+        crate::domain::DiagnosticWitness::selected_related_test(&one_added)
+            .map(|test| test.name.as_str()),
+        Some("leaves small totals"),
+        "the fixture must reproduce the witness picking the old test"
+    );
+    assert_eq!(named(&gap, &one_added)?.as_deref(), Some(boundary));
+    // One added test with two rows is still exactly one new test.
+    let mut added_two_rows = one_added.clone();
+    let mut extra = related(boundary, 12);
+    extra.oracle = Some("expect(...).toEqual(...)".to_string());
+    added_two_rows.related_tests.push(extra);
+    assert_eq!(named(&gap, &added_two_rows)?.as_deref(), Some(boundary));
+
+    // No new test: nothing is named, also when the old test's rows read
+    // differently. Producers derive `miss`, and for some rows the oracle
+    // text and kind, from the finding's class, so those move on untouched
+    // tests when the class moves.
+    assert_eq!(named(&gap, &exposed)?, None);
+    let mut class_derived = gap.clone();
+    class_derived.related_tests[0].miss = Some(crate::domain::RelatedTestMiss::NoAssertion);
+    class_derived.related_tests[0].oracle = Some("assert price(50) == 50".to_string());
+    class_derived.related_tests[0].oracle_kind = OracleKind::Unknown;
+    class_derived.related_tests[0].oracle_strength = OracleStrength::Weak;
+    class_derived.related_tests[0].line = 9;
+    assert_eq!(named(&class_derived, &exposed)?, None);
+    // With one test added beside such a row, the added test is still named.
+    assert_eq!(
+        named(&class_derived, &one_added)?.as_deref(),
+        Some(boundary)
+    );
+
+    // Two tests were added and the witness picks neither: no single test
+    // can be credited.
+    let mut two_added = one_added.clone();
+    two_added
+        .related_tests
+        .push(related("discounts above the boundary", 17));
+    assert_eq!(named(&gap, &two_added)?, None);
+    // Two were added and the witness picks one of them: that one is named.
+    let mut old_nearby = gap.clone();
+    old_nearby.related_tests[0].relation_reason = Some(crate::domain::RelationReason::SameTestFile);
+    let mut several = two_added.clone();
+    several.related_tests[0].relation_reason = Some(crate::domain::RelationReason::SameTestFile);
+    assert_eq!(named(&old_nearby, &several)?.as_deref(), Some(boundary));
+
+    // A new test is not credited when its row only sits near the change,
+    // carries no oracle, or records a miss.
+    let reject = |spoil: &dyn Fn(&mut RelatedTest)| -> Result<(), String> {
+        let mut row = related("smoke", 30);
+        spoil(&mut row);
+        let mut after = exposed.clone();
+        after.related_tests.push(row);
+        match named(&gap, &after)? {
+            None => Ok(()),
+            Some(test) => Err(format!("`{test}` must not be credited")),
+        }
+    };
+    reject(&|row| row.relation_reason = Some(crate::domain::RelationReason::SameTestFile))?;
+    reject(&|row| row.oracle = None)?;
+    reject(&|row| row.miss = Some(crate::domain::RelatedTestMiss::NoAssertion))?;
+    reject(&|row| row.role = crate::domain::RelatedTestRole::ExaminedOnly)?;
+
+    // A doctest's name carries the line of its example. Text added above
+    // it moves that line; the doctest is still the same test.
+    let mut doc_gap = gap.clone();
+    doc_gap
+        .related_tests
+        .push(related("src/pricing.rs - price (line 12)", 12));
+    let mut doc_moved = doc_gap.clone();
+    doc_moved.class = ExposureClass::Exposed;
+    doc_moved.related_tests[1] = related("src/pricing.rs - price (line 14)", 14);
+    assert_eq!(named(&doc_gap, &doc_moved)?, None);
+    // Only that exact suffix is dropped.
+    assert_eq!(
+        named(&gap, &doc_moved)?.as_deref(),
+        Some("src/pricing.rs - price (line 14)")
+    );
+    let mut lookalike = exposed.clone();
+    lookalike
+        .related_tests
+        .push(related("leaves small totals (line x)", 20));
+    assert_eq!(
+        named(&gap, &lookalike)?.as_deref(),
+        Some("leaves small totals (line x)")
+    );
+
+    // A bounded row list can hide a test, so "new" is not provable.
+    let mut bounded = one_added.clone();
+    bounded.related_tests_matched_total = Some(9);
+    assert_eq!(named(&gap, &bounded)?, None);
+    let mut bounded_before = gap.clone();
+    bounded_before.related_tests_matched_total = Some(9);
+    assert_eq!(named(&bounded_before, &one_added)?, None);
+    Ok(())
+}
+
 #[test]
 fn refresh_transaction_does_not_replace_snapshot_before_commit() -> Result<(), String> {
     let (service, _socket) = LspService::new(|client| Backend::new(client, PathBuf::from(".")));
