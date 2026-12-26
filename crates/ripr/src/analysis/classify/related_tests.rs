@@ -8311,8 +8311,16 @@ fn inherent_receiver_call_resolves_with_method_return_proof(
         // #17874: an annotation's bare type name is the owner's only when
         // the test file neither aliases nor renames that spelling. With no
         // index there is no file to read, and the annotation stands.
-        if ty == BODY_PARENT_GLOB_REQUEST {
-            return index.is_some_and(|index| body_parent_glob_adds_nothing(index, test, name));
+        if ty == BODY_PARENT_GLOB_REQUEST || ty == BODY_PARENT_GLOB_VALUE_REQUEST {
+            return index.is_some_and(|index| {
+                body_parent_glob_adds_nothing(
+                    index,
+                    test,
+                    name,
+                    owner,
+                    ty == BODY_PARENT_GLOB_VALUE_REQUEST,
+                )
+            });
         }
         if ty == root_rebinding::ANNOTATION_REQUEST {
             return index.is_none_or(|index| {
@@ -9066,8 +9074,9 @@ fn deref_wrapper_call_resolves(
         return false;
     };
     let constructor = |ty: &str, name: &str| {
-        if ty == BODY_PARENT_GLOB_REQUEST {
-            return body_parent_glob_adds_nothing(index, test, name);
+        // The wrapper route carries no owner to place beside the test.
+        if ty == BODY_PARENT_GLOB_REQUEST || ty == BODY_PARENT_GLOB_VALUE_REQUEST {
+            return false;
         }
         if ty == root_rebinding::ANNOTATION_REQUEST {
             return !root_rebinding::file_respells_type(index, &test.file, name, test);
@@ -10783,16 +10792,25 @@ fn use_item_binds(item: &ast::Use, name: &str) -> bool {
 /// with `(`.
 const BODY_PARENT_GLOB_REQUEST: &str = "(body-parent-glob";
 
+/// [`BODY_PARENT_GLOB_REQUEST`] for a name called as a function (a factory
+/// head), which the parent may declare as a `fn`.
+const BODY_PARENT_GLOB_VALUE_REQUEST: &str = "(body-parent-glob-value";
+
 /// Whether `item` is exactly `use super::*;`, with no attribute (a `cfg` on
 /// it would make what it binds depend on the build) and no other leaf.
 fn is_plain_parent_glob(item: &ast::Use) -> bool {
-    let compact: String = item
-        .syntax()
-        .text()
-        .to_string()
-        .split_whitespace()
-        .collect();
-    compact == "usesuper::*;"
+    // The tree's own text: a comment above the import belongs to the item.
+    ast::HasAttrs::attrs(item).next().is_none()
+        && ast::HasVisibility::visibility(item).is_none()
+        && item.use_tree().is_some_and(|tree| {
+            let compact: String = tree
+                .syntax()
+                .text()
+                .to_string()
+                .split_whitespace()
+                .collect();
+            compact == "super::*"
+        })
 }
 
 /// Whether a `use super::*;` inside `test`'s body reads like the same import
@@ -10805,7 +10823,18 @@ fn is_plain_parent_glob(item: &ast::Use) -> bool {
 /// unread macro call in the body, a parent that only imports the name, a test
 /// module that is its own file, or an unplaced test function keeps the answer
 /// no.
-fn body_parent_glob_adds_nothing(index: &RustIndex, test: &TestSummary, name: &str) -> bool {
+fn body_parent_glob_adds_nothing(
+    index: &RustIndex,
+    test: &TestSummary,
+    name: &str,
+    owner: Option<&FunctionSummary>,
+    called: bool,
+) -> bool {
+    // The probed method must sit in this file, or a same-named type beside
+    // the test would take the credit of an owner declared elsewhere.
+    let Some(owner) = owner.filter(|owner| owner.file == test.file) else {
+        return false;
+    };
     let Ok(Some(function)) = parent_tuple_import::test_function_node(index, test) else {
         return false;
     };
@@ -10829,13 +10858,47 @@ fn body_parent_glob_adds_nothing(index: &RustIndex, test: &TestSummary, name: &s
     // a struct, enum or union under no `cfg`. A function, const, static or
     // macro of the name lives in another namespace and leaves the type to
     // the parent's own imports.
+    let gated = |child: &SyntaxNode| {
+        ast::AnyHasAttrs::cast(child.clone()).is_some_and(|item| {
+            ast::HasAttrs::attrs(&item).any(|attr| {
+                let text: String = attr
+                    .syntax()
+                    .text()
+                    .to_string()
+                    .split_whitespace()
+                    .collect();
+                text.starts_with("#[cfg(")
+            })
+        })
+    };
+    // A called name (a factory head) may also be the parent's own `fn`.
     let declares_type = |child: &SyntaxNode| {
         (ast::Struct::can_cast(child.kind())
             || ast::Enum::can_cast(child.kind())
-            || ast::Union::can_cast(child.kind()))
-            && !has_cfg_attribute(child)
+            || ast::Union::can_cast(child.kind())
+            || (called && ast::Fn::can_cast(child.kind())))
+            && !gated(child)
             && declares(child)
     };
+    // The parent must also hold the inherent `impl` the probed method is in,
+    // so the type it declares is the owner's and not a namesake.
+    let Some(root) = function.syntax().ancestors().last() else {
+        return false;
+    };
+    let source = root.text().to_string();
+    let line_of = |offset: ra_ap_syntax::TextSize| {
+        source
+            .get(..usize::from(offset))
+            .map(|before| before.matches('\n').count() + 1)
+    };
+    let parent_holds_owner = parent.children().filter_map(ast::Impl::cast).any(|block| {
+        let range = block.syntax().text_range();
+        block.trait_().is_none()
+            && !gated(block.syntax())
+            && line_of(range.start())
+                .zip(line_of(range.end()))
+                .is_some_and(|(start, end)| start <= owner.start_line && owner.start_line <= end)
+    });
     let binds_otherwise = |item: &ast::Use| {
         let imports = super::reveal::flattened_use_paths(&item.syntax().text().to_string());
         // An import the reader cannot split (`use{a::Name};`) may bind anything.
@@ -10886,7 +10949,22 @@ fn body_parent_glob_adds_nothing(index: &RustIndex, test: &TestSummary, name: &s
             is_plain_parent_glob(&item) || !binds_otherwise(&item)
         } else if let Some(call) = ast::MacroCall::cast(node.clone()) {
             call.path().is_some_and(|path| {
-                BODY_PLAIN_MACROS.contains(&path.syntax().text().to_string().as_str())
+                let text: String = path
+                    .syntax()
+                    .text()
+                    .to_string()
+                    .split_whitespace()
+                    .collect();
+                // A path through `std` or `core` cannot be a local macro; a
+                // bare name can, when this file declares or imports one.
+                let text = text.strip_prefix("::").unwrap_or(&text);
+                match text
+                    .strip_prefix("std::")
+                    .or_else(|| text.strip_prefix("core::"))
+                {
+                    Some(leaf) => BODY_PLAIN_MACROS.contains(&leaf),
+                    None => BODY_PLAIN_MACROS.contains(&text) && !file_rebinds_macro(&root, text),
+                }
             })
         } else if ast::Item::can_cast(node.kind()) {
             !declares(&node)
@@ -10894,12 +10972,39 @@ fn body_parent_glob_adds_nothing(index: &RustIndex, test: &TestSummary, name: &s
             true
         }
     });
-    module_is_quiet && parent_declares_type && body_is_quiet
+    module_is_quiet && parent_declares_type && parent_holds_owner && body_is_quiet
+}
+
+/// Whether the file under `root` declares a `macro_rules!` named `name`, or
+/// holds an import that may bind `name`, so a bare `name!` call there may not
+/// be the std macro.
+fn file_rebinds_macro(root: &SyntaxNode, name: &str) -> bool {
+    root.descendants().any(|node| {
+        if let Some(rules) = ast::MacroRules::cast(node.clone()) {
+            rules.name().is_some_and(|bound| bound.text() == name)
+        } else if let Some(item) = ast::Use::cast(node) {
+            let imports = super::reveal::flattened_use_paths(&item.syntax().text().to_string());
+            imports.is_empty()
+                || imports.iter().any(|import| {
+                    import
+                        .alias
+                        .as_deref()
+                        .unwrap_or_else(|| import.path.rsplit("::").next().unwrap_or(&import.path))
+                        == name
+                })
+        } else {
+            false
+        }
+    })
 }
 
 /// Std macros that expand to no item and no import, so a test body may use
 /// them beside a `use super::*;` that [`body_parent_glob_adds_nothing`] reads.
-const BODY_PLAIN_MACROS: [&str; 16] = [
+const BODY_PLAIN_MACROS: [&str; 20] = [
+    "write",
+    "writeln",
+    "todo",
+    "unimplemented",
     "assert",
     "assert_eq",
     "assert_ne",
@@ -10951,7 +11056,7 @@ fn enclosing_fn_binds(call: &SyntaxNode, name: &str, factory: &dyn Fn(&str, &str
                     })
                 })
                 || syntax.descendants().filter_map(ast::Use::cast).any(|item| {
-                    !(is_plain_parent_glob(&item) && factory(BODY_PARENT_GLOB_REQUEST, name))
+                    !(is_plain_parent_glob(&item) && factory(BODY_PARENT_GLOB_VALUE_REQUEST, name))
                         && use_item_binds(&item, name)
                 })
         })

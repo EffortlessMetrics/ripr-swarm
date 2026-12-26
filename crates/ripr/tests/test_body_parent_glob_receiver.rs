@@ -50,6 +50,12 @@ impl Drop for TempRepo {
 
 /// The findings of the changed `is_empty` line for one library file.
 fn findings(lib: &str) -> Result<Vec<Finding>, String> {
+    findings_in(&[("src/lib.rs", lib)])
+}
+
+/// The findings of the changed `is_empty` line; the first file holds it.
+fn findings_in(files: &[(&str, &str)]) -> Result<Vec<Finding>, String> {
+    let (changed, lib) = files.first().copied().ok_or("premise: one file")?;
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
     let repo = TempRepo(std::env::temp_dir().join(format!(
         "ripr-body-parent-glob-{}-{}",
@@ -63,7 +69,9 @@ fn findings(lib: &str) -> Result<Vec<Finding>, String> {
         "[package]\nname = \"c\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[workspace]\n",
     )
     .map_err(io)?;
-    std::fs::write(repo.0.join("src/lib.rs"), lib).map_err(io)?;
+    for (path, text) in files {
+        std::fs::write(repo.0.join(path), text).map_err(io)?;
+    }
     let line = lib
         .lines()
         .position(|line| line == "        self.len != 0")
@@ -72,7 +80,7 @@ fn findings(lib: &str) -> Result<Vec<Finding>, String> {
     std::fs::write(
         repo.0.join("diff.patch"),
         format!(
-            "diff --git a/src/lib.rs b/src/lib.rs\nindex 1111111..2222222 100644\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -{line},1 +{line},1 @@\n-        self.len == 0\n+        self.len != 0\n"
+            "diff --git a/{changed} b/{changed}\nindex 1111111..2222222 100644\n--- a/{changed}\n+++ b/{changed}\n@@ -{line},1 +{line},1 @@\n-        self.len == 0\n+        self.len != 0\n"
         ),
     )
     .map_err(io)?;
@@ -279,14 +287,80 @@ fn a_body_item_or_macro_that_may_respell_the_owner_stays_unestablished() -> Resu
             alias_macro,
             format!("{GLOB}        alias!();\n{TYPED}{CALL}"),
         ),
+        // A std macro name the body redefines.
         (
             RIVAL,
-            "    macro_rules! alias {\n        () => {\n            type Set = crate::other::Set;\n        };\n    }\n    alias!();\n",
-            format!("{GLOB}{TYPED}{CALL}"),
+            "",
+            format!(
+                "{GLOB}        macro_rules! dbg {{\n            () => {{\n                type Set = crate::other::Set;\n            }};\n        }}\n        dbg!();\n{TYPED}{CALL}"
+            ),
         ),
     ] {
         let found = findings(&lib(before, module, &body))?;
         assert!(!calls_owner(&found), "{module}{body}{found:?}");
     }
+    Ok(())
+}
+
+#[test]
+fn a_namesake_beside_the_test_does_not_take_another_files_owner() -> Result<(), String> {
+    // The changed `Set` lives in `owner.rs`; the test's `Set` is the one its
+    // parent declares, which reaches `str::is_empty` through `Deref`.
+    let lib = "pub struct Set(pub String);
+impl std::ops::Deref for Set {
+    type Target = String;
+    fn deref(&self) -> &String {
+        &self.0
+    }
+}
+impl Set {
+    pub fn empty() -> Set {
+        Set(String::new())
+    }
+}
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn t() {
+        use super::*;
+        let subject: Set = Set::empty();
+        assert_eq!(subject.is_empty(), true);
+    }
+}
+pub mod owner;
+";
+    let found = findings_in(&[("src/owner.rs", OWNER), ("src/lib.rs", lib)])?;
+    assert!(!calls_owner(&found), "{found:?}");
+    Ok(())
+}
+
+#[test]
+fn ordinary_spellings_around_a_body_parent_glob_keep_the_call() -> Result<(), String> {
+    let factory = "pub fn make() -> Set {\n    Set::empty()\n}\n";
+    for (before, body) in [
+        // A comment above the import.
+        ("", format!("        // arrange\n{GLOB}{TYPED}{CALL}")),
+        // A std macro named by path.
+        (
+            "",
+            format!("{GLOB}{TYPED}        std::assert_eq!(subject.is_empty(), true);\n"),
+        ),
+        // A receiver the parent's own factory returns.
+        (
+            factory,
+            format!("{GLOB}        let subject = make();\n{CALL}"),
+        ),
+    ] {
+        let found = findings(&lib(before, "", &body))?;
+        assert!(calls_owner(&found), "{body}{found:?}");
+    }
+    // A conditional derive does not gate the owner's declaration.
+    let derived = lib("", "", &format!("{GLOB}{TYPED}{CALL}")).replacen(
+        "pub struct Set",
+        "#[cfg_attr(test, derive(Debug))]\npub struct Set",
+        1,
+    );
+    let found = findings(&derived)?;
+    assert!(calls_owner(&found), "{found:?}");
     Ok(())
 }
