@@ -1380,6 +1380,20 @@ impl ClassifiedProbeEvidence {
         let sibling_exclusion_admitted = |test: &TestSummary, assertion: &OracleFact| {
             pin_syntax.admits_assertion_context(test, assertion, context.index)
         };
+        // #21408: `assert!(call == v)` under the plain macros, or its guard twin
+        // where `Err` keeps its meaning (RIPR-SPEC-0197, lone-equality pins).
+        let equality_twin = |test: &TestSummary, assertion: &OracleFact| {
+            if context.probe.family != ProbeFamily::Predicate
+                || !sibling_exclusion_admitted(test, assertion)
+            {
+                return None;
+            }
+            let graded = crate::analysis::classify::equality_twin::graded_as_assert_eq(assertion)?;
+            let guard = crate::analysis::extract::err_return_guard_twin(&assertion.text).is_some();
+            let facts = context.index.files().get(&test.file)?;
+            (!guard || !crate::analysis::syntax::source_binds_value_name(&facts.source, "Err"))
+                .then_some(graded)
+        };
         let owner_return_pin = context
             .owner_fn
             .and_then(|owner| {
@@ -2311,6 +2325,7 @@ impl ClassifiedProbeEvidence {
                         })
                 },
                 sibling_exclusion_admitted: &sibling_exclusion_admitted,
+                equality_twin: &equality_twin,
                 proximity_may_reach_owner: &|test| {
                     context.owner_fn.is_none_or(|owner| {
                         let reach =
@@ -3024,6 +3039,9 @@ impl ClassifiedProbeEvidence {
                                 && !cross_package_defeats(test, &owner.name)
                         })
                         && (owner_pin_admits(test, assertion)
+                            // #21408: a lone equality is its `assert_eq!`
+                            // twin, as reveal grades it.
+                            || equality_twin(test, assertion).is_some()
                             // #18183: a boolean sign test whose both-versions
                             // fold differs pins the boundary call as reveal
                             // reads it.

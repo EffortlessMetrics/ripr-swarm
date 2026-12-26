@@ -531,3 +531,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — source_role_harness_suppression (2)
+
+Reason:
+RIPR-SPEC-0197: for a changed condition a terminal error guard is graded as the assert_eq! that it equals (#21408); the class stays
+
+Command:
+`cargo xtask goldens bless source_role_harness_suppression --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

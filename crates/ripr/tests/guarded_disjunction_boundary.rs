@@ -271,7 +271,7 @@ fn a_disjunction_the_rule_cannot_place_keeps_its_verdict() -> Result<(), String>
                 IF_OWNER,
                 "!flag || price > 100",
                 "flag || price >= 100",
-                "assert_eq!(app::cut(100, false), 1);",
+                "assert_eq!(app::cut(100, true), 1);",
             ),
         ],
         "exposed",
@@ -374,4 +374,469 @@ fn a_deciding_call_the_scan_cannot_read_keeps_the_verdict() -> Result<(), String
     } else {
         Err(wrong.join("; "))
     }
+}
+
+const LETTER_AND_COUNT: &str = "pub fn f(c: char, n: u32) -> u32 {\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n";
+const TWO_LETTERS: &str = "pub fn f(c: char, d: char) -> u32 {\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n";
+const TWO_COUNTS: &str = "pub fn f(m: u32, n: u32) -> u32 {\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n";
+const COUNT: &str =
+    "pub fn f(n: u32) -> u32 {\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n";
+
+/// #21176: an input equal to a literal of the condition both versions share
+/// says nothing about the condition that changed.
+#[test]
+fn an_input_at_the_boundary_of_an_unchanged_operand_is_not_exposed() -> Result<(), String> {
+    expect_class(
+        &[
+            (
+                LETTER_AND_COUNT,
+                "c == 'a' && n >= 5",
+                "c == 'a' && n > 5",
+                "assert_eq!(app::f('a', 9), 1);",
+            ),
+            (
+                TWO_LETTERS,
+                "c == 'a' && d == 'c'",
+                "c == 'a' && d == 'b'",
+                "assert_eq!(app::f('a', 'z'), 2);",
+            ),
+            (
+                COUNT,
+                "n > 4 && n <= 10",
+                "n > 4 && n < 10",
+                "for input in [4] {\n        assert_eq!(app::f(input), 2);\n    }",
+            ),
+            // The limit moved, and the versions agree at 5 and at 9.
+            (
+                LETTER_AND_COUNT,
+                "c == 'a' && n > 5",
+                "c == 'a' && n > 7",
+                "assert_eq!(app::f('a', 5), 2);\n    assert_eq!(app::f('a', 9), 1);",
+            ),
+            // A value between the limits, passed as another argument.
+            (
+                TWO_COUNTS,
+                "m > 0 && n > 5",
+                "m > 0 && n > 7",
+                "assert_eq!(app::f(6, 9), 1);",
+            ),
+        ],
+        "weakly_exposed",
+    )
+}
+
+/// The other half of #21176: an input at the changed condition's own boundary
+/// keeps the credit, and so does the value an equality used to name.
+#[test]
+fn an_input_at_the_changed_operand_boundary_stays_exposed() -> Result<(), String> {
+    expect_class(
+        &[
+            (
+                LETTER_AND_COUNT,
+                "c == 'a' && n >= 5",
+                "c == 'a' && n > 5",
+                "assert_eq!(app::f('a', 5), 2);",
+            ),
+            (
+                TWO_LETTERS,
+                "c == 'a' && d == 'c'",
+                "c == 'a' && d == 'b'",
+                "assert_eq!(app::f('a', 'c'), 2);",
+            ),
+            (
+                COUNT,
+                "n > 4 && n <= 10",
+                "n > 4 && n < 10",
+                "for input in [10] {\n        assert_eq!(app::f(input), 2);\n    }",
+            ),
+            // The limit moved: the versions differ between the two limits.
+            (
+                LETTER_AND_COUNT,
+                "c == 'a' && n > 5",
+                "c == 'a' && n > 7",
+                "assert_eq!(app::f('a', 6), 2);",
+            ),
+            (
+                LETTER_AND_COUNT,
+                "c == 'a' && n > 1_000",
+                "c == 'a' && n > 2_000",
+                "assert_eq!(app::f('a', 1_500), 2);",
+            ),
+        ],
+        "exposed",
+    )
+}
+
+const TWO_FIELDS: &str = "pub struct Point {\n    pub a: i32,\n    pub b: i32,\n}\n\npub fn f(p: &Point) -> u32 {\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n";
+const TEXT: &str =
+    "pub fn f(s: &str) -> u32 {\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n";
+
+/// #21230: an input at the boundary of the operand that the condition now
+/// reads says nothing about the operand it read before.
+#[test]
+fn an_input_at_which_the_swapped_operand_agrees_is_not_exposed() -> Result<(), String> {
+    expect_class(
+        &[
+            (
+                TWO_FIELDS,
+                "p.b > 5",
+                "p.a > 5",
+                "assert_eq!(app::f(&app::Point { a: 5, b: 5 }), 2);",
+            ),
+            (
+                TWO_FIELDS,
+                "p.b > 5",
+                "p.a > 5",
+                "assert_eq!(app::f(&app::Point { a: 5, b: 0 }), 2);",
+            ),
+            (
+                TEXT,
+                "s.trim().len() > 3",
+                "s.len() > 3",
+                "assert_eq!(app::f(\"abc\"), 2);",
+            ),
+            // The value is not the same throughout the test, or not read.
+            (
+                TWO_FIELDS,
+                "p.b > 5",
+                "p.a > 5",
+                "let hi = 9;\n    let hi = hi - 5;\n    assert_eq!(app::f(&app::Point { a: 5, b: hi }), 2);",
+            ),
+            (
+                TWO_FIELDS,
+                "p.b > 5",
+                "p.a > 5",
+                "let mut hi = 9;\n    hi -= 5;\n    assert_eq!(app::f(&app::Point { a: 5, b: hi }), 2);",
+            ),
+        ],
+        "infection_unknown",
+    )
+}
+
+/// The other half of #21230: an input at which the two operands give
+/// different answers keeps the credit, and so does an edit of the limit.
+#[test]
+fn an_input_that_separates_the_swapped_operand_stays_exposed() -> Result<(), String> {
+    expect_class(
+        &[
+            (
+                TWO_FIELDS,
+                "p.b > 5",
+                "p.a > 5",
+                "assert_eq!(app::f(&app::Point { a: 5, b: 9 }), 2);",
+            ),
+            (
+                TWO_FIELDS,
+                "p.a > 4",
+                "p.a > 5",
+                "assert_eq!(app::f(&app::Point { a: 5, b: 5 }), 2);",
+            ),
+            (
+                TEXT,
+                "s.trim().len() >= 3",
+                "s.len() >= 3",
+                "assert_eq!(app::f(\" ab\"), 1);",
+            ),
+            // The values are held in locals.
+            (
+                TWO_FIELDS,
+                "p.b > 5",
+                "p.a > 5",
+                "let hi = 9;\n    assert_eq!(app::f(&app::Point { a: 5, b: hi }), 2);",
+            ),
+            (
+                TWO_FIELDS,
+                "p.b > 5",
+                "p.a > 5",
+                "let a = 5;\n    let b = 9;\n    assert_eq!(app::f(&app::Point { a, b }), 2);",
+            ),
+        ],
+        "exposed",
+    )
+}
+
+const KIND_AND_COUNT: &str = "#[derive(Debug, Clone, Copy, PartialEq)]\npub enum Kind {\n    Open,\n    Paid,\n}\n\npub fn f(kind: Kind, n: u32) -> u32 {\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n";
+const FIELD_AND_LIMIT: &str = "pub struct Point {\n    pub on: bool,\n    pub n: i32,\n}\n\npub fn f(p: &Point, limit: i32) -> u32 {\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n";
+const FLAG_AND_COUNT: &str = "pub fn f(on: bool, n: u32) -> u32 {\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n";
+const TEXT_AND_COUNT: &str = "pub fn f(s: &str, n: u32) -> u32 {\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n";
+const OPTION_AND_COUNT: &str = "pub fn f(o: Option<u8>, n: u32) -> u32 {\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n";
+const TWO_FLOATS: &str = "pub fn f(a: f64, n: f64) -> u32 {\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n";
+
+/// #21394: a part of the condition that reads a variant, a field, a `bool`, a
+/// length or an `Option` decides with the changed part which call separates
+/// the versions.
+#[test]
+fn a_boundary_call_beside_a_part_that_is_no_integer_is_exposed() -> Result<(), String> {
+    expect_class(
+        &[
+            (
+                KIND_AND_COUNT,
+                "kind == Kind::Paid && n >= 50",
+                "kind == Kind::Paid && n > 50",
+                "assert_eq!(app::f(app::Kind::Paid, 50), 2);",
+            ),
+            (
+                KIND_AND_COUNT,
+                "kind != Kind::Paid && n >= 50",
+                "kind != Kind::Paid && n > 50",
+                "assert_eq!(app::f(app::Kind::Open, 50), 2);",
+            ),
+            (
+                TWO_FIELDS,
+                "p.a > 0 && p.b >= 50",
+                "p.a > 0 && p.b > 50",
+                "assert_eq!(app::f(&app::Point { a: 1, b: 50 }), 2);",
+            ),
+            (
+                FIELD_AND_LIMIT,
+                "p.on && p.n >= limit",
+                "p.on && p.n > limit",
+                "assert_eq!(app::f(&app::Point { on: true, n: 50 }, 50), 2);",
+            ),
+            (
+                FIELD_AND_LIMIT,
+                "p.n >= limit",
+                "p.n > limit",
+                "assert_eq!(app::f(&app::Point { on: false, n: 50 }, 50), 2);",
+            ),
+            (
+                FLAG_AND_COUNT,
+                "on && n >= 50",
+                "on && n > 50",
+                "assert_eq!(app::f(true, 50), 2);",
+            ),
+            (
+                TEXT_AND_COUNT,
+                "n > 0 && s.len() >= 3",
+                "n > 0 && s.len() > 3",
+                "assert_eq!(app::f(\"abc\", 1), 2);",
+            ),
+            (
+                TEXT_AND_COUNT,
+                "!s.is_empty() && n >= 50",
+                "!s.is_empty() && n > 50",
+                "assert_eq!(app::f(\"abc\", 50), 2);",
+            ),
+            (
+                OPTION_AND_COUNT,
+                "o.is_some() && n >= 50",
+                "o.is_some() && n > 50",
+                "assert_eq!(app::f(Some(1), 50), 2);",
+            ),
+            (
+                TWO_FLOATS,
+                "a > 0.0 && n >= 12.5",
+                "a > 0.0 && n > 12.5",
+                "assert_eq!(app::f(0.5, 12.5), 2);",
+            ),
+        ],
+        "exposed",
+    )
+}
+
+/// The other half of #21394: the same boundary value beside a part that
+/// already decides the condition is the same on both versions.
+#[test]
+fn a_boundary_value_that_the_other_part_shuts_out_is_not_exposed() -> Result<(), String> {
+    for (owner, old, new, body) in [
+        (
+            KIND_AND_COUNT,
+            "kind == Kind::Paid && n >= 50",
+            "kind == Kind::Paid && n > 50",
+            "assert_eq!(app::f(app::Kind::Open, 50), 2);",
+        ),
+        (
+            TWO_FIELDS,
+            "p.a > 0 && p.b >= 50",
+            "p.a > 0 && p.b > 50",
+            "assert_eq!(app::f(&app::Point { a: 0, b: 50 }), 2);",
+        ),
+        (
+            FIELD_AND_LIMIT,
+            "p.on && p.n >= limit",
+            "p.on && p.n > limit",
+            "assert_eq!(app::f(&app::Point { on: false, n: 50 }, 50), 2);",
+        ),
+        (
+            FIELD_AND_LIMIT,
+            "p.n >= limit",
+            "p.n > limit",
+            "assert_eq!(app::f(&app::Point { on: true, n: 49 }, 50), 2);",
+        ),
+        (
+            FLAG_AND_COUNT,
+            "on && n >= 50",
+            "on && n > 50",
+            "assert_eq!(app::f(false, 50), 2);",
+        ),
+        (
+            TEXT_AND_COUNT,
+            "n > 0 && s.len() >= 3",
+            "n > 0 && s.len() > 3",
+            "assert_eq!(app::f(\"abc\", 0), 2);",
+        ),
+        (
+            OPTION_AND_COUNT,
+            "o.is_some() && n >= 50",
+            "o.is_some() && n > 50",
+            "assert_eq!(app::f(None, 50), 2);",
+        ),
+        (
+            TWO_FLOATS,
+            "a > 0.0 && n >= 12.5",
+            "a > 0.0 && n > 12.5",
+            "assert_eq!(app::f(0.0, 12.5), 2);",
+        ),
+    ] {
+        let class = predicate_class(owner, old, new, body)?;
+        assert_ne!(class, "exposed", "{old} -> {new}: {body}");
+    }
+    Ok(())
+}
+
+/// #21394: `f(0, 9)` takes the other branch when `m == 0` is added, and
+/// returns zero from both.
+#[test]
+fn a_call_with_one_result_on_both_versions_is_not_exposed() -> Result<(), String> {
+    const PRODUCT: &str = "pub fn f(m: u32, n: u32) -> u32 {\n    if COND {\n        return 0;\n    }\n    m * n\n}\n";
+    let (old, new) = ("n > 50 && m > 9", "n > 50 || m > 9");
+    let class = predicate_class(PRODUCT, old, new, "assert_eq!(app::f(0, 90), 0);")?;
+    assert_ne!(class, "exposed");
+    // The same edit at an input whose result it changes.
+    let class = predicate_class(PRODUCT, old, new, "assert_eq!(app::f(1, 90), 0);")?;
+    assert_eq!(class, "exposed");
+    Ok(())
+}
+
+/// #21394: a `PartialEq` written by hand may join variants, so the comparison
+/// with a variant is not read.
+#[test]
+fn an_enum_compared_by_hand_written_code_is_not_read() -> Result<(), String> {
+    let owner = KIND_AND_COUNT.replace("Copy, PartialEq)", "Copy)").replace(
+        "pub fn f(",
+        "impl PartialEq for Kind {\n    fn eq(&self, _: &Self) -> bool {\n        false\n    }\n}\n\npub fn f(",
+    );
+    let class = predicate_class(
+        &owner,
+        "kind == Kind::Paid && n >= 50",
+        "kind == Kind::Paid && n > 50",
+        "assert_eq!(app::f(app::Kind::Paid, 50), 2);",
+    )?;
+    assert_ne!(class, "exposed");
+    Ok(())
+}
+
+/// #21446: a condition over the elements of a list is judged at each element
+/// that the call spells.
+#[test]
+fn a_boundary_element_is_credited_and_another_is_not() -> Result<(), String> {
+    const ITEM: &str =
+        "#[derive(Clone, Debug, PartialEq)]\npub struct Item {\n    pub n: i32,\n}\n\n";
+    let count = "pub fn f(v: &[i32]) -> u32 {\n    let mut n = 0;\n    for x in v {\n        if COND {\n            n += 1;\n        }\n    }\n    n\n}\n";
+    let collect = "pub fn f(least: i32, v: Vec<i32>) -> Vec<i32> {\n    let mut out = Vec::new();\n    for &x in &v {\n        if COND {\n            out.push(x);\n        }\n    }\n    out\n}\n";
+    let search = "pub fn f(v: &[i32]) -> bool {\n    for x in v.iter() {\n        if COND {\n            return true;\n        }\n    }\n    false\n}\n";
+    let fields = format!(
+        "{ITEM}pub fn f(v: &[Item]) -> usize {{\n    v.iter().filter(|item| COND).count()\n}}\n"
+    );
+    for (owner, old, new, body, exposed) in [
+        (
+            count,
+            "*x >= 5",
+            "*x > 5",
+            "assert_eq!(app::f(&[5, 6]), 1);",
+            true,
+        ),
+        (
+            count,
+            "*x >= 5",
+            "*x > 5",
+            "assert_eq!(app::f(&[4, 6]), 1);",
+            false,
+        ),
+        (
+            count,
+            "*x >= 5",
+            "*x > 5",
+            "assert_eq!(app::f(&[]), 0);",
+            false,
+        ),
+        (
+            collect,
+            "x >= least",
+            "x > least",
+            "assert_eq!(app::f(5, vec![5, 6]), vec![6]);",
+            true,
+        ),
+        (
+            collect,
+            "x >= least",
+            "x > least",
+            "assert_eq!(app::f(4, vec![5, 6]), vec![5, 6]);",
+            false,
+        ),
+        (
+            search,
+            "*x >= 5",
+            "*x > 5",
+            "assert_eq!(app::f(&[5]), false);",
+            true,
+        ),
+        // Another element is found on both versions.
+        (
+            search,
+            "*x >= 5",
+            "*x > 5",
+            "assert_eq!(app::f(&[5, 6]), true);",
+            false,
+        ),
+        (
+            fields.as_str(),
+            "item.n >= 5",
+            "item.n > 5",
+            "assert_eq!(app::f(&[app::Item { n: 5 }, app::Item { n: 6 }]), 1);",
+            true,
+        ),
+        (
+            fields.as_str(),
+            "item.n >= 5",
+            "item.n > 5",
+            "assert_eq!(app::f(&[app::Item { n: 4 }, app::Item { n: 6 }]), 1);",
+            false,
+        ),
+    ] {
+        let class = predicate_class(owner, old, new, body)?;
+        assert_eq!(class == "exposed", exposed, "{new}, {body}: {class}");
+    }
+    Ok(())
+}
+
+/// #21446: a comparison of a computed value is evaluated at the call too.
+#[test]
+fn a_comparison_of_a_computed_value_is_judged_at_the_call() -> Result<(), String> {
+    let owner = "pub fn f(a: i32, n: i32) -> i32 {\n    if COND {\n        1\n    } else {\n        2\n    }\n}\n";
+    for (old, new, body, exposed) in [
+        (
+            "n % 50 != a",
+            "n % 50 == a",
+            "assert_eq!(app::f(1, 51), 1);",
+            true,
+        ),
+        (
+            "n % 50 == a",
+            "n % 10 == a",
+            "assert_eq!(app::f(1, 11), 1);",
+            true,
+        ),
+        // Both versions give the same remainder.
+        (
+            "n % 50 == a",
+            "n % 10 == a",
+            "assert_eq!(app::f(1, 51), 1);",
+            false,
+        ),
+    ] {
+        let class = predicate_class(owner, old, new, body)?;
+        assert_eq!(class == "exposed", exposed, "{new}, {body}: {class}");
+    }
+    Ok(())
 }

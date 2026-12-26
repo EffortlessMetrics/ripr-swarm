@@ -1,0 +1,14 @@
+# Parts of a condition that read a variant, a field, a bool, a length or an
+# Option decide with the changed part which call is its boundary call (#21394).
+[[extend]]
+id = "RIPR-SPEC-0001"
+tests = [
+  "crates/ripr/tests/guarded_disjunction_boundary.rs::a_boundary_call_beside_a_part_that_is_no_integer_is_exposed",
+  "crates/ripr/tests/guarded_disjunction_boundary.rs::a_boundary_value_that_the_other_part_shuts_out_is_not_exposed",
+  "crates/ripr/tests/guarded_disjunction_boundary.rs::a_call_with_one_result_on_both_versions_is_not_exposed",
+  "crates/ripr/tests/guarded_disjunction_boundary.rs::an_enum_compared_by_hand_written_code_is_not_read",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/changed_condition/operands/tests.rs::a_float_reads_as_its_millionths",
+]
+code = [
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/changed_condition/operands.rs",
+]
