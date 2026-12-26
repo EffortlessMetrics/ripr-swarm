@@ -1,0 +1,1 @@
+crates/ripr/tests/gate_history_shapes.rs|Command::new|1|cli-tests|Gate shape regression tests (#21648): one site invokes the built ripr for `gate check` and `baseline create` in throwaway fixture repositories. Fixture Git uses the shared helper. No shell, network or writes to the user repository.
