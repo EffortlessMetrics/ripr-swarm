@@ -4115,16 +4115,22 @@ line. The finding reads `weakly_exposed` when all of these hold:
 - every oracle-eligible related test that carries an exact assertion shows each
   of its owner calls, on any receiver, with literal arguments that keep the
   line from running. A test without an exact assertion earns no such credit and
-  is not asked;
+  is not asked, unless it calls the owner on an object that a declaration outside
+  the tests creates (`const menu = new Menu()`), which the other tests may read;
 - its file names the owner only in calls inside tests, no string of the file
-  spells the owner's name (`vi.spyOn(menu, "add")`), and the file loads no
+  spells the owner's name (`vi.spyOn(menu, "add")`), no pattern takes it from an
+  object (`const { add: put } = menu`), and the file loads no
   module by a call (`require(..)`, `jest.requireActual(..)`, `import(..)`);
 - no other code names the owner, since that code may call it with other
   arguments. A test file that exports something, or holds no test, counts as
-  such code (`test/helpers/put.ts`); another suite of tests does not.
+  such code (`test/helpers/put.ts`); another suite of tests does not. A string
+  that is the owner's name counts as well (a call through `menu["add"]`,
+  `const key = "add"`);
+- every source file of the workspace was read, with none excluded by the
+  configuration.
 
 The rule only withdraws credit. A test that makes one call past the exit keeps
-it. Owner: `typescript/classifier/never_reached.rs`. The production-path
+it. A name put together from parts (`"a" + "dd"`) is not seen. Owner: `typescript/classifier/never_reached.rs`. The production-path
 positive and controls are
 `a_line_no_exact_test_reaches_earns_no_exact_credit` and
 `a_line_an_exact_test_may_reach_keeps_its_credit` in

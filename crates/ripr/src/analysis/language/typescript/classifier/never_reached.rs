@@ -26,7 +26,7 @@ use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
 use oxc_span::GetSpan;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Calls that load a module by its path.
 const LOADERS: [&str; 3] = ["require", "requireActual", "importActual"];
@@ -80,12 +80,17 @@ pub(super) fn ts_line_never_reached(
             .map(str::to_string)
             .collect();
         let source_of_test = sources.get(&test.file)?;
-        let calls = files
+        let mut first = false;
+        let read = files
             .entry((test.file.as_path(), names))
-            .or_insert_with_key(|(file, names)| calls_by_test(file, source_of_test, names.clone()))
-            .as_ref()?
-            .get(&test.line)?;
-        for arguments in calls {
+            .or_insert_with_key(|(file, names)| {
+                first = true;
+                calls_by_test(file, source_of_test, names.clone())
+            })
+            .as_ref()?;
+        let calls = read.by_test.get(&test.line)?;
+        let shared = read.shared.iter().filter(|_| first);
+        for arguments in calls.iter().chain(shared) {
             let arguments = arguments.as_ref()?;
             let inputs = CallInputs {
                 owner_source: source,
@@ -158,6 +163,10 @@ fn named_elsewhere(
             }
             continue;
         }
+        // `menu["add"](i)`, or `const key = "add"` for `menu[key](i)`.
+        if quoted(text, &owner.name) {
+            return true;
+        }
         let mentions = mentions(&ts_mask_literals_and_comments(text), &owner.name);
         let own = *path == owner.file;
         declared |= own && mentions == 1;
@@ -166,6 +175,13 @@ fn named_elsewhere(
         }
     }
     !declared
+}
+
+/// Whether a string of `text` is `name` and nothing else.
+fn quoted(text: &str, name: &str) -> bool {
+    ['"', '\'', '`']
+        .iter()
+        .any(|quote| text.contains(&format!("{quote}{name}{quote}")))
 }
 
 /// Whether the tests of another file may run code of a file in a test
@@ -182,14 +198,19 @@ fn may_run_for_another_test(text: &str) -> bool {
 /// The written arguments of one call, `None` when they are not all plain.
 type Arguments = Option<Vec<String>>;
 
-/// Every call the tests of a file make to one of `names`, by the line of the
-/// test. `None` when the file names the owner in another way, or outside
+/// The calls that the tests of one file make to the owner.
+#[derive(Default)]
+struct Calls {
+    /// By the line of the test.
+    by_test: HashMap<usize, Vec<Arguments>>,
+    /// Those on an object that the tests share (`const menu = new Menu();`
+    /// outside them): a later test may read what one did.
+    shared: Vec<Arguments>,
+}
+
+/// Every call the tests of a file make to one of `names`. `None` when the file names the owner in another way, or outside
 /// every test.
-fn calls_by_test(
-    file: &Path,
-    source: &str,
-    names: Vec<String>,
-) -> Option<HashMap<usize, Vec<Arguments>>> {
+fn calls_by_test(file: &Path, source: &str, names: Vec<String>) -> Option<Calls> {
     let read = parse_on_worker(file, source, move |file, source, allocator| {
         let kind = source_type_for(file);
         let parsed = Parser::new(allocator, source, kind).parse();
@@ -201,6 +222,7 @@ fn calls_by_test(
             names: &names,
             tests: Vec::new(),
             calls: Vec::new(),
+            shared: HashSet::new(),
             called: 0,
             named: 0,
             unread: false,
@@ -210,14 +232,30 @@ fn calls_by_test(
         if mentions.unread || mentions.called != mentions.named {
             return None;
         }
-        let mut calls: HashMap<usize, Vec<Arguments>> = HashMap::new();
-        for (test, arguments) in mentions.calls {
+        let mut calls = Calls::default();
+        for call in mentions.calls {
             // A call outside every test may run before any of them.
-            calls.entry(test?).or_default().push(arguments);
+            let test = call.test?;
+            let shared = call
+                .receiver
+                .is_some_and(|receiver| mentions.shared.contains(&receiver));
+            if shared {
+                calls.shared.push(call.arguments.clone());
+            }
+            calls.by_test.entry(test).or_default().push(call.arguments);
         }
         Some(calls)
     });
     read.ok().flatten()
+}
+
+struct OwnerCall {
+    /// The line of the test around the call.
+    test: Option<usize>,
+    /// `menu` of `menu.add(..)`.
+    receiver: Option<String>,
+    /// The arguments, when all are plain.
+    arguments: Arguments,
 }
 
 struct Mentions<'s> {
@@ -225,8 +263,9 @@ struct Mentions<'s> {
     names: &'s [String],
     /// The lines of the test registrations around the code at hand.
     tests: Vec<usize>,
-    /// Each call: the line of its test, and its arguments when all are plain.
-    calls: Vec<(Option<usize>, Arguments)>,
+    calls: Vec<OwnerCall>,
+    /// The names that a declaration outside every test gives a value.
+    shared: HashSet<String>,
     called: usize,
     named: usize,
     unread: bool,
@@ -287,8 +326,19 @@ impl<'a> Visit<'a> for Mentions<'_> {
         self.unread |= name.is_some_and(|name| LOADERS.contains(&name));
         if name.is_some_and(|name| self.is_owner(name)) {
             self.called += 1;
+            let receiver = match &call.callee {
+                Expression::StaticMemberExpression(member) => match &member.object {
+                    Expression::Identifier(object) => Some(object.name.to_string()),
+                    _ => None,
+                },
+                _ => None,
+            };
             let arguments = self.arguments(call);
-            self.calls.push((self.tests.last().copied(), arguments));
+            self.calls.push(OwnerCall {
+                test: self.tests.last().copied(),
+                receiver,
+                arguments,
+            });
         }
         let test = registers_test(call)
             .then(|| self.line_of(call.span.start))
@@ -311,6 +361,25 @@ impl<'a> Visit<'a> for Mentions<'_> {
     fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
         self.named += usize::from(self.is_owner(member.property.name.as_str()));
         walk::walk_static_member_expression(self, member);
+    }
+
+    fn visit_variable_declarator(&mut self, declared: &VariableDeclarator<'a>) {
+        if self.tests.is_empty()
+            && declared.init.is_some()
+            && let BindingPattern::BindingIdentifier(name) = &declared.id
+        {
+            self.shared.insert(name.name.to_string());
+        }
+        walk::walk_variable_declarator(self, declared);
+    }
+
+    fn visit_binding_property(&mut self, property: &BindingProperty<'a>) {
+        // `const { add: put } = menu;`
+        self.unread |= property
+            .key
+            .static_name()
+            .is_some_and(|name| self.is_owner(&name));
+        walk::walk_binding_property(self, property);
     }
 
     fn visit_string_literal(&mut self, text: &StringLiteral<'a>) {

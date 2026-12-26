@@ -12872,7 +12872,8 @@ fn classify_resolved_owner_once(
             },
             owner,
             related_candidates,
-            sources?,
+            // A file nobody read may call the owner past the exit.
+            sources.filter(|_| context.collection_member_scan.workspace_read_complete)?,
             alias_map,
             workspace_root?,
         )

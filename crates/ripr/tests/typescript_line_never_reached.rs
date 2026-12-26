@@ -174,6 +174,15 @@ export function find(menu: Menu, item: { group?: string }) {
     new: "    this.label(item);",
 };
 
+/// A test that hands the item to `put` of `src/put.ts`, which calls `add` as
+/// `call` does, beside `rest`, further files.
+fn menu_with_module(call: &str, rest: &str) -> String {
+    format!(
+        "import {{ put }} from \"./put\";\n{}//- src/put.ts\nexport function put(m: any, i: any) {{\n  {call};\n}}\n{rest}",
+        menu("  menu.add(false);\n  put(menu, item);\n  expect(item.group).toBe(\"main\");\n")
+    )
+}
+
 /// A test that hands the item to `put` of the helper file at `path`.
 fn menu_with_helper(path: &str, helper: &str) -> String {
     let module = path.trim_end_matches(".ts");
@@ -204,6 +213,22 @@ fn a_line_no_exact_test_reaches_earns_no_exact_credit() -> Result<(), String> {
                 &LABELLED,
                 format!(
                     "{}//- src/set.test.ts\nimport {{ expect, it }} from \"vitest\";\nit(\"s\", () => {{\n  const seen = new Set();\n  seen.add({{}});\n  expect(seen.size).toBe(1);\n}});\n",
+                    menu(FIRST)
+                ),
+            ),
+            (
+                "another test runs the line on an object of its own",
+                &LABELLED,
+                format!(
+                    "{}it(\"other\", () => {{\n  const menu = new Menu();\n  menu.add({{}});\n}});\n",
+                    menu(FIRST)
+                ),
+            ),
+            (
+                "a comment names the owner",
+                &LABELLED,
+                format!(
+                    "{}//- src/note.ts\n// add an item with menu.add(item)\nexport const note = \"to add\";\n",
                     menu(FIRST)
                 ),
             ),
@@ -249,6 +274,39 @@ fn a_line_an_exact_test_may_reach_keeps_its_credit() -> Result<(), String> {
                 menu_with_helper(
                     "test/put.test-helper.ts",
                     "export const put = (m: any, i: any) => m[\"add\"](i);\n",
+                ),
+            ),
+            (
+                "the test takes the owner from the object by a pattern",
+                &LABELLED,
+                menu(
+                    "  menu.add(false);\n  const { add: put } = menu;\n  put.call(menu, item);\n  expect(item.group).toBe(\"main\");\n",
+                ),
+            ),
+            (
+                "an earlier test runs the line on a shared object",
+                &LABELLED,
+                format!(
+                    "const shared: any = {{}};\nconst all = new Menu();\nit(\"first\", () => {{\n  all.add(shared);\n}});\n{}",
+                    menu("  all.add(false);\n  expect(shared.group).toBe(\"main\");\n")
+                ),
+            ),
+            (
+                "another module calls the owner in brackets",
+                &LABELLED,
+                menu_with_module("m[\"add\"](i)", ""),
+            ),
+            (
+                "another module holds the owner's name in a constant",
+                &LABELLED,
+                menu_with_module("const key = 'add';\n  m[key](i)", ""),
+            ),
+            (
+                "a module that ripr does not read calls the owner",
+                &LABELLED,
+                menu_with_module(
+                    "m.add(i)",
+                    "//- ripr.toml\n[languages]\nenabled = ['typescript']\n[languages.typescript]\nexcluded_file_patterns = ['src/put.ts']\n",
                 ),
             ),
             (
