@@ -206,8 +206,10 @@ fn binding_before(masked: &str, at: usize) -> Option<(Binding<'_>, usize)> {
         return local.map(|local| (Binding::Result(local), open));
     }
     let name_start = before
-        .rfind(|c: char| !is_ident_char(c))
-        .map_or(0, |at| at + 1);
+        .char_indices()
+        .rev()
+        .find(|(_, c)| !is_ident_char(*c))
+        .map_or(0, |(at, c)| at + c.len_utf8());
     let name = &before[name_start..];
     (!name.is_empty() && keyword_precedes(&before[..name_start]))
         .then_some((Binding::View(name), name_start))

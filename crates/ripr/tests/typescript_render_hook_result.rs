@@ -228,6 +228,9 @@ fn an_exact_assertion_on_result_current_observes_the_changed_return() -> Result<
             "  const { result: hook } = renderHook(() => CALL);\n  expect(hook.currentACCESS).toBe(EXPECTED);",
             "  const { result } = renderHook(() => CALL, { wrapper: undefined });\n  expect(result.currentACCESS).toEqual(EXPECTED);",
             "  const view = renderHook(() => CALL);\n  expect(view.result.currentACCESS).toBe(EXPECTED);",
+            // A no-break space before the bound name is read without a
+            // byte-offset slip.
+            "  const\u{a0}view = renderHook(() => CALL);\n  expect(view.result.currentACCESS).toBe(EXPECTED);",
             "  const { result } = renderHook(() => CALL);\n  expect(result.current).toBeDefined();\n  expect(result.currentACCESS).toBe(EXPECTED);",
             "  const note = 'h\u{e9}llo'; // caf\u{e9}\n  const { result } = renderHook(() => CALL);\n  expect(result.currentACCESS).toBe(EXPECTED);",
         ] {
