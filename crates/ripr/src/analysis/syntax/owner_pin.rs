@@ -13,6 +13,8 @@ mod literal_range;
 pub(crate) use literal_range::{
     LiteralRangeInputs, literal_range_inputs_at, names_bound_in_literal_range_loops,
 };
+mod process_readings;
+pub(crate) use process_readings::enable_process_assertion_readings;
 mod scan_memo;
 use literal_json::{
     crate_namespace_rebound, json_namespace_rebound, literal_json_import_visible_among,
@@ -4986,7 +4988,18 @@ pub(crate) fn owner_pin_assertions_with_default_features(
     matches_context: bool,
     default_features: Option<&BTreeSet<String>>,
 ) -> OwnerPinAssertions {
-    owner_pin_assertions_with_matches(source, trusted, matches_context, default_features, true)
+    let read = || {
+        owner_pin_assertions_with_matches(source, trusted, matches_context, default_features, true)
+    };
+    // #13754: a long-lived server reads each unchanged file once.
+    process_readings::reading_through(
+        process_readings::process_readings(),
+        source,
+        trusted,
+        matches_context,
+        default_features,
+        read,
+    )
 }
 
 fn matches_preserves_assertion_execution(attr: &ast::Attr, function: &ast::Fn) -> bool {
