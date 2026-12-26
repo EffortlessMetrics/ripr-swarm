@@ -2852,7 +2852,8 @@ read the call's arguments see them. The test must establish the reading:
   `@testing-library/react-hooks`, `@testing-library/react-native`,
   `@testing-library/preact` or `@testing-library/preact-hooks`. A project
   module that exports a `renderHook`, a renamed or namespace import, and a
-  declaration in the test file promise no such contract and keep the
+  declaration in the test file or in an enclosing `describe` promise no such
+  contract and keep the
   assertion's own spelling.
 - The test body calls `renderHook` once, in a `const` declaration that binds
   either the `result` property (`const { result } = ...`,

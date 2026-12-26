@@ -278,9 +278,16 @@ fn reading(body: &str) -> Option<Reading<'_>> {
     // The callback and the bound name are read from the test's own text.
     // The masked text can differ from it in length, so the call is located
     // again there, and only when the name occurs once in both.
-    let mut raw_calls = body.match_indices("renderHook");
-    let (Some((raw_at, _)), None) = (raw_calls.next(), raw_calls.next()) else {
-        return None;
+    let raw_at = if masked.len() == body.len() && body[call_at..].starts_with("renderHook") {
+        // The mask kept every byte in place (a title or a comment may name
+        // `renderHook` too).
+        call_at
+    } else {
+        let mut raw_calls = body.match_indices("renderHook");
+        let (Some((raw_at, _)), None) = (raw_calls.next(), raw_calls.next()) else {
+            return None;
+        };
+        raw_at
     };
     let raw_arguments = body[raw_at + "renderHook".len()..]
         .trim_start()
@@ -369,7 +376,15 @@ fn rewrite(text: &str, reading: &Reading<'_>) -> String {
     // The assertions now hold the hook call, so the callback's copy is
     // dropped: the rules that count a test's owner calls must see the calls
     // a direct test would make, not one more.
-    if let Some(render_at) = out.find("renderHook")
+    // The render precedes every asserted read, so its offset in `text` is
+    // its offset in `out`.
+    let masked = ts_mask_literals_and_comments(text);
+    let render_at = if masked.len() == text.len() {
+        bare_occurrences(&masked, "renderHook").first().copied()
+    } else {
+        text.find("renderHook")
+    };
+    if let Some(render_at) = render_at
         && let Some(call_at) = out[render_at..].find(reading.hook_call)
     {
         let at = render_at + call_at;
@@ -446,7 +461,8 @@ pub(super) fn apply(root: &Path, sources: &HashMap<PathBuf, String>, tests: &mut
             assertion
                 .observed_expression
                 .as_deref()
-                .is_some_and(|text| text.trim().starts_with(prefix[0]))
+                .and_then(|text| text.trim().strip_prefix(prefix[0]))
+                .is_some_and(|rest| !rest.starts_with(is_ident_char))
         };
         if test.assertions.iter().any(|assertion| {
             reads_result(assertion)
@@ -503,7 +519,13 @@ fn imports_render_hook(test: &TypeScriptTest) -> bool {
         .mocks_in_file
         .iter()
         .any(|mock| RENDER_HOOK_MODULES.contains(&mock.specifier.as_str()));
-    named && !bound_whole && !mocked
+    // A declaration in an enclosing `describe` shadows the import for the
+    // tests inside it.
+    let shadowed = test
+        .scope_bindings
+        .iter()
+        .any(|binding| binding.name == "renderHook" && !binding.file_level);
+    named && !bound_whole && !mocked && !shadowed
 }
 
 /// The config files whose module mapping can point a package specifier at a
@@ -546,8 +568,10 @@ fn runner_config_maps_library(
     while let Some(current) = dir {
         let mapped = *mapped_dirs.entry(current.to_path_buf()).or_insert_with(|| {
             MAPPING_CONFIGS.iter().any(|name| {
-                read_source_text(&root.join(current).join(name))
-                    .is_some_and(|text| mapping_names_library(&text))
+                // The snapshot-aware reader: a committed-history run reads
+                // the config the analyzed commit holds.
+                super::bounded_read::read_config_capped(root, &root.join(current).join(name))
+                    .is_ok_and(|text| mapping_names_library(&text))
             })
         });
         if mapped {

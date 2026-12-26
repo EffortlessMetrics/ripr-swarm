@@ -4,6 +4,8 @@ id = "RIPR-SPEC-0243"
 tests = [
   "crates/ripr/tests/typescript_render_hook_result.rs::an_exact_assertion_on_result_current_observes_the_changed_return",
   "crates/ripr/tests/typescript_render_hook_result.rs::a_value_the_test_can_change_after_the_render_keeps_its_reading",
+  "crates/ripr/tests/typescript_render_hook_result.rs::a_suite_local_render_hook_keeps_its_reading",
+  "crates/ripr/tests/typescript_render_hook_result.rs::a_title_or_a_similar_name_does_not_cost_the_reading",
   "crates/ripr/tests/typescript_render_hook_result.rs::the_hooks_package_spelling_reads_the_same",
   "crates/ripr/tests/typescript_render_hook_result.rs::result_current_reads_exactly_as_the_direct_call_does",
   "crates/ripr/tests/typescript_render_hook_result.rs::a_result_the_test_does_not_prove_keeps_its_reading",

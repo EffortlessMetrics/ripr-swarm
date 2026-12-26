@@ -168,6 +168,11 @@ impl Workspace {
     }
 
     fn class(&self, hook: Hook) -> Result<String, String> {
+        self.class_of(hook, "label")
+    }
+
+    /// The class of the one finding, whose related test is named `test_name`.
+    fn class_of(&self, hook: Hook, test_name: &str) -> Result<String, String> {
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
             .current_dir(&self.0)
             .args(["check", "--quiet", "--format", "json", "--root"])
@@ -197,7 +202,7 @@ impl Workspace {
         assert_eq!(finding["probe"]["file"], "src/label.ts", "{finding}");
         assert_eq!(finding["probe"]["line"], 2, "{finding}");
         assert_eq!(
-            finding["related_tests"][0]["name"], "label",
+            finding["related_tests"][0]["name"], test_name,
             "the test relates to the hook: {finding}"
         );
         finding["classification"]
@@ -516,5 +521,56 @@ fn a_render_hook_that_is_not_testing_librarys_keeps_its_reading() -> Result<(), 
         "{ \"moduleNameMapper\": { \"\\\\.css$\": \"<rootDir>/src/other.ts\" }, \"setupFilesAfterEnv\": [\"@testing-library/jest-dom\"] }\n",
     )?;
     assert_eq!(workspace.class(MEMBER)?, "exposed", "an unrelated mapping");
+    Ok(())
+}
+
+/// The test file of a workspace, replaced by `contents` after the imports.
+fn with_test_file(contents: &str) -> Result<Workspace, String> {
+    let workspace = Workspace::new(MEMBER, TESTING_LIBRARY, "")?;
+    write_file(
+        &workspace.0,
+        "test/label.test.ts",
+        &format!(
+            "{TESTING_LIBRARY}\nimport {{ useLabel }} from '../src/label';\nimport {{ useOther }} from '../src/other';\n\n{contents}\n"
+        ),
+    )?;
+    Ok(workspace)
+}
+
+/// A `renderHook` an enclosing `describe` declares shadows the import for
+/// the tests inside it.
+#[test]
+fn a_suite_local_render_hook_keeps_its_reading() -> Result<(), String> {
+    let test = "  test('label', () => {\n    const { result } = renderHook(() => useLabel());\n    expect(result.current.label).toBe('yes');\n  });";
+    let plain = with_test_file(&format!("describe('suite', () => {{\n{test}\n}});"))?;
+    assert_eq!(
+        plain.class_of(MEMBER, "suite label")?,
+        "exposed",
+        "the control"
+    );
+    let shadowed = with_test_file(&format!(
+        "describe('suite', () => {{\n  const renderHook = (callback: () => any): any => ({{ result: {{ current: useOther() }} }});\n{test}\n}});"
+    ))?;
+    assert_ne!(
+        shadowed.class_of(MEMBER, "suite label")?,
+        "exposed",
+        "the suite-local stub"
+    );
+    Ok(())
+}
+
+/// A title that names `renderHook`, and an assertion on a name that only
+/// starts like the bound one, do not cost the reading.
+#[test]
+fn a_title_or_a_similar_name_does_not_cost_the_reading() -> Result<(), String> {
+    let titled = with_test_file(
+        "test('renderHook returns the label', () => {\n  const { result } = renderHook(() => useLabel());\n  expect(result.current.label).toBe('yes');\n});",
+    )?;
+    assert_eq!(
+        titled.class_of(MEMBER, "renderHook returns the label")?,
+        "exposed"
+    );
+    let body = "  const resultCount = 1;\n  const expectedCount = resultCount;\n  const { result } = renderHook(() => useLabel());\n  expect(result.current.label).toBe('yes');\n  expect(resultCount).toBe(expectedCount);";
+    assert_eq!(class_for(MEMBER, body)?, "exposed", "{body}");
     Ok(())
 }
