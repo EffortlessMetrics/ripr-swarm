@@ -104,7 +104,7 @@ fn reads_calls_and_statements_that_break_the_straight_line_are_refused() -> Resu
         // A second call, an owner passed as a value, another argument
         // naming the vector.
         format!("{CALL}        log_line(&mut b, \"again\");\n        assert_eq!(b.len(), 2);\n"),
-        "        let mut b = Vec::new();\n        let f = log_line;\n        f(&mut b, \"hi\");\n        assert_eq!(b.len(), 1);\n".to_string(),
+        "        let mut b = Vec::new();\n        let f = [log_line][0];\n        f(&mut b, \"hi\");\n        assert_eq!(b.len(), 1);\n".to_string(),
         "        let mut b = Vec::new();\n        log_line(&mut b, &b.len().to_string());\n        assert_eq!(b.len(), 1);\n".to_string(),
         // The namesake in another module.
         "        let mut b = Vec::new();\n        other::log_line(&mut b, \"hi\");\n        assert_eq!(b.len(), 1);\n".to_string(),
