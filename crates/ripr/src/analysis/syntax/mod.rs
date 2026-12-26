@@ -101,7 +101,9 @@ pub(crate) use macro_scope::{
     ImportedMacros, MacroScope, SPLICED_LINES, first_macro_call, generator_calls, macro_scope,
     splice_imported_macros,
 };
-pub(crate) use module_tree::{RustModuleTreeEdge, RustModuleTreeScan, rust_module_tree_scan};
+pub(crate) use module_tree::{
+    RustModuleTreeEdge, RustModuleTreeScan, rust_module_tree_edges, rust_module_tree_scan,
+};
 pub(crate) use name_scope::{
     NameScope, NameScopes, UseBinding, expansion_declares_items, file_exports_a_std_macro,
     fn_call_has_local_binding, function_type_param_names, function_with_name_scopes,
@@ -118,6 +120,7 @@ pub(crate) use parent_module_cfg_gate::owner_gated_by_parent_mod_declarations;
 pub(crate) use ra::cfg_gated_statement_lines;
 pub(crate) use ra::drop_in_assertion_leaf;
 pub(crate) use ra::fn_name_binding_count_before;
+pub(in crate::analysis) use ra::module_attributes_require_test;
 #[cfg(test)]
 pub(crate) use ra::production_owner_module_path;
 pub(crate) use ra::rust_include_directives;

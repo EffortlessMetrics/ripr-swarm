@@ -14,7 +14,7 @@ use crate::output::agent_seam_packets::{
 };
 use crate::output::first_useful_action::DEFAULT_FIRST_USEFUL_ACTION_OUT;
 use crate::output::human::{plain_observation_wording, plain_stop_condition};
-use crate::output::markdown::code_span;
+use crate::output::markdown::{code_span, inline_prose_literal};
 use crate::output::placeholder_assertion::fill_in_note_line;
 use crate::output::preview_actionability::{PreviewActionability, preview_actionability_for};
 use crate::output::typescript_packet_projection::typescript_gap_record_for;
@@ -65,9 +65,10 @@ pub(super) enum NoEvidenceState {
     AnalyzedNoScope {
         kind: crate::analysis_outcome::AnalysisOutcomeKind,
         requested_base: Option<String>,
-        /// The whole disclosure when the saved diff only deleted files
-        /// (#16992): it names the deletion and drops the base retry.
-        deletion_only: Option<String>,
+        /// The whole disclosure when the cause is known and a base retry
+        /// cannot help: the saved diff only deleted files (#16992), or
+        /// untracked routed files are the unread input (#20388).
+        definite_cause: Option<String>,
     },
     /// A snapshot committed; this position simply has no evidence.
     Analyzed,
@@ -170,13 +171,13 @@ pub(super) fn hover_response_without_evidence(
         // `empty_scope_hint` carries; only the surface wrapper differs, so a
         // no-scope session never dead-ends in the generic analyzed advice.
         NoEvidenceState::AnalyzedNoScope {
-            deletion_only: Some(disclosure),
+            definite_cause: Some(disclosure),
             ..
         } => format!("**ripr** {disclosure}"),
         NoEvidenceState::AnalyzedNoScope {
             kind,
             requested_base,
-            deletion_only: None,
+            definite_cause: None,
         } => {
             let cause = kind.empty_scope_cause_sentence(
                 requested_base.as_deref(),
@@ -751,10 +752,13 @@ fn push_gap_verify_and_receipt(lines: &mut Vec<String>, data: &Value) {
         .and_then(Value::as_array)
         .map(|items| items.iter().take(5).collect::<Vec<_>>())
         .unwrap_or_default();
+    let regeneration_withheld =
+        value_at(data, &["regeneration_commands_withheld"]).and_then(Value::as_bool) == Some(true);
     let receipt = value_at(data, &["receipt"]);
     if verify_commands.is_empty()
         && regeneration_commands.is_empty()
         && regeneration_specs.is_empty()
+        && !regeneration_withheld
         && receipt.is_none()
     {
         return;
@@ -776,6 +780,12 @@ fn push_gap_verify_and_receipt(lines: &mut Vec<String>, data: &Value) {
     }
     for command in regeneration_commands {
         lines.push(format!("- regenerate: {}", code_span(command)));
+    }
+    if regeneration_withheld {
+        lines.push(
+            "- regenerate: not shown: the recorded command cannot be bound to this workspace root"
+                .to_string(),
+        );
     }
     if let Some(path) = receipt
         .and_then(|receipt| value_at(receipt, &["path"]))
@@ -1602,7 +1612,13 @@ fn push_first_useful_action(lines: &mut Vec<String>, first_action: &FirstUsefulA
         "- action: {}",
         code_span(&first_action.action_kind)
     ));
-    lines.push(format!("- title: {}", first_action.title));
+    // The title is free text from a report file in the analyzed repository.
+    // It stays prose, but link, image and emphasis markers render literally
+    // (#17514).
+    lines.push(format!(
+        "- title: {}",
+        inline_prose_literal(&first_action.title)
+    ));
     if let Some(location) = &first_action.selected_location {
         lines.push(format!("- location: {}", code_span(location)));
     }
@@ -1616,10 +1632,10 @@ fn push_first_useful_action(lines: &mut Vec<String>, first_action: &FirstUsefulA
         lines.push(format!("- related test: {}", code_span(related_test)));
     }
     if let Some(verify) = &first_action.verify_command {
-        lines.push(format!("- verify: {}", code_span(verify)));
+        lines.push(format!("- verify: {}", verify.hover_text()));
     }
     if let Some(receipt) = &first_action.receipt_command {
-        lines.push(format!("- receipt: {}", code_span(receipt)));
+        lines.push(format!("- receipt: {}", receipt.hover_text()));
     }
 }
 
@@ -1759,8 +1775,38 @@ struct FirstUsefulActionHover {
     missing_discriminator: Option<String>,
     target: Option<String>,
     related_test: Option<String>,
-    verify_command: Option<String>,
-    receipt_command: Option<String>,
+    verify_command: Option<FirstActionCommand>,
+    receipt_command: Option<FirstActionCommand>,
+}
+
+/// A command the first-useful-action report recorded, as the hover may show
+/// it (#4001). The report is a repository file and records portable
+/// `--root .` commands; a command copied from the editor runs wherever it is
+/// pasted, so it is shown only once it names the selected workspace root.
+#[derive(Debug, Clone, Eq, PartialEq)]
+enum FirstActionCommand {
+    /// Safe payload, bound to the selected workspace root.
+    Bound(String),
+    /// Recorded, but not a safe payload or not bindable to this root.
+    Withheld,
+}
+
+impl FirstActionCommand {
+    fn bind(root: &Path, recorded: &str) -> Self {
+        super::gap_artifacts::command_payload_is_safe(root, recorded)
+            .then(|| super::gap_artifacts::bind_portable_command(root, recorded))
+            .flatten()
+            .map_or(Self::Withheld, Self::Bound)
+    }
+
+    fn hover_text(&self) -> String {
+        match self {
+            Self::Bound(command) => code_span(command),
+            Self::Withheld => {
+                "not shown: the recorded command cannot be bound to this workspace root".to_string()
+            }
+        }
+    }
 }
 
 fn first_useful_action_for_seam(root: &Path, seam_id: &str) -> Option<FirstUsefulActionHover> {
@@ -1812,11 +1858,11 @@ fn first_useful_action_for_seam(root: &Path, seam_id: &str) -> Option<FirstUsefu
         verify_command: commands
             .and_then(|commands| commands.get("verify"))
             .and_then(string_value)
-            .map(ToOwned::to_owned),
+            .map(|recorded| FirstActionCommand::bind(root, recorded)),
         receipt_command: commands
             .and_then(|commands| commands.get("receipt"))
             .and_then(string_value)
-            .map(ToOwned::to_owned),
+            .map(|recorded| FirstActionCommand::bind(root, recorded)),
     })
 }
 

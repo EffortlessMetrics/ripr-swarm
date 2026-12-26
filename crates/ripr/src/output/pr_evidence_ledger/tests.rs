@@ -1168,3 +1168,18 @@ fn seam_only_agent_receipt_takes_its_canonical_gap_id_from_the_ledger() -> Resul
     assert_eq!(own, Value::String("gap:rust:pricing:own".to_string()));
     Ok(())
 }
+
+/// A backtick in a command does not close the code span it is shown in.
+#[test]
+fn a_backtick_in_a_command_stays_inside_its_code_span() -> Result<(), String> {
+    let command = "ripr agent repair 'a` ![x](https://example.com)'";
+    let (_route, rendered) = ledger_route(LedgerSources {
+        guidance: Some(ledger_card(Some(command))),
+        ..LedgerSources::default()
+    })?;
+    assert!(
+        rendered.contains(&format!("- Repair start: ``{command}``\n")),
+        "{rendered}"
+    );
+    Ok(())
+}

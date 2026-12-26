@@ -1,0 +1,23 @@
+{
+  "id": "python_module_constant_unread_control",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_module_constant_unread_control",
+  "vector": "test_uses_another_name_of_the_package_keeps_no_static_path",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "no_static_path"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "must_not_report_clean"
+    }
+  ]
+}
