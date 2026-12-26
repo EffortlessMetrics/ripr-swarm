@@ -6123,6 +6123,72 @@ the first still reads a `return_value` probe there. An equivalent rewrite
 (`if x > 50 { 50 } else { x }` to `x >= 50`) keeps today's reading, as in
 condition 4.
 
+#### Bodies with statements (#21486)
+
+`if n >= 5 { return 0; } a * n` changed to `n > 5` read `exposed` under
+`assert_eq!(f(0, 5), 0)`, which passes on both versions. The fold stops at a
+`let`, an assignment, a `return` or a loop, so the versions were not compared.
+
+When the fold gives no answer, such a body is run statement by statement at
+the call's arguments. The owner is a free function whose parameters all have
+one integer type of at most 64 bits and whose result is that type or `bool`.
+It is evaluated from its own text by the typed run described below, so a name
+the body does not bind gives no answer. No answer keeps the reading the owner
+had.
+
+#### A whole test run on both versions (#21085)
+
+`Row { total: a - b }` changed to `Row { total: a + b }` read `exposed` under
+`let Row { total } = f(11, 0); assert_eq!(total, 11);`, which passes on both
+versions. So did a test that unwraps the record, writes to it or passes it
+back to the owner, and an owner that ends in `return`, calls a helper, names a
+constant, takes a record, or converts between integer types. The readings
+above compare the versions at the calls an assertion spells, and each reads a
+few spellings.
+
+When none of them answers, for a returned value or a struct field, every
+related test that names the owner is evaluated from its first statement to its
+last, once with each version. Infection reads weak when each of them ends with
+every assertion true on both versions, and the versions return different values
+at some other input. If the owner returned equal values at every call, the
+summary says that no input reaches a difference; otherwise it says that no
+assertion tells the versions apart.
+
+Values are integers of at most 64 bits, `bool`, strings, `Option`, `Result`,
+tuples, arrays, `vec![..]` lists and the structs of the owner's file. An
+integer has the type that a signature, field, annotation, suffix or conversion
+gives it, and its arithmetic gives no answer where that type overflows. A
+value that nothing links to a type must fit `i32` and every integer type that
+the sources name. `usize` and `isize` are held to 32 bits. `==` on a struct is
+read only when it derives `PartialEq`, and `clone()` only when it derives
+`Clone`.
+
+The run reads `let`, assignments to a local or a part of it, `if`, `if let`,
+`match`, `while`, `loop`, `for` over a range or list, unlabelled `break` and
+`continue`, `return`, `?` except on an error, integer casts and `from`,
+the operators, shared references, and a short list of standard methods. It
+calls the owner, a method of its own type included, and in the owner the
+functions of its module. A constant, function or struct counts only when the
+file declares the name once, no `cfg` stands on it, and the diff touches
+neither its lines nor the ones beside them.
+
+It gives no answer for a `use` in the test that imports a constant or function,
+any other call, method or macro, `&mut`, a closure, an
+attribute in a body, a valued or labelled `break`, a panic, a failing
+assertion, more than 1,024 steps, or a test with parameters or with an
+attribute other than `#[test]`. No answer keeps the reading the change had. An
+equivalent rewrite keeps it too: the versions must differ at one of a grid of
+at most four integer, `bool` or string inputs.
+
+This run and the statement run above give no answer when an item outside the
+functions uses the owner or renames it (a `static` table, a `const` value, an
+attribute, `use f as g`), or a file of the package names a module file or an
+`include!` that is not indexed: a test may reach the owner there unseen.
+
+Each changed line is compared with the rest of the change in place. When one
+diff edits two lines of a function and a test notices only one of them, the
+other reads weak. Both do when only undoing both together fails the test.
+
 #### Tuple fields on a tuple-struct literal receiver (#19009)
 
 `self.0 * 2` changed to `self.0 + 2` under

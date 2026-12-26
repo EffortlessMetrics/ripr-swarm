@@ -1,0 +1,284 @@
+//! #21085: a function that returns a record kept `exposed` for a test whose
+//! input gives the asserted part the same value on both versions. #21486: so
+//! did an owner with a `let`, an early `return` or a loop.
+
+use ripr::{CheckInput, ExposureClass, Mode, OutputFormat, check_workspace};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+struct TempRepo(std::path::PathBuf);
+
+impl Drop for TempRepo {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Whether the line of `lib` that spells `new`, which spelled `old` before,
+/// reads `exposed` under one test with the body `test`.
+fn exposed(lib: &str, (old, new): (&str, &str), test: &str) -> Result<bool, String> {
+    static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let name = format!("ripr-both-versions-{}-{sequence}", std::process::id());
+    let repo = TempRepo(std::env::temp_dir().join(name));
+    std::fs::create_dir(&repo.0).map_err(|error| error.to_string())?;
+    let write = |path: &str, text: &str| {
+        let path = repo.0.join(path);
+        let parent = path.parent().ok_or("no parent")?;
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        std::fs::write(path, text).map_err(|error| error.to_string())
+    };
+    let at = lib
+        .lines()
+        .position(|line| line.contains(new))
+        .ok_or("no changed line")?;
+    let count = lib.lines().count();
+    let hunk = lib
+        .lines()
+        .enumerate()
+        .map(|(index, line)| match index == at {
+            true => format!("-{}\n+{line}\n", line.replace(new, old)),
+            false => format!(" {line}\n"),
+        });
+    let hunk: String = hunk.collect();
+    let head = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs";
+    let diff = format!("{head}\n@@ -1,{count} +1,{count} @@\n{hunk}");
+    let package = "[package]\nname = \"app\"\nversion = \"0.0.0\"\nedition = \"2024\"\n";
+    let tests = format!(
+        "{}\n#[test]\nfn checks() {{\n    {test}\n}}\n",
+        imports(lib)
+    );
+    write("Cargo.toml", &format!("{package}\n[workspace]\n"))?;
+    write("src/lib.rs", lib)?;
+    write("tests/it.rs", &tests)?;
+    write("diff.patch", &diff)?;
+    let findings: Vec<_> = check_workspace(CheckInput {
+        root: repo.0.clone(),
+        base: None,
+        diff_file: Some(repo.0.join("diff.patch")),
+        mode: Mode::Ready,
+        format: OutputFormat::Json,
+        include_unchanged_tests: true,
+        ..CheckInput::default()
+    })?
+    .findings
+    .into_iter()
+    .filter(|finding| finding.probe.location.line == at + 1)
+    .collect();
+    if findings.is_empty() {
+        return Err(format!("no finding on the changed line of {lib}"));
+    }
+    Ok(findings
+        .iter()
+        .any(|finding| finding.class == ExposureClass::Exposed))
+}
+
+/// One `use` for each public item, as a glob import names none of them.
+fn imports(lib: &str) -> String {
+    let items = lib.lines().filter_map(|line| {
+        let item = line.strip_prefix("pub struct ");
+        item.or_else(|| line.strip_prefix("pub fn "))
+    });
+    let names = items.filter_map(|item| item.split([' ', '(', ';']).next());
+    names.map(|name| format!("use app::{name};\n")).collect()
+}
+
+const ROW: &str = "#[derive(Debug, Clone, PartialEq)]\npub struct Row { pub total: i32 }\n";
+
+fn owner(before: &str, signature: &str, body: &str) -> String {
+    format!("{ROW}\n{before}\npub fn f({signature} {{\n    {body}\n}}\n")
+}
+
+/// Each spelling of the owner beside a test on which both versions agree and
+/// one that tells them apart.
+#[test]
+fn an_agreeing_input_is_not_exposed_and_a_separating_one_is() -> Result<(), String> {
+    let plain = "a: i32, b: i32) -> Row";
+    let sum = "Row { total: a + b }";
+    let read = (
+        "assert_eq!(f(11, 0).total, 11);",
+        "assert_eq!(f(11, 22).total, 33);",
+    );
+    let taken_apart = (
+        "let Row { total } = f(11, 0);\n    assert_eq!(total, 11);",
+        "let Row { total } = f(11, 22);\n    assert_eq!(total, 33);",
+    );
+    let written = (
+        "let mut v = f(11, 0);\n    v.total += 1;\n    assert_eq!(v.total, 12);",
+        "let mut v = f(11, 22);\n    v.total += 1;\n    assert_eq!(v.total, 34);",
+    );
+    let unwrapped = (
+        "assert_eq!(f(11, 0).unwrap().total, 11);",
+        "assert_eq!(f(11, 22).unwrap().total, 33);",
+    );
+    let passed_back = (
+        "assert_eq!(f(f(11, 0).total, 0).total, 11);",
+        "assert_eq!(f(f(11, 1).total, 0).total, 12);",
+    );
+    let from_a_record = (
+        "assert_eq!(f(P { x: 11 }, 0).total, 11);",
+        "assert_eq!(f(P { x: 11 }, 22).total, 33);",
+    );
+    let result = "a: i32, b: i32) -> Result<Row, String>";
+    let id = "fn id(x: i32) -> i32 {\n    x\n}\n";
+    let zero = "const ZERO: i32 = 0;\n";
+    let record = "pub struct P { pub x: i32 }\n";
+    let change = ("- b", "+ b");
+    for (before, signature, body, (agrees, separates)) in [
+        ("", plain, sum, taken_apart),
+        ("", plain, sum, written),
+        ("", result, "Ok(Row { total: a + b })", unwrapped),
+        ("", plain, sum, passed_back),
+        ("", plain, "return Row { total: a + b };", read),
+        (id, plain, "Row { total: id(a) + b }", read),
+        (zero, plain, "Row { total: a + b + ZERO }", read),
+        (
+            record,
+            "p: P, b: i32) -> Row",
+            "Row { total: p.x + b }",
+            from_a_record,
+        ),
+        (
+            "",
+            "a: u8, b: i32) -> Row",
+            "Row { total: i32::from(a) + b }",
+            read,
+        ),
+        ("", plain, "Row { total: (a + b) as u8 as i32 }", read),
+    ] {
+        let lib = owner(before, signature, body);
+        assert!(!exposed(&lib, change, agrees)?, "{lib}{agrees}");
+        assert!(exposed(&lib, change, separates)?, "{lib}{separates}");
+    }
+    Ok(())
+}
+
+/// What decides the outcome is not read, so the test keeps its credit.
+#[test]
+fn a_test_that_is_not_evaluated_keeps_its_credit() -> Result<(), String> {
+    let lib = owner("", "a: i32, b: i32) -> Row", "return Row { total: a + b };");
+    for test in [
+        // Another call of the test tells the versions apart.
+        "assert_eq!(f(11, 0).total, 11);\n    assert_eq!(f(11, 22).total, 33);",
+        // `std::process::id()` is not read.
+        "assert_eq!(f(11, std::process::id() as i32 * 0 + 22).total, 33);",
+        // `Ok(Err(..))` fails the test.
+        "assert_eq!(f(11, 0).total, 11);\n}\n#[test]\nfn sees() -> Result<Result<(), ()>, ()> {\n    Ok(if f(11, 22).total == 33 { Ok(()) } else { Err(()) })",
+    ] {
+        assert!(exposed(&lib, ("a - b", "a + b"), test)?, "{test}");
+    }
+    // What a record's own `drop` and `*` run is not read.
+    let blind = "assert_eq!(f(11, 0).total, 11);";
+    for item in [
+        "impl Drop for Row { fn drop(&mut self) { assert!(self.total >= 0); } }",
+        "impl std::ops::Deref for Row { type Target = i32; fn deref(&self) -> &i32 { &7 } }",
+    ] {
+        let lib = owner(
+            item,
+            "a: i32, b: i32) -> Row",
+            "return Row { total: a + b };",
+        );
+        assert!(exposed(&lib, ("a - b", "a + b"), blind)?, "{item}");
+    }
+    // `a + b` and `b + a` agree everywhere: no test could tell them apart.
+    assert!(exposed(&lib, ("b + a", "a + b"), blind)?);
+    // The second test calls `add` without its name.
+    let lib = "pub struct M { pub c: u8 }\nimpl std::ops::Add for M {\n    type Output = M;\n    fn add(self, o: M) -> M {\n        M { c: self.c * 3 + o.c }\n    }\n}\n";
+    let test = "assert_eq!(M { c: 0 }.add(M { c: 1 }).c, 1);\n}\nuse std::ops::Add;\n#[test]\nfn separates() {\n    assert_eq!((M { c: 1 } + M { c: 1 }).c, 4);";
+    assert!(exposed(lib, ("c * 2", "c * 3"), test)?);
+    Ok(())
+}
+
+/// Another test may reach the owner through an item that is no function.
+#[test]
+fn an_owner_that_an_item_uses_keeps_its_credit() -> Result<(), String> {
+    let lib = "pub fn f(a: i32, b: i32) -> i32 {\n    return a + b;\n}\n";
+    let pointer = "fn(i32, i32) -> i32";
+    for (item, in_test, call) in [
+        ("pub use f as g;", "", "app::g"),
+        (&format!("pub static T: {pointer} = f;"), "", "(app::T)"),
+        ("", &format!("const F: {pointer} = f;"), "F"),
+        // Files that are not indexed.
+        ("", "mod fixtures;", "fixtures::f"),
+        ("", "include!(\"more.inc\");", "more"),
+        ("pub mod m { pub use super::f; }", "", ""),
+    ] {
+        let sees =
+            format!("}}\n{in_test}\n#[test]\nfn sees() {{\n    assert_eq!({call}(1, 2), 3);");
+        // Control: a plain import is no use of the owner.
+        let sees = if call.is_empty() { "" } else { &sees };
+        let test = format!("assert_eq!(f(1, 0), 1);\n{sees}");
+        let read = exposed(&format!("{lib}{item}\n"), ("a - b", "a + b"), &test)?;
+        assert_eq!(read, !call.is_empty(), "{item}{test}");
+    }
+    Ok(())
+}
+
+/// The old version read another constant, so the source of today does not say
+/// what it returned.
+#[test]
+fn a_constant_that_the_diff_moves_is_not_read() -> Result<(), String> {
+    let lib = "pub struct Row { pub total: i32 }\nconst BASE: i32 = 1;\npub fn f(a: i32, b: i32) -> Row { return Row { total: a + b + BASE }; }\n";
+    assert!(exposed(
+        lib,
+        ("a - b", "a + b"),
+        "assert_eq!(f(11, 0).total, 12);"
+    )?);
+    Ok(())
+}
+
+// #21486: an owner with an early `return`, a `let` or a loop.
+
+const EARLY: &str = "pub fn f(a: i32, n: i32) -> i32 {
+    if CHANGED {
+        return 0;
+    }
+    a * n
+}
+";
+const TOTAL: &str = "pub fn f(a: i32, n: i32) -> i32 {
+    let total = a + n;
+    if CHANGED { 5 } else { total }
+}
+";
+const SUM: &str = "pub fn f(n: u32) -> u32 {
+    let mut sum = 0;
+    for i in 0..n {
+        if CHANGED {
+            sum += i;
+        }
+    }
+    sum
+}
+";
+
+const FIVE: (&str, &str) = ("n >= 5", "n > 5");
+
+#[test]
+fn a_test_on_which_both_versions_agree_is_not_credited() -> Result<(), String> {
+    let totals = "assert_eq!(f(1, 0), 1);\n    assert_eq!(f(1, 4), 5);";
+    for (owner, change, assertion) in [
+        (EARLY, FIVE, "assert_eq!(f(0, 5), 0);"),
+        (TOTAL, ("total > 6", "total > 5"), totals),
+        (SUM, ("i > 3", "i >= 3"), "assert_eq!(f(3), 0);"),
+    ] {
+        let lib = owner.replace("CHANGED", change.1);
+        assert!(!exposed(&lib, change, assertion)?, "{lib}{assertion}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_test_on_which_they_differ_keeps_its_credit() -> Result<(), String> {
+    let both = "assert_eq!(f(0, 5), 0);\n    assert_eq!(f(2, 5), 10);";
+    // A call the run refuses leaves the reading as it was.
+    let refused = EARLY.replace("    if", "    let a = a.isqrt();\n    if");
+    for (owner, assertion) in [
+        (EARLY, "assert_eq!(f(1, 5), 5);"),
+        (EARLY, both),
+        (&refused, "assert_eq!(f(1, 5), 5);"),
+    ] {
+        let lib = owner.replace("CHANGED", FIVE.1);
+        assert!(exposed(&lib, FIVE, assertion)?, "{lib}{assertion}");
+    }
+    Ok(())
+}

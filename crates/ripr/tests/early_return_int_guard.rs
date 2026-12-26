@@ -710,6 +710,9 @@ fn base(name: &str) -> Option<ExposureClass> {
         | "int_rule_two_params"
         | "int_rule_if_else_tail"
         | "int_rule_second_guard" => Some(ExposureClass::Exposed),
+        // The body is read whole since #21486: both versions return 3 there,
+        // so the pinned 0 is the value of neither.
+        "int_rule_guard_skipped" => Some(ExposureClass::InfectionUnknown),
         _ => Some(ExposureClass::WeaklyExposed),
     }
 }

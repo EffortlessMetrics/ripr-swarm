@@ -772,15 +772,39 @@ fn a_nonzero_receiver_field_keeps_the_credit() -> Result<(), String> {
 }
 
 #[test]
+fn a_built_receiver_is_read_by_the_whole_test_run() -> Result<(), String> {
+    // #21085: 0 doubles to 0 on both versions, and 2 gives 6 changed and 4
+    // before.
+    for call in [
+        "    let acc = Acc { base: BASE };\n    assert_eq!(acc.double(), SIX);",
+        "    let base = BASE;\n    assert_eq!(Acc { base }.double(), SIX);",
+        "    assert_eq!(Acc { ..Acc { base: BASE } }.double(), SIX);",
+    ] {
+        for (base, value, same) in [("0", "0", true), ("2", "6", false)] {
+            let body = call.replace("BASE", base).replace("SIX", value);
+            let test = double_test(&body);
+            for findings in [
+                findings_at(DOUBLE, DOUBLE_LINE, DOUBLE_OLD, &test)?,
+                findings(DOUBLE_ONE_LINE, DOUBLE_ONE_LINE_OLD, &test)?,
+            ] {
+                let finding = return_value(&findings)?;
+                assert_eq!(reads_same_value(finding), same, "{body}: {finding:?}");
+                let exposed = finding.class == ExposureClass::Exposed;
+                assert_eq!(exposed, !same, "{finding:?}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn a_receiver_the_assertion_does_not_spell_keeps_the_credit() -> Result<(), String> {
     // Controls: the receiver's fields are read only from a record literal of
-    // the owner's self type. A binding, a constructor, a functional update
-    // and a field shorthand each hold a value the assertion does not show.
+    // the owner's self type. A constructor and a call hold a value the assertion
+    // does not show.
     for body in [
-        "    let acc = Acc { base: 0 };\n    assert_eq!(acc.double(), 0);",
         "    assert_eq!(zero().double(), 0);\n}\n\nfn zero() -> Acc {\n    Acc { base: 0 }",
-        "    assert_eq!(Acc { ..Acc { base: 0 } }.double(), 0);",
-        "    let base = 0;\n    assert_eq!(Acc { base }.double(), 0);",
+        "    assert_eq!(std::convert::identity(Acc { base: 0 }).double(), 0);",
     ] {
         for findings in [
             findings_at(DOUBLE, DOUBLE_LINE, DOUBLE_OLD, &double_test(body))?,
@@ -932,21 +956,30 @@ fn a_tuple_receiver_at_which_the_operators_differ_keeps_the_credit() -> Result<(
 
 #[test]
 fn a_tuple_receiver_the_assertion_does_not_spell_keeps_its_reading() -> Result<(), String> {
-    // Controls: a binding, a constructor fn and a named field value each
-    // hold a receiver value the assertion does not show.
-    for body in [
-        "    let u = Unicode(2);\n    assert_eq!(u.doubled(), 4);",
-        "    assert_eq!(two().doubled(), 4);\n}\n\nfn two() -> Unicode {\n    Unicode(2)",
-        "    let n = 2;\n    assert_eq!(Unicode(n).doubled(), 4);",
+    // A constructor fn of the test file holds a receiver value the assertion
+    // does not show. The run of the whole test (#21085) reads a local: 2 gives
+    // 4 on both versions, and 5 gives 7 changed and 10 before.
+    let two = "    assert_eq!(two().doubled(), 4);\n}\n\nfn two() -> Unicode {\n    Unicode(2)"
+        .to_string();
+    let object =
+        |n, value| format!("    let u = Unicode({n});\n    assert_eq!(u.doubled(), {value});");
+    let number =
+        |n, value| format!("    let n = {n};\n    assert_eq!(Unicode(n).doubled(), {value});");
+    for (body, same) in [
+        (two, false),
+        (object(2, 4), true),
+        (number(2, 4), true),
+        (object(5, 7), false),
+        (number(5, 7), false),
     ] {
         let findings = findings_at(
             TUPLE_DOUBLE,
             TUPLE_DOUBLE_LINE,
             TUPLE_DOUBLE_OLD,
-            &tuple_double_test(body),
+            &tuple_double_test(&body),
         )?;
         let finding = return_value(&findings)?;
-        assert!(!reads_same_value(finding), "{body}: {finding:?}");
+        assert_eq!(reads_same_value(finding), same, "{body}: {finding:?}");
     }
     Ok(())
 }
@@ -1643,17 +1676,22 @@ fn a_wrapped_bool_payload_within_its_operand_width_is_read_as_the_same_value() -
 }
 
 #[test]
-fn a_wrapped_bool_payload_over_mixed_parameter_widths_is_not_read_as_the_same_value()
+fn a_wrapped_bool_payload_over_mixed_parameter_widths_is_read_in_its_own_width()
 -> Result<(), String> {
-    // No one operand width covers `i32` and `i64` parameters, so the peeled
-    // boolean stays unread.
-    let findings = findings(
-        "pub fn check(x: i32, y: i64) -> Option<bool> {\n    Some(x > 1)\n}\n",
-        "    Some(x > 0)",
-        "use invisible::check;\n\n#[test]\nfn five() {\n    assert_eq!(check(5, 0), Some(true));\n}\n",
-    )?;
-    let finding = return_value(&findings)?;
-    assert!(!same_value(finding), "{finding:?}");
+    // No one operand width covers `i32` and `i64` parameters. The run of the
+    // whole test (#21085) keeps each type: both versions are `Some(true)` at
+    // 5, and only the old one is at 1.
+    for (input, returned, same) in [(5, true, true), (1, false, false)] {
+        let findings = findings(
+            "pub fn check(x: i32, y: i64) -> Option<bool> {\n    Some(x > 1)\n}\n",
+            "    Some(x > 0)",
+            &format!(
+                "use invisible::check;\n\n#[test]\nfn five() {{\n    assert_eq!(check({input}, 0), Some({returned}));\n}}\n"
+            ),
+        )?;
+        let finding = return_value(&findings)?;
+        assert_eq!(same_value(finding), same, "{input}: {finding:?}");
+    }
     Ok(())
 }
 

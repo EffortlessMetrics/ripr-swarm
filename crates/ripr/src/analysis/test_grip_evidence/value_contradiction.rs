@@ -3422,11 +3422,29 @@ fn fold_function_value_with_helpers(
     let plan = run_memo::memoize(Product::OwnerFoldPlan, 0, body, || {
         Rc::new(FoldPlan::read(body))
     });
-    plan.as_ref().as_ref()?.fold(
-        arguments,
-        operand_range,
-        helpers.filter(|helpers| !helpers.is_empty()),
-    )
+    let folded = plan.as_ref().as_ref().and_then(|plan| {
+        plan.fold(
+            arguments,
+            operand_range,
+            helpers.filter(|helpers| !helpers.is_empty()),
+        )
+    });
+    folded.or_else(|| {
+        // #21486: a body with statements. It holds its own arithmetic to the
+        // one integer type it names, so `operand_range` adds nothing.
+        statement_body(body).as_ref().as_ref()?.run(arguments)
+    })
+}
+
+fn statement_body(body: &str) -> Rc<Option<statement_fold::StatementBody>> {
+    run_memo::memoize(Product::OwnerFoldPlan, 1, body, || {
+        Rc::new(statement_fold::StatementBody::read(body))
+    })
+}
+
+/// Whether the fold runs `body` statement by statement (#21486).
+pub(in crate::analysis) fn is_statement_body(body: &str) -> bool {
+    statement_body(body).is_some()
 }
 
 /// The argument-independent reading of one function text for the fold.
@@ -3646,6 +3664,10 @@ pub(in crate::analysis) use operand_change::{
 use owner_fold::{Folded, OwnerFold, receiver_call};
 pub(in crate::analysis) use tuple_guard::tuple_branch_reached;
 pub(in crate::analysis) use zero_factor::every_call_zeroes_a_factor_of_the_product;
+
+mod statement_fold;
+mod typed_run;
+pub(in crate::analysis) use typed_run::tests_pass_on_both_versions;
 
 #[cfg(test)]
 mod fold_plan;

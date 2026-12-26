@@ -553,6 +553,7 @@ test = [
   { name = "terminal_styling_inert", path = "tests/terminal_styling_inert.rs", test = false },
   { name = "test_file_macro_crate_path", path = "tests/test_file_macro_crate_path.rs", test = false },
   { name = "test_file_type_call_identity", path = "tests/test_file_type_call_identity.rs", test = false },
+  { name = "tests_run_on_both_versions_21085", path = "tests/tests_run_on_both_versions_21085.rs", test = false },
   { name = "tier_value_flow_13037", path = "tests/tier_value_flow_13037.rs", test = false },
   { name = "trait_owner_rival_receiver", path = "tests/trait_owner_rival_receiver.rs", test = false },
   { name = "troubleshooting_guide", path = "tests/troubleshooting_guide.rs", test = false },

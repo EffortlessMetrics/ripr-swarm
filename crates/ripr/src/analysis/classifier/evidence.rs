@@ -338,6 +338,18 @@ impl ClassifiedProbeEvidence {
         reveal_expression: &str,
         proximity_reach: &TransitiveReachIndex<'_>,
     ) -> Self {
+        Self::gather_with_run(context, reveal_expression, proximity_reach, None)
+    }
+
+    /// `both_versions` is what running the related tests on both versions
+    /// showed (#21085). Only a finding that would read `exposed` runs them:
+    /// any other reading already names its own gap.
+    fn gather_with_run(
+        context: &ProbeContext<'_>,
+        reveal_expression: &str,
+        proximity_reach: &TransitiveReachIndex<'_>,
+        both_versions: Option<crate::analysis::test_grip_evidence::InvisibilityReason>,
+    ) -> Self {
         let test_summaries = context.related_test_summaries();
         let fallback_pin_syntax = OwnerPinSyntax::default();
         let pin_syntax = context.owner_pin_syntax.unwrap_or(&fallback_pin_syntax);
@@ -793,11 +805,13 @@ impl ClassifiedProbeEvidence {
                 || (matches!(
                     context.probe.family,
                     ProbeFamily::Predicate | ProbeFamily::ReturnValue
-                ) && context.index.files().values().any(|file| {
+                ) && (context.index.files().values().any(|file| {
                     macro_rules_bodies(&file.source)
                         .iter()
                         .any(|body| mentions_identifier(body, &owner.name))
-                }))
+                }) || crate::analysis::test_grip_evidence::is_statement_body(
+                    &owner.body,
+                ) && a_test_may_go_unseen(context.index, owner)))
         });
         // A rebound assertion can discard its owner call or check a value
         // hidden in its expansion. Only readings that withhold credit follow
@@ -859,7 +873,8 @@ impl ClassifiedProbeEvidence {
             &activation,
             gathered.unresolved_boundary.as_deref(),
             OwnerInputs {
-                integer_names_rebound: context.probe.family == ProbeFamily::ReturnValue
+                integer_names_rebound: (both_versions.is_some()
+                    || context.probe.family == ProbeFamily::ReturnValue)
                     && context.owner_fn.is_some_and(|owner| {
                         crate::analysis::classify::owner_uses_rebound_integer_name(
                             owner,
@@ -884,6 +899,7 @@ impl ClassifiedProbeEvidence {
                     ),
                 receiver_discriminants: receiver_discriminants.as_ref(),
                 receiver_constructors: receiver_constructors.as_ref(),
+                both_versions,
                 index: context.index,
             },
             owner_has_other_callers,
@@ -3916,7 +3932,7 @@ impl ClassifiedProbeEvidence {
             pin_syntax,
             &mut related_tests,
         );
-        Self {
+        let classified = Self {
             ripr,
             evidence,
             flow_sinks,
@@ -3942,7 +3958,37 @@ impl ClassifiedProbeEvidence {
             implicit_dispatch_tests,
             debug_assert_eq_pins,
             related_call_budget_saturated,
+        };
+        if both_versions.is_none()
+            && matches!(
+                context.probe.family,
+                ProbeFamily::ReturnValue | ProbeFamily::FieldConstruction
+            )
+            && !owner_has_other_callers
+            && !assertion_rebinding.after_module_resolution
+            && classified.classify(context.probe) == ExposureClass::Exposed
+            && let Some(owner) = context.owner_fn
+            && !a_test_may_go_unseen(context.index, owner)
+            && let Some(before) = context.probe.before.as_deref()
+            && let Some(changed_lines) = context.owner_file_changed_lines.as_deref()
+            && let Some(file) = context.index.files().get(&owner.file)
+            && let Some(reason) = crate::analysis::test_grip_evidence::tests_pass_on_both_versions(
+                owner,
+                (before, &context.probe.expression),
+                &reached_tests,
+                &file.data().source,
+                changed_lines,
+                context.index,
+            )
+        {
+            return Self::gather_with_run(
+                context,
+                reveal_expression,
+                proximity_reach,
+                Some(reason),
+            );
         }
+        classified
     }
 
     /// RIPR-SPEC-0048: replace the stage evidence of a changed constant with
@@ -5247,6 +5293,68 @@ fn mentions_identifier(text: &str, name: &str) -> bool {
     mask_comments_and_strings(text)
         .split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
         .any(|token| token == name)
+}
+
+/// Whether a test can reach `owner` without being among the related ones.
+fn a_test_may_go_unseen(index: &RustIndex, owner: &FunctionSummary) -> bool {
+    let mut folders = owner.file.ancestors().skip_while(|it| !it.ends_with("src"));
+    let package = folders.nth(1).unwrap_or(Path::new(""));
+    an_item_holds_owner(index, &owner.name)
+        || crate::analysis::facts::a_source_file_is_unread(index, package)
+}
+
+/// Whether an item outside every function body uses `name` as a value, renames
+/// it or gives it to a macro: a `static` table, a `const` value, `use f as g`,
+/// `#[serde(default = "f")]`. The search for callers reads functions, so it
+/// misses a test that reaches the owner through such an item.
+fn an_item_holds_owner(index: &RustIndex, name: &str) -> bool {
+    use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode, SyntaxToken, WalkEvent, ast};
+    let is_use = |user: SyntaxNode| {
+        ast::PathExpr::can_cast(user.kind())
+            || ast::UseTree::cast(user).is_some_and(|tree| tree.rename().is_some())
+    };
+    let in_code_attribute = |node: SyntaxNode| {
+        let attribute = node.ancestors().find_map(ast::Attr::cast);
+        attribute.is_some_and(|attribute| {
+            let text = attribute.syntax().text().to_string();
+            let prose = ["#[doc", "#[should_panic", "#[deprecated"];
+            !prose.iter().any(|start| text.starts_with(start))
+        })
+    };
+    let holds = |token: SyntaxToken| {
+        let Some(node) = token.parent() else {
+            return false;
+        };
+        if token.kind() == SyntaxKind::STRING {
+            let path = token.text().trim_matches('"');
+            return path.rsplit("::").next() == Some(name) && in_code_attribute(node);
+        }
+        let path = || node.ancestors().find_map(ast::Path::cast);
+        token.text() == name
+            && (node.kind() == SyntaxKind::TOKEN_TREE
+                || path().is_some_and(|path| {
+                    path.parent_path().is_none() && path.syntax().parent().is_some_and(is_use)
+                }))
+    };
+    index.files().values().any(|file| {
+        let read = crate::analysis::syntax::parse_clean_source_file_memoized;
+        file.source.contains(name)
+            && read(&file.source).is_none_or(|file| {
+                let mut walk = file.tree().syntax().preorder_with_tokens();
+                while let Some(event) = walk.next() {
+                    let WalkEvent::Enter(element) = event else {
+                        continue;
+                    };
+                    let parent = element.parent().map(|node| node.kind());
+                    if (parent, element.kind()) == (Some(SyntaxKind::FN), SyntaxKind::BLOCK_EXPR) {
+                        walk.skip_subtree();
+                    } else if element.into_token().is_some_and(holds) {
+                        return true;
+                    }
+                }
+                false
+            })
+    })
 }
 
 /// The brace-delimited bodies of every `macro_rules!` item in `source`.

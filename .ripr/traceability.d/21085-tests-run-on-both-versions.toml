@@ -1,0 +1,12 @@
+# A whole test run on both versions of the owner (#21085).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/typed_run/tests.rs::a_run_gives_integers_the_types_rust_gives_them",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/typed_run/tests.rs::a_run_takes_values_apart",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/typed_run/tests.rs::what_the_text_does_not_decide_gives_no_answer",
+  "crates/ripr/tests/tests_run_on_both_versions_21085.rs::a_constant_that_the_diff_moves_is_not_read",
+  "crates/ripr/tests/tests_run_on_both_versions_21085.rs::a_test_that_is_not_evaluated_keeps_its_credit",
+  "crates/ripr/tests/tests_run_on_both_versions_21085.rs::an_agreeing_input_is_not_exposed_and_a_separating_one_is",
+  "crates/ripr/tests/array_row_argument_step.rs::a_step_that_only_the_whole_test_run_follows_is_not_exposed",
+]
