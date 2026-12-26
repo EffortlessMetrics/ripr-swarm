@@ -49,6 +49,7 @@ pub(crate) use owner_pin::cfg_if_module_name;
 pub(crate) use owner_pin::debug_assert_eq_calls;
 pub(crate) use owner_pin::dereferenced_identifier;
 pub(crate) use owner_pin::earlier_macro_takes_binding;
+pub(crate) use owner_pin::enable_process_assertion_readings;
 pub(crate) use owner_pin::macro_binding_candidates;
 pub(crate) use owner_pin::macro_binding_scan_needed;
 pub(crate) use owner_pin::module_declaration_unestablished_gate;
