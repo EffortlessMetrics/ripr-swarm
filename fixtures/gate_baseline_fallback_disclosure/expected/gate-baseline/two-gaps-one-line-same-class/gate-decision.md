@@ -7,6 +7,10 @@ Blocking: 1
 Acknowledged: 0
 Advisory: 1
 
+## Baseline change
+
+whether this change edited baseline fixtures/gate_baseline_fallback_disclosure/expected/gate-baseline/two-gaps-one-line-same-class/baseline.json was not checked: the gate input records no evaluated base revision. The file was used as given; review its diff against the base branch before relying on this decision
+
 ## Blocking
 
 - src/pricing.rs:88 weakly_gripped — new policy-eligible gap blocks under baseline-check

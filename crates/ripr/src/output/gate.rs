@@ -1,3 +1,4 @@
+mod baseline_change;
 mod baseline_match;
 mod causal;
 mod exception_policy;
@@ -16,9 +17,9 @@ use causal::CausalDeltaAuthority;
 use model::*;
 pub(crate) use model::{GateEvaluateInput, GateMode, GuidanceOrigin};
 pub(crate) use presentation::{
-    gate_decision_inline_detail, gate_decision_other_commit_warning, gate_decision_should_fail,
-    gate_decision_status, gate_decision_unavailable_inputs, markdown_path_for,
-    render_gate_decision_json, render_gate_decision_markdown,
+    gate_decision_baseline_change, gate_decision_inline_detail, gate_decision_other_commit_warning,
+    gate_decision_should_fail, gate_decision_status, gate_decision_unavailable_inputs,
+    markdown_path_for, render_gate_decision_json, render_gate_decision_markdown,
 };
 use repair_route::{
     GateRouteSource, build_gate_repair_route, gate_repair_route_is_complete, normalize_route_source,
@@ -216,7 +217,13 @@ pub(crate) fn build_gate_decision_report_for(
     let recommendation_calibration =
         read_recommendation_calibration(input, &mut warnings, &mut consumed);
     let mutation_calibration = read_mutation_calibration(input, &mut warnings, &mut consumed);
-    let baseline = read_baseline(input, &mut warnings, &mut config_errors, &mut consumed);
+    let (baseline, baseline_comparison) = read_baseline(
+        input,
+        producer_subject_from_pr_guidance(&pr_guidance).as_ref(),
+        &mut warnings,
+        &mut config_errors,
+        &mut consumed,
+    );
     if *guidance_origin == GuidanceOrigin::EarlierCommand {
         warnings.extend(other_commit_guidance_warning(input, &pr_guidance));
     }
@@ -541,6 +548,17 @@ pub(crate) fn build_gate_decision_report_for(
             ));
         }
     }
+    // #21193: say which baseline entries this change could not use to waive
+    // its own gaps, or that the comparison was not possible.
+    let baseline_change = input.baseline.as_ref().and_then(|path| {
+        baseline_change::disclose(
+            baseline_comparison,
+            &display_path(path),
+            policy.acknowledgement_labels.first().map(String::as_str),
+            &mut decisions,
+            &mut warnings,
+        )
+    });
     let summary = summarize_decisions(&decisions);
     let new_unsuppressed = compute_new_unsuppressed(
         &decisions,
@@ -610,6 +628,7 @@ pub(crate) fn build_gate_decision_report_for(
         causal_projection,
         exception_policy,
         analysis_scope,
+        baseline_change,
     })
 }
 
@@ -830,11 +849,12 @@ fn read_mutation_calibration(
 
 fn read_baseline(
     input: &GateEvaluateInput,
+    range: Option<&GateProducerSubject>,
     warnings: &mut Vec<String>,
     config_errors: &mut Vec<String>,
     consumed: &mut input::ConsumedInputHashes,
-) -> BaselineIndex {
-    input::read_baseline_impl(input, warnings, config_errors, consumed)
+) -> (BaselineIndex, baseline_change::BaselineComparison) {
+    input::read_baseline_impl(input, range, warnings, config_errors, consumed)
 }
 
 fn candidates_from_pr_guidance(value: &Value) -> Vec<GateCandidate> {

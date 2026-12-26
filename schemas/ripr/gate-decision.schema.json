@@ -44,6 +44,17 @@
     "limits_note": { "type": "string", "minLength": 1 },
     "exception_policy": { "type": "object" },
     "analysis_scope": { "type": "object" },
+    "baseline_change": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "detail", "entries_not_honored"],
+      "properties": {
+        "status": { "enum": ["entries_not_honored", "not_checked"] },
+        "detail": { "type": "string" },
+        "entries_not_honored": { "type": "array", "items": { "type": "string" } },
+        "base": { "type": "string" }
+      }
+    },
     "causal_comparison": { "$ref": "#/$defs/causal_comparison" },
     "subject": { "$ref": "#/$defs/subject" }
   },
