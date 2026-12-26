@@ -4,6 +4,7 @@ id = "RIPR-SPEC-0197"
 tests = [
   "crates/ripr/tests/computed_value_21049.rs::an_assertion_that_states_one_versions_value_is_credited",
   "crates/ripr/tests/computed_value_21049.rs::an_assertion_that_does_not_is_left_alone",
+  "crates/ripr/tests/computed_value_21049.rs::a_test_credits_only_the_changed_line_it_notices",
   "crates/ripr/tests/computed_value_21049.rs::the_finding_names_the_assertion_and_both_results",
 ]
 fixtures = [

@@ -203,6 +203,48 @@ const CREDITED: &[Row] = &[
     }
 "#,
     },
+    Row {
+        name: "a set of different numbers",
+        owner: r#"pub fn F(ids: &[u32]) -> bool {
+    let unique: std::collections::HashSet<_> = ids.iter().collect();
+    @@
+}"#,
+        old: r#"unique.len() > 2"#,
+        new: r#"unique.len() > 3"#,
+        test: r#"    #[test]
+    fn N() {
+        assert!(!F(&[4, 5, 6]));
+    }
+"#,
+    },
+    Row {
+        name: "the bytes of a collected text",
+        owner: r#"pub fn F(word: &str) -> bool {
+    let text = word.chars().collect::<String>();
+    @@
+}"#,
+        old: r#"text.len() >= 2"#,
+        new: r#"text.len() > 2"#,
+        test: r#"    #[test]
+    fn N() {
+        assert!(!F("é"));
+    }
+"#,
+    },
+    Row {
+        name: "a collected vector",
+        owner: r#"pub fn F(ids: &[u32]) -> bool {
+    let large: Vec<_> = ids.iter().filter(|id| **id > 3).collect();
+    @@
+}"#,
+        old: r#"large.len() > 1"#,
+        new: r#"large.len() > 2"#,
+        test: r#"    #[test]
+    fn N() {
+        assert!(!F(&[4, 4, 1]));
+    }
+"#,
+    },
 ];
 
 const KEPT: &[Row] = &[
@@ -574,6 +616,63 @@ const KEPT: &[Row] = &[
     }
 "#,
     },
+    Row {
+        name: "a set that drops a duplicate",
+        owner: r#"pub fn F(ids: &[u32]) -> bool {
+    let unique: std::collections::HashSet<_> = ids.iter().collect();
+    @@
+}"#,
+        old: r#"unique.len() > 2"#,
+        new: r#"unique.len() > 3"#,
+        test: r#"    #[test]
+    fn N() {
+        assert!(!F(&[4, 4, 5]));
+    }
+"#,
+    },
+    Row {
+        name: "a sorted set that drops a duplicate",
+        owner: r#"pub fn F(ids: &[u32]) -> bool {
+    let count = ids.iter().collect::<std::collections::BTreeSet<_>>().len();
+    @@
+}"#,
+        old: r#"count > 2"#,
+        new: r#"count > 3"#,
+        test: r#"    #[test]
+    fn N() {
+        assert!(!F(&[4, 4, 5]));
+    }
+"#,
+    },
+    Row {
+        name: "a set behind another name",
+        owner: r#"type Unique = std::collections::BTreeSet<u32>;
+pub fn F(ids: &[u32]) -> bool {
+    let unique: Unique = ids.iter().copied().collect();
+    @@
+}"#,
+        old: r#"unique.len() > 2"#,
+        new: r#"unique.len() > 3"#,
+        test: r#"    #[test]
+    fn N() {
+        assert!(!F(&[4, 4, 5]));
+    }
+"#,
+    },
+    Row {
+        name: "a letter wider than one byte",
+        owner: r#"pub fn F(word: &str) -> bool {
+    let text = word.chars().collect::<String>();
+    @@
+}"#,
+        old: r#"text.len() < 2"#,
+        new: r#"text.len() < 1"#,
+        test: r#"    #[test]
+    fn N() {
+        assert!(!F("é"));
+    }
+"#,
+    },
 ];
 
 /// The library on one version, and the line each row changes.
@@ -620,11 +719,16 @@ fn check(rows: &[Row]) -> Result<(Vec<Value>, Vec<usize>), String> {
     if lines.len() != rows.len() {
         return Err("a row changes no line".to_string());
     }
+    Ok((report(&old, &new, &lines)?, lines))
+}
+
+/// The findings of one run over a library whose `lines` differ.
+fn report(old: &str, new: &str, lines: &[usize]) -> Result<Vec<Value>, String> {
     let mut diff =
         String::from("diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n");
-    for line in &lines {
+    for line in lines {
         let at = |source: &str| source.lines().nth(line - 1).map(str::to_string);
-        let (before, after) = at(&old).zip(at(&new)).ok_or("the line is in both")?;
+        let (before, after) = at(old).zip(at(new)).ok_or("the line is in both")?;
         diff.push_str(&format!("@@ -{line} +{line} @@\n-{before}\n+{after}\n"));
     }
     let dir = tempfile::tempdir().map_err(|err| format!("temp dir: {err}"))?;
@@ -633,7 +737,7 @@ fn check(rows: &[Row]) -> Result<(Vec<Value>, Vec<usize>), String> {
         "Cargo.toml",
         "[package]\nname = \"probe\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
     )?;
-    write(dir.path(), "src/lib.rs", &new)?;
+    write(dir.path(), "src/lib.rs", new)?;
     write(dir.path(), "change.diff", &diff)?;
     let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
         .args(["check", "--quiet", "--format", "json", "--root"])
@@ -648,7 +752,7 @@ fn check(rows: &[Row]) -> Result<(Vec<Value>, Vec<usize>), String> {
         .get("findings")
         .and_then(Value::as_array)
         .ok_or("the report has findings")?;
-    Ok((findings.clone(), lines))
+    Ok(findings.clone())
 }
 
 /// The rows whose findings are not all credited, or not all uncredited.
@@ -684,6 +788,42 @@ fn an_assertion_that_states_one_versions_value_is_credited() -> Result<(), Strin
 #[test]
 fn an_assertion_that_does_not_is_left_alone() -> Result<(), String> {
     assert_eq!(misread(KEPT, false)?, Vec::<String>::new());
+    Ok(())
+}
+
+/// Two changed lines in one function, and which of them the test notices. The
+/// line it does not run must stay uncredited whichever of the two it is.
+#[test]
+fn a_test_credits_only_the_changed_line_it_notices() -> Result<(), String> {
+    let source = |high: &str, low: &str, test: &str| {
+        format!(
+            "pub fn f(n: u32) -> u32 {{\n    if n > 5 {{\n        {high}\n    }} else {{\n        {low}\n    }}\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn t() {{\n        {test}\n    }}\n}}\n"
+        )
+    };
+    for (test, credited) in [
+        ("assert_eq!(f(9), 11);", [true, false]),
+        ("assert_eq!(f(2), 8);", [false, true]),
+    ] {
+        let old = source("n + 1", "n * 3 + 1", test);
+        let new = source("n + 2", "n * 3 + 2", test);
+        let findings = report(&old, &new, &[3, 5])?;
+        for (line, credited) in [3, 5].into_iter().zip(credited) {
+            let classes: Vec<&str> = findings
+                .iter()
+                .filter(|finding| {
+                    finding.pointer("/probe/line").and_then(Value::as_u64) == Some(line)
+                })
+                .filter_map(|finding| finding.get("classification")?.as_str())
+                .collect();
+            if classes.is_empty()
+                || classes
+                    .iter()
+                    .any(|class| (*class == "exposed") != credited)
+            {
+                return Err(format!("{test} line {line}: {classes:?}"));
+            }
+        }
+    }
     Ok(())
 }
 
