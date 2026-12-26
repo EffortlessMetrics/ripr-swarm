@@ -209,6 +209,13 @@ and its Markdown report says so under the counts. To get an enforcing `pass` or
 `blocked` result, pass `--mode acknowledgeable`, `--mode baseline-check`, or
 `--mode calibrated-gate`.
 
+The evaluator copies the review-comments warning
+`preview_language_findings_not_projected` (changed Python, TypeScript or
+JavaScript files were not judged) into the decision's `warnings`, so such a run
+does not read `pass`. The warning adds, removes and blocks no candidate, so exit
+codes are unchanged. `ripr baseline create` repeats it, since the baseline it
+writes does not cover those findings either.
+
 Candidate decisions are `blocking`, `acknowledged`, `advisory`, `suppressed`,
 or `not_applicable`. Review the per-candidate `gate_reason` before changing a
 policy setting; it is the shortest explanation of why CI did or did not fail.
