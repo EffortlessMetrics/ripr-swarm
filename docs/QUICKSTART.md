@@ -327,7 +327,7 @@ example the JSON from `context`) keep stderr separate rather than `2>&1`.
 | oracle / assertion | What a test compares against; a weak oracle (for example `> 0`) reaches the code but does not notice the change. |
 | grip | How firmly tests hold a behavior, for example `weakly_gripped` or `strongly_gripped`. |
 | `probe:` ID | Names one finding in one diff. `explain` and `context` take it; `ripr repair` resolves it to its seam, then may refuse if that seam is not repair-eligible. |
-| edit cage | The repair attempt's rule: only new test functions inside the allowed test surface (for inline tests, the existing `#[cfg(test)] mod tests`) may be added; production code and existing tests stay unchanged. |
+| edit cage | The repair attempt's rule: only the test file the packet names may change. In Rust, only new test functions inside the allowed test surface (for inline tests, the existing `#[cfg(test)] mod tests`) may be added; production code and existing tests stay unchanged. A Python packet can name an existing test to strengthen instead. |
 | receipt | The static before/after evidence record from the after phase; not a test result. |
 
 **Schema-value mapping.** Human output uses plain words for the schema values:
@@ -642,9 +642,15 @@ related test, and missing assertion. Use the available focused-test actions to
 open the test or copy a brief for an agent. You write the test in your editor;
 ripr does not apply it.
 
-The development extension can start a supported attempt with
-`ripr: Start Current Repair`. A source-built extension needs a compatible
-server; do not assume an unreleased matching server is downloadable. Follow
+The development extension can start a supported Rust attempt from the Command
+Palette with `ripr: Start or Continue Repair`; run the same command again after
+your test edit. A start needs `ripr.diagnosticProfile` set to `full`, a
+committed production change and a finished `ripr: Refresh Full Analysis`. An
+attempt that follows a new-test proposal cannot be finished this way: run the
+`--test-result` command its start printed in a terminal.
+
+A source-built extension needs a compatible server; do not assume an unreleased
+matching server is downloadable. Follow
 [Editor extension](EDITOR_EXTENSION.md) and [Server provisioning](SERVER_PROVISIONING.md)
 for local builds and explicit server paths.
 
@@ -766,6 +772,14 @@ the test, it exits 3 (recoverable): the attempt stays `awaiting_edit`, and you
 can rerun it after the edit. Each premature run counts as one of the attempt's
 5 after-phase refusals, so edit the test first.
 It records the after snapshot and a receipt of static evidence movement.
+
+When no existing test reaches the changed function, the start may propose a new
+test file instead. The before phase then says the attempt "follows a new-test
+proposal", and its `Next, after the test edit:` line is a
+`ripr agent repair ... --phase after --test-result FILE` command, not
+`ripr continue`. It also prints the nightly `cargo test` command that produces
+the events and lists the fields FILE needs. Follow those lines as printed.
+
 Keep the test execution result separately: a static improvement is not proof
 that a test ran or that a mutant was caught.
 
