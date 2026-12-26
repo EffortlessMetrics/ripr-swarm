@@ -882,8 +882,7 @@ fn review_comments_with_admission(
             &receipt_path,
             "diff_discovery",
             refusal,
-        )
-        .into());
+        ));
     }
     enforce_review_comments_deadline(
         &mut receipt,
