@@ -92,8 +92,12 @@ bind:
   `None < 1`). In an enclosing guard any `and` operand may be that comparison;
   in an exit or chain condition it must be the first operand, since a false one
   ahead of it would let the call reach the line. A call is set aside only when
-  the tests give the owner no input the rows do not show: a helper, an alias, a
-  fixture or `map(clamp, ...)` in the test file keeps the existing verdict. So
+  the tests give the owner no input the rows do not show, and every related
+  call, whatever its assertion, is excluded or raises first: a helper, an alias, a
+  fixture or `map(clamp, ...)` in the test file keeps the existing verdict, and
+  so does a test in another file that imports the owner's module or one whose
+  imports lead to it. A test of another function of the module is accepted when
+  nothing that function names leads back to the owner. So
   do a decorated owner (other than `staticmethod` and `classmethod`), a
   `raises` block nested in the test's own `try` or `with`, a bare `raises`, and
   a call that raises for any other reason (`int("a")` above the line).

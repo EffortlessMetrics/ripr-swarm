@@ -25,7 +25,7 @@ use super::PythonOwner;
 use super::assertion_selection::PythonAssertionFocus;
 use super::boundary::{
     CallRow, canonical_decimal, literals_equal, resolve_operand, simple_comparison_operands,
-    strong_owner_call_rows_expanding_loops, unrebound_constants,
+    strong_owner_call_rows_expanding_loops, unrebound_constants, weaker_owner_call_rows,
 };
 use super::discriminators::python_string_literal_value;
 use super::module_constants::PythonModuleConstant;
@@ -396,7 +396,13 @@ fn guarded_arm_gap(
             .partition(|row| excluded(row) || !raises(row));
         // The raising call hid any path to the owner that no row shows (a
         // helper, an alias), so none may be left to enter the arm unseen.
-        if kept.is_empty() || !kept.iter().all(excluded) || !every_path_is_read() {
+        // A test with a weaker assertion may enter the arm too, and notice.
+        let weaker = weaker_owner_call_rows(owner, &constants, related_candidates, focus)?;
+        if kept.is_empty()
+            || !kept.iter().all(excluded)
+            || !weaker.iter().all(|row| excluded(row) || raises(row))
+            || !every_path_is_read()
+        {
             return None;
         }
         raising_lines = raising.iter().map(|row| row.line).collect();
@@ -466,18 +472,24 @@ fn guarded_arm_gap(
     let failed_guards = settled(&conditions, &readable_guards, false);
     let exiting_rows = rows.iter().filter(|row| exits_early(row)).count();
     let every_row_exits = exiting_rows == rows.len();
+    // The calls set aside are strong inputs that no sentence below describes.
+    let each = if raising_lines.is_empty() {
+        "each"
+    } else {
+        "each other"
+    };
     let mut parts = Vec::new();
     let mut guards_named = false;
     if every_row_exits {
         parts.push(format!(
-            "each strong related test input satisfies at least one preceding early-exit condition ({}) and exits the owner before the changed line{}",
+            "{each} strong related test input satisfies at least one preceding early-exit condition ({}) and exits the owner before the changed line{}",
             quoted(&taken_exits),
             observed_in(&[&taken_exits])
         ));
     } else if exiting_rows > 0 && else_chains.is_empty() {
         guards_named = true;
         parts.push(format!(
-            "each strong related test input either satisfies a preceding early-exit condition ({}) and exits the owner before the changed line, or leaves an enclosing guard ({}) untaken{}",
+            "{each} strong related test input either satisfies a preceding early-exit condition ({}) and exits the owner before the changed line, or leaves an enclosing guard ({}) untaken{}",
             quoted(&taken_exits),
             quoted(&failed_guards),
             observed_in(&[&taken_exits, &failed_guards])
@@ -491,11 +503,13 @@ fn guarded_arm_gap(
     }
     if !else_chains.is_empty() {
         let kept_off = if every_row_exits {
-            ""
+            String::new()
         } else if exiting_rows > 0 {
-            ", and each other strong related test input is kept off it by this chain or an enclosing guard"
+            ", and each other strong related test input is kept off it by this chain or an enclosing guard".to_string()
         } else {
-            ", and each strong related test input is kept off it by this chain or an enclosing guard"
+            format!(
+                ", and {each} strong related test input is kept off it by this chain or an enclosing guard"
+            )
         };
         parts.push(format!(
             "the changed line sits in the `else` arm of an `if`/`elif` chain ({}) that is entered only when none of them hold{kept_off}{}",
@@ -532,7 +546,7 @@ fn guarded_arm_gap(
     if parts.is_empty() {
         // Every input fails some guard, but no one guard fails for all of them.
         parts.push(format!(
-            "each strong related test input leaves an enclosing guard ({}) untaken{}",
+            "{each} strong related test input leaves an enclosing guard ({}) untaken{}",
             quoted(&failed_guards),
             observed_in(&[&failed_guards])
         ));

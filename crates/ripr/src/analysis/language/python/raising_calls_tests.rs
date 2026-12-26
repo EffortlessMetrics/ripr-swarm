@@ -19,7 +19,8 @@ fn classify(owner: &str, body: &str) -> Result<ExposureClass, String> {
         .position(|line| line.contains('7'))
         .ok_or("owner has the edited line")?;
     let new_line = owner.lines().nth(index).ok_or("line")?;
-    let test = format!("import pytest\nfrom src.m import size_of\n\n\ndef test_f():\n{body}");
+    let test =
+        format!("import pytest\nfrom src.m import size_of, other\n\n\ndef test_f():\n{body}");
     let owners = extract_owners(Path::new("src/m.py"), owner);
     let tests = extract_tests(Path::new("tests/test_m.py"), &test);
     classify_change_with_context(
@@ -132,6 +133,10 @@ fn a_raising_call_beside_an_unread_path_keeps_credit() -> Result<(), String> {
     for unread in [
         "    size = size_of\n    assert size(9, 5) == 7\n",
         "    assert list(map(size_of, [9], [5])) == [7]\n",
+        // Read, but by a weaker assertion of another test, which may notice.
+        "\n\ndef test_larger():\n    assert size_of(9, 5)\n",
+        "\n\ndef test_larger():\n    pytest.raises(ValueError, size_of, 9, 5)\n",
+        "\n\ndef test_larger():\n    [pytest.raises(ValueError, size_of, 9, 5)]\n",
         "    assert size_of(4, 5) == 4\n\n\ndef larger(size):\n    return size_of(size, 5)\n\n\ndef test_larger():\n    assert larger(9) == 7\n",
     ] {
         assert_class(
@@ -139,6 +144,45 @@ fn a_raising_call_beside_an_unread_path_keeps_credit() -> Result<(), String> {
             &format!("{raises}    assert size_of(4, 5) == 4\n{unread}"),
             ExposureClass::Exposed,
         )?;
+    }
+    // Another test that runs the line no more than these keeps nothing.
+    assert_class(
+        GUARDED,
+        &format!(
+            "{raises}    assert size_of(4, 5) == 4\n\n\ndef test_small():\n    assert size_of(3, 5)\n"
+        ),
+        ExposureClass::WeaklyExposed,
+    )
+}
+
+/// A file may test another function of the module, unless that function can
+/// lead back to the edited one.
+#[test]
+fn a_test_of_another_function_is_read_when_it_stays_apart() -> Result<(), String> {
+    let body = "    with pytest.raises(TypeError):\n        size_of('a', 5)\n    assert size_of(4, 5) == 4\n\n\ndef test_other():\n    assert other(9) == 7\n";
+    for (other, class) in [
+        (
+            "def other(size):\n    return size - 2\n",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "def other(size):\n    return size_of(size, 5)\n",
+            ExposureClass::Exposed,
+        ),
+        (
+            "def other(size):\n    return TABLE['size'](size)\n\n\nTABLE = {'size': lambda size: size_of(size, 5)}\n",
+            ExposureClass::Exposed,
+        ),
+        (
+            "class Sizer:\n    def run(self, size):\n        return size_of(size, 5)\n\n\ndef other(size):\n    return Sizer().run(size)\n",
+            ExposureClass::Exposed,
+        ),
+        (
+            "def other(size):\n    return globals()['size_' + 'of'](size, 5)\n",
+            ExposureClass::Exposed,
+        ),
+    ] {
+        assert_class(&format!("{GUARDED}\n\n{other}"), body, class)?;
     }
     Ok(())
 }

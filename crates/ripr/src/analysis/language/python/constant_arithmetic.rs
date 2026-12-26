@@ -43,13 +43,14 @@ use super::module_value::{Scope, Value, evaluate};
 use super::related_tests::{
     PythonRelatedCandidate, PythonRelationKind, cross_module_callers_exceed_cap,
     helper_caller_walk_incomplete, helper_owner_call_candidates,
-    import_source_module_matches_owner, owner_module_callees,
+    import_source_module_matches_owner, owner_module_callees, unread_test_may_reach_owner,
 };
 use super::{PythonOwner, PythonTest};
 use crate::domain::OwnerKind;
-use rustpython_parser::ast::{self, Expr, Mod, Stmt};
+use rustpython_parser::ast::{self, Expr, Mod, Ranged, Stmt};
 use rustpython_parser::text_size::{TextRange, TextSize};
 use rustpython_parser::{Mode, Tok, lexer::lex, parse};
+use std::collections::HashSet;
 
 /// The largest non-negative integer the discriminator search tries.
 const EXAMPLE_SEARCH_LIMIT: i128 = 10_000;
@@ -370,15 +371,28 @@ pub(super) fn owner_paths_enumerated(
     paths_enumerated(owner, owner_source, related_candidates, run, false)
 }
 
-/// [`owner_paths_enumerated`] for a caller that also reads the call of a
-/// callable-form `raises` (`pytest.raises(TypeError, months, "a")`).
-pub(super) fn owner_paths_enumerated_with_raises(
+/// [`owner_paths_enumerated`] for a caller that reads the calls of every
+/// related test (#21846). It accepts two more shapes in a test, and looks in
+/// one more place:
+///
+/// - the callable-form `raises` (`pytest.raises(TypeError, months, "a")`),
+///   whose call the rows hold;
+/// - a call of another function of the owner's module that cannot lead back to
+///   the owner (`functions_apart_from`), so a file may test several functions;
+/// - no test of another file binds the owner or its module, or imports a module
+///   that leads to it (`unread_test_may_reach_owner`).
+pub(super) fn owner_calls_all_read(
     owner: &PythonOwner,
     owner_source: Option<&str>,
     related_candidates: &[PythonRelatedCandidate<'_>],
     run: RunOwnersAndTests<'_>,
 ) -> bool {
     paths_enumerated(owner, owner_source, related_candidates, run, true)
+        && !unread_test_may_reach_owner(owner, run.0, run.1, |file| {
+            related_candidates
+                .iter()
+                .any(|candidate| candidate.test.file == file)
+        })
 }
 
 fn paths_enumerated(
@@ -386,7 +400,7 @@ fn paths_enumerated(
     owner_source: Option<&str>,
     related_candidates: &[PythonRelatedCandidate<'_>],
     (owners, all_tests): RunOwnersAndTests<'_>,
-    callable_raises: bool,
+    every_test_is_read: bool,
 ) -> bool {
     // The owner's own module runs code at import: `BIG = months(137)` below
     // `months` computes a value a test may import and assert, an input no
@@ -413,6 +427,11 @@ fn paths_enumerated(
     if owner_source.is_some_and(|source| owner_called_back(source, owner)) {
         return false;
     }
+    let apart = if every_test_is_read {
+        owner_source.map_or_else(Vec::new, |source| functions_apart_from(source, &owner.name))
+    } else {
+        Vec::new()
+    };
     let method = matches!(
         owner.owner_kind,
         Some(OwnerKind::Method | OwnerKind::ClassMethod)
@@ -484,7 +503,28 @@ fn paths_enumerated(
                 &owner.name,
                 &callees,
                 method,
-                callable_raises,
+                AlsoInert {
+                    // One the reader did not record (inside a list or a
+                    // walrus) is an unread path.
+                    callable_raises: if every_test_is_read {
+                        test.assertions
+                            .iter()
+                            .filter(|assertion| assertion.callable_call.is_some())
+                            .count()
+                    } else {
+                        0
+                    },
+                    // `imports_closed` holds each import to its own name.
+                    functions: test
+                        .imports
+                        .iter()
+                        .filter(|import| {
+                            apart.contains(&import.imported)
+                                && import_source_module_matches_owner(import, owner, &test.file)
+                        })
+                        .map(|import| import.imported.as_str())
+                        .collect(),
+                },
             )
     };
     let related_plain = related_candidates.iter().all(|candidate| {
@@ -888,6 +928,95 @@ fn import_bound_names(tokens: &[Tok]) -> Vec<&str> {
     names
 }
 
+/// The top-level functions of a module that cannot lead back to `owner`: no
+/// statement they name, directly or through others, names it. A statement that
+/// uses `global` or looks names up at run time may reach anything.
+fn functions_apart_from(source: &str, owner: &str) -> Vec<String> {
+    const BY_NAME: [&str; 7] = [
+        "eval", "exec", "getattr", "globals", "locals", "setattr", "vars",
+    ];
+    let Ok(Mod::Module(module)) = parse(source, Mode::Module, "<owner>") else {
+        return Vec::new();
+    };
+    // The names each top-level statement spells, with its decorators.
+    let mut spelled: Vec<HashSet<String>> = vec![HashSet::new(); module.body.len()];
+    let mut reaching = HashSet::from([owner.to_string()]);
+    for result in lex(source, Mode::Module) {
+        let Ok((tok, range)) = result else {
+            return Vec::new();
+        };
+        let Some(names) = module
+            .body
+            .iter()
+            .position(|stmt| range.start() < stmt.range().end())
+            .and_then(|at| spelled.get_mut(at))
+        else {
+            continue;
+        };
+        match tok {
+            Tok::Name { name } => {
+                if BY_NAME.contains(&name.as_str()) {
+                    names.insert(owner.to_string());
+                }
+                names.insert(name);
+            }
+            Tok::Global => {
+                names.insert(owner.to_string());
+            }
+            // An f-string is one token; its fields hold code.
+            Tok::String { value, kind, .. } if kind.is_any_fstring() => {
+                names.extend(
+                    value
+                        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                        .map(str::to_string),
+                );
+            }
+            _ => {}
+        }
+    }
+    let bound = |at: usize| -> Vec<String> {
+        match module.body.get(at) {
+            Some(Stmt::FunctionDef(function)) => vec![function.name.to_string()],
+            Some(Stmt::AsyncFunctionDef(function)) => vec![function.name.to_string()],
+            Some(Stmt::ClassDef(class)) => vec![class.name.to_string()],
+            // Any name of another statement may be what it binds.
+            _ => spelled
+                .get(at)
+                .map_or_else(Vec::new, |names| names.iter().cloned().collect()),
+        }
+    };
+    let mut settled = vec![false; spelled.len()];
+    loop {
+        let found: Vec<usize> = (0..spelled.len())
+            .filter(|at| !settled[*at] && !spelled[*at].is_disjoint(&reaching))
+            .collect();
+        if found.is_empty() {
+            break;
+        }
+        for at in found {
+            settled[at] = true;
+            reaching.extend(bound(at));
+        }
+    }
+    module
+        .body
+        .iter()
+        .filter_map(|stmt| match stmt {
+            Stmt::FunctionDef(function) => Some(function.name.to_string()),
+            _ => None,
+        })
+        .filter(|name| !reaching.contains(name))
+        .collect()
+}
+
+/// What a test may do besides calling the owner, for [`owner_calls_all_read`].
+struct AlsoInert<'a> {
+    /// How many callable-form `raises` assertions the reader recorded.
+    callable_raises: usize,
+    /// Imported functions that cannot reach the owner.
+    functions: Vec<&'a str>,
+}
+
 /// Whether a test's text names the owner, under its own name or a bare
 /// import alias, only in direct calls and calls nothing else that could
 /// reach it; false when the text does not lex or holds an f-string with a
@@ -899,7 +1028,7 @@ fn body_calls_enumerated(
     owner: &str,
     callees: &[String],
     method: bool,
-    callable_raises: bool,
+    mut also: AlsoInert<'_>,
 ) -> bool {
     let aliases: Vec<&str> = callees
         .iter()
@@ -947,7 +1076,7 @@ fn body_calls_enumerated(
             if !called {
                 // `<root>.raises(<name>, <owner>, ...)`, which passes only
                 // the arguments that follow.
-                if callable_raises
+                if also.callable_raises > 0
                     && !attribute
                     && is(before, &Tok::Comma)
                     && name(i.checked_sub(2)).is_some()
@@ -958,6 +1087,7 @@ fn body_calls_enumerated(
                         (Some("pytest"), Some("raises")) | (Some("self"), Some("assertRaises"))
                     )
                 {
+                    also.callable_raises -= 1;
                     continue;
                 }
                 return false;
@@ -995,7 +1125,7 @@ fn body_calls_enumerated(
                     && !is(i.checked_sub(3), &Tok::Dot)
                     && spelled.starts_with("assert"))
         } else {
-            INERT_BUILTINS.contains(&spelled.as_str())
+            INERT_BUILTINS.contains(&spelled.as_str()) || also.functions.contains(&spelled.as_str())
         };
         if !allowed {
             return false;

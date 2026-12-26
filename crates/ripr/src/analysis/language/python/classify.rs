@@ -2159,7 +2159,7 @@ fn classify_change_for_owner_inner<'a>(
     // literal inputs fail open and keep the existing oracle verdict.
     let read_guarded_arm = |related_candidates: &[PythonRelatedCandidate<'_>]| {
         let every_path_is_read = || {
-            super::constant_arithmetic::owner_paths_enumerated_with_raises(
+            super::constant_arithmetic::owner_calls_all_read(
                 owner,
                 owner_source,
                 related_candidates,
