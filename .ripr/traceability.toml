@@ -14960,6 +14960,7 @@ tests = [
   "crates/ripr/src/edit_cage/tests.rs::python_env_exemption_covers_reused_tox_run_output",
   "crates/ripr/src/edit_cage/tests.rs::python_env_exemption_keeps_everything_off_the_allowlist_observed",
   "crates/ripr/src/edit_cage/tests.rs::python_env_exemption_keeps_non_ignored_files_observed",
+  "crates/ripr/src/edit_cage/tests.rs::python_env_exemption_keeps_removed_legacy_executable_observed",
   "crates/ripr/src/edit_cage/tests.rs::python_env_exemption_keeps_tracked_tox_file_observed",
   "crates/ripr/src/edit_cage/tests.rs::python_env_exemption_never_covers_links_or_executables",
   "crates/ripr/src/edit_cage/tests.rs::python_env_exemption_normalizes_legacy_baselines",

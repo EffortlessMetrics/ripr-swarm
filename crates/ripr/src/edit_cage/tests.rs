@@ -2149,6 +2149,10 @@ fn python_env_exemption_never_covers_links_or_executables() -> Result<(), String
     let external = external_fixture("python-env-link")?;
     fs::create_dir_all(external.root.join("log")).map_err(|err| format!("mkdir: {err}"))?;
     fs::write(external.root.join("log/a.log"), "outside").map_err(|err| format!("write: {err}"))?;
+    // The log-dir, env-dir and package-dir subcases stay observed because Git
+    // lists the symlinked directory itself, which is off the allowlist. Only
+    // the `file` subcase and the direct `is_plain_data_file` assertions below
+    // exercise the link check.
     for (name, link, target) in [
         ("file", ".tox/py/log/a.log", external.root.join("log/a.log")),
         ("log-dir", ".tox/py/log", external.root.join("log")),
@@ -2239,18 +2243,60 @@ fn python_env_exemption_normalizes_legacy_baselines() -> Result<(), String> {
     Ok(())
 }
 
+/// #10801: an executable ignored log in a saved baseline is not run output, so
+/// removing it is still reported.
+#[cfg(unix)]
+#[test]
+fn python_env_exemption_keeps_removed_legacy_executable_observed() -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let (fixture, policy) = python_fixture("python-env-legacy-executable", ".tox/\n")?;
+    write_fixture_file(&fixture, ".tox/py/log/a.log", "#!/bin/sh\n")?;
+    fs::set_permissions(
+        fixture.root.join(".tox/py/log/a.log"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .map_err(|err| format!("chmod: {err}"))?;
+    let mut legacy_policy = policy.clone();
+    legacy_policy.selected_target = CagePathRule::exact("tests/pricing.rs")?;
+    let mut baseline = capture_attempt_baseline(&fixture.root, &legacy_policy)?;
+    assert!(baseline.paths.contains_key(".tox/py/log/a.log"));
+    baseline.policy = policy;
+    fs::remove_file(fixture.root.join(".tox/py/log/a.log"))
+        .map_err(|err| format!("remove: {err}"))?;
+    assert_violates(
+        &evaluate_repository_edit_cage(&baseline)?,
+        &[".tox/py/log/a.log"],
+    );
+    Ok(())
+}
+
 /// #10801: a tracked file under `.tox` stays observed even when an ignore
 /// rule also matches it.
 #[test]
 fn python_env_exemption_keeps_tracked_tox_file_observed() -> Result<(), String> {
     let (fixture, policy) = python_fixture("python-env-tracked", ".tox/\n")?;
-    write_fixture_file(&fixture, ".tox/tracked.txt", "v1")?;
-    git_ok(&fixture.root, &["add", "-f", "."])?;
-    git_ok(&fixture.root, &["commit", "-qm", "track tox file"])?;
+    write_fixture_file(&fixture, ".tox/py/log/a.log", "v1")?;
+    git_ok(&fixture.root, &["add", "-f", ".tox/py/log/a.log"])?;
+    git_ok(&fixture.root, &["commit", "-qm", "track tox log"])?;
     let baseline = capture_attempt_baseline(&fixture.root, &policy)?;
-    write_fixture_file(&fixture, ".tox/tracked.txt", "v2")?;
-    let verdict = evaluate_repository_edit_cage(&baseline)?;
-    assert_violates(&verdict, &[".tox/tracked.txt"]);
+    write_fixture_file(&fixture, ".tox/py/log/a.log", "v2")?;
+    assert_violates(
+        &evaluate_repository_edit_cage(&baseline)?,
+        &[".tox/py/log/a.log"],
+    );
+
+    // Dropped from the index during the attempt, it is untracked and ignored
+    // afterwards, but the baseline saw it tracked.
+    git_ok(
+        &fixture.root,
+        &["rm", "--cached", "-q", ".tox/py/log/a.log"],
+    )?;
+    write_fixture_file(&fixture, ".tox/py/log/a.log", "v3")?;
+    assert_violates(
+        &evaluate_repository_edit_cage(&baseline)?,
+        &[".tox/py/log/a.log"],
+    );
     Ok(())
 }
 
