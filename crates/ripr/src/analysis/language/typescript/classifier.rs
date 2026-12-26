@@ -11052,6 +11052,8 @@ pub(crate) struct OwnerLineContext<'a> {
     /// One aligned replacement in the owner. Other owners can have their
     /// own aligned edits. Only a proof confined to this owner can use it.
     pub(crate) single_owner_replacement: bool,
+    /// The diff removes nothing from the owner but its old first line.
+    pub(crate) takes_no_code_out: bool,
     /// Trimmed removed lines of the changed file that could have thrown the
     /// old side's error (#13827, [`removed_line_may_throw`]). The message pin
     /// needs every one of them to be the changed throw's own paired old line:
@@ -11124,6 +11126,7 @@ pub(crate) fn owner_line_context<'a>(
         named_limitations_from_spy,
         single_line_replacement: false,
         single_owner_replacement: false,
+        takes_no_code_out: false,
         removed_throw_candidates: Vec::new(),
         cross_module_fan_in_limited: false,
         collection_member_scan: CollectionMemberScan::default(),
@@ -11977,6 +11980,13 @@ fn classify_resolved_owner_once(
         .flatten();
     let mut mock_facts = MockCallFacts::read(line_text, owner_body, &owner.name, &owner.params);
     mock_facts.mark_line_added(old_line_text.is_none());
+    mock_facts.prove_separation(
+        old_line_text,
+        line_text,
+        context.takes_no_code_out,
+        owner,
+        related_candidates,
+    );
     // RIPR-SPEC-0247 rule 4: a spy on an exported module object the changed
     // line calls. The module and the test files are read as the owner was
     // (committed history reads HEAD), so the file checks see the same text

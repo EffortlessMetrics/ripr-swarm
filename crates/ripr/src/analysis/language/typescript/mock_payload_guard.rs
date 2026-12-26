@@ -27,14 +27,29 @@ pub(crate) struct MockCallFacts {
     /// The changed line has no removed counterpart, so it adds a call and a
     /// mock call count can see the change (RIPR-SPEC-0243 decision 22).
     line_added: bool,
+    separated: SeparatedTests,
+}
+
+/// The tests whose call of the owner is shown to hand the parameter another
+/// call than before the change.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum SeparatedTests {
+    #[default]
+    None,
+    /// The change adds the owner's only call of the parameter.
+    All,
+    These(Vec<*const TypeScriptTest>),
 }
 
 /// A call `p(...)` or `p.m(...)` through the owner parameter at `index`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ParameterCall {
+    parameter: String,
     index: usize,
     /// `None` for `p(...)`, `Some(m)` for `p.m(...)`.
     method: Option<String>,
+    /// The owner also asks whether the parameter is there (`if (p)`).
+    asked: bool,
 }
 
 /// Modules a rule 4 test file may import besides the owner's module.
@@ -43,6 +58,33 @@ const TEST_FRAMEWORK_MODULES: [&str; 2] = ["@jest/globals", "vitest"];
 impl MockCallFacts {
     pub(crate) fn mark_line_added(&mut self, line_added: bool) {
         self.line_added = line_added;
+    }
+
+    /// Records which tests tell the old call from the new one. `adds_call`:
+    /// the diff takes no code out of the owner, so its old version never
+    /// called the parameter.
+    pub(crate) fn prove_separation(
+        &mut self,
+        old: Option<&str>,
+        new: &str,
+        adds_call: bool,
+        owner: &TypeScriptOwner,
+        candidates: &[TypeScriptRelatedCandidate<'_>],
+    ) {
+        if self.calls.is_empty() {
+            return;
+        }
+        if adds_call && old.is_none() {
+            self.separated = SeparatedTests::All;
+        } else if let Some(change) = callback_argument::CallbackChange::read(old, new, owner) {
+            self.separated = SeparatedTests::These(
+                candidates
+                    .iter()
+                    .filter(|candidate| change.is_separated_by(candidate.test))
+                    .map(|candidate| candidate.test as *const TypeScriptTest)
+                    .collect(),
+            );
+        }
     }
 
     pub(crate) fn line_added(&self) -> bool {
@@ -83,16 +125,17 @@ impl MockCallFacts {
                 };
                 let index = owner_params.iter().position(|param| *param == call.root)?;
                 // `if (p) p(..)` only asks whether the callback is there.
-                let calls = super::callback_argument::calls_of_parameter(
-                    owner_body,
-                    &call.root,
-                    method.is_some(),
-                );
+                let calls =
+                    callback_argument::calls_of_parameter(owner_body, &call.root, method.is_some());
                 // `arguments[i]` reaches a parameter without naming it.
-                (calls == Some(1)
-                    || identifier_mentions(owner_body, &call.root) == 2
-                        && identifier_mentions(owner_body, "arguments") == 0)
-                    .then_some(ParameterCall { index, method })
+                let named_twice = identifier_mentions(owner_body, &call.root) == 2
+                    && identifier_mentions(owner_body, "arguments") == 0;
+                (named_twice || calls == Some(1)).then_some(ParameterCall {
+                    parameter: call.root,
+                    index,
+                    method,
+                    asked: !named_twice,
+                })
             })
             .collect();
         Self {
@@ -205,18 +248,24 @@ impl MockCallFacts {
         }
     }
 
-    /// Rule 1 through [`Self::credits_with_factories`], or rule 4: a spy on
+    /// Rule 1 through [`Self::credits_payload`], or rule 4: a spy on
     /// a module object the changed line calls.
     pub(crate) fn credits_in_test(
         &self,
         payload: &TypeScriptMockPayload,
         test: &TypeScriptTest,
     ) -> bool {
-        self.credits_with_factories(
+        let separated = match &self.separated {
+            SeparatedTests::None => false,
+            SeparatedTests::All => true,
+            SeparatedTests::These(tests) => tests.contains(&(test as *const TypeScriptTest)),
+        };
+        self.credits_payload(
             payload,
             &test.body_text,
             &test.mock_factories_in_file,
             &test.mock_spread_sources_in_file,
+            separated,
         ) || (payload.kind == TypeScriptMockPayloadKind::CalledWith
             && !ts_mask_literals_and_comments(&payload.expected).contains('{')
             && spy::credits_spy(
@@ -229,7 +278,8 @@ impl MockCallFacts {
     }
 
     /// `true` when `payload` is a primitive-literal `toHaveBeenCalledWith`
-    /// on a mock made in `test_body` under any name, passed
+    /// on a mock made in `test_body` under the parameter's own name, or under any
+    /// name with `separated`, passed
     /// to the owner's one call in the test at the parameter's position, and
     /// mentioned nowhere else but `expect(...)`.
     #[cfg(test)]
@@ -239,12 +289,26 @@ impl MockCallFacts {
 
     /// [`Self::credits`], also reading `const p = f();` through the test
     /// file's mock factories (`TypeScriptTest::mock_factories_in_file`).
+    #[cfg(test)]
     pub(crate) fn credits_with_factories(
         &self,
         payload: &TypeScriptMockPayload,
         test_body: &str,
         factories: &[(String, String)],
         spread_sources: &[(String, String)],
+    ) -> bool {
+        self.credits_payload(payload, test_body, factories, spread_sources, false)
+    }
+
+    /// `separated`: this test is shown to see another call than before.
+    /// Without that, only a mock under the parameter's own name counts.
+    fn credits_payload(
+        &self,
+        payload: &TypeScriptMockPayload,
+        test_body: &str,
+        factories: &[(String, String)],
+        spread_sources: &[(String, String)],
+        separated: bool,
     ) -> bool {
         // Jest's recursive equality treats a property set to `undefined` as
         // absent, so an object payload does not pin every field.
@@ -255,7 +319,7 @@ impl MockCallFacts {
         }
         let segments: Vec<&str> = payload.target.split('.').collect();
         if let [local] = segments.as_slice()
-            && self.credits_object_argument(local, test_body)
+            && self.credits_object_argument(local, test_body, separated)
         {
             return true;
         }
@@ -269,8 +333,9 @@ impl MockCallFacts {
         let Some(scope) = callback_scope(&masked_body) else {
             return false;
         };
-        // The argument position links the mock to the parameter, whatever
-        // name the test gives it (#21918).
+        // The argument position links the mock to the parameter. A mock under
+        // another name counts when the test is shown to tell the two calls
+        // apart (#21918).
         self.calls.iter().any(|call| {
             let made_in_test = match (segments.as_slice(), &call.method) {
                 ([_], None) => test_local_mock_binding(scope, local),
@@ -280,6 +345,7 @@ impl MockCallFacts {
                 _ => false,
             };
             made_in_test
+                && (separated || !call.asked && local == call.parameter)
                 && identifier_mentions_outside_expect(test_body, local) == 2
                 && owner_call_passes_at(test_body, &self.owner_name, local, call.index)
         })
@@ -292,7 +358,7 @@ impl MockCallFacts {
     /// parameter's position (`checkout("ann", lines, { send })` for a
     /// changed `notifier.send(...)`), and mentions nowhere else but
     /// `expect(local)`.
-    fn credits_object_argument(&self, local: &str, test_body: &str) -> bool {
+    fn credits_object_argument(&self, local: &str, test_body: &str, separated: bool) -> bool {
         let masked_body = ts_mask_literals_and_comments(test_body);
         let Some(scope) = callback_scope(&masked_body) else {
             return false;
@@ -303,10 +369,11 @@ impl MockCallFacts {
             return false;
         }
         self.calls.iter().any(|call| {
-            call.method.as_deref().is_some_and(|method| {
-                owner_call_argument_at(test_body, &self.owner_name, call.index)
-                    .is_some_and(|argument| object_literal_binds(&argument, method, local))
-            })
+            (separated || !call.asked)
+                && call.method.as_deref().is_some_and(|method| {
+                    owner_call_argument_at(test_body, &self.owner_name, call.index)
+                        .is_some_and(|argument| object_literal_binds(&argument, method, local))
+                })
         })
     }
 }

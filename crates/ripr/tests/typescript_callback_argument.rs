@@ -6,13 +6,16 @@
 //! versions hand over the same value all read as a witness. The rows were run on
 //! both versions with Vitest. Every case runs `ripr check`, the production path,
 //! once for all rows.
+//!
+//! A mock under a name of the test's own is credited only when ripr can show
+//! that the test hands it another call than before.
 
 #![cfg(feature = "lang-typescript")]
 
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
-const HEAD: &str = "export function f(n: number, cb: any) {";
+const HEAD: &str = "export function f(n: number, cb: any, out?: any) {";
 const CALL: [&str; 2] = ["cb(n * 2, 'x');", "cb(n * 3, 'x');"];
 const METHOD: [&str; 2] = ["cb.info(n * 2, 'x');", "cb.info(n * 3, 'x');"];
 
@@ -105,6 +108,32 @@ const UNSEEN: &[Row] = &[
         METHOD,
         "f(2, { info: () => {} }); expect(Math.max(1, 2)).toBe(2);",
     ),
+    // The input is not a literal ripr can read, so nothing shows a difference.
+    row(
+        CALL,
+        "const spy = vi.fn(); f(Number('0'), spy); expect(spy).toHaveBeenCalledWith(0, 'x');",
+    ),
+    row(
+        CALL,
+        "const o = { n: 0 }; const spy = vi.fn(); f(o.n, spy); expect(spy).toHaveBeenCalledWith(0, 'x');",
+    ),
+    row(
+        ["cb(Math.sign(n * 2));", "cb(Math.sign(n * 3));"],
+        "const spy = vi.fn(); f(2, spy); expect(spy).toHaveBeenCalledWith(1);",
+    ),
+    Row {
+        before: "if (cb) {",
+        change: CALL,
+        after: "}",
+        body: "const cb = vi.fn(); f(Number('0'), cb); expect(cb).toHaveBeenCalledWith(0, 'x');",
+    },
+    // `notif(cb)` is not an `if (cb)`: it calls the mock too.
+    Row {
+        before: "const notif = (c: any) => c(6, 'x'); notif(cb);",
+        change: CALL,
+        after: "",
+        body: "const spy = vi.fn(); f(2, spy); expect(spy).toHaveBeenCalledWith(6, 'x');",
+    },
 ];
 
 /// These pass on the new version only.
@@ -193,6 +222,37 @@ const SEEN: &[Row] = &[
         change: ["cb(n * 2);", "cb(n * 3);"],
         after: "return cb;",
         body: "const r = f(2, vi.fn()); expect(r.mock.calls[0][0]).toBe(6);",
+    },
+    // The callback writes into an object that the test or the function holds.
+    row(
+        ["cb(n * 2, out);", "cb(n * 3, out);"],
+        "const res = { body: 0 }; f(2, (a, r) => { r.body = a; }, res); expect(res.body).toBe(6);",
+    ),
+    row(
+        ["cb(out.a);", "cb(out.b);"],
+        "const tree = { a: { on: 0 }, b: { on: 0 } }; f(2, (node) => { node.on = 1; }, tree); expect(tree.b.on).toBe(1);",
+    ),
+    Row {
+        before: "",
+        change: METHOD,
+        after: "cb.end();",
+        body: "let buf = 0; let all = 0; f(2, { info: (a) => { buf = a; }, end: () => { all = buf; } }); expect(all).toBe(6);",
+    },
+    Row {
+        before: "",
+        change: ["cb(n * 2);", "cb(n * 3);"],
+        after: "return cb(0);",
+        body: "const all = []; const view = all; const r = f(2, (a) => { all.push(a); return view; }); expect(r[0]).toBe(6);",
+    },
+    row(
+        ["cb(n > 1 ? null : { v: 1 });", "cb({ v: n });"],
+        "f(2, ({ v }) => {}); expect(Math.max(1, 2)).toBe(2);",
+    ),
+    Row {
+        before: "[out, n, out] = [1, 2, 3];",
+        change: CALL,
+        after: "",
+        body: "const cb = vi.fn(); f(0, cb); expect(cb).toHaveBeenCalledWith(6, 'x');",
     },
 ];
 

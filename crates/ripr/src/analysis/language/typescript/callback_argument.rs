@@ -12,9 +12,13 @@
 //! under. A test is blind when no assertion reads such a name, or when every
 //! call of the function gives the argument the same value on both versions.
 //!
-//! The reader only withholds credit, so everything it does not know keeps the
-//! reading as it was. Above all, every name the test uses must be accounted
-//! for: an imported helper could call the function with a callback of its own.
+//! What is not known keeps the reading as it was. Above all, every name the
+//! test uses must be accounted for: an imported helper could call the function
+//! with a callback of its own.
+//!
+//! The other way round, [`CallbackChange::is_separated_by`] shows that the
+//! call of a test hands over another value than before. A mock under a name of
+//! the test's own choosing is credited only with that proof (#21918).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -33,7 +37,9 @@ use oxc_span::GetSpan;
 use oxc_syntax::scope::ScopeFlags;
 
 use super::classifier::ts_mask_literals_and_comments;
-use super::mock_payload_guard::{identifier_offsets, is_identifier_part, runs_changed_line_once};
+use super::mock_payload_guard::{
+    identifier_offsets, is_identifier_part, runs_changed_line_once, trailing_identifier,
+};
 use super::{TypeScriptOwner, TypeScriptTest, literal_eval, parse_on_worker, source_type_for};
 
 /// Why no assertion of a test tells the two versions apart.
@@ -215,31 +221,60 @@ impl CallbackChange {
             let registration = Parser::new(arena, source, source_type_for(file))
                 .parse_expression()
                 .ok()?;
-            let Expression::CallExpression(registration) = &registration else {
-                return None;
-            };
-            let mut callbacks = registration.arguments.iter().filter_map(|argument| {
-                let (params, body) = function_parts(argument.as_expression()?)?;
-                Some((params, body))
-            });
-            let ((params, body), None) = (callbacks.next()?, callbacks.next()) else {
-                return None;
-            };
+            let (params, body) = test_callback(&registration)?;
             TestBody::read(&change, file, source, params, body)?.blind()
         })
         .ok()
         .flatten()
     }
 
+    /// Whether the one call of the function in `test` is shown to hand the
+    /// callback another value than before.
+    pub(super) fn is_separated_by(&self, test: &TypeScriptTest) -> bool {
+        let change = self.clone();
+        parse_on_worker(&test.file, &test.body_text, move |file, source, arena| {
+            let registration = Parser::new(arena, source, source_type_for(file))
+                .parse_expression()
+                .ok()?;
+            let (_, body) = test_callback(&registration)?;
+            let test = TestBody::of(&change, file, source, body);
+            let mut calls = LiteralCalls {
+                test: &test,
+                found: Vec::new(),
+            };
+            calls.visit_function_body(body);
+            let [arguments] = calls.found.as_slice() else {
+                return None;
+            };
+            Some(change.agreement(file, arguments).contains(&Some(false)))
+        })
+        .ok()
+        .flatten()
+            == Some(true)
+    }
+
     /// Whether these literal arguments of the function give every changed
     /// argument the same value on both versions.
     fn is_same_value(&self, file: &Path, arguments: &[Option<String>]) -> bool {
-        self.inputs_decide
-            && self.changed.iter().all(|(_, before, after)| {
+        self.agreement(file, arguments)
+            .iter()
+            .all(|same| *same == Some(true))
+    }
+
+    /// For each changed argument, whether both versions give it the same value
+    /// for these arguments of the function. `None` where that is not known.
+    fn agreement(&self, file: &Path, arguments: &[Option<String>]) -> Vec<Option<bool>> {
+        self.changed
+            .iter()
+            .map(|(_, before, after)| {
+                if !self.inputs_decide {
+                    return None;
+                }
                 let Some(before) = before else {
-                    return false;
+                    // The old call had no such argument.
+                    return Some(false);
                 };
-                let read: Option<(Vec<_>, Vec<_>)> = self
+                let (mut params, mut values): (Vec<_>, Vec<_>) = self
                     .params
                     .iter()
                     .enumerate()
@@ -249,12 +284,34 @@ impl CallbackChange {
                             .any(|text| !identifier_offsets(text, name).is_empty())
                     })
                     .map(|(index, name)| Some((name.clone(), arguments.get(index)?.clone()?)))
-                    .collect();
-                read.is_some_and(|(params, arguments)| {
-                    literal_eval::return_expressions_agree(file, before, after, &params, &arguments)
-                        == Some(true)
-                })
+                    .collect::<Option<Vec<_>>>()?
+                    .into_iter()
+                    .unzip();
+                if params.is_empty() {
+                    // The reader wants one input; neither side names it.
+                    params.push("unused".to_string());
+                    values.push("0".to_string());
+                }
+                literal_eval::return_expressions_agree(file, before, after, &params, &values)
             })
+            .collect()
+    }
+}
+
+/// The function a test registration runs.
+fn test_callback<'b, 'a>(
+    registration: &'b Expression<'a>,
+) -> Option<(&'b FormalParameters<'a>, &'b FunctionBody<'a>)> {
+    let Expression::CallExpression(registration) = registration else {
+        return None;
+    };
+    let mut callbacks = registration
+        .arguments
+        .iter()
+        .filter_map(|argument| function_parts(argument.as_expression()?));
+    match (callbacks.next(), callbacks.next()) {
+        (Some(callback), None) => Some(callback),
+        _ => None,
     }
 }
 
@@ -452,11 +509,14 @@ pub(super) fn calls_of_parameter(source: &str, name: &str, method: bool) -> Opti
             calls += 1;
             continue;
         }
-        let asked = before.ends_with("typeof")
+        let asked = trailing_identifier(before) == "typeof"
             || before
+                .trim_end_matches(['!', ' '])
                 .strip_suffix('(')
-                .is_some_and(|head| head.trim_end().ends_with("if"))
-                && (after.starts_with(')') || after.starts_with("&&"));
+                .is_some_and(|head| trailing_identifier(head.trim_end()) == "if")
+                && [")", "&&", "!=", "=="]
+                    .iter()
+                    .any(|next| after.starts_with(next));
         if !asked {
             return None;
         }
@@ -472,6 +532,10 @@ fn keeps_its_input(source: &str, name: &str) -> bool {
     let Some((head, uses)) = mentions.split_first() else {
         return false;
     };
+    // `arguments[0] = 1` and `[...name] = list` write without a mention.
+    if !identifier_offsets(&code, "arguments").is_empty() || code.contains(&format!("...{name}")) {
+        return false;
+    }
     // A default stands in for an argument that was left out or `undefined`.
     let default = code[head + name.len()..]
         .trim_start()
@@ -495,10 +559,23 @@ fn keeps_its_input(source: &str, name: &str) -> bool {
                 .iter()
                 .any(|keyword| before.ends_with(keyword))
                 || operator.starts_with("=>")
-                || before.ends_with(['{', '[']) && !after.starts_with(['.', '(', '['])
-                || after.starts_with(['}', ']']);
+                // `const { name } = o`, `[a, name, b] = list`
+                || before.ends_with(['{', '[', ',', ':'])
+                    && after.starts_with([',', '}', ']'])
+                    && writes_a_pattern(&code);
             !writes && !declares
         })
+}
+
+/// Whether masked `code` assigns to a list or object pattern somewhere.
+fn writes_a_pattern(code: &str) -> bool {
+    code.char_indices().any(|(at, ch)| {
+        let after = code[at + ch.len_utf8()..].trim_start();
+        matches!(ch, ']' | '}')
+            && (after.starts_with('=') && !after.starts_with("==") && !after.starts_with("=>")
+                || after.starts_with("of ")
+                || after.starts_with("in "))
+    })
 }
 
 /// The parameters and the body of a function expression.
@@ -526,9 +603,27 @@ struct TestBody<'c, 'b, 'a> {
     file: &'c Path,
     source: &'b str,
     statements: &'b [Statement<'a>],
+    bound: BTreeMap<String, usize>,
 }
 
 impl<'c, 'b, 'a> TestBody<'c, 'b, 'a> {
+    fn of(
+        change: &'c CallbackChange,
+        file: &'c Path,
+        source: &'b str,
+        body: &'b FunctionBody<'a>,
+    ) -> Self {
+        let mut bound = Bound::default();
+        bound.visit_function_body(body);
+        Self {
+            change,
+            file,
+            source,
+            statements: &body.statements,
+            bound: bound.names,
+        }
+    }
+
     /// `None` when the test uses a name or a form this reader does not know.
     fn read(
         change: &'c CallbackChange,
@@ -537,36 +632,28 @@ impl<'c, 'b, 'a> TestBody<'c, 'b, 'a> {
         params: &'b FormalParameters<'a>,
         body: &'b FunctionBody<'a>,
     ) -> Option<Self> {
-        let mut bound = Bound::default();
-        bound.visit_function_body(body);
+        let test = Self::of(change, file, source, body);
+        let bound = &test.bound;
         let mut handed = Bound::default();
         handed.visit_formal_parameters(params);
         if bound
-            .names
             .keys()
             .chain(handed.names.keys())
             .any(|name| name == &change.owner || is_known_global(name))
-            || bound
-                .names
-                .keys()
-                .any(|name| handed.names.contains_key(name))
+            || bound.keys().any(|name| handed.names.contains_key(name))
         {
             return None;
         }
         let mut names = Names {
             owner: &change.owner,
-            bound: &bound.names,
+            bound,
             handed: &handed.names,
             refused: false,
             owner_calls: 0,
         };
         names.visit_function_body(body);
-        (!names.refused && names.owner_calls > 0).then_some(Self {
-            change,
-            file,
-            source,
-            statements: &body.statements,
-        })
+        let known = !names.refused && names.owner_calls > 0;
+        known.then_some(test)
     }
 
     fn blind(&self) -> Option<Blind> {
@@ -638,6 +725,9 @@ impl<'c, 'b, 'a> TestBody<'c, 'b, 'a> {
 
     /// The initializer of the one local `name`, when nothing writes it again.
     fn initializer(&self, name: &str) -> Option<&'b Expression<'a>> {
+        if self.bound.get(name) != Some(&1) {
+            return None;
+        }
         let mut found = self.statements.iter().filter_map(|statement| {
             let Statement::VariableDeclaration(declaration) = statement else {
                 return None;
@@ -653,6 +743,13 @@ impl<'c, 'b, 'a> TestBody<'c, 'b, 'a> {
         });
         let first = found.next()?;
         found.next().is_none().then_some(first)
+    }
+
+    fn literals(&self, call: &CallExpression<'_>) -> Vec<Option<String>> {
+        call.arguments
+            .iter()
+            .map(|argument| self.literal(argument.as_expression()?))
+            .collect()
     }
 
     /// The text of a literal, or of the literal a `const` of the test names.
@@ -691,7 +788,12 @@ impl<'c, 'b, 'a> TestBody<'c, 'b, 'a> {
             let Some(key) = property.key.static_name().filter(|_| !property.computed) else {
                 return Handed::Unknown;
             };
-            if key == method.as_str() && found.replace(&property.value).is_some() {
+            if key == method.as_str() {
+                if found.replace(&property.value).is_some() {
+                    return Handed::Unknown;
+                }
+            } else if !self.is_idle(&property.value) {
+                // Another method of the object can read what this one keeps.
                 return Handed::Unknown;
             }
         }
@@ -706,6 +808,20 @@ impl<'c, 'b, 'a> TestBody<'c, 'b, 'a> {
             holds.insert(name.to_string());
         }
         Handed::Holds(holds)
+    }
+
+    /// A literal, a mock or a function that does nothing.
+    fn is_idle(&self, value: &Expression<'a>) -> bool {
+        let made = match value {
+            Expression::Identifier(id) => match self.initializer(id.name.as_str()) {
+                Some(made) => made,
+                None => return false,
+            },
+            _ => value,
+        };
+        is_literal(made)
+            || matches!(mock_implementation(made), Some(None))
+            || function_parts(made).is_some_and(|(_, body)| body.statements.is_empty())
     }
 
     /// The names a mock or a function of the test keeps the arguments under.
@@ -736,62 +852,76 @@ impl<'c, 'b, 'a> TestBody<'c, 'b, 'a> {
         let Some((params, body)) = function_parts(run) else {
             return Handed::Unknown;
         };
-        let mut arguments = Bound::default();
+        let mut holds = BTreeSet::new();
         for (index, _, _) in &self.change.changed {
-            if let Some(param) = params.items.get(*index) {
-                // A default runs when the argument is `undefined`.
-                if param.initializer.is_some() {
-                    return Handed::Unknown;
-                }
-                arguments.visit_binding_pattern(&param.pattern);
-            } else if let Some(rest) = &params.rest {
-                arguments.visit_binding_pattern(&rest.rest.argument);
-            }
+            // A pattern can throw on one version only, and a default runs when
+            // the argument is `undefined`.
+            let pattern = match (params.items.get(*index), &params.rest) {
+                (Some(param), _) if param.initializer.is_none() => &param.pattern,
+                (None, Some(rest)) => &rest.rest.argument,
+                (None, None) => continue,
+                _ => return Handed::Unknown,
+            };
+            let BindingPattern::BindingIdentifier(id) = pattern else {
+                return Handed::Unknown;
+            };
+            holds.insert(id.name.to_string());
         }
         judged.insert(run.span().start);
-        let mut holds: BTreeSet<String> = arguments.names.into_keys().collect();
-        // `(a) => a` hands the value back, and another call may use it.
-        let returns = self.change.calls != Some(1)
-            && matches!(run, Expression::ArrowFunctionExpression(arrow) if arrow.expression);
+        // What this function returns goes nowhere, unless another call of the
+        // callback uses it.
+        let returned = matches!(run, Expression::ArrowFunctionExpression(arrow) if arrow.expression)
+            || !body
+                .statements
+                .iter()
+                .all(|statement| matches!(statement, Statement::ExpressionStatement(_)));
+        if returned && !body.statements.is_empty() && self.change.calls != Some(1) {
+            return Handed::Unknown;
+        }
+        // The names of this function, and those it gives another value: each
+        // can stand for an object the test or the function under test holds.
+        let mut inner = Bound::default();
+        inner.visit_formal_parameters(params);
+        inner.visit_function_body(body);
+        let mut stands_for: BTreeSet<String> = inner.names.into_keys().collect();
+        stands_for.extend(body.statements.iter().filter_map(assigned_name));
         loop {
             let known = holds.len();
             for statement in &body.statements {
-                if !self.follow(statement, &mut holds) {
+                if !self.follow(statement, &stands_for, &mut holds) {
                     return Handed::Unknown;
                 }
             }
             if holds.len() == known {
-                let none = BTreeSet::new();
-                let back = returns
-                    && body
-                        .statements
-                        .iter()
-                        .any(|result| !self.names_read(result, &none).is_disjoint(&holds));
-                return if back {
-                    Handed::Unknown
-                } else {
-                    Handed::Holds(holds)
-                };
+                return Handed::Holds(holds);
             }
         }
     }
 
     /// Adds the names `statement` stores a held value under. `false` when it
     /// does anything else with one.
-    fn follow(&self, statement: &Statement<'a>, holds: &mut BTreeSet<String>) -> bool {
-        let none = BTreeSet::new();
-        let names = self.names_read(statement, &none);
+    fn follow(
+        &self,
+        statement: &Statement<'a>,
+        stands_for: &BTreeSet<String>,
+        holds: &mut BTreeSet<String>,
+    ) -> bool {
+        let names = self.names_read(statement, &BTreeSet::new());
         if names.is_disjoint(holds) {
             return true;
         }
         let stored = match statement {
-            Statement::ExpressionStatement(statement) => stores(&statement.expression),
+            Statement::ExpressionStatement(statement) => {
+                stores(&statement.expression)
+                    && written_object(&statement.expression)
+                        .is_none_or(|object| !stands_for.contains(object))
+            }
             Statement::VariableDeclaration(declaration) => declaration
                 .declarations
                 .iter()
                 .all(|item| item.init.as_ref().is_none_or(is_plain_value)),
             Statement::ReturnStatement(result) => {
-                self.change.calls == Some(1) && result.argument.as_ref().is_none_or(is_plain_value)
+                result.argument.as_ref().is_none_or(is_plain_value)
             }
             _ => false,
         };
@@ -800,6 +930,42 @@ impl<'c, 'b, 'a> TestBody<'c, 'b, 'a> {
         }
         stored
     }
+}
+
+/// `name` in the statement `name = value`.
+fn assigned_name(statement: &Statement<'_>) -> Option<String> {
+    let Statement::ExpressionStatement(statement) = statement else {
+        return None;
+    };
+    let Expression::AssignmentExpression(write) = statement.expression.without_parentheses() else {
+        return None;
+    };
+    let AssignmentTarget::AssignmentTargetIdentifier(id) = &write.left else {
+        return None;
+    };
+    // A literal or an empty list or object is nobody else's.
+    let fresh = match write.right.without_parentheses() {
+        Expression::ArrayExpression(list) => list.elements.is_empty(),
+        Expression::ObjectExpression(object) => object.properties.is_empty(),
+        value => is_literal(value),
+    };
+    (!fresh).then(|| id.name.to_string())
+}
+
+/// `name` in `name.list = value` and `name.push(value)`.
+fn written_object<'b>(expression: &'b Expression<'_>) -> Option<&'b str> {
+    let object = match expression.without_parentheses() {
+        Expression::AssignmentExpression(write) => match &write.left {
+            AssignmentTarget::StaticMemberExpression(member) => &member.object,
+            _ => return None,
+        },
+        Expression::CallExpression(call) => match &call.callee {
+            Expression::StaticMemberExpression(member) => &member.object,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    chain_root(object)
 }
 
 fn is_known_global(name: &str) -> bool {
@@ -1088,15 +1254,7 @@ struct OwnerCalls<'t, 'c, 'b, 'a> {
 
 impl<'a> OwnerCalls<'_, '_, '_, 'a> {
     fn judge(&mut self, call: &CallExpression<'a>) {
-        let arguments: Vec<_> = call
-            .arguments
-            .iter()
-            .map(|argument| {
-                argument
-                    .as_expression()
-                    .and_then(|value| self.test.literal(value))
-            })
-            .collect();
+        let arguments = self.test.literals(call);
         if self.test.change.is_same_value(self.test.file, &arguments) {
             return;
         }
@@ -1260,4 +1418,24 @@ impl<'a> Visit<'a> for NamesRead<'_> {
     fn visit_ts_type(&mut self, _: &TSType<'a>) {}
     fn visit_ts_type_annotation(&mut self, _: &TSTypeAnnotation<'a>) {}
     fn visit_ts_type_parameter_instantiation(&mut self, _: &TSTypeParameterInstantiation<'a>) {}
+}
+
+/// The literal arguments of every call of the function in a test.
+struct LiteralCalls<'t, 'c, 'b, 'a> {
+    test: &'t TestBody<'c, 'b, 'a>,
+    found: Vec<Vec<Option<String>>>,
+}
+
+impl<'a> Visit<'a> for LiteralCalls<'_, '_, '_, 'a> {
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        let called = match &call.callee {
+            Expression::Identifier(id) => id.name.as_str(),
+            Expression::StaticMemberExpression(member) => member.property.name.as_str(),
+            _ => "",
+        };
+        if called == self.test.change.owner {
+            self.found.push(self.test.literals(call));
+        }
+        walk::walk_call_expression(self, call);
+    }
 }
