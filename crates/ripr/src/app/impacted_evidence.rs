@@ -285,6 +285,13 @@ fn require_pr_evidence(repo: &Path, relative: &str) -> Result<PrEvidenceInput, S
     let input = load_pr_evidence(repo, relative);
     match &input.state {
         InputState::Present => {
+            if let Some(err) = input
+                .value
+                .as_ref()
+                .and_then(super::pr_evidence::reject_pr_evidence_error_packet)
+            {
+                return Err(format!("impacted-evidence: cannot route mutation. {err}"));
+            }
             let missing: Vec<&str> = ROUTING_FIELDS
                 .into_iter()
                 .filter(|field| {

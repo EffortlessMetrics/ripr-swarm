@@ -128,7 +128,7 @@ Options:
 Outputs:
   target/ripr/pr/repo-exposure.json  — PR evidence JSON packet
   target/ripr/pr/repo-exposure.md   — PR evidence Markdown panel
-  target/ripr/pr/pr.diff          — analyzed PR diff
+  target/ripr/pr/pr.diff          — repository-wide PR diff
 
 This packet is diff-scoped and advisory. It does not post review
 comments, edit source, or change gate semantics.
@@ -372,7 +372,21 @@ fn write_pr_evidence_packet(
         .map(serde_json::from_str)
         .transpose()
         .map_err(|err| format!("ripr check output was not valid JSON: {err}"))?;
-    let packet = scoped_pr_evidence_packet(options, changed_files, check_value.as_ref(), outside);
+    // A downstream consumer may run the candidate from the packet directory's
+    // workspace without retaining --root. Only offer a command there when
+    // its file names resolve against the same directory as the check.
+    let local_commands = options.root == DEFAULT_ROOT
+        || fs::canonicalize(repo)
+            .ok()
+            .zip(fs::canonicalize(command_root_path(repo, &options.root)).ok())
+            .is_some_and(|(cwd, selected)| cwd == selected);
+    let packet = scoped_pr_evidence_packet(
+        options,
+        changed_files,
+        check_value.as_ref(),
+        outside,
+        local_commands,
+    );
     let json_text = serde_json::to_string_pretty(&packet)
         .map_err(|err| format!("serialize PR evidence packet: {err}"))?;
     let markdown = render_pr_evidence_markdown(&packet);
@@ -751,7 +765,7 @@ fn pr_evidence_packet(
     changed_files: &[String],
     check_value: &Value,
 ) -> Value {
-    scoped_pr_evidence_packet(options, changed_files, Some(check_value), &[])
+    scoped_pr_evidence_packet(options, changed_files, Some(check_value), &[], true)
 }
 
 fn scoped_pr_evidence_packet(
@@ -759,6 +773,7 @@ fn scoped_pr_evidence_packet(
     changed_files: &[String],
     check: Option<&Value>,
     outside: &[String],
+    local_commands: bool,
 ) -> Value {
     let check_value = check.unwrap_or(&Value::Null);
     let check_summary = check_value.get("summary").and_then(Value::as_object);
@@ -831,8 +846,20 @@ fn scoped_pr_evidence_packet(
     } else {
         Value::Null
     };
-    let mut targeted_mutation_route =
-        targeted_mutation_route(check_value, ripr_severe_gap || limited);
+    // Only observed eligible gaps require targeted mutation. A coverage
+    // limitation is not a candidate and cannot make a fast-only route safe.
+    let mut targeted_mutation_route = if ripr_severe_gap && !local_commands {
+        json!({
+            "status": "static_limitation",
+            "candidates": [],
+            "limitations": [{
+                "kind": "different_workspace_root",
+                "message": "Mutation paths are relative to the selected root. Run ripr pr-evidence from that workspace to obtain local commands."
+            }]
+        })
+    } else {
+        targeted_mutation_route(check_value, ripr_severe_gap)
+    };
     if limited && let Some(limitations) = targeted_mutation_route["limitations"].as_array_mut() {
         limitations.push(json!({
             "kind": "incomplete_analysis",

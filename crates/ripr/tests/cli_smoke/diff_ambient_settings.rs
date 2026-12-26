@@ -694,12 +694,20 @@ fn ambient_relative_keeps_the_packet_whole_and_diff_scoped() -> TestResult {
                 if head == "HEAD" {
                     assert_eq!(summary["no_static_path"], 2, "{json}");
                     assert_eq!(summary["requires_targeted_mutation"], true, "{json}");
+                    let route = &summary["targeted_mutation_route"];
+                    if selected == "." {
+                        assert_eq!(route["status"], "candidate", "{route}");
+                    } else {
+                        assert_eq!(route["status"], "static_limitation", "{route}");
+                        assert_eq!(route["candidates"], serde_json::json!([]));
+                        assert_eq!(route["limitations"][0]["kind"], "different_workspace_root");
+                    }
                 } else {
                     assert_eq!(summary["severe_gaps"], 0);
-                    assert_eq!(
-                        summary["targeted_mutation_route"]["status"],
-                        "static_limitation"
-                    );
+                    assert_eq!(summary["requires_targeted_mutation"], false);
+                    let route = &summary["targeted_mutation_route"];
+                    assert_eq!(route["status"], "not_required");
+                    assert_eq!(route["limitations"][0]["kind"], "incomplete_analysis");
                     assert_eq!(summary["routing_reason"], "analysis incomplete");
                 }
             }
@@ -776,6 +784,19 @@ fn ambient_relative_keeps_the_packet_whole_and_diff_scoped() -> TestResult {
         serde_json::from_slice(&fs::read(member.join("target/ripr/pr/repo-exposure.json"))?)?;
     assert_eq!(packet["status"], "advisory", "{packet}");
     assert_eq!(packet["summary"]["no_static_path"], 2, "{packet}");
+
+    // A failed member patch read leaves an error packet with routing
+    // booleans. Even an explicit label cannot turn that into a valid route.
+    let mut error = packet;
+    error["status"] = serde_json::json!("error");
+    fs::write(
+        member.join("target/ripr/pr/repo-exposure.json"),
+        serde_json::to_vec(&error)?,
+    )?;
+    let routed =
+        super::run_pr_evidence_in_fixture(&member, &["impacted-evidence", "--label", "mutation"])?;
+    assert!(!routed.status.success(), "{routed:?}");
+    assert!(String::from_utf8_lossy(&routed.stderr).contains("producer failed"));
     Ok(())
 }
 
