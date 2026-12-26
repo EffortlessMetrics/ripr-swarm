@@ -2856,7 +2856,7 @@ read the call's arguments see them. The test must establish the reading:
   assertion's own spelling.
 - The test body calls `renderHook` once, in a `const` declaration that binds
   either the `result` property (`const { result } = ...`,
-  `const { result: hook, rerender } = ...`) or the whole return value
+  `const { result: hook } = ...`) or the whole return value
   (`const view = ...`, read as `view.result.current`).
 - The first argument is a parameterless concise arrow whose whole body is one
   call, on one line, through a name or a member path (`() => useThing(1)`). A

@@ -141,13 +141,12 @@ fn pure_read_len(rest: &str) -> Option<usize> {
                 return None;
             }
             digits.strip_prefix(']')?
-        } else if let Some(after) = trimmed.strip_prefix('!') {
+        } else {
+            let after = trimmed.strip_prefix('!')?;
             if after.starts_with('=') {
                 return None;
             }
             after
-        } else {
-            return None;
         };
         at += skipped + (trimmed.len() - after.len());
     }
