@@ -1,0 +1,15 @@
+# Another type's same-named call lends no boundary input to the owner (#21039).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/other_receiver_method.rs::another_types_same_named_call_cannot_lend_its_argument_as_the_boundary_input",
+]
+fixtures = [
+  "fixtures/same_method_number_receiver_boundary_input",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/same_method_number_receiver_boundary_input",
+]
