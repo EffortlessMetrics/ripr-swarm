@@ -1758,30 +1758,6 @@ fn run_pipeline_for_diff_text_with_language_config(
     let mut harness_projections: Vec<crate::analysis::harness_projection::TestHarnessProjection> =
         Vec::new();
     let deleted_file_count = parsed_diff.deleted_file_count;
-    // A removed/renamed manifest can invalidate ownership just as an edited one can.
-    // Use the parsed paths and the same artifact/operator scope as the source diff.
-    let go_project_inputs = changed_files
-        .iter()
-        .map(|file| &file.path)
-        .chain(&parsed_diff.deleted_paths)
-        .chain(&parsed_diff.renamed_from_paths)
-        .chain(&parsed_diff.binary_paths)
-        .filter(|p| {
-            p.file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(super::go_package::selection::declares_project_graph)
-        })
-        .filter(|p| diff_scope.admits(p) && !diff::is_ripr_artifact_path_under(p, &artifact_roots))
-        .collect::<BTreeSet<_>>();
-    if !go_project_inputs.is_empty() {
-        limitations.push(AnalysisLimitation::new(
-            AnalysisLimitationKind::LanguageScopeUnsupported,
-            AnalysisStage::LanguageAdapter,
-            AnalysisRecovery::new(AnalysisRecoveryKind::VerifySeparately,
-                "Review the changed Go module or workspace inputs and the packages they select.")?,
-        ).with_affected_items(go_project_inputs.len() as u64)?
-          .with_detail("Go project graph inputs changed. The affected package scope has not been recomputed.")?);
-    }
     let deleted_paths = parsed_diff.deleted_paths;
     let non_deletion_section_count = parsed_diff.non_deletion_section_count;
     let binary_paths = parsed_diff.binary_paths;

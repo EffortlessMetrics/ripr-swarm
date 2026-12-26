@@ -4,7 +4,6 @@ code = [
   "crates/ripr/src/analysis/go_package/selection.rs",
   "crates/ripr/src/analysis/go_package/selection/inventory.rs",
   "crates/ripr/src/analysis/go_package/selection/workspace.rs",
-  "crates/ripr/src/analysis/pipeline.rs",
 ]
 tests = [
   "crates/ripr/src/analysis/go_package/selection/tests.rs::workspace_selection_binds_current_inputs_and_keeps_concrete_roots_separate",
@@ -12,6 +11,4 @@ tests = [
   "crates/ripr/src/analysis/go_package/selection/tests.rs::literal_operands_preserve_siblings_and_account_for_caps",
   "crates/ripr/src/analysis/go_package/selection/tests.rs::live_worktree_matches_snapshot_and_refuses_linked_inputs",
   "crates/ripr/src/analysis/go_package/selection/tests.rs::workspace_go_version_must_cover_every_member",
-  "crates/ripr/src/analysis/pipeline/tests.rs::go_project_input_movement_is_partial_including_removed_names_but_not_a_lookalike",
-  "crates/ripr/src/analysis/pipeline/tests.rs::go_files_beside_a_rust_change_do_not_disclose_project_movement",
 ]

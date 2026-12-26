@@ -8,7 +8,7 @@
     not(test),
     expect(
         dead_code,
-        reason = "staged internal contract; only selection::declares_project_graph has a production caller, #6540 and #6352/#6358 supply the rest"
+        reason = "staged internal contract; #6352/#6358 supply the selected inventory and parser spans"
     )
 )]
 
