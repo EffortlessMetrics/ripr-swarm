@@ -1533,6 +1533,12 @@ fn classify_change_for_owner_inner<'a>(
         .filter(|_| super::no_behavior::is_literal_keyword_argument_line(line_text))
         .unwrap_or(line_text);
     let static_limit = removed_decorator_limit(no_behavior.removed_decorator, line_text, owner)
+        // With no related test there is no path to either definition, which is
+        // what the finding already says.
+        .or_else(|| {
+            super::static_limits::other_branch_method_limit(owner)
+                .filter(|_| !related_candidates.is_empty())
+        })
         .or_else(|| {
             static_limit_for_focused_change(
                 limit_text,

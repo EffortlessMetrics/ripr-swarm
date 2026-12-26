@@ -1,6 +1,7 @@
 use super::PythonFramework;
 use super::admission::{PythonAdmissionContext, PythonTestFunction, assertion_admission};
 use super::conditional_defs::live_conditional_functions;
+use super::conditional_methods::conditional_methods;
 use super::module_constants::{
     PythonModuleConstant, PythonModuleNames, constants_visible_in_function, python_test_rebinding,
 };
@@ -160,6 +161,41 @@ pub(super) fn collect_owners_from_statements(
                     module_constants,
                     out,
                 );
+                // A method under an `if` or `try` of the class body is an owner
+                // too, or a test of any other method would credit it (#21803).
+                let conditional = conditional_methods(&class.body);
+                for definition in &conditional.nested {
+                    collect_owners_from_statements(
+                        file,
+                        source,
+                        std::slice::from_ref(*definition),
+                        Some(class_path.as_str()),
+                        None,
+                        imports,
+                        module_constants,
+                        out,
+                    );
+                }
+                let replaceable: Vec<(usize, usize)> = class
+                    .body
+                    .iter()
+                    .chain(conditional.nested.iter().copied())
+                    .filter(|definition| conditional.may_be_replaced(definition))
+                    .map(|definition| {
+                        (
+                            line_for_range_start(source, definition.range()),
+                            line_for_range_end(source, definition.range()),
+                        )
+                    })
+                    .collect();
+                for owner in &mut out[first..] {
+                    if replaceable
+                        .iter()
+                        .any(|(start, end)| (*start..=*end).contains(&owner.start_line))
+                    {
+                        owner.class_facts.other_branch_defines = true;
+                    }
+                }
                 // Class-level facts a dunder binding relies on (#9421): a class
                 // with decorators, a metaclass, odd body statements or a second
                 // definition of the same path may run another method than the

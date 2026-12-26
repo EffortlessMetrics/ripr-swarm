@@ -1,0 +1,10 @@
+diff --git a/src/lib.py b/src/lib.py
+--- a/src/lib.py
++++ b/src/lib.py
+@@ -15,5 +15,5 @@
+ 
+     else:
+ 
+-        def dump(self, count, width=1):
++        def dump(self, count, width=2):
+             raise ValueError("no writer")

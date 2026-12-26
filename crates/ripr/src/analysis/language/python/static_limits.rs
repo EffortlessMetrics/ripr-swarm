@@ -702,6 +702,25 @@ pub(super) fn is_generated_state_machine_limit(limit: &PythonStaticLimit) -> boo
         && limit.evidence.contains(GENERATED_MACHINE_EVIDENCE_MARKER)
 }
 
+/// A method that another branch of the class body also defines (#21803). A
+/// related test reaches the name, not necessarily the changed definition.
+pub(super) fn other_branch_method_limit(owner: &PythonOwner) -> Option<PythonStaticLimit> {
+    owner
+        .class_facts
+        .other_branch_defines
+        .then(|| PythonStaticLimit {
+            kind: StaticLimitKind::UnsupportedSyntax,
+            evidence: format!(
+                "static_limit unsupported_syntax: another branch of the class body also defines `{}`",
+                owner.qualified_name
+            ),
+            missing: format!(
+                "Static limit `unsupported_syntax`: another branch of the class body also defines `{}`, and the preview adapter does not decide which definition the tests run. Check that a test runs the changed one.",
+                owner.qualified_name
+            ),
+        })
+}
+
 /// An owner with no related test that a registered Hypothesis state machine's
 /// class calls (`TestCounter = CounterMachine.TestCase`, #10761). pytest
 /// collects that generated test and it runs the machine's rules, which ripr

@@ -321,6 +321,7 @@ mod classify;
 mod coarse_projection;
 mod computed_argument;
 mod conditional_defs;
+mod conditional_methods;
 mod conditional_expression;
 mod constructor_store;
 mod dataclass_default;

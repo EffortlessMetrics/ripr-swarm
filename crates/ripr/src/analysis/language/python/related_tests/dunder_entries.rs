@@ -45,6 +45,11 @@ pub(in crate::analysis::language::python) struct PythonClassFacts {
     /// Anything else may run a regenerated or replaced method. Set at
     /// extraction; `false` when unknown.
     pub(in crate::analysis::language::python) plain: bool,
+    /// For a method: another branch of the class body's `if` or `try` blocks
+    /// defines it too, so a test that calls it may run the other version
+    /// (`conditional_methods.rs`, #21803). Set at extraction.
+    #[serde(default)]
+    pub(in crate::analysis::language::python) other_branch_defines: bool,
     /// The class lists no base class. A base may define `__ne__`.
     pub(in crate::analysis::language::python) no_bases: bool,
     /// Trimmed text of the single-line expression statements written directly
