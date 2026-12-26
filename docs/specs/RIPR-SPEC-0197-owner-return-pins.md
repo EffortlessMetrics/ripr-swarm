@@ -4232,6 +4232,12 @@ a `mut` local, a hex, octal or binary literal, a parenthesised or cast
 literal), a method name off the closed list, and an assertion that also calls
 the name on another receiver.
 
+A refused other-receiver assertion (#17875, #20159) also leaves the
+single-assertion fallback to a weak observer of the owner's result (#20176): a
+`.unwrap()` that reads that result keeps the reading it has without the refused
+assertion. An observer of anything else, a stronger assertion and a test that
+drops the owner's result gain nothing from it.
+
 ### Owner-body standard macros the owner's crate rebinds (#6900)
 
 The owner-side return-path gate trusts a fixed set of non-returning standard
@@ -5150,6 +5156,15 @@ assertions. This repair shares the existing callback without that larger migrati
   #19606 rows (a string argument that says `as`, and the casts that keep
   their refusal) sit in the same file.
 
+- Imported name beside a row table (#20274): a constant-row table supplies
+  no value of a name that the test reads only under an explicit block `use`
+  of it outside the loop body, so
+  `{ use k::x; assert_eq!(dbl(x), 12); } for x in [2] {}` is not judged by
+  folding `dbl(x)` at the rows. A read inside the loop body, outside the
+  importing block, under a glob or `cfg`-gated import, or a non-assert macro
+  handed the name keeps the column. The imported value itself is not read.
+  Rows in `crates/ripr/tests/literal_row_honesty.rs`; guards in
+  `crates/ripr/src/analysis/syntax/owner_pin/skipping_table_tests.rs`.
 - Tuple-struct owners and agreeing operands (#12808):
   `crates/ripr/src/analysis/classify/owner_pin/tests/tuple_projection.rs`
   (agreeing operands withheld, distinguishing and unreadable operands kept,

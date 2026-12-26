@@ -5397,17 +5397,41 @@ fn analyze_related_assertions(
         // observer that reads the owner's result (`assert!(g(2).is_err())`,
         // `g(2).unwrap_err()`, or a read of `let r = g(2)`) gets the count the
         // test has without the literal.
+        // #20176: an assertion on another type's same-named method (#17875)
+        // is refused its match below, so it must not take the fallback from
+        // the test's observer of the owner either. Only a weak observer gets
+        // that count: a smoke `.unwrap()` keeps the weak reading it has
+        // without the other assertion, and nothing stronger is raised here.
         let full_assertion_count = test.assertions.len();
+        let other_receiver_count = std::cell::OnceCell::new();
         let related_before = related.len();
         for assertion in assertions {
-            let assertion_count = if literal_only > 0
+            let other_receiver = if full_assertion_count > 1
+                && assertion.strength.rank() <= OracleStrength::Weak.rank()
+            {
+                *other_receiver_count.get_or_init(|| {
+                    test.assertions
+                        .iter()
+                        .filter(|other| {
+                            !constant_only_assertion(other)
+                                && (return_admission.assertion_reads_other_receiver_method)(
+                                    test, other,
+                                )
+                        })
+                        .count()
+                })
+            } else {
+                0
+            };
+            let dropped = literal_only + other_receiver;
+            let assertion_count = if dropped > 0
                 && super::literal_assertion::reads_owner_result(
                     &test.body,
                     assertion,
                     match_context.owner_callee,
                     return_admission.owner_is_free_function,
                 ) {
-                full_assertion_count.saturating_sub(literal_only)
+                full_assertion_count.saturating_sub(dropped)
             } else {
                 full_assertion_count
             };
