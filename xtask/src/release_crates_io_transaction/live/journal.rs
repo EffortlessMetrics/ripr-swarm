@@ -51,14 +51,14 @@ pub(super) fn journal_path(dir: &Path, authorization_id: &str, request_id: &str)
 impl AttemptJournal {
     /// Open or create the record. `first_attempt` is false for a workflow
     /// rerun: a rerun that cannot see the record cannot establish which
-    /// uploads an earlier attempt made, so it is refused rather than started
-    /// empty.
+    /// uploads an earlier attempt made, so it gets `None` and never an empty
+    /// record.
     pub(super) fn open(
         dir: &Path,
         authorization_id: &str,
         request_id: &str,
         first_attempt: bool,
-    ) -> Result<Self, String> {
+    ) -> Result<Option<Self>, String> {
         if !dir.is_absolute() {
             return Err("the attempt record directory must be absolute".into());
         }
@@ -71,13 +71,13 @@ impl AttemptJournal {
         match std::fs::symlink_metadata(&path) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 if !first_attempt {
-                    return Err("a rerun has no attempt record for this authorization; earlier uploads cannot be established".into());
+                    return Ok(None);
                 }
                 let file = File::create_new(&path)
                     .map_err(|error| format!("cannot create the attempt record: {error}"))?;
                 let mut journal = Self::locked(file, path)?;
                 journal.append(&opened)?;
-                Ok(journal)
+                Ok(Some(journal))
             }
             Err(error) => Err(format!("cannot read the attempt record: {error}")),
             Ok(metadata) if !metadata.is_file() => {
@@ -94,7 +94,7 @@ impl AttemptJournal {
                     .map_err(|error| format!("cannot open the attempt record: {error}"))?;
                 let mut journal = Self::locked(file, path)?;
                 journal.replay(&opened)?;
-                Ok(journal)
+                Ok(Some(journal))
             }
         }
     }
