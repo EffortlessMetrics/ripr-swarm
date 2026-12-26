@@ -14,6 +14,8 @@ Spec: RIPR-SPEC-0028
 
 Both findings stay below `exposed`: a call an earlier arm takes is no boundary witness (#20271).
 
+No number enters the added arm, so its body names no input for a test to add and carries no repair card.
+
 The expected static class per finding (machine-checked against
 `expected/check.json` by `check-fixture-contracts`, #12928):
 
