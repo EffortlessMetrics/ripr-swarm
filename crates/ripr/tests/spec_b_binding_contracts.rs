@@ -248,6 +248,26 @@ fn leading_character_width_requires_direct_literal_rows_and_matching_transforms(
             ExposureClass::Exposed,
         ),
         (
+            "assert!(first_width_is(\"é\", 2));",
+            "assert!(first_width_is(\"🦀abc\", 4),);",
+            ExposureClass::Exposed,
+        ),
+        (
+            "assert!(!first_width_is(\"a\", 0));",
+            "assert!(!first_width_is(\"a\", 0),);",
+            ExposureClass::Exposed,
+        ),
+        (
+            "assert!(first_width_is(\"é\", 2));",
+            "assert!(first_width_is(\"é\", 2), \"width\");",
+            ExposureClass::InfectionUnknown,
+        ),
+        (
+            "assert!(first_width_is(\"é\", 2));",
+            "assert!(first_width_is(\"é\", 2) && true,);",
+            ExposureClass::InfectionUnknown,
+        ),
+        (
             "first_width_is(\"é\", 2)",
             "first_width_is(String::from(\"é\").trim(), 2)",
             ExposureClass::InfectionUnknown,
@@ -315,7 +335,7 @@ fn leading_character_width_requires_direct_literal_rows_and_matching_transforms(
             return Err(format!("expected one finding for {to:?}"));
         };
         assert_eq!(finding.class, class, "{from} -> {to}: {finding:#?}");
-        if class == ExposureClass::Exposed {
+        if to.contains('🦀') {
             assert!(
                 finding
                     .activation

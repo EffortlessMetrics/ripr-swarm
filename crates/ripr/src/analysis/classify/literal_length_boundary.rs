@@ -345,9 +345,9 @@ fn boundary(context: &ProbeContext<'_>, syntax: &OwnerPinSyntax) -> Option<Liter
                 } else {
                     "!"
                 };
-                let expected = format!("assert!({negation}{})", row.call_text);
+                let expected = format!("{negation}{}", row.call_text);
                 if !test.assertions.iter().any(|assertion| {
-                    assertion.text.trim().trim_end_matches(';') == expected
+                    sole_assert_argument(&assertion.text) == Some(expected.as_str())
                         && row_is_asserted(&row, assertion, &file.source)
                 }) {
                     return None;
@@ -602,6 +602,19 @@ fn has_closure_head(body: &str) -> bool {
             .find(|b| !b.is_ascii_whitespace())
             .is_none_or(|prev| matches!(prev, b'=' | b'(' | b',' | b'{' | b';' | b':' | b'&'))
     })
+}
+
+/// The one argument of `assert!(..)`, allowing its optional trailing comma. A
+/// message, format argument or second predicate stays part of the returned
+/// text, so it cannot equal the row's bare call.
+fn sole_assert_argument(assertion: &str) -> Option<&str> {
+    let inner = assertion
+        .trim()
+        .trim_end_matches(';')
+        .strip_prefix("assert!(")?
+        .strip_suffix(')')?
+        .trim();
+    Some(inner.strip_suffix(',').unwrap_or(inner).trim_end())
 }
 
 fn row_is_asserted(row: &LiteralLengthRow, assertion: &OracleFact, source: &str) -> bool {
