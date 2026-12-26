@@ -105,6 +105,25 @@ fn require_write_visibility(api: &mut dyn GitHubRead, repository: &str) -> Resul
     Ok(())
 }
 
+/// Whether a published release is bound to `tag`. A read-only token is enough,
+/// so a draft stays invisible and the caller must say so.
+pub(crate) fn published_release_exists(repository: &str, tag: &str) -> Result<bool, String> {
+    release_exists(&mut GhCli, repository, tag)
+}
+
+pub(super) fn release_exists(
+    api: &mut dyn GitHubRead,
+    repository: &str,
+    tag: &str,
+) -> Result<bool, String> {
+    // GitHub also answers 404 for a repository this token cannot read.
+    let path = format!("repos/{repository}");
+    if json(api, &path)?.is_none_or(|repo| repo["full_name"].as_str() != Some(repository)) {
+        return Err(format!("GET {path} did not answer that repository"));
+    }
+    json(api, &format!("repos/{repository}/releases/tags/{tag}")).map(|release| release.is_some())
+}
+
 fn observe_tag(
     api: &mut dyn GitHubRead,
     request: &GitHubReleaseTransactionRequest,
