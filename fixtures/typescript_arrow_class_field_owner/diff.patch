@@ -1,0 +1,32 @@
+diff --git a/src/cart.ts b/src/cart.ts
+index 3bdfe1dc76..bba0ff2d98 100644
+--- a/src/cart.ts
++++ b/src/cart.ts
+@@ -1,13 +1,13 @@
+ export class Cart {
+     fee = (total: number): number => {
+-        if (total > 50) {
++        if (total >= 50) {
+             return 0;
+         }
+         return 5;
+     };
+ 
+     points = (total: number): number => {
+-        if (total > 20) {
++        if (total >= 20) {
+             return 2;
+         }
+         return 1;
+diff --git a/src/swapped.ts b/src/swapped.ts
+index cd735e6f0c..0cfa8d1508 100644
+--- a/src/swapped.ts
++++ b/src/swapped.ts
+@@ -1,6 +1,6 @@
+ export class Swapped {
+     rate = (total: number): number => {
+-        if (total > 70) {
++        if (total >= 70) {
+             return 3;
+         }
+         return 4;

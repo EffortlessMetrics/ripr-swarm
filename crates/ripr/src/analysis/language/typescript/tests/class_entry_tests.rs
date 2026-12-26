@@ -846,3 +846,104 @@ fn setup_replacements_withhold_indirect_reach_but_call_through_spies_keep_it() -
     }
     Ok(())
 }
+
+/// `COMMAND` with its helper, its caller or both written as arrow fields.
+fn command_with_fields(helper: bool, caller: bool) -> String {
+    let mut source = COMMAND.to_string();
+    if helper {
+        source = source.replace(
+            "_collect(value: string, previous: string[]): string[] {",
+            "private _collect = (value: string, previous: string[]): string[] => {",
+        );
+    }
+    if caller {
+        source = source.replace(
+            "add(value: string): this {",
+            "add = (value: string): this => {",
+        );
+    }
+    source
+}
+
+#[test]
+fn an_arrow_field_calls_and_is_called_like_a_method() -> Result<(), String> {
+    for (helper, caller) in [(true, false), (false, true), (true, true)] {
+        assert_entry_related(
+            &format!("arrow-field-{helper}-{caller}"),
+            &command_with_fields(helper, caller),
+            ADD_TEST,
+        )?;
+    }
+    // Without a block, the value after the arrow runs.
+    let concise = command_with_fields(true, false).replace(
+        "  add(value: string): this {\n    this.items = this._collect(value, this.items);\n    return this;\n  }",
+        "  add: (value: string) => string[] = (value) => this._collect(value, this.items);",
+    );
+    assert_eq!(entry_names(&concise, "_collect"), ["add"]);
+    Ok(())
+}
+
+#[test]
+fn a_field_that_may_hold_another_function_has_no_callers() {
+    let source = command_with_fields(true, false);
+    for (label, changed) in [
+        (
+            "wrapped",
+            source
+                .replace("(value: string, previous", "wrap((value: string, previous")
+                .replace("    return previous;\n  }", "    return previous;\n  })"),
+        ),
+        (
+            "assigned again",
+            source.replace(
+                "  add(value",
+                "  constructor(f: any) {\n    this._collect = f;\n  }\n\n  add(value",
+            ),
+        ),
+        (
+            "handed on",
+            source.replace(
+                "this.items = this._collect(value, this.items)",
+                "setTimeout(() => this._collect(value, this.items))",
+            ),
+        ),
+    ] {
+        assert_ne!(changed, source, "{label}");
+        assert!(entry_names(&changed, "_collect").is_empty(), "{label}");
+    }
+}
+
+/// A one-line field returns the value after its arrow, as the method does; it
+/// stores no value and `private` in front of it is no condition.
+#[test]
+fn a_one_line_arrow_field_changes_a_returned_value() -> Result<(), String> {
+    for (index, field) in ["add", "private add", "public readonly add"]
+        .iter()
+        .enumerate()
+    {
+        let line = format!("  {field} = (n: number): number => n * 2;");
+        let root = ts_unique_tempdir(&format!("one-line-field-{index}"))?;
+        ts_write_file(
+            &root.join("src/cart.ts"),
+            &format!(
+                "export class Cart {{\n{line}\n  run(n: number): number {{ return this.add(n); }}\n}}\n"
+            ),
+        )?;
+        ts_write_file(
+            &root.join("tests/cart.test.ts"),
+            "import { Cart } from '../src/cart';\n\nit('adds', () => {\n  expect(new Cart().add(2)).toBe(4);\n});\n",
+        )?;
+        let result = TypeScriptAdapter.analyze_diff(
+            &ts_analysis_options(root.clone()),
+            &OraclePolicy::default(),
+            &[changed_with_lines("src/cart.ts", &[(2, line.as_str())])],
+        )?;
+        let _ = std::fs::remove_dir_all(&root);
+        let [finding] = result.findings.as_slice() else {
+            return Err(format!("{field}: {:?}", result.findings));
+        };
+        assert_eq!(finding.probe.family, ProbeFamily::ReturnValue, "{field}");
+        assert_eq!(finding.class, ExposureClass::Exposed, "{field}");
+    }
+    Ok(())
+}

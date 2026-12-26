@@ -94,6 +94,15 @@ Owners the adapter must recognise:
 - `function` declarations (`function name(...) { ... }`)
 - arrow functions assigned to a `const`/`let` (`const name = (...) => { ... }`)
 - class declarations and class methods
+- arrow functions written as an instance field of a top-level class
+  (`handle = (...) => { ... }`, also `#handle`), read as a method of that
+  class. Only in an ES module, and only when the field is the one function the
+  name can hold: a `static`, decorated, `declare` or computed field, a name the
+  class declares twice, and a field that the file assigns again (`x.handle =`,
+  `this[key] =`, `Object.assign(this, ...)`) yield no owner and stay named by
+  `typescript_owner_extraction_partial`. Such a field is a
+  caller and a callee of the class's other members like a method, and what
+  stands after the arrow of a one-line field is the value it returns
 - exported and default-exported variants of the above
 - top-level CommonJS assignment exports whose value is a function or arrow
   (#4545): `exports.NAME = ...` and `module.exports.NAME = ...` (owner

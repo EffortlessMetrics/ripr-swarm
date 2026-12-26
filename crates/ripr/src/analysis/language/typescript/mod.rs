@@ -64,6 +64,7 @@ mod annotation_only;
 #[cfg(test)]
 mod annotation_only_tests;
 mod argument_boundary;
+mod arrow_fields;
 mod assert_strict_equality;
 #[cfg(test)]
 mod assert_strict_equality_tests;

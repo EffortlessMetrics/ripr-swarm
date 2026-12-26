@@ -59,6 +59,7 @@ pub(crate) fn owners_from_program(
     let mut owners = Vec::new();
     let replaced = super::overwritten_methods::top_level_replaced_members(&program.body);
     let prototype_writes = source_prototype_member_writes(program);
+    let es_module = super::arrow_fields::is_es_module(&program.body);
     for (index, stmt) in program.body.iter().enumerate() {
         let named_class = commonjs_named_class_export(stmt).map(|(property, _)| property);
         let commonjs = matches!(stmt, Statement::ExpressionStatement(_));
@@ -66,6 +67,12 @@ pub(crate) fn owners_from_program(
         owners.extend(
             owners_from_statement(stmt, file, source, &imports)
                 .into_iter()
+                .chain(
+                    es_module
+                        .then(|| super::arrow_fields::owners(stmt, file, source, &imports))
+                        .into_iter()
+                        .flatten(),
+                )
                 .map(|mut owner| {
                     mark_replaced_by_assignment(&mut owner, declared_class, &replaced);
                     mark_prototype_written(&mut owner, &prototype_writes);
@@ -205,7 +212,13 @@ pub(crate) fn owners_from_program(
         &entry_imports,
         &repeated_names,
     ));
-    assign_class_entries(&mut owners, &instance_fields, &repeated_names);
+    let arrow_fields = super::arrow_fields::field_names(&program.body);
+    assign_class_entries(
+        &mut owners,
+        &instance_fields,
+        &repeated_names,
+        &arrow_fields,
+    );
     // A method of a module-private class an exported entry constructs
     // (`Class.method` graph node, #15928) also carries those entries.
     for owner in &mut owners {
@@ -2158,6 +2171,14 @@ pub(crate) fn is_private_member_owner(owner: &TypeScriptOwner) -> bool {
     owner.name.starts_with('#')
 }
 
+/// A class field's owner name, spelled like [`method_key_name`] spells it.
+pub(super) fn method_field_key(key: &PropertyKey<'_>) -> Option<String> {
+    match key {
+        PropertyKey::PrivateIdentifier(identifier) => Some(format!("#{}", identifier.name)),
+        key => property_key_name(key),
+    }
+}
+
 pub(crate) fn property_key_name(key: &PropertyKey<'_>) -> Option<String> {
     match key {
         PropertyKey::StaticIdentifier(identifier) => Some(identifier.name.to_string()),
@@ -3109,6 +3130,13 @@ pub(crate) fn phase_two_facts_from_program(
             shape.shape != "member-assigned function" || !owned.contains(&shape.span)
         });
     }
+    // Neither is an arrow-function field that is one.
+    let fields = super::arrow_fields::field_spans(&program.body);
+    if !fields.is_empty() {
+        facts.gap_shapes.retain(|shape| {
+            shape.shape != "arrow-function class field" || !fields.contains(&shape.span)
+        });
+    }
     if source.contains('#') {
         collect_private_member_boundaries(program, &text, &mut facts);
     }
@@ -3126,7 +3154,11 @@ fn collect_private_member_boundaries(
     source: &SourceText<'_>,
     facts: &mut PhaseTwoFacts,
 ) {
-    let mut admitted = std::collections::BTreeSet::new();
+    let mut admitted: std::collections::BTreeSet<(u32, u32)> =
+        super::arrow_fields::field_spans(&program.body)
+            .into_iter()
+            .map(|(start, end)| (start as u32, end as u32))
+            .collect();
     for statement in &program.body {
         let class = match statement {
             Statement::ClassDeclaration(class) => Some(class.as_ref()),
@@ -3176,6 +3208,9 @@ fn collect_private_member_boundaries(
         fn visit_property_definition(&mut self, property: &oxc_ast::ast::PropertyDefinition<'a>) {
             if matches!(property.key, PropertyKey::PrivateIdentifier(_))
                 && property.value.as_ref().is_some_and(is_function_value)
+                && !self
+                    .admitted
+                    .contains(&(property.span.start, property.span.end))
             {
                 self.spans.push(property.span);
             }
@@ -3286,6 +3321,26 @@ fn collect_probe_shapes(
                 self.top_start,
                 shape,
             ));
+        }
+        /// `(n) => n * 2` as the whole value of a name: what stands after
+        /// the arrow is returned.
+        fn concise_arrow_value(&mut self, value: &Expression<'_>) {
+            if let Expression::ArrowFunctionExpression(arrow) = value.get_inner_expression()
+                && arrow.expression
+                && let [Statement::ExpressionStatement(body)] = arrow.body.statements.as_slice()
+                && !matches!(
+                    body.expression.get_inner_expression(),
+                    Expression::ArrowFunctionExpression(_)
+                )
+            {
+                if let Expression::ConditionalExpression(conditional) =
+                    body.expression.get_inner_expression()
+                {
+                    self.guard_predicate(conditional.test.span());
+                }
+                let shape = value_shape(&body.expression);
+                self.push(body.expression.span(), shape);
+            }
         }
         /// A guard test (`if`/`while`/conditional) outranks a statement
         /// sharing its line (`if (s >= 404) { return 1; }` is the guard's
@@ -3554,24 +3609,19 @@ fn collect_probe_shapes(
             // a standalone property line keeps the line-text field shape.
             // A property candidate would also claim a lookup-table
             // declarator line that must stay non-specific (#11250).
-            if let Some(init) = &it.init
-                && let Expression::ArrowFunctionExpression(arrow) = init.get_inner_expression()
-                && arrow.expression
-                && let [Statement::ExpressionStatement(body)] = arrow.body.statements.as_slice()
-                && !matches!(
-                    body.expression.get_inner_expression(),
-                    Expression::ArrowFunctionExpression(_)
-                )
-            {
-                if let Expression::ConditionalExpression(conditional) =
-                    body.expression.get_inner_expression()
-                {
-                    self.guard_predicate(conditional.test.span());
-                }
-                let shape = value_shape(&body.expression);
-                self.push(body.expression.span(), shape);
+            if let Some(init) = &it.init {
+                self.concise_arrow_value(init);
             }
             oxc_ast_visit::walk::walk_variable_declarator(self, it);
+        }
+
+        fn visit_property_definition(&mut self, it: &oxc_ast::ast::PropertyDefinition<'a>) {
+            // `add = (n) => n * 2;` in a class is the method written as a
+            // field, not a value the class stores.
+            if let Some(value) = &it.value {
+                self.concise_arrow_value(value);
+            }
+            oxc_ast_visit::walk::walk_property_definition(self, it);
         }
     }
     let mut collector = Collector {
