@@ -651,9 +651,14 @@ unpack is read this way only when all of the following hold; any other `*`
 or `**` argument leaves the call undecidable, as before:
 
 - the argument list holds exactly one unpack and it is `**NAME`;
-- `NAME` is an argname of every recorded parametrize case, the test body
-  binds it nowhere and names it nowhere else, so nothing can replace or
-  change the dict before the call;
+- `NAME` is an argname of every recorded parametrize case, and the test body
+  binds it nowhere and names it nowhere else;
+- the test is a module-level function, every parameter it takes is a
+  parametrize argname (it requests no fixture), and each of its decorators
+  is a `pytest.mark.parametrize(argnames, argvalues)` call written on the
+  test: no `ids=` or `indirect=`, no mark shared through a name, no
+  `usefixtures` or wrapping decorator. The dict is one mutable object, and
+  any of those can hold it before the call;
 - every case's value for `NAME` is a dict display whose keys are distinct
   string literals that spell identifiers and whose values are scalar
   literals (a name in the decorator is read in module scope, not at the
@@ -667,6 +672,10 @@ earns no credit. Example: `if max_items is not None and max_items < 1:`
 edited to `<= 1` reads `exposed` when a case passes `{"max_items": 1}` under
 an exact-value assertion, and `weakly_exposed` when the cases pass only `2`
 and `3`.
+
+Not seen: an autouse fixture, a module `pytestmark` or a conftest hook that
+reaches the case value through `request` (the same limit a list or dict
+case value read as call elements already has).
 
 ## Call-Row Excerpt
 

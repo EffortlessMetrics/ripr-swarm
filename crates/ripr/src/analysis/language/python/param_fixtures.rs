@@ -245,6 +245,7 @@ fn literal_param_cases(
     let cases = PythonParametrizeCases {
         cases: cases?,
         dropped_expected_failures: false,
+        inline_only: false,
     }
     .excluding_body_bindings(unpack.rest)?;
     names
@@ -374,6 +375,7 @@ pub(super) fn unpacked_parametrize_cases(
     let cases = PythonParametrizeCases {
         cases: unpacked?,
         dropped_expected_failures: cases.dropped_expected_failures,
+        inline_only: false,
     }
     .excluding_body_bindings(unpack.rest)?;
     unpack

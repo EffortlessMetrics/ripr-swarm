@@ -19,8 +19,8 @@ use rustpython_parser::{Mode, parse};
 
 use super::super::PythonTest;
 use super::{
-    call_segment_keyword_name, case_name_may_be_rebound, length_boundary, literal_value,
-    split_top_level_args, test_body_binds_local,
+    call_segment_keyword_name, case_name_may_be_rebound, is_python_identifier_char,
+    length_boundary, literal_value, split_top_level_args, test_body_binds_local,
 };
 
 /// The call's argument list once per parametrize case, with the `**NAME`
@@ -28,13 +28,19 @@ use super::{
 ///
 /// - the list holds exactly one unpack and it is `**NAME`;
 /// - `NAME` is an argname of every case, and the test body binds it nowhere
-///   and names it nowhere else (so nothing can change the dict in place);
+///   and names it nowhere else;
+/// - the test takes no fixture and carries no decorator but inline
+///   parametrize marks ([`only_the_decorator_supplies_arguments`]), so
+///   nothing else holds the dict before the call;
 /// - every case's value is a dict display whose keys are distinct string
 ///   literals spelling identifiers, none repeating a keyword written at the
 ///   call (Python refuses that call), and whose values are scalar literals
 ///   (a name in the decorator is read in module scope, not at the call).
 pub(super) fn case_keyword_arglists(test: &PythonTest, arglist: &str) -> Option<Vec<String>> {
     let parametrize = test.parametrize.as_ref()?;
+    if !only_the_decorator_supplies_arguments(test, parametrize) {
+        return None;
+    }
     let segments: Vec<&str> = split_top_level_args(arglist)
         .into_iter()
         .map(str::trim)
@@ -91,6 +97,25 @@ pub(super) fn case_keyword_arglists(test: &PythonTest, arglist: &str) -> Option<
         .collect()
 }
 
+/// Whether nothing but the inline parametrize decorators stands between the
+/// case table and the test body. The dict a case passes is one mutable
+/// object: a fixture the test requests can take the same argname and change
+/// it, a wrapping decorator can edit the keyword arguments, a mark shared
+/// through a name hands the same dict to another test first, an `ids=`
+/// callable receives each value, and a class can carry marks of its own
+/// (#21647 review). So the test is a module-level function, every parameter
+/// it takes is a parametrize argname, and its decorators are plain inline
+/// parametrize calls (`PythonParametrizeCases::inline_only`).
+fn only_the_decorator_supplies_arguments(
+    test: &PythonTest,
+    parametrize: &super::super::parametrize::PythonParametrizeCases,
+) -> bool {
+    let argnames = parametrize.argnames();
+    parametrize.inline_only
+        && test.qualified_name == test.name
+        && test.fixtures.iter().all(|name| argnames.contains(name))
+}
+
 /// The `(keyword, value text)` pairs of a dict display fit to stand at a call
 /// as `keyword=value`.
 fn literal_keywords(text: &str) -> Option<Vec<(String, String)>> {
@@ -121,6 +146,10 @@ fn literal_keywords(text: &str) -> Option<Vec<(String, String)>> {
         }
         let value =
             text.get(usize::from(value.range().start())..usize::from(value.range().end()))?;
+        // The argument splitter does not follow a triple-quoted string.
+        if value.contains("\"\"\"") || value.contains("'''") {
+            return None;
+        }
         literal_value(value)?;
         keywords.push((keyword.clone(), value.to_string()));
     }

@@ -104,6 +104,53 @@ fn keywords_the_decorator_does_not_fix_stay_undecidable() -> Result<(), String> 
                 "natural(items, max_items=2, **kwargs)",
             ),
         ),
+        // Something besides the decorator holds the dict before the call: a
+        // requested fixture, a wrapping decorator, a mark shared by name, an
+        // `ids` callable, a `usefixtures` mark.
+        (
+            "requested fixture",
+            TEST.replace(
+                "(items, kwargs, expected)",
+                "(items, kwargs, expected, roomy)",
+            ),
+        ),
+        (
+            "wrapping decorator",
+            TEST.replace("def test_options", "@adjusted\ndef test_options"),
+        ),
+        (
+            "usefixtures",
+            TEST.replace(
+                "def test_options",
+                "@pytest.mark.usefixtures(\"roomy\")\ndef test_options",
+            ),
+        ),
+        (
+            "ids callable",
+            TEST.replace("    ],\n)", "    ],\n    ids=describe,\n)"),
+        ),
+        (
+            "shared mark",
+            TEST.replace(
+                "@pytest.mark.parametrize(",
+                "options = pytest.mark.parametrize(",
+            )
+            .replace("def test_options", "@options\ndef test_options"),
+        ),
+        // An assignment without spaces, a key that is no identifier, and a
+        // triple-quoted value the argument splitter cannot follow.
+        (
+            "no-space rebinding",
+            TEST.replace(call, &format!("    kwargs={{\"max_items\": 2}}\n{call}")),
+        ),
+        (
+            "non-identifier key",
+            TEST.replace(row, "{\"max items\": 1}, \"a\""),
+        ),
+        (
+            "triple-quoted value",
+            TEST.replace(row, "{\"max_items\": 1, \"label\": \"\"\"x\"\"\"}, \"a\""),
+        ),
         // Not a parametrize argname: a fixture.
         (
             "fixture",
