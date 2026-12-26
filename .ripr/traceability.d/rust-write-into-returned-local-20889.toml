@@ -1,0 +1,6 @@
+[[extend]]
+id = "RIPR-SPEC-0240"
+tests = [
+  "crates/ripr/src/analysis/classify/pinned_shape/tests.rs::a_write_into_the_value_the_owner_returns_is_a_returned_receiver",
+  "crates/ripr/tests/pinned_shape_limit.rs::a_write_into_the_returned_local_is_not_a_gap",
+]
