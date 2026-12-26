@@ -50,6 +50,26 @@ pub(super) fn literal(value: f64, ty: Option<FloatType>) -> Data {
     Data::Float(ty.map_or(value, |ty| ty.round(value)), ty)
 }
 
+/// `value`, which is a `known`, as a value of `ty`; none for another type, or
+/// for a literal that lies in the middle between two `f32`: it was rounded to
+/// an `f64` here, so which of them it spells is lost.
+pub(super) fn held(value: f64, known: Option<FloatType>, ty: Option<FloatType>) -> Option<Data> {
+    let single = value as f32;
+    let back = f64::from(single);
+    // The other neighbour of a value that lies between two; none for an `f32`.
+    let other = match back.partial_cmp(&value) {
+        Some(Ordering::Less) => Some(f64::from(single.next_up())),
+        Some(Ordering::Greater) => Some(f64::from(single.next_down())),
+        _ => None,
+    };
+    let between = other.is_some_and(|other| {
+        let distance = (value - back).abs().partial_cmp(&(other - value).abs());
+        distance == Some(Ordering::Equal)
+    });
+    let lost = known.is_none() && ty == Some(FloatType::Single) && between;
+    (!lost && (known.is_none() || known == ty)).then(|| literal(value, ty))
+}
+
 /// The value that a literal such as `1_000.5f64` spells.
 pub(super) fn spelled(number: &ast::FloatNumber) -> Option<f64> {
     number.value_string().parse().ok()
@@ -88,8 +108,11 @@ fn shared(left: Decimal, right: Decimal) -> Option<(f64, f64, Option<FloatType>)
         (Some(left), Some(right)) if left != right => return None,
         (left, right) => left.or(right),
     };
-    let round = |value| ty.map_or(value, |ty| ty.round(value));
-    Some((round(left.0), round(right.0), ty))
+    let round = |(value, known)| match held(value, known, known.or(ty))? {
+        Data::Float(value, _) => Some(value),
+        _ => None,
+    };
+    Some((round(left)?, round(right)?, ty))
 }
 
 /// `left == right`, or whether both are the same but for rounding: an

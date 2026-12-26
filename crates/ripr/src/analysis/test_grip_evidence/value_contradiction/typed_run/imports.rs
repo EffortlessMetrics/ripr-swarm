@@ -1,10 +1,11 @@
 //! What a constant's name in a test means, read from the imports in front of
 //! it.
 
-use super::context::Context;
+use super::context::{Context, function_in};
 use crate::analysis::RustIndex;
 use crate::analysis::classify::{owner_import_crate_names, root_library_member_module_path};
 use crate::analysis::facts::{FunctionSummary, TestSummary};
+use crate::analysis::syntax::parse_clean_source_file_memoized;
 use ra_ap_syntax::ast::{self, HasAttrs, HasModuleItem, HasName};
 use ra_ap_syntax::{AstNode, SourceFile, SyntaxNode};
 use std::collections::BTreeSet;
@@ -58,6 +59,35 @@ impl<'a> Imports<'a> {
         let place = self.resolve(node, &segments(path)?, MAX_IMPORTS)?;
         self.context
             .constant_at(place.strip_prefix(self.file.as_slice())?)
+    }
+
+    /// Whether the test's crate has `name` for the library of the owner.
+    pub(super) fn names_the_library(&self, name: &str) -> bool {
+        self.crates.contains(name)
+    }
+
+    /// Whether `ty`, written in the function `name` of `source`, is the type
+    /// that the owner's file declares.
+    pub(super) fn leads_to_a_type(
+        &self,
+        ty: &str,
+        source: &str,
+        (name, body): (&str, &str),
+    ) -> bool {
+        let place = parse_clean_source_file_memoized(source).and_then(|parse| {
+            let test = function_in(&parse.tree(), name, body)?;
+            let block = test.body()?.stmt_list()?;
+            self.resolve(
+                &block.statements().next()?.syntax().clone(),
+                &[ty.to_string()],
+                MAX_IMPORTS,
+            )
+        });
+        place.is_some_and(|place| {
+            place
+                .strip_prefix(self.file.as_slice())
+                .is_some_and(|place| self.context.declares(place))
+        })
     }
 
     /// The path from the library's root that `path`, written at `node`, means.
@@ -229,12 +259,12 @@ pub(super) fn of_the_library(path: &ast::Path, node: &SyntaxNode) -> Option<Stri
 }
 
 /// One name a `use` brings in, or a glob, which has no name.
-struct Leaf {
-    path: Vec<String>,
-    name: Option<String>,
+pub(super) struct Leaf {
+    pub(super) path: Vec<String>,
+    pub(super) name: Option<String>,
 }
 
-fn leaves(import: &ast::Use) -> Option<Vec<Leaf>> {
+pub(super) fn leaves(import: &ast::Use) -> Option<Vec<Leaf>> {
     let mut found = Vec::new();
     collect(&import.use_tree()?, &[], &mut found)?;
     Some(found)

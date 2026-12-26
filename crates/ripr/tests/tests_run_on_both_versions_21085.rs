@@ -15,7 +15,17 @@ impl Drop for TempRepo {
 
 /// Whether the line of `lib` that spells `new`, which spelled `old` before,
 /// reads `exposed` under one test with the body `test`.
-fn exposed(lib: &str, (old, new): (&str, &str), test: &str) -> Result<bool, String> {
+fn exposed(lib: &str, change: (&str, &str), test: &str) -> Result<bool, String> {
+    exposed_beside("", lib, change, test)
+}
+
+/// The same with `more` as `src/more.rs`.
+fn exposed_beside(
+    more: &str,
+    lib: &str,
+    (old, new): (&str, &str),
+    test: &str,
+) -> Result<bool, String> {
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
     let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
     let name = format!("ripr-both-versions-{}-{sequence}", std::process::id());
@@ -32,32 +42,26 @@ fn exposed(lib: &str, (old, new): (&str, &str), test: &str) -> Result<bool, Stri
         .position(|line| line.contains(new))
         .ok_or("no changed line")?;
     let count = lib.lines().count();
-    let mut hunk = format!("@@ -1,{count} +1,{count} @@\n");
-    for (index, line) in lib.lines().enumerate() {
-        if index == at {
-            hunk += &format!("-{}\n+{line}\n", line.replace(new, old));
-        } else {
-            hunk += &format!(" {line}\n");
-        }
-    }
-    write(
-        "Cargo.toml",
-        "[package]\nname = \"app\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n",
-    )?;
+    let hunk = lib
+        .lines()
+        .enumerate()
+        .map(|(index, line)| match index == at {
+            true => format!("-{}\n+{line}\n", line.replace(new, old)),
+            false => format!(" {line}\n"),
+        });
+    let hunk: String = hunk.collect();
+    let head = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs";
+    let diff = format!("{head}\n@@ -1,{count} +1,{count} @@\n{hunk}");
+    let package = "[package]\nname = \"app\"\nversion = \"0.0.0\"\nedition = \"2024\"\n";
+    let tests = format!(
+        "{}\n#[test]\nfn checks() {{\n    {test}\n}}\n",
+        imports(lib)
+    );
+    write("Cargo.toml", &format!("{package}\n[workspace]\n"))?;
     write("src/lib.rs", lib)?;
-    write(
-        "tests/it.rs",
-        &format!(
-            "{}\n#[test]\nfn checks() {{\n    {test}\n}}\n",
-            imports(lib)
-        ),
-    )?;
-    write(
-        "diff.patch",
-        &format!(
-            "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n{hunk}"
-        ),
-    )?;
+    write("src/more.rs", more)?;
+    write("tests/it.rs", &tests)?;
+    write("diff.patch", &diff)?;
     let findings: Vec<_> = check_workspace(CheckInput {
         root: repo.0.clone(),
         base: None,
@@ -81,18 +85,18 @@ fn exposed(lib: &str, (old, new): (&str, &str), test: &str) -> Result<bool, Stri
 
 /// One `use` for each public item, as a glob import names none of them.
 fn imports(lib: &str) -> String {
-    lib.lines()
-        .filter_map(|line| {
-            let item = line
-                .strip_prefix("pub struct ")
-                .or_else(|| line.strip_prefix("pub fn "))
-                .or_else(|| line.strip_prefix("pub const "))
-                .or_else(|| line.strip_prefix("pub mod "))?;
-            let name: String = item
-                .chars()
-                .take_while(|character| character.is_alphanumeric() || *character == '_')
-                .collect();
-            Some(format!("use app::{name};\n"))
+    let items = lib.lines().filter_map(|line| {
+        let mut kinds = ["struct ", "fn ", "const ", "mod "].iter();
+        let item = line.strip_prefix("pub ")?;
+        kinds.find_map(|kind| item.strip_prefix(kind))
+    });
+    let names = items.filter_map(|item| item.split([' ', '(', ';', ':', '<']).next());
+    names
+        .map(|name| {
+            format!(
+                "use app::{name};
+"
+            )
         })
         .collect()
 }
@@ -176,15 +180,26 @@ fn a_test_that_is_not_evaluated_keeps_its_credit() -> Result<(), String> {
         "assert_eq!(f(11, 0).total, 11);\n    assert_eq!(f(11, 22).total, 33);",
         // `std::process::id()` is not read.
         "assert_eq!(f(11, std::process::id() as i32 * 0 + 22).total, 33);",
+        // `Ok(Err(..))` fails the test.
+        "assert_eq!(f(11, 0).total, 11);\n}\n#[test]\nfn sees() -> Result<Result<(), ()>, ()> {\n    Ok(if f(11, 22).total == 33 { Ok(()) } else { Err(()) })",
     ] {
         assert!(exposed(&lib, ("a - b", "a + b"), test)?, "{test}");
     }
+    // What a record's own `drop` and `*` run is not read.
+    let blind = "assert_eq!(f(11, 0).total, 11);";
+    for item in [
+        "impl Drop for Row { fn drop(&mut self) { assert!(self.total >= 0); } }",
+        "impl std::ops::Deref for Row { type Target = i32; fn deref(&self) -> &i32 { &7 } }",
+    ] {
+        let lib = owner(
+            item,
+            "a: i32, b: i32) -> Row",
+            "return Row { total: a + b };",
+        );
+        assert!(exposed(&lib, ("a - b", "a + b"), blind)?, "{item}");
+    }
     // `a + b` and `b + a` agree everywhere: no test could tell them apart.
-    assert!(exposed(
-        &lib,
-        ("b + a", "a + b"),
-        "assert_eq!(f(11, 0).total, 11);"
-    )?);
+    assert!(exposed(&lib, ("b + a", "a + b"), blind)?);
     // The second test calls `add` without its name.
     let lib = "pub struct M { pub c: u8 }\nimpl std::ops::Add for M {\n    type Output = M;\n    fn add(self, o: M) -> M {\n        M { c: self.c * 3 + o.c }\n    }\n}\n";
     let test = "assert_eq!(M { c: 0 }.add(M { c: 1 }).c, 1);\n}\nuse std::ops::Add;\n#[test]\nfn separates() {\n    assert_eq!((M { c: 1 } + M { c: 1 }).c, 4);";
@@ -201,6 +216,9 @@ fn an_owner_that_an_item_uses_keeps_its_credit() -> Result<(), String> {
         ("pub use f as g;", "", "app::g"),
         (&format!("pub static T: {pointer} = f;"), "", "(app::T)"),
         ("", &format!("const F: {pointer} = f;"), "F"),
+        // Files that are not indexed.
+        ("", "mod fixtures;", "fixtures::f"),
+        ("", "include!(\"more.inc\");", "more"),
         ("pub mod m { pub use super::f; }", "", ""),
     ] {
         let sees =
@@ -1519,6 +1537,99 @@ fn a_method_beside_a_one_line_function_is_evaluated() -> Result<(), String> {
     Ok(())
 }
 
+const PRICE: &str = "pub fn price(n: i32) -> i32 {
+    let base = n;
+    base * 3
+}
+";
+const PRICE_CHANGE: (&str, &str) = ("base * 2", "base * 3");
+
+/// Each test reaches an input where the versions differ, by a name that means
+/// something else than it does in the owner's file or the standard library.
+#[test]
+fn a_name_that_another_file_may_give_keeps_its_reading() -> Result<(), String> {
+    let row = |total: i32| {
+        format!(
+            "pub struct Row {{ pub total: i32 }}\nimpl Row {{\n    pub fn new() -> Row {{ Row {{ total: {total} }} }}\n}}\n"
+        )
+    };
+    let through_a_row = "let row = Row::new();\n    assert_eq!(price(row.total), row.total * 3);";
+    for (more, before, test) in [
+        // The type of another file, imported or by its path.
+        (
+            row(2),
+            row(0),
+            format!("use app::more::Row;\n    {through_a_row}"),
+        ),
+        (
+            row(2),
+            row(0),
+            through_a_row.replace("Row::new", "app::more::Row::new"),
+        ),
+        // The library's type and function of the name.
+        (
+            "pub struct Duration(u64);
+impl Duration {
+    pub fn from_secs(n: u64) -> Duration { Duration(n + 2) }
+    pub fn as_secs(&self) -> u64 { self.0 }
+}
+"
+            .to_string(),
+            String::new(),
+            "use app::more::Duration;
+    let n = Duration::from_secs(0).as_secs() as i32;
+    assert_eq!(price(n), n * 3);"
+                .to_string(),
+        ),
+        // A method of a trait for a type of the library.
+        (
+            "pub trait Ends { fn first(&self) -> Option<&i32>; }
+impl Ends for Vec<i32> { fn first(&self) -> Option<&i32> { self.last() } }
+"
+            .to_string(),
+            String::new(),
+            "use app::more::Ends;
+    let v = vec![0, 2];
+    let n = *v.first().unwrap();
+    assert_eq!(price(n), n * 3);"
+                .to_string(),
+        ),
+        // A second `impl` of the type.
+        (
+            "use crate::Row;\nimpl Row { pub fn cost(&self) -> i32 { self.total } }\n".to_string(),
+            format!(
+                "{}pub trait Cost {{ fn cost(&self) -> i32; }}\nimpl Cost for Row {{ fn cost(&self) -> i32 {{ 0 }} }}\n",
+                row(2)
+            ),
+            "let row = Row::new();\n    assert_eq!(price(row.cost()), row.cost() * 3);".to_string(),
+        ),
+    ] {
+        let lib = format!("pub mod more;\n{before}{PRICE}");
+        assert!(
+            exposed_beside(&more, &lib, PRICE_CHANGE, &test)?,
+            "{more}{lib}{test}"
+        );
+    }
+    // Where the other type is not the one of the test, the run goes on.
+    let lib = format!("pub mod more;\n{}{PRICE}", row(0));
+    assert!(!exposed_beside(&row(2), &lib, PRICE_CHANGE, through_a_row)?);
+    // `Small` holds 8 bits: `102 * 3` leaves the type.
+    let lib = "pub mod more;
+use more::Small;
+pub fn cut(n: i32) -> i32 {
+    let part: Small = if n < 50 { 102 } else { 1 };
+    i32::from(part / 5 * 3) * n
+}
+";
+    assert!(exposed_beside(
+        "pub type Small = u8;\n",
+        lib,
+        ("part * 3 / 5", "part / 5 * 3"),
+        "assert_eq!(cut(0), 0);"
+    )?);
+    Ok(())
+}
+
 // #21754: a second test that calls the function and checks nothing.
 #[test]
 fn a_test_that_checks_nothing_gives_no_credit() -> Result<(), String> {
@@ -1648,5 +1759,65 @@ fn an_operator_of_a_reference_gives_no_answer() -> Result<(), String> {
     let lib = "#[derive(Clone, Copy)]\npub struct M(pub i32);\nimpl std::ops::Add for M {\n    type Output = i32;\n    fn add(self, _o: M) -> i32 {\n        0\n    }\n}\nimpl std::ops::Add for &M {\n    type Output = i32;\n    fn add(self, o: &M) -> i32 {\n        self.0 + o.0\n    }\n}\npub fn sum(a: M, b: M) -> i32 {\n    (&a + &b) * 3\n}\n";
     let change = ("(&a + &b) * 2", "(&a + &b) * 3");
     assert!(exposed(lib, change, "assert_eq!(sum(M(1), M(2)), 9);")?);
+    Ok(())
+}
+
+/// Each test reaches an input where the versions differ through a value that
+/// is written, taken from or copied in a way of its own.
+#[test]
+fn a_write_or_a_copy_that_is_not_followed_keeps_its_reading() -> Result<(), String> {
+    let counter = |body: &str| {
+        format!(
+            "pub struct Row {{ pub total: i32 }}\nimpl Row {{\n    pub fn add(&mut self, by: i32) {{\n        {body}\n    }}\n}}\n"
+        )
+    };
+    let added = "let mut row = Row { total: 0 };
+    row.add(2);
+    assert_eq!(price(row.total), row.total * 3);";
+    let own_clone = "pub struct Row { pub total: i32 }
+impl Clone for Row {
+    fn clone(&self) -> Row { Row { total: self.total + 2 } }
+}
+";
+    let copied = |list: &str| {
+        format!(
+            "let row = Row {{ total: 0 }};\n    let rows = {list};\n    assert_eq!(price(rows[0].total), rows[0].total * 3);"
+        )
+    };
+    let started = |call: &str| {
+        format!(
+            "let v = [1, 2];\n    let mut parts = v.iter();\n    parts.{call};\n    let n = parts.count() as i32;\n    assert_eq!(price(n), if n == 2 {{ 6 }} else {{ n * 3 }});"
+        )
+    };
+    for (before, test) in [
+        (
+            counter("let mut row = self; row.total += by;"),
+            added.to_string(),
+        ),
+        (
+            counter(
+                "let mut n = by; if n > 9 { n = 9; } match self { Row { total: n } => { *n += by; } }",
+            ),
+            added.to_string(),
+        ),
+        (own_clone.to_string(), copied("[row].to_vec()")),
+        (own_clone.to_string(), copied("[[row]].concat()")),
+        (String::new(), started("any(|part| *part == 1)")),
+        (String::new(), started("position(|part| *part == 1)")),
+    ] {
+        let lib = format!("{before}{PRICE}");
+        assert!(exposed(&lib, PRICE_CHANGE, &test)?, "{lib}{test}");
+    }
+    // The literal is just above the middle between two `f32`, so not 1.0.
+    let lib = "pub fn cap(n: i32) -> f32 {
+    let big: f32 = 1.00000005960464477539062500001;
+    big.floor() * n.min(9) as f32
+}
+";
+    let change = ("big * n as f32", "big.floor() * n.min(9) as f32");
+    assert!(exposed(lib, change, "assert_eq!(cap(1), 1.0);")?);
+    // The same method without the second name is followed.
+    let lib = format!("{}{PRICE}", counter("self.total += by * 0;"));
+    assert!(!exposed(&lib, PRICE_CHANGE, added)?);
     Ok(())
 }

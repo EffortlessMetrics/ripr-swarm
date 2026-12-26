@@ -241,7 +241,7 @@ impl Program {
             &mut library,
             MAX_DEPTH,
         )?;
-        let mut texts = vec![text, context.source()];
+        let mut texts = vec![text, context.source(), context.names().aliased()];
         texts.extend(also);
         Some(Self {
             functions: library.functions.into_iter().collect::<Option<_>>()?,
@@ -462,19 +462,27 @@ fn only_lifetimes(parameters: Option<ast::GenericParamList>) -> bool {
     parameters.all(|parameter| matches!(parameter, ast::GenericParam::LifetimeParam(_)))
 }
 
-/// The names that `node` binds with `mut`, and every name it binds.
+/// The names that `node` binds with `mut`, and every name it binds. A name that
+/// a `match` or the like binds without it as well is none of the first: there
+/// it may stand for a part of what it is taken from, and a write goes there.
 pub(super) fn bound_names(node: &SyntaxNode) -> (Vec<String>, Vec<String>) {
     let mut mutable = Vec::new();
+    let mut parts = Vec::new();
     let mut all = Vec::new();
     for bound in node.descendants().filter_map(ast::IdentPat::cast) {
         if let Some(name) = bound.name() {
             let name = name.text().to_string();
             if bound.mut_token().is_some() {
                 mutable.push(name.clone());
+            } else if !bound.syntax().parent().is_some_and(|holder| {
+                ast::LetStmt::can_cast(holder.kind()) || ast::Param::can_cast(holder.kind())
+            }) {
+                parts.push(name.clone());
             }
             all.push(name);
         }
     }
+    mutable.retain(|name| !parts.contains(name));
     (mutable, all)
 }
 
@@ -831,7 +839,12 @@ impl Reader<'_, '_> {
         }
         Some(match expression {
             ast::Expr::Literal(literal) => Expression::Constant(constant(literal)?),
-            ast::Expr::PathExpr(path) => self.path(&path.path()?, depth)?,
+            ast::Expr::PathExpr(path) => {
+                if self.keeps_what_is_lent(path) {
+                    return None;
+                }
+                self.path(&path.path()?, depth)?
+            }
             ast::Expr::ParenExpr(inner) => self.expression(&inner.expr()?, depth)?,
             // A shared reference reads as what it points to.
             ast::Expr::RefExpr(inner) => {
@@ -974,6 +987,42 @@ impl Reader<'_, '_> {
             )),
             other => self.boxed(Some(other.clone()), depth)?,
         })
+    }
+
+    /// Whether `path` is a `&mut` parameter that something else holds from
+    /// here on, as in `let mut row = self`. A write to that is one to what the
+    /// parameter points to.
+    fn keeps_what_is_lent(&self, path: &ast::PathExpr) -> bool {
+        let name = path.path().map(|path| path.syntax().text().to_string());
+        if !name.is_some_and(|name| self.lent.contains(&name)) {
+            return false;
+        }
+        let mut holders = path.syntax().ancestors().skip(1);
+        let holder = holders.find(|node| !ast::ParenExpr::can_cast(node.kind()));
+        // The operand of a macro is parsed alone.
+        let Some(holder) = holder else {
+            return false;
+        };
+        !match holder.kind() {
+            SyntaxKind::BIN_EXPR => ast::BinExpr::cast(holder)
+                .and_then(|binary| binary.op_kind())
+                .is_some_and(|op| !matches!(op, BinaryOp::Assignment { .. })),
+            // What the function returns is no `&mut`.
+            SyntaxKind::STMT_LIST => {
+                let body = holder.parent().and_then(|block| block.parent());
+                body.is_some_and(|body| ast::Fn::can_cast(body.kind()))
+            }
+            kind => matches!(
+                kind,
+                SyntaxKind::FIELD_EXPR
+                    | SyntaxKind::INDEX_EXPR
+                    | SyntaxKind::METHOD_CALL_EXPR
+                    | SyntaxKind::PREFIX_EXPR
+                    | SyntaxKind::MATCH_EXPR
+                    | SyntaxKind::LET_EXPR
+                    | SyntaxKind::RETURN_EXPR
+            ),
+        }
     }
 
     fn path(&mut self, path: &ast::Path, depth: usize) -> Option<Expression> {
@@ -1126,7 +1175,12 @@ impl Reader<'_, '_> {
                     field.expr()?
                 }
                 ast::Expr::IndexExpr(index) => {
-                    steps.push(Step::Index(self.boxed(index.index(), depth)?));
+                    let at = self.boxed(index.index(), depth)?;
+                    // The place is looked up more than once.
+                    if !is_calm(&at) {
+                        return None;
+                    }
+                    steps.push(Step::Index(at));
                     index.base()?
                 }
                 ast::Expr::PathExpr(path) => {
@@ -1257,7 +1311,13 @@ impl Reader<'_, '_> {
         {
             return Some(Expression::Apply(closure, arguments));
         }
+        let lends = arguments
+            .iter()
+            .any(|held| matches!(held, Expression::Lent(_)));
         if let Some(variant) = self.variant(&path) {
+            if lends {
+                return None;
+            }
             return self.by_position(&variant, arguments);
         }
         if let Some(qualifier) = &qualifier {
@@ -1353,6 +1413,10 @@ impl Reader<'_, '_> {
             }
         }
         if qualifier.is_none() {
+            // `Some(out)` would hold a `&mut`.
+            if lends && !starts_lower(&name) {
+                return None;
+            }
             if let Some(variant) = prelude_variant(&name) {
                 let payload = arguments.pop()?;
                 return arguments
@@ -1367,7 +1431,10 @@ impl Reader<'_, '_> {
             Some(place) => place,
             None if name == "default" && arguments.is_empty() => {
                 let ty = holder(qualifier.as_deref()?, self.self_type)?;
-                if self.context.associated(ty, &name).is_some() {
+                let declared = self.context.members(&name);
+                if declared.iter().any(|member| member.ty == ty)
+                    || self.context.names().is_elsewhere(ty, &name)
+                {
                     return None;
                 }
                 let ty = type_of_the_file(ty, self.context);
@@ -1455,6 +1522,9 @@ impl Reader<'_, '_> {
             Some(ty) => holder == Some(ty),
             None => holder.is_none_or(starts_lower),
         };
+        if holder.is_some_and(|ty| self.context.names().is_foreign(ty)) {
+            return None;
+        }
         if name == self.context.owner() && of_the_owner {
             return Some(0);
         }
@@ -1522,7 +1592,7 @@ impl Reader<'_, '_> {
                 receiver = Box::new(Expression::Typed(Type::Int(ty), receiver));
             }
             match name.as_str() {
-                _ if !self.context.members(&name).is_empty() => return None,
+                _ if !self.context.leaves_to_the_library(&name) => return None,
                 "from" if qualifier.as_deref() == Some("String") => {
                     Expression::Typed(Type::Text, receiver)
                 }
@@ -1558,7 +1628,7 @@ impl Reader<'_, '_> {
         // One of a type or trait of the file is read below.
         // Of an `Option`; an iterator is told how many to take.
         let emptied = name == "take" && call.arg_list()?.args().next().is_none();
-        if (emptied || lists::changes(&name)) && self.context.members(&name).is_empty() {
+        if (emptied || lists::changes(&name)) && self.context.leaves_to_the_library(&name) {
             match self.place(call.receiver()?, depth) {
                 Some(place) => {
                     let arguments = self.arguments(&name, call, depth)?;
@@ -1581,12 +1651,12 @@ impl Reader<'_, '_> {
         };
         if let Some(op) = total
             && arguments.is_empty()
-            && self.context.members(&name).is_empty()
+            && self.context.leaves_to_the_library(&name)
         {
             let ty = spelled.unwrap_or(Type::Other);
             return Some(Expression::Total(op, ty, Box::new(receiver)));
         }
-        let of_the_library = arguments.is_empty() && self.context.members(&name).is_empty();
+        let of_the_library = arguments.is_empty() && self.context.leaves_to_the_library(&name);
         if name == "parse" && of_the_library {
             let ty = match spelled {
                 Some(ty) => ty,
@@ -1679,7 +1749,15 @@ impl Reader<'_, '_> {
     /// The places of the functions called `name`, by the type of the file that
     /// has them. An empty type stands for all others.
     fn places(&mut self, name: &str, depth: usize) -> Vec<(String, Option<usize>)> {
-        let mut places = Vec::new();
+        // The first entry of a type is the one that counts.
+        let names = self.context.names();
+        let mut places: Vec<_> = names
+            .holders(name)
+            .map(|ty| (ty.to_string(), None))
+            .collect();
+        if names.is_hidden(name) {
+            places.push((String::new(), None));
+        }
         for member in self.context.members(name) {
             let owners = name == self.context.owner()
                 && self.context.self_type() == Some(member.ty.as_str());
@@ -1964,6 +2042,25 @@ impl Reader<'_, '_> {
     }
 }
 
+/// Whether evaluating an index twice does what evaluating it once does.
+fn is_calm(index: &Expression) -> bool {
+    match index {
+        Expression::Constant(_) | Expression::Local(_) => true,
+        Expression::Typed(_, inner)
+        | Expression::Cast(_, inner)
+        | Expression::Convert(_, inner)
+        | Expression::Negate(inner)
+        | Expression::Part(inner, Step::Field(_)) => is_calm(inner),
+        Expression::Part(whole, Step::Index(at)) => is_calm(whole) && is_calm(at),
+        Expression::Arithmetic(_, left, right) => is_calm(left) && is_calm(right),
+        // One of the standard library, which changes nothing.
+        Expression::Method(_, receiver, arguments, places, _) => {
+            places.is_empty() && is_calm(receiver) && arguments.iter().all(is_calm)
+        }
+        _ => false,
+    }
+}
+
 /// An attribute may remove what it stands on (`#[cfg(..)]`).
 fn has_attribute(node: &ra_ap_syntax::SyntaxNode) -> bool {
     node.children()
@@ -2016,7 +2113,7 @@ pub(super) fn constant(literal: &ast::Literal) -> Option<Data> {
                 Some(suffix) => Some(FloatType::named(suffix)?),
                 None => None,
             };
-            Some(decimals::literal(decimals::spelled(&number)?, ty))
+            decimals::held(decimals::spelled(&number)?, None, ty)
         }
         ast::LiteralKind::IntNumber(number) => {
             // `2f64`.

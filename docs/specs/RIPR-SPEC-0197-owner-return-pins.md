@@ -6156,9 +6156,22 @@ inputs, arrays and enums included. Two decimal results that differ by rounding a
 there. A file that gives a name such as `f64`, `Option` or `Vec` a meaning of
 its own is not read.
 
-No comparison of the versions is made when an item that is no function uses the
-owner or renames it (a `static` table, a `const` value, an attribute, `use f as
-g`): a test may reach the owner through it without a name the search follows.
+The run takes a name for what it means in the owner's file or in the standard
+library, and gives no answer where another file may give it another meaning: a
+type of the same name that an import, a path or a test may mean, a trait of the
+workspace whose method a library type has, a second `impl` of the type, the
+project's own `Duration`, `cmp` or `Box`, or a type that has its own `Drop`. An
+alias from another file bounds the values like the type it stands for. Nor does
+it follow a second name for a `&mut` value, `any`, `all`, `find` or `position`
+on an iterator that a local holds, a list copied by a hand-written `Clone`, an
+index that does more than read, the decimal sum of an empty list, or a literal
+halfway between two `f32` values. A type alias from outside the workspace is
+not seen.
+
+This run and the statement run above give no answer when an item outside the
+functions uses the owner or renames it (a `static` table, a `const` value, an
+attribute, `use f as g`), or a file of the package names a module file or an
+`include!` that is not indexed: a test may reach the owner there unseen.
 
 What a function leaves in `&mut self` or a `&mut` argument goes back to the
 test and is compared with the returned value (#21653), so a changed call that
@@ -6172,7 +6185,7 @@ type's method of the owner's name counts as no caller of the owner.
 
 Each changed line is compared with the rest of the change in place. When one
 diff edits two lines of a function and a test notices only one of them, the
-other reads weak.
+other reads weak. Both do when only undoing both together fails the test.
 
 #### Tuple fields on a tuple-struct literal receiver (#19009)
 

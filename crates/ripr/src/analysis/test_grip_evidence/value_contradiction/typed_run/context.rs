@@ -1,6 +1,7 @@
 //! What the owner's file says of the names an owner uses.
 
 use super::imports::{declared_name, means_another, modules_around};
+use super::names::Names;
 use super::reader::constant;
 use super::values::{Data, IntType, Shape};
 use crate::analysis::facts::{FunctionImplContext, FunctionSummary};
@@ -65,6 +66,7 @@ pub(super) struct Context<'s> {
     module: Option<TextRange>,
     modules: Vec<String>,
     changed_lines: &'s [usize],
+    names: Names,
 }
 
 impl<'s> Context<'s> {
@@ -79,6 +81,7 @@ impl<'s> Context<'s> {
             module: None,
             modules: Vec::new(),
             changed_lines: &[],
+            names: Names::default(),
         }
     }
 
@@ -125,12 +128,28 @@ impl<'s> Context<'s> {
             self_type,
             converts,
             changed_lines,
+            names: Names::default(),
         })?;
         // Which of two `impl From` a call means is up to its argument.
         let mut members = context.members(&owner.name).into_iter();
         let alone =
             || members.any(|member| Some(&member.ty) == context.self_type.as_ref() && member.alone);
         (!converts || { alone }()).then_some(context)
+    }
+
+    /// The same file, with what the other files say of the names in it.
+    pub(super) fn beside(self, names: Names) -> Self {
+        Self { names, ..self }
+    }
+
+    pub(super) fn names(&self) -> &Names {
+        &self.names
+    }
+
+    /// Whether `name`, called on a value of the standard library, is that
+    /// library's method: no type or trait that is read has one of the name.
+    pub(super) fn leaves_to_the_library(&self, name: &str) -> bool {
+        self.members(name).is_empty() && !self.names.is_hidden(name)
     }
 
     /// Whether the owner is the `from` of a `From`, which `into` calls without
@@ -230,6 +249,7 @@ impl<'s> Context<'s> {
         self.members(name)
             .into_iter()
             .filter(|member| member.ty == ty && self.has_type(ty))
+            .filter(|_| !self.names.is_elsewhere(ty, name))
             .find_map(|member| {
                 let of_no_trait = member
                     .block
@@ -313,7 +333,8 @@ impl<'s> Context<'s> {
 
     pub(super) fn record(&self, name: &str) -> Option<Record> {
         let item = self.only::<ast::Struct>(name)?;
-        if self.touched(item.syntax()) || self.has_own_drop(name) {
+        self.settled(item.syntax(), true)?;
+        if self.names.is_foreign(name) {
             return None;
         }
         let derived = derives(&item)?;
@@ -328,7 +349,8 @@ impl<'s> Context<'s> {
     /// `Kind::Variant`. The one that `Default` gives derives it.
     pub(super) fn variants(&self, name: &str) -> Option<Vec<Record>> {
         let item = self.only::<ast::Enum>(name)?;
-        if self.touched(item.syntax()) || self.has_own_drop(name) {
+        self.settled(item.syntax(), true)?;
+        if self.names.is_foreign(name) {
             return None;
         }
         let derived = derives(&item)?;
@@ -407,18 +429,6 @@ impl<'s> Context<'s> {
             || function
                 .descendants()
                 .any(|node| ast::ArrayExpr::can_cast(node.kind()))
-    }
-
-    /// Whether the file says what happens when a value of the type `name` goes.
-    fn has_own_drop(&self, name: &str) -> bool {
-        let file = self.file.as_ref().map(|file| file.syntax().descendants());
-        let mut blocks = file.into_iter().flatten().filter_map(ast::Impl::cast);
-        blocks.any(|block| {
-            let held = block.trait_().map(|held| held.syntax().text().to_string());
-            let ty = block.self_ty().map(|ty| ty.syntax().text().to_string());
-            held.is_some_and(|held| held.rsplit("::").next() == Some("Drop"))
-                && ty.is_some_and(|ty| without_lifetimes(&ty) == name)
-        })
     }
 
     /// Whether the file's struct or enum of this name is read.
@@ -639,7 +649,7 @@ fn plain(function: &ast::Fn) -> bool {
 }
 
 /// The names a run gives the meaning they have in every file.
-const KNOWN_NAMES: [&str; 17] = [
+pub(super) const KNOWN_TYPES: [&str; 17] = [
     "Arc", "Box", "Cow", "Duration", "Rc", "bool", "char", "f32", "f64", "Err", "None", "Ok",
     "Option", "Ordering", "Some", "String", "Vec",
 ];
@@ -647,7 +657,7 @@ const KNOWN_NAMES: [&str; 17] = [
 /// Whether the file gives one of the known names, or an integer type's, a
 /// meaning of its own.
 pub(super) fn redefines_a_known_name(file: &SourceFile) -> bool {
-    let known = |name: &str| KNOWN_NAMES.contains(&name) || IntType::named(name).is_some();
+    let known = |name: &str| KNOWN_TYPES.contains(&name) || IntType::named(name).is_some();
     file.syntax().descendants().any(|node| {
         if let Some(tree) = ast::UseTree::cast(node.clone()) {
             let renamed = tree.rename().and_then(|rename| rename.name());
@@ -656,9 +666,16 @@ pub(super) fn redefines_a_known_name(file: &SourceFile) -> bool {
             let own = first.is_some_and(|first| ["std", "core", "alloc"].contains(&first));
             let last = path.as_deref().and_then(|path| path.rsplit("::").next());
             return match renamed {
-                Some(name) => known(name.text()),
-                None => !own && tree.use_tree_list().is_none() && last.is_some_and(known),
+                Some(name) => known(name.text()) || name.text() == "cmp",
+                None => {
+                    !own && tree.use_tree_list().is_none()
+                        && last.is_some_and(|last| known(last) || last == "cmp")
+                }
             };
+        }
+        // `cmp::max` would be another one.
+        if let Some(module) = ast::Module::cast(node.clone()) {
+            return named(&module, "cmp");
         }
         let name = match node.kind() {
             SyntaxKind::STRUCT => ast::Struct::cast(node).and_then(|item| item.name()),
