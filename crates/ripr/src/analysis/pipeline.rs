@@ -1760,7 +1760,7 @@ fn run_pipeline_for_diff_text_with_language_config(
         limitations.push(AnalysisLimitation::new(
             AnalysisLimitationKind::LanguageScopeUnsupported,
             AnalysisStage::LanguageAdapter,
-            AnalysisRecovery::new(AnalysisRecoveryKind::InspectFailure,
+            AnalysisRecovery::new(AnalysisRecoveryKind::VerifySeparately,
                 "Review the changed Go module or workspace inputs and the packages they select.")?,
         ).with_affected_items(go_project_inputs.len() as u64)?
           .with_detail("Go project graph inputs changed. The affected package scope has not been recomputed.")?);

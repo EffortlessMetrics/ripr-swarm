@@ -8085,8 +8085,11 @@ fn go_project_input_movement_is_partial_including_removed_names_but_not_a_lookal
         assert_eq!(outcome.kind.is_complete(), inputs == 0, "{diff} {outcome:?}");
         let rows = go_project_limitations(&outcome);
         assert_eq!(rows.len(), usize::from(inputs > 0), "{diff} {outcome:?}");
+        // Nothing failed, so the recovery names another check (#17623).
         assert!(
-            rows.iter().all(|row| row.affected_items == Some(inputs)),
+            rows.iter().all(|row| row.affected_items == Some(inputs)
+                && row.recovery.kind
+                    == crate::analysis_outcome::AnalysisRecoveryKind::VerifySeparately),
             "{diff} {outcome:?}"
         );
     }
