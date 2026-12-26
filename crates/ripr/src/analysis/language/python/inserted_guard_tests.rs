@@ -137,9 +137,9 @@ fn an_arm_that_changes_the_owner_by_being_there_is_not_read() -> Result<(), Stri
     // An arm that was there before does.
     assert_eq!(body(twice, 2, &[2, 3], &[])?, Some(3));
     // The same holds in a method, and when the arm is all its block holds.
-    let method = "class C:\n    def f(self, val):\n        y = 1\n        if not val:\n            y = 2\n        return y\n";
+    let method = "class Box:\n    def f(self, val):\n        y = 1\n        if not val:\n            y = 2\n        return y\n";
     assert_eq!(body(method, 4, &[4, 5], &[])?, Some(5));
-    let sole = "def f(val):\n    y = 1\n    for x in val:\n        if not x:\n            y = 2\n    return y\n";
+    let sole = "def f(val):\n    y = 1\n    for item in val:\n        if not item:\n            y = 2\n    return y\n";
     assert_eq!(body(sole, 4, &[4, 5], &[])?, Some(5));
     Ok(())
 }
