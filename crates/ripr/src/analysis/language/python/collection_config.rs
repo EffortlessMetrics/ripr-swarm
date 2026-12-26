@@ -547,6 +547,14 @@ enum Source {
 
 fn read_source(root: &Path, relative: &Path) -> Source {
     let full = root.join(relative);
+    if let Some(committed) = crate::analysis::committed_source::committed_bytes_at(&full) {
+        return match committed {
+            Ok(bytes) if bytes.len() as u64 > MAX_CONFIG_BYTES => Source::Unreadable,
+            Ok(bytes) => String::from_utf8(bytes).map_or(Source::Unreadable, Source::Text),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Source::Missing,
+            Err(_) => Source::Unreadable,
+        };
+    }
     match std::fs::metadata(&full) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Source::Missing,
         Err(_) => Source::Unreadable,
@@ -952,9 +960,9 @@ fn select_directory_inifile(root: &Path, dir: &Path) -> ConfigCandidate {
 /// library identity unresolved.
 pub(super) fn library_import_roots(root: &Path, test_dir: &Path) -> Option<Vec<PathBuf>> {
     let mut roots = vec![root.to_owned(), root.join("src")];
-    let module_dir = test_dir
-        .ancestors()
-        .find(|dir| !root.join(dir).join("__init__.py").is_file());
+    let module_dir = test_dir.ancestors().find(|dir| {
+        !crate::analysis::committed_source::is_file_at(&root.join(dir).join("__init__.py"))
+    });
     if let Some(dir) = module_dir {
         roots.push(root.join(dir));
     }

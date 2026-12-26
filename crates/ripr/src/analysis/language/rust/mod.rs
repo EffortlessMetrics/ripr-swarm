@@ -714,7 +714,11 @@ fn non_root_module_name(
     if matches!(parent_name, Some("tests" | "benches" | "examples"))
         && *manifests
             .entry(grandparent.to_path_buf())
-            .or_insert_with(|| root.join(grandparent).join("Cargo.toml").is_file())
+            .or_insert_with(|| {
+                crate::analysis::committed_source::is_file_at(
+                    &root.join(grandparent).join("Cargo.toml"),
+                )
+            })
     {
         return None;
     }
@@ -732,9 +736,9 @@ fn owning_manifest_dir(
     manifests: &mut BTreeMap<PathBuf, bool>,
 ) -> Option<PathBuf> {
     path.ancestors().skip(1).find_map(|dir| {
-        let has_manifest = *manifests
-            .entry(dir.to_path_buf())
-            .or_insert_with(|| root.join(dir).join("Cargo.toml").is_file());
+        let has_manifest = *manifests.entry(dir.to_path_buf()).or_insert_with(|| {
+            crate::analysis::committed_source::is_file_at(&root.join(dir).join("Cargo.toml"))
+        });
         has_manifest.then(|| dir.to_path_buf())
     })
 }

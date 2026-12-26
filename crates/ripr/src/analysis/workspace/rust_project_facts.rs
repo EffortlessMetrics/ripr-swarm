@@ -157,10 +157,10 @@ fn discover_rust_sources(
 
 fn excluded_workspace_prefixes(workspace_root: &Path) -> Result<BTreeSet<String>, String> {
     let manifest = workspace_root.join("Cargo.toml");
-    if !manifest.is_file() {
+    if !crate::analysis::committed_source::is_file_at(&manifest) {
         return Ok(BTreeSet::new());
     }
-    let text = crate::bounded_input::read_metadata_toml(&manifest)
+    let text = crate::analysis::committed_source::read_metadata_toml_at(&manifest)
         .map_err(|error| format!("read workspace manifest: {error}"))?;
     let value: toml::Value =
         toml::from_str(&text).map_err(|error| format!("parse workspace manifest: {error}"))?;
@@ -252,7 +252,7 @@ fn normalize_package_dir(workspace_root: &Path, package_dir: &Path) -> String {
 fn owning_package_dir(workspace_root: &Path, file: &Path) -> Option<PathBuf> {
     let mut directory = file.parent()?.to_path_buf();
     loop {
-        if directory.join("Cargo.toml").is_file() {
+        if crate::analysis::committed_source::is_file_at(&directory.join("Cargo.toml")) {
             return Some(directory);
         }
         if directory == workspace_root || !directory.pop() {
@@ -264,10 +264,10 @@ fn owning_package_dir(workspace_root: &Path, file: &Path) -> Option<PathBuf> {
 
 fn repository_layout_identity(workspace_root: &Path) -> Result<String, String> {
     let manifest = workspace_root.join("Cargo.toml");
-    if !manifest.is_file() {
+    if !crate::analysis::committed_source::is_file_at(&manifest) {
         return Ok("layout:non-cargo".to_string());
     }
-    let text = crate::bounded_input::read_metadata_toml(&manifest)
+    let text = crate::analysis::committed_source::read_metadata_toml_at(&manifest)
         .map_err(|error| format!("read workspace manifest: {error}"))?;
     let value: toml::Value =
         toml::from_str(&text).map_err(|error| format!("parse workspace manifest: {error}"))?;

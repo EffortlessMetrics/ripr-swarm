@@ -35,7 +35,7 @@ pub(crate) fn owner_gated_by_parent_mod_declarations(
             let path = package_root.join(&candidate);
             // Read as the index does (#14230): a BOM-prefixed declaring file
             // otherwise fails the clean parse and its `#[cfg]` gate is missed.
-            let Ok(bytes) = std::fs::read(&path) else {
+            let Ok(bytes) = crate::analysis::committed_source::read_bytes_at(&path) else {
                 continue;
             };
             let source = rust_source_text(&bytes);

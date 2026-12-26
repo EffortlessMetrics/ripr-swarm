@@ -228,6 +228,10 @@ fn member_sources(member_dir: &Path, file_cap: usize) -> Option<Vec<PathBuf>> {
                 if !kind.is_file() {
                     return None;
                 }
+                // A file the analysed commit does not hold.
+                if !crate::analysis::committed_source::is_file_at(&path) {
+                    continue;
+                }
                 files.push(path);
                 if files.len() > file_cap {
                     return None;
@@ -258,6 +262,9 @@ fn read_bounded(path: &Path, bytes_read: &mut usize) -> Option<String> {
 /// refused before open.
 fn read_regular(path: &Path, limit: usize) -> Option<Vec<u8>> {
     use std::io::Read;
+    if let Some(bytes) = crate::analysis::committed_source::committed_bytes_at(path) {
+        return bytes.ok().filter(|bytes| bytes.len() <= limit);
+    }
     if !std::fs::symlink_metadata(path).ok()?.file_type().is_file() {
         return None;
     }

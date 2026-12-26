@@ -1221,9 +1221,11 @@ impl MemberCrates {
             if manifest.get("lib").is_some_and(|lib| {
                 lib.get("proc-macro").is_some() || lib.get("proc_macro").is_some()
             }) || chain.iter().any(|directory| {
-                ["config.toml", "config"]
-                    .iter()
-                    .any(|name| directory.join(".cargo").join(name).exists())
+                ["config.toml", "config"].iter().any(|name| {
+                    crate::analysis::committed_source::exists_at(
+                        &directory.join(".cargo").join(name),
+                    )
+                })
             }) {
                 return false;
             }
@@ -1376,6 +1378,8 @@ fn rust_files_indexed(directory: &Path, indexed: &std::collections::BTreeSet<Pat
                 }
             } else if path.extension().is_some_and(|extension| extension == "rs")
                 && !indexed.contains(&path)
+                // A file the analysed commit does not hold compiles nothing in it.
+                && crate::analysis::committed_source::exists_at(&path)
             {
                 return false;
             }
@@ -2657,7 +2661,10 @@ fn snapshot_root(root: &Path) -> Option<PathBuf> {
 
 fn read_manifest(root: &Path, directory: &Path, snapshot: bool) -> std::io::Result<Option<String>> {
     if !snapshot {
-        return crate::bounded_input::read_metadata_toml(directory.join("Cargo.toml")).map(Some);
+        return crate::analysis::committed_source::read_metadata_toml_at(
+            directory.join("Cargo.toml"),
+        )
+        .map(Some);
     }
     let Some(read_root) = snapshot_root(root) else {
         return Err(std::io::Error::other("workspace root unavailable"));

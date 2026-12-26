@@ -1,0 +1,11 @@
+[[behavior]]
+id = "RIPR-SPEC-0112"
+name = "committed checks read configuration at HEAD"
+spec = "docs/specs/RIPR-SPEC-0112-disclose-unanalyzed-working-tree.md"
+tests = [
+  "crates/ripr/tests/committed_config_reads.rs::uncommitted_python_test_configuration_stays_out_of_a_committed_check",
+  "crates/ripr/tests/committed_config_reads.rs::uncommitted_cargo_configuration_stays_out_of_a_committed_check",
+  "crates/ripr/src/analysis/committed_source/tests.rs::a_joined_configuration_path_reads_the_analysed_commit",
+]
+code = ["crates/ripr/src/analysis/committed_source.rs"]
+metrics = ["unit_test_pass_rate"]

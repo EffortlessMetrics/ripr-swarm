@@ -151,6 +151,22 @@ the run fails closed with the failing git step named rather than mixing
 committed diff lines with working-tree bytes. Tracked files deleted from the
 working tree are named on stderr, since discovery cannot find them.
 
+The files that configure a reading are read the same way (#21936): Cargo's
+`Cargo.toml`, `.cargo/config.toml` and toolchain files, and pytest's
+`pytest.ini`, `pytest.toml`, `pyproject.toml`, `tox.ini` and `setup.cfg` (with
+their dotted forms) and `conftest.py`. An edited one is read as committed and
+one that `HEAD` does not hold is absent. They are not source files, so they do
+not trigger the note.
+
+Limits:
+
+- `cargo metadata` reads the working tree. While a `Cargo.toml` differs from
+  `HEAD`, the readings that use its target list stand down rather than mix the
+  two, which can withhold credit and never adds it.
+- `ripr.toml` configures the run itself and is read from the working tree.
+- Verify commands describe how to run a test in the working tree, so they
+  follow the working tree's project layout.
+
 ### Human output
 
 When `unanalyzed_working_tree` is true, the following note is appended:

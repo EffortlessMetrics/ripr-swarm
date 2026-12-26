@@ -6082,7 +6082,10 @@ fn own_scope_manifests_defeat_names(
         return true;
     };
     let read = |directory: &str| {
-        crate::bounded_input::read_metadata_toml(workspace.join(directory).join("Cargo.toml")).ok()
+        crate::analysis::committed_source::read_metadata_toml_at(
+            workspace.join(directory).join("Cargo.toml"),
+        )
+        .ok()
     };
     let renames = |text: &str| {
         text.match_indices("package").any(|(at, _)| {

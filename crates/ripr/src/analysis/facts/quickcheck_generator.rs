@@ -182,9 +182,10 @@ pub(super) fn verified_impls(index: &RustIndex) -> GeneratorImpls {
     if !candidate {
         return verified;
     }
-    let Some(manifest) = crate::bounded_input::read_metadata_toml(root.join("Cargo.toml"))
-        .ok()
-        .and_then(|text| toml::from_str::<toml::Value>(&text).ok())
+    let Some(manifest) =
+        crate::analysis::committed_source::read_metadata_toml_at(root.join("Cargo.toml"))
+            .ok()
+            .and_then(|text| toml::from_str::<toml::Value>(&text).ok())
     else {
         return verified;
     };
@@ -668,9 +669,8 @@ fn plain_compiler_configuration(root: &std::path::Path) -> bool {
             directory.join(".cargo/config.toml"),
         ]);
     }
-    paths
-        .iter()
-        .all(|path| match std::fs::read_to_string(path) {
+    paths.iter().all(
+        |path| match crate::analysis::committed_source::read_text_at(path) {
             Ok(text) => toml::from_str::<toml::Value>(&text)
                 .ok()
                 .is_some_and(|config| {
@@ -698,5 +698,6 @@ fn plain_compiler_configuration(root: &std::path::Path) -> bool {
                         })
                 }),
             Err(error) => error.kind() == std::io::ErrorKind::NotFound,
-        })
+        },
+    )
 }

@@ -7,6 +7,7 @@
 use super::module_value::{self, ForeignWrites};
 use super::related_tests::owner_module_paths;
 use super::source_facts::parse_module_result;
+use crate::analysis::committed_source::committed_bytes_at;
 use crate::analysis::disk_spelling::symlink_metadata_exactly;
 use rustpython_parser::ast::{self, Expr, Mod, Stmt};
 use std::collections::{BTreeSet, HashMap};
@@ -56,6 +57,16 @@ pub(super) fn import_path_admission(
         }
         for name in CONFIG_NAMES {
             let path = directory.join(name);
+            // Presence at the analysed commit, when that differs from the disk.
+            match committed_bytes_at(&root.join(&path)) {
+                Some(Ok(_)) => {
+                    configs.push(path);
+                    continue;
+                }
+                Some(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Some(Err(_)) => return ImportPathAdmission::Refused,
+                None => {}
+            }
             match std::fs::symlink_metadata(root.join(&path)) {
                 Ok(metadata) if metadata.file_type().is_file() => configs.push(path),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -72,30 +83,32 @@ pub(super) fn import_path_admission(
     {
         return ImportPathAdmission::Refused;
     }
-    let path = root.join("pyproject.toml");
-    let Ok(metadata) = std::fs::metadata(&path) else {
-        return ImportPathAdmission::Refused;
-    };
-    if metadata.len() > MAX_CONFIG_BYTES {
-        return ImportPathAdmission::Refused;
+    match root_pyproject_text(root) {
+        Some(text) if canonical_src_setting(&text) => ImportPathAdmission::CanonicalSrc,
+        _ => ImportPathAdmission::Refused,
     }
-    let Ok(file) = std::fs::File::open(path) else {
-        return ImportPathAdmission::Refused;
-    };
+}
+
+/// The root `pyproject.toml` at the analysed snapshot, when it is UTF-8 and at
+/// most [`MAX_CONFIG_BYTES`] long.
+fn root_pyproject_text(root: &Path) -> Option<String> {
+    let path = root.join("pyproject.toml");
+    if let Some(committed) = committed_bytes_at(&path) {
+        let bytes = committed.ok()?;
+        return (bytes.len() as u64 <= MAX_CONFIG_BYTES)
+            .then(|| String::from_utf8(bytes).ok())
+            .flatten();
+    }
+    if std::fs::metadata(&path).ok()?.len() > MAX_CONFIG_BYTES {
+        return None;
+    }
     let mut text = String::new();
-    if file
+    std::fs::File::open(path)
+        .ok()?
         .take(MAX_CONFIG_BYTES + 1)
         .read_to_string(&mut text)
-        .is_err()
-        || text.len() as u64 > MAX_CONFIG_BYTES
-    {
-        return ImportPathAdmission::Refused;
-    }
-    if canonical_src_setting(&text) {
-        ImportPathAdmission::CanonicalSrc
-    } else {
-        ImportPathAdmission::Refused
-    }
+        .ok()?;
+    (text.len() as u64 <= MAX_CONFIG_BYTES).then_some(text)
 }
 
 fn canonical_src_setting(text: &str) -> bool {
