@@ -697,10 +697,14 @@ no lower rule joins. Otherwise, first match wins:
 | Reports the id only as `exposed`, once or more per entry | `resolved`, whatever builds are recorded |
 | Reports the id with a class it could not decide | not evaluated |
 | Reports nothing in the entry's file, which is not shown to be gone | not evaluated |
-| Reports an open gap with no baseline entry, or an unclassified finding in the entry's file | not evaluated, naming that finding |
+| Reports an open gap with no baseline entry (one printed without an id never has one), or an unclassified finding in the entry's file | not evaluated, naming that finding |
 | Reports nothing in the entry's file, and the file is gone | `resolved` |
 | Does not print the id, and both sides record the same build | `resolved` |
 | Does not print the id, and the builds differ or one is unrecorded | not evaluated, naming both builds |
+
+Limit: an unclassified finding in another file does not hold an entry back,
+because most repositories have some. A gap that moves to another file and at the
+same time takes a form ripr cannot classify therefore reads as `resolved`.
 
 The fourth row is there because a rename, a move or a reformat gives an open gap
 a new id. A gap id that has more open findings than entries counts as a gap with

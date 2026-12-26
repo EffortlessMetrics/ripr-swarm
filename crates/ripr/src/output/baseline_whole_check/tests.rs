@@ -209,6 +209,8 @@ fn an_id_the_check_no_longer_prints_resolves_only_within_one_build() -> Result<(
 fn a_missing_id_stays_while_an_unlisted_finding_may_be_the_same_gap() -> Result<(), String> {
     let deleted = entry("whole_repo_check", "gap:old", "src/no_such_file.rs", 1);
     let twin = || finding("weakly_exposed", "gap:listed", FILE, 8);
+    let mut without_id = finding("no_static_path", "", "src/lib.rs", 4);
+    without_id["canonical_gap_id"] = Value::Null;
     let cases = [
         // On the same line, in another file, and after the file was renamed.
         (
@@ -230,6 +232,8 @@ fn a_missing_id_stays_while_an_unlisted_finding_may_be_the_same_gap() -> Result<
         ),
         // The new id may be one the baseline already lists once.
         (gap("gap:old"), twin()),
+        // Moved into a macro in another file, where ripr prints no id.
+        (gap("gap:old"), without_id),
     ];
     for (old, successor) in cases {
         let current = check(

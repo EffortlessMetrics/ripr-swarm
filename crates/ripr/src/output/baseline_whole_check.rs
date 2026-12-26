@@ -33,7 +33,8 @@ pub(super) struct WholeCheckFacts {
     files_with_findings: BTreeSet<String>,
     /// Files of baseline entries that are neither in the run nor on disk.
     removed_files: BTreeSet<String>,
-    /// `file:line` of an open gap the baseline has no entry for. A rename, a
+    /// `file:line` of an open gap the baseline has no entry for, which includes
+    /// every gap ripr prints without an id. A rename, a
     /// move or a reformat changes a gap's id, so it may be a missing one.
     unrecorded_gap: Option<String>,
     /// The same per file for findings ripr could not classify. The baseline
@@ -68,28 +69,25 @@ pub(crate) fn prepare_current(
     if !is_check {
         return Ok(current_json);
     }
-    // `--from-check` records no finding without a gap id, so one is not new
-    // here either.
-    let decisions = check_findings_as_decisions(&check)
-        .map_err(|error| format!("cannot compare the baseline with this check: {error}"))?
-        .into_iter()
-        .filter(|decision| {
-            decision
-                .get("canonical_gap_id")
-                .is_some_and(Value::is_string)
-        })
-        .collect::<Vec<_>>();
+    let mut decisions = check_findings_as_decisions(&check)
+        .map_err(|error| format!("cannot compare the baseline with this check: {error}"))?;
+    // Findings of any other class are placeholders here.
+    decisions.retain(|decision| {
+        decision.get("source").and_then(Value::as_str) == Some(WHOLE_REPO_CHECK_SOURCE)
+    });
     let entries_per_id = baseline_gap_counts(baseline_json);
     let mut unclaimed = entries_per_id.clone();
     let mut open = BTreeSet::new();
     let mut unrecorded_gap = None;
     for decision in &decisions {
-        let Some(id) = decision.get("canonical_gap_id").and_then(Value::as_str) else {
-            continue;
-        };
-        open.insert(id);
-        match unclaimed.get_mut(id).filter(|count| **count > 0) {
+        let id = decision.get("canonical_gap_id").and_then(Value::as_str);
+        open.extend(id.map(str::to_string));
+        match id
+            .and_then(|id| unclaimed.get_mut(id))
+            .filter(|count| **count > 0)
+        {
             Some(count) => *count -= 1,
+            // An open gap without an id is one the baseline cannot list.
             None if unrecorded_gap.is_none() => {
                 unrecorded_gap = Some(place(
                     decision.pointer("/placement/path").and_then(Value::as_str),
@@ -99,6 +97,13 @@ pub(crate) fn prepare_current(
             None => {}
         }
     }
+    // `--from-check` records no finding without a gap id, so one is not new
+    // here either.
+    decisions.retain(|decision| {
+        decision
+            .get("canonical_gap_id")
+            .is_some_and(Value::is_string)
+    });
     let mut facts = WholeCheckFacts {
         unrecorded_gap,
         ..WholeCheckFacts::default()
@@ -122,7 +127,7 @@ pub(crate) fn prepare_current(
             }
             facts.files_with_findings.insert(path);
         }
-        let Some(id) = id.filter(|id| !open.contains(id.as_str())) else {
+        let Some(id) = id.filter(|id| !open.contains(id)) else {
             continue;
         };
         if class == Some("exposed") {
