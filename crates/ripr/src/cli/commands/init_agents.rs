@@ -48,7 +48,7 @@ Write the tests for your change first, then use this loop (2 `ripr check` runs i
            (new files need `git add -N PATH`); check its exit status before reading it, and change no inputs before DONE.
 5. DONE    Use that same report; require exit 0 and its last line `verify=complete|...` or
            `verify=complete_with_limits|...` (only analyzer limits remain; report its `limits=`).
-           `verify=refused` with gap rows (`gaps=` or `unconfirmed_gaps=` above 0): return to FIND; if inputs change, repeat VERIFY before DONE.
+           `verify=refused` with gap rows (`gaps=` or `unconfirmed_gaps=` above 0): return to WRITE with this report as your FIND; if inputs change, repeat VERIFY before DONE.
            `verify=refused` with no gap row, a missing `verify=` line, or a cut-off report means STOP; `done=` or an empty gap list alone is never enough.
            Report tests and static result; this does not establish runtime bug detection.
 
@@ -255,7 +255,7 @@ Write the tests for your change first, then use this loop (2 `ripr check` runs i
            run's exit status before reading it; do not change inputs before DONE.
 5. DONE    Use that same report; require exit 0 and its last line `verify=complete|...` or
            `verify=complete_with_limits|...` (only analyzer limits remain; report its `limits=`).
-           `verify=refused` with gap rows (`gaps=` or `unconfirmed_gaps=` above 0): return to FIND; if inputs change, repeat VERIFY before DONE.
+           `verify=refused` with gap rows (`gaps=` or `unconfirmed_gaps=` above 0): return to WRITE with this report as your FIND; if inputs change, repeat VERIFY before DONE.
            `verify=refused` with no gap row, a missing `verify=` line, or a cut-off report means STOP.
            `done=` or an empty gap list alone is never enough.
            Report tests and static result; this does not establish runtime bug detection.
