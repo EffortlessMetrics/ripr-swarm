@@ -10000,7 +10000,7 @@ type NestedAliasVerdict = Option<std::rc::Rc<TsAliasMap>>;
 type PassThroughFileEnvironmentKey = (
     Option<PathBuf>,
     PathBuf,
-    PathBuf,
+    String,
     Vec<(String, Option<usize>)>,
 );
 type PassThroughFileEnvironments = HashMap<
@@ -10099,15 +10099,15 @@ fn run_memoized<K: Clone + Eq + std::hash::Hash, V: Clone>(
 pub(super) fn memoized_pass_through_file_environment(
     workspace_root: Option<&Path>,
     file: &Path,
-    owner_file: &Path,
     factories: &[(String, Option<usize>)],
+    member_name: &str,
     compute: impl FnOnce() -> Option<super::pass_through_input::EnvironmentLayer>,
 ) -> Option<std::rc::Rc<super::pass_through_input::EnvironmentLayer>> {
     run_memoized(
         &(
             workspace_root.map(Path::to_path_buf),
             file.to_path_buf(),
-            owner_file.to_path_buf(),
+            member_name.to_string(),
             factories.to_vec(),
         ),
         |cache| &mut cache.pass_through_file_environments,

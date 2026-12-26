@@ -24,14 +24,16 @@
 //! identifier key: a decorator, a computed, string or numeric key, a static
 //! block, a constructor that returns a value, `this[...]`, `Object.assign(
 //! this`, a `Reflect`/`Object` write whose first argument is `this`, or any
-//! other bare `this` outside a direct member read/write or an established
-//! statement-level freezing intrinsic. Nested member projections and
-//! constructor/prototype/`__proto__` projections are not direct member
-//! accesses. Dynamic code (`eval`, `Function` or `with`) can mutate the
-//! instance or intrinsics outside visible syntax and is opaque; computed
-//! global or string-literal dynamic-constructor access is included. Storing
-//! `this` in any variable, property or container is opaque immediately; no
-//! carrier-alias shape is enumerated. A
+//! other bare `this` outside a direct static field write (`this.x = ...`,
+//! including transparent type/parenthesis wrappers) or the required `super`
+//! call. Member reads and method calls are effectful positions, and there is
+//! no trusted freezing or read-only intrinsic exception. Nested member
+//! projections and constructor/prototype/`__proto__` projections are not
+//! direct field writes. Dynamic code (`eval`, `Function` or `with`) can mutate
+//! the instance outside visible syntax and is opaque; computed global or
+//! string-literal dynamic-constructor access is included. Storing `this` in
+//! any variable, property or container is opaque immediately; no carrier-alias
+//! shape is enumerated. A
 //! second declaration or a reassignment of the class name, or any mention in
 //! the file of `defineProperty`, `defineProperties`, `setPrototypeOf`,
 //! `__proto__` or `<Class>.prototype`. A class expression,
@@ -121,38 +123,6 @@ pub(crate) fn rebound_class_names(
     names
 }
 
-/// Whether runtime imports in this file can rewrite intrinsics before class
-/// code runs. The module that supplies an `extends` base is the target-side
-/// import needed by the class itself; the test runner is the other narrow
-/// exception. Every side-effect or unrelated runtime import is opaque because
-/// its module evaluation order precedes the constructor's freezing call.
-fn imports_make_freezing_intrinsics_uncertain(
-    body: &oxc_allocator::Vec<'_, Statement<'_>>,
-    heritage_base_names: &HashSet<&str>,
-) -> bool {
-    body.iter().any(|statement| {
-        let Statement::ImportDeclaration(import) = statement else {
-            return false;
-        };
-        if import.import_kind.is_type() {
-            return false;
-        }
-        let Some(specifiers) = &import.specifiers else {
-            return true;
-        };
-        if specifiers.is_empty() {
-            return true;
-        }
-        let specifier = import.source.value.as_str();
-        if super::pass_through_input::test_runner_module(specifier) {
-            return false;
-        }
-        !specifiers
-            .iter()
-            .any(|specifier| heritage_base_names.contains(specifier.local().name.as_str()))
-    })
-}
-
 /// The heritage facts of one parsed module.
 pub(crate) fn class_heritage_facts(
     body: &oxc_allocator::Vec<'_, Statement<'_>>,
@@ -205,30 +175,10 @@ pub(crate) fn class_heritage_facts(
             *declared.entry(id.name.as_str()).or_default() += 1;
         }
     }
-    let heritage_base_names: HashSet<&str> = classes
-        .iter()
-        .filter_map(|(class, _, _)| {
-            class.super_class.as_ref().and_then(|base| {
-                if let Expression::Identifier(base) = unwrap_type_wrappers(base) {
-                    Some(base.name.as_str())
-                } else {
-                    None
-                }
-            })
-        })
-        .collect();
     let file_opaque = FILE_OPAQUE_WORDS.iter().any(|word| source.contains(word));
     // Whitespace-free text, so `SpecialCart .prototype` and `this .apply =`
     // read like their unspaced forms.
     let compact_source: String = source.chars().filter(|ch| !ch.is_whitespace()).collect();
-    let freezing_intrinsics_uncertain =
-        imports_make_freezing_intrinsics_uncertain(body, &heritage_base_names)
-            || intrinsic_roots_shadowed(body)
-            || freezing_member_rewritten(body)
-            || (["freeze", "seal", "preventExtensions"]
-                .iter()
-                .any(|member| source.contains(member))
-                && super::pass_through_input::intrinsic_roots_may_be_rewritten(body, source));
     let mut facts = Vec::new();
     for (class, exported, default_export) in classes {
         let (Some(id), Some(base)) = (class.id.as_ref(), class.super_class.as_ref()) else {
@@ -251,7 +201,7 @@ pub(crate) fn class_heritage_facts(
             || compact_source.contains(&format!("{name}.prototype"))
             || text.is_empty()
             || super::instance_factories::this_written_without_a_name(text)
-            || rewriting_call_takes_this(class, freezing_intrinsics_uncertain);
+            || rewriting_call_takes_this(class);
         for element in &class.body.body {
             let (key, computed) = match element {
                 ClassElement::MethodDefinition(method) => {
@@ -351,69 +301,23 @@ fn expression_mentions_this(expression: &Expression<'_>) -> bool {
     visitor.found
 }
 
-/// The exact statement-level freezing call that is allowed to mention `this`.
-/// Anything nested in a larger expression is not exempted: its result is the
-/// same object, so storing or forwarding that result is itself an escape.
-fn established_freezing_statement<'a>(
-    expression: &'a Expression<'a>,
-    freezing_intrinsics_uncertain: bool,
-) -> Option<&'a oxc_ast::ast::CallExpression<'a>> {
-    if freezing_intrinsics_uncertain {
-        return None;
-    }
-    let Expression::CallExpression(call) = unwrap_type_wrappers(expression) else {
-        return None;
-    };
-    if !non_overwriting_intrinsic_access(call.callee.get_inner_expression())
-        || call.arguments.len() != 1
-    {
-        return None;
-    }
-    let argument = call.arguments.first()?.as_expression()?;
-    matches!(
-        unwrap_type_wrappers(argument),
-        Expression::ThisExpression(_)
-    )
-    .then_some(call)
-}
-
-/// `true` when class code exposes `this` outside a direct member read/write
-/// or an established statement-level freezing intrinsic. There is deliberately no
-/// carrier fixed point here: storing `this` in a binding, property, array,
-/// object, template hole, return value, or opaque call/new makes the class
-/// opaque immediately, whichever local alias later carries that value.
-fn rewriting_call_takes_this(class: &Class<'_>, freezing_intrinsics_uncertain: bool) -> bool {
+/// `true` when class code exposes `this` outside a direct static field write.
+/// There is deliberately no carrier fixed point here: reading `this`, invoking a
+/// method on it, storing it in a binding/property/container/template hole,
+/// returning it, or passing it to any call/new makes the class opaque
+/// immediately. `super(...)` contains no `this`; if one of its arguments does,
+/// that argument is still an escape.
+fn rewriting_call_takes_this(class: &Class<'_>) -> bool {
     use oxc_ast_visit::{Visit, walk};
 
     #[derive(Default)]
     struct Visitor {
-        freezing_intrinsics_uncertain: bool,
         this_spans: HashSet<(u32, u32)>,
-        member_object_this_spans: HashSet<(u32, u32)>,
-        nested_member_object_this_spans: HashSet<(u32, u32)>,
-        freezing_call_spans: Vec<(u32, u32)>,
+        direct_write_this_spans: HashSet<(u32, u32)>,
         receiver_exposes_this: bool,
     }
 
     impl Visitor {
-        fn collect_this_spans(expression: &Expression<'_>) -> Vec<(u32, u32)> {
-            #[derive(Default)]
-            struct ThisSpans {
-                spans: Vec<(u32, u32)>,
-            }
-
-            impl<'a> Visit<'a> for ThisSpans {
-                fn visit_this_expression(&mut self, expression: &oxc_ast::ast::ThisExpression) {
-                    self.spans
-                        .push((expression.span.start, expression.span.end));
-                }
-            }
-
-            let mut visitor = ThisSpans::default();
-            visitor.visit_expression(expression);
-            visitor.spans
-        }
-
         fn arguments_mention_this(arguments: &[oxc_ast::ast::Argument<'_>]) -> bool {
             arguments.iter().any(|argument| {
                 if let oxc_ast::ast::Argument::SpreadElement(spread) = argument {
@@ -426,62 +330,83 @@ fn rewriting_call_takes_this(class: &Class<'_>, freezing_intrinsics_uncertain: b
             })
         }
 
-        /// Direct `this.member` reads/writes are the narrow non-opaque shape.
-        /// Once that member value is itself projected (`this.member.nested`,
-        /// `this.constructor`, or `this.constructor.prototype`), the result is
-        /// no longer a direct instance-member access and the underlying `this`
-        /// is not exempted even when the inner member node is visited later.
-        fn mark_member_object_this(
-            &mut self,
-            expression: &Expression<'_>,
-            sensitive_projection: bool,
-        ) {
+        fn this_span(expression: &Expression<'_>) -> Option<(u32, u32)> {
             if let Expression::ThisExpression(this_expression) = unwrap_type_wrappers(expression) {
-                let span = (this_expression.span.start, this_expression.span.end);
-                if sensitive_projection {
-                    self.nested_member_object_this_spans.insert(span);
-                } else {
-                    self.member_object_this_spans.insert(span);
-                }
-                return;
-            }
-            if expression_mentions_this(expression) {
-                self.nested_member_object_this_spans
-                    .extend(Self::collect_this_spans(expression));
+                Some((this_expression.span.start, this_expression.span.end))
+            } else {
+                None
             }
         }
 
-        fn freezing_call_contains(&self, span: oxc_span::Span) -> bool {
-            self.freezing_call_spans
-                .iter()
-                .any(|(start, end)| span.start >= *start && span.end <= *end)
+        fn direct_member_write_span(expression: &Expression<'_>) -> Option<(u32, u32)> {
+            match unwrap_type_wrappers(expression) {
+                Expression::StaticMemberExpression(member)
+                    if !matches!(
+                        member.property.name.as_str(),
+                        "constructor" | "prototype" | "__proto__"
+                    ) =>
+                {
+                    Self::this_span(&member.object)
+                }
+                Expression::ComputedMemberExpression(member) => {
+                    let plain_static_key = member.static_property_name().is_some_and(|name| {
+                        !matches!(name.as_ref(), "constructor" | "prototype" | "__proto__")
+                    });
+                    plain_static_key
+                        .then(|| Self::this_span(&member.object))
+                        .flatten()
+                }
+                _ => None,
+            }
+        }
+
+        fn direct_assignment_write_span(
+            target: &oxc_ast::ast::SimpleAssignmentTarget<'_>,
+        ) -> Option<(u32, u32)> {
+            use oxc_ast::ast::SimpleAssignmentTarget as Target;
+            match target {
+                Target::StaticMemberExpression(member)
+                    if !matches!(
+                        member.property.name.as_str(),
+                        "constructor" | "prototype" | "__proto__"
+                    ) =>
+                {
+                    Self::this_span(&member.object)
+                }
+                Target::ComputedMemberExpression(member) => {
+                    let plain_static_key = member.static_property_name().is_some_and(|name| {
+                        !matches!(name.as_ref(), "constructor" | "prototype" | "__proto__")
+                    });
+                    plain_static_key
+                        .then(|| Self::this_span(&member.object))
+                        .flatten()
+                }
+                Target::TSAsExpression(wrapped) => {
+                    Self::direct_member_write_span(&wrapped.expression)
+                }
+                Target::TSSatisfiesExpression(wrapped) => {
+                    Self::direct_member_write_span(&wrapped.expression)
+                }
+                Target::TSNonNullExpression(wrapped) => {
+                    Self::direct_member_write_span(&wrapped.expression)
+                }
+                Target::TSTypeAssertion(wrapped) => {
+                    Self::direct_member_write_span(&wrapped.expression)
+                }
+                _ => None,
+            }
         }
 
         fn exposes_this(&self) -> bool {
             self.receiver_exposes_this
-                || self.this_spans.iter().any(|span| {
-                    (!self.member_object_this_spans.contains(span)
-                        || self.nested_member_object_this_spans.contains(span))
-                        && !self.freezing_call_contains(oxc_span::Span::new(span.0, span.1))
-                })
+                || self
+                    .this_spans
+                    .iter()
+                    .any(|span| !self.direct_write_this_spans.contains(span))
         }
     }
 
     impl<'a> Visit<'a> for Visitor {
-        fn visit_expression_statement(
-            &mut self,
-            statement: &oxc_ast::ast::ExpressionStatement<'a>,
-        ) {
-            if let Some(call) = established_freezing_statement(
-                &statement.expression,
-                self.freezing_intrinsics_uncertain,
-            ) {
-                self.freezing_call_spans
-                    .push((call.span.start, call.span.end));
-            }
-            walk::walk_expression_statement(self, statement);
-        }
-
         fn visit_this_expression(&mut self, expression: &oxc_ast::ast::ThisExpression) {
             self.this_spans
                 .insert((expression.span.start, expression.span.end));
@@ -517,12 +442,6 @@ fn rewriting_call_takes_this(class: &Class<'_>, freezing_intrinsics_uncertain: b
             member: &oxc_ast::ast::StaticMemberExpression<'a>,
         ) {
             self.receiver_exposes_this |= member.property.name.as_str() == "constructor";
-            let sensitive =
-                matches!(
-                    member.property.name.as_str(),
-                    "constructor" | "prototype" | "__proto__"
-                ) || super::pass_through_input::member_projection_is_sensitive(&member.object);
-            self.mark_member_object_this(&member.object, sensitive);
             walk::walk_static_member_expression(self, member);
         }
 
@@ -532,12 +451,6 @@ fn rewriting_call_takes_this(class: &Class<'_>, freezing_intrinsics_uncertain: b
         ) {
             self.receiver_exposes_this |=
                 super::pass_through_input::computed_member_dynamic_code_access(member);
-            let sensitive = member
-                .static_property_name()
-                .map(|name| matches!(name.as_ref(), "constructor" | "prototype" | "__proto__"))
-                .unwrap_or(true)
-                || super::pass_through_input::member_projection_is_sensitive(&member.object);
-            self.mark_member_object_this(&member.object, sensitive);
             walk::walk_computed_member_expression(self, member);
         }
 
@@ -545,21 +458,22 @@ fn rewriting_call_takes_this(class: &Class<'_>, freezing_intrinsics_uncertain: b
             &mut self,
             member: &oxc_ast::ast::PrivateFieldExpression<'a>,
         ) {
-            let sensitive =
-                super::pass_through_input::member_projection_is_sensitive(&member.object);
-            self.mark_member_object_this(&member.object, sensitive);
             walk::walk_private_field_expression(self, member);
         }
 
+        fn visit_simple_assignment_target(
+            &mut self,
+            target: &oxc_ast::ast::SimpleAssignmentTarget<'a>,
+        ) {
+            if let Some(span) = Self::direct_assignment_write_span(target) {
+                self.direct_write_this_spans.insert(span);
+            }
+            walk::walk_simple_assignment_target(self, target);
+        }
+
         fn visit_call_expression(&mut self, call: &oxc_ast::ast::CallExpression<'a>) {
-            let span = call.span;
-            let exempt = self
-                .freezing_call_spans
-                .iter()
-                .any(|(start, end)| span.start == *start && span.end == *end);
-            if !exempt
-                && (expression_mentions_this(call.callee.get_inner_expression())
-                    || Self::arguments_mention_this(&call.arguments))
+            if expression_mentions_this(call.callee.get_inner_expression())
+                || Self::arguments_mention_this(&call.arguments)
             {
                 self.receiver_exposes_this = true;
             }
@@ -592,95 +506,9 @@ fn rewriting_call_takes_this(class: &Class<'_>, freezing_intrinsics_uncertain: b
         }
     }
 
-    let mut visitor = Visitor {
-        freezing_intrinsics_uncertain,
-        ..Visitor::default()
-    };
+    let mut visitor = Visitor::default();
     visitor.visit_class(class);
     visitor.exposes_this()
-}
-
-/// `true` when the file writes a freezing member through any object spelling.
-/// The object does not need to be established as an `Object`/`Reflect` alias: an
-/// unproven target may be either namespace, and a dynamic computed key may be
-/// one of the freezing members. This only withholds the narrow freezing
-/// exception, never grants credit.
-fn freezing_member_rewritten(body: &oxc_allocator::Vec<'_, Statement<'_>>) -> bool {
-    use oxc_ast_visit::Visit;
-
-    fn freezing_name(name: &str) -> bool {
-        matches!(name, "freeze" | "seal" | "preventExtensions")
-    }
-
-    #[derive(Default)]
-    struct Visitor {
-        found: bool,
-    }
-
-    impl<'a> Visit<'a> for Visitor {
-        fn visit_simple_assignment_target(
-            &mut self,
-            target: &oxc_ast::ast::SimpleAssignmentTarget<'a>,
-        ) {
-            use oxc_ast::ast::SimpleAssignmentTarget as Target;
-            match target {
-                Target::StaticMemberExpression(member) => {
-                    self.found |= freezing_name(member.property.name.as_str());
-                }
-                Target::ComputedMemberExpression(member) => {
-                    self.found |= member
-                        .static_property_name()
-                        .map(|name| freezing_name(name.as_ref()))
-                        .unwrap_or(true);
-                }
-                _ => {}
-            }
-            oxc_ast_visit::walk::walk_simple_assignment_target(self, target);
-        }
-    }
-
-    let mut visitor = Visitor::default();
-    for statement in body {
-        visitor.visit_statement(statement);
-    }
-    visitor.found
-}
-
-/// `true` when the file binds `Object` or `Reflect` anywhere, however nested.
-/// Type-only false entries only withhold credit; a runtime shadow means the
-/// apparent freezing call is not an established intrinsic.
-fn intrinsic_roots_shadowed(body: &oxc_allocator::Vec<'_, Statement<'_>>) -> bool {
-    use oxc_ast_visit::Visit;
-
-    #[derive(Default)]
-    struct Visitor {
-        found: bool,
-    }
-
-    impl<'a> Visit<'a> for Visitor {
-        fn visit_binding_identifier(&mut self, identifier: &oxc_ast::ast::BindingIdentifier<'a>) {
-            if matches!(identifier.name.as_str(), "Object" | "Reflect") {
-                self.found = true;
-            }
-        }
-    }
-
-    let mut visitor = Visitor::default();
-    for statement in body {
-        visitor.visit_statement(statement);
-    }
-    visitor.found
-}
-
-fn non_overwriting_intrinsic_access(expression: &Expression<'_>) -> bool {
-    [
-        ("Object", "freeze"),
-        ("Object", "seal"),
-        ("Object", "preventExtensions"),
-        ("Reflect", "preventExtensions"),
-    ]
-    .iter()
-    .any(|(object, method)| expression.is_specific_member_access(object, method))
 }
 
 /// `true` when `constructor` holds a `return` that is not a bare `return;`.

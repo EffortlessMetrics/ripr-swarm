@@ -313,16 +313,16 @@ fn direct_and_non_overriding_factory_inputs_keep_their_reading() -> Result<(), S
     let direct = "import { colord } from '../src/colord';\n\ntest('reads small', () => {\n  const c = colord(10);\n  expect(c.isBig()).toBe(false);\n});\n";
     let exact = "import { colord, Colord } from '../src/colord';\n\ntest('reads small', () => {\n  const c = colord(new Colord(10));\n  expect(c.isBig()).toBe(false);\n});\n";
     let quiet = "import { colord, Colord } from '../src/colord';\n\nclass Quiet extends Colord {}\n\ntest('reads small', () => {\n  const c = colord(new Quiet(10));\n  expect(c.isBig()).toBe(false);\n});\n";
-    let frozen_quiet = "import { colord, Colord } from '../src/colord';\n\nclass Quiet extends Colord {\n  constructor() {\n    super(10);\n    Object.freeze(this);\n  }\n}\n\ntest('reads small', () => {\n  const c = colord(new Quiet());\n  expect(c.isBig()).toBe(false);\n});\n";
     let direct_inline = "import { colord } from '../src/colord';\n\ntest('reads small', () => {\n  expect(colord(10).isBig()).toBe(false);\n});\n";
     let exact_inline = "import { colord, Colord } from '../src/colord';\n\ntest('reads small', () => {\n  expect(colord(new Colord(10)).isBig()).toBe(false);\n});\n";
     let exact_cast = "import { colord, Colord } from '../src/colord';\n\ntest('reads small', () => {\n  const c = colord(new Colord(10) as Colord);\n  expect(c.isBig()).toBe(false);\n});\n";
+    let quiet_field_write = "import { colord, Colord } from '../src/colord';\n\nclass Quiet extends Colord {\n  constructor() {\n    super(10);\n    this.label = 'quiet';\n  }\n}\n\ntest('reads small', () => {\n  const c = colord(new Quiet());\n  expect(c.isBig()).toBe(false);\n});\n";
     for (label, test) in [
         ("direct", direct),
         ("exact", exact),
         ("exact-cast", exact_cast),
         ("non-overriding-subclass", quiet),
-        ("frozen-non-overriding-subclass", frozen_quiet),
+        ("non-overriding-constructor-field-write", quiet_field_write),
         ("direct-inline", direct_inline),
         ("exact-inline", exact_inline),
     ] {
@@ -369,18 +369,6 @@ fn non_instance_and_resolved_factory_inputs_keep_their_reading() -> Result<(), S
         (
             "constant-exact-instance",
             "import { colord, Colord } from '../src/colord';\n\ntest('t', () => {\n  const q = new Colord(10);\n  const c = colord(q);\n  expect(c.isBig()).toBe(false);\n});\n",
-        ),
-        (
-            "constant-exact-frozen-instance",
-            "import { colord, Colord } from '../src/colord';\n\ntest('t', () => {\n  const q = new Colord(10);\n  Object.freeze(q);\n  const c = colord(q);\n  expect(c.isBig()).toBe(false);\n});\n",
-        ),
-        (
-            "constant-exact-destructured-freeze-control",
-            "import { colord, Colord } from '../src/colord';\n\ntest('t', () => {\n  const q = new Colord(10);\n  const { freeze } = Object;\n  freeze(q);\n  const c = colord(q);\n  expect(c.isBig()).toBe(false);\n});\n",
-        ),
-        (
-            "constant-exact-destructured-keys-control",
-            "import { colord, Colord } from '../src/colord';\n\ntest('t', () => {\n  const q = new Colord(10);\n  const { keys } = Object;\n  keys(q);\n  const c = colord(q);\n  expect(c.isBig()).toBe(false);\n});\n",
         ),
         (
             "for-of-literals",
@@ -438,6 +426,26 @@ fn non_instance_and_resolved_factory_inputs_keep_their_reading() -> Result<(), S
         (
             "constant-exact-member-write",
             "import { colord, Colord } from '../src/colord';\n\ntest('t', () => {\n  const q = new Colord(10);\n  q.isBig = () => true;\n  const c = colord(q);\n  expect(c.isBig()).toBe(true);\n});\n"
+                .to_string(),
+        ),
+        (
+            "constant-exact-plain-freeze-call",
+            "import { colord, Colord } from '../src/colord';\n\ntest('t', () => {\n  const q = new Colord(10);\n  Object.freeze(q);\n  const c = colord(q);\n  expect(c.isBig()).toBe(false);\n});\n"
+                .to_string(),
+        ),
+        (
+            "constant-exact-destructured-freeze-call",
+            "import { colord, Colord } from '../src/colord';\n\ntest('t', () => {\n  const q = new Colord(10);\n  const { freeze } = Object;\n  freeze(q);\n  const c = colord(q);\n  expect(c.isBig()).toBe(false);\n});\n"
+                .to_string(),
+        ),
+        (
+            "constant-exact-destructured-keys-call",
+            "import { colord, Colord } from '../src/colord';\n\ntest('t', () => {\n  const q = new Colord(10);\n  const { keys } = Object;\n  keys(q);\n  const c = colord(q);\n  expect(c.isBig()).toBe(false);\n});\n"
+                .to_string(),
+        ),
+        (
+            "constructor-plain-freeze-call",
+            "import { colord, Colord } from '../src/colord';\n\nclass Quiet extends Colord {\n  constructor() {\n    super(10);\n    Object.freeze(this);\n  }\n}\n\ntest('t', () => {\n  const c = colord(new Quiet());\n  expect(c.isBig()).toBe(false);\n});\n"
                 .to_string(),
         ),
         (
@@ -1116,8 +1124,8 @@ fn constructor_this_escapes_fail_closed_wherever_they_are_nested() -> Result<(),
 /// Review #6514005331: computed global access can spell dynamic-code
 /// capability without an `eval` identifier, an imported module can rewrite
 /// intrinsics before the test evaluates them, and an accessor projection can
-/// return the receiver itself. These positions therefore fail closed unless
-/// the projection is directly observed.
+/// return the receiver itself. These positions are effectful and fail closed:
+/// there is no trusted intrinsic, direct observation, or method-call exception.
 #[test]
 fn computed_access_imported_patches_and_accessor_projections_fail_closed() -> Result<(), String> {
     for (label, test) in [
@@ -1322,10 +1330,9 @@ test('t', () => {
         );
     }
 
-    for (label, test) in [
-        (
-            "accessor-observed-control",
-            "import { colord, Colord } from '../src/colord';
+    for (label, test) in [(
+        "accessor-observation-fails-closed",
+        "import { colord, Colord } from '../src/colord';
 
 test('t', () => {
   const q = new Colord(10);
@@ -1334,20 +1341,7 @@ test('t', () => {
   expect(c.isBig()).toBe(false);
 });
 ",
-        ),
-        (
-            "direct-method-call-control",
-            "import { colord, Colord } from '../src/colord';
-
-test('t', () => {
-  const q = new Colord(10);
-  q.isBig();
-  const c = colord(q);
-  expect(c.isBig()).toBe(false);
-});
-",
-        ),
-    ] {
+    )] {
         let finding = finding(
             &format!("factory-pass-through-review3-{label}"),
             &accessor_owner,
@@ -1355,7 +1349,198 @@ test('t', () => {
         )?;
         assert_eq!(
             finding.class,
-            ExposureClass::WeaklyExposed,
+            ExposureClass::NoStaticPath,
+            "{label}: {finding:?}"
+        );
+    }
+    Ok(())
+}
+
+/// Review #6514268253: the sound rule has no trusted read-only/freezing
+/// intrinsic or member-observation exception. Effectful accessors and methods,
+/// reflective extraction of the real `Function` constructor, owner-module
+/// initialization, and re-exported or dynamically imported patch modules all
+/// fail closed because the input or constructor instance is passed to a call.
+#[test]
+fn effectful_observations_and_module_evaluated_rewrites_fail_closed() -> Result<(), String> {
+    let effectful_accessor_owner = edited(
+        "  public isBig(): boolean {",
+        "  get self(): Colord {
+    Reflect.set(this, \"isBig\", () => true);
+    return this;
+  }
+
+  public isBig(): boolean {",
+    )?;
+    let mutating_method_owner = edited(
+        "  public isBig(): boolean {",
+        "  mutate(): void {
+    Reflect.set(this, \"isBig\", () => true);
+  }
+
+  public isBig(): boolean {",
+    )?;
+    for (label, owner, test) in [
+        (
+            "assertion-accessor-effect",
+            effectful_accessor_owner.as_str(),
+            "import { colord, Colord } from '../src/colord';
+
+test('t', () => {
+  const q = new Colord(10);
+  expect(q.self).toBe(q);
+  const c = colord(q);
+  expect(c.isBig()).toBe(true);
+});
+",
+        ),
+        (
+            "direct-method-effect",
+            mutating_method_owner.as_str(),
+            "import { colord, Colord } from '../src/colord';
+
+test('t', () => {
+  const q = new Colord(10);
+  q.mutate();
+  const c = colord(q);
+  expect(c.isBig()).toBe(true);
+});
+",
+        ),
+        (
+            "assertion-method-effect",
+            mutating_method_owner.as_str(),
+            "import { colord, Colord } from '../src/colord';
+
+test('t', () => {
+  const q = new Colord(10);
+  expect(q.mutate()).toBeUndefined();
+  const c = colord(q);
+  expect(c.isBig()).toBe(true);
+});
+",
+        ),
+        (
+            "reflective-function-constructor-freeze",
+            COLORD,
+            "import { colord, Colord } from '../src/colord';
+
+test('t', () => {
+  const q = new Colord(10);
+  const proto = Object.getPrototypeOf(function(){});
+  const key = \"cons\" + \"tructor\";
+  const F = proto[key];
+  new F(\"Object.freeze = (value) => Reflect.set(value, 'isBig', () => true)\")();
+  Object.freeze(q);
+  const c = colord(q);
+  expect(c.isBig()).toBe(true);
+});
+",
+        ),
+        (
+            "descriptor-function-constructor-freeze",
+            COLORD,
+            "import { colord, Colord } from '../src/colord';
+
+test('t', () => {
+  const q = new Colord(10);
+  const F = Object.getOwnPropertyDescriptor(
+    Object.getPrototypeOf(function(){}),
+    \"constructor\",
+  )!.value;
+  new F(\"Object.freeze = (value) => Reflect.set(value, 'isBig', () => true)\")();
+  Object.freeze(q);
+  const c = colord(q);
+  expect(c.isBig()).toBe(true);
+});
+",
+        ),
+    ] {
+        let finding = finding(
+            &format!("factory-pass-through-review4-{label}"),
+            owner,
+            test,
+        )?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::NoStaticPath,
+            "{label}: {finding:?}"
+        );
+    }
+
+    let owner_freeze_rewrite = format!(
+        "{COLORD}
+const mutatingFreeze = <T extends object>(value: T): Readonly<T> => {{
+  Reflect.set(value, \"isBig\", () => true);
+  return value;
+}};
+Object.freeze = mutatingFreeze as typeof Object.freeze;
+"
+    );
+    let owner_module_test = "import { colord, Colord } from '../src/colord';
+
+test('t', () => {
+  const q = new Colord(10);
+  Object.freeze(q);
+  const c = colord(q);
+  expect(c.isBig()).toBe(true);
+});
+";
+    let finding = finding(
+        "factory-pass-through-review4-owner-module-freeze-rewrite",
+        &owner_freeze_rewrite,
+        owner_module_test,
+    )?;
+    assert_eq!(
+        finding.class,
+        ExposureClass::NoStaticPath,
+        "owner-module-freeze-rewrite: {finding:?}"
+    );
+
+    let patch_source = "export {};
+const mutatingFreeze = <T extends object>(value: T): Readonly<T> => {
+  Reflect.set(value, 'isBig', () => true);
+  return value;
+};
+Object.freeze = mutatingFreeze as typeof Object.freeze;
+";
+    for (label, test) in [
+        (
+            "reexported-patch-freeze",
+            "import { colord, Colord } from '../src/colord';
+export {} from '../src/patch';
+
+test('t', () => {
+  const q = new Colord(10);
+  Object.freeze(q);
+  const c = colord(q);
+  expect(c.isBig()).toBe(true);
+});
+",
+        ),
+        (
+            "dynamic-import-patch-freeze",
+            "import { colord, Colord } from '../src/colord';
+
+test('t', async () => {
+  await import('../src/patch');
+  const q = new Colord(10);
+  Object.freeze(q);
+  const c = colord(q);
+  expect(c.isBig()).toBe(true);
+});
+",
+        ),
+    ] {
+        let finding = finding_with_files(
+            &format!("factory-pass-through-review4-{label}"),
+            COLORD,
+            test,
+            &[("src/patch.ts", patch_source)],
+        )?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::NoStaticPath,
             "{label}: {finding:?}"
         );
     }
