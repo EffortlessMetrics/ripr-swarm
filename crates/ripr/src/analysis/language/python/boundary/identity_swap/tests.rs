@@ -76,7 +76,9 @@ fn one_shared_object_does_not_tell_identity_from_equality() -> Result<(), String
         ),
         (branch("type(level) is int"), "assert f(3) == 1"),
         (branch("int is type(level)"), "assert f(3) == 1"),
-        (branch("level[0] is \"#\""), "assert f(\"#x\") == 1"),
+        (branch("level[0] is \"-\""), "assert f(\"-x\") == 1"),
+        (branch("level is \"-\""), "assert f(\"-\") == 1"),
+        (branch("\"-\" is level[1:2]"), "assert f(\"x-\") == 1"),
         (branch("level[-1:] is \"\\n\""), "assert f(\"x\\n\") == 1"),
         (ENUM.to_string(), "assert f(Unit.ONE) == 1"),
         (
@@ -134,6 +136,25 @@ fn an_equal_value_that_may_be_another_object_keeps_the_credit() -> Result<(), St
             "assert f(int) == 1\n\n\ndef test_other():\n    from kinds import int\n    assert f(int) == 1",
         ),
         (branch("kind(level) is int"), "assert f(3) == 1"),
+        // CPython builds these one-character strings anew.
+        (
+            branch("level.lower() is \"y\""),
+            "assert f(\"Y\") == 1\n    assert f(\"n\") == 2",
+        ),
+        (branch("str(level) is \"5\""), "assert f(5) == 1"),
+        // A list may hold any string.
+        (
+            branch("level[0] is \"y\""),
+            "assert f([\"Y\".lower()]) == 1",
+        ),
+        // Another test reaches the owner with a value no row shows.
+        (
+            format!(
+                "{}\n\ndef g(text):\n    return f(text.lower())\n",
+                branch("level is \"build\"")
+            ),
+            "assert f(\"build\") == 1\n\n\ndef test_g():\n    from m import g\n    assert g(\"BUILD\") == 1",
+        ),
         (branch("level is 1000"), "assert f(1000) == 1"),
         (branch("level is not []"), "assert f([]) == 2"),
         (ENUM.replace("Enum", "IntEnum"), "assert f(1) == 1"),

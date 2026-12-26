@@ -1840,7 +1840,10 @@ fn classify_change_for_owner_inner<'a>(
         .is_some();
     let property_gap_note = property_member_gap.clone();
     // #20843: `==` and `is` agree on every value the strong calls show.
-    let identity_gap = (static_limit.is_none() && no_behavior.sole_line_replacement)
+    // Text inside a triple-quoted string compares nothing (#21962).
+    let identity_gap = (static_limit.is_none()
+        && no_behavior.sole_line_replacement
+        && !no_behavior.new_line_in_multiline_string)
         .then_some(old_line_text.zip(owner_source))
         .flatten()
         .and_then(|(old, source)| {
@@ -1850,6 +1853,14 @@ fn classify_change_for_owner_inner<'a>(
                 source,
                 &related_candidates,
                 &focus,
+                || {
+                    super::constant_arithmetic::owner_paths_enumerated(
+                        owner,
+                        owner_source,
+                        &related_candidates,
+                        (owners, all_tests),
+                    )
+                },
             )
         });
     let property_member_gap = property_member_gap.or(identity_gap);

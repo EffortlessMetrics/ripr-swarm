@@ -15,10 +15,16 @@
 //! - a sentinel bound to `object()`, or a member of an `Enum` of the owner's
 //!   file, whichever value it meets;
 //! - a flag unpacked from `range(<n>)`, `A, B, C = range(3)`;
-//! - a string of at most one Latin-1 character, which CPython shares however
-//!   it is produced (`text[0]`, a regex group);
-//! - a name-like string or a small int, against a parameter that every strong
-//!   call binds to a literal of its own.
+//! - a string of at most one Latin-1 character, against a subscript or slice of
+//!   a parameter that every strong call binds to a string literal: CPython
+//!   shares the character that `text[0]` reads, but not one that
+//!   `text.lower()` or `str(5)` builds (#21963);
+//! - a name-like string, a string of at most one Latin-1 character or a small
+//!   int, against a parameter that every strong call binds to a literal of its
+//!   own.
+//!
+//! What the tests pass is known only when every path to the owner is a direct
+//! call of a test: `g("BUILD")` may reach it as `f(text.lower())` (#21963).
 //!
 //! Anything else keeps the reading it had: two plain names, a longer computed
 //! string, `LIMIT = 1000`, an `IntEnum`, a list display. So does a string or
@@ -62,12 +68,14 @@ const BUILTIN_TYPES: [&str; 12] = [
 ];
 
 /// Evidence that no strong related call can tell the two spellings apart.
+/// `only_direct_calls` answers whether no other path reaches the owner.
 pub(in crate::analysis::language::python) fn same_object_gap(
     (line, new, old): (usize, &str, &str),
     owner: &PythonOwner,
     source: &str,
     candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
+    only_direct_calls: impl Fn() -> bool,
 ) -> Option<PythonBoundaryEvidence> {
     let swaps = swapped_comparisons(old, new)?;
     let Ok(Mod::Module(module)) = parse_module_result(&owner.file, source) else {
@@ -89,7 +97,11 @@ pub(in crate::analysis::language::python) fn same_object_gap(
     let constants = unrebound_constants(owner, candidates);
     let (rows, gaps) = strong_owner_call_rows_with_gaps(owner, &constants, candidates, focus);
     let inputs = Inputs {
-        rows: if gaps { &[] } else { &rows },
+        rows: if gaps || rows.is_empty() || !only_direct_calls() {
+            &[]
+        } else {
+            &rows
+        },
         candidates,
         warning_may_fail: candidates
             .iter()
@@ -107,7 +119,7 @@ pub(in crate::analysis::language::python) fn same_object_gap(
         Some(Operand::Name(name)) => name.clone(),
         Some(Operand::Literal(value)) => value.clone(),
         Some(Operand::TypeOf) => "type(...)".to_string(),
-        None => "the other operand".to_string(),
+        Some(Operand::PartOf(_)) | None => "the other operand".to_string(),
     };
     Some(PythonBoundaryEvidence {
         activation: BoundaryActivation::Missing,
@@ -123,7 +135,7 @@ pub(in crate::analysis::language::python) fn same_object_gap(
 }
 
 /// One side of a swapped comparison the reader can name; anything else (a
-/// call, a subscript, arithmetic) is `None`.
+/// call, arithmetic) is `None`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Operand {
     /// A dotted name.
@@ -132,6 +144,8 @@ enum Operand {
     Literal(String),
     /// `type(value)`.
     TypeOf,
+    /// `name[...]`, a subscript or slice of a plain name.
+    PartOf(String),
 }
 
 struct Swap {
@@ -232,10 +246,30 @@ fn ends_comparison(tok: &Tok) -> bool {
     )
 }
 
+/// The positions of the tokens that can end a comparison. One inside a
+/// subscript (the colon of `text[1:]`) belongs to its operand.
+fn comparison_ends(tokens: &[Token]) -> Vec<usize> {
+    let mut open: Vec<usize> = Vec::new();
+    let mut ends: Vec<usize> = Vec::new();
+    for (at, (tok, _)) in tokens.iter().enumerate() {
+        match tok {
+            Tok::Lsqb => open.push(ends.len()),
+            Tok::Rsqb => {
+                if let Some(before) = open.pop() {
+                    ends.truncate(before);
+                }
+            }
+            tok if ends_comparison(tok) => ends.push(at),
+            _ => {}
+        }
+    }
+    ends
+}
+
 fn operand_after(tokens: &[Token]) -> Option<Operand> {
-    let end = tokens
-        .iter()
-        .position(|(tok, _)| ends_comparison(tok))
+    let end = comparison_ends(tokens)
+        .first()
+        .copied()
         .unwrap_or(tokens.len());
     // `value == kind(x)`: the bracket belongs to the operand.
     if matches!(tokens.get(end), Some((Tok::Lpar, _))) {
@@ -249,10 +283,7 @@ fn operand_after(tokens: &[Token]) -> Option<Operand> {
 }
 
 fn operand_before(tokens: &[Token]) -> Option<Operand> {
-    let start = tokens
-        .iter()
-        .rposition(|(tok, _)| ends_comparison(tok))
-        .map_or(0, |at| at + 1);
+    let start = comparison_ends(tokens).last().map_or(0, |at| at + 1);
     if start > 0 && matches!(tokens[start - 1].0, Tok::Rpar) {
         let open = (0..start).rev().find(|open| {
             matches!(tokens[*open].0, Tok::Lpar)
@@ -273,8 +304,8 @@ fn closing(tokens: &[Token]) -> Option<usize> {
     let mut depth = 0usize;
     tokens.iter().position(|(tok, _)| {
         match tok {
-            Tok::Lpar => depth += 1,
-            Tok::Rpar => depth = depth.saturating_sub(1),
+            Tok::Lpar | Tok::Lsqb => depth += 1,
+            Tok::Rpar | Tok::Rsqb => depth = depth.saturating_sub(1),
             _ => {}
         }
         depth == 0
@@ -289,6 +320,11 @@ fn operand(tokens: &[Token]) -> Option<Operand> {
     match tokens {
         [(Tok::String { .. } | Tok::Int { .. }, value)] => Some(Operand::Literal(value.clone())),
         [(Tok::Minus, _), (Tok::Int { .. }, value)] => Some(Operand::Literal(format!("-{value}"))),
+        [(Tok::Name { .. }, name), part @ ..]
+            if matches!(part, [(Tok::Lsqb, _), ..]) && closing(part) == Some(part.len() - 1) =>
+        {
+            Some(Operand::PartOf(name.clone()))
+        }
         [(Tok::Name { .. }, first), rest @ ..] => {
             let mut name = first.clone();
             for pair in rest.chunks(2) {
@@ -306,7 +342,8 @@ fn operand(tokens: &[Token]) -> Option<Operand> {
 
 /// What the strong related calls pass the owner.
 struct Inputs<'a> {
-    /// Empty when a call could not be read.
+    /// Empty when a call could not be read, or a test may reach the owner
+    /// another way.
     rows: &'a [CallRow],
     candidates: &'a [PythonRelatedCandidate<'a>],
     /// A run that turns warnings into failures sees `x is "text"`.
@@ -332,8 +369,9 @@ impl Scope<'_> {
         match fixed {
             Some(Operand::Literal(value)) => {
                 !inputs.warning_may_fail
-                    && (one_character(value)
-                        || (cached_literal(value) && self.reads_literals(other, inputs)))
+                    && ((one_character(value) || cached_literal(value))
+                        && self.reads_literals(other, inputs)
+                        || one_character(value) && self.reads_part_of_text(other, inputs))
             }
             Some(Operand::Name(name)) if self.unpacked_from_range(name) => {
                 // A caller may hand in `1.0`, which equals the flag.
@@ -346,7 +384,7 @@ impl Scope<'_> {
                 _ => false,
             },
             Some(Operand::Name(name)) => self.compares_by_identity(name),
-            Some(Operand::TypeOf) | None => false,
+            Some(Operand::TypeOf | Operand::PartOf(_)) | None => false,
         }
     }
 
@@ -364,6 +402,21 @@ impl Scope<'_> {
                         || python_string_literal_value(&binding.value).is_some()
                         || small_int(&binding.value)
                 })
+            })
+    }
+
+    /// Whether `other` is a subscript or slice of an unrebound parameter that
+    /// every strong call binds to a string literal.
+    fn reads_part_of_text(&self, other: &Option<Operand>, inputs: &Inputs<'_>) -> bool {
+        let Some(Operand::PartOf(name)) = other else {
+            return false;
+        };
+        self.owner.term_facts.is_stable_parameter(name)
+            && !inputs.rows.is_empty()
+            && inputs.rows.iter().all(|row| {
+                row.bindings
+                    .get(name)
+                    .is_some_and(|binding| python_string_literal_value(&binding.value).is_some())
             })
     }
 
