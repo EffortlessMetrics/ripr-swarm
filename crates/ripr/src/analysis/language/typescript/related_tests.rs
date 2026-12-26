@@ -547,7 +547,7 @@ impl ReExportIndex {
         let module_value = owner.owner_kind == OwnerKind::ModuleFunction;
         if self.outbound_calls.is_empty()
             || namespace_functions::member_name(owner).is_some()
-            || owner.class_name.is_some()
+            || (owner.class_name.is_some() && !reaches_through_a_component(owner))
             || (module_value && !owner.module_entries.iter().any(|entry| entry.closure))
             || owner.commonjs_whole_function
         {
@@ -564,8 +564,11 @@ impl ReExportIndex {
         }
         let owner_module = normalized_module_path(&owner.file);
         let skeleton = owner_skeleton(owner);
+        // A method of a class component is reached by rendering what another
+        // module builds from the class (#20703), and by nothing else.
+        let component = owner.class_name.is_some();
         let mut frontier: std::collections::VecDeque<Frame> = std::collections::VecDeque::new();
-        if !module_value {
+        if !module_value && !component {
             frontier.push_back(Frame {
                 stand_in: skeleton.clone(),
                 hops: 0,
@@ -588,13 +591,14 @@ impl ReExportIndex {
                 // An object property entry (#18333) is no importable callable.
                 && entry.object_property.is_none()
                 && (!module_value || entry.closure)
+                && (!component || entry.instance_kind == TypeScriptInstanceKind::Component)
         }) {
             frontier.push_back(Frame {
                 stand_in: module_entry_owner(&skeleton, entry),
                 hops: usize::from(entry.hops),
                 via: BTreeSet::new(),
                 names: BTreeSet::from([owner.name.clone(), entry.name.clone()]),
-                closure: entry.closure,
+                closure: entry.closure || component,
             });
         }
         let mut best = std::collections::BTreeMap::<_, TypeScriptModuleEntry>::new();
@@ -615,6 +619,10 @@ impl ReExportIndex {
                 .collect();
             for position in candidates {
                 let (file, call) = &self.outbound_calls[position];
+                if component != (call.receiver == Some(TypeScriptImportReceiver::Component)) {
+                    continue;
+                }
+                let receiver = call.receiver.clone().filter(|_| !component);
                 // Same-module reach is the owner module's own entry graph.
                 if normalized_module_path(file) == target_module {
                     continue;
@@ -645,7 +653,7 @@ impl ReExportIndex {
                     // A receiver-qualified call must not displace a plain export
                     // with the same name. Within that identity prefer a call
                     // chain over a closure chain, then the shorter chain.
-                    let key = (key, call.receiver.clone());
+                    let key = (key, receiver.clone());
                     if best.get(&key).is_some_and(|seen| {
                         (seen.closure, usize::from(seen.hops)) <= (frame.closure, total)
                     }) {
@@ -668,11 +676,15 @@ impl ReExportIndex {
                         class_member: None,
                         decorated: None,
                         instance_factory: false,
-                        instance_kind: TypeScriptInstanceKind::default(),
+                        instance_kind: if component {
+                            TypeScriptInstanceKind::Component
+                        } else {
+                            TypeScriptInstanceKind::default()
+                        },
                         hops: u8::try_from(total).unwrap_or(u8::MAX),
                         cross_module: Some(TypeScriptCrossModuleLink {
                             file: file.clone(),
-                            receiver: call.receiver.clone(),
+                            receiver: receiver.clone(),
                             via_modules: via.iter().cloned().collect(),
                             chain_names: names.iter().cloned().collect(),
                         }),
@@ -695,7 +707,7 @@ impl ReExportIndex {
                     }
                     frontier.push_back(Frame {
                         // Only a plain export can be imported by the next module.
-                        stand_in: match &call.receiver {
+                        stand_in: match &receiver {
                             None => module_entry_owner(&skeleton, &entry),
                             Some(_) => continue,
                         },
@@ -4304,9 +4316,17 @@ fn reaching_module_entry_positions(
                 )
                 .map(|_| position);
             }
-            owner_call_relation(test, stand_in, reexport_index, alias_map, workspace_root)
+            (owner_call_relation(test, stand_in, reexport_index, alias_map, workspace_root)
                 .is_some_and(TypeScriptRelationKind::uses_oracle)
-                .then_some(position)
+                || (entry.instance_kind == TypeScriptInstanceKind::Component
+                    && component_value_use(
+                        test,
+                        stand_in,
+                        reexport_index,
+                        alias_map,
+                        workspace_root,
+                    )))
+            .then_some(position)
         })
         .collect()
 }
@@ -4494,6 +4514,55 @@ pub(crate) fn module_initializer_observer_relation(
     })
 }
 
+/// `owner` is a method that a test reaches by rendering its class component
+/// or something built from it (#20703).
+pub(crate) fn reaches_through_a_component(owner: &TypeScriptOwner) -> bool {
+    owner
+        .module_entries
+        .iter()
+        .any(|entry| entry.instance_kind == TypeScriptInstanceKind::Component)
+}
+
+/// The test uses the imported component as a value, as in
+/// `render(createElement(Greeting))` or `mount(Greeting)`. The use does not
+/// show that the component is rendered, but no component entry is ever read as
+/// `exposed`.
+fn component_value_use(
+    test: &TypeScriptTest,
+    component: &TypeScriptOwner,
+    reexport_index: &ReExportIndex,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> bool {
+    if test_mocks_owner_module(test, component, alias_map, workspace_root) {
+        return false;
+    }
+    let masked = super::classifier::ts_mask_literals_and_comments(&test.body_text);
+    test.imports_in_file.iter().any(|import| {
+        !import.namespace
+            && !enclosing_scope_shadows(test, &import.local)
+            && !local_identifier_declared_in_test_body(&masked, &import.local)
+            && contains_identifier_reference(&masked, &import.local)
+            && import.imported.as_deref().is_some_and(|imported| {
+                reexport_index.resolve_to_owner(
+                    test,
+                    &import.source,
+                    imported,
+                    component,
+                    alias_map,
+                    workspace_root,
+                ) || (import_source_matches_owner(
+                    import,
+                    &test.file,
+                    component,
+                    alias_map,
+                    workspace_root,
+                ) && (imported == component.name
+                    || (imported == "default" && component.exported_as_default)))
+            })
+    })
+}
+
 /// Heuristic reach for a module-level value (`export const stop =
 /// Symbol('stop')`, #8568): the test imports the changed binding from the
 /// owner's own module and uses it as a value anywhere in its body (an
@@ -4503,7 +4572,9 @@ pub(crate) fn module_initializer_observer_relation(
 /// binding; it does not prove an assertion observes the initializer, so the
 /// relation is uncertain and never lends oracle credit.
 ///
-/// Identity gates: the import specifier must resolve to the owner module, the
+/// Identity gates: the import specifier must resolve to the owner module or,
+/// for a call that receives functions (`constructor_callback`), reach it
+/// through a re-export barrel that no test mock breaks, the
 /// imported name must be the owner (or the module default when the owner is
 /// the default export), the local must not be re-declared in the test body,
 /// the owner module must not be mocked, and the reference must sit outside
@@ -4525,8 +4596,26 @@ fn module_value_use_relation(
     test.imports_in_file.iter().any(|import| {
         let direct =
             import_source_matches_owner(import, &test.file, owner, alias_map, workspace_root);
-        if (!direct && !import.namespace) || enclosing_scope_shadows(test, &import.local) {
+        if enclosing_scope_shadows(test, &import.local) {
             return false;
+        }
+        if !direct && !import.namespace {
+            // The same use through a re-export barrel, for a value whose code
+            // runs later, such as a mounted component (#20701). A plain
+            // constant keeps the advice to assert it: that one works.
+            return owner.constructor_callback
+                && import.imported.as_deref().is_some_and(|imported| {
+                    reexport_index.resolve_to_owner(
+                        test,
+                        &import.source,
+                        imported,
+                        owner,
+                        alias_map,
+                        workspace_root,
+                    )
+                })
+                && !local_identifier_declared_in_test_body(body, &import.local)
+                && contains_identifier_reference(body, &import.local);
         }
         if import.namespace {
             if !import_of_owner_name_reaches_declaration(&owner.name, owner) {

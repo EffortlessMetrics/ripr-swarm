@@ -1,0 +1,10 @@
+# #20706: integration test runs the worktree-built ripr binary against isolated temporary TypeScript fixtures that call React hooks.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_followable_advice.rs::a_hook_call_that_omits_the_field_is_not_reported_as_absent",
+  "crates/ripr/tests/typescript_followable_advice.rs::a_field_every_call_supplies_is_still_asked_for",
+  "crates/ripr/tests/typescript_followable_advice.rs::a_use_callback_body_is_not_said_to_be_run_by_use_callback",
+  "crates/ripr/tests/typescript_followable_advice.rs::a_function_value_is_never_quoted_as_an_expected_value",
+  "crates/ripr/src/analysis/language/typescript/tests.rs::a_field_value_discriminator_names_a_value_or_nothing",
+]
