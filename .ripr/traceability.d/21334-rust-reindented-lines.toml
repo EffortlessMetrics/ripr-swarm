@@ -8,4 +8,8 @@ tests = [
   "crates/ripr/tests/rust_reindented_lines.rs::a_line_that_moves_into_a_block_without_a_finding_keeps_its_finding",
   "crates/ripr/tests/rust_reindented_lines.rs::a_line_that_moves_between_blocks_keeps_its_finding",
   "crates/ripr/tests/rust_reindented_lines.rs::reindented_string_text_keeps_its_finding",
+  "crates/ripr/tests/rust_reindented_lines.rs::a_call_over_several_lines_that_is_only_wrapped_has_no_finding",
+  "crates/ripr/tests/rust_reindented_lines.rs::a_change_on_a_later_line_of_the_wrapped_code_keeps_the_finding",
+  "crates/ripr/tests/rust_reindented_lines.rs::a_call_that_was_a_comment_keeps_its_finding",
+  "crates/ripr/src/analysis/probes/reindented_lines/covered_lines/tests.rs::a_statement_covers_its_lines_and_a_block_only_its_header",
 ]

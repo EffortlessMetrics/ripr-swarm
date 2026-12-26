@@ -229,3 +229,68 @@ fn reindented_string_text_keeps_its_finding() -> Result<(), String> {
     );
     Ok(())
 }
+
+fn body(statements: &str) -> String {
+    format!(
+        "fn add(total: &mut u32, n: u32) {{
+    *total += n;
+}}
+
+pub fn send(items: &[&str], ready: bool) -> Result<Vec<u32>, String> {{
+    let mut total = 0;
+    let n = items.len() as u32;
+{statements}    Ok(vec![total, n])
+}}
+"
+    )
+}
+
+fn wrapped(statements: &str) -> String {
+    let inner: String = statements
+        .lines()
+        .map(|line| format!("    {line}\n"))
+        .collect();
+    format!("    if ready {{\n{inner}    }}\n")
+}
+
+const CALL: &str = "    add(\n        &mut total,\n        n,\n    );\n";
+
+#[test]
+fn a_call_over_several_lines_that_is_only_wrapped_has_no_finding() -> Result<(), String> {
+    let (old, new) = (body(CALL), body(&wrapped(CALL)));
+    let found = findings(&old, &new)?;
+    assert!(reports_only_the_wrapper(&found, "ready"), "{found:?}");
+    let back = findings(&new, &old)?;
+    assert!(reports_only_the_wrapper(&back, "ready"), "{back:?}");
+    Ok(())
+}
+
+#[test]
+fn a_change_on_a_later_line_of_the_wrapped_code_keeps_the_finding() -> Result<(), String> {
+    let error = "    items.first().ok_or(\n        String::from(\"none\"),\n    );\n";
+    let limit = "    macro_rules! limit {\n        () => {\n            10\n        };\n    }\n    total += limit!();\n";
+    for (old, new, kept) in [
+        (CALL, CALL.replace("n,", "n + 1,"), "add("),
+        (error, error.replace(");\n", ")?;\n"), "ok_or("),
+        (limit, limit.replace("10", "20"), "macro_rules! limit"),
+    ] {
+        let found = findings(&body(old), &body(&wrapped(&new)))?;
+        assert!(
+            found.iter().any(|text| text.contains(kept)),
+            "{kept}: {found:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_call_that_was_a_comment_keeps_its_finding() -> Result<(), String> {
+    let commented = body("    /*\n    note\n    add(&mut total, n);\n    */\n");
+    let real = body(&wrapped("    add(&mut total, n);\n"));
+    let found = findings(&commented, &real)?;
+    assert!(
+        found.iter().any(|text| text.contains("add(&mut total, n)")),
+        "{found:?}"
+    );
+    Ok(())
+}

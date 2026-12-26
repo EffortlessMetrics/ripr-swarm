@@ -19,7 +19,15 @@
 //! probe, and so does every line when either side cannot be read. Two equal
 //! lines whose probes share no family are different code (a struct field
 //! `T: Clone,` and a `where` bound `T: Clone,`), so both keep their probes.
+//!
+//! A probe stands on one line and can cover more: a call whose arguments
+//! follow it, an error path whose `?` ends the statement, a `macro_rules!`.
+//! So the whole statement around the line must be the same code on both
+//! sides, and a line that was a comment there is not the same code.
 
+mod covered_lines;
+
+use self::covered_lines::CoveredLines;
 use super::SeededProbe;
 use crate::analysis::diff::ChangedFile;
 use crate::analysis::extract::mask_comments_and_strings;
@@ -63,6 +71,12 @@ pub(super) fn drop_reindented_line_probes(
     {
         return;
     }
+    let (Some(new_covered), Some(old_covered)) = (
+        CoveredLines::read(new_source),
+        CoveredLines::read(old_source),
+    ) else {
+        return;
+    };
     let new = Side::read(new_source);
     let old = Side::read(old_source);
     let old_line_of = align(changed, &old.text, &new.text);
@@ -137,6 +151,22 @@ pub(super) fn drop_reindented_line_probes(
             return false;
         };
         if new_text.trim() != old_text.trim() || new_text.trim().is_empty() {
+            return false;
+        }
+        // Equal text that is code on one side and a comment on the other.
+        if new.code.get(new_line - 1) != old.code.get(old_line - 1) {
+            return false;
+        }
+        let same_statement = new_covered
+            .around(new_line)
+            .zip(old_covered.around(old_line))
+            .is_some_and(|(here, there)| {
+                here.iter()
+                    .map(|line| old_line_of.get(line))
+                    .collect::<Option<BTreeSet<_>>>()
+                    .is_some_and(|paired| paired == there.iter().collect())
+            });
+        if !same_statement {
             return false;
         }
         let entered = new.own_blocks(new_line, &old_line_of, &reported_new, &old, old_line);

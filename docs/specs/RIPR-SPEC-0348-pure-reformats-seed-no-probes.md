@@ -277,7 +277,14 @@ when all of these hold:
 - the line's findings on the two sides share a family, when both sides have one.
   Equal text can be different code: a struct literal's field `T: Clone,` and a
   `where` bound `T: Clone,` both keep their findings;
-- both files can be read, and the old file can be rebuilt from the diff.
+- the whole statement around the line is the same code: each of its lines pairs
+  with a line of the old statement, and no line of either is left over. A
+  finding stands on one line and can cover more, so an argument, a closing `?`
+  or a `macro_rules!` body that changed further down keeps it. The body of an
+  `if`, a loop or a `match` that is a statement of its own is not counted,
+  because its lines have findings of their own;
+- the line is code on both sides. Text that was inside a block comment is not;
+- both files parse, and the old file can be rebuilt from the diff.
 
 A line that moved into a block ripr reports nothing about, such as a bare `{`
 block, therefore keeps its finding.
@@ -386,7 +393,9 @@ block, therefore keeps its finding.
   10) and `a_rewrapped_edit_keeps_a_finding` (example 11).
 - `crates/ripr/tests/rust_reindented_lines.rs` (Rule 8, real Git fixtures):
   the wrapped and unwrapped body, an edited line inside the body, a line moved
-  into a bare block, a line moved between blocks, and a re-indented string.
+  into a bare block, a line moved between blocks, a re-indented string, a call
+  over several lines that is only wrapped or also changes further down, and a
+  call that was a comment.
 
 ## Implementation Mapping
 
