@@ -14,7 +14,9 @@
 //! the statement is anything else: an assertion that is strong, a call nested in
 //! a `with`, a loop or another call, an attribute or subscript target, an
 //! unpacking the assertions mention, a bound name any other line mentions
-//! (`y = x`), or text that does not parse alone.
+//! (`y = x`), or text that does not parse alone. A mention that says the same
+//! for everything the owner returns, or only prints it, is not such a read
+//! (`weak_read.rs`, #20311).
 
 use super::super::admission::mentions_word;
 use super::super::related_tests::PythonRelatedCandidate;
@@ -25,11 +27,32 @@ use crate::domain::{OracleKind, OracleStrength};
 use rustpython_parser::ast::{Expr, Mod, Ranged, Stmt};
 use std::path::Path;
 
+mod weak_read;
+pub(super) use weak_read::ReturnShape;
+
 /// Whether the result of the call in `row` is read by no strong assertion of
 /// the test that makes it.
 pub(super) fn result_is_discarded(
     row: &CallRow,
     related_candidates: &[PythonRelatedCandidate<'_>],
+) -> bool {
+    discards(row, related_candidates, ReturnShape::default())
+}
+
+/// [`result_is_discarded`], or read only in a way that says the same for
+/// everything the owner `returns` (#20311).
+pub(super) fn result_is_unread(
+    row: &CallRow,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    returns: ReturnShape,
+) -> bool {
+    result_is_discarded(row, related_candidates) || discards(row, related_candidates, returns)
+}
+
+fn discards(
+    row: &CallRow,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    returns: ReturnShape,
 ) -> bool {
     let statement = row
         .text
@@ -46,7 +69,7 @@ pub(super) fn result_is_discarded(
         })
         .is_some_and(|test| {
             !nested_in_a_block(test, row.line)
-                && statement_discards_result(test, row.line, statement)
+                && statement_discards_result(test, row.line, statement, returns)
         })
 }
 
@@ -99,7 +122,12 @@ fn code_of(text: &str) -> &str {
         .trim_end()
 }
 
-fn statement_discards_result(test: &PythonTest, line: usize, statement: &str) -> bool {
+fn statement_discards_result(
+    test: &PythonTest,
+    line: usize,
+    statement: &str,
+    returns: ReturnShape,
+) -> bool {
     let statement = code_of(statement);
     // A strong assertion recorded on the line observes the call, whatever
     // the line's text looks like beside it.
@@ -133,22 +161,27 @@ fn statement_discards_result(test: &PythonTest, line: usize, statement: &str) ->
     // it outside a comment line. `y = x`, a helper call or an assertion the test facts do not
     // record (one that names no owner, such as `assertEqual([], y)`) can
     // carry the result to an observer, and the facts give no strength for
-    // such a line, so any mention keeps the call as a witness.
+    // such a line, so any mention keeps the call as a witness, except one
+    // that no result of this owner could change (#20311).
     let unread = |name: &str| {
         !test.body_text.lines().enumerate().any(|(offset, text)| {
             test.line + offset != line
                 && !text.trim_start().starts_with('#')
                 && mentions_word(text, name)
+                && !weak_read::says_the_same_for_every_result(text, name, test, returns)
         })
     };
     match stmt {
         // A bare call statement throws its result away. When the owner call
         // is inside another call's arguments, only a `self.assert*` method the
         // facts did not record as strong (`assertIsNotNone(...)`) discards
-        // it: any other callee (`log(...)`, a project helper) may observe it.
+        // it, and the builtin `print` whose output the test cannot read: any
+        // other callee (`log(...)`, a project helper) may observe it.
         Stmt::Expr(expr) => match expr.value.as_ref() {
             Expr::Call(call) => {
-                !passes_a_call(statement, call) || is_unittest_assertion(&call.func)
+                !passes_a_call(statement, call)
+                    || is_unittest_assertion(&call.func)
+                    || weak_read::only_prints(call, test, returns)
             }
             _ => false,
         },
