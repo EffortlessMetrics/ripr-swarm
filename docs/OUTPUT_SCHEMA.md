@@ -13168,6 +13168,13 @@ Field contract:
 - `inputs.gap_ledger` - optional explicit gap decision ledger input. When
   supplied, gate candidates come from GapRecord gate-candidate projection
   targets instead of raw PR guidance candidates.
+- `baseline_change` - additive (#21193), present only when there is something to
+  say about the `--baseline` file. `status` is `entries_not_honored` (items
+  added or edited since the base revision were ignored, also listed in
+  `warnings`; `base` is that commit and `entries_not_honored` their identities)
+  or `not_checked` (the baseline waived a candidate but could not be compared
+  with the base revision; `entries_not_honored` is empty). `detail` is the
+  sentence printed on stderr and under `Baseline change` in Markdown.
 - `analysis_scope` - additive (#9301). The candidate source's `analysis_scope`
   copied verbatim: from the `--pr-guidance` review-comments document, or the
   `gap_ledger_artifact` scope for `--gap-ledger`, or `rust_workspace_complete`

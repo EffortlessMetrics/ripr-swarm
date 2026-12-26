@@ -165,6 +165,9 @@ origin/main --mode baseline-check --baseline .ripr/gate-baseline.json`; see
 inputs above; supply those through `ripr review-comments` and `ripr gate
 evaluate`.
 
+Baseline entries that the evaluated change itself added are not honored; see
+[Baseline ledger workflow](BASELINE_LEDGER_WORKFLOW.md#5-review-new-debt).
+
 The baseline create, diff, and shrink-only update workflow lives in
 [Baseline ledger workflow](BASELINE_LEDGER_WORKFLOW.md). Use that workflow
 before moving from visible decisions to `baseline-check`.

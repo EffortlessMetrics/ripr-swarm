@@ -1,3 +1,4 @@
+use super::baseline_change::{BaselineComparison, honor_base_entries};
 use super::model::*;
 use super::{display_path, read_json_value_with_display, resolve_root_path, string_field};
 use crate::output::gap_decision_ledger::{self, GapRecord};
@@ -477,10 +478,12 @@ pub(super) fn read_mutation_calibration_impl(
 
 pub(super) fn read_baseline_impl(
     input: &GateEvaluateInput,
+    range: Option<&GateProducerSubject>,
     warnings: &mut Vec<String>,
     config_errors: &mut Vec<String>,
     consumed: &mut ConsumedInputHashes,
-) -> BaselineIndex {
+) -> (BaselineIndex, BaselineComparison) {
+    let unused = || (BaselineIndex::default(), BaselineComparison::default());
     if input.mode.requires_baseline() && input.baseline.is_none() {
         config_errors.push(format!(
             "{} mode requires an explicit --baseline artifact (RIPR_GATE_BASELINE in the \
@@ -488,10 +491,10 @@ pub(super) fn read_baseline_impl(
             input.mode.as_str(),
             baseline_start_hint(input.mode.as_str())
         ));
-        return BaselineIndex::default();
+        return unused();
     }
     let Some(path) = &input.baseline else {
-        return BaselineIndex::default();
+        return unused();
     };
     let resolved = resolve_root_path(&input.root, path);
     match consumed.read_json_and_record(&resolved, path) {
@@ -505,7 +508,7 @@ pub(super) fn read_baseline_impl(
                 super::findings_bound_input_error(&value, path, "baseline input")
             {
                 config_errors.push(bound_error);
-                return BaselineIndex::default();
+                return unused();
             }
             // RIPR-PROP-0019 decision 5: a baseline built from a
             // `limited_partial_scope` run is a partial denominator, never a
@@ -518,7 +521,7 @@ pub(super) fn read_baseline_impl(
                     crate::analysis::PartialDiffScope::RUN_STATUS,
                     crate::analysis::PartialDiffScope::GATE_ELIGIBILITY,
                 ));
-                return BaselineIndex::default();
+                return unused();
             }
             if super::discloses_incomplete_analysis_outcome(&value) {
                 let kind = super::incomplete_analysis_outcome_kind(&value);
@@ -527,23 +530,24 @@ pub(super) fn read_baseline_impl(
                      an incomplete denominator is never a baseline input",
                     display_path(path),
                 ));
-                return BaselineIndex::default();
+                return unused();
             }
             // #10733: a producer refusal is not a denominator at all; the
             // same shared refusal admission as the ledger input applies.
             if let Some(refusal_error) = super::refusal_input_error(&value, path, "baseline input")
             {
                 config_errors.push(refusal_error);
-                return BaselineIndex::default();
+                return unused();
             }
             if let Some(defect) = baseline_document_defect(&value, &display_path(&input.root)) {
                 config_errors.push(format!(
                     "baseline {} is not a recognized gate baseline: {defect}",
                     display_path(path),
                 ));
-                return BaselineIndex::default();
+                return unused();
             }
-            baseline_index_from_value(&value)
+            let (value, comparison) = honor_base_entries(&input.root, path, range, value);
+            (baseline_index_from_value(&value), comparison)
         }
         Err(error) if input.mode.requires_baseline() => {
             config_errors.push(format!(
@@ -551,14 +555,14 @@ pub(super) fn read_baseline_impl(
                 display_path(path),
                 baseline_start_hint(input.mode.as_str())
             ));
-            BaselineIndex::default()
+            unused()
         }
         Err(error) => {
             warnings.push(format!(
                 "optional baseline {} is unavailable: {error}",
                 display_path(path)
             ));
-            BaselineIndex::default()
+            unused()
         }
     }
 }
@@ -648,7 +652,7 @@ fn is_absolute_spelling(normalized: &str) -> bool {
 /// is the `ripr baseline create` ledger shape; `decisions`, `comments`,
 /// `summary_only`, and `suppressed` are the documented compatibility shapes
 /// for reviewed hand-built baselines (docs/CI.md, "Gate baseline workflow").
-const BASELINE_IDENTITY_ARRAYS: [&str; 5] = [
+pub(super) const BASELINE_IDENTITY_ARRAYS: [&str; 5] = [
     "entries",
     "decisions",
     "comments",

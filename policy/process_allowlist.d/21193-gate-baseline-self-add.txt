@@ -1,0 +1,2 @@
+crates/ripr/tests/gate_baseline_self_add.rs|Command::new|1|21193-gate-baseline-self-add|#21193: the integration test runs the built `ripr` binary in a throwaway temporary Git repository; waited to completion with captured output, no shell, no network.
+crates/ripr/tests/gate_baseline_self_add.rs|use std::process::Command|1|21193-gate-baseline-self-add|#21193: imports Command only for the test-only binary invocation described above.
