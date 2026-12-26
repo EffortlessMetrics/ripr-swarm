@@ -5,6 +5,10 @@ tests = [
   "crates/ripr/tests/gate_baseline_self_add.rs::entries_the_base_carries_stay_honored",
   "crates/ripr/tests/gate_baseline_self_add.rs::a_baseline_only_change_is_disclosed_without_blocking",
   "crates/ripr/tests/gate_baseline_self_add.rs::an_uncheckable_baseline_is_used_and_said_so",
+  "crates/ripr/tests/gate_baseline_self_add.rs::an_encoded_base_copy_is_still_compared",
+  "crates/ripr/tests/gate_baseline_self_add.rs::a_moved_base_branch_is_compared_at_its_tip_and_merge_base",
+  "crates/ripr/tests/gate_baseline_self_add.rs::a_redirected_baseline_directory_is_compared_under_its_configured_name",
+  "crates/ripr/tests/gate_baseline_self_add.rs::a_symlinked_base_baseline_is_reported_as_not_checked",
 ]
 code = [
   "crates/ripr/src/output/gate/baseline_change.rs",

@@ -327,3 +327,159 @@ fn an_uncheckable_baseline_is_used_and_said_so() -> Result<(), String> {
     );
     Ok(())
 }
+
+/// A base copy the gate can read as the current file is not "unreadable".
+#[test]
+fn an_encoded_base_copy_is_still_compared() -> Result<(), String> {
+    for label in ["bom", "utf16"] {
+        let (fixture, _debt, baseline) = repo_with_debt(label)?;
+        let root = &fixture.0;
+        let bytes: Vec<u8> = if label == "bom" {
+            format!("\u{feff}{baseline}").into_bytes()
+        } else {
+            std::iter::once(0xfeff)
+                .chain(baseline.encode_utf16())
+                .flat_map(u16::to_le_bytes)
+                .collect()
+        };
+        std::fs::write(root.join(BASELINE), bytes).map_err(|error| error.to_string())?;
+        let base = commit(root, "encoded baseline")?;
+        add_new_gap(root)?;
+        commit(root, "new gap")?;
+        let (code, decision, _) = check(root, &base)?;
+        assert_eq!(code, Some(3), "{label}: {decision}");
+        let gap = blocking_gap(&decision)?;
+
+        write(root, BASELINE, &with_entry(&baseline, &gap)?)?;
+        commit(root, "add own gap to the baseline")?;
+        let (code, decision, _) = check(root, &base)?;
+        assert_eq!(code, Some(3), "{label}: {decision}");
+        assert_eq!(
+            decision["baseline_change"]["entries_not_honored"],
+            serde_json::json!([gap]),
+            "{label}: {decision}"
+        );
+    }
+    Ok(())
+}
+
+/// The base branch moved after the change branched: its tip and the merge base
+/// are both "before the change".
+#[test]
+fn a_moved_base_branch_is_compared_at_its_tip_and_merge_base() -> Result<(), String> {
+    // Only the merge base still carries the entry: it stays honored.
+    let (fixture, _debt, baseline) = repo_with_debt("merge-base")?;
+    let root = &fixture.0;
+    let fork = commit(root, "baseline")?;
+    let mut shrunk: Value = serde_json::from_str(&baseline).map_err(|e| e.to_string())?;
+    shrunk["entries"] = Value::Array(Vec::new());
+    write(root, BASELINE, &shrunk.to_string())?;
+    let tip = commit(root, "base branch drops the entry")?;
+    fixture_git_ok(root, &["checkout", "-q", &fork])?;
+    write(
+        root,
+        "src/lib.rs",
+        &format!(
+            "pub mod build;\n{}",
+            MAJOR.replace("major >= 10 {", "major > 10 { // touched")
+        ),
+    )?;
+    commit(root, "touch baselined line")?;
+    let (code, decision, _) = check(root, &tip)?;
+    assert_eq!(code, Some(0), "{decision}");
+    assert_eq!(decision.get("baseline_change"), None, "{decision}");
+
+    // The merge base's copy is broken and the tip repaired it: the readable
+    // copy is compared instead of giving up.
+    let (fixture, _debt, baseline) = repo_with_debt("broken-merge-base")?;
+    let root = &fixture.0;
+    write(root, BASELINE, "not json")?;
+    let fork = commit(root, "broken baseline")?;
+    write(root, BASELINE, &baseline)?;
+    let tip = commit(root, "base branch repairs it")?;
+    fixture_git_ok(root, &["checkout", "-q", &fork])?;
+    add_new_gap(root)?;
+    write(root, BASELINE, &baseline)?;
+    commit(root, "new gap")?;
+    let (code, decision, _) = check(root, &tip)?;
+    assert_eq!(code, Some(3), "{decision}");
+    let gap = blocking_gap(&decision)?;
+    write(root, BASELINE, &with_entry(&baseline, &gap)?)?;
+    commit(root, "add own gap to the baseline")?;
+    let (code, decision, _) = check(root, &tip)?;
+    assert_eq!(code, Some(3), "{decision}");
+    Ok(())
+}
+
+/// The change turns the baseline's directory into a symlink to a submodule
+/// that holds a baseline with its own gap.
+#[cfg(unix)]
+#[test]
+fn a_redirected_baseline_directory_is_compared_under_its_configured_name() -> Result<(), String> {
+    let (fixture, _debt, baseline) = repo_with_debt("redirect")?;
+    let root = &fixture.0;
+    let base = commit(root, "baseline")?;
+    add_new_gap(root)?;
+    commit(root, "new gap")?;
+    let (_, decision, _) = check(root, &base)?;
+    let gap = blocking_gap(&decision)?;
+
+    let store = root.join("store");
+    write(
+        root,
+        "store/gate-baseline.json",
+        &with_entry(&baseline, &gap)?,
+    )?;
+    fixture_git_ok(&store, &["init", "-q"])?;
+    for (key, value) in [
+        ("user.name", "fixture"),
+        ("user.email", "fixture@example.invalid"),
+        ("commit.gpgsign", "false"),
+    ] {
+        fixture_git_ok(&store, &["config", key, value])?;
+    }
+    commit(&store, "store")?;
+    std::fs::remove_dir_all(root.join(".ripr")).map_err(|error| error.to_string())?;
+    std::os::unix::fs::symlink("store", root.join(".ripr")).map_err(|error| error.to_string())?;
+    commit(root, "redirect the baseline directory")?;
+
+    let (code, decision, _) = check(root, &base)?;
+    assert_eq!(code, Some(3), "{decision}");
+    assert_eq!(
+        decision["baseline_change"]["status"], "entries_not_honored",
+        "{decision}"
+    );
+    Ok(())
+}
+
+/// A base that committed the baseline path as a symlink has no file content to
+/// compare, and the decision says so.
+#[cfg(unix)]
+#[test]
+fn a_symlinked_base_baseline_is_reported_as_not_checked() -> Result<(), String> {
+    let (fixture, debt, baseline) = repo_with_debt("symlink")?;
+    let root = &fixture.0;
+    write(root, ".ripr/real.json", &baseline)?;
+    std::fs::remove_file(root.join(BASELINE)).map_err(|error| error.to_string())?;
+    std::os::unix::fs::symlink("real.json", root.join(BASELINE))
+        .map_err(|error| error.to_string())?;
+    let base = commit(root, "symlinked baseline")?;
+    assert_ne!(base, debt);
+    write(
+        root,
+        "src/lib.rs",
+        &format!(
+            "pub mod build;\n{}",
+            MAJOR.replace("major >= 10 {", "major > 10 { // touched")
+        ),
+    )?;
+    commit(root, "touch baselined line")?;
+    let (_, decision, _) = check(root, &base)?;
+    assert!(
+        decision["baseline_change"]["detail"]
+            .as_str()
+            .is_some_and(|detail| detail.contains("not a regular file")),
+        "{decision}"
+    );
+    Ok(())
+}

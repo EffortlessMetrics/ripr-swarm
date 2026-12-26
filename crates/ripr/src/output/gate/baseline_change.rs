@@ -10,7 +10,7 @@
 use super::input::{BASELINE_IDENTITY_ARRAYS, baseline_index_from_value};
 use super::model::*;
 use serde_json::{Map, Value};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 const GIT_DEADLINE: Duration = Duration::from_mins(1);
@@ -55,7 +55,7 @@ pub(super) fn honor_base_entries(
     };
     let mut honored = baseline;
     let mut dropped_items = Map::new();
-    let mut entries = Vec::new();
+    let mut entries: Vec<String> = Vec::new();
     if let Some(object) = honored.as_object_mut() {
         for field in BASELINE_IDENTITY_ARRAYS {
             let Some(items) = object.get_mut(field).and_then(Value::as_array_mut) else {
@@ -66,7 +66,10 @@ pub(super) fn honor_base_entries(
                 let index = index_of(field, item);
                 let known = carries(&base.index, &index);
                 if !known {
-                    entries.push(entry_name(item, &index));
+                    let name = entry_name(item, &index);
+                    if !entries.contains(&name) {
+                        entries.push(name);
+                    }
                     dropped.push(item.clone());
                 }
                 known
@@ -106,8 +109,10 @@ pub(super) fn disclose(
             entries,
             dropped,
         } => {
+            let mut marked = false;
             for decision in decisions.iter_mut().filter(|d| d.is_baseline_new) {
                 if names(&dropped, decision) {
+                    marked = true;
                     decision.gate_reason.push_str(
                         "; its baseline entry is not in the base revision's copy, so it was not honored",
                     );
@@ -133,11 +138,14 @@ pub(super) fn disclose(
                     "base revision {short} has no baseline at {path}, so all {count} entry(ies) are new"
                 )
             };
+            // Only a change with a flagged gap has something to acknowledge;
+            // a baseline-only change is already the update this text asks for.
             let acknowledge = acknowledgement_label
-                .map(|label| format!(", or acknowledge a gap on this one with the `{label}` label"))
+                .filter(|_| marked)
+                .map(|label| format!(". To accept a gap flagged here, use the `{label}` label"))
                 .unwrap_or_default();
             let detail = format!(
-                "{cause}; they were not honored, so a gap they name counts as new: {named}. Land the baseline update in its own reviewed pull request first{acknowledge}"
+                "{cause}; they were not honored, so a gap they name counts as new: {named}. Entries are honored once the base revision carries them, so review and merge a baseline update on its own, before any code change that relies on it{acknowledge}"
             );
             warnings.push(detail.clone());
             Some(BaselineChange {
@@ -184,8 +192,10 @@ fn base_copy(
     let top = crate::git::run_git(root, &["rev-parse", "--show-toplevel"])
         .map(PathBuf::from)
         .map_err(|_error| "the gate root is not a readable Git checkout")?;
-    let relative = path_in_repository(&top, root, path)
-        .ok_or("the baseline is not inside the evaluated repository")?;
+    let paths = paths_in_repository(&top, root, path);
+    if paths.is_empty() {
+        return Err("the baseline is not inside the evaluated repository");
+    }
     let commit = format!("{}^{{commit}}", range.base_sha);
     crate::git::run_git(&top, &["rev-parse", "--verify", "--quiet", &commit]).map_err(|_error| {
         "the base commit is not in this checkout (fetch it, for example with `fetch-depth: 0`)"
@@ -199,38 +209,37 @@ fn base_copy(
     }
     let mut index = BaselineIndex::default();
     let mut has_file = false;
+    let mut unreadable = None;
     for revision in &revisions {
-        let Some((mode, object)) = tree_entry(&top, revision, &relative)? else {
-            continue;
-        };
-        if !mode.starts_with("100") {
-            return Err("the baseline path is not a regular file at the base revision");
+        match copy_at(&top, revision, &paths) {
+            Ok(None) => {}
+            Ok(Some(copy)) => {
+                index.identities.extend(copy.identities);
+                for (fallback, ids) in copy.fallback_canonical {
+                    index
+                        .fallback_canonical
+                        .entry(fallback)
+                        .or_default()
+                        .extend(ids);
+                }
+                has_file = true;
+            }
+            Err(why) => unreadable = unreadable.or(Some(why)),
         }
-        let output = crate::git::run_git_output_with_deadline_and_limit(
-            &top,
-            &["cat-file", "blob", &object],
-            GIT_DEADLINE,
-            BASE_COPY_LIMIT_BYTES,
-        )
-        .ok()
-        .filter(|output| output.status.success())
-        .ok_or("the base revision's baseline could not be read")?;
-        let copy: Value = serde_json::from_slice(&output.stdout)
-            .map_err(|_error| "the base revision's baseline is not readable JSON")?;
-        let copy = baseline_index_from_value(&copy);
-        index.identities.extend(copy.identities);
-        for (fallback, ids) in copy.fallback_canonical {
-            index
-                .fallback_canonical
-                .entry(fallback)
-                .or_default()
-                .extend(ids);
-        }
-        has_file = true;
     }
-    // A file neither revision committed is not part of the change.
-    if !has_file && tree_entry(&top, &range.head_sha, &relative)?.is_none() {
-        return Err("the baseline is committed at neither the base nor the head revision");
+    // One readable copy is enough to compare against.
+    if !has_file {
+        if let Some(why) = unreadable {
+            return Err(why);
+        }
+        // A file neither revision committed is not part of the change.
+        let mut at_head = false;
+        for relative in &paths {
+            at_head |= tree_entry(&top, &range.head_sha, relative)?.is_some();
+        }
+        if !at_head {
+            return Err("the baseline is committed at neither the base nor the head revision");
+        }
     }
     Ok(BaseCopy {
         revision: range.base_sha.clone(),
@@ -239,19 +248,87 @@ fn base_copy(
     })
 }
 
-/// `path` relative to the repository, in Git's spelling. The directory is
-/// resolved and the file name is not, so a baseline replaced by a symlink is
-/// still compared under the name the caller passed.
-fn path_in_repository(top: &Path, root: &Path, path: &Path) -> Option<String> {
-    let absolute = std::path::absolute(super::resolve_root_path(root, path)).ok()?;
-    let directory = absolute.parent()?.canonicalize().ok()?;
-    let top = top.canonicalize().ok()?;
-    let mut parts = Vec::new();
-    for part in directory.strip_prefix(&top).ok()?.components() {
-        parts.push(part.as_os_str().to_str()?);
+/// The baseline index at `revision`, from the first of `paths` that exists
+/// there; `None` when none does.
+fn copy_at(
+    top: &Path,
+    revision: &str,
+    paths: &[String],
+) -> Result<Option<BaselineIndex>, &'static str> {
+    for relative in paths {
+        let Some((mode, object)) = tree_entry(top, revision, relative)? else {
+            continue;
+        };
+        if !mode.starts_with("100") {
+            return Err("the baseline path is not a regular file at the base revision");
+        }
+        let output = crate::git::run_git_output_with_deadline_and_limit(
+            top,
+            &["cat-file", "blob", &object],
+            GIT_DEADLINE,
+            BASE_COPY_LIMIT_BYTES,
+        )
+        .ok()
+        .filter(|output| output.status.success())
+        .ok_or("the base revision's baseline could not be read")?;
+        // Decoded like the consumed file, so an encoding the gate accepts
+        // there never makes the base copy unreadable.
+        let copy: Value = crate::bounded_input::decode_artifact_text(&output.stdout)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .ok_or("the base revision's baseline is not readable JSON")?;
+        return Ok(Some(baseline_index_from_value(&copy)));
     }
-    parts.push(absolute.file_name()?.to_str()?);
-    Some(parts.join("/"))
+    Ok(None)
+}
+
+/// The names the baseline can have in the repository, in Git's spelling and
+/// in lookup order. First the path as configured, which the evaluated change
+/// cannot redirect by turning a directory into a symlink; then the path with
+/// its directory resolved, for a layout that already used a symlink at the
+/// base. The file name is never resolved.
+fn paths_in_repository(top: &Path, root: &Path, path: &Path) -> Vec<String> {
+    let Ok(absolute) = std::path::absolute(super::resolve_root_path(root, path)) else {
+        return Vec::new();
+    };
+    let mut literal = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                literal.pop();
+            }
+            other => literal.push(other),
+        }
+    }
+    let resolved = absolute
+        .parent()
+        .and_then(|directory| directory.canonicalize().ok())
+        .zip(absolute.file_name())
+        .zip(top.canonicalize().ok())
+        .and_then(|((directory, name), top)| {
+            git_spelling(directory.join(name).strip_prefix(&top).ok()?)
+        });
+    let mut paths: Vec<String> = literal
+        .strip_prefix(top)
+        .ok()
+        .and_then(git_spelling)
+        .into_iter()
+        .collect();
+    if let Some(resolved) = resolved
+        && !paths.contains(&resolved)
+    {
+        paths.push(resolved);
+    }
+    paths
+}
+
+fn git_spelling(relative: &Path) -> Option<String> {
+    let parts = relative
+        .components()
+        .map(|part| part.as_os_str().to_str())
+        .collect::<Option<Vec<_>>>()?;
+    (!parts.is_empty()).then(|| parts.join("/"))
 }
 
 /// Mode and object id of `relative` at `revision`; `None` when absent.
@@ -305,7 +382,10 @@ fn entry_name(item: &Value, index: &BaselineIndex) -> String {
     name.chars().filter(|c| !c.is_control()).collect()
 }
 
-/// Whether a dropped entry named this decision's gap.
+/// Whether a dropped entry named this decision's gap. It only picks which
+/// reasons to annotate and whether to offer the acknowledgement label; it
+/// never changes a verdict. The filter runs before candidates are matched, so
+/// it knows what was dropped but not which candidates that would have joined.
 fn names(dropped: &BaselineIndex, decision: &GateDecision) -> bool {
     let fallback = super::fallback_identity_for(
         decision.placement.path.as_deref(),
