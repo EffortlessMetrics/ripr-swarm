@@ -121,6 +121,8 @@ pub(crate) struct LanguageDiffResult {
     /// Crate-private numeric diagnostic origins for Rust findings (#4464).
     /// Empty for preview adapters.
     pub(crate) rust_diagnostic_origins: crate::analysis::diagnostic_origin::RustDiagnosticOrigins,
+    /// Observed raw source bytes. Preview diff adapters record theirs apart
+    /// from the Rust paths (`ConsumedRustSources::record_preview`, #20432).
     pub(crate) rust_consumed_sources: crate::analysis::consumed_source::ConsumedRustSources,
     /// Findings whose changed owner opted out (#13819), in `findings` order.
     /// Empty for preview adapters and when no owner opted out.

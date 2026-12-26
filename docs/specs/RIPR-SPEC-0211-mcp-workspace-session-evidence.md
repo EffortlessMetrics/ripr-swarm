@@ -450,6 +450,19 @@ official SDK transport:
     files are re-verified; a `HEAD` move that changes no bound file is not
     detected per read, and the card's `currentness.basis` remains the
     refresh-time statement.
+  - Gap, limitation and prepare currentness for Python, TypeScript and
+    JavaScript items (#20432). `ripr_get_gap`, `ripr_get_top_limitation` and
+    `ripr_prepare_repair` compare the item's own file, its fix-site file and
+    its related test files with the raw bytes the language adapter read during
+    the refresh, and refuse with `stale_snapshot` on a difference. Where a file
+    has no recorded bytes to compare with, the item is served with
+    `source_currentness: "not_checked"` in place of `candidate_current`
+    (RIPR-SPEC-0151); the same holds for every Rust item of a snapshot that
+    bound no Rust custody. `not_checked` is projected at read time only, on
+    the gap document; the limitation and prepare documents name the file in
+    `limitations` instead, because their schemas are closed. A related test
+    in another language than Rust is looked at for an item in a Rust file too
+    (a cross-language item).
   - Residuals under #7357 / #1765 / #1602, worktree mode: a Rust file
     that only the inventory read and the findings producer did not (a new file
     or one the findings scope did not select) is bound into the commitment but

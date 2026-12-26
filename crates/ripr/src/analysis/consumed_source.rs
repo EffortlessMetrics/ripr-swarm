@@ -22,6 +22,11 @@ pub(crate) struct ConsumedRustSources {
     /// index holds them: they are not analyzed sources, and [`Self::digest`]
     /// never answers for them.
     gate_paths: BTreeMap<PathBuf, Commitment>,
+    /// Raw bytes the Python and TypeScript adapters read (#20432). Kept apart
+    /// from [`Self::paths`]: Rust agreement, the context commitment and the
+    /// LSP never consult them. A reader takes them with
+    /// [`Self::take_preview_sources`].
+    preview_paths: BTreeMap<PathBuf, Commitment>,
     /// Populated when the Rust index builder ran with a file-fact cache;
     /// `None` when no cache stats were produced for this carrier.
     pub(crate) file_fact_cache: Option<crate::analysis::seam_cache::FileFactCacheStats>,
@@ -48,6 +53,35 @@ impl ConsumedRustSources {
         );
     }
 
+    /// Observe the raw bytes a preview (Python or TypeScript) adapter read.
+    pub(crate) fn record_preview(&mut self, path: &Path, bytes: &[u8]) {
+        observe(
+            &mut self.preview_paths,
+            path.to_path_buf(),
+            commit(path, Some(bytes)),
+        );
+    }
+
+    /// Move the preview observations out as a carrier of their own, so the
+    /// request-time drift check ([`Self::first_drift`]) covers them.
+    pub(crate) fn take_preview_sources(&mut self) -> ConsumedRustSources {
+        ConsumedRustSources {
+            paths: std::mem::take(&mut self.preview_paths),
+            ..ConsumedRustSources::default()
+        }
+    }
+
+    /// Keep only the captured paths whose `read` bytes still hash to what was
+    /// captured.
+    pub(crate) fn retain_matching(&mut self, mut read: impl FnMut(&Path) -> Option<Vec<u8>>) {
+        self.paths.retain(|path, observed| {
+            let Commitment::Captured(digest) = observed else {
+                return false;
+            };
+            read(path).is_some_and(|bytes| format!("{:x}", Sha256::digest(&bytes)) == *digest)
+        });
+    }
+
     /// Fold another carrier's observations in, path by path, with the same
     /// conflict rule as [`Self::record`].
     pub(crate) fn absorb(&mut self, other: ConsumedRustSources) {
@@ -56,6 +90,9 @@ impl ConsumedRustSources {
         }
         for (path, observed) in other.gate_paths {
             observe(&mut self.gate_paths, path, observed);
+        }
+        for (path, observed) in other.preview_paths {
+            observe(&mut self.preview_paths, path, observed);
         }
     }
 
