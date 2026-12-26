@@ -319,3 +319,107 @@ fn a_text_method_gives_what_the_standard_library_gives() {
         assert_eq!(found.unwrap_or(Data::Unit), expected, "{body}");
     }
 }
+
+/// Each list method beside the standard library's.
+#[test]
+fn a_list_method_gives_what_the_standard_library_gives() {
+    let source = [3, 1, 2, 2];
+    let list = |parts: Vec<i32>| {
+        let parts = parts.into_iter();
+        Data::Array(
+            parts
+                .map(|part| Data::Int(i128::from(part), None))
+                .collect(),
+        )
+    };
+    let some = |data: Data| Data::Variant("Some", Some(Box::new(data)));
+    let mut sorted = source.to_vec();
+    sorted.sort();
+    sorted.dedup();
+    let all = source.iter();
+    for (returns, body, expected) in [
+        (
+            "Vec<i32>",
+            "v.iter().map(|x| x * 2).collect()",
+            list(all.clone().map(|x| x * 2).collect()),
+        ),
+        (
+            "Vec<i32>",
+            "v.iter().filter(|x| **x > 1).copied().collect()",
+            list(all.clone().filter(|x| **x > 1).copied().collect()),
+        ),
+        (
+            "Vec<i32>",
+            "v.iter().skip(1).step_by(2).copied().collect()",
+            list(all.clone().skip(1).step_by(2).copied().collect()),
+        ),
+        (
+            "Vec<i32>",
+            "v.iter().take_while(|x| **x != 1).copied().collect()",
+            list(all.clone().take_while(|x| **x != 1).copied().collect()),
+        ),
+        (
+            "Vec<i32>",
+            "v.iter().skip_while(|x| **x != 1).copied().collect()",
+            list(all.clone().skip_while(|x| **x != 1).copied().collect()),
+        ),
+        (
+            "Vec<i32>",
+            "{ let mut w = v.to_vec(); w.sort(); w.dedup(); w }",
+            list(sorted),
+        ),
+        (
+            "Vec<i32>",
+            "{ let mut w = Vec::new(); w.push(7); w.insert(0, 8); w }",
+            list(vec![8, 7]),
+        ),
+        ("i32", "v.iter().sum()", all.clone().sum::<i32>().held()),
+        (
+            "i32",
+            "v.iter().product::<i32>()",
+            all.clone().product::<i32>().held(),
+        ),
+        (
+            "i32",
+            "v.iter().fold(9, |a, x| a - x)",
+            all.clone().fold(9, |a, x| a - x).held(),
+        ),
+        ("Option<&i32>", "v.iter().max()", some(3i32.held())),
+        (
+            "Option<&i32>",
+            "v.iter().find(|x| **x < 3)",
+            some(1i32.held()),
+        ),
+        (
+            "Option<usize>",
+            "v.iter().position(|x| *x == 2)",
+            some(2i32.held()),
+        ),
+        (
+            "bool",
+            "v.contains(&2) && v.iter().any(|x| *x > 2)",
+            Data::Bool(true),
+        ),
+        ("bool", "v.iter().all(|x| *x > 2)", Data::Bool(false)),
+        ("i32", "(1..=4).sum()", 10i32.held()),
+        // No answer: a set, a closure that assigns, a local iterator.
+        ("BTreeSet<i32>", "v.iter().copied().collect()", Data::Unit),
+        (
+            "i32",
+            "{ let mut n = 0; v.iter().for_each(|x| n += x); n }",
+            Data::Unit,
+        ),
+        (
+            "Option<&i32>",
+            "{ let mut all = v.iter(); all.next() }",
+            Data::Unit,
+        ),
+    ] {
+        let owner = format!("fn f(v: &[i32]) -> {returns} {{ {body} }}");
+        let found = Program::read(&owner, &Context::alone(), &[])
+            .and_then(|program| Machine::owner_at(&program, vec![list(source.to_vec())]))
+            .unwrap_or(Data::Unit);
+        // `Unit` stands for no answer.
+        assert!(found.same(&expected), "{body}: {found:?}");
+    }
+}

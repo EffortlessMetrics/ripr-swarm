@@ -1,0 +1,8 @@
+# Lists, iterators and closures in a whole test run (#21646).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/tests_run_on_both_versions_21085.rs::a_list_that_both_versions_treat_alike_is_not_exposed",
+  "crates/ripr/tests/tests_run_on_both_versions_21085.rs::a_list_built_in_place_is_evaluated",
+  "crates/ripr/tests/tests_run_on_both_versions_21085.rs::a_list_that_is_not_evaluated_keeps_its_reading",
+]
