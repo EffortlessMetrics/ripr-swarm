@@ -1,0 +1,44 @@
+{
+  "case_id": "py-mined-trap-subtest-shared-fallback",
+  "subject_id": "authored-py-mined-traps",
+  "diff": "cases/py-mined-trap-subtest-shared-fallback.diff",
+  "anchor": {
+    "file": "mined/table_negative.py",
+    "line": 5
+  },
+  "edit_kind": "behavior_change",
+  "behavior_family": "default_return",
+  "test_shape": "unittest_subtest_table_unvarying_default",
+  "hard_case": "False-credit trap: every subTest row uses fallback None, so the table cannot distinguish the edit that always returns None.",
+  "truth": {
+    "state": "not_discriminated",
+    "method": "runtime_mutant_kill",
+    "test_command": "python3 -m unittest",
+    "toolchain": "Python 3.10.12, unittest, x86_64-linux",
+    "mutants": [
+      {
+        "replacement": "return None",
+        "mutated_line": null,
+        "outcome": "tests_passed",
+        "failing_test": null,
+        "equivalence_review": "not equivalent: non-None fallbacks are dropped, but every empty-input row in this table uses None"
+      }
+    ]
+  },
+  "expected": {
+    "ideal_verdict": "gap",
+    "acceptable_verdicts": [
+      "gap",
+      "limited"
+    ]
+  },
+  "reasoning": "The subTest table looks exact because it compares the result with fallback, but all rows share fallback None. Replacing the empty-path return with None passes every row, so crediting the table would be a false exposed verdict. This is mined Python pattern 5's negative twin.",
+  "labeling_observation": {
+    "ripr_commit": "80b49036a",
+    "full_checkout_verdict": "gap",
+    "full_checkout_classifications": [
+      "weakly_exposed"
+    ],
+    "excerpt_parity": "matched"
+  }
+}

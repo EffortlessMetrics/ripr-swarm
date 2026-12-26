@@ -1,0 +1,4 @@
+case = "py-mined-control-imported-mixin-decoy"
+issue = 6650
+accepted_growth = 6650
+reason = "py-mined-control-imported-mixin-decoy is a known false actionable: #6650 names this imported unittest mixin shape. ripr relates the inherited exact missing-key test first, but still cannot confirm that the assertion observes PositiveCache.get after the default return is dropped, so the verdict reads gap (weakly_exposed) instead of credited until that receiver/observation alignment lands."

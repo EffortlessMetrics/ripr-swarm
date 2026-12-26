@@ -1,0 +1,45 @@
+{
+  "case_id": "py-mined-control-imported-mixin-decoy",
+  "subject_id": "authored-py-mined-traps",
+  "diff": "cases/py-mined-control-imported-mixin-decoy.diff",
+  "anchor": {
+    "file": "mined/cache_positive.py",
+    "line": 8
+  },
+  "edit_kind": "behavior_change",
+  "behavior_family": "default_return",
+  "test_shape": "unittest_imported_mixin_with_same_method_decoy",
+  "hard_case": null,
+  "truth": {
+    "state": "discriminated",
+    "method": "runtime_mutant_kill",
+    "test_command": "python3 -m unittest",
+    "toolchain": "Python 3.10.12, unittest, x86_64-linux",
+    "mutants": [
+      {
+        "replacement": "return None",
+        "mutated_line": null,
+        "outcome": "tests_failed",
+        "failing_test": "tests.test_cache_positive.PositiveCacheTest.test_missing_uses_default",
+        "equivalence_review": "not equivalent: a missing key with default 7 returns None instead of 7"
+      }
+    ]
+  },
+  "expected": {
+    "ideal_verdict": "credited",
+    "acceptable_verdicts": [
+      "credited",
+      "limited",
+      "silent"
+    ]
+  },
+  "reasoning": "CacheTestMixin is collected through PositiveCacheTest, whose class attribute makes self.Cache a PositiveCache; its exact missing-key assertion fails when the default is dropped. A same-name PositiveOther.get test also exists but passes, so credit must come through the inherited mixin rather than the decoy. This is mined Python pattern 1's positive control.",
+  "labeling_observation": {
+    "ripr_commit": "80b49036a",
+    "full_checkout_verdict": "gap",
+    "full_checkout_classifications": [
+      "weakly_exposed"
+    ],
+    "excerpt_parity": "matched"
+  }
+}
