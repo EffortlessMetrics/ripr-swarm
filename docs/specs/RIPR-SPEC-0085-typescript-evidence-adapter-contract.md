@@ -205,8 +205,15 @@ or `jest` entry. The command is withheld in each of these cases:
 - Another root script re-invokes a `test` or `test:*` script through `npm`,
   `pnpm` or `yarn` with anything after the script name. Without arguments, the
   target script is judged on its own.
-- A Vitest, Vite or Jest config file sits at the root, in the member, or in a
-  directory above the root up to the repository top.
+- A Vitest, Vite or Jest config file, `vitest.workspace` or `vitest.projects`
+  sits at the root, in the member, or in a directory above the root up to the
+  repository top.
+- The test file may hold a focused test or suite: an `only` member or option,
+  or an option value that cannot be read. Vitest then skips the related test.
+- The related test, or a `beforeEach` or `aroundEach` hook in its file, may skip
+  the test: its callback is not written in place or takes more than `expect`
+  from the test context. The options `skip`, `todo` and `fails` on the related
+  test count too, unless they are `false`.
 
 A runner is a whole script word, such as `jest` or `node_modules/.bin/jest`,
 or a word ending in `-runner`; a file name such as `tsconfig.vitest.json` is
@@ -214,12 +221,13 @@ not one. A `-c` or `--config` flag on another tool does not count.
 The rule accepts literal members and single-level trailing `/*` patterns.
 The related test must be a call to an imported Vitest `it` or `test` at top
 level, outside `describe`, in a `.test` or `.spec` JavaScript or TypeScript
-file that is not under a `cypress` or `dist` directory. The command uses the
-root as its working directory. A test in a sibling package keeps its existing
-route. Known limit: a script that runs tests through a wrapper file
-(`node scripts/unit.js`) is not recognized as a test run. Nor are other wrapper
-CLIs, such as `nx test` or `turbo test`, or runner packages outside the lists
-above.
+file that is not under a `cypress` or `dist` directory. A name that Vitest
+excludes by default, such as `vite.config.test.js`, gets no command. The
+command uses the root as its working directory. A test in a sibling package
+keeps its existing route. Known limit: a script that runs tests through a
+wrapper file (`node scripts/unit.js`) is not recognized as a test run. Nor are
+other wrapper CLIs, such as `nx test` or `turbo test`, or runner packages
+outside the lists above.
 
 Jest runs with `--coverage=false` (#17346): a single-file run cannot meet a
 global `coverageThreshold`, so with `collectCoverage: true` it exits 1 after

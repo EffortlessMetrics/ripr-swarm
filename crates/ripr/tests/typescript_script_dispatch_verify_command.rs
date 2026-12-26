@@ -524,6 +524,11 @@ fn another_direct_registration_cannot_opt_in_the_related_test()
     assert_no_root_command("only an unrelated top-level test", nested, |_| Ok(()))?;
     let focused_sibling = format!("{MEMBER_TEST}test.only('other', () => {{}});\n");
     assert_no_root_command("focused sibling", &focused_sibling, |_| Ok(()))?;
+    let option = format!("{MEMBER_TEST}test('other', {{ only: true }}, () => {{}});\n");
+    assert_no_root_command("focus option", &option, |_| Ok(()))?;
+    let skips = MEMBER_TEST.replace("() => {\n", "({ skip }) => {\n  skip();\n");
+    assert!(skips.contains("skip();"), "premise: {skips}");
+    assert_no_root_command("skips itself", &skips, |_| Ok(()))?;
     Ok(())
 }
 
@@ -583,6 +588,34 @@ fn member_test_under_cypress_preserves_the_missing_command()
     assert!(
         output.contains("test/cypress/size.test.js"),
         "premise: the moved test is still related: {output}"
+    );
+    Ok(())
+}
+
+#[test]
+fn member_test_named_like_a_tool_config_preserves_the_missing_command()
+-> Result<(), Box<dyn std::error::Error>> {
+    let rename = |to: &'static str| {
+        move |root: &std::path::Path| {
+            let test_dir = root.join("packages/a/test");
+            std::fs::rename(test_dir.join("size.test.js"), test_dir.join(to))
+        }
+    };
+    let output = assert_no_root_command("tool", MEMBER_TEST, rename("vite.config.test.js"))?;
+    assert!(
+        output.contains("test/vite.config.test.js"),
+        "premise: {output}"
+    );
+    assert_no_root_command("projects file", MEMBER_TEST, |root| {
+        std::fs::write(root.join("vitest.projects.ts"), "export default [];\n")
+    })?;
+    // Control: any other name before `.config` is an ordinary test.
+    let subject = npm_workspace(MEMBER_TEST, r#"["packages/*"]"#)?;
+    rename("app.config.test.js")(&subject.0)?;
+    let output = subject.check_json()?;
+    assert!(
+        output.contains("npx --no-install vitest run packages/a/test/app.config.test.js"),
+        "{output}"
     );
     Ok(())
 }

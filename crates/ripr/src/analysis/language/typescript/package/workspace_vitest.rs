@@ -3,6 +3,11 @@
 //! facts. Neither permits replacing a member's own route.
 
 use super::*;
+use oxc_ast::ast::{
+    Argument, BindingPattern, BindingProperty, CallExpression, ComputedMemberExpression,
+    ObjectExpression, ObjectProperty, ObjectPropertyKind, StaticMemberExpression,
+};
+use oxc_ast_visit::{Visit, walk};
 use std::collections::BTreeSet;
 
 pub(crate) struct WorkspaceVitest {
@@ -264,6 +269,8 @@ fn has_config(dir: &Path) -> bool {
     [
         "vitest.config",
         "vitest.workspace",
+        // Vitest 3 reads this name as well as `vitest.workspace`.
+        "vitest.projects",
         "vite.config",
         "jest.config",
     ]
@@ -292,11 +299,23 @@ fn plain_path(name: &str) -> bool {
     })
 }
 
+/// Tools whose `<tool>.config.*` files Vitest 3 and earlier exclude by
+/// default, even when the name also ends in `.test` or `.spec`.
+const EXCLUDED_CONFIG_TOOLS: &[&str] = &[
+    "karma", "rollup", "webpack", "vite", "vitest", "jest", "ava", "babel", "nyc", "cypress",
+    "tsup", "build", "eslint", "prettier",
+];
+
 fn default_vitest_file(file: &Path) -> bool {
     let name = normalized_path(file);
     plain_path(&name)
         // Vitest 3 and earlier exclude these directories by default.
         && !name.split('/').any(|part| matches!(part, "cypress" | "dist"))
+        && !file
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.split_once(".config."))
+            .is_some_and(|(tool, _)| EXCLUDED_CONFIG_TOOLS.contains(&tool))
         && matches!(file.extension().and_then(|x| x.to_str()), Some("ts" | "js"))
         && file
             .file_stem()
@@ -306,6 +325,7 @@ fn default_vitest_file(file: &Path) -> bool {
 
 /// Match the actual test declaration to a runtime Vitest binding. A
 /// different test in the same file or a commented import cannot opt it in.
+/// Every returned line holds a test that Vitest runs: see [`RunningTests`].
 pub(crate) fn direct_vitest_lines(source: &str, tests: &[TypeScriptTest]) -> BTreeSet<usize> {
     let Some(first) = tests.first() else {
         return BTreeSet::new();
@@ -328,8 +348,18 @@ pub(crate) fn direct_vitest_lines(source: &str, tests: &[TypeScriptTest]) -> BTr
         .iter()
         .filter_map(|test| (!seen.insert(test.line)).then_some(test.line))
         .collect();
-    let lines: Vec<_> = source.lines().collect();
-    tests
+    // The byte offset where each line's code starts.
+    let mut offset = 0;
+    let lines: Vec<_> = source
+        .split_inclusive('\n')
+        .map(|line| {
+            let code = line.trim_start();
+            let start = offset + line.len() - code.len();
+            offset += line.len();
+            (start, code)
+        })
+        .collect();
+    let candidates: Vec<_> = tests
         .iter()
         .filter_map(|test| {
             if ambiguous.contains(&test.line)
@@ -338,7 +368,7 @@ pub(crate) fn direct_vitest_lines(source: &str, tests: &[TypeScriptTest]) -> BTr
             {
                 return None;
             }
-            let line = lines.get(test.line.checked_sub(1)?)?.trim_start();
+            let (start, line) = *lines.get(test.line.checked_sub(1)?)?;
             let (name, _) = line.split_once('(')?;
             // Whitespace is harmless. Keep modifiers such as test.only out of the root fallback.
             let name = name.trim_end();
@@ -346,9 +376,212 @@ pub(crate) fn direct_vitest_lines(source: &str, tests: &[TypeScriptTest]) -> BTr
                 && imports.iter().any(|i| {
                     i.source == "vitest" && i.local == name && i.imported.as_deref() == Some(name)
                 }))
-            .then_some(test.line)
+            .then_some((test.line, start))
+        })
+        .collect();
+    if candidates.is_empty() {
+        return BTreeSet::new();
+    }
+    let running = RunningTests::read(&first.file, source, imports);
+    candidates
+        .into_iter()
+        .filter_map(|(line, start)| running.contains(&start).then_some(line))
+        .collect()
+}
+
+/// Reads which direct registrations Vitest surely runs, and runs as written.
+/// The root command runs the whole file, so a focused sibling or a test that
+/// skips itself makes it pass on broken code. Everything not understood here
+/// withholds the command.
+struct RunningTests {
+    /// Locals bound to Vitest's `test`, `it`, `describe` or `suite`.
+    registrars: Vec<String>,
+    /// Locals bound to the hooks that receive the context of each test.
+    hooks: Vec<String>,
+    /// A focus, an unread option or a hook that may skip affects every test.
+    unsure: bool,
+    /// Start offsets of the registrations that run.
+    starts: BTreeSet<usize>,
+}
+
+impl RunningTests {
+    fn read(file: &Path, source: &str, imports: &[TypeScriptImport]) -> BTreeSet<usize> {
+        let locals = |names: &[&str]| -> Vec<String> {
+            imports
+                .iter()
+                .filter(|import| {
+                    import.source == "vitest"
+                        && import
+                            .imported
+                            .as_deref()
+                            .map_or(import.namespace, |name| names.contains(&name))
+                })
+                .map(|import| import.local.clone())
+                .collect()
+        };
+        let mut reader = Self {
+            registrars: locals(&["test", "it", "describe", "suite"]),
+            hooks: locals(&["beforeEach", "aroundEach"]),
+            unsure: false,
+            starts: BTreeSet::new(),
+        };
+        super::super::parse::parse_on_worker(file, source, move |file, source, allocator| {
+            let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
+            if parsed.errors.is_empty() {
+                reader.visit_program(&parsed.program);
+            }
+            if reader.unsure {
+                BTreeSet::new()
+            } else {
+                reader.starts
+            }
+        })
+        .unwrap_or_default()
+    }
+
+    /// Whether the callee chain (`test`, `test.each(rows)`, `v.describe`)
+    /// starts at a Vitest registration.
+    fn is_registrar(&self, callee: &Expression<'_>) -> bool {
+        match callee {
+            Expression::Identifier(root) => self
+                .registrars
+                .iter()
+                .any(|name| name == root.name.as_str()),
+            Expression::StaticMemberExpression(member) => self.is_registrar(&member.object),
+            Expression::CallExpression(call) => self.is_registrar(&call.callee),
+            Expression::TaggedTemplateExpression(tagged) => self.is_registrar(&tagged.tag),
+            _ => false,
+        }
+    }
+
+    fn is_hook(&self, callee: &Expression<'_>) -> bool {
+        match callee {
+            Expression::Identifier(root) => {
+                self.hooks.iter().any(|name| name == root.name.as_str())
+            }
+            Expression::StaticMemberExpression(member) => {
+                matches!(member.property.name.as_str(), "beforeEach" | "aroundEach")
+            }
+            _ => false,
+        }
+    }
+}
+
+impl<'a> Visit<'a> for RunningTests {
+    fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
+        self.unsure |= member.property.name == "only";
+        walk::walk_static_member_expression(self, member);
+    }
+
+    fn visit_computed_member_expression(&mut self, member: &ComputedMemberExpression<'a>) {
+        self.unsure |= self.is_registrar(&member.object);
+        walk::walk_computed_member_expression(self, member);
+    }
+
+    fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {
+        self.unsure |=
+            property.key.static_name().as_deref() == Some("only") && !is_false(&property.value);
+        walk::walk_object_property(self, property);
+    }
+
+    fn visit_binding_property(&mut self, property: &BindingProperty<'a>) {
+        self.unsure |= property.key.static_name().as_deref() == Some("only");
+        walk::walk_binding_property(self, property);
+    }
+
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        if self.is_registrar(&call.callee) {
+            self.unsure |= !arguments_are_read(call);
+            if matches!(call.callee, Expression::Identifier(_)) && runs_as_written(call) {
+                self.starts.insert(call.span.start as usize);
+            }
+        } else if self.is_hook(&call.callee) {
+            self.unsure |= !call.arguments.first().is_some_and(callback_cannot_skip);
+        }
+        walk::walk_call_expression(self, call);
+    }
+}
+
+fn is_false(value: &Expression<'_>) -> bool {
+    matches!(value, Expression::BooleanLiteral(literal) if !literal.value)
+}
+
+/// The name and value of every option, or `None` for a spread or a computed
+/// name.
+fn options<'s, 'a>(object: &'s ObjectExpression<'a>) -> Option<Vec<(String, &'s Expression<'a>)>> {
+    object
+        .properties
+        .iter()
+        .map(|property| match property {
+            ObjectPropertyKind::ObjectProperty(property) => {
+                Some((property.key.static_name()?.into_owned(), &property.value))
+            }
+            ObjectPropertyKind::SpreadProperty(_) => None,
         })
         .collect()
+}
+
+/// Whether each argument after the title is a callback, a timeout or options
+/// with only plain names. Any other value could hold `only: true`.
+fn arguments_are_read(call: &CallExpression<'_>) -> bool {
+    let is_function = |argument: &Argument<'_>| {
+        matches!(
+            argument,
+            Argument::ArrowFunctionExpression(_) | Argument::FunctionExpression(_)
+        )
+    };
+    let literal_callback = call.arguments.iter().any(is_function);
+    call.arguments
+        .iter()
+        .enumerate()
+        .skip(1)
+        .all(|(index, argument)| match argument {
+            Argument::ObjectExpression(object) => options(object).is_some(),
+            Argument::NumericLiteral(_) | Argument::BinaryExpression(_) => true,
+            // `test('x', callback)` names its callback.
+            _ => is_function(argument) || index == 1 && !literal_callback,
+        })
+}
+
+/// Whether a direct registration has a callback that cannot skip itself and
+/// no option that stops it or inverts its result.
+fn runs_as_written(call: &CallExpression<'_>) -> bool {
+    let mut callback = false;
+    for argument in call.arguments.iter().skip(1) {
+        if let Argument::ObjectExpression(object) = argument {
+            let harmless = options(object).is_some_and(|options| {
+                options.iter().all(|(name, value)| match name.as_str() {
+                    "timeout" | "retry" | "repeats" | "concurrent" | "sequential" => true,
+                    "only" | "skip" | "todo" | "fails" => is_false(value),
+                    _ => false,
+                })
+            });
+            if !harmless {
+                return false;
+            }
+        }
+        callback |= callback_cannot_skip(argument);
+    }
+    callback
+}
+
+/// Only the test context can skip a running test. A callback written in place
+/// that takes nothing from it but `expect` cannot.
+fn callback_cannot_skip(argument: &Argument<'_>) -> bool {
+    let params = match argument {
+        Argument::ArrowFunctionExpression(arrow) => &arrow.params,
+        Argument::FunctionExpression(function) => &function.params,
+        _ => return false,
+    };
+    params.rest.is_none()
+        && params.items.iter().all(|param| {
+            matches!(&param.pattern, BindingPattern::ObjectPattern(pattern)
+                if pattern.rest.is_none()
+                    && pattern
+                        .properties
+                        .iter()
+                        .all(|property| property.key.static_name().as_deref() == Some("expect")))
+        })
 }
 
 pub(crate) fn file_has_direct_vitest(workspace_root: &Path, path: &Path) -> bool {
