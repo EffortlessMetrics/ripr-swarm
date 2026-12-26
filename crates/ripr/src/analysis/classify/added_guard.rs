@@ -9,10 +9,10 @@
 //! Withholding only, and only on proof, for one closed shape: the guard takes
 //! one literal that certainly fails to parse, and the rest of the owner maps
 //! that failed parse to the same `Err(X)`. The two versions are then the same
-//! function, and a test that runs it only on that literal sees the same
-//! result under any change to the guard's condition. A related test on
-//! another input can catch a wrong guard, so it keeps the reading, as does
-//! anything else unproven.
+//! function, and tests that run it only on that literal see the same
+//! result under any change to the guard's condition. A run on another input
+//! anywhere in the indexed sources can catch a wrong guard, so it keeps the
+//! reading, as does anything else unproven.
 
 use ra_ap_syntax::ast::{
     self, HasArgList, HasGenericArgs, HasGenericParams, HasModuleItem, HasName,
@@ -41,78 +41,66 @@ pub(in crate::analysis) struct AddedGuardAgreement {
     literal: String,
 }
 
-/// Methods a test may call on the owner's result: none can run the owner.
-const RESULT_METHODS: [&str; 8] = [
-    "unwrap",
-    "unwrap_err",
-    "expect",
-    "expect_err",
-    "is_ok",
-    "is_err",
-    "ok",
-    "err",
-];
-
 impl AddedGuardAgreement {
-    /// Whether every one of `tests` runs the owner only on the guard's
-    /// literal: each names the owner, only as `owner("lit")`, and calls no
-    /// other function that could run it on another input. A test on another
-    /// input can tell a wrong guard apart (it would catch the guard's
-    /// condition negated), so its credit stays.
-    pub(in crate::analysis) fn every_test_sits_on_the_literal<'a>(
+    /// Whether the indexed sources run the owner only on the guard's
+    /// literal, from the related tests. A run on another input can catch a
+    /// wrong guard (its condition negated fails a test that pins a parsing
+    /// input), whoever makes it: a helper, a wrapper, a macro, a `Drop`, a
+    /// test that is not related. So the owner's name is read as text, closed
+    /// world: every place any indexed source spells it must be its one
+    /// definition, a one-line unrenamed `use`, a method call on something
+    /// else (`.name(`), or `name("lit")` inside a related test. One other spelling, in code, a
+    /// comment or a string, keeps the reading.
+    pub(in crate::analysis) fn every_run_sits_on_the_literal<'a>(
         &self,
         tests: impl Iterator<Item = &'a TestSummary>,
+        index: &RustIndex,
+        workspace_complete: bool,
     ) -> bool {
-        let mut tests = tests.peekable();
-        tests.peek().is_some() && tests.all(|test| self.sits_on_the_literal(test.body.as_str()))
-    }
-
-    fn sits_on_the_literal(&self, body: &str) -> bool {
-        let Some(file) = parse_clean_source_file(body).map(|parsed| parsed.tree()) else {
+        if !workspace_complete {
             return false;
-        };
-        let tokens: Vec<(SyntaxKind, String)> = file
-            .syntax()
-            .descendants_with_tokens()
-            .filter_map(|element| element.into_token())
-            .filter(|token| !token.kind().is_trivia())
-            .map(|token| (token.kind(), token.text().to_string()))
-            .collect();
-        let wanted = format!("\"{}\"", self.literal);
-        let mut owner_calls = 0usize;
-        for (at, (kind, text)) in tokens.iter().enumerate() {
-            if *kind != SyntaxKind::IDENT {
-                continue;
-            }
-            let kind_at = |offset: usize| tokens.get(at + offset).map(|(kind, _)| *kind);
-            let before = at
-                .checked_sub(1)
-                .and_then(|i| tokens.get(i))
-                .map(|(k, _)| *k);
-            if *text == self.owner {
-                let on_literal = kind_at(1) == Some(SyntaxKind::L_PAREN)
-                    && tokens
-                        .get(at + 2)
-                        .is_some_and(|(kind, text)| *kind == SyntaxKind::STRING && *text == wanted)
-                    && kind_at(3) == Some(SyntaxKind::R_PAREN)
-                    && before != Some(SyntaxKind::DOT)
-                    && before != Some(SyntaxKind::FN_KW);
-                if !on_literal {
-                    return false;
+        }
+        let tests: Vec<&TestSummary> = tests.collect();
+        let call = format!("(\"{}\")", self.literal);
+        let word = |c: char| c.is_alphanumeric() || c == '_';
+        let (mut definitions, mut calls) = (0usize, 0usize);
+        for (path, file) in index.files().iter() {
+            let source: &str = &file.source;
+            for (at, _) in source.match_indices(self.owner.as_str()) {
+                let before = source.get(..at).unwrap_or_default();
+                let after = source.get(at + self.owner.len()..).unwrap_or_default();
+                // Part of a longer name, or of a raw identifier's body.
+                if before.chars().next_back().is_some_and(word)
+                    || after.chars().next().is_some_and(word)
+                {
+                    continue;
                 }
-                owner_calls += 1;
-            } else if kind_at(1) == Some(SyntaxKind::L_PAREN) && before != Some(SyntaxKind::FN_KW) {
-                // Another call: a variant or tuple struct constructor, or a
-                // method of the result, cannot run the owner.
-                let constructor = text.starts_with(|c: char| c.is_uppercase());
-                let result_method =
-                    before == Some(SyntaxKind::DOT) && RESULT_METHODS.contains(&text.as_str());
-                if !constructor && !result_method {
+                let line = 1 + before.bytes().filter(|byte| *byte == b'\n').count();
+                let head = before.trim_end();
+                let defines = head.strip_suffix("fn").is_some_and(|rest| {
+                    head.len() != before.len() && !rest.chars().next_back().is_some_and(word)
+                });
+                let in_related_test = tests.iter().any(|test| {
+                    test.file == *path && (test.start_line..=test.end_line).contains(&line)
+                });
+                // A one-line `use` that brings the name in unrenamed.
+                let text = source.lines().nth(line - 1).unwrap_or_default().trim();
+                let imports = (text.starts_with("use ") || text.starts_with("pub use "))
+                    && text.ends_with(';')
+                    && !text.contains(" as ");
+                if defines {
+                    definitions += 1;
+                } else if imports || before.ends_with('.') {
+                    // A method of another value; a method named like the
+                    // owner would be a second definition.
+                } else if in_related_test && after.starts_with(&call) {
+                    calls += 1;
+                } else {
                     return false;
                 }
             }
         }
-        owner_calls > 0
+        definitions == 1 && calls > 0
     }
 
     pub(in crate::analysis) fn summary(&self) -> String {

@@ -1801,7 +1801,8 @@ fn t0() {
     },
 ];
 
-/// Some related test does not run the owner only as `parse("-1")`.
+/// Something in the sources runs the owner other than as `parse("-1")` in a
+/// related test.
 const OTHER_INPUT: &[Case] = &[
     Case {
         name: "second_test_on_a_parsing_input",
@@ -1850,6 +1851,90 @@ fn t1() {
 fn t0() {
     assert_eq!(parse("-1"), Err(E::Invalid(0)));
     assert_eq!(twice("5"), Ok(10));
+}
+"#,
+    },
+    Case {
+        name: "test_file_helper_runs_another_input",
+        hunk: r#"@@ -1,6 +1,9 @@
+ #[derive(Debug, PartialEq, Clone)]
+ pub enum E { Invalid(usize), Other }
+
+ pub fn parse(s: &str) -> Result<u32, E> {
++    if s == "-1" {
++        return Err(E::Invalid(0));
++    }
+     s.parse().map_err(|_| E::Invalid(0))
+ }
+"#,
+        test: r#"use added_guard::*;
+
+fn check(s: &str) {
+    assert_eq!(parse(s), Ok(5));
+}
+#[test]
+fn t0() {
+    assert_eq!(parse("-1"), Err(E::Invalid(0)));
+}
+#[test]
+fn t1() {
+    check("5");
+}
+"#,
+    },
+    Case {
+        name: "library_wrapper_runs_another_input",
+        hunk: r#"@@ -1,9 +1,12 @@
+ #[derive(Debug, PartialEq, Clone)]
+ pub enum E { Invalid(usize), Other }
+
+ pub fn parse(s: &str) -> Result<u32, E> {
++    if s == "-1" {
++        return Err(E::Invalid(0));
++    }
+     s.parse().map_err(|_| E::Invalid(0))
+ }
+ pub fn five() -> Result<u32, E> {
+     parse("5")
+ }
+"#,
+        test: r#"use added_guard::*;
+
+#[test]
+fn t0() {
+    assert_eq!(parse("-1"), Err(E::Invalid(0)));
+}
+#[test]
+fn t1() {
+    assert_eq!(five(), Ok(5));
+}
+"#,
+    },
+    Case {
+        name: "drop_runs_another_input",
+        hunk: r#"@@ -1,6 +1,9 @@
+ #[derive(Debug, PartialEq, Clone)]
+ pub enum E { Invalid(usize), Other }
+
+ pub fn parse(s: &str) -> Result<u32, E> {
++    if s == "-1" {
++        return Err(E::Invalid(0));
++    }
+     s.parse().map_err(|_| E::Invalid(0))
+ }
+"#,
+        test: r#"use added_guard::*;
+
+struct G;
+impl Drop for G {
+    fn drop(&mut self) {
+        assert_eq!(parse("5"), Ok(5));
+    }
+}
+#[test]
+fn t0() {
+    let _g = G;
+    assert_eq!(parse("-1"), Err(E::Invalid(0)));
 }
 "#,
     },
