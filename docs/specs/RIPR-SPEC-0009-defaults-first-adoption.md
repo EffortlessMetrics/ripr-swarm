@@ -903,7 +903,10 @@ no seam pilot analyzed is on a changed line, and `withheld_seams_in_change` coun
 Given a branch whose only Rust change is in a Cargo build script,
 when a user runs ripr pilot,
 then pilot names the build script and says its repo-wide ranking leaves it
-out, rather than that no seam pilot analyzed is on a changed line.
+out, rather than that no seam pilot analyzed is on a changed line. With no gap
+ranked, the closing line names the `ripr check` command that covers that file
+and does not say there is no test to add, nothing to act on or no command that
+applies (#20892).
 
 Given a repository past the inventory seam limit whose changed lines hold
 seams the limit cut,
