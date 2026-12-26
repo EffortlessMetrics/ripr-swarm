@@ -1,0 +1,19 @@
+# RIPR-SPEC-0260: membership in a module-level tuple constant (#17965).
+[[extend]]
+id = "RIPR-SPEC-0260"
+code = [
+  "crates/ripr/src/analysis/language/python/membership_constant.rs",
+]
+tests = [
+  "crates/ripr/src/analysis/language/python/membership_constant_tests.rs::an_input_absent_from_the_tuple_constant_does_not_credit",
+  "crates/ripr/src/analysis/language/python/membership_constant_tests.rs::not_in_the_tuple_constant_reads_the_other_way",
+  "crates/ripr/src/analysis/language/python/membership_constant_tests.rs::an_annotated_or_one_element_tuple_constant_is_read",
+  "crates/ripr/src/analysis/language/python/membership_constant_tests.rs::an_early_exit_on_the_tuple_constant_is_read",
+  "crates/ripr/src/analysis/language/python/membership_constant_tests.rs::a_constant_that_may_hold_another_value_keeps_credit",
+  "crates/ripr/src/analysis/language/python/membership_constant_tests.rs::an_owner_that_may_shadow_the_constant_keeps_credit",
+  "crates/ripr/src/analysis/language/python/membership_constant_tests.rs::a_test_that_names_the_constant_keeps_credit",
+]
+fixtures = [
+  "fixtures/python_membership_constant_absent_weakly_exposed",
+  "fixtures/python_membership_constant_member_control",
+]

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 use super::*;
 
 fn write_file(path: &Path, contents: &str) -> Result<(), String> {

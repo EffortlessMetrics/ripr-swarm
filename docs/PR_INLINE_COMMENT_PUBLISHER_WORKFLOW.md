@@ -31,9 +31,9 @@ call the GitHub comments API.
 `target/ripr/review/comment-publish-plan.{json,md}` and adds the Markdown plan
 to the job summary. It still posts nothing.
 
-`inline` writes the same plan, then publishes only create or update operations
-that the plan marks as safe. The generated publisher keeps deletion and other
-stale cleanup operations review-only.
+`inline` writes the same plan, then publishes only create, update or resolve
+operations that the plan marks as safe. The generated publisher keeps deletion
+review-only.
 
 ## Roll Out Safely
 
@@ -70,7 +70,7 @@ The plan answers:
   warning-only;
 - safe to publish: whether any GitHub write should happen;
 - counts: publishable, skipped, and blocked items;
-- operations: `create`, `update`, `keep`, or `delete`;
+- operations: `create`, `update`, `keep`, `delete`, or `resolve`;
 - skipped items: useful guidance that should not become a durable inline
   comment;
 - blocked items: missing input, missing token, missing write permission,
@@ -110,10 +110,26 @@ The plan uses the matching `dedupe_key` to decide whether to:
 - `create` a new RIPR comment;
 - `update` an existing RIPR comment;
 - `keep` an already-current RIPR comment;
-- record stale comments as review-only `delete` operations.
+- `resolve` a RIPR comment whose gap is no longer reported;
+- record other stale comments as review-only `delete` operations.
 
-The generated publisher executes safe `create` and `update` operations only.
-It does not delete stale comments automatically.
+The generated publisher executes safe `create`, `update` and `resolve`
+operations only. It does not delete comments.
+
+When you add the test a comment asked for, the next run rewrites that comment
+in place to one line:
+
+```text
+~~**ripr: missing boundary assertion**~~ No longer reported. Checked at commit `0123456`.
+```
+
+The comment keeps its place in the review thread, so the history stays
+readable. If the gap is reported again, the comment gets its repair card back.
+RIPR rewrites a comment this way only when the analysis completed, it left no
+changed seam unjudged or out of the report, and the gap is absent from the
+whole review report. A gap that is still listed but not
+posted inline this run (over the cap, summary-only, suppressed) keeps its
+comment as it is, and so does a comment GitHub marked outdated.
 
 ## Forks And Permissions
 

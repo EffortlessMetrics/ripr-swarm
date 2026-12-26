@@ -11,9 +11,15 @@
 
 use serde_json::{Map, Value, json};
 
+use super::pr_inline_comment_publish_plan::PLACEMENT_RESOLVED_EXISTING;
+
 /// The marker the publish step appends to every card it posts.
 const DEDUPE_MARKER: &str = "<!-- ripr:dedupe=";
 const COMPACT_MARKER: &str = " presentation=compact-v1 -->";
+/// Closes the marker of a comment rewritten because its gap is no longer
+/// reported (#17596). The key stays readable, so the comment is found again.
+const RESOLVED_MARKER: &str = " presentation=resolved-v1 -->";
+const RESOLVED_PRESENTATION: &str = "__ripr_resolved_presentation__";
 const CARD_OPEN: &str = "<details><summary>Full RIPR repair card</summary>\n\n";
 const CARD_CLOSE: &str = "\n\n</details>";
 const LEGACY_PRESENTATION: &str = "__ripr_legacy_presentation__";
@@ -52,7 +58,7 @@ fn existing_comment(comment: &Value) -> Option<Value> {
     if !body.contains(DEDUPE_MARKER) {
         return None;
     }
-    let dedupe_key = dedupe_key(body)?;
+    let dedupe_key = decode_marker_key(dedupe_key(body)?);
     let field = |name: &str| comment.get(name).cloned().unwrap_or(Value::Null);
     let line = match field("line") {
         Value::Null | Value::Bool(false) => field("original_line"),
@@ -62,12 +68,17 @@ fn existing_comment(comment: &Value) -> Option<Value> {
         Value::Null | Value::Bool(false) => json!("RIGHT"),
         side => side,
     };
-    let card = if body.contains(COMPACT_MARKER) {
+    // The publisher writes the marker as the last line, so repository text
+    // quoted inside a card cannot make a current card read as rewritten.
+    let resolved = body.trim_end().ends_with(RESOLVED_MARKER);
+    let card = if resolved {
+        RESOLVED_PRESENTATION
+    } else if body.contains(COMPACT_MARKER) {
         full_card(body).unwrap_or(UNREADABLE_PRESENTATION)
     } else {
         LEGACY_PRESENTATION
     };
-    Some(json!({
+    let mut existing = json!({
         "comment_id": field("id"),
         "dedupe_key": dedupe_key,
         "path": field("path"),
@@ -75,7 +86,12 @@ fn existing_comment(comment: &Value) -> Option<Value> {
         "side": side,
         "body": card,
         "outdated": field("position").is_null() && field("line").is_null(),
-    }))
+    });
+    // Present only on a rewritten comment, so every other entry reads as before.
+    if resolved {
+        existing["resolved"] = Value::Bool(true);
+    }
+    Some(existing)
 }
 
 /// The key in the first `<!-- ripr:dedupe=KEY[ presentation=P] -->` marker
@@ -98,6 +114,32 @@ fn dedupe_key(body: &str) -> Option<&str> {
         }
     }
     None
+}
+
+/// Characters a dedupe key spells as `%XX` inside its marker. A key holds the
+/// repository's file name, and a raw `-->` or line break there would close the
+/// marker early and publish the rest of the name as comment text.
+const MARKER_ESCAPES: [(char, &str); 4] =
+    [('<', "%3C"), ('>', "%3E"), ('\n', "%0A"), ('\r', "%0D")];
+
+/// The key as the marker carries it. A key without one of those characters is
+/// unchanged, so comments published earlier are still found.
+pub(super) fn encode_marker_key(key: &str) -> String {
+    MARKER_ESCAPES
+        .iter()
+        .fold(key.to_string(), |key, (raw, spelled)| {
+            key.replace(*raw, spelled)
+        })
+}
+
+/// The key [`encode_marker_key`] was given. Keys spell a file name's own `%`
+/// as `%25`, so no other `%3C` reaches the marker.
+fn decode_marker_key(key: &str) -> String {
+    MARKER_ESCAPES
+        .iter()
+        .fold(key.to_string(), |key, (raw, spelled)| {
+            key.replace(spelled, &raw.to_string())
+        })
 }
 
 /// Whether `text` starts with `(?: presentation=[^ ]+)? -->`.
@@ -176,7 +218,7 @@ pub(crate) fn publish_requests(
         .filter(|operation| {
             matches!(
                 operation.get("operation").and_then(Value::as_str),
-                Some("create" | "update" | "keep")
+                Some("create" | "update" | "keep" | "resolve")
             )
         })
         .map(|operation| (operation, compact_body(operation)))
@@ -206,6 +248,25 @@ pub(crate) fn publish_requests(
                 "Updated RIPR inline comment: {}",
                 fold_lines(&interpolate(operation.get("dedupe_key")))
             ),
+        });
+    }
+
+    // A comment whose gap is no longer reported is rewritten in place to one
+    // line (#17596). Nothing is deleted, and the marker keeps its key, so a
+    // later run finds it and sends nothing.
+    for (operation, _) in with_operation("resolve") {
+        let key = fold_lines(&interpolate(operation.get("dedupe_key")));
+        let Some(comment_id) = operation.get("existing_comment_id").and_then(Value::as_u64) else {
+            out.notes.push(format!(
+                "Skipped a RIPR inline comment update without a numeric comment id: {key}"
+            ));
+            continue;
+        };
+        out.requests.push(PublishRequest {
+            method: "PATCH",
+            endpoint: format!("pulls/comments/{comment_id}"),
+            payload: json!({ "body": resolved_comment_body(operation, head_sha) }),
+            message: format!("Marked RIPR inline comment as no longer reported: {key}"),
         });
     }
 
@@ -251,6 +312,12 @@ pub(crate) fn publish_requests(
     }
 
     for (operation, _) in with_operation("keep") {
+        // A comment already marked as no longer reported is not a current
+        // card. The plan never marks that keep safe; this holds for a plan
+        // written by hand too.
+        if operation.pointer("/placement/mode") == Some(&json!(PLACEMENT_RESOLVED_EXISTING)) {
+            continue;
+        }
         out.notes.push(format!(
             "RIPR inline comment already current: {}",
             fold_lines(&interpolate(operation.get("dedupe_key")))
@@ -292,6 +359,21 @@ fn review_body(plan: &Value, additional: u64, suppressed: u64) -> String {
     body
 }
 
+/// The body of a comment whose gap is no longer reported: the plan's line,
+/// the head commit that run checked, and the marker with the same key.
+fn resolved_comment_body(operation: &Value, head_sha: &str) -> String {
+    let line = operation
+        .get("body")
+        .and_then(Value::as_str)
+        .filter(|line| !line.is_empty())
+        .unwrap_or("~~**ripr gap**~~ No longer reported.");
+    let short_sha: String = head_sha.chars().take(7).collect();
+    let dedupe_key = encode_marker_key(&interpolate(operation.get("dedupe_key")));
+    format!(
+        "{line} Checked at commit `{short_sha}`.\n\n<!-- ripr:dedupe={dedupe_key}{RESOLVED_MARKER}"
+    )
+}
+
 /// The published body: a one-line lead, the next command, the full card
 /// folded under `<details>`, and the dedupe marker the capture reads back.
 fn compact_body(operation: &Value) -> String {
@@ -299,7 +381,7 @@ fn compact_body(operation: &Value) -> String {
         .get("body")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let dedupe_key = interpolate(operation.get("dedupe_key"));
+    let dedupe_key = encode_marker_key(&interpolate(operation.get("dedupe_key")));
     let gap = full
         .strip_prefix("### ripr gap: ")
         .and_then(|rest| non_empty_line(rest))
@@ -430,9 +512,10 @@ fn interpolate(value: Option<&Value>) -> String {
 }
 
 /// Folds CR and LF to spaces, so a repository path or key cannot start a
-/// line that GitHub reads as a workflow command.
+/// line that GitHub reads as a workflow command, and spells what the shared
+/// terminal escape does: these lines go to the job log.
 fn fold_lines(text: &str) -> String {
-    text.replace(['\r', '\n'], " ")
+    crate::terminal_text::terminal_safe(text.replace(['\r', '\n'], " "))
 }
 
 #[cfg(test)]

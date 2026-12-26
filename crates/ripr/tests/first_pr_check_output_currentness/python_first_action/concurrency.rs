@@ -32,6 +32,30 @@ impl Drop for ChildGuard {
     }
 }
 
+/// How long the test waits for a packet to reach the git barrier or publish
+/// after it. Each wait ends as soon as the packet gets there; the bound only
+/// decides how long a stuck packet takes to fail. A loaded hosted runner
+/// needed more than the former 8 s here and 10 s in the shim (#19703).
+const BARRIER_WAIT: Duration = Duration::from_secs(120);
+
+/// Wait for a released barrier owner. The shim records how long it waited
+/// and whether its caller was still alive when it gave up, so a timeout is
+/// reported before the owner's own exit status.
+fn released_owner_succeeds(
+    owner: &mut ChildGuard,
+    shim: &Path,
+    label: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let status = owner.child.wait()?;
+    let timeout = fs::read_to_string(shim.join("timeout")).ok();
+    assert!(
+        timeout.is_none(),
+        "{label}: git barrier timed out: {timeout:?}"
+    );
+    assert!(status.success(), "{label}: {status}");
+    Ok(())
+}
+
 /// Pause the actual packet reader or writer at a git query inside its critical
 /// section. The git shim checks its caller's open descriptors, so queries from
 /// CLI preflight cannot open the barrier early.
@@ -98,7 +122,7 @@ fn reserved_ledger_competing_writers_and_readers() -> Result<(), Box<dyn std::er
             child,
             abort: Some(shim.join("abort")),
         };
-        let deadline = Instant::now() + Duration::from_secs(8);
+        let deadline = Instant::now() + BARRIER_WAIT;
         while !shim.join("owner").exists() {
             assert!(
                 owner.child.try_wait()?.is_none() && Instant::now() < deadline,
@@ -165,8 +189,7 @@ fn reserved_ledger_competing_writers_and_readers() -> Result<(), Box<dyn std::er
             );
         }
         fs::write(shim.join("release"), "")?;
-        assert!(owner.child.wait()?.success());
-        assert!(!shim.join("timeout").exists(), "git barrier timed out");
+        released_owner_succeeds(&mut owner, &shim, stage)?;
         fs::remove_file(shim.join("release"))?;
         fs::remove_file(shim.join("owner"))?;
         assert_eq!(read(&root, SAVED)?, python);
@@ -350,7 +373,7 @@ fn post_read_contention(
     drop(cmd);
     // first-pr prints its cost disclosure before reading the ledger. Let it
     // pass, then saturate stdout at the locked Git query in either consumer.
-    let deadline = Instant::now() + Duration::from_secs(8);
+    let deadline = Instant::now() + BARRIER_WAIT;
     while !shim.join("owner").exists() {
         assert!(
             owner.child.try_wait()?.is_none() && Instant::now() < deadline,
@@ -371,7 +394,7 @@ fn post_read_contention(
     writer.set_nonblocking(false)?;
     drop(writer);
     fs::write(shim.join("release"), "")?;
-    let deadline = Instant::now() + Duration::from_secs(8);
+    let deadline = Instant::now() + BARRIER_WAIT;
     while !root.join(out).is_file() {
         assert!(
             owner.child.try_wait()?.is_none() && Instant::now() < deadline,
@@ -392,11 +415,10 @@ fn post_read_contention(
     assert!(
         String::from_utf8_lossy(&contender.stderr).contains("cannot acquire first-run ledger lock")
     );
-    reader.set_read_timeout(Some(Duration::from_secs(8)))?;
+    reader.set_read_timeout(Some(BARRIER_WAIT))?;
     let mut drained = Vec::new();
     reader.read_to_end(&mut drained)?;
-    assert!(owner.child.wait()?.success());
-    assert!(!shim.join("timeout").exists());
+    released_owner_succeeds(&mut owner, shim, command)?;
     Ok(())
 }
 
@@ -420,13 +442,16 @@ for fd in /proc/$PPID/fd/*; do
         */.first-run-ledger.lock)
             echo "$PPID" > "$BARRIER/owner.tmp"
             mv "$BARRIER/owner.tmp" "$BARRIER/owner"
-            i=0
-            while [ ! -f "$BARRIER/release" ] && [ "$i" -lt 500 ]; do
+            start=$(date +%s)
+            while [ ! -f "$BARRIER/release" ] && [ $(($(date +%s) - start)) -lt 300 ]; do
                 [ ! -f "$BARRIER/abort" ] || exit 1
                 sleep .02
-                i=$((i+1))
             done
-            [ -f "$BARRIER/release" ] || { touch "$BARRIER/timeout"; exit 1; }
+            if [ ! -f "$BARRIER/release" ]; then
+                if kill -0 "$PPID" 2>/dev/null; then state=alive; else state=gone; fi
+                echo "waited $(($(date +%s) - start))s; owner $PPID $state" > "$BARRIER/timeout"
+                exit 1
+            fi
             break
             ;;
     esac
@@ -562,7 +587,7 @@ fn first_pr_same_destination_binds_each_check_to_its_own_ledger()
             .spawn()?,
         abort: Some(shim.join("abort")),
     };
-    let deadline = Instant::now() + Duration::from_secs(8);
+    let deadline = Instant::now() + BARRIER_WAIT;
     while !shim.join("owner").exists() {
         assert!(
             owner.child.try_wait()?.is_none() && Instant::now() < deadline,
@@ -580,8 +605,7 @@ fn first_pr_same_destination_binds_each_check_to_its_own_ledger()
     assert_eq!(contents(&target)?, before);
     assert!(!target.join("pair/bravo").exists());
     fs::write(shim.join("release"), "")?;
-    assert!(owner.child.wait()?.success());
-    assert!(!shim.join("timeout").exists());
+    released_owner_succeeds(&mut owner, &shim, "alpha")?;
     let packet = read(root, "target/pair/alpha/start-here.json")?;
     assert_eq!(packet["inputs"]["check_output_text_sha256"], alpha_check);
     assert_eq!(packet["inputs"]["gap_ledger_sha256"], hash(&alpha_ledger));

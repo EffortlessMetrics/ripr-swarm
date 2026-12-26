@@ -46,7 +46,7 @@ no timings, paths or dates; only `ripr_version` changes between builds.
 
 | route | what the agent runs |
 |---|---|
-| `cli-agent-loop` | `check --quiet --format agent`, then, for each printed `next=` whose gap row's `missing=` is `-` or a sentence rather than code, that command and the ones it prints (explain, then context), as the `init --agents` block instructs |
+| `cli-agent-loop` | `check --quiet --format agent`, then, for each printed `next=` whose gap row's `missing=` is `-` or a sentence rather than code, that command (explain) and, only when the explain ends in `open=`, the context it prints, as the `init --agents` block instructs |
 | `cli-agent-find` | the same first step only |
 | `cli-human` | `check` with the default human output |
 | `cli-json-terse` | `check --format json-terse` |
@@ -256,6 +256,12 @@ Route totals are the `routes` rows at the top of `baseline.json`. What they show
 - MCP costs about 25 times the agent loop to reach the same answers (82,254
   against 3,287 estimated tokens over the ten scenarios). The tool list alone
   is about 4,300 estimated tokens per session.
+- The loop fetches the `ripr context` packet only when an explain ends in
+  `open=` and still prints `next=` (#18836). Before that rule, and before
+  explain listed up to four related tests itself, the packet was 11,825 of the
+  loop's 20,635 estimated tokens over the 24 scenarios and never the first
+  step to carry an answer; the loop now reads 10,443 for the same 20 answers.
+  `py_invalid_version` (a preview `open=` with a concrete check) still fetches it.
 - `mcp-brief` (#14327) reaches every answer for 56,168 tokens, against 82,254
   on `mcp`. When the route landed, its eight `ripr_get_gap` reads dropped from
   12,294 to 3,083, so the fixed `tools/list` cost now dominates.

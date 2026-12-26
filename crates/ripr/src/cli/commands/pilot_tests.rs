@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "cli"))]
 use super::*;
 
 fn args(values: &[&str]) -> Vec<String> {
@@ -386,6 +387,7 @@ fn pilot_parses_root_out_mode_max_seams_quiet_and_timeout() {
             timeout_explicit: true,
             quiet: true,
             format: PilotStdoutFormat::Human,
+            unbounded_seam_limits: false,
         })
     );
 }
@@ -520,12 +522,14 @@ fn pilot_deadline_extension_keeps_the_running_analysis() {
             Ok(analysis::ClassifiedSeamsReport {
                 classified: Vec::new(),
                 corpus_key: None,
+                portable_workspace_identity: None,
                 analyzed_production_files: Vec::new(),
                 diff_bound_corpus: false,
                 limit_info: None,
                 skipped_generated: Vec::new(),
                 naming_only_skips: Vec::new(),
                 declined_rust_files: Vec::new(),
+                lexical_fallback_files: Vec::new(),
                 evidence_limitations: Vec::new(),
             })
         },
@@ -1050,6 +1054,7 @@ fn timed_out_pilot_removes_prior_run_packet_siblings() -> Result<(), String> {
         PilotStdoutFormat::Human,
         output::pilot::PilotSummaryContext {
             root: &root,
+            config: None,
             mode: &Mode::Draft,
             config_path: None,
             max_seams: 5,
@@ -1062,6 +1067,7 @@ fn timed_out_pilot_removes_prior_run_packet_siblings() -> Result<(), String> {
             seam_limit: None,
             repo_exposure_byte_bound: None,
             inventory_evidence_limitations: &[],
+            requested_base: None,
         },
     )?;
 

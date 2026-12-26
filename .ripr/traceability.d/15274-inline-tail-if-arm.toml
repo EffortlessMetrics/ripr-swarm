@@ -4,5 +4,8 @@
 id = "RIPR-SPEC-0001"
 tests = [
   "crates/ripr/src/analysis/probes/classify/tests.rs::an_inline_tail_if_arm_edit_needs_exactly_one_changed_value_arm",
+  "crates/ripr/tests/invisible_change.rs::a_digit_inside_another_literal_is_not_a_repeated_arm",
+  "crates/ripr/tests/invisible_change.rs::a_guard_operand_cannot_claim_an_identically_spelled_return_arm",
+  "crates/ripr/tests/invisible_change.rs::a_whole_function_arm_edit_credits_only_calls_taking_that_arm",
   "crates/ripr/src/analysis/classify/flow/tests.rs::an_inline_tail_if_names_only_its_whole_value_arms",
 ]

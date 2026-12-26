@@ -1,0 +1,6 @@
+# A renamed library's package name is no crate name of the package (#20017).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/renamed_library_import_root.rs::the_package_name_of_a_renamed_library_names_another_crate",
+]

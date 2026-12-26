@@ -1,0 +1,9 @@
+[package]
+name = "spec0117fifteen"
+version = "0.1.0"
+edition = "2021"
+autobins = false
+
+[[bin]]
+name = "cli"
+path = "src/bin/cli.rs"

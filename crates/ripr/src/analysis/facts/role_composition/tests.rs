@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::facts"))]
 use super::*;
 use crate::analysis::facts::build_index_from_loaded_files_with_cache_and_test_harnesses;
 use crate::analysis::syntax::{RaRustSyntaxAdapter, RustSyntaxAdapter};
@@ -2052,4 +2053,14 @@ fn missing_crate_root_never_marks_a_file_outside_the_tree() -> Result<(), String
     assert!(!outside_tree(&index, "src/orphan.rs"));
     let _ = fs::remove_dir_all(&root);
     Ok(())
+}
+
+/// A `#[path]` literal climbing past the repository root refuses (#19173).
+#[test]
+fn resolve_relative_refuses_an_escaping_literal() {
+    assert_eq!(resolve_relative(Path::new("src"), "../../x.rs"), None);
+    assert_eq!(
+        resolve_relative(Path::new("src"), "../x.rs"),
+        Some(PathBuf::from("x.rs"))
+    );
 }

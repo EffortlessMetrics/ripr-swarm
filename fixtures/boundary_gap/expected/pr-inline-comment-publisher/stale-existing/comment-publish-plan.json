@@ -22,13 +22,50 @@
     "publishable": 0,
     "planned_create": 0,
     "planned_update": 0,
-    "planned_keep": 0,
+    "planned_keep": 1,
     "planned_delete": 1,
+    "planned_resolve": 1,
     "skipped": 0,
     "blocked": 0,
     "safe_to_publish": false
   },
   "operations": [
+    {
+      "operation": "resolve",
+      "safe_to_publish": false,
+      "dry_run": true,
+      "source_collection": "existing_comments",
+      "source_id": "202",
+      "dedupe_key": "ripr:fixed:src/pricing.rs:88",
+      "placement": {
+        "path": "src/pricing.rs",
+        "line": 88,
+        "side": "RIGHT",
+        "mode": "resolved_existing"
+      },
+      "body": "~~**ripr: missing boundary assertion**~~ No longer reported.",
+      "existing_comment_id": 202,
+      "skip_reason": null,
+      "blocked_reason": null
+    },
+    {
+      "operation": "keep",
+      "safe_to_publish": false,
+      "dry_run": true,
+      "source_collection": "existing_comments",
+      "source_id": "203",
+      "dedupe_key": "ripr:marked:src/pricing.rs:95",
+      "placement": {
+        "path": "src/pricing.rs",
+        "line": 95,
+        "side": "RIGHT",
+        "mode": "resolved_existing"
+      },
+      "body": null,
+      "existing_comment_id": 203,
+      "skip_reason": null,
+      "blocked_reason": null
+    },
     {
       "operation": "delete",
       "safe_to_publish": false,

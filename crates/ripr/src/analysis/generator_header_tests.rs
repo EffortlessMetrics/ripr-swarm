@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::generator_header_tests"))]
 use super::{has_generator_header, is_generator_header_line};
 
 #[test]

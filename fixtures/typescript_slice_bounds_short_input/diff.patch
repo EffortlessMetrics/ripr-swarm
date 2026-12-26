@@ -1,0 +1,9 @@
+diff --git a/src/m.ts b/src/m.ts
+index aa99ab6..39e3cb5 100644
+--- a/src/m.ts
++++ b/src/m.ts
+@@ -1,3 +1,3 @@
+ export function head(s: string): string {
+-  return s.slice(0, 10);
++  return s.slice(0, 8);
+ }

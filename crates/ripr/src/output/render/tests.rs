@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 mod json_compact;
 
 use super::{
@@ -865,6 +866,12 @@ fn happy_path_passes() {
 
 use super::REPO_RIPR_BADGE_SOURCE_REPORT;
 use super::attach_repo_badge_projection;
+
+/// A root that does not exist, so the repo badge finds no preview-language
+/// files (#18309) and these projection tests keep their Rust-only meaning.
+fn no_preview_root() -> &'static Path {
+    Path::new("/nonexistent-ripr-badge-root-18309")
+}
 use super::render_native_badge_with_persisted_source_report;
 use crate::output::badge;
 
@@ -888,6 +895,7 @@ fn repo_badge_projects_limited_when_the_seam_cap_truncates_the_scan() -> Result<
         &mut summary,
         Some(&limit),
         Some(REPO_RIPR_BADGE_SOURCE_REPORT),
+        no_preview_root(),
     );
     let projection = summary
         .projection
@@ -942,7 +950,12 @@ fn repo_badge_full_scan_projection_carries_no_seam_limit_warning() -> Result<(),
         &classified,
         badge::BadgePolicy::default(),
     );
-    attach_repo_badge_projection(&mut summary, None, Some(REPO_RIPR_BADGE_SOURCE_REPORT));
+    attach_repo_badge_projection(
+        &mut summary,
+        None,
+        Some(REPO_RIPR_BADGE_SOURCE_REPORT),
+        no_preview_root(),
+    );
     assert!(
         summary.warnings.is_empty(),
         "uncapped badge must not invent a seam-limit repair route: {:?}",
@@ -1063,8 +1076,9 @@ fn repo_badge_seam_cap_warning_stays_singular_on_persist_retry() -> Result<(), S
         &mut summary,
         Some(&limit),
         Some(REPO_RIPR_BADGE_SOURCE_REPORT),
+        no_preview_root(),
     );
-    attach_repo_badge_projection(&mut summary, Some(&limit), None);
+    attach_repo_badge_projection(&mut summary, Some(&limit), None, no_preview_root());
     assert_eq!(summary.warnings.len(), 1, "{:?}", summary.warnings);
     Ok(())
 }
@@ -1123,7 +1137,7 @@ fn persisted_source_report_helper_degrades_on_write_failure() -> Result<(), Stri
         &blocker,
         "reports/repo-ripr-badge.json",
         |summary, source| {
-            attach_repo_badge_projection(summary, None, source);
+            attach_repo_badge_projection(summary, None, source, no_preview_root());
         },
     );
 
@@ -1639,6 +1653,76 @@ fn repo_badge_refuses_a_failed_evidence_warm() -> Result<(), String> {
     Ok(())
 }
 
+/// #20747: a file edited while the evidence pass runs withdraws every seam's
+/// evidence, so the badge refuses and repo-exposure reads limited instead of a
+/// clean zero; an unrelated file created meanwhile changes neither.
+#[test]
+fn a_file_changed_during_the_evidence_pass_is_never_a_clean_result() -> Result<(), String> {
+    use crate::analysis::test_grip_evidence::on_next_recapture;
+    fn render_with_write(
+        format: &OutputFormat,
+        write: Option<(&str, &'static str)>,
+    ) -> Result<Result<String, String>, String> {
+        let output = TempRootGuard(check_output_with_temp_seam_workspace(Vec::new())?);
+        // A related test, so the pass reads files it must check again.
+        let tests = output.0.root.join("tests");
+        std::fs::create_dir_all(&tests).map_err(|err| err.to_string())?;
+        std::fs::write(
+            tests.join("threshold.rs"),
+            "#[test]\nfn over() {\n    let _ = ripr_render_seams::over_threshold(5, 3);\n}\n",
+        )
+        .map_err(|err| err.to_string())?;
+        let ran = std::rc::Rc::new(std::cell::Cell::new(false));
+        if let Some((path, contents)) = write {
+            let path = output.0.root.join(path);
+            let ran = ran.clone();
+            on_next_recapture(move || ran.set(std::fs::write(&path, contents).is_ok()));
+        }
+        let rendered = render_check_with_config(&output.0, format, &RiprConfig::default());
+        if write.is_some() && !ran.get() {
+            return Err("the write must land during the evidence pass".into());
+        }
+        Ok(rendered)
+    }
+    let scratch = Some(("scratch.txt", "x"));
+    let edit = Some(("src/lib.rs", "pub fn edited_during_the_run() {}\n"));
+
+    let badge = OutputFormat::RepoBadgeJson;
+    let counts = |rendered: String| -> Result<serde_json::Value, String> {
+        let badge: serde_json::Value =
+            serde_json::from_str(&rendered).map_err(|err| format!("parse repo badge: {err}"))?;
+        Ok(badge["counts"].clone())
+    };
+    let control = counts(render_with_write(&badge, None)??)?;
+    assert!(control["analyzed_seams"].as_u64() > Some(0), "{control}");
+    assert_eq!(counts(render_with_write(&badge, scratch)??)?, control);
+    match render_with_write(&badge, edit)? {
+        Ok(rendered) => return Err(format!("badge rendered: {rendered}")),
+        Err(error) => {
+            assert!(error.contains("repo badge refused"), "{error}");
+            assert!(!error.contains("no single file"), "{error}");
+            assert!(
+                error.contains("changed before the pass finished"),
+                "{error}"
+            );
+            assert!(error.contains("src/lib.rs"), "{error}");
+        }
+    }
+
+    let exposure = OutputFormat::RepoExposureJson;
+    for (write, status) in [(scratch, "complete"), (edit, "limited_seam_evidence")] {
+        let rendered = render_with_write(&exposure, write)??;
+        let document: serde_json::Value =
+            serde_json::from_str(&rendered).map_err(|err| format!("parse repo exposure: {err}"))?;
+        assert_eq!(document["run_status"], status, "{document}");
+        if status != "complete" {
+            assert_eq!(document["limitations"][0]["category"], "producer_failure");
+            assert_eq!(document["limitations"][0]["scope"], "pass_wide");
+        }
+    }
+    Ok(())
+}
+
 /// Removes the temp workspace root on drop so an early return or failed
 /// assertion does not leak the directory.
 struct TempRootGuard(CheckOutput);
@@ -1894,4 +1978,53 @@ fn sample_finding(file: &str, line: usize) -> Finding {
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
     }
+}
+
+/// A FIFO or device link at `test-efficiency.json` must be refused without blocking.
+#[cfg(unix)]
+#[test]
+fn badge_plus_refuses_non_regular_test_efficiency_report_without_blocking() -> Result<(), String> {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let output = check_output_with_temp_report_workspace(Vec::new())?;
+    let report = output.root.join("target/ripr/reports/test-efficiency.json");
+    let Some(report_parent) = report.parent() else {
+        return Err(format!(
+            "test-efficiency report path {} has no parent",
+            report.display()
+        ));
+    };
+    std::fs::create_dir_all(report_parent).map_err(|err| err.to_string())?;
+    let _ = std::fs::remove_file(&report);
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&report)
+            .status()
+            .map_err(|err| format!("mkfifo: {err}"))?
+            .success()
+    );
+    let root = output.root.clone();
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut probe = check_output_with(Vec::new());
+        probe.root = root;
+        let result =
+            render_check_with_config(&probe, &OutputFormat::BadgePlusJson, &RiprConfig::default());
+        let _ = tx.send(result);
+    });
+    let rendered = rx
+        .recv_timeout(Duration::from_secs(10))
+        .map_err(|err| format!("badge-plus render blocked on fifo report: {err}"))?;
+    assert!(rendered.is_err(), "fifo report must be refused");
+    std::fs::remove_file(&report).map_err(|err| err.to_string())?;
+    write_test_efficiency_report(&output.root)?;
+    let rendered = render_check_with_config(
+        &output,
+        &OutputFormat::BadgePlusJson,
+        &RiprConfig::default(),
+    )?;
+    assert!(rendered.contains("\"kind\": \"ripr_plus\""), "{rendered}");
+    remove_temp_root(&output.root)?;
+    Ok(())
 }

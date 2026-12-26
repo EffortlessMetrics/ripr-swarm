@@ -65,7 +65,7 @@ cargo fetch --locked --manifest-path fixtures/owner_return_pin_fallible_literal/
 
 The literal-JSON owner-return fixture pins serde_json 1.0.151, one of the audited
 releases in `assertion_dependency/registry.rs`, which the workspace lock no longer
-carries (it locks the other audited release, 1.0.154). Prepare it the same way before the owner-pin JSON tests:
+carries (it locks a later audited release, 1.0.157). Prepare it the same way before the owner-pin JSON tests:
 
 ```bash
 cargo fetch --locked --manifest-path fixtures/owner_return_pin_json_real_literal/input/Cargo.toml
@@ -77,13 +77,74 @@ fixture manifest. CI's Rust, coverage, analytics and advisory test paths run
 this step before offline checks. Missing preparation fails the positive; it is
 never treated as a skip or a reason to lower exposure assertions.
 
+## Integration test suites
+
+Most files directly under `crates/ripr/tests/` are not their own test program.
+Eleven suite programs, `crates/ripr/tests/suite_*.rs`, mount them as modules
+(#12914). One program per file cost about 250 MB of disk and one link each;
+built that way, 647 files took 9.5 minutes and about 165 GB, and the eleven
+suites that hold the same tests build in 44 seconds and take 3.3 GB (4 CPUs,
+product library already built).
+
+A file's name selects its suite:
+
+| Suite | Files |
+| --- | --- |
+| `suite_typescript` | `typescript_*`, `javascript_*` |
+| `suite_python` | `python_*` |
+| `suite_a_b`, `suite_c`, `suite_d_f`, `suite_g_i`, `suite_j_l`, `suite_m`, `suite_n_p`, `suite_q_r`, `suite_s_z` | every other file, by its first letter |
+
+Run one file's tests, or one test, through its suite. The file name is the
+first part of the test name:
+
+```bash
+cargo test -p ripr --test suite_m mcp_stdio::
+cargo nextest run -p ripr -E 'binary(suite_m) & test(/^mcp_stdio::/)'
+```
+
+`cargo test -p ripr --test mcp_stdio` still works. It builds that one file as
+its own program, with the test names it had before, which is the quicker build
+while you edit one file.
+
+To add an integration test file `crates/ripr/tests/<name>.rs` to its suite:
+
+1. Add `#[path = "<name>.rs"]` and `mod <name>;` to the suite root its name
+   selects, in sorted order.
+2. Add `{ name = "<name>", path = "tests/<name>.rs", test = false },` to the
+   member list at the top of `crates/ripr/Cargo.toml`, in sorted order.
+3. Run `cargo test -p ripr --test integration_suite_membership`. It names any
+   file that is in one list and not the other, or in the wrong suite.
+
+A file that is in neither list still works: Cargo builds and runs it as its own
+program. That keeps a branch written before the suites existed passing, but
+each such file costs a link and about 250 MB in every build, so add new files
+to a suite.
+
+Write a suite member so that it builds both ways. Name items in the same file
+with `super::` or `self::`, not `crate::`, because `crate` is the suite root
+when the file is a module. Mount shared helpers the way the other files do,
+for example `#[path = "common/mod.rs"] mod common;`.
+
+Under `cargo test` the tests of a suite share one process (nextest starts one
+process per test). Two members that name scratch directories from the process
+id and a per-file counter therefore need different name prefixes.
+
+Keep a file as its own program when it needs its own process: it runs its own
+test executable again with `std::env::current_exe`, compares that executable's
+`--list` output with a frozen inventory, changes the process environment or
+working directory, or owns process-wide state such as a child subreaper. Add
+such a file to `STANDALONE` in
+`crates/ripr/tests/integration_suite_membership.rs` with the reason.
+
 ## Focused local iteration
 
 Select the package, Cargo target, and language features before applying a test
 name filter. A filter such as `structural_workspace_markers` selects tests to
 execute; by itself it does not limit which integration-test targets Cargo
 compiles. `--test cli_smoke` selects that integration target and its required
-product binary. Use `--lib` for library-only tests.
+product binary. Use `--lib` for library-only tests, but note that the
+unit-test build of the `ripr` library needs about 13-14 GB of memory, so on a
+smaller machine prefer `--test <name>` integration targets.
 
 Keep an isolated `CARGO_TARGET_DIR` stable for repeated runs of the same
 candidate. From the repository root in Bash, place it below the checkout's
@@ -156,7 +217,11 @@ the selected gates inspect the live worktree. It records selector identity and
 ran/skipped gates in `target/ripr/reports/check-fast.md` and
 `target/ripr/reports/check-fast-selector.md`. Local ref freshness is not checked;
 fetch `origin main` and retry if the recorded basis is unexpected. The first
-invocation builds `xtask`, and Rust changes select workspace/all-target Clippy.
+invocation builds `xtask`. Rust changes select Clippy with `--all-targets` per
+impacted package (reverse dependents included), widened to the whole workspace
+for workspace-wide control or policy files, the precommit implementation, an
+unknown package owner, or an incomplete change set. On a `ripr` change it can
+still type-check `ripr`'s test targets; its peak memory has not been measured.
 This focused route does not replace `precommit` or required hosted CI.
 
 ### Bounded module-motion controls
@@ -168,6 +233,9 @@ placements, pair accessible observers with wrong-owner, changed-value and privat
 child negatives, and check descendant/helper preservation. They also exercise
 default-target authority, all five compact stage states, portable snapshot
 identity, and production repair-target selection through rendered card JSON.
+
+These `--lib` commands build the `ripr` library's unit tests, which needs about
+13-14 GB of memory available at build time; they are not a low-memory route.
 
 ```bash
 cargo test --locked --offline -p ripr --lib module_extraction
@@ -258,6 +326,7 @@ cargo xtask check-pr
 cargo xtask fixtures
 cargo xtask goldens check
 cargo xtask golden-drift
+# Full-suite builds need well over 14 GB of memory available (the ripr library unit-test build peaks ~13-14 GB RSS), or CI; see CONTRIBUTING.md step 4.
 cargo check --workspace --all-targets
 cargo nextest run --workspace
 cargo test --workspace --doc
@@ -294,7 +363,7 @@ Package check:
 
 ```bash
 cargo package -p ripr --list
-cargo publish -p ripr --dry-run
+cargo xtask publish-dry-run
 ```
 
 The current test suite covers:

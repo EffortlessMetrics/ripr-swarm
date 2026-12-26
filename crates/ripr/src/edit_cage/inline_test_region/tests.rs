@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "edit_cage"))]
 use super::{
     InlineTestRegionRejectReason, InlineTestRegionStatus, authority_from_source,
     capture_inline_test_region_authority, observe_inline_test_region,

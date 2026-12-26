@@ -104,7 +104,8 @@
         "static_limits": [],
         "suggested_assertion_shape": "Exact-value evidence is present; verify it targets the changed discriminator.",
         "verify": {
-          "command": "pnpm exec jest --coverage=false tests/token.test.ts"
+          "command": "pnpm exec jest --coverage=false tests/token.test.ts",
+          "cwd": "packages/auth"
         },
         "why_not_actionable": "related Jest/Vitest evidence already has a strong exact oracle; no repair packet should be emitted"
       },

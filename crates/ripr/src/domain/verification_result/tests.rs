@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "domain"))]
 use super::*;
 use crate::domain::{
     CancellationPolicy, CommandAuthorityBoundary, CommandCostClass, CommandExecutionMode,
@@ -13,7 +14,7 @@ const ZERO_DIGEST: &str = "sha256:0000000000000000000000000000000000000000000000
 fn command_spec() -> CommandSpec {
     CommandSpec {
         schema_version: CommandSpec::SCHEMA_VERSION.to_string(),
-        command_id: "ripr:test:verification".to_string(),
+        command_id: crate::testing::fixture_command_id("ripr:test:verification"),
         role: CommandRole::Verify,
         execution_mode: CommandExecutionMode::Direct,
         program: "cargo".to_string(),

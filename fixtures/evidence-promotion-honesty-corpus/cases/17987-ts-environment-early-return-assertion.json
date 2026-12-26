@@ -1,0 +1,24 @@
+{
+  "id": "ts_environment_early_return_assertion",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_environment_early_return_assertion",
+  "vector": "assertion_after_an_environment_guarded_early_return_cannot_credit",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

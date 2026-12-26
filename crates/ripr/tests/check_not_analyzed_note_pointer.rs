@@ -173,6 +173,33 @@ fn a_config_without_a_language_list_keeps_detected_python() -> Result<(), String
     require(&screen, PYTHON_NOTE, true)
 }
 
+/// #17738: with no marker file and no root source, Python below root `test/`
+/// (singular) enables the preview as `tests/` does. A directory that only
+/// starts with the same letters does not.
+#[test]
+fn python_below_a_singular_test_directory_enables_the_preview() -> Result<(), String> {
+    for (directory, enabled) in [("test", true), ("testing", false)] {
+        let repo = Repo::create()?;
+        repo.git(&["rm", "-q", "over.py"])?;
+        for name in ["pkg", directory] {
+            std::fs::create_dir(repo.0.join(name)).map_err(|e| e.to_string())?;
+        }
+        repo.write("pkg/over.py", OLD_PYTHON)?;
+        repo.write(
+            &format!("{directory}/test_over.py"),
+            "from pkg.over import over\n\n\ndef test_over():\n    assert over(11)\n",
+        )?;
+        repo.git(&["add", "-A"])?;
+        repo.git(&["commit", "-q", "--no-gpg-sign", "-m", "layout"])?;
+        repo.write("pkg/over.py", NEW_PYTHON)?;
+        let screen = repo.check_change()?;
+        require(&screen, "Changed file(s) by language: python = 1\n", true)?;
+        require(&screen, "1 changed behavior checked", enabled)?;
+        require(&screen, PYTHON_NOTE, !enabled)?;
+    }
+    Ok(())
+}
+
 #[test]
 fn a_preview_language_keeps_the_pointer_and_its_note() -> Result<(), String> {
     let repo = Repo::create()?;
@@ -476,11 +503,11 @@ fn check_table_edit(before: &str, hint: &str, key: &str, prepend: bool) -> Resul
     let repo = Repo::create()?;
     repo.git(&["rm", "-q", "over.py"])?;
     repo.write("ripr.toml", before)?;
-    std::fs::create_dir_all(repo.0.join("scripts/nested")).map_err(|e| e.to_string())?;
-    repo.write("scripts/nested/tool.ts", OLD_TS)?;
+    std::fs::create_dir_all(repo.0.join("tools/nested")).map_err(|e| e.to_string())?;
+    repo.write("tools/nested/tool.ts", OLD_TS)?;
     repo.git(&["add", "-A"])?;
     repo.git(&["commit", "-q", "--no-gpg-sign", "-m", "base"])?;
-    repo.write("scripts/nested/tool.ts", NEW_TS)?;
+    repo.write("tools/nested/tool.ts", NEW_TS)?;
     let screen = repo.check_change()?;
     let (_, block) = screen
         .split_once(hint)
@@ -493,7 +520,7 @@ fn check_table_edit(before: &str, hint: &str, key: &str, prepend: bool) -> Resul
     };
     repo.write("ripr.toml", &edited)?;
     let after = validate_and_check(&repo)?;
-    require(&after, "File: scripts/nested/tool.ts:1", true)?;
+    require(&after, "File: tools/nested/tool.ts:1", true)?;
     require(&after, "Language: typescript", true)
 }
 

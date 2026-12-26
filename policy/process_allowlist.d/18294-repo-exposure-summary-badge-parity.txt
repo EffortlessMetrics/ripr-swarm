@@ -1,0 +1,2 @@
+crates/ripr/tests/repo_exposure_summary_badge_parity.rs|Command::new|2|repo-exposure-summary-badge-parity|#18294: runs the built ripr binary's repo-scope check formats and `git init`/`add`/`commit` over a temp copy of a fixture to compare the summary, badge and exposure counts; no network or credential operation.
+crates/ripr/tests/repo_exposure_summary_badge_parity.rs|use std::process::Command|1|repo-exposure-summary-badge-parity|#18294: imports Command only for the bounded binary invocations described above.

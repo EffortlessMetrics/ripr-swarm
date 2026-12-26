@@ -1,0 +1,14 @@
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/membership_activation_tests.rs::an_environment_read_subject_withholds_credit",
+  "crates/ripr/src/analysis/language/python/membership_activation_tests.rs::a_local_from_another_source_keeps_the_existing_verdict",
+  "crates/ripr/src/analysis/language/python/membership_activation_tests.rs::the_advised_environment_case_clears_the_gap",
+  "crates/ripr/src/analysis/language/python/membership_activation_tests.rs::an_environment_value_from_unread_text_names_no_member",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/membership_activation/unplaced_subject.rs",
+]
+fixtures = [
+  "fixtures/python_environment_membership_member_no_credit",
+]

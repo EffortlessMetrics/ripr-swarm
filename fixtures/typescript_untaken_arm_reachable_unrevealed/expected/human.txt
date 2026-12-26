@@ -12,13 +12,13 @@ Analysis outcome: findings below (analysis complete)
 
 Start here:
   State: preview language, advisory only
-  Safe next action: this TypeScript preview finding's repair packet is not ready (TypeScript preview found related test evidence but cannot name a safe target check or observer shape); `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; add or strengthen a test by hand, then rerun `ripr check`
+  Safe next action: this TypeScript preview finding's repair packet is not ready (TypeScript preview found related test evidence but cannot name a safe target check or observer shape); `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; add a test input that exercises the changed behavior, then rerun `ripr check`
   File: src/price.ts:4
   Language: typescript
   Language status: preview
   Static exposure: unrevealed (severity: warning, confidence 0.40)
   Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; related tests hold no exact-value oracle (weak or smoke assertion). Preview score, not on the same scale as Rust confidence.
-  Why unrevealed: a related test reaches this change, but no assertion tells the old and new behavior apart
+  Why unrevealed: No related test call enters `coupon === 'HALF'`: observed `price` calls: `(2)`
   Changed behavior: total = total * qty;
   Missing check: The change to `price` sits inside `coupon === 'HALF'`, and no related test call
     enters it: observed `price` calls: `(2)`. The changed line never runs under the tests, so no
@@ -36,7 +36,7 @@ Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/typescript_untaken_arm_reachable_unrevealed/input --diff <cwd>/fixtures/typescript_untaken_arm_reachable_unrevealed/diff.patch --mode fast probe:src_price.ts:typescript_preview:89123e3a
   ripr context --root <cwd>/fixtures/typescript_untaken_arm_reachable_unrevealed/input --diff <cwd>/fixtures/typescript_untaken_arm_reachable_unrevealed/diff.patch --mode fast --at probe:src_price.ts:typescript_preview:89123e3a
-  no repair start offered: ripr has no complete repair packet for this TypeScript finding (TypeScript preview found related test evidence but cannot name a safe target check or observer shape); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`
+  no repair start offered: ripr has no complete repair packet for this TypeScript finding (TypeScript preview found related test evidence but cannot name a safe target check or observer shape); add the missing input described in the Next step above, then rerun `ripr check`
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;

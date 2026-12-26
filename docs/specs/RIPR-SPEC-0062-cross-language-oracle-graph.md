@@ -408,11 +408,11 @@ Current supporting proof:
 - `crates/ripr/src/analysis/language/typescript.rs::tests::changed_rust_markdown_boundary_projects_ts_discriminated_cross_language_grip`
 - `crates/ripr/src/analysis/language/typescript.rs::tests::changed_rust_markdown_cross_language_without_strong_oracle_stays_limitation`
 - `crates/ripr/src/analysis/language/typescript.rs::tests::changed_rust_markdown_cross_language_without_resizable_stays_targetless`
-- `crates/ripr/src/output/typescript_preview_card.rs::tests::typescript_preview_card_projects_bun_cross_language_grip`
-- `crates/ripr/src/output/typescript_preview_card.rs::tests::typescript_preview_card_projects_bridge_unknown_without_binding_ref`
+- `crates/ripr/src/output/typescript_preview_card/tests.rs::typescript_preview_card_projects_bun_cross_language_grip`
+- `crates/ripr/src/output/typescript_preview_card/tests.rs::typescript_preview_card_projects_bridge_unknown_without_binding_ref`
 - `xtask/src/main.rs::tests::typescript_bun_ub_calibration_cases_are_checked`
 - `crates/ripr/src/lsp/tests.rs::gap_code_actions_suppress_repair_actions_for_cross_language_target_unresolved`
-- `crates/ripr/src/lsp/gap_artifacts.rs::tests::actionable_gaps_report_rejects_cross_language_target_unresolved_packet`
+- `crates/ripr/src/lsp/gap_artifacts/tests.rs::actionable_gaps_report_rejects_cross_language_target_unresolved_packet`
 
 Route-quality proof:
 
@@ -425,7 +425,7 @@ Route-quality proof:
 
 Current implementation surfaces:
 
-- `crates/ripr/src/analysis/language/typescript.rs` emits configured Bun Blob
+- `crates/ripr/src/analysis/language/typescript/mod.rs` emits configured Bun Blob
   and MarkdownObject cross-language preview evidence lines with graph-leg raw
   refs, missing graph legs, and unlock conditions for limitation states.
   Credited configured bridge evidence uses the `binding_edge` raw-ref leg;
@@ -435,7 +435,7 @@ Current implementation surfaces:
   TypeScript preview card, including Bun cross-language limitation category,
   route, graph legs, unlock condition, configured missing-discriminator
   placement when present, and raw refs while keeping `repair_packet_ready=false`.
-- `crates/ripr/src/output/review_comments.rs`, LSP gap artifacts, readiness,
+- `crates/ripr/src/output/review_comments/mod.rs`, LSP gap artifacts, readiness,
   and scorecard code already suppress repair actions when target placement or
   public packet fields are unresolved.
 - `xtask/src/main.rs` projects the SPEC-0062 corpus into

@@ -1,0 +1,27 @@
+{
+  "id": "python_recorded_container_separate_receiver",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_recorded_container_separate_receiver",
+  "vector": "separately_constructed_clock_does_not_observe_the_recording_receiver",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_class",
+      "class": "static_unknown"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_finding_owner",
+      "owner": "python:src/clock.py::Clock.tick"
+    }
+  ]
+}

@@ -146,6 +146,37 @@ fn the_strongest_family_relevant_row_wins_and_ties_keep_the_first_listed() {
 }
 
 #[test]
+fn a_stronger_oracle_for_the_other_family_never_wins_the_preview() {
+    // The producer normally projects an inapplicable assertion as unknown.
+    // Retain its raw strength here so ranking by strength alone would fail.
+    for (family, wrong, relevant) in [
+        (
+            ProbeFamily::ReturnValue,
+            OracleKind::ExactErrorVariant,
+            OracleKind::RelationalCheck,
+        ),
+        (
+            ProbeFamily::ErrorPath,
+            OracleKind::ExactValue,
+            OracleKind::BroadError,
+        ),
+    ] {
+        let mut subject = finding(
+            vec![
+                row("wrong", 15, wrong, OracleStrength::Strong),
+                row("relevant", 25, relevant, OracleStrength::Weak),
+            ],
+            &[REF_LINE_20],
+        );
+        subject.probe.family = family;
+        subject.activation.missing_discriminators.clear();
+        assert_eq!(selected(&subject), Some("relevant"));
+        subject.related_tests.reverse();
+        assert_eq!(selected(&subject), Some("relevant"));
+    }
+}
+
+#[test]
 fn rows_without_a_usable_oracle_are_not_family_relevant() {
     // No oracle at all, and an oracle ripr knows nothing about, are skipped;
     // an unknown kind with a graded strength still counts.

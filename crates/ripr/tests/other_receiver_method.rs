@@ -122,3 +122,169 @@ fn an_assertion_on_another_types_same_named_method_is_not_credited() -> Result<(
     }
     Ok(())
 }
+
+/// `Buffer::wrapping_add` is the changed owner; `u32::wrapping_add` is std's.
+const NUMBER_LIBRARY: &str = "pub struct Buffer;\n\n\
+impl Buffer {\n    pub fn new() -> Buffer {\n        Buffer\n    }\n\n    \
+pub fn wrapping_add(&self, x: u32) -> u32 {\n        if x >= 5 {\n            \
+10\n        } else {\n            20\n        }\n    }\n}\n";
+
+const NUMBER_DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -8,3 +8,3 @@ impl Buffer {\n     pub fn wrapping_add(&self, x: u32) -> u32 {\n-        if x > 5 {\n+        if x >= 5 {\n             10\n";
+
+fn number_class_with(extra: &str, body: &str) -> Result<ExposureClass, String> {
+    if NUMBER_LIBRARY.lines().nth(8) != Some("        if x >= 5 {") {
+        return Err("the library does not spell the changed line where the diff says".to_string());
+    }
+    let library = format!("{NUMBER_LIBRARY}{extra}");
+    let test = format!("use chan::*;\n\n#[test]\nfn method_call() {{\n{body}}}\n");
+    class_of(&library, NUMBER_DIFF, &test, ProbeFamily::Predicate)
+}
+
+/// #20159: a receiver the test wrote as a number literal runs the primitive's
+/// own method, so the assertion passes whichever way the owner goes.
+#[test]
+fn an_assertion_on_a_number_literals_same_named_method_is_not_credited() -> Result<(), String> {
+    for body in [
+        "    let real = Buffer::new();\n    let _ = real.wrapping_add(0);\n    let b = 5u32;\n    assert_eq!(b.wrapping_add(5), 10);\n",
+        "    let real = Buffer::new();\n    let _ = real.wrapping_add(0);\n    let b: u32 = 5;\n    assert_eq!(b.wrapping_add(5), 10);\n",
+        "    let real = Buffer::new();\n    let _ = real.wrapping_add(0);\n    assert_eq!(5u32.wrapping_add(5), 10);\n",
+        "    let real = Buffer::new();\n    let _ = real.wrapping_add(0);\n    let b: i64 = -5;\n    assert_eq!(b.wrapping_add(5), 0);\n",
+        "    let real = Buffer::new();\n    let _ = real.wrapping_add(0);\n    let b = 5_u32;\n    let got = b.wrapping_add(5);\n    assert_eq!(got, 10);\n",
+    ] {
+        assert_ne!(
+            number_class_with("", body)?,
+            ExposureClass::Exposed,
+            "the assertion reads `u32::wrapping_add`, not the owner:\n{body}"
+        );
+    }
+    Ok(())
+}
+
+/// The number reading leaves alone every receiver that can hold the owner's
+/// result, and every workspace that can supply the method for a number.
+#[test]
+fn a_number_receiver_that_may_carry_the_owner_keeps_its_reading() -> Result<(), String> {
+    for (extra, body) in [
+        (
+            "",
+            "    let real = Buffer::new();\n    assert_eq!(real.wrapping_add(5), 10);\n",
+        ),
+        // The ascribed local holds the owner's result.
+        (
+            "",
+            "    let real = Buffer::new();\n    let v: u32 = real.wrapping_add(5);\n    assert_eq!(v.wrapping_add(0), 10);\n",
+        ),
+        // The owner's result is the number method's argument.
+        (
+            "",
+            "    let real = Buffer::new();\n    let got = real.wrapping_add(5);\n    assert_eq!(0u32.wrapping_add(got), 10);\n",
+        ),
+        (
+            "",
+            "    let real = Buffer::new();\n    let got = real.wrapping_add(5);\n    let z = 0u32;\n    assert_eq!(z.wrapping_add(got), 10);\n",
+        ),
+        // The owner's result reaches the number method through a closure, a
+        // written local and a block that rebinds the name.
+        (
+            "",
+            "    let real = Buffer::new();\n    let f = || real.wrapping_add(5);\n    assert_eq!(0u32.wrapping_add(f()), 10);\n",
+        ),
+        (
+            "",
+            "    let real = Buffer::new();\n    let mut got = real.wrapping_add(5);\n    assert_eq!(0u32.wrapping_add(got), 10);\n",
+        ),
+        (
+            "",
+            "    let real = Buffer::new();\n    let _ = real.wrapping_add(0);\n    let b = 5u32;\n    assert_eq!({ let b = Buffer::new(); b.wrapping_add(5) }, 10);\n",
+        ),
+        // A local named like the method holds the owner's result.
+        (
+            "",
+            "    let real = Buffer::new();\n    let wrapping_add = real.wrapping_add(5);\n    let a = wrapping_add;\n    let got = (a);\n    assert_eq!(0u32.wrapping_add(got), 10);\n",
+        ),
+        // A `use` in the assertion's block renames the number local.
+        (
+            "\npub mod g {\n    #[allow(non_upper_case_globals)]\n    pub static b: super::Buffer = super::Buffer;\n}\n",
+            "    let real = Buffer::new();\n    let _ = real.wrapping_add(0);\n    let b = 5u32;\n    {\n        use chan::g::b;\n        assert_eq!(b.wrapping_add(5), 10);\n    }\n",
+        ),
+        // The number assertion is beside the owner's, not instead of it.
+        (
+            "",
+            "    let real = Buffer::new();\n    let b = 5u32;\n    assert_eq!(b.wrapping_add(5), 10);\n    assert_eq!(real.wrapping_add(5), 10);\n",
+        ),
+    ] {
+        assert_eq!(
+            number_class_with(extra, body)?,
+            ExposureClass::Exposed,
+            "the assertion reads the changed owner:\n{body}"
+        );
+    }
+    // The assertion is a helper's, whose parameter is not the test's number
+    // local of the same name: the reading stays the helper route's own.
+    let helper = "    let got = 0u32;\n    let _ = got;\n    check(Buffer::new().wrapping_add(5));\n}\n\nfn check(got: u32) {\n    assert_eq!(0u32.wrapping_add(got), 10);\n";
+    assert_eq!(
+        number_class_with("", helper)?,
+        ExposureClass::WeaklyExposed,
+        "a helper's assertion is not read with the test's locals"
+    );
+    Ok(())
+}
+
+const FLAG: &str = "\npub struct Flag {\n    k: u32,\n}\n\n\
+impl Flag {\n    pub fn new(k: u32) -> Self {\n        Flag { k }\n    }\n\n    \
+pub fn wrapping_add(&self, x: u32) -> u32 {\n        x + 5 + self.k\n    }\n}\n";
+
+/// Assertions that run `Flag`'s or `u32`'s method, never `Buffer`'s.
+const OTHER_RECEIVER_ASSERTIONS: [&str; 3] = [
+    "    let f = Flag::new(0);\n    assert_eq!(f.wrapping_add(5), 10);\n",
+    "    assert_eq!(5u32.wrapping_add(5), 10);\n",
+    "    let f = Flag::new(0);\n    assert_eq!(f.wrapping_add(5), 10);\n    assert_eq!(5u32.wrapping_add(5), 10);\n",
+];
+
+/// #20176: the refused assertion leaves the `unwrap` on the owner's result
+/// the reading it has without that assertion, not a lower one.
+#[test]
+fn an_assertion_on_another_receiver_does_not_lower_the_owners_unwrap() -> Result<(), String> {
+    for observer in [
+        "    let real = Buffer::new();\n    15u32.checked_sub(real.wrapping_add(5)).unwrap();\n",
+        "    let real = Buffer::new();\n    let got = real.wrapping_add(5);\n    15u32.checked_sub(got).unwrap();\n",
+    ] {
+        assert_eq!(
+            number_class_with(FLAG, observer)?,
+            ExposureClass::WeaklyExposed,
+            "the observer alone:\n{observer}"
+        );
+        for other in OTHER_RECEIVER_ASSERTIONS {
+            let body = format!("{observer}{other}");
+            assert_eq!(
+                number_class_with(FLAG, &body)?,
+                ExposureClass::WeaklyExposed,
+                "beside another receiver's assertion:\n{body}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// #20176: only an observer of the owner's result gets the count without the
+/// refused assertion. A dropped result, or a `.unwrap()` that reads something
+/// else, gains nothing from it.
+#[test]
+fn an_assertion_on_another_receiver_raises_nothing_without_an_owner_observer() -> Result<(), String>
+{
+    for setup in [
+        "    let real = Buffer::new();\n    let _ = real.wrapping_add(5);\n",
+        "    let real = Buffer::new();\n    let _ = real.wrapping_add(5);\n    \"1\".parse::<u32>().unwrap();\n",
+        "    let real = Buffer::new();\n    let _ = real.wrapping_add(5);\n    let f = Flag::new(0);\n    Some(f.wrapping_add(5)).unwrap();\n",
+    ] {
+        for other in OTHER_RECEIVER_ASSERTIONS {
+            let body = format!("{setup}{other}");
+            assert_eq!(
+                number_class_with(FLAG, &body)?,
+                ExposureClass::ReachableUnrevealed,
+                "nothing observes the owner's result:\n{body}"
+            );
+        }
+    }
+    Ok(())
+}

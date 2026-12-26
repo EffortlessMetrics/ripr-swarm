@@ -1,0 +1,11 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_erased_signature.rs::erased_signatures_cannot_call_imported_functions",
+  "crates/ripr/tests/typescript_erased_signature.rs::erased_signatures_cannot_observe_other_calls",
+  "crates/ripr/tests/typescript_erased_signature.rs::executable_calls_survive_neighboring_signatures",
+  "crates/ripr/tests/typescript_erased_signature.rs::a_signature_preserves_the_original_registration_for_file_checks",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/tests_extract/erased_signature.rs::filter",
+]

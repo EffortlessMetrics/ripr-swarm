@@ -19,6 +19,8 @@ pub(super) use equality::{ChangedInitializer, equality_pins_constructed_field};
 
 use crate::analysis::extract::mask_comments_and_strings;
 
+mod macro_built;
+
 const PATTERN_MACROS: [&str; 3] = [
     "assert_matches!(",
     "debug_assert_matches!(",
@@ -138,8 +140,14 @@ pub(super) fn production_literal_heads(
                         .any(|(start, end)| (*start..=*end).contains(&line))
                 })
                 .count()
+                // #17873: a rename (`use E::Last as Other;`) lets `Other {`
+                // build the value with no `Last {` head to count.
+                + renamed::rename_sites(&masked, last)
         })
-        .sum()
+        .sum::<usize>()
+        // #18242: a macro that takes the variant name builds a value with no
+        // `Last {` head to count.
+        + macro_built::macro_built_heads(index, last)
 }
 
 /// Whether the `Last {` head at `at` is a `struct Last {` declaration.
@@ -251,6 +259,8 @@ fn enum_bodies(masked: &str) -> Vec<std::ops::Range<usize>> {
     bodies
 }
 
+mod renamed;
+
 /// The byte offsets of the `Last {` heads in `masked`.
 fn literal_head_offsets<'m>(masked: &'m str, last: &'m str) -> impl Iterator<Item = usize> + 'm {
     masked
@@ -262,8 +272,36 @@ fn literal_head_offsets<'m>(masked: &'m str, last: &'m str) -> impl Iterator<Ite
                 .next_back()
                 .is_none_or(|ch| !(ch.is_ascii_alphanumeric() || ch == '_'));
             let after = masked[at + last.len()..].trim_start();
-            before_ok && (after.starts_with('{') || after.starts_with("::<"))
+            before_ok
+                && (after.starts_with('{') || after.starts_with("::<"))
+                && !opens_match_arm(&masked[at + last.len()..])
         })
+}
+
+/// #20616: whether a `Last {..}` head whose text goes on with `after` is a
+/// whole match-arm pattern (`Last { c, index } =>` in a `Display` impl, or
+/// `Err(Last { .. }) =>`): it reads a value and builds none.
+fn opens_match_arm(after: &str) -> bool {
+    let after = after.trim_start();
+    if !after.starts_with('{') {
+        return false;
+    }
+    let mut depth = 0usize;
+    for (at, byte) in after.bytes().enumerate() {
+        match byte {
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return after[at + 1..]
+                        .trim_start_matches(|ch: char| ch == ')' || ch.is_whitespace())
+                        .starts_with("=>");
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// The scrutinee and pattern operands of a pattern assertion, with the

@@ -183,3 +183,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_indirect_owner_item_scope (16)
+
+Reason:
+RIPR-SPEC-0240: the assertion in the nested block that declares its own inc is no longer an admitted pin, so the shown related-test oracle is the weak outer assertion; static_unknown classification unchanged (#19523)
+
+Command:
+`cargo xtask goldens bless rust_indirect_owner_item_scope --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

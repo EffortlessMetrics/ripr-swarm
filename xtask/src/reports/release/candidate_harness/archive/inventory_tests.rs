@@ -1,6 +1,6 @@
 //! Archive inventory acceptance for committed and publish-stage packages
 //! (#15204): every ordinary entry is its committed blob or, under the stripped
-//! source root, exactly the inline-test strip of it; a dirty product Cargo VCS
+//! source root, exactly the publish-stage transform of it; a dirty product Cargo VCS
 //! record requires the marker naming the admitted commit. Companion archives
 //! outside that root require committed ordinary bytes and no stage marker.
 use super::{
@@ -8,7 +8,7 @@ use super::{
     package_args, packaged_packages_in, qualified_command, qualified_command_with_environment,
     revalidate_extracted_files,
 };
-use crate::publish_stage::{PUBLISH_STAGE_MARKER, stage_workspace, strip_inline_test_modules};
+use crate::publish_stage::{PUBLISH_STAGE_MARKER, publish_transform, stage_workspace};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
@@ -45,8 +45,8 @@ fn rules(blobs: &BTreeMap<String, Vec<u8>>) -> ArchiveRules<'_> {
 }
 
 fn stripped(source: &str) -> Result<String, String> {
-    let stripped = strip_inline_test_modules(source)?;
-    if stripped.modules == 0 {
+    let stripped = publish_transform(source)?;
+    if !stripped.changed() {
         return Err("fixture strip removed nothing".to_string());
     }
     Ok(stripped.text)

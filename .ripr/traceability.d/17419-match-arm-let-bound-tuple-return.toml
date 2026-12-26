@@ -1,0 +1,12 @@
+# A let-bound match value returned unchanged inside the tail tuple is not remapped (#17419).
+[[extend]]
+id = "RIPR-SPEC-0229"
+tests = [
+  "crates/ripr/src/analysis/classify/arm_selection/tuple_return/tests.rs::a_binding_returned_once_in_the_tail_tuple_is_its_value",
+  "crates/ripr/src/analysis/classify/arm_selection/tuple_return/tests.rs::a_consumed_or_moved_binding_is_not_returned_in_the_tuple",
+]
+fixtures = [
+  "fixtures/match_arm_let_bound_tuple_return_selected",
+  "fixtures/match_arm_let_bound_tuple_return_computed_control",
+]
+code = ["crates/ripr/src/analysis/classify/arm_selection/tuple_return.rs"]

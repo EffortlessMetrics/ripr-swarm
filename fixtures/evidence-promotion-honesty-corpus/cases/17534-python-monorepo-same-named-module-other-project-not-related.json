@@ -1,0 +1,24 @@
+{
+  "id": "python_monorepo_same_named_module_other_project_not_related",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_monorepo_same_named_module_other_project_not_related",
+  "vector": "a_sibling_project_test_of_its_own_same_named_module_is_not_related_to_the_changed_owner",
+  "control": "must_stay_no_static_path",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "no_static_path"
+    }
+  ]
+}

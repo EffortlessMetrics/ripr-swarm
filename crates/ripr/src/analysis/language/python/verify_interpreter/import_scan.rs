@@ -15,6 +15,9 @@ pub(super) struct ImportFacts {
     /// The first dotted segment of every absolute module an `import` or
     /// `from ... import` statement names.
     pub(super) heads: Vec<String>,
+    /// The full dotted module path of each absolute `from ... import` and each
+    /// `import a.b` clause (not `import a as b` with only `a` captured).
+    pub(super) module_paths: Vec<String>,
     /// A relative import (`from . import x`, `from .helper import x`).
     pub(super) relative: bool,
     /// One entry per `import_module(` / `__import__(` call: the head of a
@@ -27,9 +30,27 @@ pub(super) struct ImportFacts {
     /// (see [`PathEdit`]).
     pub(super) path_edits: Vec<PathEdit>,
     /// The code names Django settings for the process (#17400): a plain
-    /// `"DJANGO_SETTINGS_MODULE"` string literal (an `os.environ` write or
-    /// `setdefault`) or a `settings.configure(` call.
+    /// `"DJANGO_SETTINGS_MODULE"` string literal at a write position (see
+    /// [`writes_environ_key`]) or a `settings.configure(` call. A read such
+    /// as `os.environ["DJANGO_SETTINGS_MODULE"]` or `os.getenv(...)`, or the
+    /// name inside a message, configures nothing (#17837). Counted only
+    /// where importing the module runs it (#18643): at module level or in a
+    /// class body, or in a module-level function such code calls by its bare
+    /// name. A function nothing calls on import, a method, and an
+    /// `if __name__ == "__main__":` suite do not configure an imported module.
     pub(super) django_settings: bool,
+    /// As [`Self::django_settings`], with the `__main__` guard's suite also
+    /// run: what the module does when it is the script (`python manage.py`).
+    pub(super) django_settings_as_script: bool,
+    /// As [`Self::django_settings`], with every module-level `pytest_*`
+    /// function also run: pytest calls a `conftest.py`'s hook functions
+    /// (`pytest_configure`, `pytest_sessionstart`) before it runs a test.
+    pub(super) django_settings_as_conftest: bool,
+    /// The code calls `django.setup(` (#17837), which loads the installed
+    /// apps. Plain `python -m unittest` never does that on its own. Counted
+    /// only where importing the module runs it, as for
+    /// [`Self::django_settings`] (#18643).
+    pub(super) django_setup: bool,
 }
 
 /// The directory a `sys.path` edit adds, rebuilt lexically from the call.
@@ -45,6 +66,15 @@ pub(super) struct PathEdit {
 
 /// Scan `source`, or `None` when the lexer rejects it.
 pub(super) fn scan(source: &str) -> Option<ImportFacts> {
+    scan_with_local_imports(source, |_| false)
+}
+
+/// Local imports can run code that replaces a conftest path variable before
+/// an edit uses it. Ordinary module scans only consume the import facts.
+pub(super) fn scan_with_local_imports(
+    source: &str,
+    is_local: impl Fn(&str) -> bool,
+) -> Option<ImportFacts> {
     let mut tokens = Vec::new();
     let mut possible_keys = Vec::new();
     for token in lex(source, Mode::Module) {
@@ -77,9 +107,14 @@ pub(super) fn scan(source: &str) -> Option<ImportFacts> {
                 matches!(literal.value, ast::Constant::Str(key) if key == "pytest_plugins");
         }
     }
-    let vars = read_path_vars(&tokens);
+    let mut imports = Vec::new();
+    let mut edits = Vec::new();
+    let mut regions = ImportRegions::read(&tokens);
     let mut at = 0;
     while at < tokens.len() {
+        let start = at;
+        let heads = facts.heads.len();
+        let dynamic = facts.dynamic.len();
         at = match &tokens[at] {
             // `yield from <expr>` is not an import; scan its expression.
             Tok::From if at > 0 && matches!(tokens[at - 1], Tok::Yield) => at + 1,
@@ -102,7 +137,9 @@ pub(super) fn scan(source: &str) -> Option<ImportFacts> {
                 kind: StringKind::String | StringKind::RawString | StringKind::Unicode,
                 ..
             } => {
-                facts.django_settings |= value == "DJANGO_SETTINGS_MODULE";
+                if value == "DJANGO_SETTINGS_MODULE" && writes_environ_key(&tokens, at) {
+                    regions.states(at, DjangoFact::Settings);
+                }
                 at + 1
             }
             Tok::Name { name } => {
@@ -113,15 +150,27 @@ pub(super) fn scan(source: &str) -> Option<ImportFacts> {
                             facts.dynamic.push(literal_argument_head(&tokens, at + 2));
                         }
                     }
-                    "sys" => facts
-                        .path_edits
-                        .extend(read_path_edits(&tokens, at + 1, &vars)),
+                    "sys" => edits.push(at + 1),
+                    "django" => {
+                        if matches!(
+                            (tokens.get(at + 1), tokens.get(at + 2), tokens.get(at + 3)),
+                            (Some(Tok::Dot), Some(Tok::Name { name }), Some(Tok::Lpar))
+                                if name == "setup"
+                        ) && !matches!(
+                            at.checked_sub(1).map(|before| &tokens[before]),
+                            Some(Tok::Dot)
+                        ) {
+                            regions.states(at, DjangoFact::Setup);
+                        }
+                    }
                     "settings" => {
-                        facts.django_settings |= matches!(
+                        if matches!(
                             (tokens.get(at + 1), tokens.get(at + 2), tokens.get(at + 3)),
                             (Some(Tok::Dot), Some(Tok::Name { name }), Some(Tok::Lpar))
                                 if name == "configure"
-                        );
+                        ) {
+                            regions.states(at, DjangoFact::Settings);
+                        }
                     }
                     _ => {}
                 }
@@ -129,8 +178,344 @@ pub(super) fn scan(source: &str) -> Option<ImportFacts> {
             }
             _ => at + 1,
         };
+        if facts.heads[heads..].iter().any(|head| is_local(head))
+            || facts.dynamic[dynamic..]
+                .iter()
+                .any(|head| head.as_deref().is_none_or(&is_local))
+            || (matches!(tokens[start], Tok::From)
+                && matches!(tokens.get(start + 1), Some(Tok::Dot | Tok::Ellipsis)))
+        {
+            imports.push(start);
+        }
+    }
+    facts.django_settings = regions.runs(Loaded::Imported, DjangoFact::Settings);
+    facts.django_settings_as_script = regions.runs(Loaded::Script, DjangoFact::Settings);
+    facts.django_settings_as_conftest = regions.runs(Loaded::Conftest, DjangoFact::Settings);
+    facts.django_setup = regions.runs(Loaded::Imported, DjangoFact::Setup);
+    if !edits.is_empty() {
+        let vars = read_path_vars(&tokens, &imports);
+        for edit in edits {
+            // A top-level edit runs once, in order, so only the module
+            // before it decides what its names hold.
+            let sys_at = edit - 1;
+            let prefix;
+            let vars = if runs_in_order(&tokens, sys_at) {
+                let before = imports.partition_point(|&import| import < sys_at);
+                let mut read = read_path_vars(&tokens[..sys_at], &imports[..before]);
+                // A binding no local import cuts short reaches the edit.
+                for (valid_at, _) in read.values_mut() {
+                    if valid_at.end == sys_at {
+                        valid_at.end = edit + 1;
+                    }
+                }
+                prefix = read;
+                &prefix
+            } else {
+                &vars
+            };
+            facts
+                .path_edits
+                .extend(read_path_edits(&tokens, edit, vars));
+        }
     }
     Some(facts)
+}
+
+/// How the module is loaded, which decides what runs beyond plain import.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Loaded {
+    Imported,
+    /// Run as `__main__`: the guard's suite runs too.
+    Script,
+    /// A `conftest.py`: pytest also calls its `pytest_*` hook functions.
+    Conftest,
+}
+
+/// Where a token sits relative to what importing the module executes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Region {
+    /// Module level or a class body: runs on import.
+    Import,
+    /// The suite of `if __name__ == "__main__":`: runs only as the script.
+    MainGuard,
+    /// The body of the outermost enclosing `def`, by index into the function
+    /// list: runs only when something calls the function.
+    Function(usize),
+}
+
+/// Which Django fact a token states.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DjangoFact {
+    /// A settings write or `settings.configure(` call.
+    Settings,
+    /// A `django.setup(` call.
+    Setup,
+}
+
+/// One outermost function: its name, the bare names its body calls, and
+/// which Django facts its body states.
+#[derive(Debug, Default)]
+struct FunctionBody {
+    name: String,
+    /// Defined at module level, not in a class body or a nested block.
+    top_level: bool,
+    calls: Vec<String>,
+    settings: bool,
+    setup: bool,
+}
+
+impl FunctionBody {
+    fn states(&self, fact: DjangoFact) -> bool {
+        match fact {
+            DjangoFact::Settings => self.settings,
+            DjangoFact::Setup => self.setup,
+        }
+    }
+}
+
+/// The region of every token, plus the bare-name calls made on import and
+/// under the `__main__` guard (#18643). Indentation tokens bound a suite; a
+/// one-line suite (`def f(): ...`) ends at its logical newline. A function
+/// reached only through an attribute, a decorator, a lambda or another
+/// module is not followed, so its settings write does not count.
+#[derive(Debug, Default)]
+struct ImportRegions {
+    regions: Vec<Region>,
+    functions: Vec<FunctionBody>,
+    import_calls: Vec<String>,
+    guard_calls: Vec<String>,
+    import_settings: bool,
+    guard_settings: bool,
+    import_setup: bool,
+    guard_setup: bool,
+}
+
+impl ImportRegions {
+    fn read(tokens: &[Tok]) -> Self {
+        let mut read = Self::default();
+        let mut depth = 0usize;
+        // The region of the open non-import suite and the depth of its header.
+        let mut open: Option<(Region, usize)> = None;
+        // The header's own logical line, then the wait for its `Indent`.
+        let mut header = false;
+        let mut awaiting_suite = false;
+        for (at, token) in tokens.iter().enumerate() {
+            // The lexer runs without comment and blank-line tokens, so the
+            // token after a header's newline is the suite's `Indent` or the
+            // next statement.
+            if awaiting_suite {
+                awaiting_suite = false;
+                if !matches!(token, Tok::Indent) {
+                    open = None;
+                }
+            }
+            match token {
+                Tok::Indent => depth += 1,
+                Tok::Dedent => {
+                    depth = depth.saturating_sub(1);
+                    if open.is_some_and(|(_, header_depth)| depth <= header_depth) {
+                        open = None;
+                    }
+                }
+                Tok::Newline if header => {
+                    header = false;
+                    awaiting_suite = true;
+                }
+                Tok::Def if open.is_none() => {
+                    let name = match tokens.get(at + 1) {
+                        Some(Tok::Name { name }) => name.clone(),
+                        _ => String::new(),
+                    };
+                    read.functions.push(FunctionBody {
+                        name,
+                        top_level: depth == 0,
+                        ..FunctionBody::default()
+                    });
+                    open = Some((Region::Function(read.functions.len() - 1), depth));
+                    header = true;
+                }
+                Tok::If if open.is_none() && is_main_guard(&tokens[at + 1..]) => {
+                    open = Some((Region::MainGuard, depth));
+                    header = true;
+                }
+                Tok::Name { name }
+                    if matches!(tokens.get(at + 1), Some(Tok::Lpar))
+                        && !matches!(
+                            at.checked_sub(1).map(|at| &tokens[at]),
+                            Some(Tok::Dot | Tok::Def)
+                        ) =>
+                {
+                    match open {
+                        None => read.import_calls.push(name.clone()),
+                        Some((Region::MainGuard, _)) => read.guard_calls.push(name.clone()),
+                        Some((Region::Function(function), _)) => {
+                            read.functions[function].calls.push(name.clone());
+                        }
+                        Some((Region::Import, _)) => {}
+                    }
+                }
+                _ => {}
+            }
+            read.regions
+                .push(open.map_or(Region::Import, |(region, _)| region));
+        }
+        read
+    }
+
+    /// The token at `at` states `fact`.
+    fn states(&mut self, at: usize, fact: DjangoFact) {
+        let (function, guard, import) = match self.regions.get(at) {
+            Some(Region::Function(function)) => (Some(*function), false, false),
+            Some(Region::MainGuard) => (None, true, false),
+            Some(Region::Import) | None => (None, false, true),
+        };
+        match fact {
+            DjangoFact::Settings => {
+                if let Some(function) = function {
+                    self.functions[function].settings = true;
+                }
+                self.guard_settings |= guard;
+                self.import_settings |= import;
+            }
+            DjangoFact::Setup => {
+                if let Some(function) = function {
+                    self.functions[function].setup = true;
+                }
+                self.guard_setup |= guard;
+                self.import_setup |= import;
+            }
+        }
+    }
+
+    /// Whether loading the module the given way runs code stating `fact`.
+    fn runs(&self, loaded: Loaded, fact: DjangoFact) -> bool {
+        let (on_import, under_guard) = match fact {
+            DjangoFact::Settings => (self.import_settings, self.guard_settings),
+            DjangoFact::Setup => (self.import_setup, self.guard_setup),
+        };
+        if on_import || (loaded == Loaded::Script && under_guard) {
+            return true;
+        }
+        let mut pending: Vec<&str> = self.import_calls.iter().map(String::as_str).collect();
+        match loaded {
+            Loaded::Imported => {}
+            Loaded::Script => pending.extend(self.guard_calls.iter().map(String::as_str)),
+            Loaded::Conftest => pending.extend(
+                self.functions
+                    .iter()
+                    .filter(|function| function.top_level && function.name.starts_with("pytest_"))
+                    .map(|function| function.name.as_str()),
+            ),
+        }
+        let mut seen = vec![false; self.functions.len()];
+        while let Some(called) = pending.pop() {
+            for (index, function) in self.functions.iter().enumerate() {
+                // A bare name reaches a module-level function, never a method.
+                if function.top_level && function.name == called && !seen[index] {
+                    if function.states(fact) {
+                        return true;
+                    }
+                    seen[index] = true;
+                    pending.extend(function.calls.iter().map(String::as_str));
+                }
+            }
+        }
+        false
+    }
+}
+
+/// `__name__ == "__main__":` in either operand order, right after `if`,
+/// bare or in one pair of parentheses.
+fn is_main_guard(after_if: &[Tok]) -> bool {
+    let is_name = |token: &Tok| matches!(token, Tok::Name { name } if name == "__name__");
+    let is_main = |token: &Tok| {
+        matches!(
+            token,
+            Tok::String {
+                value,
+                kind: StringKind::String | StringKind::RawString | StringKind::Unicode,
+                ..
+            } if value == "__main__"
+        )
+    };
+    // `if (__name__ == "__main__"):` wraps the same test in parentheses.
+    let test = match after_if {
+        [
+            Tok::Lpar,
+            left,
+            Tok::EqEqual,
+            right,
+            Tok::Rpar,
+            Tok::Colon,
+            ..,
+        ] => Some((left, right)),
+        [left, Tok::EqEqual, right, Tok::Colon, ..] => Some((left, right)),
+        _ => None,
+    };
+    test.is_some_and(|(left, right)| {
+        (is_name(left) && is_main(right)) || (is_main(left) && is_name(right))
+    })
+}
+
+/// Whether the string literal at `at` is the key of a process-environment
+/// write (#17837):
+///
+/// - `environ["KEY"] = ...` (an `os.environ` subscript assignment);
+/// - `environ.setdefault("KEY", ...)`;
+/// - `"KEY": ...` in the dict literal passed straight to `environ.update(`.
+///
+/// A read (`environ["KEY"]`, `environ.get("KEY")`, `getenv("KEY")`,
+/// `"KEY" in environ`) or any other position is not a write. Neither is
+/// `os.putenv("KEY", ...)`: it changes the process environment without
+/// updating `os.environ`, which is what Django reads. Aliased
+/// receivers (`env = os.environ`) are not followed, so they keep the lower
+/// confidence.
+fn writes_environ_key(tokens: &[Tok], at: usize) -> bool {
+    let name_is = |index: Option<usize>, wanted: &str| matches!(index.and_then(|index| tokens.get(index)), Some(Tok::Name { name }) if name == wanted);
+    let before = |back: usize| at.checked_sub(back);
+    let after = |ahead: usize| tokens.get(at + ahead);
+    // environ["KEY"] = value
+    if matches!(before(1).map(|index| &tokens[index]), Some(Tok::Lsqb))
+        && name_is(before(2), "environ")
+        && matches!(after(1), Some(Tok::Rsqb))
+        && matches!(after(2), Some(Tok::Equal))
+    {
+        return true;
+    }
+    let receiver_method = |lpar: Option<usize>, method: &str| {
+        matches!(lpar.map(|index| &tokens[index]), Some(Tok::Lpar))
+            && name_is(lpar.and_then(|index| index.checked_sub(1)), method)
+            && matches!(
+                lpar.and_then(|index| index.checked_sub(2))
+                    .map(|index| &tokens[index]),
+                Some(Tok::Dot)
+            )
+            && name_is(lpar.and_then(|index| index.checked_sub(3)), "environ")
+    };
+    // environ.setdefault("KEY", value)
+    if matches!(after(1), Some(Tok::Comma)) && receiver_method(before(1), "setdefault") {
+        return true;
+    }
+    // environ.update({"KEY": value, ...}): the innermost open bracket is the
+    // dict brace, opened directly inside the update call.
+    if !matches!(after(1), Some(Tok::Colon)) {
+        return false;
+    }
+    let mut depth = 0usize;
+    for index in (0..at).rev() {
+        match &tokens[index] {
+            Tok::Rpar | Tok::Rsqb | Tok::Rbrace => depth += 1,
+            Tok::Lpar | Tok::Lsqb | Tok::Lbrace if depth > 0 => depth -= 1,
+            Tok::Lbrace => {
+                return (index + 1 == at
+                    || matches!(tokens[index + 1..at].last(), Some(Tok::Comma)))
+                    && receiver_method(index.checked_sub(1), "update");
+            }
+            Tok::Lpar | Tok::Lsqb | Tok::Newline => return false,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Recognize literal writes to the current module's plugin attribute. Aliased
@@ -189,13 +574,55 @@ fn read_from(tokens: &[Tok], mut at: usize, facts: &mut ImportFacts) -> usize {
     }
     if dots {
         facts.relative = true;
-    } else if let Some(Tok::Name { name }) = tokens.get(at) {
-        facts.heads.push(name.clone());
+    } else {
+        let (next, module) = read_dotted_module(tokens, at);
+        at = next;
+        if let Some(module) = module {
+            if let Some(head) = module.split('.').next().filter(|head| !head.is_empty()) {
+                facts.heads.push(head.to_string());
+            }
+            facts.module_paths.push(module.clone());
+            while let Some(token) = tokens.get(at) {
+                if matches!(token, Tok::Import) {
+                    at = read_from_import_names(tokens, at + 1, &module, facts);
+                    break;
+                }
+                at += 1;
+                if matches!(token, Tok::Newline | Tok::Semi) {
+                    break;
+                }
+            }
+            return at;
+        }
     }
     while let Some(token) = tokens.get(at) {
         at += 1;
         if matches!(token, Tok::Import | Tok::Newline | Tok::Semi) {
             break;
+        }
+    }
+    at
+}
+
+/// `from <module> import <name>`: each imported top-level name may name a
+/// submodule (`from tests import helpers` → `tests/helpers.py`).
+fn read_from_import_names(
+    tokens: &[Tok],
+    mut at: usize,
+    module: &str,
+    facts: &mut ImportFacts,
+) -> usize {
+    while let Some(token) = tokens.get(at) {
+        match token {
+            Tok::Name { name } => {
+                facts.module_paths.push(format!("{module}.{name}"));
+                at += 1;
+            }
+            Tok::Star => at += 1,
+            Tok::Comma => at += 1,
+            Tok::As => at += 2,
+            Tok::Newline | Tok::Semi => break,
+            _ => at += 1,
         }
     }
     at
@@ -207,9 +634,17 @@ fn read_import(tokens: &[Tok], mut at: usize, facts: &mut ImportFacts) -> usize 
     let mut expect_module = true;
     while let Some(token) = tokens.get(at) {
         match token {
-            Tok::Name { name } if expect_module => {
-                facts.heads.push(name.clone());
+            Tok::Name { .. } if expect_module => {
+                let (next, module) = read_dotted_module(tokens, at);
+                at = next;
+                if let Some(module) = module {
+                    if let Some(head) = module.split('.').next().filter(|head| !head.is_empty()) {
+                        facts.heads.push(head.to_string());
+                    }
+                    facts.module_paths.push(module);
+                }
                 expect_module = false;
+                continue;
             }
             Tok::Comma => expect_module = true,
             Tok::Name { .. } | Tok::Dot | Tok::As => {}
@@ -218,6 +653,25 @@ fn read_import(tokens: &[Tok], mut at: usize, facts: &mut ImportFacts) -> usize 
         at += 1;
     }
     at
+}
+
+/// Read a dotted absolute module name starting at `at` and return the index
+/// after the last segment plus the path (`tests.helpers`), or `None` when
+/// nothing names a module.
+fn read_dotted_module(tokens: &[Tok], mut at: usize) -> (usize, Option<String>) {
+    let Some(Tok::Name { name }) = tokens.get(at) else {
+        return (at, None);
+    };
+    let mut module = name.clone();
+    at += 1;
+    while matches!(tokens.get(at), Some(Tok::Dot))
+        && let Some(Tok::Name { name }) = tokens.get(at + 1)
+    {
+        module.push('.');
+        module.push_str(name);
+        at += 2;
+    }
+    (at, Some(module))
 }
 
 /// The module head of a call argument starting at `at` when it is one
@@ -240,6 +694,87 @@ fn literal_argument_head(tokens: &[Tok], at: usize) -> Option<String> {
         .next()
         .filter(|head| !head.is_empty())
         .map(str::to_string)
+}
+
+/// Whether the statement holding the token at `at` runs exactly once, when
+/// module execution reaches it, with nothing on its line rebinding names
+/// around it: it is at the top level, and its whole logical line holds no
+/// token that defers, repeats, conditions or binds (`def`, `lambda`,
+/// `while`, `for` including a comprehension's, `if` including a conditional
+/// expression's, `class`, `async`, `:=`). A later assignment then cannot
+/// change what it read.
+fn runs_in_order(tokens: &[Tok], at: usize) -> bool {
+    let mut indent = 0_usize;
+    for token in &tokens[..at] {
+        match token {
+            Tok::Indent => indent += 1,
+            Tok::Dedent => indent = indent.saturating_sub(1),
+            _ => {}
+        }
+    }
+    let line_start = tokens[..at]
+        .iter()
+        .rposition(|token| matches!(token, Tok::Newline | Tok::Indent | Tok::Dedent))
+        .map_or(0, |index| index + 1);
+    let line_end = tokens[at..]
+        .iter()
+        .position(|token| matches!(token, Tok::Newline))
+        .map_or(tokens.len(), |offset| at + offset);
+    indent == 0
+        && is_whole_statement(tokens, at)
+        && !tokens[line_start..line_end].iter().any(|token| {
+            matches!(
+                token,
+                Tok::Def
+                    | Tok::Lambda
+                    | Tok::While
+                    | Tok::For
+                    | Tok::If
+                    | Tok::Class
+                    | Tok::Async
+                    | Tok::ColonEqual
+            )
+        })
+}
+
+/// Whether the `sys` name at `at` starts an expression statement that is
+/// only the `sys.path` call: it opens its logical line or follows `;`, and
+/// the call's closing parenthesis ends the statement. Inside a larger
+/// statement, such as an assignment whose right-hand side or later targets
+/// run before the edit, the module text before `at` is half a statement and
+/// cannot say what the names hold when the edit runs.
+fn is_whole_statement(tokens: &[Tok], at: usize) -> bool {
+    let starts = at
+        .checked_sub(1)
+        .and_then(|before| tokens.get(before))
+        .is_none_or(|token| matches!(token, Tok::Newline | Tok::Indent | Tok::Dedent | Tok::Semi));
+    if !starts {
+        return false;
+    }
+    let Some(open) = tokens
+        .iter()
+        .skip(at)
+        .position(|token| matches!(token, Tok::Lpar))
+        .map(|offset| at + offset)
+    else {
+        return false;
+    };
+    let mut depth = 0_usize;
+    for (index, token) in tokens.iter().enumerate().skip(open) {
+        match token {
+            Tok::Lpar | Tok::Lsqb | Tok::Lbrace => depth += 1,
+            Tok::Rpar | Tok::Rsqb | Tok::Rbrace => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return tokens.get(index + 1).is_none_or(|token| {
+                        matches!(token, Tok::Newline | Tok::Semi | Tok::EndOfFile)
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// After a `sys` name at `at - 1`: when `.path.insert(`, `.path.append(` or
@@ -311,14 +846,14 @@ struct PathValue {
 }
 
 /// Module-level names bound once to a path expression
-/// (`ROOT = Path(__file__).resolve().parent.parent`), with the token position
-/// of the binding. A name bound more than once, inside a block, or to
+/// (`ROOT = Path(__file__).resolve().parent.parent`), with the token range
+/// where the binding can be used. A name bound more than once, inside a block, or to
 /// anything else maps to `None`.
-type PathVars = std::collections::HashMap<String, (usize, Option<PathValue>)>;
+type PathVars = std::collections::HashMap<String, (std::ops::Range<usize>, Option<PathValue>)>;
 
 /// Read the module's simple top-level path assignments, in order, so a later
 /// one may build on an earlier one (`SRC = ROOT / 'src'`).
-fn read_path_vars(tokens: &[Tok]) -> PathVars {
+fn read_path_vars(tokens: &[Tok], imports: &[usize]) -> PathVars {
     let trusted = trusted_path_names(tokens);
     let mut vars = PathVars::new();
     let mut indent = 0_usize;
@@ -349,7 +884,11 @@ fn read_path_vars(tokens: &[Tok]) -> PathVars {
                 } else {
                     None
                 };
-                vars.insert(name.clone(), (at, value));
+                let end_of_binding = imports
+                    .get(imports.partition_point(|&import| import <= at))
+                    .copied()
+                    .unwrap_or(tokens.len());
+                vars.insert(name.clone(), (at + 1..end_of_binding, value));
                 at = end;
                 continue;
             }
@@ -375,6 +914,7 @@ const REFLECTION: &[&str] = &[
     "exec",
     "eval",
     "__dict__",
+    "__globals__",
     "modules",
     "_getframe",
     "f_globals",
@@ -422,6 +962,10 @@ fn trusted_path_names(tokens: &[Tok]) -> std::collections::HashSet<String> {
             }
         }
     };
+    // Statements that are nothing but plain string literals: docstrings,
+    // which write nothing. An f-string statement can bind through `:=` in a
+    // field, so it is not one.
+    let mut docstrings = vec![false; tokens.len()];
     // Simple assignment targets, by token index, with their indentation.
     let mut targets = std::collections::HashMap::<usize, usize>::new();
     let mut indent = 0_usize;
@@ -491,6 +1035,19 @@ fn trusted_path_names(tokens: &[Tok]) -> std::collections::HashSet<String> {
                 _ => {}
             }
         }
+        if tokens[start..end].iter().all(|token| {
+            matches!(
+                token,
+                Tok::String {
+                    kind: StringKind::String | StringKind::RawString,
+                    ..
+                }
+            )
+        }) {
+            for flag in &mut docstrings[start..end] {
+                *flag = true;
+            }
+        }
         match &tokens[start] {
             Tok::Name { .. } if matches!(tokens.get(start + 1), Some(Tok::Equal)) => {
                 targets.insert(start, indent);
@@ -555,14 +1112,27 @@ fn trusted_path_names(tokens: &[Tok]) -> std::collections::HashSet<String> {
         }
     }
     // A name spelled inside any string may be written by reflection this
-    // reading does not see (`ns['ROOT'] = ...`), so it is not trusted.
-    let strings: Vec<&str> = tokens
-        .iter()
-        .filter_map(|token| match token {
-            Tok::String { value, .. } => Some(value.as_str()),
-            _ => None,
-        })
-        .collect();
+    // reading does not see (`ns['ROOT'] = ...`), so it is not trusted. A
+    // docstring writes nothing, and the bare-name fields of an f-string
+    // (`f'{ROOT}/src'`) are reads, so only an f-string's text counts.
+    let mut strings: Vec<&str> = Vec::new();
+    for (index, token) in tokens.iter().enumerate() {
+        let Tok::String { value, kind, .. } = token else {
+            continue;
+        };
+        if docstrings[index] {
+            continue;
+        }
+        match (kind, fstring_segments(value)) {
+            (StringKind::FString | StringKind::RawFString, Some(segments)) => {
+                strings.extend(segments.into_iter().filter_map(|segment| match segment {
+                    FStringSegment::Text(text) => Some(text),
+                    FStringSegment::Field(_) => None,
+                }));
+            }
+            _ => strings.push(value.as_str()),
+        }
+    }
     for (name, indents) in bindings {
         if indents == [0]
             && !unread.contains(name)
@@ -572,6 +1142,49 @@ fn trusted_path_names(tokens: &[Tok]) -> std::collections::HashSet<String> {
         }
     }
     trusted
+}
+
+/// One piece of an f-string's source text.
+enum FStringSegment<'a> {
+    Text(&'a str),
+    Field(&'a str),
+}
+
+/// Split an f-string's source text into literal text and replacement
+/// fields, when every field is one bare name (`{ROOT}`) and no brace is
+/// escaped. Anything else (`{ROOT!r}`, `{ROOT:>4}`, `{a.b}`, `{{`) is `None`.
+fn fstring_segments(text: &str) -> Option<Vec<FStringSegment<'_>>> {
+    let mut segments = Vec::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        let Some(open) = rest.find(['{', '}']) else {
+            segments.push(FStringSegment::Text(rest));
+            break;
+        };
+        if rest[open..].starts_with('}') {
+            return None;
+        }
+        if open > 0 {
+            segments.push(FStringSegment::Text(&rest[..open]));
+        }
+        let after = &rest[open + 1..];
+        let close = after.find(['{', '}'])?;
+        if !after[close..].starts_with('}') {
+            return None;
+        }
+        let field = &after[..close];
+        let mut chars = field.chars();
+        let identifier = chars
+            .next()
+            .is_some_and(|first| first == '_' || first.is_alphabetic())
+            && chars.all(|next| next == '_' || next.is_alphanumeric());
+        if !identifier {
+            return None;
+        }
+        segments.push(FStringSegment::Field(field));
+        rest = &after[close + 1..];
+    }
+    Some(segments)
 }
 
 /// Rebuild one path expression from its tokens: plain string literals as
@@ -617,7 +1230,10 @@ fn read_entry(tokens: &[Tok], vars: &PathVars, use_at: usize) -> Option<PathValu
         let literal = matches!(
             token,
             Tok::String {
-                kind: StringKind::String | StringKind::RawString,
+                kind: StringKind::String
+                    | StringKind::RawString
+                    | StringKind::FString
+                    | StringKind::RawFString,
                 ..
             }
         );
@@ -634,7 +1250,49 @@ fn read_entry(tokens: &[Tok], vars: &PathVars, use_at: usize) -> Option<PathValu
                 }
                 parts.push(value.clone());
             }
-            // An f-string or bytes path is not rebuilt.
+            // `f'{ROOT}/src'`: a path name joined to literal text by `/`.
+            Tok::String {
+                value,
+                kind: StringKind::FString | StringKind::RawFString,
+                ..
+            } => {
+                if last_was_literal || based || from_file || ups > 0 || !parts.is_empty() {
+                    return None;
+                }
+                let (field, rest) = match fstring_segments(value)?.as_slice() {
+                    [FStringSegment::Field(field), FStringSegment::Text(rest)] => {
+                        (*field, rest.strip_prefix('/')?)
+                    }
+                    _ => return None,
+                };
+                if rest.is_empty() {
+                    return None;
+                }
+                let Some((valid_at, Some(value))) = vars.get(field) else {
+                    return None;
+                };
+                if !valid_at.contains(&use_at) {
+                    return None;
+                }
+                // `ROOT = ''` formats `f'{ROOT}/src'` as `/src`, not as
+                // `src`: only a value with a base and no empty component
+                // joins to the path the parts spell.
+                if value.edit.parts.iter().any(String::is_empty)
+                    || (value.edit.from_module_dir.is_none() && value.edit.parts.is_empty())
+                {
+                    return None;
+                }
+                based = true;
+                parts.clone_from(&value.edit.parts);
+                parts.push(rest.to_string());
+                if let Some(up) = value.edit.from_module_dir {
+                    from_file = true;
+                    ups = up.checked_add(1)?;
+                }
+                // Formatting yields a `str`, whatever the name held.
+                stringified = true;
+            }
+            // A bytes path is not rebuilt.
             Tok::String { .. } => return None,
             // `"src" + "/x"`, `"%s" % x` and the like build a path this
             // reading does not evaluate.
@@ -676,11 +1334,11 @@ fn read_entry(tokens: &[Tok], vars: &PathVars, use_at: usize) -> Option<PathValu
                 "resolve" | "absolute" if attribute && call => {}
                 other => {
                     // A bound name is a base, so it must come first.
-                    // Only a binding that runs before this use counts.
-                    let Some((bound_at, Some(value))) = vars.get(other) else {
+                    // An intervening local import may have rebound the name.
+                    let Some((valid_at, Some(value))) = vars.get(other) else {
                         return None;
                     };
-                    if *bound_at >= use_at {
+                    if !valid_at.contains(&use_at) {
                         return None;
                     }
                     if based || from_file || ups > 0 || !parts.is_empty() {

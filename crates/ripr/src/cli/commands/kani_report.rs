@@ -161,19 +161,21 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
 }
 
 fn read_input(path: &Path, flag: &str, limit: u64) -> Result<String, String> {
-    crate::bounded_input::read_to_string_with_limit(path, limit).map_err(|error| {
-        let detail = crate::bounded_input::read_failure_detail(&error);
-        let mut message = format!(
-            "reports kani read {flag} {} failed: {detail}",
-            output::outcome::display_path(path)
-        );
-        // A directory or an oversized file already names its own next step in
-        // the detail; do not stack a second one on it.
-        if !detail.contains("; ") {
-            message.push_str(&format!("; pass an existing, readable {flag} file"));
-        }
-        message
-    })
+    crate::bounded_input::refuse_non_regular_input(path)
+        .and_then(|()| crate::bounded_input::read_to_string_with_limit(path, limit))
+        .map_err(|error| {
+            let detail = crate::bounded_input::read_failure_detail(&error);
+            let mut message = format!(
+                "reports kani read {flag} {} failed: {detail}",
+                output::outcome::display_path(path)
+            );
+            // A directory or an oversized file already names its own next step in
+            // the detail; do not stack a second one on it.
+            if !detail.contains("; ") {
+                message.push_str(&format!("; pass an existing, readable {flag} file"));
+            }
+            message
+        })
 }
 
 fn validate_output_paths(options: &Options, checked_sources: &[PathBuf]) -> Result<(), String> {

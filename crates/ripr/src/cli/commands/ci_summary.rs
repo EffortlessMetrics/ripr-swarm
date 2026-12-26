@@ -52,12 +52,10 @@ pub(super) fn ci_summary(args: &[String]) -> Result<(), String> {
 /// (docs/EXIT_CODES.md), instead of blaming a "summary path" that was
 /// never involved.
 fn write_summary(out: &mut impl Write, summary: &[u8]) -> Result<(), String> {
-    out.write_all(summary).map_err(|err| {
-        format!("write to stdout failed: {err}; check the reader of ripr's output is still open, then rerun")
-    })?;
-    out.flush().map_err(|err| {
-        format!("flush stdout failed: {err}; check the reader of ripr's output is still open, then rerun")
-    })
+    out.write_all(summary)
+        .map_err(|err| format!("write to stdout failed: {err}; check where ripr's output goes (a full disk, a closed or read-only file) and rerun; the output is incomplete"))?;
+    out.flush()
+        .map_err(|err| format!("flush stdout failed: {err}; check where ripr's output goes (a full disk, a closed or read-only file) and rerun; the output is incomplete"))
 }
 
 /// `RIPR_GATE_MODE` counts as set when it is non-empty, read raw as

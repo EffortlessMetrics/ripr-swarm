@@ -56,11 +56,11 @@
         {"stage":"observe","state":"weak","confidence":"low"},
         {"stage":"discriminate","state":"weak","confidence":"low"}
       ],
-      "evidence_path": ["reach yes: 2 related Python test(s) found for owner `parse`", "infection yes: Changed Python error path can alter raised exception/control behavior: `f\"Bad level: {text!r} is longer than {limit}\"`", "propagation yes: Changed Python error path propagates through the exception/control boundary.", "observation weak: Strongest extracted Python oracle kind: `broad_error` (rank 3)", "discriminator weak: Python preview adapter found no strong discriminator; typed repair guidance is unavailable for this shape.", "local flow reaches error variant: f\"Bad level: {text!r} is longer than {limit}\" (line 4)", "related test tests/test_levels.py:6 test_parse uses no oracle", "related test tests/test_levels.py:10 test_too_long uses weak broad error oracle: pytest.raises(ValueError)"],
+      "evidence_path": ["reach yes: 2 related Python test(s) found for owner `parse`", "infection yes: Changed Python error path can alter raised exception/control behavior: `f\"Bad level: {text!r} is longer than {limit}\"`", "propagation yes: Changed Python error path propagates through the exception/control boundary.", "observation weak: Strongest extracted Python oracle kind: `broad_error` (rank 3)", "discriminator weak: Python preview adapter found no strong discriminator; typed repair guidance is unavailable for this shape.", "local flow reaches error variant: f\"Bad level: {text!r} is longer than {limit}\" (line 4)", "related test tests/test_levels.py:6 test_parse uses exact value oracle, not graded against this probe: assert parse(text, 5) == expected", "related test tests/test_levels.py:10 test_too_long uses weak broad error oracle: pytest.raises(ValueError)"],
       "flow_sinks": [
         {"kind":"error_variant","text":"f\"Bad level: {text!r} is longer than {limit}\"","line":4}
       ],
-      "evidence": ["owner: parse", "owner_kind: function", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_levels.py", "suggested_test_name: test_parse", "suggested_test_node_id: tests/test_levels.py::test_parse", "suggested_verify_command: python -m pytest tests/test_levels.py::test_parse", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_parse)", "test_fixtures: expected, text (test_parse)", "test_parametrized: pytest (test_parse)", "test_verify_command: python -m pytest tests/test_levels.py::test_parse (test_parse)", "related_test_relation: syntactic_call (test_parse)", "test_oracle_shape: no_error_path_relevant_assertion (test_parse)", "test_framework: pytest (test_too_long)", "test_verify_command: python -m pytest tests/test_levels.py::test_too_long (test_too_long)", "related_test_relation: syntactic_call (test_too_long)", "test_oracle: broad_error weak (test_too_long)", "test_oracle_shape: exception_assertion (test_too_long)"],
+      "evidence": ["owner: parse", "owner_kind: function", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_levels.py", "suggested_test_name: test_too_long", "suggested_test_node_id: tests/test_levels.py::test_too_long", "suggested_verify_command: python -m pytest tests/test_levels.py::test_too_long", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_parse)", "test_fixtures: expected, text (test_parse)", "test_parametrized: pytest (test_parse)", "test_verify_command: python -m pytest tests/test_levels.py::test_parse (test_parse)", "related_test_relation: syntactic_call (test_parse)", "test_oracle_shape: no_error_path_relevant_assertion (test_parse)", "test_framework: pytest (test_too_long)", "test_verify_command: python -m pytest tests/test_levels.py::test_too_long (test_too_long)", "related_test_relation: syntactic_call (test_too_long)", "test_oracle: broad_error weak (test_too_long)", "test_oracle_shape: exception_assertion (test_too_long)"],
       "missing": ["Related Python test reaches `parse` but the strongest extracted oracle is `broad_error`; add or strengthen a focused assertion for the exact exception type/message."],
       "assertion_texts": {
       },
@@ -81,8 +81,10 @@
           "file": "tests/test_levels.py",
           "line": 6,
           "oracle_strength": "unknown",
-          "oracle_kind": "unknown",
-          "oracle": ""
+          "oracle_kind": "exact_value",
+          "oracle": "assert parse(text, 5) == expected",
+          "miss": "observation_unconfirmed",
+          "why": "ripr could not confirm that this assertion observes the changed behavior"
         },
         {
           "name": "test_too_long",
@@ -97,9 +99,9 @@
       ],
       "repair_placement": {
         "suggested_test_file": "tests/test_levels.py",
-        "suggested_test_name": "test_parse",
-        "suggested_test_node_id": "tests/test_levels.py::test_parse",
-        "verify_command": "python -m pytest tests/test_levels.py::test_parse",
+        "suggested_test_name": "test_too_long",
+        "suggested_test_node_id": "tests/test_levels.py::test_too_long",
+        "verify_command": "python -m pytest tests/test_levels.py::test_too_long",
         "verify_command_confidence": "high"
        },
       "stop_reasons": [],

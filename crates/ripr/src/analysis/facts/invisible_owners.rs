@@ -51,6 +51,7 @@
 use super::model::{ModulePathTarget, RustIndex};
 use crate::analysis::committed_source::{self, CommittedSourceRead};
 use crate::analysis::extract::mask_comments_and_strings;
+use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -132,13 +133,23 @@ impl<'index> InvisibleOwners<'index> {
             _ => return false,
         };
         let index = self.index;
-        for file in files {
+        // Only a file that spells the module name or the child's file name
+        // can hold a declaration to count. That substring test reads every
+        // source of the package for each asked child, so it runs on the
+        // rayon pool; the verdict is `true` only when every file passes, so
+        // the order the survivors are judged in cannot change it (#19064).
+        let spelling: Vec<PathBuf> = files
+            .into_par_iter()
+            .filter(|file| {
+                index.files.get(file).is_none_or(|facts| {
+                    facts.source.contains(name) || facts.source.contains(child_file_name)
+                })
+            })
+            .collect();
+        for file in spelling {
             let Some(facts) = index.files.get(&file) else {
                 return false;
             };
-            if !facts.source.contains(name) && !facts.source.contains(child_file_name) {
-                continue;
-            }
             let captured_modules = facts
                 .module_declarations
                 .iter()

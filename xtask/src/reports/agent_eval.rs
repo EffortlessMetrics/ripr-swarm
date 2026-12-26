@@ -35,7 +35,10 @@ mod scenarios;
 mod trial;
 
 use crate::normalize_path;
-use crate::run::{ByteCaptureBudget, capture_bytes_in_dir_with_input_env_budget};
+use crate::run::{
+    ByteCaptureBudget, capture_bytes_in_dir_with_input_env_budget,
+    capture_bytes_in_dir_with_input_env_budget_until_responses,
+};
 use scenarios::{GapKey, Language, SCENARIOS, Scenario};
 use serde_json::{Value, json};
 use std::fs;
@@ -204,6 +207,21 @@ fn capture(
     input: Option<&[u8]>,
     envs: &[(&str, &str)],
 ) -> Result<Captured, String> {
+    capture_holding_stdin(program, args, cwd, input, envs, None)
+}
+
+/// `capture`, but with `responses` set, stdin stays open until the child has
+/// written that many JSON-RPC responses (an MCP stdio session: `ripr mcp`
+/// cancels a running refresh on stdin EOF, so a batch closed at once would
+/// measure a cancelled refresh).
+fn capture_holding_stdin(
+    program: &Path,
+    args: &[String],
+    cwd: &Path,
+    input: Option<&[u8]>,
+    envs: &[(&str, &str)],
+    responses: Option<usize>,
+) -> Result<Captured, String> {
     let budget = ByteCaptureBudget {
         timeout: STEP_TIMEOUT,
         stdout_bytes: 16 * 1024 * 1024,
@@ -232,14 +250,25 @@ fn capture(
         ("GIT_CONFIG_NOSYSTEM", "1"),
     ]);
     // An empty input closes stdin instead of inheriting the caller's.
-    let output = capture_bytes_in_dir_with_input_env_budget(
-        program,
-        args,
-        (cwd, Some(input.unwrap_or_default())),
-        (&isolated_envs, &ambient),
-        budget,
-        &context,
-    )?;
+    let output = match responses {
+        Some(responses) => capture_bytes_in_dir_with_input_env_budget_until_responses(
+            program,
+            args,
+            (cwd, input.unwrap_or_default()),
+            (&isolated_envs, &ambient),
+            budget,
+            responses,
+            &context,
+        )?,
+        None => capture_bytes_in_dir_with_input_env_budget(
+            program,
+            args,
+            (cwd, Some(input.unwrap_or_default())),
+            (&isolated_envs, &ambient),
+            budget,
+            &context,
+        )?,
+    };
     if output.timed_out {
         return Err(format!("{context}: timed out after {STEP_TIMEOUT:?}"));
     }
@@ -505,11 +534,21 @@ fn route_cli_agent_loop(ripr: &Path, workspace: &Workspace) -> Result<Vec<Step>,
         let output = capture(ripr, &args, &workspace.root, None, &[])?;
         let name = args.first().cloned().unwrap_or_default();
         steps.push(raw_step(&format!("{label}:{name}"), &output, workspace));
-        for next in printed_next_commands(&output.stdout) {
-            queue.push(("detail".to_string(), next));
+        if follows_printed_next(&name, &output.stdout) {
+            for next in printed_next_commands(&output.stdout) {
+                queue.push(("detail".to_string(), next));
+            }
         }
     }
     Ok(steps)
+}
+
+/// Whether the loop reads on from a DETAIL step. The `init --agents` block
+/// follows an explain's `next=ripr context ...` only under an `open=`
+/// terminal: after `done=` or `stop=` ripr offers no test-side work, so the
+/// packet is not fetched. Any other step's `next=` is followed as printed.
+fn follows_printed_next(step: &str, stdout: &str) -> bool {
+    step != "explain" || stdout.lines().any(|line| line.starts_with("open="))
 }
 
 /// The DETAIL commands the `init --agents` loop follows after `find`: every
@@ -623,12 +662,13 @@ fn mcp_session(
     if let Some(mode) = text_content {
         env.push(("RIPR_MCP_TEXT_CONTENT", mode));
     }
-    let output = capture(
+    let output = capture_holding_stdin(
         ripr,
         &strings(&["mcp", "--stdio"]),
         &workspace.root,
         Some(input.as_bytes()),
         &env,
+        Some(unanswered_ids(input, &[]).len()),
     )?;
     let mut responses = Vec::new();
     for line in output.stdout.lines().filter(|line| !line.trim().is_empty()) {
@@ -1699,6 +1739,27 @@ mod tests {
                 strings(&["context", "--at", "probe:a"]),
             ]
         );
+    }
+
+    #[test]
+    fn the_loop_reads_past_an_explain_only_under_an_open_terminal() {
+        let open =
+            "#ripr explain agent x\nopen=a test-side gap remains\nnext=ripr context --at probe:a\n";
+        assert!(follows_printed_next("explain", open));
+        for closed in [
+            "stop=no test-side gap is offered",
+            "done=a related test appears to notice",
+        ] {
+            let report =
+                format!("#ripr explain agent x\n{closed}\nnext=ripr context --at probe:a\n");
+            assert!(!follows_printed_next("explain", &report), "{closed}");
+        }
+        // `open=` counts only as a line start, and other steps are unaffected.
+        assert!(!follows_printed_next(
+            "explain",
+            "stop=x|note open=y\nnext=ripr context\n"
+        ));
+        assert!(follows_printed_next("agent", "stop=x\nnext=ripr context\n"));
     }
 
     #[test]

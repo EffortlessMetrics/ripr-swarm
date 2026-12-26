@@ -226,6 +226,7 @@ fn run_command(mut args: Vec<String>, interrupt_handling: bool) -> Result<(), Co
     } else {
         match (parse::parse_args(args)?, interrupt_handling) {
             (command::CliCommand::Check(args), true) => interrupt::check(&args)?,
+            (command::CliCommand::Doctor(args), true) => interrupt::doctor(&args)?,
             (command, _) => execute::execute(command)?,
         }
     }
@@ -654,12 +655,13 @@ fn persist_before_repair_attempt(
     } else {
         root.join(WORKFLOW_AGENT_PACKET_ARTIFACT)
     };
-    let packet_bytes = crate::bounded_input::read(&agent_packet).map_err(|error| {
-        format!(
-            "read {} failed: {error}; rerun the before phase to regenerate the packet",
-            agent_packet.display()
-        )
-    })?;
+    let packet_bytes =
+        crate::bounded_input::read_regular_bytes(&agent_packet).map_err(|error| {
+            format!(
+                "read {} failed: {error}; rerun the before phase to regenerate the packet",
+                agent_packet.display()
+            )
+        })?;
     let packet_text = String::from_utf8(packet_bytes.clone()).map_err(|error| {
         format!(
             "agent packet is not UTF-8: {error}; rerun the before phase to regenerate the packet"
@@ -948,14 +950,14 @@ fn persist_before_repair_attempt(
         // any other byte of the production file, would fail the attempt.
         eprintln!(
             "ripr: repair started. Next: add one new focused test function inside the existing `#[cfg(test)]` module of {} (leave production code, the module declaration, and existing tests unchanged), then run the command printed below. Any other edit fails the attempt.",
-            policy.selected_target.path()
+            crate::terminal_text::single_line(policy.selected_target.path())
         );
     } else if policy.external_test_file_target {
         // #17030: the external Rust test-file cage admits only a pure
         // insertion of new test functions (#8710).
         eprintln!(
             "ripr: repair started. Next: add one new focused test function to {} (leave production code and existing tests unchanged), then run the command printed below. Any other edit fails the attempt.",
-            policy.selected_target.path()
+            crate::terminal_text::single_line(policy.selected_target.path())
         );
     } else {
         eprintln!(

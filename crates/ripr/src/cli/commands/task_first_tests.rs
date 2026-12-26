@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "cli"))]
 use super::*;
 use std::path::Path;
 
@@ -836,6 +837,7 @@ fn facade_holds_stdout_until_the_card_renders() -> Result<(), String> {
         root: root.clone(),
         root_explicit: true,
         seam_id: FIXTURE_SEAM.to_string(),
+        base: None,
         json: false,
     }) {
         Ok(_) => return Err("a vanished seam must refuse the card".to_string()),

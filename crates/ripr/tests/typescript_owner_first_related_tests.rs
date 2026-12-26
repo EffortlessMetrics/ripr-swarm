@@ -93,7 +93,20 @@ fn verify_command(finding: &serde_json::Value) -> Option<String> {
     })
 }
 
+/// The package root the finding names as the command's working directory.
+fn package_root(finding: &serde_json::Value) -> Option<String> {
+    finding["evidence"].as_array()?.iter().find_map(|line| {
+        line.as_str()?
+            .strip_prefix("typescript_package_root: ")
+            .map(str::to_string)
+    })
+}
+
 const MANIFEST: &str = r#"{"name":"s","type":"module","devDependencies":{"vitest":"^3.0.0"}}"#;
+
+/// A workspace root that is itself a package: the changed file's package can
+/// be the workspace root, and it encloses every nested manifest below it.
+const WORKSPACE_MANIFEST: &str = r#"{"name":"ws","private":true,"workspaces":["packages/*"],"devDependencies":{"vitest":"^3.0.0"}}"#;
 
 #[test]
 fn owner_directory_tests_rank_first_and_name_the_verify_target() -> Result<(), String> {
@@ -140,6 +153,174 @@ fn a_sibling_test_alone_stays_related_and_verified() -> Result<(), String> {
     {
         return Err(format!(
             "sibling test must stay the verify target: {finding}"
+        ));
+    }
+    Ok(())
+}
+
+/// #17529: in a workspace the related test often lives in another package
+/// than the changed file. The verify command runs that test, so its package
+/// root, framework and runner come from the test's package: here only
+/// `packages/b` declares vitest, and the command is relative to `packages/b`,
+/// the `typescript_package_root` its working directory is taken from.
+#[test]
+fn a_test_in_another_workspace_package_is_verified_from_its_own_package() -> Result<(), String> {
+    let owner_diff = DIFF.replace("src/startOfWeek/index.ts", "packages/a/src/index.ts");
+    let cross_test = OWN_TEST.replace("'./index'", "'../../a/src/index'");
+    let subject = Subject::create(&[
+        (
+            "package.json",
+            r#"{"name":"ws","private":true,"workspaces":["packages/*"]}"#,
+        ),
+        ("package-lock.json", "{}"),
+        ("packages/a/package.json", r#"{"name":"a","type":"module"}"#),
+        ("packages/a/src/index.ts", OWNER),
+        ("packages/b/package.json", MANIFEST),
+        ("packages/b/test/b.test.ts", &cross_test),
+        ("change.diff", &owner_diff),
+    ])?;
+    let finding = subject.finding()?;
+    if related_files(&finding) != ["packages/b/test/b.test.ts"] {
+        return Err(format!("b's test must be related: {finding}"));
+    }
+    if verify_command(&finding).as_deref() != Some("npx --no-install vitest run test/b.test.ts") {
+        return Err(format!(
+            "verify must run b's test from b's package: {finding}"
+        ));
+    }
+    let evidence = finding["evidence"].to_string();
+    if !evidence.contains("typescript_package_root: packages/b")
+        || evidence.contains("typescript_test_runner_unresolved")
+    {
+        return Err(format!(
+            "package facts must be b's, with the runner resolved: {finding}"
+        ));
+    }
+    Ok(())
+}
+
+/// #17529 rule row: a nested package that declares a framework keeps its own
+/// route. The package can run the test itself, so the enclosing package's
+/// route is not the one that runs it.
+#[test]
+fn a_nested_package_that_declares_a_framework_keeps_its_own_route() -> Result<(), String> {
+    let owner_diff = DIFF.replace("src/startOfWeek/index.ts", "packages/a/src/index.ts");
+    let nested_test = OWN_TEST.replace("'./index'", "'../../src/index'");
+    let subject = Subject::create(&[
+        ("package.json", WORKSPACE_MANIFEST),
+        ("package-lock.json", "{}"),
+        ("packages/a/package.json", MANIFEST),
+        ("packages/a/src/index.ts", OWNER),
+        ("packages/a/child/package.json", MANIFEST),
+        ("packages/a/child/test/b.test.ts", &nested_test),
+        ("change.diff", &owner_diff),
+    ])?;
+    let finding = subject.finding()?;
+    if verify_command(&finding).as_deref() != Some("npx --no-install vitest run test/b.test.ts") {
+        return Err(format!(
+            "verify must run the nested package's own test from its own root: {finding}"
+        ));
+    }
+    if package_root(&finding).as_deref() != Some("packages/a/child") {
+        return Err(format!(
+            "the package facts must be the nested package's: {finding}"
+        ));
+    }
+    Ok(())
+}
+
+/// #17529 rule row: the workspace-root package encloses every nested
+/// manifest. The changed file's package is the workspace root here, so a
+/// nested package with only a bare manifest does not take the route away from
+/// the package that collects its test.
+#[test]
+fn the_workspace_root_package_encloses_every_nested_manifest() -> Result<(), String> {
+    let owner_diff = DIFF.replace("src/startOfWeek/index.ts", "src/index.ts");
+    let nested_test = OWN_TEST.replace("'./index'", "'../../src/index'");
+    let subject = Subject::create(&[
+        ("package.json", WORKSPACE_MANIFEST),
+        ("package-lock.json", "{}"),
+        ("src/index.ts", OWNER),
+        ("child/package.json", r#"{"name":"child","type":"module"}"#),
+        ("child/test/b.test.ts", &nested_test),
+        ("change.diff", &owner_diff),
+    ])?;
+    let finding = subject.finding()?;
+    if verify_command(&finding).as_deref()
+        != Some("npx --no-install vitest run child/test/b.test.ts")
+    {
+        return Err(format!(
+            "the workspace-root package keeps the route for a nested manifest: {finding}"
+        ));
+    }
+    if package_root(&finding).as_deref() != Some(".") {
+        return Err(format!(
+            "the package facts must be the workspace root's: {finding}"
+        ));
+    }
+    Ok(())
+}
+
+/// #17529 rule row: a nested package that only configures a framework
+/// borrows nothing. The enclosing package's config may not collect its test,
+/// so the nested package keeps its own facts and names no command.
+#[test]
+fn a_nested_package_that_only_configures_a_framework_borrows_nothing() -> Result<(), String> {
+    let owner_diff = DIFF.replace("src/startOfWeek/index.ts", "packages/a/src/index.ts");
+    let nested_test = OWN_TEST.replace("'./index'", "'../../src/index'");
+    let subject = Subject::create(&[
+        ("package.json", WORKSPACE_MANIFEST),
+        ("package-lock.json", "{}"),
+        ("packages/a/package.json", MANIFEST),
+        ("packages/a/src/index.ts", OWNER),
+        (
+            "packages/a/child/package.json",
+            r#"{"name":"child","type":"module"}"#,
+        ),
+        ("packages/a/child/vitest.config.ts", "export default {};\n"),
+        ("packages/a/child/test/b.test.ts", &nested_test),
+        ("change.diff", &owner_diff),
+    ])?;
+    let finding = subject.finding()?;
+    if verify_command(&finding).is_some() {
+        return Err(format!(
+            "a package that only configures a framework must not borrow the enclosing route: {finding}"
+        ));
+    }
+    if package_root(&finding).as_deref() != Some("packages/a/child") {
+        return Err(format!(
+            "the package facts must be the nested package's own: {finding}"
+        ));
+    }
+    Ok(())
+}
+
+/// #17529 rule row: a sibling package that names no tooling keeps its own
+/// facts and names no command. The changed file's package is not the
+/// sibling's working directory, so a path relative to it would not exist
+/// there.
+#[test]
+fn a_sibling_package_without_tooling_names_no_command() -> Result<(), String> {
+    let owner_diff = DIFF.replace("src/startOfWeek/index.ts", "packages/a/src/index.ts");
+    let sibling_test = OWN_TEST.replace("'./index'", "'../../a/src/index'");
+    let subject = Subject::create(&[
+        ("package.json", WORKSPACE_MANIFEST),
+        ("package-lock.json", "{}"),
+        ("packages/a/package.json", MANIFEST),
+        ("packages/a/src/index.ts", OWNER),
+        ("packages/b/package.json", r#"{"name":"b","type":"module"}"#),
+        ("packages/b/test/b.test.ts", &sibling_test),
+        ("change.diff", &owner_diff),
+    ])?;
+    let finding = subject.finding()?;
+    if verify_command(&finding).is_some() {
+        return Err(format!(
+            "a sibling package that cannot run the test must not borrow the owning package's route: {finding}"
+        ));
+    }
+    if package_root(&finding).as_deref() != Some("packages/b") {
+        return Err(format!(
+            "the package facts must be the sibling package's own: {finding}"
         ));
     }
     Ok(())

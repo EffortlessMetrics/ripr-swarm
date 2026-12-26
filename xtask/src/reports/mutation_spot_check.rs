@@ -19,6 +19,10 @@
 //!   function-body mutants), `unknown_genre` (absent from `mutants.json`),
 //!   `unsupported_seam_kind`, `unscoreable_outcome`, or `unknown_join_method`.
 //!
+//! A `missed` mutant in code the run did not compile, because a cargo feature
+//! that was off gates it, has the outcome `feature_disabled` and is an
+//! `unscoreable_outcome` (see [`feature_gate`]).
+//!
 //! Scored verdict families: `strongly_gripped` claims a discriminator exists
 //! (a caught mutant agrees, a missed one is an overclaim); `ungripped` and
 //! `reachable_unrevealed` claim none does (a missed mutant agrees, a caught one
@@ -40,6 +44,7 @@
 
 mod cargo_mutants_diff;
 mod cosmic_ray;
+mod feature_gate;
 mod mutmut;
 pub(crate) mod pilot;
 mod python_calibration;
@@ -158,6 +163,8 @@ const LIMITATION_REASONS: &[&str] = &[
     "missing_stryker_report",
     "invalid_stryker_report",
     "instrument_baseline_failed",
+    "instrument_disagrees",
+    "instrument_replay_failed",
 ];
 
 fn harness_owned_mutants_arg(arg: &str) -> bool {
@@ -243,7 +250,7 @@ pub(crate) fn mutation_spot_check(args: &[String]) -> Result<(), String> {
     let mut repos = Vec::new();
     for (name, checkout) in &options.repos {
         let synthetic = if let Some(report_path) = options.stryker_reports.get(name) {
-            let parsed = stryker::parse_stryker_report(&read_json(report_path)?)
+            let parsed = stryker::parse_stryker_report(&read_stryker_json(report_path)?)
                 .map_err(|err| format!("`{name}`: {err}"))?;
             Some((synthetic_diff::TYPESCRIPT, parsed))
         } else if let Some(dump_path) = options.cosmic_ray_dumps.get(name) {
@@ -692,6 +699,9 @@ struct RepoRun {
     mutant_set_sha256: String,
     metrics: Value,
     records: Vec<Record>,
+    /// Missed mutants whose code a disabled cargo feature kept out of the
+    /// build (#20627); `None` where the harness does not read gates.
+    feature_disabled: Option<Value>,
     /// Judged pilot recommendations, or why pilot produced none. A pilot
     /// failure does not discard the repo's validated mutation outcomes.
     pilot: Result<Vec<Value>, String>,
@@ -767,9 +777,11 @@ fn spot_check_repo(
             )
         })
     };
-    let outcomes = read_mutants_out("outcomes.json")?;
+    let mut outcomes = read_mutants_out("outcomes.json")?;
     let mutant_records = read_mutants_out("mutants.json")?;
     let diffs_checked = require_mutants_match_checkout(name, checkout, &revision, &mutant_records)?;
+    let feature_disabled = feature_gate::disabled_mutants(checkout, &mutant_records, &outcomes);
+    feature_gate::mark_outcomes(&mut outcomes, &feature_disabled);
     let pilot_top = pilot::pilot_top_seams(binary, scratch, name, checkout);
 
     let calibration = run_text(
@@ -795,13 +807,14 @@ fn spot_check_repo(
         .get("cargo_mutants_version")
         .and_then(Value::as_str)
         .map(str::to_string);
-    let records = classify_complete_records(
+    let mut records = classify_complete_records(
         &calibration,
         &exposure_json,
         &mutant_genres(&mutant_records),
         &mutant_records,
     )
     .map_err(|err| format!("`{name}`: {err}"))?;
+    feature_gate::mark_records(&mut records, &feature_disabled);
 
     let diff_mode = if options.rust_diff_mode {
         let read_source = |path: &str| {
@@ -854,6 +867,7 @@ fn spot_check_repo(
         cargo_mutants_version,
         metrics: calibration.get("metrics").cloned().unwrap_or(Value::Null),
         records,
+        feature_disabled: Some(feature_gate::summary(&feature_disabled)),
         synthetic: None,
         pilot: pilot_top.map(|top| {
             pilot::judge_recommendations(
@@ -1125,11 +1139,159 @@ pub(crate) fn read_json(path: &Path) -> Result<Value, String> {
     serde_json::from_str(&text).map_err(|err| format!("parse {}: {err}", path.display()))
 }
 
+const STRYKER_STATUS_REASON_KEY: &str = "\"statusReason\"";
+
+fn read_stryker_json(path: &Path) -> Result<Value, String> {
+    let text = fs::read_to_string(path).map_err(|err| format!("read {}: {err}", path.display()))?;
+    let sanitized = sanitize_lone_surrogates_in_status_reasons(&text);
+    serde_json::from_str(&sanitized).map_err(|err| format!("parse {}: {err}", path.display()))
+}
+
+/// JavaScript's `JSON.stringify` can leave lone UTF-16 surrogate escapes in
+/// assertion text. Those must not reject a whole report: `statusReason` is not
+/// used for source reconstruction. Isolated surrogates in other string fields
+/// stay refused so exact Rust source reconstruction cannot see them.
+fn sanitize_lone_surrogates_in_status_reasons(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(index) = rest.find(STRYKER_STATUS_REASON_KEY) {
+        out.push_str(&rest[..index]);
+        out.push_str(STRYKER_STATUS_REASON_KEY);
+        rest = &rest[index + STRYKER_STATUS_REASON_KEY.len()..];
+        let Some((sanitized, consumed)) = sanitize_following_json_string(rest) else {
+            continue;
+        };
+        out.push_str(&sanitized);
+        rest = &rest[consumed..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn sanitize_following_json_string(text: &str) -> Option<(String, usize)> {
+    let bytes = text.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+        index += 1;
+    }
+    if index >= bytes.len() || bytes[index] != b':' {
+        return None;
+    }
+    index += 1;
+    while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+        index += 1;
+    }
+    if index >= bytes.len() || bytes[index] != b'"' {
+        return None;
+    }
+    let start = index;
+    let sanitized_value = sanitize_lone_surrogates_in_json_string(&text[start..])?;
+    let mut combined = String::new();
+    combined.push_str(&text[..start]);
+    combined.push_str(&sanitized_value);
+    let consumed = start + sanitized_value.len();
+    Some((combined, consumed))
+}
+
+fn sanitize_lone_surrogates_in_json_string(text: &str) -> Option<String> {
+    if !text.starts_with('"') {
+        return None;
+    }
+    let mut out = String::with_capacity(text.len());
+    out.push('"');
+    let mut index = 1;
+    let bytes = text.as_bytes();
+    let mut pending_high_start: Option<usize> = None;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if byte == b'"' {
+            if let Some(mark) = pending_high_start.take() {
+                out.truncate(mark);
+                out.push_str("\\uFFFD");
+            }
+            out.push('"');
+            return Some(out);
+        }
+        if byte == b'\\' {
+            if index + 1 >= bytes.len() {
+                if let Some(mark) = pending_high_start.take() {
+                    out.truncate(mark);
+                    out.push_str("\\uFFFD");
+                }
+                out.push('\\');
+                index += 1;
+                continue;
+            }
+            if bytes[index + 1] == b'u'
+                && index + 5 < bytes.len()
+                && bytes[index + 2..index + 6]
+                    .iter()
+                    .all(u8::is_ascii_hexdigit)
+            {
+                let escape = &text[index..index + 6];
+                if let Ok(value) = u16::from_str_radix(&text[index + 2..index + 6], 16) {
+                    if (0xD800..=0xDBFF).contains(&value) {
+                        if let Some(mark) = pending_high_start.take() {
+                            out.truncate(mark);
+                            out.push_str("\\uFFFD");
+                        }
+                        pending_high_start = Some(out.len());
+                        out.push_str(escape);
+                        index += 6;
+                        continue;
+                    }
+                    if (0xDC00..=0xDFFF).contains(&value) {
+                        if pending_high_start.take().is_some() {
+                            out.push_str(escape);
+                        } else {
+                            out.push_str("\\uFFFD");
+                        }
+                        index += 6;
+                        continue;
+                    }
+                    if let Some(mark) = pending_high_start.take() {
+                        out.truncate(mark);
+                        out.push_str("\\uFFFD");
+                    }
+                    out.push_str(escape);
+                    index += 6;
+                    continue;
+                }
+            }
+            if let Some(mark) = pending_high_start.take() {
+                out.truncate(mark);
+                out.push_str("\\uFFFD");
+            }
+            out.push('\\');
+            index += 1;
+            if let Some(ch) = text[index..].chars().next() {
+                out.push(ch);
+                index += ch.len_utf8();
+            }
+            continue;
+        }
+        if let Some(mark) = pending_high_start.take() {
+            out.truncate(mark);
+            out.push_str("\\uFFFD");
+        }
+        let Some(ch) = text[index..].chars().next() else {
+            break;
+        };
+        out.push(ch);
+        index += ch.len_utf8();
+    }
+    if let Some(mark) = pending_high_start.take() {
+        out.truncate(mark);
+        out.push_str("\\uFFFD");
+    }
+    None
+}
+
 /// Validate one raw Stryker report offline before selecting it for scoring.
-/// This rejects malformed JSON, including isolated UTF-16 surrogates that
-/// JavaScript's parser accepts but exact Rust source reconstruction cannot.
+/// This rejects malformed JSON and isolated UTF-16 surrogates in fields used
+/// for source reconstruction. Lone surrogates in `statusReason` are tolerated.
 fn validate_stryker_report(path: &Path) -> Result<(), String> {
-    let report = read_json(path)?;
+    let report = read_stryker_json(path)?;
     stryker::parse_stryker_report(&report).map(|_| ())
 }
 
@@ -1533,8 +1695,8 @@ fn agreement(family: &str, outcome: &str) -> &'static str {
 /// Identity of the ripr build that produced the static classifications: the
 /// binary's own `--version` line (version plus commit). A binary that cannot
 /// report one fails the run, so a receipt never carries an unidentifiable
-/// build (#5982).
-fn analyzer_version(binary: &Path) -> Result<String, String> {
+/// build (#5982). The verdict corpus records its runs the same way (#6618).
+pub(super) fn analyzer_version(binary: &Path) -> Result<String, String> {
     let output =
         crate::run::run_output_owned(&binary.display().to_string(), &["--version".to_string()])
             .map_err(|err| {
@@ -1805,6 +1967,9 @@ fn repo_entry(repo: &RepoRun) -> Value {
         "outcomes_by_disposition_and_genre": disposition_genre_table(&repo.records),
         "outcomes_by_grip_class_and_genre": grip_genre_table(&repo.records),
     });
+    if let (Some(disabled), Some(fields)) = (&repo.feature_disabled, entry.as_object_mut()) {
+        fields.insert("feature_disabled_mutants".to_string(), disabled.clone());
+    }
     if let (Some(extra), Some(fields)) = (
         repo.synthetic.as_ref().and_then(Value::as_object),
         entry.as_object_mut(),
@@ -2755,6 +2920,26 @@ fn spot_check_markdown(report: &Value) -> String {
             ));
         }
     }
+    for repo in repos() {
+        let count = repo
+            .pointer("/feature_disabled_mutants/count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        if count > 0 {
+            let gates = repo
+                .pointer("/feature_disabled_mutants/by_cfg")
+                .and_then(Value::as_object)
+                .into_iter()
+                .flatten()
+                .map(|(gate, count)| format!("`{gate}` ({count})"))
+                .collect::<Vec<_>>();
+            out.push_str(&format!(
+                "\n{}: {count} missed mutants are in code the run did not compile, so they are not scored: {}.\n",
+                name(repo),
+                gates.join(", ")
+            ));
+        }
+    }
     out.push_str("\n## Scored verdicts (canonical precise joins)\n\n| Verdict family | Seams | Mutants | Agree | Overclaim | False gap | Agreement |\n| --- | --- | --- | --- | --- | --- | --- |\n");
     if let Some(families) = report.get("scored_families").and_then(Value::as_object) {
         for (family, row) in families {
@@ -3526,6 +3711,85 @@ mod tests {
     }
 
     #[test]
+    fn offline_stryker_validation_tolerates_lone_surrogates_in_status_reason() -> Result<(), String>
+    {
+        let dir = std::env::temp_dir().join(format!(
+            "ripr-validate-stryker-status-reason-{}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
+        let path = dir.join("ufo-punycode.json");
+        fs::write(
+            &path,
+            concat!(
+                r#"{"files":{"src/punycode.ts":{"source":"export const x = 1;\n","#,
+                r#""mutants":[{"id":"1","mutatorName":"ArithmeticOperator","replacement":"+","#,
+                r#""location":{"start":{"line":1,"column":1},"end":{"line":1,"column":2}},"#,
+                r#""status":"Killed","statusReason":"expected 'http://xn--df-\udbae珤y.ws/123' to be 'http://xn--df-other'"}]}}}"# // ripr-allow: static-language: Stryker fixture status
+            ),
+        )
+        .map_err(|err| err.to_string())?;
+        validate_stryker_report(&path)?;
+        let report = read_stryker_json(&path)?;
+        let reason = report
+            .pointer("/files/src~1punycode.ts/mutants/0/statusReason")
+            .and_then(Value::as_str)
+            .ok_or("statusReason must parse")?;
+        assert!(reason.contains('\u{FFFD}'), "{reason}");
+        assert!(!reason.contains("\\udbae"));
+        let lone_low = dir.join("lone-low.json");
+        fs::write(
+            &lone_low,
+            r#"{"files":{"src/a.ts":{"source":"x","mutants":[{"id":"1","mutatorName":"M","replacement":"y","location":{"start":{"line":1,"column":1},"end":{"line":1,"column":2}},"status":"Killed","statusReason":"bad \udc00"}]}}}"#, // ripr-allow: static-language: Stryker fixture status
+        )
+        .map_err(|err| err.to_string())?;
+        validate_stryker_report(&lone_low)?;
+        let valid_pair = dir.join("valid-pair.json");
+        fs::write(
+            &valid_pair,
+            r#"{"files":{"src/a.ts":{"source":"x","mutants":[{"id":"1","mutatorName":"M","replacement":"y","location":{"start":{"line":1,"column":1},"end":{"line":1,"column":2}},"status":"Killed","statusReason":"emoji \ud83d\ude00 ok"}]}}}"#, // ripr-allow: static-language: Stryker fixture status
+        )
+        .map_err(|err| err.to_string())?;
+        validate_stryker_report(&valid_pair)?;
+        let pair_report = read_stryker_json(&valid_pair)?;
+        let pair_reason = pair_report
+            .pointer("/files/src~1a.ts/mutants/0/statusReason")
+            .and_then(Value::as_str)
+            .ok_or("valid-pair statusReason must parse")?;
+        assert!(pair_reason.contains('\u{1F600}'), "{pair_reason}");
+        assert!(!pair_reason.contains('\u{FFFD}'), "{pair_reason}");
+        let high_then_ascii = dir.join("high-then-ascii-escape.json");
+        fs::write(
+            &high_then_ascii,
+            r#"{"files":{"src/a.ts":{"source":"x","mutants":[{"id":"1","mutatorName":"M","replacement":"y","location":{"start":{"line":1,"column":1},"end":{"line":1,"column":2}},"status":"Killed","statusReason":"x \udbae\u0041 y"}]}}}"#, // ripr-allow: static-language: Stryker fixture status
+        )
+        .map_err(|err| err.to_string())?;
+        validate_stryker_report(&high_then_ascii)?;
+        let ascii_report = read_stryker_json(&high_then_ascii)?;
+        let ascii_reason = ascii_report
+            .pointer("/files/src~1a.ts/mutants/0/statusReason")
+            .and_then(Value::as_str)
+            .ok_or("high-then-ascii statusReason must parse")?;
+        assert!(ascii_reason.contains('\u{FFFD}'), "{ascii_reason}");
+        assert!(ascii_reason.contains('A'), "{ascii_reason}");
+        let backslash_utf8 = dir.join("backslash-utf8.json");
+        fs::write(
+            &backslash_utf8,
+            r#"{"files":{"src/a.ts":{"source":"x","mutants":[{"id":"1","mutatorName":"M","replacement":"y","location":{"start":{"line":1,"column":1},"end":{"line":1,"column":2}},"status":"Killed","statusReason":"\\é"}]}}}"#, // ripr-allow: static-language: Stryker fixture status
+        )
+        .map_err(|err| err.to_string())?;
+        let _ = read_stryker_json(&backslash_utf8);
+        let not_json = dir.join("not-json.txt");
+        fs::write(&not_json, "not json").map_err(|err| err.to_string())?;
+        let error = validate_stryker_report(&not_json)
+            .err()
+            .ok_or("non-json input must fail validation")?;
+        assert!(error.contains("parse"), "{error}");
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
     fn receipt_envelope_names_unscored_repositories_and_publication_state() -> Result<(), String> {
         let strings = |values: &[&str]| {
             values
@@ -3561,6 +3825,16 @@ mod tests {
             report["limitations"][0]["reason"],
             "instrument_baseline_failed"
         );
+
+        for reason in ["instrument_disagrees", "instrument_replay_failed"] {
+            let options =
+                parse_options(&strings(&["--limitation", &format!("hookable={reason}")]))?;
+            let mut report = build_report(&[], 5, TEST_ANALYZER);
+            apply_run_envelope(&mut report, &options);
+            assert_eq!(report["corpus"]["scored"], 0);
+            assert_eq!(report["limitations"][0]["name"], "hookable");
+            assert_eq!(report["limitations"][0]["reason"], reason);
+        }
 
         let options = parse_options(&strings(&[
             "--repo",
@@ -4519,6 +4793,7 @@ exit 2
             mutant_set_sha256: "0".repeat(64),
             metrics: Value::Null,
             records,
+            feature_disabled: None,
             pilot: Ok(Vec::new()),
             synthetic: None,
         }

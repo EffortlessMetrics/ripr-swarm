@@ -338,7 +338,30 @@ Rust parser before and after the edit and stops the rehearsal on any parse
 error or when nothing was stripped, and the rehearsal then compiles the
 packaged crate. Out-of-line `#[cfg(test)] mod name;` declarations stay; their
 files are left out by the `include` list above. The rehearsal fails when a
-packaged crate is over the limit. A passing rehearsal leaves the stage at
+packaged crate is over the limit.
+
+Since #20334 the stage also blanks comments in `crates/ripr/src`
+(`xtask/src/publish_stage/comments.rs`). By 2026-12-24 every inline test
+module had moved out of line, so the strip removed nothing, and the crate
+packaged from main `8d8c9cb1` was 10,336,417 bytes: 149,343 bytes under the
+limit and growing about 130 KB a day. Comment-only lines were 26.8% of the
+packaged source. The stage blanks every ordinary comment, and each doc comment
+on an item or field that is not plainly `pub`. It keeps module documentation
+(`//!`), the documentation of `pub` items, enum variants and their fields,
+trait items and trait implementations, anything inside a macro invocation, and
+the documentation of any item carrying a derive or attribute outside a short
+list known not to read documentation. docs.rs therefore renders the same
+public API pages. Every line break is kept, so a line number in the published
+source is the same line in the repository at the recorded commit. The crate
+packaged from the stage measured 6,793,444 bytes on 2026-12-24 (64.8% of the
+limit).
+
+`cargo xtask check-package-content`, which `cargo xtask precommit` runs on
+every merge, builds the same archive in memory and fails when its size is
+above 9,437,184 bytes, the point 10% below the limit
+(`xtask/src/policy/package_content/upload_size.rs`). That figure is an
+estimate that omits the small files Cargo generates; the rehearsal remains
+the exact measurement. A passing rehearsal leaves the stage at
 `target/publish-stage`, and the real publish runs from there (see
 [Publish](#publish)).
 
@@ -356,8 +379,8 @@ The #1609-qualified producer (`release-negative-corpus` with the
 stage of the admitted commit too (#15204), with `ripr` and its exact-version
 path dependencies (`ripr-contract`) in one multi-package `cargo package`. The
 product archive inventory accepts an ordinary entry only when it is the
-committed blob or, under `crates/ripr/src`, exactly the inline-test strip of
-that blob; it accepts a dirty Cargo VCS record only together with the marker
+committed blob or, under `crates/ripr/src`, exactly the publish-stage
+transform of that blob; it accepts a dirty Cargo VCS record only together with the marker
 naming the admitted commit and at least one stripped entry. A companion package
 outside that strip root carries no marker or strip evidence, but its ordinary
 entries must still be the committed blobs and its Cargo VCS record must name the
@@ -500,16 +523,15 @@ manifest, server archives, and checksums:
 
 ```bash
 gh release list --repo EffortlessMetrics/ripr --limit 5
-gh release view v0.8.0 --repo EffortlessMetrics/ripr --json name,tagName,publishedAt,assets,url,isDraft,isPrerelease
-gh release download v0.8.0 --repo EffortlessMetrics/ripr --pattern 'ripr-server-v0.8.0-x86_64-pc-windows-msvc.zip' --pattern 'ripr-server-manifest-v0.8.0.json' --dir target/ripr/release-smoke --clobber
+gh release view v0.11.0 --repo EffortlessMetrics/ripr --json name,tagName,publishedAt,assets,url,isDraft,isPrerelease
+gh release download v0.11.0 --repo EffortlessMetrics/ripr --pattern 'ripr-server-v0.11.0-x86_64-pc-windows-msvc.zip' --pattern 'ripr-server-manifest-v0.11.0.json' --dir target/ripr/release-smoke --clobber
 ```
 
-For the `v0.8.0` release, the GitHub Release must have the VSIX, server
-manifest, per-target server archives, checksums, and a server archive whose
-manifest checksum matches the downloaded archive. The extracted server must run
-`ripr --version`, `ripr lsp --version`, `ripr pilot`, `ripr outcome`, and
-`ripr agent verify`. When an agent verify JSON artifact is available, also run
-`ripr agent receipt` for the top seam.
+The GitHub Release must have the VSIX, server manifest, per-target server
+archives, checksums, and a server archive whose manifest checksum matches the
+downloaded archive. The extracted server must run `ripr --version`,
+`ripr lsp --version`, `ripr pilot`, `ripr outcome`, and one real repair, which
+runs `ripr agent verify` and `ripr agent receipt`.
 
 ## Name Gate
 
@@ -558,7 +580,8 @@ required because the strip modifies the checked-out `ripr` sources. The
 rehearsal verifies, after staging, after packaging, and again after retaining
 the stage, that the stage differs from `HEAD` only by the marker and by `.rs`
 files under `crates/ripr/src` that are exactly their `HEAD` content with
-inline test modules stripped, and fails otherwise. The receipt records a
+inline test modules stripped and unpublished comments blanked, and fails
+otherwise. The receipt records a
 digest of that exact stripped path/content set, so a stripped file restored
 byte-for-byte to `HEAD` — which Git stops reporting as modified — is refused
 rather than accepted with its inline tests back.
@@ -635,8 +658,16 @@ generator pin its predecessor with a spurious "not released" warning, on
 every release, permanently. The first post-release commit moves the package
 version to the next development version while the constant stays. Between
 the release commit and verified publication, a dev-built generator self-pins
-a version whose archive is not up yet — publish promptly, and refresh CI
-with the previous release until publication verifies. The generated workflow
+a version whose archive is not up yet.
+
+Keep the working CI workflow until the matching CLI release and tagged
+`ripr-check` Action are published and verified. For example, a workflow
+generated by ripr 0.10.0 installs the CLI with `cargo install ripr --locked`.
+To keep using 0.10.0 during the cut, pin that step to
+`cargo install ripr --version 0.10.0 --locked`. After verification, use the
+released CLI to preview the replacement with `ripr init --ci github --force --dry-run`.
+
+The generated workflow
 installs through `EffortlessMetrics/ripr/.github/actions/ripr-check@v<version>`
 (#5409), so the source repository's `v<version>` tag must carry
 `.github/actions/ripr-check/action.yml` with its `install-only` input; after
@@ -652,16 +683,18 @@ candidate fails unless the constant names a release older than its stable
 target.
 
 ```bash
-cargo install ripr --version 0.8.0 --locked --root target/ripr/install-smoke-cratesio --force
+cargo install ripr --version 0.11.0 --locked --root target/ripr/install-smoke-cratesio --force
 target/ripr/install-smoke-cratesio/bin/ripr --version
 target/ripr/install-smoke-cratesio/bin/ripr first-pr --help
 target/ripr/install-smoke-cratesio/bin/ripr doctor
 target/ripr/install-smoke-cratesio/bin/ripr pilot --root fixtures/boundary_gap/input --out target/ripr/install-smoke-cratesio/pilot
 target/ripr/install-smoke-cratesio/bin/ripr outcome --before fixtures/boundary_gap/calibration/before-targeted-test.repo-exposure.json --after fixtures/boundary_gap/calibration/after-targeted-test.repo-exposure.json
-mkdir -p target/ripr/install-smoke-cratesio/agent
-target/ripr/install-smoke-cratesio/bin/ripr agent verify --root . --before fixtures/boundary_gap/calibration/before-targeted-test.repo-exposure.json --after fixtures/boundary_gap/calibration/after-targeted-test.repo-exposure.json --json > target/ripr/install-smoke-cratesio/agent/agent-verify.json
-target/ripr/install-smoke-cratesio/bin/ripr agent receipt --root . --verify-json target/ripr/install-smoke-cratesio/agent/agent-verify.json --seam-id 67fc764ba37d77bd --json --out target/ripr/install-smoke-cratesio/agent/agent-receipt.json
 ```
+
+`ripr agent verify` and `ripr agent receipt` refuse the checked calibration
+snapshots, which predate the producer record. Exercise them through a real
+repair as [installation verification](INSTALLATION_VERIFICATION.md#pre-publish-local-proof)
+describes.
 
 Tag the release — in a checkout of the **source** repository
 (`EffortlessMetrics/ripr`), never in ripr-swarm (#2025):
@@ -670,15 +703,15 @@ Tag the release — in a checkout of the **source** repository
 # Run inside an EffortlessMetrics/ripr checkout; fetch AND push URLs must be that repo.
 git remote get-url origin        # expect github.com/EffortlessMetrics/ripr(.git)?
 git remote get-url --push origin # pushurl must also resolve to EffortlessMetrics/ripr (#2193 review)
-git tag v0.8.0
-git push origin v0.8.0
+git tag v0.11.0
+git push origin v0.11.0
 ```
 
 Pushing the tag publishes nothing by itself. The release workflows run only by
 `workflow_dispatch`, one channel at a time, in the order and with the receipts
 that [RELEASE_TRANSACTION.md](RELEASE_TRANSACTION.md) gives: create the GitHub
 Release, then dispatch `release-server-binaries.yml`, then
-`publish-extension.yml` on the tag (`--ref v0.8.0`) with exactly one of
+`publish-extension.yml` on the tag (`--ref v0.11.0`) with exactly one of
 `publish_vs_marketplace=true` or `publish_open_vsx=true`; the workflow refuses
 zero or two channels. The extension workflow attaches its VSIX to the existing
 `v<version>` Release without creating or replacing it.
@@ -691,7 +724,7 @@ Before publishing, run the
 [Release copy checklist](RELEASE_COPY_CHECKLIST.md). It covers the GitHub
 Release body, marketplace metadata, README install commands, badge freshness
 disclosure, public vocabulary, and asset/dependent-channel verification.
-For 0.8.0, also compare GitHub About and repository topics with the current
+Also compare GitHub About and repository topics with the current
 release-readiness handoff before changing repository metadata. Repository
 metadata should describe static mutation-exposure analysis for test-gap review
 without implying runtime mutation execution, generated tests, provider-backed
@@ -711,7 +744,7 @@ existing GitHub Release rather than replacing it.
    and fixes only the broken path. Merge it.
 2. Rerun the failed workflow via `workflow_dispatch` with the same
    `version` input as the tag, for example
-   `gh workflow run release-server-binaries.yml --repo EffortlessMetrics/ripr -f version=0.8.0`. The
+   `gh workflow run release-server-binaries.yml --repo EffortlessMetrics/ripr -f version=0.11.0`. The
    asset names continue to use the original version, so they overlay
    correctly on the existing Release.
 3. After server assets are present and verified, rerun any downstream

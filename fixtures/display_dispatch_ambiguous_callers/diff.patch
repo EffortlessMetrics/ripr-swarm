@@ -1,0 +1,14 @@
+diff --git a/src/lib.rs b/src/lib.rs
+index 0000000..1111111 100644
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -3,7 +3,7 @@ use std::fmt;
+ fn transform(s: &str) -> String {
+-    s.to_uppercase()
++    s.to_lowercase()
+ }
+ 
+ fn unread(s: &str) -> String {
+-    s.to_uppercase()
++    s.to_lowercase()
+ }

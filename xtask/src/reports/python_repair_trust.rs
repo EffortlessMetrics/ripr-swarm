@@ -469,17 +469,27 @@ impl Verdict {
 // Args
 // ---------------------------------------------------------------------------
 
+mod cohort_report;
+
 struct CheckArgs {
     manifest: String,
     manifest_explicit: bool,
     attempts: Option<String>,
+    receipts: Option<String>,
 }
 
-fn parse_check_args(args: &[String]) -> Result<CheckArgs, String> {
+fn parse_check_args(args: &[String], command: &str) -> Result<CheckArgs, String> {
+    let rerun = format!("cargo xtask python-repair-trust {command}");
+    let extra = if command == "report" {
+        " [--receipts <dir-or-file>]"
+    } else {
+        ""
+    };
     let mut parsed = CheckArgs {
         manifest: DEFAULT_MANIFEST.to_string(),
         manifest_explicit: false,
         attempts: None,
+        receipts: None,
     };
     let mut index = 0;
     while index < args.len() {
@@ -488,7 +498,7 @@ fn parse_check_args(args: &[String]) -> Result<CheckArgs, String> {
                 index += 1;
                 parsed.manifest = args.get(index).cloned().ok_or_else(|| {
                     format!(
-                        "python-repair-trust check --manifest requires a value\nrerun: {RERUN_COMMAND}"
+                        "python-repair-trust {command} --manifest requires a value\nrerun: {rerun}"
                     )
                 })?;
                 parsed.manifest_explicit = true;
@@ -497,13 +507,21 @@ fn parse_check_args(args: &[String]) -> Result<CheckArgs, String> {
                 index += 1;
                 parsed.attempts = Some(args.get(index).cloned().ok_or_else(|| {
                     format!(
-                        "python-repair-trust check --attempts requires a value\nrerun: {RERUN_COMMAND}"
+                        "python-repair-trust {command} --attempts requires a value\nrerun: {rerun}"
                     )
                 })?);
             }
+            "--receipts" if command == "report" => {
+                index += 1;
+                parsed.receipts = Some(
+                    args.get(index)
+                        .cloned()
+                        .ok_or("python-repair-trust report --receipts requires a value")?,
+                );
+            }
             other => {
                 return Err(format!(
-                    "unknown python-repair-trust check argument: {other}\nusage: cargo xtask python-repair-trust check [--manifest <path>] [--attempts <dir-or-file>]\nrerun: {RERUN_COMMAND}"
+                    "unknown python-repair-trust {command} argument: {other}\nusage: cargo xtask python-repair-trust {command} [--manifest <path>] [--attempts <dir-or-file>]{extra}\nrerun: {rerun}"
                 ));
             }
         }
@@ -1235,6 +1253,10 @@ fn validate_selection_row(
 #[derive(Debug)]
 struct AttemptRow {
     attempt_id: String,
+    states: Vec<String>,
+    patch_digest: Option<String>,
+    analyzer_digest: Option<String>,
+    config_profile: Option<String>,
     final_state: String,
     supersedes: Option<String>,
     movement: Option<String>,
@@ -1254,6 +1276,7 @@ struct EnvelopeAggregates {
 #[derive(Debug)]
 struct AttemptsEnvelope {
     display: String,
+    digest: String,
     rows: Vec<AttemptRow>,
     incomplete: Vec<Diagnostic>,
 }
@@ -1330,7 +1353,7 @@ fn validate_attempts_envelope(
     manifest_sha256: &str,
     seen_ids: &mut BTreeSet<String>,
 ) -> Result<AttemptsEnvelope, String> {
-    let (value, _sha) = load_strict_json(display)?;
+    let (value, digest) = load_strict_json(display)?;
     let top = as_object(&value, display, "envelope", "attempts envelope")?;
     reject_unknown_keys(top, &ATTEMPTS_KEYS, display, "attempts envelope")?;
     for (field, expected) in [
@@ -1413,6 +1436,7 @@ fn validate_attempts_envelope(
     validate_aggregates(display, aggregates, &derived, manifest)?;
 
     Ok(AttemptsEnvelope {
+        digest,
         display: display.to_string(),
         rows,
         incomplete,
@@ -1768,8 +1792,13 @@ fn validate_attempt_row(
         )?;
     }
 
+    let identity = |block: &str, key: &str| entry.get(block)?.get(key)?.as_str().map(str::to_owned);
     Ok(AttemptRow {
+        patch_digest: identity("patch", "digest"),
+        analyzer_digest: identity("analyzer", "binary_digest"),
+        config_profile: identity("config", "profile"),
         attempt_id: attempt_id.to_string(),
+        states: parsed_states,
         final_state,
         supersedes,
         movement,
@@ -2322,7 +2351,7 @@ fn check_artifacts(
 }
 
 pub(crate) fn run_check(args: &[String]) -> Result<(), String> {
-    let parsed = parse_check_args(args)?;
+    let parsed = parse_check_args(args, "check")?;
     let outcome = check_artifacts(
         &parsed.manifest,
         parsed.manifest_explicit,
@@ -2531,15 +2560,16 @@ fn render_check_markdown(outcome: &CheckOutcome, verdict: Verdict) -> String {
 pub(crate) fn python_repair_trust(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
         Some("check") => run_check(&args[1..]),
+        Some("report") => cohort_report::run(&args[1..]),
         Some("check-driver") => super::python_repair_driver::run_check_driver(&args[1..]),
         Some("check-verification") => {
             super::python_repair_verification::run_check_verification(&args[1..])
         }
         Some(other) => Err(format!(
-            "unknown python-repair-trust subcommand: {other}\nusage: cargo xtask python-repair-trust check [--manifest <path>] [--attempts <dir-or-file>]\nrerun: {RERUN_COMMAND}"
+            "unknown python-repair-trust subcommand: {other}\nusage: cargo xtask python-repair-trust <check|check-driver|check-verification|report>\nrerun: {RERUN_COMMAND}"
         )),
         None => Err(format!(
-            "python-repair-trust requires a subcommand\nusage: cargo xtask python-repair-trust check [--manifest <path>] [--attempts <dir-or-file>]\nrerun: {RERUN_COMMAND}"
+            "python-repair-trust requires a subcommand\nusage: cargo xtask python-repair-trust <check|check-driver|check-verification|report>\nrerun: {RERUN_COMMAND}"
         )),
     }
 }
@@ -2553,6 +2583,7 @@ pub(crate) fn python_repair_trust(args: &[String]) -> Result<(), String> {
 
 #[cfg(test)]
 mod python_repair_trust_semantics {
+    mod cohort_report_tests;
     use super::*;
 
     const GIT_SHA_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";

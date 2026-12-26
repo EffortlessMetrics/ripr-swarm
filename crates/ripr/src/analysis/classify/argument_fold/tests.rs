@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::argument_fold"))]
 use super::*;
 
 fn fold(body: &str, argument: &str) -> Option<String> {

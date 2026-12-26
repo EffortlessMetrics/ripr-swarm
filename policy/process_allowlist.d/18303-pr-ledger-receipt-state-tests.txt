@@ -1,0 +1,2 @@
+crates/ripr/tests/pr_ledger_receipt_state.rs|Command::new|1|cli-tests|#18303: runs the built ripr binary for pr-ledger record with supplied agent receipts in an isolated temporary directory; no shell or network.
+crates/ripr/tests/pr_ledger_receipt_state.rs|use std::process::Command|1|cli-tests|#18303: imports the built ripr binary launcher for isolated pr-ledger receipt-state controls.

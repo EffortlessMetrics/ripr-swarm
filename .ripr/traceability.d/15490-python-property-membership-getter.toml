@@ -1,0 +1,21 @@
+# A plain @property getter that membership-tests self.<attr> (#15490).
+[[extend]]
+id = "RIPR-SPEC-0238"
+tests = [
+  "crates/ripr/src/analysis/language/python/property_read_tests.rs::an_added_member_no_constructed_instance_carries_is_a_weak_gap_naming_it",
+  "crates/ripr/src/analysis/language/python/property_read_tests.rs::a_construction_that_carries_the_added_member_keeps_the_existing_verdict",
+  "crates/ripr/src/analysis/language/python/property_read_tests.rs::an_argument_static_evidence_cannot_read_keeps_the_limit",
+  "crates/ripr/src/analysis/language/python/property_read_tests.rs::a_property_read_on_a_receiver_the_rule_did_not_read_keeps_the_limit",
+  "crates/ripr/src/analysis/language/python/property_read_tests.rs::another_construction_of_the_class_outside_tests_keeps_the_limit",
+  "crates/ripr/src/analysis/language/python/property_read_tests.rs::an_attribute_the_constructor_does_not_store_once_keeps_the_limit",
+  "crates/ripr/src/analysis/language/python/property_read_tests.rs::a_plain_method_membership_over_self_is_not_engaged",
+]
+fixtures = [
+  "fixtures/python_property_membership_getter",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_property_membership_getter",
+]

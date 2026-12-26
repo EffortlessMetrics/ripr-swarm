@@ -278,7 +278,13 @@ Missing history:
 
 ## Test Mapping
 
-Follow-up implementation should include:
+- `crates/ripr/src/output/policy_promotion/tests.rs::promotion_visible_only_allowed_has_empty_repairs`
+- `crates/ripr/src/output/policy_promotion/tests.rs::promotion_acknowledgeable_blocked_uses_blocker_repairs`
+- `crates/ripr/src/output/policy_promotion/tests.rs::promotion_baseline_check_blocked_uses_baseline_repairs`
+- `crates/ripr/src/output/policy_promotion/tests.rs::promotion_calibrated_gate_allowed_keeps_stable_rust_limit`
+- `crates/ripr/src/output/policy_promotion/tests.rs::promotion_malformed_operations_blocks_all_modes`
+
+The original coverage plan called for the following checks.
 
 - CLI option parsing tests for `ripr policy promote`.
 - JSON/Markdown tests for visible-only allowed, acknowledgeable blocked,

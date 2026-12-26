@@ -17,7 +17,7 @@ use crate::domain::{
 use crate::output::next_step::reconcile_next_step;
 use crate::output::observed_values::{bounded_observed_values, elided_observed_values_total};
 use crate::output::path::{CheckoutAnchor, display_path_text, path_display_lossy};
-use crate::output::perl_preview_card::perl_preview_card_json;
+use crate::output::perl_gap_record_projection::perl_preview_projection_json;
 use crate::output::preview_actionability::{
     preview_actionability_for, preview_actionability_json_value,
 };
@@ -213,6 +213,95 @@ fn insert_sarif_bound_properties(
     properties.insert("limited_results_bound".to_string(), json!(true));
     properties.insert("document_complete".to_string(), json!(false));
 }
+
+const SARIF_RESULTS_BOUND_NOTIFICATION_ID: &str = "limited_results_bound";
+
+/// #20332: a byte-bound cut was disclosed only in ripr's own run properties,
+/// which code scanning does not read. Like the incomplete-analysis (#17337)
+/// and seam-limit (#17411) disclosures, it gets a declared notification and a
+/// warning-level `toolExecutionNotifications` entry. The run executed and its
+/// results are valid, so `executionSuccessful` stays true; an invocation
+/// another disclosure already wrote keeps its own value and entries. No
+/// result or rule is added, and the results array and its byte budget are
+/// untouched.
+fn insert_results_bound_notification(run: &mut Value, bound: &SarifResultsBound) {
+    let omitted = bound.total - bound.rendered;
+    let descriptor = json!({
+        "id": SARIF_RESULTS_BOUND_NOTIFICATION_ID,
+        "shortDescription": {
+            "text": "ripr left results out of this file to stay within its byte budget, so a short result list is not a complete result."
+        }
+    });
+    let notification = json!({
+        "level": "warning",
+        "descriptor": { "id": SARIF_RESULTS_BOUND_NOTIFICATION_ID },
+        "message": { "text": format!(
+            "ripr left {omitted} of {} results out to stay within the {}-byte results budget, so a result missing here is not a clean result. Set {SARIF_RESULTS_BYTES_ENV} to a larger byte count, or 0 to remove the cap, and rerun.",
+            bound.total, bound.budget
+        ) },
+        "properties": {
+            "results_total": bound.total,
+            "results_omitted": omitted,
+            "results_byte_budget": bound.budget,
+            "control": SARIF_RESULTS_BYTES_ENV
+        }
+    });
+    match run["tool"]["driver"]["notifications"].as_array_mut() {
+        Some(declared) => declared.push(descriptor),
+        None => run["tool"]["driver"]["notifications"] = json!([descriptor]),
+    }
+    let existing = run
+        .get_mut("invocations")
+        .and_then(|invocations| invocations.get_mut(0))
+        .and_then(|invocation| invocation.get_mut("toolExecutionNotifications"))
+        .and_then(Value::as_array_mut);
+    match existing {
+        Some(entries) => entries.push(notification),
+        None => {
+            run["invocations"] = json!([
+                {
+                    "executionSuccessful": true,
+                    "toolExecutionNotifications": [notification]
+                }
+            ]);
+        }
+    }
+}
+
+/// What a rendered SARIF document says its byte bound left out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SarifCut {
+    pub(crate) omitted: u64,
+    pub(crate) total: u64,
+    pub(crate) budget: u64,
+}
+
+/// The byte-bound cut a rendered SARIF document discloses, read from the run
+/// properties [`insert_sarif_bound_properties`] writes, so the log and job
+/// summary lines cannot disagree with the file. `None` for an uncut document.
+pub(crate) fn sarif_results_cut(document: &Value) -> Option<SarifCut> {
+    let properties = document.get("runs")?.get(0)?.get("properties")?;
+    let number = |name: &str| properties.get(name).and_then(Value::as_u64);
+    Some(SarifCut {
+        omitted: number("results_omitted").filter(|omitted| *omitted > 0)?,
+        total: number("results_total")?,
+        budget: number("results_byte_budget")?,
+    })
+}
+
+/// The `ripr check` stderr line for a byte-bounded SARIF document.
+pub(crate) fn sarif_results_cut_warning(rendered: &str) -> Option<String> {
+    // Only a bounded document names the property; skip parsing the rest.
+    if !rendered.contains("\"results_omitted\"") {
+        return None;
+    }
+    let cut = sarif_results_cut(&serde_json::from_str(rendered).ok()?)?;
+    Some(format!(
+        "ripr: warning: SARIF results were cut: {} of {} left out to stay within the {}-byte results budget; set {SARIF_RESULTS_BYTES_ENV} to a larger byte count, or 0 to remove the cap, and rerun",
+        cut.omitted, cut.total, cut.budget
+    ))
+}
+
 /// Match the producers' Unicode scalar-value columns. SARIF 2.1.0 §3.14.27
 /// requires this declaration for nonempty text results; empty runs may carry it.
 const SARIF_COLUMN_KIND: &str = "unicodeCodePoints";
@@ -591,8 +680,9 @@ fn sarif_document_repo_seam(
         "results": results,
         "properties": props
     });
-    if evidence_failed {
-        insert_evidence_failed_notification(&mut run, evidence_limitations);
+    insert_repo_seam_notifications(&mut run, limit_info, evidence_limitations);
+    if let Some(bound) = results_bound {
+        insert_results_bound_notification(&mut run, bound);
     }
     json_pretty(json!({
         "$schema": SARIF_SCHEMA,
@@ -601,12 +691,70 @@ fn sarif_document_repo_seam(
     }))
 }
 
-/// Declare the notification and attach a warning-level
+const SARIF_SEAM_LIMIT_NOTIFICATION_ID: &str = "repo_seam_limit_applied";
+
+/// #17411: a seam cut (`RIPR_REPO_EXPOSURE_SEAM_LIMIT`) was disclosed only
+/// in ripr's own run properties, so a SARIF consumer that reads standard
+/// fields saw a normal run with fewer results. Like the diff-scoped
+/// incomplete-analysis notification (#17337), the cut gets a declared
+/// notification and a warning-level `toolExecutionNotifications` entry: the
+/// run executed and its results are valid, so `executionSuccessful` stays
+/// true and no result or rule is added. A failed evidence warm adds its own
+/// entries beside it. A run with neither emits no `invocations`.
+fn insert_repo_seam_notifications(
+    run: &mut Value,
+    limit_info: Option<&SeamLimitInfo>,
+    evidence_limitations: &[AnalysisLimitation],
+) {
+    let mut descriptors = Vec::new();
+    let mut notifications = Vec::new();
+    if let Some(info) = limit_info {
+        descriptors.push(json!({
+            "id": SARIF_SEAM_LIMIT_NOTIFICATION_ID,
+            "shortDescription": {
+                "text": "ripr analyzed only part of the seam inventory, so a short result list is not a complete result."
+            }
+        }));
+        notifications.push(json!({
+            "level": "warning",
+            "descriptor": { "id": SARIF_SEAM_LIMIT_NOTIFICATION_ID },
+            "message": { "text": format!(
+                "ripr analyzed {} of {} seams because of the seam limit, so seams past the limit have no result here. {}",
+                info.analyzed,
+                info.total,
+                crate::output::repo_exposure::repo_exposure_inventory_repair_route(&info.source)
+            ) },
+            "properties": {
+                "seams_analyzed": info.analyzed,
+                "seams_total": info.total,
+                "limit_source": info.source.as_str(),
+                "control": "RIPR_REPO_EXPOSURE_SEAM_LIMIT"
+            }
+        }));
+    }
+    if !evidence_limitations.is_empty() {
+        let (descriptor, entries) = evidence_failed_notifications(evidence_limitations);
+        descriptors.push(descriptor);
+        notifications.extend(entries);
+    }
+    if notifications.is_empty() {
+        return;
+    }
+    run["tool"]["driver"]["notifications"] = Value::Array(descriptors);
+    run["invocations"] = json!([
+        {
+            "executionSuccessful": true,
+            "toolExecutionNotifications": notifications
+        }
+    ]);
+}
+
+/// The declared notification and one warning-level
 /// `toolExecutionNotifications` entry per failed-warm limitation, so a SARIF
 /// consumer that reads invocations (not ripr properties) still sees that the
 /// inventory is degraded. The run executed to completion, so
 /// `executionSuccessful` stays true; no result or rule is added.
-fn insert_evidence_failed_notification(run: &mut Value, limitations: &[AnalysisLimitation]) {
+fn evidence_failed_notifications(limitations: &[AnalysisLimitation]) -> (Value, Vec<Value>) {
     let notifications: Vec<Value> = limitations
         .iter()
         .map(|limitation| {
@@ -627,20 +775,13 @@ fn insert_evidence_failed_notification(run: &mut Value, limitations: &[AnalysisL
             })
         })
         .collect();
-    run["tool"]["driver"]["notifications"] = json!([
-        {
-            "id": SARIF_EVIDENCE_FAILED_NOTIFICATION_ID,
-            "shortDescription": {
-                "text": "The seam-evidence pass failed or a Rust path was unreadable; the inventory is limited, not complete."
-            }
+    let descriptor = json!({
+        "id": SARIF_EVIDENCE_FAILED_NOTIFICATION_ID,
+        "shortDescription": {
+            "text": "The seam-evidence pass failed or a Rust path was unreadable; the inventory is limited, not complete."
         }
-    ]);
-    run["invocations"] = json!([
-        {
-            "executionSuccessful": true,
-            "toolExecutionNotifications": notifications
-        }
-    ]);
+    });
+    (descriptor, notifications)
 }
 
 fn sarif_document(
@@ -739,6 +880,9 @@ fn sarif_document(
     });
     if let Some(outcome) = analysis_outcome.filter(|outcome| !outcome.kind.is_complete()) {
         insert_incomplete_analysis_notification(&mut run, outcome);
+    }
+    if let Some(bound) = disclosures.results_bound {
+        insert_results_bound_notification(&mut run, bound);
     }
     json_pretty(json!({
         "$schema": SARIF_SCHEMA,
@@ -921,9 +1065,9 @@ fn finding_result(
     suppressions: &[SuppressionEntry],
     today: &str,
 ) -> Option<Value> {
-    let severity = config
-        .severity_for_file(&finding.probe.location.file)
-        .for_exposure(&finding.class);
+    // The shared effective severity (#17756): an unconfirmed reach claim is
+    // a `note` result, the level the human report prints.
+    let severity = crate::output::finding_severity::effective_finding_severity(finding, config);
     let level = sarif_level(severity)?;
     let rule_id = finding_rule_id(&finding.class);
     // The location and fingerprints must not move with `--root` spelling:
@@ -1141,7 +1285,7 @@ fn finding_properties(finding: &Finding, severity: ConfigSeverity) -> Value {
             typescript_preview_card_json_value(&card),
         );
     }
-    if let Some(card) = perl_preview_card_json(finding) {
+    if let Some(card) = perl_preview_projection_json(finding) {
         properties.insert("perl_preview_card".to_string(), card);
     }
     properties.insert(
@@ -1573,7 +1717,11 @@ fn finding_message(finding: &Finding) -> String {
     let subject = if expression.is_empty() {
         "The changed code".to_string()
     } else {
-        format!("Changed code `{expression}`")
+        // #18960: a backtick inside the changed code must not close the quote.
+        format!(
+            "Changed code {}",
+            crate::output::markdown::code_span(&expression)
+        )
     };
     parts.push(format!(
         "{subject} {}.",
@@ -1710,7 +1858,10 @@ fn seam_message(entry: &ClassifiedSeam) -> String {
     if expression.is_empty() {
         format!("{title}.")
     } else {
-        format!("{title}: `{expression}`.")
+        format!(
+            "{title}: {}.",
+            crate::output::markdown::code_span(&expression)
+        )
     }
 }
 
@@ -1908,7 +2059,9 @@ fn seam_rules() -> Vec<Value> {
 
 /// Author-facing alert titles (#11219): what the Security tab lists. They say
 /// what the static evidence suggests and avoid runtime verdicts.
-fn finding_class_title(class: &ExposureClass) -> &'static str {
+/// The author-facing title of a finding class, shared with the GitHub
+/// annotation titles (#11219, #17913).
+pub(crate) fn finding_class_title(class: &ExposureClass) -> &'static str {
     match class {
         ExposureClass::Exposed => "Changed behavior appears covered by a strong test oracle",
         ExposureClass::WeaklyExposed => "Changed behavior may not be caught by the current tests",

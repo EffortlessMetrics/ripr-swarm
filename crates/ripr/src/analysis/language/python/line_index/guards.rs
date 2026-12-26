@@ -4,6 +4,7 @@
 //! cannot interpret it. A masked header also blocks a guard walk, but the
 //! early-return reader ignores all masked text. Keep the two stacks separate.
 
+use super::super::arm_activation::strip_comment;
 use super::super::guard_activation::masked_header_opens_string;
 use super::LineIndex;
 
@@ -11,6 +12,7 @@ use super::LineIndex;
 pub(super) struct Links {
     outer: Option<usize>,
     sibling: Option<usize>,
+    block: Option<usize>,
     exit: Option<usize>,
 }
 
@@ -25,6 +27,12 @@ impl LineIndex {
 
     pub(in super::super) fn previous_sibling(&self, line: usize) -> Option<usize> {
         self.links(line)?.sibling
+    }
+
+    /// The nearest earlier statement with less indentation, multi-line string
+    /// headers skipped.
+    pub(in super::super) fn enclosing_statement(&self, line: usize) -> Option<usize> {
+        self.links(line)?.block
     }
 
     pub(in super::super) fn preceding_exit(&self, line: usize) -> Option<usize> {
@@ -42,7 +50,7 @@ impl LineIndex {
             let visible = !masked && !text.is_empty() && !text.starts_with('#');
             let barrier = masked_header_opens_string(text, masked, starts_in_code);
             (link.outer, link.sibling) = self.predecessors(&mut guards, i, visible || barrier);
-            (_, link.exit) = self.predecessors(&mut statements, i, visible);
+            (link.block, link.exit) = self.predecessors(&mut statements, i, visible);
             if visible {
                 code.push(i);
             }
@@ -105,7 +113,8 @@ impl LineIndex {
             }
             let end = next.last().copied().unwrap_or(code.len());
             next.push(position);
-            let header = self.line(line).unwrap_or_default().trim();
+            // A trailing comment on the header is not part of the condition.
+            let header = strip_comment(self.line(line).unwrap_or_default().trim()).trim_end();
             if !header.starts_with("if ") || !header.ends_with(':') || end == position + 1 {
                 continue;
             }

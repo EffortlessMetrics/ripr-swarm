@@ -30,10 +30,33 @@ fn limitation_plain_labels_are_words_not_schema_tokens() {
         R::InspectFailure.plain_label(),
         R::VerifySeparately.plain_label(),
         R::EditSource.plain_label(),
+        R::InspectUnindexedTests.plain_label(),
     ];
     for label in labels {
         assert!(!label.is_empty() && !label.contains('_'), "{label}");
     }
+}
+
+#[test]
+fn workspace_discovery_and_diff_limits_have_distinct_labels() -> Result<(), String> {
+    let discovery = AnalysisLimitation::new(
+        AnalysisLimitationKind::DiffScopeOversized,
+        AnalysisStage::LanguageAdapter,
+        AnalysisRecovery::new(
+            AnalysisRecoveryKind::IncreaseConfiguredLimit,
+            TYPESCRIPT_DISCOVERY_LIMIT_RECOVERY,
+        )?,
+    );
+    assert_eq!(
+        discovery.plain_label(),
+        "TypeScript workspace discovery reached its scan limit"
+    );
+    let diff = limitation(AnalysisLimitationKind::DiffScopeOversized)?;
+    assert_eq!(
+        diff.plain_label(),
+        "the diff is larger than the configured limit"
+    );
+    Ok(())
 }
 
 /// #12416: the shared empty-scope wording is pinned byte-identically so
@@ -266,10 +289,11 @@ fn exhaustive_limitation_wire_token(kind: AnalysisLimitationKind) -> &'static st
         AnalysisLimitationKind::VerificationOnlyChange => "verification_only_change",
         AnalysisLimitationKind::UnevaluatedCondition => "unevaluated_condition",
         AnalysisLimitationKind::RequestedScopeExcluded => "requested_scope_excluded",
+        AnalysisLimitationKind::EvidenceOnlyChange => "evidence_only_change",
     }
 }
 
-const ALL_ANALYSIS_LIMITATION_KINDS: [AnalysisLimitationKind; 13] = [
+const ALL_ANALYSIS_LIMITATION_KINDS: [AnalysisLimitationKind; 14] = [
     AnalysisLimitationKind::CombinedHunkUnsupported,
     AnalysisLimitationKind::UnresolvedConflictMarkers,
     AnalysisLimitationKind::MalformedDiff,
@@ -283,6 +307,7 @@ const ALL_ANALYSIS_LIMITATION_KINDS: [AnalysisLimitationKind; 13] = [
     AnalysisLimitationKind::VerificationOnlyChange,
     AnalysisLimitationKind::UnevaluatedCondition,
     AnalysisLimitationKind::RequestedScopeExcluded,
+    AnalysisLimitationKind::EvidenceOnlyChange,
 ];
 
 /// Fails to compile when an ordinal has no slot in
@@ -312,6 +337,7 @@ fn analysis_limitation_kind_ordinal(kind: AnalysisLimitationKind) -> usize {
         AnalysisLimitationKind::VerificationOnlyChange => const { listed_limitation_ordinal(10) },
         AnalysisLimitationKind::UnevaluatedCondition => const { listed_limitation_ordinal(11) },
         AnalysisLimitationKind::RequestedScopeExcluded => const { listed_limitation_ordinal(12) },
+        AnalysisLimitationKind::EvidenceOnlyChange => const { listed_limitation_ordinal(13) },
     }
 }
 
@@ -319,7 +345,7 @@ fn analysis_limitation_kind_ordinal(kind: AnalysisLimitationKind) -> usize {
 fn typed_limitation_tokens_match_the_wire_contract() -> Result<(), String> {
     use std::collections::BTreeSet;
 
-    const LIMITATION_KIND_COUNT: usize = 13;
+    const LIMITATION_KIND_COUNT: usize = 14;
     assert_eq!(ALL_ANALYSIS_LIMITATION_KINDS.len(), LIMITATION_KIND_COUNT);
     let ordinals: Vec<usize> = ALL_ANALYSIS_LIMITATION_KINDS
         .iter()
@@ -381,13 +407,15 @@ fn typed_limitation_tokens_match_the_wire_contract() -> Result<(), String> {
     }
 
     // The single owner of advisory-disclosure membership: only the two
-    // change-shape disclosures leave an outcome complete.
+    // change-shape disclosures and the requested-scope and evidence-only
+    // notes leave an outcome complete.
     for kind in ALL_ANALYSIS_LIMITATION_KINDS {
         let advisory = matches!(
             kind,
             AnalysisLimitationKind::EolOnlyChurn
                 | AnalysisLimitationKind::VerificationOnlyChange
                 | AnalysisLimitationKind::RequestedScopeExcluded
+                | AnalysisLimitationKind::EvidenceOnlyChange
         );
         assert_eq!(kind.is_advisory_disclosure(), advisory, "{kind:?}");
     }
@@ -466,10 +494,11 @@ fn exhaustive_recovery_wire_token(kind: AnalysisRecoveryKind) -> &'static str {
         AnalysisRecoveryKind::RenameGeneratedMarkedSource => "rename_generated_marked_source",
         AnalysisRecoveryKind::VerifySeparately => "verify_separately",
         AnalysisRecoveryKind::EditSource => "edit_source",
+        AnalysisRecoveryKind::InspectUnindexedTests => "inspect_unindexed_tests",
     }
 }
 
-const RECOVERY_KIND_COUNT: usize = 12;
+const RECOVERY_KIND_COUNT: usize = 13;
 
 const ALL_ANALYSIS_RECOVERY_KINDS: [AnalysisRecoveryKind; RECOVERY_KIND_COUNT] = [
     AnalysisRecoveryKind::NarrowDiff,
@@ -484,6 +513,7 @@ const ALL_ANALYSIS_RECOVERY_KINDS: [AnalysisRecoveryKind; RECOVERY_KIND_COUNT] =
     AnalysisRecoveryKind::RenameGeneratedMarkedSource,
     AnalysisRecoveryKind::VerifySeparately,
     AnalysisRecoveryKind::EditSource,
+    AnalysisRecoveryKind::InspectUnindexedTests,
 ];
 
 /// Fails to compile when an ordinal has no slot in
@@ -510,6 +540,7 @@ fn analysis_recovery_kind_ordinal(kind: AnalysisRecoveryKind) -> usize {
         AnalysisRecoveryKind::RenameGeneratedMarkedSource => const { listed_recovery_ordinal(9) },
         AnalysisRecoveryKind::VerifySeparately => const { listed_recovery_ordinal(10) },
         AnalysisRecoveryKind::EditSource => const { listed_recovery_ordinal(11) },
+        AnalysisRecoveryKind::InspectUnindexedTests => const { listed_recovery_ordinal(12) },
     }
 }
 

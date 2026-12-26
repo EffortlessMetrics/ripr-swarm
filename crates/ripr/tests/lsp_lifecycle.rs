@@ -58,6 +58,117 @@ mod configuration_permutation;
 #[path = "common/printed_words.rs"]
 mod printed_words;
 
+#[cfg(any(feature = "lang-typescript", feature = "lang-rust"))]
+#[path = "common/mod.rs"]
+mod common;
+#[cfg(feature = "lang-typescript")]
+#[path = "support/typescript_related_rows.rs"]
+mod typescript_related_rows;
+
+#[cfg(feature = "lang-typescript")]
+#[test]
+fn typescript_rows_reach_diagnostic_data_and_related_information() -> Result<(), String> {
+    let dir = typescript_related_rows::workspace(false)?;
+    let root = dir.path();
+    let findings = typescript_related_rows::findings(root)?;
+    let mut session = LspSession::spawn()?;
+    let initialize = session.request("initialize", serde_json::json!({
+        "processId": null,
+        "rootUri": editor_file_uri(root)?,
+        "initializationOptions": { "baseRef": "HEAD", "checkMode": "instant", "diagnosticProfile": "full" },
+        "capabilities": {"textDocument":{"publishDiagnostics":{"relatedInformation":true}}}
+    }))?;
+    expect_result(&initialize, "initialize")?;
+    session.notify("initialized", Some(serde_json::json!({})))?;
+    let refresh_id = fire(
+        &mut session,
+        "workspace/executeCommand",
+        serde_json::json!({"command": "ripr.refresh", "arguments": []}),
+    )?;
+    let deadline = Instant::now() + ANALYSIS_TIMEOUT;
+    let mut diagnostics = Vec::new();
+    let mut refreshed = false;
+    while !refreshed
+        || !findings.iter().all(|f| {
+            diagnostics
+                .iter()
+                .any(|d: &serde_json::Value| d["data"]["finding_id"] == f["id"])
+        })
+    {
+        let message = session.await_message(deadline, "TypeScript refresh")?;
+        if message.get("id").and_then(serde_json::Value::as_u64) == Some(refresh_id) {
+            expect_result(&message, "ripr.refresh")?;
+            refreshed = true;
+            continue;
+        }
+        if message["method"] == "textDocument/publishDiagnostics"
+            && let Some(published) = message
+                .pointer("/params/diagnostics")
+                .and_then(serde_json::Value::as_array)
+        {
+            diagnostics.extend_from_slice(published);
+        }
+    }
+    for finding in findings {
+        let diagnostic = diagnostics
+            .iter()
+            .find(|d| d["data"]["finding_id"] == finding["id"])
+            .ok_or_else(|| format!("no diagnostic for {}", finding["id"]))?;
+        assert_eq!(
+            diagnostic["data"]["classification"],
+            finding["classification"]
+        );
+        // These singleton preview findings carry rows in the context packet
+        // and reasons in related information. There is no canonical group.
+        let response = session.request(
+            "workspace/executeCommand",
+            serde_json::json!({
+                "command": "ripr.collectContext",
+                "arguments": [{"finding_id": diagnostic["data"]["finding_id"]}]
+            }),
+        )?;
+        let packet = expect_result(&response, "ripr.collectContext")?;
+        typescript_related_rows::verify_rows(&finding["related_tests"], &packet["related_tests"])?;
+        let related = diagnostic["relatedInformation"]
+            .as_array()
+            .ok_or("no related information")?;
+        for row in finding["related_tests"]
+            .as_array()
+            .ok_or("no related tests")?
+        {
+            let name = row["name"].as_str().ok_or("no test name")?;
+            let item = related.iter().find(|i| {
+                i["message"]
+                    .as_str()
+                    .is_some_and(|message| message.starts_with(&format!("Related test `{name}` ")))
+            });
+            if let Some(why) = row["why"].as_str() {
+                let item =
+                    item.ok_or_else(|| format!("no related information for {name}: {related:?}"))?;
+                assert!(
+                    item["message"].as_str().is_some_and(|s| s.ends_with(why)),
+                    "{item}"
+                );
+                let file = row["file"].as_str().ok_or("no file")?;
+                assert!(
+                    item["location"]["uri"]
+                        .as_str()
+                        .and_then(editor_uri_path)
+                        .is_some_and(|path| path.ends_with(file)),
+                    "{item}"
+                );
+                assert_eq!(
+                    item["location"]["range"]["start"]["line"],
+                    row["line"].as_u64().ok_or("no line")? - 1
+                );
+            } else {
+                assert!(item.is_none(), "{item:?}");
+            }
+        }
+    }
+    shutdown_exit_and_wait(&mut session)
+}
+
 use std::fs;
 use std::hash::{Hash, Hasher};
 use std::io::Read;
@@ -163,6 +274,10 @@ struct LspSession {
     stdin: Option<ChildStdin>,
     events: Receiver<WireEvent>,
     next_id: u64,
+    /// Reply `null` to every server-to-client request as it is read, the way
+    /// an editor acknowledges `client/registerCapability`. Off by default:
+    /// most cases model a client that never answers.
+    answer_server_requests: bool,
 }
 
 impl LspSession {
@@ -227,6 +342,7 @@ impl LspSession {
             stdin: Some(stdin),
             events,
             next_id: 1,
+            answer_server_requests: false,
         })
     }
 
@@ -324,7 +440,16 @@ impl LspSession {
             .checked_duration_since(Instant::now())
             .ok_or_else(|| format!("timed out waiting {RESPONSE_TIMEOUT:?} for {waiting_for}"))?;
         match self.events.recv_timeout(remaining) {
-            Ok(WireEvent::Message(message)) => Ok(message),
+            Ok(WireEvent::Message(message)) => {
+                if self.answer_server_requests
+                    && message.get("method").is_some()
+                    && let Some(id) = message.get("id")
+                {
+                    let reply = serde_json::json!({"jsonrpc": "2.0", "id": id, "result": null});
+                    self.send_frame(reply.to_string().as_bytes())?;
+                }
+                Ok(message)
+            }
             Ok(WireEvent::Failed(err)) => Err(format!(
                 "stdout framing failed while awaiting {waiting_for}: {err}"
             )),
@@ -1117,6 +1242,53 @@ fn invalid_request_body_is_answered_and_the_session_keeps_serving() -> Result<()
         "bare JSON number",
     )?;
     refused_body_is_answered_and_the_session_keeps_serving(b"{nope", PARSE_ERROR, "non-JSON body")
+}
+
+/// #20778: header spellings the LSP base protocol allows (header names in
+/// any case, `charset=UTF-8`, a `Content-Type` without a charset, headers
+/// the server does not know) start a session like the plain
+/// `Content-Length` header instead of ending it with one `-32700`.
+#[test]
+fn allowed_header_spellings_start_the_session() -> Result<(), String> {
+    let cases: [(&str, &dyn Fn(usize) -> String); 4] = [
+        ("charset=UTF-8", &|length| {
+            format!(
+                "Content-Length: {length}\r\nContent-Type: application/vscode-jsonrpc; charset=UTF-8"
+            )
+        }),
+        ("Content-Type without a charset", &|length| {
+            format!("Content-Length: {length}\r\nContent-Type: application/vscode-jsonrpc")
+        }),
+        ("lowercase content-length", &|length| {
+            format!("content-length: {length}")
+        }),
+        ("three header lines", &|length| {
+            format!("Content-Length: {length}\r\nX-A: 1\r\nX-B: 2")
+        }),
+    ];
+    for (case, header) in cases {
+        let mut session = LspSession::spawn()?;
+        let id = session.next_id;
+        session.next_id += 1;
+        let body = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "initialize",
+            "params": initialize_params(),
+        })
+        .to_string();
+        let mut frame = header(body.len()).into_bytes();
+        frame.extend_from_slice(b"\r\n\r\n");
+        frame.extend_from_slice(body.as_bytes());
+        session.send_raw(&frame)?;
+        let response = session.await_response(id, RESPONSE_TIMEOUT)?;
+        expect_result(&response, &format!("initialize with {case}"))?;
+        session.notify("initialized", Some(serde_json::json!({})))?;
+        let hover = session.request("textDocument/hover", hover_params())?;
+        expect_result(&hover, &format!("hover after {case}"))?;
+        shutdown_exit_and_wait(&mut session)?;
+    }
+    Ok(())
 }
 
 // ── `InitializeParams.processId` (documented limitation) ──
@@ -2443,6 +2615,68 @@ fn deleting_a_folder_outside_the_editor_retracts_the_diagnostics_below_it() -> R
     shutdown_exit_and_wait(&mut session)
 }
 
+/// VS Code keeps a deleted file's editor open and sends no `didClose`, so the
+/// watched-file events are the only signal for an open document too: the
+/// deletion retracts the findings (this session is a push client without
+/// version support), and the same bytes coming back serve them again with no
+/// save and no manual refresh.
+#[test]
+fn deleting_and_restoring_an_open_file_retracts_and_restores_its_findings() -> Result<(), String> {
+    let base = unique_compat_fixture_root("open-delete-restore")?;
+    let root = build_native_root_fixture(&base.path, "repo")?;
+    let relative = Path::new("src").join("lib.rs");
+    let lib = root.join(&relative);
+    let lib_uri = editor_file_uri(&lib)?;
+    let mut session = start_session_with_published_diagnostics(&root, &relative)?;
+    let source = fs::read_to_string(&lib).map_err(|err| format!("read fixture: {err}"))?;
+    session.notify(
+        "textDocument/didOpen",
+        Some(serde_json::json!({"textDocument": {
+            "uri": lib_uri, "languageId": "rust", "version": 1, "text": source
+        }})),
+    )?;
+
+    fs::remove_file(&lib).map_err(|err| format!("delete fixture file failed: {err}"))?;
+    session.notify(
+        "workspace/didChangeWatchedFiles",
+        Some(serde_json::json!({"changes": [{"uri": lib_uri, "type": 3}]})),
+    )?;
+    await_publish_for(
+        &mut session,
+        &lib_uri,
+        "the retraction for the deleted open file",
+        None,
+        |count| count == 0,
+    )?;
+
+    fs::write(&lib, &source).map_err(|err| format!("restore fixture file failed: {err}"))?;
+    session.notify(
+        "workspace/didChangeWatchedFiles",
+        Some(serde_json::json!({"changes": [{"uri": lib_uri, "type": 1}]})),
+    )?;
+    let deadline = Instant::now() + ANALYSIS_TIMEOUT;
+    loop {
+        let message = session.await_message(deadline, "the findings of the restored open file")?;
+        let findings_back = message
+            .pointer("/params/uri")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|uri| same_fixture_file_uri(uri, &lib_uri))
+            && message
+                .pointer("/params/diagnostics")
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(|rows| {
+                    !rows.is_empty()
+                        && rows
+                            .iter()
+                            .all(|row| row["code"] != "ripr-diagnostic-quarantine-withdrawn")
+                });
+        if findings_back {
+            break;
+        }
+    }
+    shutdown_exit_and_wait(&mut session)
+}
+
 /// Start the server on `root`, refresh once, and return after the first
 /// non-empty publish for `relative`. The refresh response and that publish
 /// arrive in either order; both are consumed here, or a late response is read
@@ -3060,11 +3294,39 @@ fn build_one_file_python_worktree_diff(root: &Path) -> Result<PathBuf, String> {
     Ok(file)
 }
 
-fn is_terminal_analysis_state(state: Option<&str>) -> bool {
-    matches!(
-        state,
-        Some("succeeded" | "failed" | "cancelled" | "stopped")
-    )
+fn is_terminal_analysis_attempt(message: &serde_json::Value) -> bool {
+    message.get("method").and_then(serde_json::Value::as_str) == Some("ripr/analysisStatus")
+        && message
+            .pointer("/params/attempt_id")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|id| !id.is_empty())
+        && matches!(
+            message
+                .pointer("/params/state")
+                .and_then(serde_json::Value::as_str),
+            Some("succeeded" | "failed" | "cancelled" | "stopped")
+        )
+}
+
+#[test]
+fn startup_status_is_not_a_terminal_analysis_attempt() -> Result<(), String> {
+    let status = |state: &str, attempt_id: Option<&str>| {
+        serde_json::json!({
+            "method": "ripr/analysisStatus",
+            "params": { "state": state, "attempt_id": attempt_id }
+        })
+    };
+    if is_terminal_analysis_attempt(&status("stopped", None))
+        || is_terminal_analysis_attempt(&status("stopped", Some("")))
+        || is_terminal_analysis_attempt(&status("running", Some("2")))
+        || !is_terminal_analysis_attempt(&status("succeeded", Some("2")))
+    {
+        return Err(
+            "only a terminal status for an actual analysis attempt should finish the wait"
+                .to_string(),
+        );
+    }
+    Ok(())
 }
 
 /// Open and save the changed Python file, then return the last terminal
@@ -3109,6 +3371,7 @@ fn open_save_and_read_terminal_status(
         })),
     )?;
 
+    // Initialization can publish stopped/no_snapshot before the save's attempt starts.
     let deadline = Instant::now() + ANALYSIS_TIMEOUT;
     let mut published = Vec::new();
     let mut terminal: Option<serde_json::Value> = None;
@@ -3120,13 +3383,7 @@ fn open_save_and_read_terminal_status(
             published.push(message);
             continue;
         }
-        if message.get("method").and_then(serde_json::Value::as_str) == Some("ripr/analysisStatus")
-            && is_terminal_analysis_state(
-                message
-                    .pointer("/params/state")
-                    .and_then(serde_json::Value::as_str),
-            )
-        {
+        if is_terminal_analysis_attempt(&message) {
             terminal = Some(message);
         }
     }
@@ -3140,13 +3397,7 @@ fn open_save_and_read_terminal_status(
             published.push(message);
             continue;
         }
-        if message.get("method").and_then(serde_json::Value::as_str) == Some("ripr/analysisStatus")
-            && is_terminal_analysis_state(
-                message
-                    .pointer("/params/state")
-                    .and_then(serde_json::Value::as_str),
-            )
-        {
+        if is_terminal_analysis_attempt(&message) {
             terminal = Some(message);
         }
     }
@@ -4697,4 +4948,161 @@ fn no_test_path_start_uses_the_saved_workspace_finding_over_stdio() -> Result<()
         assert!(!root.join("target/ripr/repair-attempts").exists());
     }
     Ok(())
+}
+
+/// The `weakly_exposed` severities in one `publishDiagnostics` message for
+/// `uri`, or `None` for any other message.
+#[cfg(feature = "lang-rust")]
+fn weakly_exposed_severities(message: &serde_json::Value, uri: &str) -> Option<Vec<i64>> {
+    if message.get("method").and_then(serde_json::Value::as_str)
+        != Some("textDocument/publishDiagnostics")
+        || !same_fixture_file_uri(
+            message
+                .pointer("/params/uri")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default(),
+            uri,
+        )
+    {
+        return None;
+    }
+    let diagnostics = message.pointer("/params/diagnostics")?.as_array()?;
+    Some(
+        diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic["code"] == "weakly_exposed")
+            .filter_map(|diagnostic| diagnostic["severity"].as_i64())
+            .collect(),
+    )
+}
+
+/// #17338: the same finding keeps one severity on an interactive open (the
+/// seam inventory is deferred) and after an explicit `ripr.refresh` (the seam
+/// inventory ran). It used to publish as Information on open and Warning
+/// after the refresh, with an identical message.
+#[cfg(feature = "lang-rust")]
+#[test]
+fn finding_severity_is_stable_across_open_and_refresh() -> Result<(), String> {
+    let root = unique_compat_fixture_root("severity-stable")?;
+    fs::create_dir_all(root.path.join("src"))
+        .map_err(|err| format!("create fixture src failed: {err}"))?;
+    fs::create_dir_all(root.path.join("tests"))
+        .map_err(|err| format!("create fixture tests failed: {err}"))?;
+    fs::write(
+        root.path.join("Cargo.toml"),
+        "[package]\nname = \"severity_stable\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )
+    .map_err(|err| format!("write fixture manifest failed: {err}"))?;
+    fs::write(
+        root.path.join("src/lib.rs"),
+        "pub fn total(x: u32) -> u32 {\n    x - 10\n}\n",
+    )
+    .map_err(|err| format!("write fixture production file failed: {err}"))?;
+    fs::write(
+        root.path.join("tests/basic.rs"),
+        "use severity_stable::total;\n#[test]\nfn total_is_positive() {\n    assert!(total(20) > 0);\n}\n",
+    )
+    .map_err(|err| format!("write fixture test file failed: {err}"))?;
+    run_compat_git(&root.path, &["init", "-q"])?;
+    run_compat_git(
+        &root.path,
+        &["config", "user.email", "ripr@example.invalid"],
+    )?;
+    run_compat_git(&root.path, &["config", "user.name", "RIPR Test"])?;
+    run_compat_git(
+        &root.path,
+        &["add", "Cargo.toml", "src/lib.rs", "tests/basic.rs"],
+    )?;
+    run_compat_git(&root.path, &["commit", "-q", "-m", "base"])?;
+    let changed = "pub fn total(x: u32) -> u32 {\n    x - 15\n}\n";
+    fs::write(root.path.join("src/lib.rs"), changed)
+        .map_err(|err| format!("write changed production fixture failed: {err}"))?;
+    run_compat_git(&root.path, &["commit", "-q", "-am", "change production"])?;
+
+    let root_uri = editor_file_uri(&root.path)?;
+    let lib_uri = editor_file_uri(&root.path.join("src/lib.rs"))?;
+    let mut session = LspSession::spawn()?;
+    let initialize = session.request(
+        "initialize",
+        serde_json::json!({
+            "processId": null,
+            "rootUri": root_uri,
+            "initializationOptions": {
+                "baseRef": "HEAD~1",
+                "diagnosticProfile": "full"
+            },
+            "capabilities": {},
+        }),
+    )?;
+    expect_result(&initialize, "initialize")?;
+    session.notify("initialized", Some(serde_json::json!({})))?;
+
+    // Interactive open: the seam inventory is deferred for this refresh.
+    session.notify(
+        "textDocument/didOpen",
+        Some(serde_json::json!({
+            "textDocument": {
+                "uri": lib_uri,
+                "languageId": "rust",
+                "version": 1,
+                "text": changed,
+            }
+        })),
+    )?;
+    let deadline = Instant::now() + ANALYSIS_TIMEOUT;
+    let on_open = loop {
+        let message = session.await_message(deadline, "weakly_exposed publish after didOpen")?;
+        if let Some(severities) = weakly_exposed_severities(&message, &lib_uri)
+            && !severities.is_empty()
+        {
+            break severities;
+        }
+    };
+
+    // Explicit refresh: the seam inventory runs.
+    let refresh_id = fire(
+        &mut session,
+        "workspace/executeCommand",
+        serde_json::json!({"command": "ripr.refresh", "arguments": []}),
+    )?;
+    let deadline = Instant::now() + ANALYSIS_TIMEOUT;
+    let mut after_refresh: Option<Vec<i64>> = None;
+    loop {
+        let message = session.await_message(deadline, "ripr.refresh response")?;
+        if let Some(severities) = weakly_exposed_severities(&message, &lib_uri) {
+            after_refresh = Some(severities);
+        }
+        let is_response = message.get("result").is_some() || message.get("error").is_some();
+        if is_response && message.get("id").and_then(serde_json::Value::as_u64) == Some(refresh_id)
+        {
+            expect_result(&message, "ripr.refresh")?;
+            break;
+        }
+    }
+    let grace_deadline = Instant::now() + SHUTDOWN_DRAIN_GRACE;
+    while let Ok(message) = session.await_message(grace_deadline, "post-refresh publishes") {
+        if let Some(severities) = weakly_exposed_severities(&message, &lib_uri) {
+            after_refresh = Some(severities);
+        }
+    }
+    let status = execute_compat_command(&mut session, "ripr.collectWorkspaceStatus")?;
+    if status.get("run_status").and_then(serde_json::Value::as_str) != Some("full") {
+        return Err(format!(
+            "fixture setup: the explicit refresh must reach a full run, got: {status}"
+        ));
+    }
+    // A refresh whose snapshot is unchanged may publish nothing for the file;
+    // the open-time severities then stand.
+    let after_refresh = after_refresh.unwrap_or_else(|| on_open.clone());
+    if on_open != after_refresh {
+        return Err(format!(
+            "the same weakly_exposed finding changed severity: {on_open:?} on open, {after_refresh:?} after ripr.refresh"
+        ));
+    }
+    if on_open != [2] {
+        return Err(format!(
+            "a weakly_exposed finding is a Warning (2) on open, as the CLI reports it; got {on_open:?}"
+        ));
+    }
+    shutdown_exit_and_wait(&mut session)
 }

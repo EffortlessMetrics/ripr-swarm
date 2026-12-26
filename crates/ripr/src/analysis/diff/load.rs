@@ -489,31 +489,65 @@ struct WorktreeOriginCacheEntry {
 /// re-resolves).
 const WORKTREE_ORIGIN_CACHE_MAX_ENTRIES: usize = 32;
 
+/// Cache-slot key: the workspace root plus the configured base argument (the
+/// LSP may carry a session-configured base; `None` means default-base
+/// resolution). The tuple key keeps non-UTF-8 roots distinct (`Path::display`
+/// would lossily collapse them); the stored entry, not the key, carries the
+/// identity shas, so a stale entry can only be served after its shas verify.
 type WorktreeOriginCache =
     std::collections::HashMap<(PathBuf, Option<String>), WorktreeOriginCacheEntry>;
 
 static WORKTREE_ORIGIN_CACHE: std::sync::Mutex<Option<WorktreeOriginCache>> =
     std::sync::Mutex::new(None);
 
-/// Cache-slot key: the workspace root plus the configured base argument (the
-/// LSP may carry a session-configured base; `None` means default-base
-/// resolution). The tuple key keeps non-UTF-8 roots distinct (`Path::display`
-/// would lossily collapse them); the stored entry, not the key, carries the
-/// identity shas, so a stale entry can only be served after its shas verify.
+/// Verified serves, counted per cache slot (the workspace root plus the
+/// configured base argument). The count is attributed to the slot, not to the
+/// process: a serve on another root must not move the number a test reads for
+/// its own root, because the suite runs the loader from many threads at once
+/// (#19232).
 #[cfg(test)]
-pub(crate) static WORKTREE_ORIGIN_CACHE_HITS: std::sync::atomic::AtomicUsize =
-    std::sync::atomic::AtomicUsize::new(0);
+type WorktreeOriginCacheHit = (PathBuf, Option<String>);
+
+/// The verified serves recorded for each cache slot.
+#[cfg(test)]
+type WorktreeOriginCacheHits = Vec<(WorktreeOriginCacheHit, usize)>;
 
 #[cfg(test)]
-pub(crate) fn worktree_origin_cache_hits() -> usize {
-    WORKTREE_ORIGIN_CACHE_HITS.load(std::sync::atomic::Ordering::SeqCst)
+static WORKTREE_ORIGIN_CACHE_HITS: std::sync::Mutex<WorktreeOriginCacheHits> =
+    std::sync::Mutex::new(Vec::new());
+
+/// The verified serves recorded for one cache slot.
+#[cfg(test)]
+pub(crate) fn worktree_origin_cache_hits(root: &Path, base: Option<&str>) -> usize {
+    let key = (root.to_path_buf(), base.map(str::to_string));
+    WORKTREE_ORIGIN_CACHE_HITS
+        .lock()
+        .ok()
+        .and_then(|hits| {
+            hits.iter()
+                .find(|(slot, _)| slot == &key)
+                .map(|(_, count)| *count)
+        })
+        .unwrap_or(0)
+}
+
+/// Record one verified serve for a cache slot.
+#[cfg(test)]
+fn record_worktree_origin_cache_hit(key: &WorktreeOriginCacheHit) {
+    if let Ok(mut hits) = WORKTREE_ORIGIN_CACHE_HITS.lock() {
+        match hits.iter().position(|(slot, _)| slot == key) {
+            Some(index) => hits[index].1 += 1,
+            None => hits.push((key.clone(), 1)),
+        }
+    }
 }
 
 #[cfg(test)]
 static WORKTREE_ORIGIN_CACHE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// Serializes the origin-cache tests: the hit counter is process-global, so
-/// concurrent cache tests would race each other's deltas.
+/// Serializes the origin-cache tests against each other: they share the
+/// process-global cache, so one test's store must not land inside another's
+/// assertion window.
 #[cfg(test)]
 pub(crate) fn worktree_origin_cache_test_lock() -> std::sync::MutexGuard<'static, ()> {
     WORKTREE_ORIGIN_CACHE_TEST_LOCK
@@ -572,19 +606,32 @@ fn cached_worktree_origin(
             head_sha == entry.head_sha && base_sha == entry.base_sha
         }
         None => {
-            // Re-derive the default-base selection from fresh candidate
-            // existence + commits; hit only when the selection (name AND
-            // commit) and HEAD all match what the entry was captured under.
-            let (selected, selected_sha) = probe_default_base_selection(root, git_timeout)?;
-            let head_sha = probe_head_commit_sha(root, git_timeout)?;
-            selected == entry.effective_base
-                && selected_sha == entry.base_sha
-                && head_sha == entry.head_sha
+            // A broken ripr.toml is a miss: the full path reports it.
+            let configured = crate::config::configured_base_ref(root).ok()?;
+            if let Some(configured) = configured {
+                // #17771: a configured `analysis.base_ref` replaces the
+                // candidate search, so the entry is valid only when it was
+                // captured under that ref and both identities still match.
+                let (head_sha, base_sha) =
+                    probe_worktree_identity_shas(root, &configured, git_timeout)?;
+                configured == entry.effective_base
+                    && head_sha == entry.head_sha
+                    && base_sha == entry.base_sha
+            } else {
+                // Re-derive the default-base selection from fresh candidate
+                // existence + commits; hit only when the selection (name AND
+                // commit) and HEAD all match what the entry was captured under.
+                let (selected, selected_sha) = probe_default_base_selection(root, git_timeout)?;
+                let head_sha = probe_head_commit_sha(root, git_timeout)?;
+                selected == entry.effective_base
+                    && selected_sha == entry.base_sha
+                    && head_sha == entry.head_sha
+            }
         }
     };
     if verified {
         #[cfg(test)]
-        WORKTREE_ORIGIN_CACHE_HITS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        record_worktree_origin_cache_hit(&key);
         Some(entry)
     } else {
         None
@@ -1549,6 +1596,20 @@ fn resolve_default_base_typed(
     root: &Path,
     git_timeout: Option<Duration>,
 ) -> Result<String, CoreError> {
+    // #17771: `[analysis] base_ref` is the persistent choice of the repository
+    // and outranks the automatic search. It never falls through to it: a
+    // configured ref that does not resolve is refused with the key named.
+    if let Some(configured) =
+        crate::config::configured_base_ref(root).map_err(CoreError::base_unresolvable)?
+    {
+        if default_base_ref_exists(root, &format!("{configured}^{{commit}}"), git_timeout)? {
+            return Ok(configured);
+        }
+        return Err(CoreError::base_unresolvable(
+            configured_base_unresolved_message(root, &configured),
+        ));
+    }
+
     // Only advance past a higher-priority ref after its probe answers. A
     // deadline cannot establish that a different comparison base is correct.
     if let Some(output) = default_base_probe(
@@ -1576,11 +1637,51 @@ fn resolve_default_base_typed(
     // not run because there was no base to diff against.
     Err(CoreError::base_unresolvable(format!(
         "could not resolve a default base (no origin/main, origin/master, or local main/master \
-         found).{} Pass `--base <ref>` to diff against a specific ref, or run \
-         `{}` for whole-repository exploration.",
+         found).{} Pass `--base <ref>` to diff against a specific ref, set `analysis.base_ref` under \
+         `[analysis]` in ripr.toml to keep one, or run `{}` for whole-repository exploration.",
         default_base_failure_context(root, git_timeout),
         crate::domain::WHOLE_REPO_PILOT_COMMAND,
     )))
+}
+
+/// The refusal for a configured `analysis.base_ref` that names no commit
+/// here (#17771). Names the key and file, and gives literal next steps. The
+/// fetch command is offered only for a plain branch spelling, so the advice
+/// never carries shell metacharacters.
+fn configured_base_unresolved_message(root: &Path, configured: &str) -> String {
+    let git = base_advice::git_in_root_prefix(root);
+    let qualified = configured.strip_prefix("origin/");
+    let branch = qualified.unwrap_or(configured);
+    let plain = !branch.is_empty()
+        && branch
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'/' | b'-'));
+    // A plain `git fetch origin <b>` only writes FETCH_HEAD in a single-branch
+    // clone, so every advised fetch names its destination explicitly.
+    let fetch = if !plain {
+        String::new()
+    } else if qualified.is_some() {
+        format!(
+            "Run `{git}fetch origin refs/heads/{branch}:refs/remotes/origin/{branch}` to fetch it, or "
+        )
+    } else if branch.contains('/') {
+        // `upstream/main` or `refs/heads/x` is not a branch on `origin`;
+        // a guessed fetch would be wrong advice.
+        String::new()
+    } else {
+        format!(
+            "Run `{git}fetch origin refs/heads/{branch}:refs/heads/{branch}` to create a local \
+             `{branch}` branch, or set `analysis.base_ref = \"origin/{branch}\"` after \
+             `{git}fetch origin refs/heads/{branch}:refs/remotes/origin/{branch}`, or "
+        )
+    };
+    format!(
+        "could not resolve `analysis.base_ref = \"{}\"` from ripr.toml to a commit \
+         (the analysis did not run). {fetch}correct `analysis.base_ref` in ripr.toml to a ref \
+         this repository has (`git branch --all` lists them), or remove the key. Pass \
+         `--base <ref>` to override it for one run.",
+        crate::terminal_text::terminal_safe(configured.to_string())
+    )
 }
 
 /// The check-time default-base failure, for doctor: `Some(message)` when a
@@ -1712,6 +1813,212 @@ fn unborn_route(root: &Path) -> String {
     ))
 }
 
+/// The branches `ripr check` can suggest when no default base resolves.
+struct BaseBranches {
+    /// The checked-out branch, empty on a detached `HEAD`.
+    current: Vec<String>,
+    /// Up to five other branches sharing history with `HEAD`, likeliest first.
+    related: Vec<String>,
+    /// Probed branches with no merge base with `HEAD`.
+    unrelated: Vec<String>,
+    /// False when more branches exist than the bounded probe covers.
+    all_checked: bool,
+}
+
+/// The one branch search behind both the check-time refusal and doctor's
+/// recommended first command.
+fn base_branches(root: &Path, git_timeout: Option<Duration>) -> BaseBranches {
+    let git_lines = |args: &[&str]| -> Vec<String> {
+        crate::git::run_git_output_with_deadline(root, args, git_timeout)
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| {
+                String::from_utf8_lossy(&output.stdout)
+                    .lines()
+                    .map(str::trim)
+                    .filter(|line| !line.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let current = git_lines(&["symbolic-ref", "--quiet", "--short", "HEAD"]);
+    let refs = git_lines(&[
+        "for-each-ref",
+        "--format=%(refname) %(symref)",
+        "refs/heads",
+        "refs/remotes",
+    ]);
+    let short_branch = |name: &str| {
+        name.strip_prefix("refs/heads/")
+            .or_else(|| name.strip_prefix("refs/remotes/"))
+            .map(str::to_string)
+    };
+    // A remote's `HEAD` names that remote's default branch (`upstream/HEAD`
+    // -> `upstream/main` when the clone's remote is not called `origin`).
+    let remote_defaults = refs
+        .iter()
+        .filter_map(|line| line.split_once(' '))
+        .filter(|(name, _)| name.ends_with("/HEAD"))
+        .filter_map(|(_, target)| short_branch(target))
+        .collect::<Vec<_>>();
+    // A conventional default branch: a local `main`/`master`, or a remote's
+    // `main`/`master` (the branch after the remote name). A name that only
+    // ends in `/main`, such as a local `feature/main`, is not one.
+    let is_default_named = |refname: &str| {
+        let branch = refname.strip_prefix("refs/heads/").or_else(|| {
+            refname
+                .strip_prefix("refs/remotes/")
+                .and_then(|rest| rest.split_once('/'))
+                .map(|(_, branch)| branch)
+        });
+        matches!(branch, Some("main" | "master"))
+    };
+    let mut others = refs
+        .iter()
+        .map(|line| line.split_once(' ').map_or(line.as_str(), |(name, _)| name))
+        // Full ref names, shortened here: `%(refname:short)` abbreviates any
+        // remote's `HEAD` pointer to the bare remote name, which is no branch.
+        .filter(|name| !name.ends_with("/HEAD"))
+        .filter_map(|refname| short_branch(refname).map(|name| (name, is_default_named(refname))))
+        // The current branch cannot be its own base.
+        .filter(|(name, _)| !current.contains(name))
+        .collect::<Vec<_>>();
+    // Offer the likeliest base first: a remote's default branch, then a
+    // `main`/`master`, then the rest in ref order. Alphabetical order alone
+    // made `upstream/base` the example ahead of `upstream/main`.
+    others.sort_by_key(|(name, default_named)| {
+        if remote_defaults.contains(name) {
+            0
+        } else if *default_named {
+            1
+        } else {
+            2
+        }
+    });
+    let others = others.into_iter().map(|(name, _)| name).collect::<Vec<_>>();
+    // `base...HEAD` needs a merge base, so only a branch that shares history
+    // with HEAD is offered as a working `--base`. The probe is bounded; past
+    // the cap, "no branch shares history" would be unproven, so it stays
+    // unsaid.
+    const MERGE_BASE_PROBE_CAP: usize = 64;
+    let all_checked = others.len() <= MERGE_BASE_PROBE_CAP;
+    let mut related = Vec::new();
+    let mut unrelated = Vec::new();
+    for name in others.into_iter().take(MERGE_BASE_PROBE_CAP) {
+        let shares_history = crate::git::run_git_output_with_deadline(
+            root,
+            &["merge-base", name.as_str(), "HEAD"],
+            git_timeout,
+        )
+        .is_ok_and(|output| output.status.success());
+        if shares_history {
+            related.push(name);
+            if related.len() == 5 {
+                break;
+            }
+        } else {
+            unrelated.push(name);
+        }
+    }
+    BaseBranches {
+        current,
+        related,
+        unrelated,
+        all_checked,
+    }
+}
+
+/// What can be run next when no default base resolves (#17363 item 10), so
+/// a recommendation never carries a placeholder base.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum NoDefaultBaseStep {
+    /// Another branch shares history with `HEAD` and lacks `commits` of it:
+    /// the current branch's upstream, else the closest such branch.
+    OtherBranch { name: String, commits: u64 },
+    /// No such branch; `HEAD` has a parent commit.
+    LastCommit,
+    /// `HEAD` is the first commit: only uncommitted edits can be compared.
+    FirstCommit,
+    /// The base branch was not fetched into this shallow clone.
+    ShallowClone,
+    /// `analysis.base_ref` is set; the repair is to the configuration.
+    ConfiguredBase,
+    /// Git did not answer, so no command is established.
+    Unknown,
+}
+
+/// The branch to compare `HEAD` with, and how many commits of `HEAD` it
+/// lacks. A branch lacking none contains `HEAD`, so `name...HEAD` is empty and
+/// it is no first command even though `ripr check` accepts it.
+///
+/// The current branch's upstream wins when it qualifies. Otherwise the
+/// candidate lacking the fewest commits wins, ties kept in candidate order:
+/// a long-merged leftover branch loses to any closer one. When the closest
+/// branch is several commits back it is still the answer, since comparing with
+/// a branch is what `ripr check` does with a default base; doctor says how
+/// many commits that covers.
+fn base_branch_for_head(root: &Path, git_timeout: Option<Duration>) -> Option<(String, u64)> {
+    let git_line = |args: &[&str]| -> Option<String> {
+        let output = crate::git::run_git_output_with_deadline(root, args, git_timeout).ok()?;
+        output
+            .status
+            .success()
+            .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
+    };
+    let commits_lacking = |name: &str| -> Option<u64> {
+        git_line(&["rev-list", "--count", &format!("{name}..HEAD")])?
+            .parse()
+            .ok()
+            .filter(|commits| *commits > 0)
+    };
+    // Exits non-zero with no upstream or a detached `HEAD`.
+    if let Some(upstream) = git_line(&["rev-parse", "--abbrev-ref", "@{upstream}"])
+        && git_line(&["merge-base", &upstream, "HEAD"]).is_some()
+        && let Some(commits) = commits_lacking(&upstream)
+    {
+        return Some((upstream, commits));
+    }
+    base_branches(root, git_timeout)
+        .related
+        .into_iter()
+        .filter_map(|name| commits_lacking(&name).map(|commits| (name, commits)))
+        .min_by_key(|(_, commits)| *commits)
+}
+
+/// Classify the next step from the same facts `ripr check`'s refusal reports.
+pub(crate) fn no_default_base_step(
+    root: &Path,
+    git_timeout: Option<Duration>,
+) -> NoDefaultBaseStep {
+    if !matches!(
+        probe_head_ref_state(root, git_timeout),
+        HeadRefState::Resolved
+    ) {
+        return NoDefaultBaseStep::Unknown;
+    }
+    if !matches!(crate::config::configured_base_ref(root), Ok(None)) {
+        return NoDefaultBaseStep::ConfiguredBase;
+    }
+    if is_shallow_repository(root, git_timeout) {
+        return NoDefaultBaseStep::ShallowClone;
+    }
+    if let Some((name, commits)) = base_branch_for_head(root, git_timeout) {
+        return NoDefaultBaseStep::OtherBranch { name, commits };
+    }
+    // `--verify --quiet` exits 1 for a parent that does not exist; only that
+    // answer establishes a first commit.
+    match crate::git::run_git_output_with_deadline(
+        root,
+        &["rev-parse", "--verify", "--quiet", "HEAD~1^{commit}"],
+        git_timeout,
+    ) {
+        Ok(output) if output.status.success() => NoDefaultBaseStep::LastCommit,
+        Ok(output) if output.status.code() == Some(1) => NoDefaultBaseStep::FirstCommit,
+        Ok(_) | Err(_) => NoDefaultBaseStep::Unknown,
+    }
+}
+
 /// Repository facts that explain why no default base resolved and which
 /// `--base` would work: an unborn HEAD has nothing to diff, a shallow CI
 /// checkout never fetched its base branch, and a repository whose default
@@ -1755,63 +2062,12 @@ fn default_base_failure_context(root: &Path, git_timeout: Option<Duration>) -> S
     } else {
         String::new()
     };
-    let git_lines = |args: &[&str]| -> Vec<String> {
-        crate::git::run_git_output_with_deadline(root, args, git_timeout)
-            .ok()
-            .filter(|output| output.status.success())
-            .map(|output| {
-                String::from_utf8_lossy(&output.stdout)
-                    .lines()
-                    .map(str::trim)
-                    .filter(|line| !line.is_empty())
-                    .map(str::to_string)
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
-    let current = git_lines(&["symbolic-ref", "--quiet", "--short", "HEAD"]);
-    let others = git_lines(&[
-        "for-each-ref",
-        "--format=%(refname)",
-        "refs/heads",
-        "refs/remotes",
-    ])
-    .into_iter()
-    // Full ref names, shortened here: `%(refname:short)` abbreviates any
-    // remote's `HEAD` pointer to the bare remote name, which is no branch.
-    .filter(|name| !name.ends_with("/HEAD"))
-    .filter_map(|name| {
-        name.strip_prefix("refs/heads/")
-            .or_else(|| name.strip_prefix("refs/remotes/"))
-            .map(str::to_string)
-    })
-    // The current branch cannot be its own base.
-    .filter(|name| !current.contains(name))
-    .collect::<Vec<_>>();
-    // `base...HEAD` needs a merge base, so only a branch that shares history
-    // with HEAD is offered as a working `--base`. The probe is bounded; past
-    // the cap, "no branch shares history" would be unproven, so it stays
-    // unsaid.
-    const MERGE_BASE_PROBE_CAP: usize = 64;
-    let all_checked = others.len() <= MERGE_BASE_PROBE_CAP;
-    let mut related = Vec::new();
-    let mut unrelated = Vec::new();
-    for name in others.into_iter().take(MERGE_BASE_PROBE_CAP) {
-        let shares_history = crate::git::run_git_output_with_deadline(
-            root,
-            &["merge-base", name.as_str(), "HEAD"],
-            git_timeout,
-        )
-        .is_ok_and(|output| output.status.success());
-        if shares_history {
-            related.push(name);
-            if related.len() == 5 {
-                break;
-            }
-        } else {
-            unrelated.push(name);
-        }
-    }
+    let BaseBranches {
+        current,
+        related,
+        unrelated,
+        all_checked,
+    } = base_branches(root, git_timeout);
     let listed = |names: &[String]| {
         names
             .iter()
@@ -3113,6 +3369,80 @@ pub fn probe_working_tree_tracked_changes_within(
     }
 }
 
+/// Whether the tracked working tree under `root` holds exactly the content of
+/// one commit (#19023).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum WorktreeCommitMatch {
+    /// Every tracked path under `root` has the commit's content.
+    Matches,
+    /// At least one tracked path differs: an uncommitted edit, staged or not,
+    /// or a checkout of some other commit.
+    Differs,
+    /// The comparison did not run or did not answer. Never read as a match.
+    Unverified(String),
+}
+
+/// Compare the tracked working tree under `root` with `commit`.
+///
+/// A command that takes its diff from commits but reads evidence from files
+/// on disk uses this to say when the two are not the same subject. One
+/// `git diff --quiet <commit> -- .` answers for both an uncommitted tracked
+/// edit and a checkout that is not at `commit`. Untracked files are not
+/// compared, as in [`working_tree_has_tracked_changes`]. `commit` must be a
+/// resolved object id; anything else is `Unverified` without spawning git, so
+/// an unresolved revision can never be read as an option or as a match.
+pub(crate) fn worktree_tracked_content_matches_commit(
+    root: &Path,
+    commit: &str,
+    deadline: Option<Duration>,
+) -> WorktreeCommitMatch {
+    let is_object_id =
+        matches!(commit.len(), 40 | 64) && commit.bytes().all(|byte| byte.is_ascii_hexdigit());
+    if !is_object_id {
+        return WorktreeCommitMatch::Unverified(format!("`{commit}` is not a resolved commit id"));
+    }
+    let result = crate::git::run_git_output_with_deadline(
+        root,
+        &[
+            // Under `core.autocrlf` (the Windows Git default) `core.safecrlf`
+            // prints an "LF will be replaced by CRLF" warning for an edited
+            // LF file. That stderr text would turn a real difference into
+            // Unverified below. The setting only warns; it does not change
+            // what is compared (#19665).
+            "-c",
+            "core.safecrlf=false",
+            "diff",
+            "--quiet",
+            "--no-ext-diff",
+            crate::git::SUBMODULE_POINTERS_ONLY,
+            commit,
+            "--",
+            ".",
+        ],
+        deadline.or(Some(WORKING_TREE_PROBE_DEADLINE)),
+    );
+    match result {
+        Ok(out) => match out.status.code() {
+            Some(0) => WorktreeCommitMatch::Matches,
+            // `--quiet` prints nothing for a real difference. Outside a
+            // repository git falls back to its no-index mode and also exits
+            // 1, with an error on stderr; that is not an answer.
+            Some(1) if out.stderr.iter().all(u8::is_ascii_whitespace) => {
+                WorktreeCommitMatch::Differs
+            }
+            _ => {
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                let detail = stderr.lines().next().unwrap_or("unknown git error");
+                WorktreeCommitMatch::Unverified(format!(
+                    "git diff exited with {}: {detail}",
+                    out.status
+                ))
+            }
+        },
+        Err(err) => WorktreeCommitMatch::Unverified(format!("git could not be run: {err}")),
+    }
+}
+
 /// The stderr warning for a failed working-tree probe (#2074). Pure so the
 /// exact phrasings ("git could not be run", "git status exited with") are
 /// unit-testable without capturing stderr.
@@ -3195,7 +3525,13 @@ fn warn_if_git_operation_in_progress(root: &Path, git_timeout: Option<Duration>)
 ///
 /// `git rev-parse --git-path` is intentional instead of `root/.git/<marker>`:
 /// linked worktrees may use a `.git` file and Git can place operation state in
-/// a worktree-specific git directory.
+/// a worktree-specific git directory. `rebase-merge/` and `rebase-apply/` are
+/// directories and `MERGE_HEAD` is a file under both ref backends, but under
+/// reftable `CHERRY_PICK_HEAD` and `REVERT_HEAD` live inside the ref table
+/// (#18030, #16653). In a reftable repository those two are therefore also
+/// probed as exact root refs with `show-ref --exists`. A ref probe that cannot answer
+/// reads as "not in progress", like the marker probe, so this advisory fails
+/// open. The marker files are read under both backends.
 ///
 /// `rebase-apply` is shared by `git am` and the apply-backend rebase; Git
 /// itself tells them apart by the `applying` file inside it (see
@@ -3216,6 +3552,8 @@ fn git_operation_in_progress(root: &Path, git_timeout: Option<Duration>) -> Opti
             "CHERRY_PICK_HEAD",
             "--git-path",
             "REVERT_HEAD",
+            "--git-path",
+            "reftable",
         ],
         git_timeout,
     )
@@ -3224,30 +3562,53 @@ fn git_operation_in_progress(root: &Path, git_timeout: Option<Duration>) -> Opti
         return None;
     }
 
-    let markers = [
-        GitOperation::RebaseMerge,
-        GitOperation::RebaseApply,
-        GitOperation::Merge,
-        GitOperation::CherryPick,
-        GitOperation::Revert,
+    let operations = [
+        (GitOperation::RebaseMerge, None),
+        (GitOperation::RebaseApply, None),
+        // `MERGE_HEAD` stays a file under reftable too, so its file probe
+        // suffices under both backends.
+        (GitOperation::Merge, None),
+        (GitOperation::CherryPick, Some("CHERRY_PICK_HEAD")),
+        (GitOperation::Revert, Some("REVERT_HEAD")),
     ];
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .zip(markers)
-        .find_map(|(path, operation)| {
-            let path = path.trim();
-            if path.is_empty() {
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let paths: Vec<&str> = stdout.lines().map(str::trim).collect();
+    // The last row is the reftable stack directory (as in the edit cage's
+    // marker probe). Only a reftable repository pays for the ref probes, so
+    // the common files-backend run spawns no extra Git process.
+    let reftable = paths
+        .get(operations.len())
+        .is_some_and(|path| !path.is_empty() && root.join(path).is_dir());
+    paths
+        .iter()
+        .zip(operations)
+        .find_map(|(path, (operation, pseudoref))| {
+            let as_file = !path.is_empty() && root.join(path).exists();
+            let as_ref = || {
+                reftable
+                    && pseudoref.is_some_and(|name| pseudoref_resolves(root, name, git_timeout))
+            };
+            if !(as_file || as_ref()) {
                 return None;
             }
-            let marker = root.join(path);
-            if !marker.exists() {
-                return None;
-            }
-            if operation == GitOperation::RebaseApply && marker.join("applying").exists() {
+            if operation == GitOperation::RebaseApply && root.join(path).join("applying").exists() {
                 return Some(GitOperation::Am);
             }
             Some(operation)
         })
+}
+
+/// Whether the root ref `name` itself exists, read through Git's ref
+/// machinery so the files and reftable backends answer alike.
+///
+/// `git show-ref --exists` reads exactly the named ref. `rev-parse` would
+/// fall back to `refs/heads/<name>` and `refs/tags/<name>`, so an ordinary
+/// branch named `REVERT_HEAD` would fake a revert in progress (#18030).
+/// `--exists` needs Git 2.43, older than the 2.45 that reftable needs, and
+/// this probe only runs when a reftable stack exists.
+fn pseudoref_resolves(root: &Path, name: &str, git_timeout: Option<Duration>) -> bool {
+    crate::git::run_git_output_with_deadline(root, &["show-ref", "--exists", name], git_timeout)
+        .is_ok_and(|output| output.status.success())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3280,13 +3641,40 @@ impl GitOperation {
     }
 }
 
+/// The interrupted Git operation and its finish/abort commands, shared by the
+/// doctor advisory and the human `Start here` block so both name one next step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct GitOperationStep {
+    pub(crate) name: &'static str,
+    pub(crate) finish: &'static str,
+    pub(crate) abort: &'static str,
+}
+
+/// The operation in progress with its finish/abort commands, or `None` when
+/// none is in progress (or Git did not answer).
+pub(crate) fn git_operation_step(
+    root: &Path,
+    git_timeout: Option<Duration>,
+) -> Option<GitOperationStep> {
+    let operation = git_operation_in_progress(root, git_timeout)?;
+    let (name, finish, abort) = operation.name_and_commands();
+    Some(GitOperationStep {
+        name,
+        finish,
+        abort,
+    })
+}
+
 /// Doctor's advisory for an interrupted Git operation, or `None` when none is
 /// in progress (or Git did not answer). It shares the marker probe with the
 /// check-time warning so the two surfaces cannot disagree, and states the next
 /// step once: finish or abort the operation, then rerun.
 pub(crate) fn git_operation_advisory(root: &Path, git_timeout: Option<Duration>) -> Option<String> {
-    let operation = git_operation_in_progress(root, git_timeout)?;
-    let (name, finish, abort) = operation.name_and_commands();
+    let GitOperationStep {
+        name,
+        finish,
+        abort,
+    } = git_operation_step(root, git_timeout)?;
     Some(format!(
         "this repository is mid-{name}: while conflict markers remain, `ripr check` does not read \
          their regions as changes and exits 2 (analysis incomplete); \

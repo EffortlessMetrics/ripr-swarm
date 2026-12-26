@@ -1,0 +1,9 @@
+# RIPR-SPEC-0260: a helper no test calls is not setup for the Python `.get` default rule (#19567).
+[[extend]]
+id = "RIPR-SPEC-0260"
+tests = [
+  "crates/ripr/src/analysis/language/python/arm_activation_tests.rs::a_helper_no_test_calls_leaves_the_get_default_rule_in_place",
+]
+fixtures = [
+  "fixtures/python_unreached_get_default_unused_helper",
+]

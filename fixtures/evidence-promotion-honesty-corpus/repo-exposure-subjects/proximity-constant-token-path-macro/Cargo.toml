@@ -1,0 +1,5 @@
+[package]
+name = "repo_proximity_constant_token_path_macro"
+version = "0.0.0"
+edition = "2024"
+[workspace]

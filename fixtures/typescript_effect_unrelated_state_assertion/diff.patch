@@ -1,0 +1,12 @@
+diff --git a/src/m.ts b/src/m.ts
+--- a/src/m.ts
++++ b/src/m.ts
+@@ -1,7 +1,7 @@
+ export const log: string[] = [];
+ export function process(n: number): number {
+   log.push("start");
+-  audit("processed " + n);
++  ;
+   return n * 2;
+ }
+ function audit(msg: string): void {

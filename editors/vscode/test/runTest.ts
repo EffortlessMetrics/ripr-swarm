@@ -2,12 +2,22 @@ import * as path from 'path';
 import * as fs from 'fs';
 import { execFileSync, spawn } from 'child_process';
 import { createHash, randomUUID } from 'crypto';
-import { runTests } from '@vscode/test-electron';
-import { downloadVSCodeWithRetry, requireEditorDisplay, resetEditorSetupEvidence, verifyHostPrerequisites } from './hostPrerequisites';
+import { runTests, TestRunFailedError } from '@vscode/test-electron';
+import { downloadVSCodeWithRetry, editorDownloadFailure, requireEditorDisplay, resetEditorSetupEvidence, verifyHostPrerequisites } from './hostPrerequisites';
 import { stageGenuineActionableQueue } from './actionableQueueFixture';
 import { fullTitle, PACKAGED_REPAIR_START, REQUIRED_TITLE_SEPARATOR, requiredJourneyTitles } from './requiredJourneys';
-import { finalizeHostRun, resetHostLogDir, resolveUserDataDir } from './hostDiagnostics';
+import { observeEditorLaunch, finalizeHostRun, resetHostLogDir, resolveUserDataDir } from './hostDiagnostics';
 import { REPAIR_START_OBSERVATION, type RepairStartRun, validateRepairStartObservation } from './repairStartObservation';
+
+// #19781: VS Code 1.151 starts a chat session in a fresh profile at window
+// start. Its chat input model is created while the tests request code
+// actions, and the renderer cancelled an explicit code-action request in that
+// window. ripr uses no chat or language-model API, so the isolated test
+// profiles turn the AI features off and keep the chat side bar closed.
+export const QUIET_EDITOR_SETTINGS = {
+  'chat.disableAIFeatures': true,
+  'workbench.secondarySideBar.defaultVisibility': 'hidden',
+} as const;
 
 export function runGit(workspacePath: string, args: string[]): string {
   return execFileSync('git', args, {
@@ -172,8 +182,9 @@ async function runUntrustedTests(
   vscodeExecutablePath: string,
   extensionDevelopmentPath: string,
   extensionTestsPath: string,
-  launchArgs: string[]
-): Promise<void> {
+  launchArgs: string[],
+  testEnv: NodeJS.ProcessEnv
+): Promise<number> {
   const args = [
     '--no-sandbox',
     '--disable-gpu-sandbox',
@@ -185,19 +196,19 @@ async function runUntrustedTests(
     ...launchArgs
   ];
 
-  await new Promise<void>((resolve, reject) => {
+  return new Promise<number>((resolve, reject) => {
     const child = spawn(vscodeExecutablePath, args, {
-      env: process.env,
+      env: { ...process.env, ...testEnv },
       shell: false,
       stdio: 'inherit'
     });
     child.once('error', reject);
     child.once('close', (code, signal) => {
       if (code === 0) {
-        resolve();
+        resolve(code);
         return;
       }
-      reject(new Error(`untrusted VS Code test host exited with ${code ?? signal}`));
+      reject(new TestRunFailedError(code ?? undefined, signal ?? undefined));
     });
   });
 }
@@ -232,6 +243,7 @@ export async function main(runtime: TestHostRuntime = defaultTestHostRuntime) {
   let userDataPath = resolveUserDataDir(artifactRoot);
   let matrixDiagnostics: { userDataDir: string; receiptPath: string } | undefined;
   let error: unknown;
+  let downloading = false;
   try {
     const repairStartCase = process.env.RIPR_TEST_REPAIR_START_CASE;
     const repairStart = repairStartCase !== undefined;
@@ -305,7 +317,9 @@ export async function main(runtime: TestHostRuntime = defaultTestHostRuntime) {
     // Host acquisition can fail before a test can run. Resolve it before the
     // genuine producer, which may compile the separate xtask test harness.
     runtime.requireEditorDisplay(process.platform, process.env);
+    downloading = true;
     const vscodeExecutablePath = await runtime.downloadVSCode(cachePath, extensionDevelopmentPath);
+    downloading = false;
     await runtime.verifyHostPrerequisites(vscodeExecutablePath, artifactRoot);
     if (!repairStart && workspaceTrustMode === 'trusted' && process.env.RIPR_TEST_MULTIROOT_ONLY !== '1'
       && !process.env.RIPR_TEST_ACTIONABLE_QUEUE_ROOT) {
@@ -339,6 +353,7 @@ export async function main(runtime: TestHostRuntime = defaultTestHostRuntime) {
           'ripr.seamDiagnostics': true,
           'ripr.diagnosticProfile': repairStart ? 'full' : 'actionable',
           'security.workspace.trust.enabled': workspaceTrustMode !== 'trusted',
+          ...QUIET_EDITOR_SETTINGS,
         }, null, 2)}\n`
       );
     }
@@ -356,17 +371,20 @@ export async function main(runtime: TestHostRuntime = defaultTestHostRuntime) {
       );
     }
     if (workspaceTrustMode === 'untrusted') {
-      await runtime.runUntrustedTests(vscodeExecutablePath, extensionDevelopmentPath, extensionTestsPath, launchArgs);
+      await observeEditorLaunch(userDataPath, 'untrusted', env =>
+        runtime.runUntrustedTests(vscodeExecutablePath, extensionDevelopmentPath, extensionTestsPath, launchArgs, env));
     } else if (process.env.RIPR_TEST_MULTIROOT_ONLY !== '1') {
-      const exitCode = await runtime.runTests({
+      await observeEditorLaunch(userDataPath, 'trusted', extensionTestsEnv => runtime.runTests({
+        extensionTestsEnv: repairRun
+          ? { ...extensionTestsEnv, RIPR_TEST_REPAIR_START_RUN: JSON.stringify(repairRun) }
+          : extensionTestsEnv,
         vscodeExecutablePath,
         extensionDevelopmentPath,
         extensionTestsPath,
         launchArgs,
-        extensionTestsEnv: repairRun ? { RIPR_TEST_REPAIR_START_RUN: JSON.stringify(repairRun) } : undefined,
-      });
+      }));
       if (repairRun) {
-        if (exitCode !== 0 || !fs.existsSync(repairRun.output)) {
+        if (!fs.existsSync(repairRun.output)) {
           throw new Error('repair Start host did not produce a fresh observation with a successful exit');
         }
         const observation = JSON.parse(fs.readFileSync(repairRun.output, 'utf8'));
@@ -410,6 +428,7 @@ export async function main(runtime: TestHostRuntime = defaultTestHostRuntime) {
           // explicitly instead of inheriting the actionable UI default.
           'ripr.diagnosticProfile': 'full',
           'security.workspace.trust.enabled': false,
+          ...QUIET_EDITOR_SETTINGS,
         }, null, 2)}\n`);
       process.env.RIPR_TEST_MULTIROOT = '1';
       process.env.RIPR_TEST_GREP = '^Real multi-root server acceptance';
@@ -419,7 +438,8 @@ export async function main(runtime: TestHostRuntime = defaultTestHostRuntime) {
       process.env.RIPR_TEST_CLIPBOARD_CAPTURE_PATH = path.join(matrixUserData, 'clipboard.txt');
       matrixDiagnostics = { userDataDir: matrixUserData,
         receiptPath: matrixReceiptPath };
-      await runtime.runTests({
+      await observeEditorLaunch(userDataPath, 'multiroot', extensionTestsEnv => runtime.runTests({
+        extensionTestsEnv,
         vscodeExecutablePath,
         extensionDevelopmentPath,
         extensionTestsPath,
@@ -428,7 +448,7 @@ export async function main(runtime: TestHostRuntime = defaultTestHostRuntime) {
           '--disable-extensions', '--extensions-dir', extensionsPath,
           '--user-data-dir', matrixUserData,
         ],
-      });
+      }));
     }
   } catch (caught) {
     error = caught;
@@ -438,6 +458,7 @@ export async function main(runtime: TestHostRuntime = defaultTestHostRuntime) {
     userDataDir: userDataPath,
     matrix: matrixDiagnostics,
     error,
+    downloadFailure: downloading ? editorDownloadFailure(error, process.env) : undefined,
   });
   if (exitCode !== 0) {
     runtime.exit(exitCode);

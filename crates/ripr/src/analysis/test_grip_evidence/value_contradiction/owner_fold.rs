@@ -22,8 +22,10 @@
 //! the callers leave a differing receiver call or tuple unread, so the
 //! readings can withhold credit and cannot grant it.
 
+use super::constructor_receiver::ReceiverConstructors;
 use super::{
-    Value, bool_payload_operand_range, fold_expression, fold_function_value_within, strip_parens,
+    FoldHelpers, Value, bool_payload_operand_range, fold_expression,
+    fold_function_value_with_helpers, strip_parens,
 };
 use crate::analysis::syntax::parse_clean_source_file;
 use crate::analysis::syntax::parse_clean_source_file_memoized;
@@ -93,6 +95,9 @@ pub(super) struct OwnerFold {
     /// The width every integer the fold produces must fit when the return
     /// type names none (a peeled `bool` payload, #16400); `None` otherwise.
     operand_range: Option<(i128, i128)>,
+    /// #18353: the helper calls this fold may evaluate; empty (the default)
+    /// stops at every call.
+    helpers: FoldHelpers,
 }
 
 impl OwnerFold {
@@ -122,6 +127,7 @@ impl OwnerFold {
                 records,
                 components: OnceCell::new(),
                 operand_range: None,
+                helpers: FoldHelpers::default(),
             });
         };
         // `&mut self` and `mut self` may write a field before reading it, and
@@ -145,18 +151,17 @@ impl OwnerFold {
             if receiver_range.contains_range(token.text_range()) {
                 continue;
             }
-            // `self` must be the whole base of `self.name`: a bare `self`
-            // (passed on, compared, returned), `self.0`, `self.method()` or a
+            // `self` must be the whole base of `self.name` or `self.0`: a bare
+            // `self` (passed on, compared, returned), `self.method()` or a
             // `self` inside a macro's tokens is not a field value.
             let path_expr = token.parent_ancestors().find_map(ast::PathExpr::cast)?;
             if path_expr.syntax().text_range() != token.text_range() {
                 return None;
             }
             let field = path_expr.syntax().parent().and_then(ast::FieldExpr::cast)?;
+            // #19009: a tuple field (`self.0`) is keyed by its index; a
+            // receiver the test spells as `Type(2)` supplies it by position.
             let name = field.name_ref()?;
-            if name.syntax().text().to_string().parse::<u64>().is_ok() {
-                return None;
-            }
             let name = field_key(&name.syntax().text().to_string()).to_string();
             edits.push((field.syntax().text_range(), field_parameter(&name)));
             fields.insert(name);
@@ -185,16 +190,22 @@ impl OwnerFold {
             records,
             components: OnceCell::new(),
             operand_range: None,
+            helpers: FoldHelpers::default(),
         })
     }
 
     /// This fold with its intermediates held to `operand_range`; see
-    /// [`fold_function_value_within`].
+    /// [`super::fold_function_value_within`].
     pub(super) fn with_operand_range(self, operand_range: Option<(i128, i128)>) -> Self {
         Self {
             operand_range,
             ..self
         }
+    }
+
+    /// This fold also evaluating a bare call to one of `helpers` (#18353).
+    pub(super) fn with_helpers(self, helpers: FoldHelpers) -> Self {
+        Self { helpers, ..self }
     }
 
     /// The owner's value at `arguments`, called on a receiver whose fields
@@ -216,7 +227,12 @@ impl OwnerFold {
             _ => return None,
         }
         values.extend_from_slice(arguments);
-        if let Some(value) = fold_function_value_within(&self.text, &values, self.operand_range) {
+        if let Some(value) = fold_function_value_with_helpers(
+            &self.text,
+            &values,
+            self.operand_range,
+            Some(&self.helpers),
+        ) {
             return Some(Folded::Scalar(value));
         }
         self.components
@@ -224,10 +240,11 @@ impl OwnerFold {
             .as_ref()?
             .iter()
             .map(|component| {
-                fold_function_value_within(
+                fold_function_value_with_helpers(
                     &component.text,
                     &values,
                     component.operand_range.or(self.operand_range),
+                    Some(&self.helpers),
                 )
             })
             .collect::<Option<Vec<_>>>()
@@ -237,6 +254,12 @@ impl OwnerFold {
     /// The receiver fields this version reads; empty without a receiver.
     pub(super) fn receiver_fields(&self) -> &[String] {
         self.receiver_fields.as_deref().unwrap_or_default()
+    }
+
+    /// Whether this version's return and parameter types are all fixed-width
+    /// integers whose range the fold enforces (#19069).
+    pub(super) fn has_fixed_width_integer_signature(&self) -> bool {
+        super::has_fixed_width_integer_signature(&self.text)
     }
 
     pub(super) fn has_receiver(&self) -> bool {
@@ -552,14 +575,28 @@ fn tuple_tail_components(text: &str) -> Option<Vec<TupleComponent>> {
 
 /// The receiver fields and the argument texts when `operand` is exactly
 /// `Type { field: literal, .. }.name(args)`: a record literal of the owner's
-/// self type, every spelled field an integer the fold reads. A parenthesized
+/// self type, every spelled field an integer the fold reads. A tuple-struct
+/// literal (`Type(2).name(args)`, #19009) reads the same, keyed by position. A parenthesized
 /// literal reads the same. `None` for any
 /// other receiver: a binding, a constructor call or a nested expression may
 /// hold field values the assertion does not show.
+#[cfg(test)]
 pub(super) fn literal_receiver_call(
     operand: &str,
     self_type: &str,
     name: &str,
+) -> Option<(BTreeMap<String, i128>, Vec<String>)> {
+    receiver_call(operand, self_type, name, None)
+}
+
+/// [`literal_receiver_call`], also reading a receiver built by one of the
+/// self type's own `constructors` at literal arguments (`Type::new(2)`,
+/// #18865), whose fields are the constructor's folded at those arguments.
+pub(super) fn receiver_call(
+    operand: &str,
+    self_type: &str,
+    name: &str,
+    constructors: Option<&ReceiverConstructors>,
 ) -> Option<(BTreeMap<String, i128>, Vec<String>)> {
     let wrapped = format!("fn ripr_operand() {{ let _ = {operand}\n; }}");
     let parse = parse_clean_source_file_memoized(&wrapped)?;
@@ -575,19 +612,61 @@ pub(super) fn literal_receiver_call(
     if call.name_ref()?.syntax().text() != name || call.generic_arg_list().is_some() {
         return None;
     }
-    let ast::Expr::RecordExpr(record) = strip_parens(call.receiver()?)? else {
-        return None;
+    let record = match strip_parens(call.receiver()?)? {
+        ast::Expr::RecordExpr(record) => record,
+        ast::Expr::CallExpr(constructor) => {
+            let fields = tuple_literal_fields(&constructor, self_type).or_else(|| {
+                constructors.and_then(|constructors| constructors.fields_at(&constructor))
+            })?;
+            return Some((fields, call_argument_texts(&call)?));
+        }
+        _ => return None,
     };
     // A functional update (`..rest`) needs no refusal of its own: a field it
     // supplies is not spelled, and a field the owner reads but the literal
     // does not spell leaves the call unread.
     let fields = record_literal_fields(&record, self_type)?;
-    let arguments = call
-        .arg_list()?
+    Some((fields, call_argument_texts(&call)?))
+}
+
+fn call_argument_texts(call: &ast::MethodCallExpr) -> Option<Vec<String>> {
+    Some(
+        call.arg_list()?
+            .args()
+            .map(|argument| argument.syntax().text().to_string())
+            .collect(),
+    )
+}
+
+/// #19009: the integer fields a tuple-struct literal of `type_name` spells
+/// (`Unicode(2)`), keyed by position as [`OwnerFold::read`] keys `self.0`.
+/// `None` for another or a qualified path, a generic call, or a field value
+/// the fold does not read. The callee is matched by name only: an owner that
+/// reads `self.0` has a tuple-struct self type, whose constructor is that
+/// name, and a test scope that rebinds the name calls something other than
+/// the owner, where withholding credit is still right. The reading withholds
+/// and never grants.
+fn tuple_literal_fields(call: &ast::CallExpr, type_name: &str) -> Option<BTreeMap<String, i128>> {
+    let ast::Expr::PathExpr(callee) = call.expr()? else {
+        return None;
+    };
+    let path = callee.path()?;
+    let segment = path.segment()?;
+    if path.qualifier().is_some()
+        || segment.generic_arg_list().is_some()
+        || segment.syntax().text() != type_name
+    {
+        return None;
+    }
+    let environment = BTreeMap::new();
+    call.arg_list()?
         .args()
-        .map(|argument| argument.syntax().text().to_string())
-        .collect();
-    Some((fields, arguments))
+        .enumerate()
+        .map(|(index, argument)| {
+            let value = fold_expression(&argument.syntax().text().to_string(), &environment)?;
+            Some((index.to_string(), value))
+        })
+        .collect()
 }
 
 #[cfg(test)]

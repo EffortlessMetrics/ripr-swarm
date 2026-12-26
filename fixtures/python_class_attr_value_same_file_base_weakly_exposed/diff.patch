@@ -1,0 +1,12 @@
+diff --git a/src/clock.py b/src/clock.py
+--- a/src/clock.py
++++ b/src/clock.py
+@@ -4,7 +4,7 @@
+ 
+ 
+ class Clock(Base):
+-    _PER_YEAR = 12
++    _PER_YEAR = 13
+     _PER_DAY = 24
+ 
+     def __init__(self, hours):

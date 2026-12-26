@@ -1,0 +1,11 @@
+# A changed TypeScript row whose only code is a regex literal is a probe candidate (#18932).
+[[extend]]
+id = "RIPR-SPEC-0156"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/deleted_lines_tests.rs::changed_regex_alone_on_its_line_is_a_candidate",
+  "crates/ripr/src/analysis/language/typescript/deleted_lines_tests.rs::changed_regex_argument_row_is_a_candidate",
+  "crates/ripr/src/analysis/language/typescript/deleted_lines_tests.rs::comment_holding_a_pattern_is_still_no_candidate",
+  "crates/ripr/src/analysis/language/typescript/deleted_lines_tests.rs::deleted_regex_alone_on_its_line_is_base_side_evidence",
+  "crates/ripr/src/analysis/language/typescript/deleted_lines_tests.rs::code_only_keeps_a_placeholder_for_a_regex_literal",
+  "crates/ripr/src/analysis/language/typescript/deleted_lines_tests.rs::changed_division_continuation_row_is_a_candidate",
+]

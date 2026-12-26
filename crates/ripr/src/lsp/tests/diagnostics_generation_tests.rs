@@ -60,6 +60,7 @@ fn many_uri_workspace(
 
 fn commit_workspace(backend: &Backend, workspace: WorkspaceDiagnostics) -> Result<(), String> {
     let transaction = backend
+        .refresh_execution_for_test()
         .prepare_refresh_transaction(workspace)
         .ok_or_else(|| "expected refresh transaction".to_string())?;
     let super::super::backend::RefreshTransaction {
@@ -70,6 +71,7 @@ fn commit_workspace(backend: &Backend, workspace: WorkspaceDiagnostics) -> Resul
         ..
     } = transaction;
     backend
+        .refresh_execution_for_test()
         .commit_refresh_snapshot(snapshot, &plan, &pending_analyzed, &pending_entered)
         .ok_or_else(|| "expected snapshot commit".to_string())?;
     Ok(())
@@ -117,6 +119,7 @@ fn prepare_and_commit_share_one_generation_without_deep_cloning() -> Result<(), 
     let constructions_before = DiagnosticsGeneration::map_construction_count();
     let deep_before = DiagnosticsGeneration::deep_clone_count();
     let transaction = backend
+        .refresh_execution_for_test()
         .prepare_refresh_transaction(first)
         .ok_or_else(|| "expected first refresh transaction".to_string())?;
     let first_generation = transaction.snapshot.diagnostics_by_uri.clone();
@@ -128,6 +131,7 @@ fn prepare_and_commit_share_one_generation_without_deep_cloning() -> Result<(), 
         ..
     } = transaction;
     backend
+        .refresh_execution_for_test()
         .commit_refresh_snapshot(snapshot, &plan, &pending_analyzed, &pending_entered)
         .ok_or_else(|| "expected first commit".to_string())?;
     if DiagnosticsGeneration::map_construction_count() != constructions_before {
@@ -156,6 +160,7 @@ fn prepare_and_commit_share_one_generation_without_deep_cloning() -> Result<(), 
     let constructions_before_second = DiagnosticsGeneration::map_construction_count();
     let deep_before_second = DiagnosticsGeneration::deep_clone_count();
     let second_transaction = backend
+        .refresh_execution_for_test()
         .prepare_refresh_transaction(second)
         .ok_or_else(|| "expected second refresh transaction".to_string())?;
     if !second_transaction

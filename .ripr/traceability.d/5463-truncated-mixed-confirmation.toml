@@ -1,0 +1,5 @@
+[[extend]]
+id = "RIPR-SPEC-0224"
+tests = [
+  "crates/ripr/src/analysis/classifier/finding/tests.rs::build_finding_mixed_confirmation_requires_a_complete_related_test_window",
+]

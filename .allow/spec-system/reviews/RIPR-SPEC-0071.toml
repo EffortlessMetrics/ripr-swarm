@@ -1,0 +1,16 @@
+schema_version = "1"
+producer = "xtask specs close"
+spec_id = "RIPR-SPEC-0071"
+spec_path = "docs/specs/RIPR-SPEC-0071-typescript-bun-evidence-use-case.md"
+content_digest = "sha256:ea81eba0cb6eb02834b8a13abc160bcb0e89248aac8f964eda86cbc383770a4e"
+status_observed = "proposed"
+observed_at = "2026-12-09"
+reviewed_by = "OpenAI Codex review for #2708 (verified by landing PR review)"
+disposition = "acceptance_candidate"
+disposition_detail = "Thirty Bun-related Rust tests passed. The seven-case calibration report had seven public-packet exclusions and no repair-ready case. The configured-bridge inventory retains an unknown profile. The native TypeScript complete-packet fixture emitted a validated packet with preview_advisory_only on the real check route, as governed by 0087 and 0088. This is a calibrated preview contract."
+reasons_inspected = []
+evidence_refs = []
+limitations = []
+receipt_id = "sha256:4d4d4fd20b3e3764edba0c09d321aeb62a95f4b97b5b03503bb20b6f947ffb91"
+claim_boundary = "An asserted, content-bound record that this exact spec content was observed by the named reviewer and reached the labeled advisory maintenance disposition; the PR review that lands the receipt is the verification act."
+non_claims = ["specification correctness or completeness", "normative document status, requirement lifecycle, implementation, evidence, or support state", "acceptance, deprecation, supersession, migration, merge eligibility, or branch protection"]

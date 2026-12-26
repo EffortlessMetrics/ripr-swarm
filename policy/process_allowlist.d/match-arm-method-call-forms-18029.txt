@@ -1,0 +1,2 @@
+crates/ripr/tests/match_arm_method_call_forms.rs|Command::new|1|cli-tests|#18029: runs the built ripr binary (`check --format repo-exposure-json`) against an isolated temporary Cargo workspace with fixed in-memory sources to read one match-arm seam's grip class. No shell, network, or user-repository mutation.
+crates/ripr/tests/match_arm_method_call_forms.rs|use std::process::Command|1|cli-tests|#18029: imports Command for the single built-binary run above.

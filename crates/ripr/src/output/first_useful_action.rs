@@ -314,7 +314,7 @@ fn validate_receipt_projection(
         .and_then(Value::as_str)
         .ok_or_else(|| "missing inputs.agent_verify_json".to_string())?;
     let verify_file = canonical_first_action_path(root, verify_path, "verify artifact")?;
-    let verify_raw = std::fs::read_to_string(&verify_file)
+    let verify_raw = crate::bounded_input::read_repository_artifact(&verify_file)
         .map_err(|err| format!("cannot read verify artifact `{verify_path}`: {err}"))?;
     let verify_sha = provenance
         .get("verify_artifact")
@@ -395,7 +395,8 @@ fn validate_receipt_projection(
             .and_then(|value| value.get("sha256"))
             .and_then(Value::as_str)
             .ok_or_else(|| format!("missing provenance.{name}.sha256"))?;
-        let raw = std::fs::read(path).map_err(|err| format!("cannot read {name}: {err}"))?;
+        let raw = crate::bounded_input::read_repository_file_bytes(path)
+            .map_err(|err| format!("cannot read {name}: {err}"))?;
         if sha256_bytes(&raw) != declared {
             return Err(format!("{name} commitment does not match receipt"));
         }

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::propagation_witness"))]
 use super::*;
 use crate::analysis::facts::FunctionSourceRole;
 use crate::analysis::facts::{FunctionSummary, ReturnFact};
@@ -2123,6 +2124,32 @@ fn direct_collection_push_completes_effect_target_and_rejects_wrong_observer() -
         "assert!(result);",
         "items"
     ));
+    // #18369: an expected-first literal leaves the second operand as the
+    // observed subject; a binding, a const or the receiver itself on the
+    // first side does not.
+    assert!(assertion_observes_direct_collection(
+        "assert_eq!(vec![11], items);",
+        "items"
+    ));
+    assert!(assertion_observes_direct_collection(
+        "assert_eq!(1, items.len());",
+        "items"
+    ));
+    for refused in [
+        "assert_eq!(expected, items);",
+        "assert_eq!(EXPECTED, items);",
+        "assert_eq!(vec![items[0]], items);",
+        "assert_eq!(vec![11], other);",
+        "assert_ne!(vec![11], items);",
+        "assert_eq!(vec![11], vec![11]);",
+        "assert_eq!(11.items, items);",
+        "assert_eq!(11.len(), items);",
+    ] {
+        assert!(
+            !assertion_observes_direct_collection(refused, "items"),
+            "{refused}"
+        );
+    }
     assert!(!assertion_observes_direct_collection(
         "assert!(label.contains(\"record_effect\"));",
         "items"
@@ -2332,10 +2359,19 @@ fn direct_collection_count_read_confirms_only_a_deleted_push() {
         "events",
         true,
     ));
-    assert!(!assertion_observes_direct_collection_for_probe(
+    // #18369: an identifier-free literal written first is the expected
+    // value, so `assert_eq!(1, events.len())` reads the count exactly as
+    // `assert_eq!(events.len(), 1)` does: it confirms a deleted push and
+    // still never the pushed payload.
+    assert!(assertion_observes_direct_collection_for_probe(
         "assert_eq!(1, events.len());",
         "events",
         true,
+    ));
+    assert!(!assertion_observes_direct_collection_for_probe(
+        "assert_eq!(1, events.len());",
+        "events",
+        false,
     ));
 }
 
@@ -2513,4 +2549,13 @@ fn an_outermost_literal_offset_payload_change_completes_the_witness() {
         !current_path_witness_with(&changed, &sinks, &|_| true)
             .is_some_and(|witness| witness.completeness == PathCompleteness::Complete)
     );
+}
+
+/// RIPR-SPEC-0370: a `..` inside a return call is not a loop-header range probe.
+#[test]
+fn return_call_embedding_range_literal_does_not_complete_range_bound_witness() {
+    let line = 10;
+    let probe = probe_at(ProbeFamily::ReturnValue, "ignore(1..n)", line);
+    let sinks = vec![sink(FlowSinkKind::ReturnValue, "acc", line)];
+    assert!(current_path_witness(&probe, &sinks).is_none());
 }

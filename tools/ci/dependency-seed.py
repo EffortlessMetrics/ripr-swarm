@@ -45,6 +45,9 @@ EXPANDED_LIMIT = 1536 * 1024 * 1024
 MANIFEST_LIMIT = 4 * 1024 * 1024
 MEMBER_LIMIT = 20000
 CARGO_MESSAGES_LIMIT = 16 * 1024 * 1024
+# The shard build has three phases (#20418). A report over the last two alone is
+# still valid; an unset capture path is refused as a missing file, not skipped.
+BUILD_CAPTURE_COUNTS = (2, 3)
 PRODUCER_SECONDS = 120  # Freeze budget; the upload has a separate one-minute cap.
 READER_SECONDS = 90
 PAX_LIMIT = 2048
@@ -81,6 +84,14 @@ class SeedPayloadRejected(ValueError):
 
 class SeedValidationError(ValueError):
     """An explicit format, integrity or identity guard rejected its input."""
+
+
+class SeedProducerSuperseded(SeedValidationError):
+    def __init__(self, artifact_id, run_id, anchor, current_anchor, identity_matches):
+        super().__init__("producer_superseded_after_download")
+        self.recheck = {"artifact_id": artifact_id, "run_id": run_id,
+                        "main_anchor_before": anchor, "main_anchor_after": current_anchor,
+                        "run_identity_matches": identity_matches, "main_anchor_matches": current_anchor == anchor}
 
 
 class SeedTimeBudgetExceeded(ValueError):
@@ -307,7 +318,7 @@ def cargo_messages(paths):
 
 
 def build_observations(paths):
-    require(paths and len(paths) == 2, "missing_build_observations")
+    require(paths and len(paths) in BUILD_CAPTURE_COUNTS, "missing_build_observations")
     phases = []
     for path in paths:
         counts = {kind: {"fresh": 0, "rebuilt": 0} for kind in ("registry", "workspace", "other")}
@@ -327,7 +338,7 @@ def executable_footprint(root, paths):
     result = {"scope": "cargo_compiler_artifact_executable_fields", "status": "unavailable",
               "nextest_coverage": "not_assessed", "byte_semantics": "logical_size_once_per_unique_path"}
     try:
-        require(paths and len(paths) == 2, "missing_build_observations")
+        require(paths and len(paths) in BUILD_CAPTURE_COUNTS, "missing_build_observations")
         root = canonical_directory(root)
         target = canonical_directory(root / "target")
         captures, executables, seen_captures = [], {}, set()
@@ -877,8 +888,9 @@ def restore(root, key, api, runner_temp, downloader=None):
                 raise SeedPayloadRejected(str(error), artifact) from error
             require(api.get(f"actions/artifacts/{artifact['id']}") == artifact, "artifact_changed_after_download")
             current, current_anchor = landed_native(api, producer["sha"])
-            require(NATIVE.run_identity(current, producer["sha"]) == NATIVE.run_identity(run, producer["sha"])
-                    and current_anchor == anchor, "producer_superseded_after_download")
+            identity_matches = NATIVE.run_identity(current, producer["sha"]) == NATIVE.run_identity(run, producer["sha"])
+            if not identity_matches or current_anchor != anchor:
+                raise SeedProducerSuperseded(artifact["id"], producer["run_id"], anchor, current_anchor, identity_matches)
             promote_without_replacement(staging, target)
             return {"status": "hit", "artifact_id": artifact["id"], "artifact_digest": artifact["digest"],
                     "producer": producer, "main_anchor": anchor, "members": len(inventory),
@@ -968,6 +980,8 @@ def main():
         receipt.update(status="miss" if args.operation == "restore" else "not_produced", reason=str(error))
         if isinstance(error, SeedPayloadRejected):
             receipt["rejected_artifact"] = error.artifact
+        elif isinstance(error, SeedProducerSuperseded):
+            receipt["producer_recheck"] = error.recheck
     receipt["elapsed_seconds"] = round(time.monotonic() - started, 3)
     write_receipt(args.receipt, receipt)
     return 0

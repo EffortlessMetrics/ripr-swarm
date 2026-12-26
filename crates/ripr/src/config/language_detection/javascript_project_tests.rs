@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "config"))]
 //! #17787: a JavaScript-only tree reads as JavaScript in doctor and
 //! first-pr, and `init` enables it even without a `package.json`.
 
@@ -61,6 +62,7 @@ fn a_package_json_beside_javascript_only_reads_as_javascript() -> Result<(), Str
     Ok(())
 }
 
+#[cfg(feature = "lang-typescript")]
 #[test]
 fn doctor_scope_names_javascript_once_when_typescript_enables_it() -> Result<(), String> {
     let config = crate::config::parse_config_diagnostic(
@@ -106,6 +108,7 @@ fn first_pr_names_a_javascript_project() -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(feature = "lang-typescript")]
 fn init_enabled(root: &std::path::Path) -> Result<Vec<LanguageId>, String> {
     let body = crate::config::generated_init_config_for_root(root);
     let parsed = crate::config::parse_config_diagnostic(&body)
@@ -120,6 +123,8 @@ fn init_enables_manifestless_javascript_source() -> Result<(), String> {
         ("node-test", &["src/price.js", "test/price.test.js"][..]),
         ("root-file", &["index.cjs"][..]),
         ("lib-dir", &["lib/price.mjs"][..]),
+        // Below the child-directory rules, read by the source census (#20301).
+        ("two-deep", &["web/app/x.js"][..]),
     ] {
         let root = scratch(name, files)?;
         let enabled = init_enabled(&root);
@@ -132,13 +137,12 @@ fn init_enables_manifestless_javascript_source() -> Result<(), String> {
 #[cfg(feature = "lang-typescript")]
 #[test]
 fn init_keeps_typescript_off_for_stray_or_tooling_javascript() -> Result<(), String> {
-    let cases: [(&str, &[&str]); 6] = [
+    let cases: [(&str, &[&str]); 5] = [
         ("beside-cargo", &["Cargo.toml", "scripts/release.js"]),
         ("beside-python", &["pyproject.toml", "static/app.js"]),
         ("tooling-config", &["eslint.config.js"]),
         ("docs-site", &["docs/site.js"]),
         ("node-modules", &["node_modules/dep/index.js"]),
-        ("two-deep", &["web/app/x.js"]),
     ];
     for (name, files) in cases {
         let root = scratch(name, files)?;

@@ -276,6 +276,12 @@ class SourceControls(SourceFixture):
         result = subprocess.run(argv, env=env, capture_output=True, check=False, timeout=5)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(receipt.read_bytes())["status"], "reported")
+        self.assertEqual(len(SEED.build_observations([*paths, paths[1]])), 3)
+        for count in (paths[:1], [*paths, *paths]):
+            with self.assertRaisesRegex(ValueError, "missing_build_observations"):
+                SEED.build_observations(count)
+        with self.assertRaisesRegex(ValueError, "missing_completed_native_capture"):
+            SEED.build_observations([Path(""), *paths])
         second[-1]["success"] = False
         paths[1].write_text("\n".join(json.dumps(row) for row in second) + "\n")
         result = subprocess.run(argv, env=env, capture_output=True, check=False, timeout=5)
@@ -575,8 +581,13 @@ class WorkflowControls(unittest.TestCase):
         for step in (freeze, retain):
             self.assertIn("CAPTURE_WITHOUT_XTASK: ${{ steps.dependency-build.outputs.capture_without_xtask }}", step)
             self.assertIn("CAPTURE_WORKSPACE: ${{ steps.dependency-build.outputs.capture_workspace }}", step)
-            self.assertIn('--messages "$CAPTURE_WITHOUT_XTASK" "$CAPTURE_WORKSPACE"', step)
+            self.assertIn('"$CAPTURE_WITHOUT_XTASK" "$CAPTURE_WORKSPACE"', step)
             self.assertNotIn("--messages target/nextest/", step)
+        # The first phase compiles most registry units, so a report without it
+        # would show a cold build as fully reused.
+        self.assertIn("CAPTURE_LIBRARY_TESTS: ${{ steps.dependency-build.outputs.capture_library_tests }}", retain)
+        self.assertIn('--messages "$CAPTURE_LIBRARY_TESTS" "$CAPTURE_WITHOUT_XTASK"', retain)
+        self.assertIn('--messages "$CAPTURE_WITHOUT_XTASK" "$CAPTURE_WORKSPACE"', freeze)
         self.assertIn("target/nextest/ci/build-metrics/", retain)
         self.assertIn("            target/nextest/ci/build-metrics/\n", workflow)
         self.assertNotIn("            ${{ runner.temp }}", workflow)
@@ -604,25 +615,29 @@ class WorkflowControls(unittest.TestCase):
         script = self.script(self.step(workflow, "Build the test binaries one memory-heavy crate at a time"))
         script = script.replace("${{ matrix.shard }}", "1").replace("time_tool=/usr/bin/time", "time_tool=/missing-timer")
         commands = [line for line in script.splitlines() if line.startswith("build_phase ")]
-        expected = ["test --no-run --locked --workspace --exclude xtask --message-format=json-render-diagnostics",
+        expected = ["test --no-run --locked --workspace --exclude xtask --lib --message-format=json-render-diagnostics",
+                    "test --no-run --locked --workspace --exclude xtask --message-format=json-render-diagnostics",
                     "test --no-run --locked --workspace --message-format=json-render-diagnostics"]
-        self.assertEqual(commands, ["build_phase without-xtask cargo " + expected[0], "build_phase workspace cargo " + expected[1]])
+        self.assertEqual(commands, ["build_phase library-tests cargo " + expected[0],
+                                    "build_phase without-xtask cargo " + expected[1],
+                                    "build_phase workspace cargo " + expected[2]])
         with tempfile.TemporaryDirectory(prefix="dependency-shell-") as temporary:
             root = Path(temporary)
             binary = root / "bin"
             binary.mkdir()
             for name, body in {
-                "cargo": '#!/usr/bin/python3\nimport os,sys\nwith open(os.environ["TRACE"], "a") as trace: trace.write(" ".join(sys.argv[1:]) + "\\n")\ntry:\n os.write(1, b\'{"reason":"build-finished","success":true}\\n\' + b"native trailing output\\n" * 5000)\nexcept OSError:\n sys.exit(74)\nsys.exit(int(os.environ["FIRST_EXIT" if "--exclude" in sys.argv else "SECOND_EXIT"]))\n',
+                "cargo": '#!/usr/bin/python3\nimport os,sys\nwith open(os.environ["TRACE"], "a") as trace: trace.write(" ".join(sys.argv[1:]) + "\\n")\ntry:\n os.write(1, b\'{"reason":"build-finished","success":true}\\n\' + b"native trailing output\\n" * 5000)\nexcept OSError:\n sys.exit(74)\nsys.exit(int(os.environ["LIBRARY_EXIT" if "--lib" in sys.argv else "FIRST_EXIT" if "--exclude" in sys.argv else "SECOND_EXIT"]))\n',
                 "git": '#!/bin/bash\nprintf "%s\\n" aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n',
                 "sleep": '#!/bin/bash\nexit 1\n',
             }.items():
                 path = binary / name
                 path.write_text(body)
                 path.chmod(0o700)
-            for first, second, unavailable in ((0, 0, ""), (37, 0, ""), (0, 37, ""),
-                                               (0, 0, "open"), (37, 0, "open"),
-                                               (0, 0, "write"), (37, 0, "write")):
-                case = root / f"{first}-{second}-{unavailable}"
+            for library, first, second, unavailable in (
+                    (0, 0, 0, ""), (0, 37, 0, ""), (0, 0, 37, ""), (37, 0, 0, ""),
+                    (0, 0, 0, "open"), (0, 37, 0, "open"),
+                    (0, 0, 0, "write"), (0, 37, 0, "write")):
+                case = root / f"{library}-{first}-{second}-{unavailable}"
                 case.mkdir()
                 metrics = case / "target/nextest/ci/build-metrics"
                 helpers = case / "tools/ci"
@@ -635,17 +650,24 @@ class WorkflowControls(unittest.TestCase):
                     metrics.mkdir(parents=True)
                     (metrics / "without-xtask.artifacts.jsonl").symlink_to("/dev/full")
                 env = {**SEED.clean_environment(), "PATH": str(binary) + os.pathsep + os.environ["PATH"],
-                       "TRACE": str(case / "trace"), "FIRST_EXIT": str(first), "SECOND_EXIT": str(second),
+                       "TRACE": str(case / "trace"), "LIBRARY_EXIT": str(library),
+                       "FIRST_EXIT": str(first), "SECOND_EXIT": str(second),
                        "GITHUB_REPOSITORY": "fixture/repo", "GITHUB_RUN_ID": "1", "GITHUB_RUN_ATTEMPT": "1",
                        "GITHUB_OUTPUT": str(case / "step-outputs")}
                 for name in ("BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS"):
                     env.pop(name, None)
                 result = subprocess.run(["bash", "-e", "-c", script], cwd=case, env=env,
                                         capture_output=True, check=False, timeout=5)
-                self.assertEqual(result.returncode, first or second, result.stderr.decode(errors="replace"))
-                self.assertEqual((case / "trace").read_text().splitlines(), expected[:1] if first else expected)
-                self.assertIn(f"native_exit={first}", (metrics / "without-xtask.txt").read_text())
+                self.assertEqual(result.returncode, library or first or second, result.stderr.decode(errors="replace"))
+                self.assertEqual((case / "trace").read_text().splitlines(),
+                                 expected[:1] if library else expected[:2] if first else expected)
+                self.assertIn(f"native_exit={library}", (metrics / "library-tests.txt").read_text())
                 outputs = (case / "step-outputs").read_text() if (case / "step-outputs").exists() else ""
+                self.assertEqual("capture_library_tests=" in outputs, library == 0)
+                if library:
+                    self.assertFalse((metrics / "without-xtask.txt").exists())
+                    continue
+                self.assertIn(f"native_exit={first}", (metrics / "without-xtask.txt").read_text())
                 self.assertEqual("capture_without_xtask=" in outputs, first == 0 and not unavailable)
                 self.assertEqual("capture_workspace=" in outputs, first == second == 0)
                 self.assertIn(b"native trailing output", result.stdout, "the consumer must drain after an observation write error")
@@ -1126,7 +1148,7 @@ class NativeFactsControls(SourceFixture):
 
     def test_existing_current_main_fence_stays_strict_and_ancestor_reuse_is_explicit(self):
         api, _, _, sha, anchor = self.native()
-        self.assertEqual(SEED.NATIVE.observe(SEED.NATIVE.REPOSITORY, sha, api)["reason"], "main_moved_or_unreadable")
+        self.assertEqual(SEED.NATIVE.observe(SEED.NATIVE.REPOSITORY, sha, api)["reason"], "main_moved")
         run, observed = SEED.landed_native(api, sha)
         self.assertEqual(run["id"], NATIVE_FIXTURES.RUN)
         self.assertEqual(observed, anchor)
@@ -1369,6 +1391,52 @@ class NativeFactsControls(SourceFixture):
         with self.assertRaisesRegex(ValueError, "no_recent_landed_seed_hint"):
             SEED.eligible_artifact(api, KEY)
 
+    def test_post_download_recheck_receipt(self):
+        api, artifact, archive, sha, anchor = self.native()
+        original = copy.deepcopy(api.facts)
+        shutil.rmtree(self.target)
+        receipt = self.root / "restore.json"
+        argv = ["seed", "restore", "--root", str(self.root), "--receipt", str(receipt)]
+        for change in ("anchor", "identity", "both", "metadata", "stable"):
+            with self.subTest(change=change):
+                api.facts = copy.deepcopy(original)
+                after = "9" * 40 if change in ("anchor", "both") else anchor
+
+                def download(_artifact, destination, _deadline):
+                    shutil.copyfile(archive, destination)
+                    if after != anchor:
+                        api.facts[NATIVE_FIXTURES.MAIN]["object"]["sha"] = after
+                        api.facts[f"compare/{sha}...{after}?per_page=1"] = {
+                            "status": "ahead", "base_commit": {"sha": sha}, "merge_base_commit": {"sha": sha}}
+                    if change in ("identity", "both"):
+                        for run in NATIVE_FIXTURES.all_runs(api.facts):
+                            run["run_number"] += 1
+                    if change == "metadata":
+                        api.facts["actions/artifacts/901"] = {**artifact, "expired": True}
+
+                with mock.patch.dict(os.environ, {"RUNNER_TEMP": str(self.root)}), \
+                     mock.patch.object(sys, "argv", argv), \
+                     mock.patch.object(SEED, "compatibility", return_value=KEY), \
+                     mock.patch.object(SEED, "api_reader", return_value=api), \
+                     mock.patch.object(SEED, "download_artifact", side_effect=download), \
+                     contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(SEED.main(), 0)
+                observed = json.loads(receipt.read_bytes())
+                self.assertEqual(observed["status"], "hit" if change == "stable" else "miss")
+                self.assertEqual(self.target.exists(), change == "stable")
+                self.assertEqual(list(self.root.glob(".ripr-dep-stage-*")), [])
+                self.assertNotIn("rejected_artifact", observed)
+                if change in ("anchor", "identity", "both"):
+                    self.assertEqual(observed["reason"], "producer_superseded_after_download")
+                    self.assertEqual(observed["producer_recheck"], {
+                        "artifact_id": artifact["id"], "run_id": NATIVE_FIXTURES.RUN,
+                        "main_anchor_before": anchor, "main_anchor_after": after,
+                        "run_identity_matches": change == "anchor", "main_anchor_matches": change == "identity"})
+                else:
+                    self.assertNotIn("producer_recheck", observed)
+                    self.assertEqual(observed["reason"], "validated_landed_dependency_seed" if change == "stable"
+                                     else "artifact_changed_after_download")
+
     def test_validated_download_restores_only_dependencies_and_fences_late_change(self):
         api, _, archive, _, _ = self.native()
         shutil.rmtree(self.target)
@@ -1394,6 +1462,18 @@ class NativeCargoFreshness(unittest.TestCase):
         # This class is required by its Rust integration test. Missing Cargo is
         # a failure, never a skipped test or a stand-in freshness claim.
         self.assertIsNotNone(shutil.which("cargo"), "native Cargo is required for dependency freshness")
+        # The probe runs in a temporary directory that the repository's
+        # rust-toolchain.toml does not govern, so resolve the pinned cargo and
+        # rustc here and use that one pair for every build (#20010).
+        channel = tomllib.loads((ROOT / "rust-toolchain.toml").read_text())["toolchain"]["channel"]
+        self.assertIsNotNone(shutil.which("rustup"), "rustup is required to resolve the pinned toolchain")
+        def pinned(tool):
+            found = subprocess.run(["rustup", "which", "--toolchain", channel, tool], cwd=ROOT,
+                                   capture_output=True, text=True, check=False, timeout=60)
+            self.assertEqual(found.returncode, 0, f"pinned toolchain {channel} has no {tool}: {found.stderr}")
+            return Path(found.stdout.strip()).resolve()
+        pinned_cargo, pinned_rustc = pinned("cargo"), pinned("rustc")
+        self.assertEqual(pinned_cargo.parent, pinned_rustc.parent, "cargo and rustc must come from one toolchain")
         lock = tomllib.loads((ROOT / "Cargo.lock").read_text())
         versions = {}
         for name in ("itoa", "proc-macro2", "unicode-ident"):
@@ -1409,11 +1489,12 @@ class NativeCargoFreshness(unittest.TestCase):
             target = root / "target"
             environment = SEED.clean_environment({**os.environ, "CARGO_TARGET_DIR": str(target),
                                                    "CARGO_BUILD_BUILD_DIR": str(target),
-                                                   "CARGO_BUILD_JOBS": "1", "CARGO_PROFILE_DEV_DEBUG": "0"})
+                                                   "CARGO_BUILD_JOBS": "1", "CARGO_PROFILE_DEV_DEBUG": "0",
+                                                   "RUSTC": str(pinned_rustc), "RUSTUP_TOOLCHAIN": channel})
             def cargo(*args):
                 self.assertEqual(environment.get("CARGO_HOME"), str(home))
                 self.assertTrue((home / "registry/cache").is_dir(), "seed private home before every Cargo invocation")
-                result = subprocess.run(["cargo", *args], cwd=root, env=environment,
+                result = subprocess.run([str(pinned_cargo), *args], cwd=root, env=environment,
                                         capture_output=True, check=False, timeout=90)
                 self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
                 return result.stdout
@@ -1448,7 +1529,7 @@ class NativeCargoFreshness(unittest.TestCase):
                 self.assertFalse((home / "registry/src").exists())
             fresh_home()
             environment["CARGO_HOME"] = str(home)
-            self.assertTrue(cargo("--version").startswith(b"cargo 1.100.0 "))
+            self.assertTrue(cargo("--version").startswith(f"cargo {channel} ".encode()))
             cargo("generate-lockfile", "--offline")
             first = root / "first.jsonl"
             first.write_bytes(cargo("build", "--locked", "--offline", "--message-format=json-render-diagnostics"))

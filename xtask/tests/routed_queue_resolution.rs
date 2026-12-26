@@ -46,24 +46,36 @@ impl Drop for Scratch {
     }
 }
 
-/// The `run:` body of the production `Resolve queued PR` step, de-indented.
+/// Run the production clock first and pass its output to the real resolver.
 fn resolve_shell(source: &str) -> Result<String, String> {
+    let clock = step_shell(source, "Start native admission clock")?;
+    let resolver = step_shell(source, "Resolve queued PR")?;
+    Ok(format!(
+        r#"clock=$(GITHUB_OUTPUT=/dev/stdout
+{clock}
+)
+export QUEUE_RESOLUTION_DEADLINE="${{clock#deadline=}}"
+{resolver}"#
+    ))
+}
+
+fn step_shell(source: &str, name: &str) -> Result<String, String> {
     let (_, rest) = source
-        .split_once("      - name: Resolve queued PR\n")
-        .ok_or("missing actual Resolve queued PR step")?;
+        .split_once(&format!("      - name: {name}\n"))
+        .ok_or_else(|| format!("missing {name} step"))?;
     let (step, _) = rest
-        .split_once("\n      - name:")
-        .ok_or("missing step after Resolve queued PR")?;
+        .split_once("\n      - ")
+        .ok_or_else(|| format!("missing step after {name}"))?;
     let (_, body) = step
         .split_once("        run: |\n")
-        .ok_or("missing Resolve queued PR shell")?;
+        .ok_or_else(|| format!("missing {name} shell"))?;
     body.lines()
         .map(|line| {
             if line.is_empty() {
                 Ok("")
             } else {
                 line.strip_prefix("          ")
-                    .ok_or("unexpected Resolve queued PR shell nesting")
+                    .ok_or("unexpected queue admission shell nesting")
             }
         })
         .collect::<Result<Vec<_>, _>>()
@@ -373,6 +385,8 @@ fn queued_squash_of_the_live_head_is_accepted_whether_the_ref_names_head_or_base
 -> Result<(), String> {
     let world = World::new()?;
     let shell = resolve_shell(&workflow()?)?;
+    // A branch outside both the group and the PR has no part in admission.
+    world.publish("refs/heads/unrelated", &world.other_head)?;
     for ref_sha in [world.head.clone(), world.base.clone()] {
         let run = honest(&world, &world.head, &ref_sha)?;
         let outcome = run_resolve(&world, &shell, &run)?;
@@ -390,6 +404,22 @@ fn queued_squash_of_the_live_head_is_accepted_whether_the_ref_names_head_or_base
         assert_eq!(
             outcome.outputs.get("queue_entry").map(String::as_str),
             Some("entry-42")
+        );
+        let objects = git(
+            &world.scratch.0.join("clone"),
+            &[
+                "cat-file",
+                "--batch-all-objects",
+                "--batch-check=%(objectname)",
+            ],
+        )?;
+        assert!(
+            objects.lines().any(|oid| oid == world.head),
+            "the object listing must include the admitted PR head"
+        );
+        assert!(
+            !objects.lines().any(|oid| oid == world.other_head),
+            "queue admission fetched the unrelated branch's commit"
         );
     }
     Ok(())
@@ -426,6 +456,28 @@ fn queued_squash_of_a_different_head_is_refused_even_when_it_predates_the_queue_
         outcome.log
     );
     assert_eq!(outcome.outputs.get("head"), Some(&world.other_head));
+    Ok(())
+}
+
+#[test]
+fn a_successful_fetch_cannot_admit_a_still_shallow_checkout() -> Result<(), String> {
+    let world = World::new()?;
+    let run = honest(&world, &world.head, &world.base)?;
+    let shell = resolve_shell(&workflow()?)?;
+    // Let the real transfer and ancestry checks succeed. Git still reports a
+    // shallow checkout, so a zero exit alone must never authorize admission.
+    let stub = r#"
+git() {
+  if [[ "$*" == "rev-parse --is-shallow-repository" ]]; then
+    echo true
+    return 0
+  fi
+  command git "$@"
+}
+export -f git
+"#;
+    let outcome = run_resolve(&world, &format!("{stub}\n{shell}"), &run)?;
+    assert_refused(&outcome, "queue history remains shallow");
     Ok(())
 }
 
@@ -598,5 +650,32 @@ fn queued_two_parent_merge_is_refused_even_for_a_history_sync_pr() -> Result<(),
     squash.labels = vec!["merge-ready", "history-sync"];
     let outcome = run_resolve(&world, &shell, &squash)?;
     assert!(outcome.accepted, "{}", outcome.log);
+    Ok(())
+}
+
+#[test]
+fn same_tree_on_the_wrong_parent_is_refused_after_fetching_the_event_base() -> Result<(), String> {
+    let world = World::new()?;
+    let shell = resolve_shell(&workflow()?)?;
+    let mut run = honest(&world, &world.head, &world.base)?;
+    let accepted = run_resolve(&world, &shell, &run)?;
+    assert!(accepted.accepted, "{}", accepted.log);
+    assert_eq!(accepted.outputs.get("head"), Some(&world.head));
+
+    // Preserve the honest squash tree and subject, but attach it to B's parent.
+    // Unshallowing this group tip alone cannot supply the event base B.
+    let tree = git(
+        &world.work,
+        &["rev-parse", &format!("{}^{{tree}}", run.queued)],
+    )?;
+    let old_base = git(&world.work, &["rev-parse", &format!("{}^", world.base)])?;
+    run.queued = world.commit_tree(&tree, &old_base, &format!("feature (#{PR})"))?;
+    let refused = run_resolve(&world, &shell, &run)?;
+    assert_refused(&refused, "is not an ancestor of group head");
+    assert!(refused.outputs.is_empty(), "{:?}", refused.outputs);
+    git(
+        &world.scratch.0.join("clone"),
+        &["cat-file", "-e", &format!("{}^{{commit}}", world.base)],
+    )?;
     Ok(())
 }

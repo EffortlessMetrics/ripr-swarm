@@ -1,1 +1,1 @@
-crates/ripr/tests/weak_reach_hint.rs|Command::new|1|output|runs the built ripr binary on the mixed-language fixture so its ripr.toml preview setting applies with a suppression policy (#15295)
+crates/ripr/tests/weak_reach_hint.rs|Command::new|2|output|runs the built ripr binary on the mixed-language fixture so its ripr.toml preview setting applies with a suppression policy (#15295), and on the TypeScript untaken-arm fixture to read the human digest and JSON card from the public CLI (#10705)

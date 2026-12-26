@@ -1,0 +1,12 @@
+diff --git a/src/a.rs b/src/a.rs
+index 7701573..27103d0 100644
+--- a/src/a.rs
++++ b/src/a.rs
+@@ -2,6 +2,6 @@ pub struct Wrap(pub u32);
+ 
+ impl Wrap {
+     pub fn doubled(&self) -> u32 {
+-        self.0 * 2
++        self.0 + 2
+     }
+ }

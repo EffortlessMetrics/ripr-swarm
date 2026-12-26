@@ -280,14 +280,53 @@ fn an_owner_that_runs_again_inside_the_tested_call_keeps_the_ladder_result() -> 
 }
 
 #[test]
-fn a_comparison_that_opens_a_continuation_line_is_not_read_as_an_operand() -> Result<(), String> {
-    // `ok &&` on the line above makes `a >= 18` a whole operand, but the
-    // changed line alone cannot tell that from `base +` above it, where the
-    // comparison would be `(base + a) >= 18`. The operand rule leaves it.
+fn a_comparison_that_opens_a_continuation_line_is_read_from_the_line_above() -> Result<(), String> {
+    // #19444: `ok &&` on the line above makes `a >= 18` a whole operand, and
+    // `)` on the line below closes it. `f(50)` is true before and after the
+    // change, so the far input does not expose the edit. This case read
+    // `exposed` while the operand rule saw the changed line alone and could
+    // not tell `ok &&` from `base +` above it.
     let finding = finding_for(
         "  return (\n    ok &&\n    a >= 18\n  );",
         "expect(f(50)).toBe(true);",
     )?;
+    assert_eq!(class_of(&finding)?, "weakly_exposed");
+    // The boundary input still exposes it.
+    let finding = finding_for(
+        "  return (\n    ok &&\n    a >= 18\n  );",
+        "expect(f(18)).toBe(true);",
+    )?;
     assert_eq!(class_of(&finding)?, "exposed");
+    // `+` above the line makes the comparison `(n + a) >= 18`: `f(17)` is
+    // true before the change and false after it, and the comparison-only
+    // reading does not claim the line.
+    let finding = finding_for(
+        "  return (\n    1 +\n    a >= 18\n  );",
+        "expect(f(17)).toBe(true);",
+    )?;
+    assert!(
+        !finding
+            .to_string()
+            .contains("the two comparisons treat alike"),
+        "{finding}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_comparison_that_ends_the_line_is_not_read_as_an_operand() -> Result<(), String> {
+    // `a >= 1` then `+ 2;` on the next line compares `a` with 3. `f(3)` is
+    // true before the change and false after it, although 3 is on one side
+    // of both `a >= 1` and `a > 1`. The changed line alone cannot show where
+    // the number ends, so the operand rule leaves it.
+    let finding = finding_for(
+        "  return ok && a >= 1\n    + 2;",
+        "expect(f(3)).toBe(true);",
+    )?;
+    assert_eq!(class_of(&finding)?, "exposed");
+    // The same far input with the statement closed on the line still does
+    // not expose the edit.
+    let finding = finding_for("  return ok && a >= 1;", "expect(f(3)).toBe(true);")?;
+    assert_eq!(class_of(&finding)?, "weakly_exposed");
     Ok(())
 }

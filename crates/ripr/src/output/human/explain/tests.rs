@@ -1,7 +1,8 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::*;
 use crate::domain::DiscriminatorShape;
 use crate::domain::{MissingDiscriminatorFact, OracleKind};
-use crate::output::perl_preview_card::tests::sample_perl_finding;
+use crate::output::perl_gap_record_projection::tests::complete_perl_finding as sample_perl_finding;
 use std::path::PathBuf;
 
 #[test]
@@ -22,7 +23,7 @@ fn limited_journey_explain_names_the_analysis_boundary_instead_of_a_test_recipe(
     // (`reconcile_next_step`); the verdict block points there.
     let step = crate::output::next_step::reconcile_next_step(&finding);
     assert!(
-        step.contains("Tests cannot close this static-analysis limitation"),
+        step.contains("Tests through the public API cannot close this static-analysis limitation"),
         "{step}"
     );
     assert!(step.contains("entry `outer` -> owner `inner`"), "{step}");
@@ -31,7 +32,7 @@ fn limited_journey_explain_names_the_analysis_boundary_instead_of_a_test_recipe(
         "{text}"
     );
     assert!(
-        !text.contains("Tests cannot close this static-analysis limitation"),
+        !text.contains("Tests through the public API cannot close this static-analysis limitation"),
         "{text}"
     );
 }
@@ -275,6 +276,44 @@ fn verdict_change_recipe_carries_the_observed_call_shape_when_known() {
         without_shape.contains("  To change the verdict, a test needs to:\n"),
         "{without_shape}"
     );
+}
+
+/// #20254: an assertion shown ungraded checks another behavior, so the recipe
+/// names only the exact check to add; without one it keeps the general advice.
+#[test]
+fn an_ungraded_assertion_leaves_the_recipe_to_the_named_exact_check() {
+    let mut finding = sample_perl_finding();
+    finding.class = ExposureClass::WeaklyExposed;
+    finding.recommended_next_step = Some("add an exception assertion".to_string());
+    finding.probe.family = ProbeFamily::ErrorPath;
+    finding.activation.missing_discriminators = vec![MissingDiscriminatorFact {
+        value: "raises TypeError".to_string(),
+        reason: "no related assertion observes the exception".to_string(),
+        flow_sink: None,
+        shape: DiscriminatorShape::Other,
+        drafted_boundary: None,
+    }];
+    let by_name = "assert on the changed value itself, by name";
+    for (strength, general) in [
+        (OracleStrength::Unknown, false),
+        (OracleStrength::Strong, true),
+    ] {
+        finding.related_tests = vec![row(
+            "assert clamp(1) == 1",
+            strength,
+            RelatedTestMiss::ObservationUnconfirmed,
+        )];
+        let text = render_verdict_explanation(&finding, None);
+        assert!(
+            text.contains("assert the exact `raises TypeError`"),
+            "{text}"
+        );
+        assert_eq!(text.contains(by_name), general, "{text}");
+    }
+    finding.activation.missing_discriminators.clear();
+    finding.related_tests[0].oracle_strength = OracleStrength::Unknown;
+    let text = render_verdict_explanation(&finding, None);
+    assert!(text.contains(by_name), "{text}");
 }
 
 #[test]
@@ -589,7 +628,10 @@ fn full_explain_render(finding: &Finding) -> String {
     crate::output::human::render_finding_with_context_command_and_files(
         finding,
         &crate::config::RiprConfig::default(),
-        "ripr context --at probe:test",
+        crate::output::human::ExplainCommands {
+            context: "ripr context --at probe:test",
+            full_record: "ripr check --format human-full",
+        },
         std::path::Path::new("."),
         None,
     )

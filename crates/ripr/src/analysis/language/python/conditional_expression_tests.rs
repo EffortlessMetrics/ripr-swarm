@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Pins for the unreached conditional-expression arm rule (#9184).
 //!
 //! Each shape that must stop crediting `exposed` has a control that keeps the

@@ -219,3 +219,132 @@ fn policy_operations_still_reports_a_missing_input_as_missing() -> Result<(), St
     assert!(!json.contains("\"gate_decision_unreadable\""), "{json}");
     Ok(())
 }
+
+/// #15255 follow-up: the sites the first pass left raw. Each names the input
+/// and says what is wrong in plain words, without `(os error N)`.
+#[test]
+fn rerun_missing_gap_ledger_is_plain_words() -> Result<(), String> {
+    let dir = fixture("input-err-rerun-ledger")?;
+    let root = dir.display().to_string();
+    let ledger = dir.join("nope.json").display().to_string();
+    let output = run_ripr(&[
+        "rerun",
+        "--root",
+        &root,
+        "--gap",
+        "gap:x",
+        "--gap-ledger",
+        &ledger,
+    ]);
+    let stderr = stderr_of(&output);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("nope.json failed: not found; check the path passed to `--gap-ledger`"),
+        "{stderr}"
+    );
+    assert_plain(&stderr);
+    Ok(())
+}
+
+#[test]
+fn agent_verify_missing_snapshot_is_plain_words() -> Result<(), String> {
+    let dir = fixture("input-err-verify-snapshot")?;
+    let root = dir.display().to_string();
+    let output = run_ripr(&[
+        "agent",
+        "verify",
+        "--root",
+        &root,
+        "--before",
+        "x.txt",
+        "--after",
+        "after.json",
+        "--json",
+    ]);
+    let stderr = stderr_of(&output);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("failed to read agent verify --before snapshot x.txt: not found"),
+        "{stderr}"
+    );
+    assert_plain(&stderr);
+    Ok(())
+}
+
+#[test]
+fn agent_verify_missing_root_is_plain_words() -> Result<(), String> {
+    let dir = fixture("input-err-verify-root")?;
+    let root = dir.join("absent").display().to_string();
+    let output = run_ripr(&[
+        "agent", "verify", "--root", &root, "--before", "a.json", "--after", "b.json", "--json",
+    ]);
+    let stderr = stderr_of(&output);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("agent verify root ")
+            && stderr
+                .contains("cannot be resolved (not found); pass an existing directory as --root"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("canonicalize"), "{stderr}");
+    assert_plain(&stderr);
+    Ok(())
+}
+
+#[test]
+fn agent_brief_diff_under_a_file_is_plain_words() -> Result<(), String> {
+    let dir = fixture("input-err-brief-diff")?;
+    write(&dir.join("notes.txt"), b"not a directory")?;
+    let root = dir.display().to_string();
+    let diff = dir
+        .join("notes.txt")
+        .join("change.patch")
+        .display()
+        .to_string();
+    let output = run_ripr(&["agent", "brief", "--root", &root, "--diff", &diff, "--json"]);
+    let stderr = stderr_of(&output);
+    assert!(
+        stderr.contains("failed to read agent brief --diff file ")
+            && stderr.contains(
+                "change.patch: Not a directory; pass the path of an existing unified diff file"
+            ),
+        "{stderr}"
+    );
+    assert_plain(&stderr);
+    Ok(())
+}
+
+#[test]
+fn feedback_export_into_a_file_is_plain_words() -> Result<(), String> {
+    let dir = fixture("input-err-feedback-out")?;
+    let blocker = dir.join("x.txt");
+    write(&blocker, b"not a directory")?;
+    let root = dir.display().to_string();
+    let out = blocker.join("x").display().to_string();
+    let output = run_ripr(&["feedback", "export", "--root", &root, "--out", &out]);
+    let stderr = stderr_of(&output);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("failed to create usefulness-feedback join directory"),
+        "{stderr}"
+    );
+    assert_plain(&stderr);
+    Ok(())
+}
+
+#[test]
+fn suppression_health_missing_root_is_plain_words() -> Result<(), String> {
+    let dir = fixture("input-err-suppression-root")?;
+    let root = dir.join("nope").display().to_string();
+    let output = run_ripr(&["policy", "suppression-health", "--root", &root]);
+    let stderr = stderr_of(&output);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains(
+            "nope does not exist; pass the repository root that holds .ripr/suppressions.toml"
+        ),
+        "{stderr}"
+    );
+    assert_plain(&stderr);
+    Ok(())
+}

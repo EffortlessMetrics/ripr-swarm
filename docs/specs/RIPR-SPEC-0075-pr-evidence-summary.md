@@ -72,8 +72,11 @@ failure causes the command to exit non-zero.
 An optional `--baseline <before.json>` flag allows the caller to
 supply a previous `pr-evidence-summary.json` snapshot. When supplied,
 the delta fields (`new_actionable`, `resolved`, `regressed`) are
-computed as simple before/after counts. When omitted, those fields
-are `null` with an explanatory `gap_delta_note`. This is the
+computed as simple before/after counts. When omitted, or when the
+current gap ledger gives no readable actionable count (missing, or
+refused for its schema version), or the baseline's
+`gaps.total_actionable` is not a number, those fields are `null` with an
+explanatory `gap_delta_note`. This is the
 **honest-baseline rule**: delta fields must never be faked as zeros
 when no baseline is available.
 
@@ -197,14 +200,14 @@ none. The Markdown panel keeps the two apart under `## Limitations` and
 | `changed_surfaces` | u64 or `"not_available"` | diff-report `summary.changed_files` | `"not_available"` when artifact missing. |
 | `gaps.total_actionable` | u64 or `"not_available"` | gap-ledger `summary.repairable_total` | |
 | `gaps.total_static_limitation` | u64 or `"not_available"` | gap-ledger `summary.static_limitation_total` | |
-| `gaps.new_actionable` | u64 or null | computed from baseline | null without `--baseline`. |
-| `gaps.resolved` | u64 or null | computed from baseline | null without `--baseline`. |
+| `gaps.new_actionable` | u64 or null | computed from baseline | null without `--baseline` or without a readable current actionable count. |
+| `gaps.resolved` | u64 or null | computed from baseline | null without `--baseline` or without a readable current actionable count. |
 | `gaps.regressed` | u64 or null | computed from baseline | null without `--baseline`; always 0 when baseline present (not yet tracked). |
 | `gaps.gap_delta_note` | string or absent | advisory | Present when delta fields are null. |
 | `limitations` | array or `"not_available"` | repo-exposure `limitations[]` | Empty array when repo-exposure was read and named no limitation. `"not_available"` when the artifact is missing, unreadable, or carries a non-array `limitations` value (honest-absent rule): nothing was read, so no limitation was established either way. |
 | `missing_receipts` | u64 or `"not_available"` | gap-ledger `summary.repairable_total - receipt_improved_total` | Proxy; exact field preferred when present. |
 | `receipt_status` | object | gap-decision-ledger summary | Six-count receipt status breakdown. See below. |
-| `receipt_status.receipts_present` | u64 or `"not_available"` | `receipt_improved_total + receipt_unchanged_after_attempt_total` | Records carrying any receipt evidence. |
+| `receipt_status.receipts_present` | u64 or `"not_available"` | `receipt_improved_total + receipt_unchanged_after_attempt_total` | Counts improved and unchanged receipt movements. Both counters must be unsigned integers. Missing or malformed counters, or a sum that does not fit in a u64, yield `"not_available"`. |
 | `receipt_status.missing_receipts` | u64 or `"not_available"` | mirrors top-level `missing_receipts` | Convenience mirror. |
 | `receipt_status.orphan_receipts` | `"not_available"` | not yet derivable | Unlock: add receipts/ dir sweep to ledger. |
 | `receipt_status.stale_receipts` | `"not_available"` | not yet derivable | Unlock: wire the real staleness signal (`swarm_ingest.staleness_status`) into the gap-ledger build. Emitting 0 today would be a fake zero — no producer exists (#1130). |
@@ -232,7 +235,7 @@ summary neither parses nor validates their shell syntax.
 
 ## Required Evidence
 
-- Unit tests in `crates/ripr/src/app/pr_summary/json.rs`:
+- Unit tests in `crates/ripr/src/app/pr_summary/json/tests.rs`:
   - `generated_reproduction_commands_preserve_hostile_refs_in_bash` (Unix Bash argv control)
   - `generated_reproduction_commands_keep_base_authority_and_carried_commands`
   - `root_bound_reproduction_commands_name_the_selected_repository`
@@ -256,7 +259,7 @@ summary neither parses nor validates their shell syntax.
   - `verify_failed_receipts_zero_when_attempt_ledger_all_passed` (honest-zero case)
   - `verify_failed_receipts_not_available_when_no_attempt_ledger` (honest-absent case)
   - `is_verify_failure_result_matches_expected_tokens`
-- Unit test in `crates/ripr/src/output/gap_decision_ledger.rs` (#1130 honesty guard):
+- Unit test in `crates/ripr/src/output/gap_decision_ledger/tests.rs` (#1130 honesty guard):
   - `ledger_summary_does_not_emit_fabricated_receipt_state_counts`
 - CLI integration coverage includes
   `crates/ripr/tests/cli_smoke.rs::pr_summary_help_exits_cleanly`; the command
@@ -298,15 +301,15 @@ integer values computed from the before/after snapshots.
 
 ## Test Mapping
 
-- `xtask/src/reports/pr_evidence_summary/json.rs::tests::missing_all_artifacts_yields_unknown_run_status`
-- `xtask/src/reports/pr_evidence_summary/json.rs::tests::present_top_gap_populates_top_repair`
-- `xtask/src/reports/pr_evidence_summary/json.rs::tests::gap_ledger_counts_are_surfaced`
-- `xtask/src/reports/pr_evidence_summary/json.rs::tests::repo_exposure_limitations_are_aggregated`
+- `crates/ripr/src/app/pr_summary/json/tests.rs::missing_all_artifacts_yields_unknown_run_status`
+- `crates/ripr/src/app/pr_summary/json/tests.rs::present_top_gap_populates_top_repair`
+- `crates/ripr/src/app/pr_summary/json/tests.rs::gap_ledger_counts_are_surfaced`
+- `crates/ripr/src/app/pr_summary/json/tests.rs::repo_exposure_limitations_are_aggregated`
 - `xtask/src/reports/pr_evidence_summary/json.rs::tests::compatibility_route_does_not_promote_repo_status_without_diff_artifact`
-- `xtask/src/reports/pr_evidence_summary::tests::parse_accepts_baseline_path`
-- `xtask/src/reports/pr_evidence_summary::tests::parse_rejects_baseline_without_path`
-- `xtask/src/reports/pr_evidence_summary::tests::evidence_summary_pair_missing_all_shows_explicit_states`
-- `xtask/src/reports/pr_evidence_summary::tests::evidence_summary_pair_present_top_gap_is_copyable`
+- `xtask/src/reports/pr_evidence_summary.rs::parse_accepts_baseline_path`
+- `xtask/src/reports/pr_evidence_summary.rs::parse_rejects_baseline_without_path`
+- `xtask/src/reports/pr_evidence_summary.rs::evidence_summary_pair_missing_all_shows_explicit_states`
+- `xtask/src/reports/pr_evidence_summary.rs::evidence_summary_pair_present_top_gap_is_copyable`
 
 ## Implementation Mapping
 

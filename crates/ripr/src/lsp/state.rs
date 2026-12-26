@@ -4,7 +4,7 @@ use super::gap_artifacts::{GapArtifactRejection, ValidatedGapArtifact};
 use super::input_identity::LspAnalysisInputIdentity;
 use super::uri::{
     RelativeKeyProjector, file_uri_is_lexically_non_rust, file_uri_relative_to_root,
-    file_uris_match, path_from_file_uri,
+    file_uris_match, path_from_file_uri, paths_equal_or_below_on,
 };
 use crate::analysis::language_outcome::{LanguageCompletenessView, LanguageDisclosure};
 use crate::analysis::{ClassifiedSeam, PreviewLanguageAdvisory};
@@ -1226,6 +1226,11 @@ pub(super) struct AnalysisSnapshot {
     /// Distinct from [`Self::partial_scope`] / #5998: disabled-language
     /// files are skipped before the selector can record a budget stop.
     pub(super) unavailable_adapter: UnavailableAdapterCoverage,
+    /// Untracked routed files the saved-worktree diff cannot contain,
+    /// root-relative (#20388). The refresh reads them only for an empty
+    /// analysis scope, so the list is empty on every snapshot that analyzed
+    /// something; empty never means "no untracked file exists".
+    pub(super) untracked_routed_paths: Vec<String>,
     /// Mixed-language completeness view of the run's sealed aggregate
     /// (#6475). The per-language disposition (a language the run did not
     /// select) is read from here, not re-derived from limitation text.
@@ -1257,6 +1262,10 @@ pub(super) struct UnavailableAdapterCoverage {
     /// the generic-client notice read this instead of parsing the
     /// limitation's detail text.
     pub(super) languages: Vec<UnavailableLanguage>,
+    /// Nested Python package roots from a not-enabled Python advisory (#13761).
+    pub(super) nested_python_packages: Vec<String>,
+    /// Every changed path of that advisory, for package selection.
+    pub(super) nested_python_changed_paths: Vec<String>,
 }
 
 /// One language whose changed files were skipped because its adapter was
@@ -1274,6 +1283,8 @@ impl UnavailableAdapterCoverage {
         let mut named_paths = Vec::new();
         let mut incomplete_languages = Vec::new();
         let mut languages = Vec::new();
+        let mut nested_python_packages = Vec::new();
+        let mut nested_python_changed_paths = Vec::new();
         for advisory in advisories {
             if advisory.enabled {
                 continue;
@@ -1282,6 +1293,10 @@ impl UnavailableAdapterCoverage {
                 language: advisory.language.clone(),
                 file_count: advisory.file_count,
             });
+            if advisory.language == "python" && nested_python_packages.is_empty() {
+                nested_python_packages = advisory.nested_packages.clone();
+                nested_python_changed_paths = advisory.nested_python_disclosure_paths().to_vec();
+            }
             named_paths.extend(advisory.sample_paths.iter().cloned());
             if advisory.sample_paths.len() < advisory.file_count {
                 incomplete_languages.push(advisory.language.clone());
@@ -1291,7 +1306,30 @@ impl UnavailableAdapterCoverage {
             named_paths,
             incomplete_languages,
             languages,
+            nested_python_packages,
+            nested_python_changed_paths,
         }
+    }
+
+    pub(super) fn nested_python_disclosure(
+        &self,
+        root: &std::path::Path,
+    ) -> Option<crate::output::nested_python_preview::NestedPythonDisclosure> {
+        if self.nested_python_packages.is_empty() {
+            return None;
+        }
+        let file_count = self
+            .languages
+            .iter()
+            .find(|language| language.language == "python")
+            .map(|language| language.file_count)
+            .unwrap_or(self.nested_python_changed_paths.len());
+        Some(crate::output::nested_python_preview::disclosure_from_parts(
+            root,
+            &self.nested_python_packages,
+            &self.nested_python_changed_paths,
+            file_count,
+        ))
     }
 
     /// The routed language of an opened changed document that this coverage
@@ -1758,6 +1796,11 @@ pub(super) enum DocumentStalenessReason {
     /// saved, or rewritten on disk and reloaded, after the last analysis.
     /// Saving again cannot help; the next analysis of the saved file can.
     SavedContentNotYetAnalyzed,
+    /// A watched-file event reported the document's file deleted (or renamed
+    /// away) and it was gone from disk, while the editor still holds it open.
+    /// Analysis reads persisted bytes, so nothing about the buffer is current
+    /// until the file exists again.
+    DeletedOnDisk,
     /// The document lies outside the selected workspace root, so no
     /// analysis of that root can ever record it; saving or refreshing cannot
     /// lift the pause. Never stored by the ledger: the backend discloses a
@@ -1776,6 +1819,7 @@ impl DocumentStalenessReason {
             Self::DocumentStoreLimitReached => "document_store_limit_reached",
             Self::NoAnalyzedSavedContent => "no_analyzed_saved_content",
             Self::SavedContentNotYetAnalyzed => "saved_content_not_yet_analyzed",
+            Self::DeletedOnDisk => "file_deleted_on_disk",
             Self::OutsideAnalyzedRoot => "outside_analyzed_root",
         }
     }
@@ -1795,6 +1839,7 @@ impl DocumentStalenessReason {
             Self::SavedContentNotYetAnalyzed => {
                 "the saved file changed since ripr last analyzed it"
             }
+            Self::DeletedOnDisk => "the file no longer exists on disk",
             Self::OutsideAnalyzedRoot => "this file is outside the analyzed workspace root",
         }
     }
@@ -2043,6 +2088,9 @@ pub(super) struct DocumentState {
     /// stale, says nothing about which side is newer, so it keeps the
     /// fail-closed divergent-buffer reason and its save route.
     pub(super) saved_after_analysis: bool,
+    /// True from a watched-file deletion confirmed against the disk until the
+    /// file is seen on disk again or the client saves the buffer.
+    pub(super) missing_on_disk: bool,
     pub(super) quarantine: Option<DocumentQuarantine>,
 }
 
@@ -2065,6 +2113,7 @@ impl DocumentState {
             buffer_authority_unknown: false,
             store_limit_refused: false,
             saved_after_analysis: false,
+            missing_on_disk: false,
             quarantine: None,
         }
     }
@@ -2096,6 +2145,9 @@ impl DocumentState {
         &self,
         analyzed: Option<&String>,
     ) -> Option<DocumentStalenessReason> {
+        if self.missing_on_disk {
+            return Some(DocumentStalenessReason::DeletedOnDisk);
+        }
         match analyzed {
             None => Some(DocumentStalenessReason::NoAnalyzedSavedContent),
             Some(analyzed) if *analyzed != self.buffer_digest() => {
@@ -2160,6 +2212,55 @@ impl DocumentState {
             (Some(prior), Some(current)) if prior != current => QuarantineTransition::ReasonChanged,
             _ => QuarantineTransition::Unchanged,
         }
+    }
+}
+
+/// One open document whose file appeared on or vanished from disk.
+pub(super) struct DiskStateChange {
+    pub(super) uri: Uri,
+    pub(super) missing: bool,
+    pub(super) transition: QuarantineTransition,
+    /// The document version the decision was made on, absent when the
+    /// retained buffer is not a synchronization authority.
+    pub(super) version: Option<i32>,
+}
+
+/// Whether `uri` names the watched-file event's path or something below it.
+/// Equivalent spellings of one file (`file://localhost/...`, percent escapes,
+/// case on a case-insensitive host) differ as raw strings, so the decoded
+/// paths are compared too.
+fn uri_at_or_below(uri: &Uri, event: &Uri, event_path: Option<&Path>) -> bool {
+    let prefix = event.as_str().trim_end_matches('/');
+    let raw_below = uri
+        .as_str()
+        .strip_prefix(prefix)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
+    raw_below
+        || match (event_path, path_from_file_uri(uri)) {
+            (Some(event_path), Some(path)) => paths_equal_or_below_on(
+                event_path,
+                &path,
+                crate::output::path::host_paths_case_insensitive(),
+            ),
+            _ => false,
+        }
+}
+
+/// Whether a local document's entry is absent. `None` when the URI names no
+/// local path or the filesystem cannot answer.
+fn file_is_missing(uri: &Uri) -> Option<bool> {
+    let path = path_from_file_uri(uri)?;
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Some(false),
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            Some(true)
+        }
+        Err(_) => None,
     }
 }
 
@@ -2742,23 +2843,57 @@ impl DocumentStore {
     /// stay warm, so unrelated watched events (build output, logs) cost no
     /// re-resolution.
     pub(super) fn invalidate_rust_index_keys_under(&mut self, event: &Uri) {
-        let prefix = event.as_str().trim_end_matches('/');
-        // Equivalent spellings of one file (`file://localhost/...`, percent
-        // escapes) differ as raw strings, so the decoded paths are compared
-        // too.
         let event_path = path_from_file_uri(event);
-        self.rust_index_keys.retain(|uri, _| {
-            let candidate = uri.as_str();
-            let raw_below = candidate == prefix
-                || candidate
-                    .strip_prefix(prefix)
-                    .is_some_and(|rest| rest.starts_with('/'));
-            let path_below = match (&event_path, path_from_file_uri(uri)) {
-                (Some(event_path), Some(path)) => path.starts_with(event_path),
-                _ => false,
-            };
-            !(raw_below || path_below)
-        });
+        self.rust_index_keys
+            .retain(|uri, _| !uri_at_or_below(uri, event, event_path.as_deref()));
+    }
+
+    /// Record what one watched-file event says about the open documents at or
+    /// below its path (a folder deleted or restored arrives as one entry).
+    /// A deletion marks each document whose file is confirmed gone; any other
+    /// event clears the mark from each document whose file is back. A file
+    /// that is deleted and rewritten before the event is handled (an atomic
+    /// save) is never marked. Returns only the documents whose mark changed.
+    pub(super) fn observe_watched_disk_state(
+        &mut self,
+        event: &Uri,
+        deleted: bool,
+    ) -> Vec<DiskStateChange> {
+        let event_path = path_from_file_uri(event);
+        let changed = self
+            .documents
+            .into_iter()
+            .filter(|(uri, state)| {
+                state.missing_on_disk != deleted
+                    && uri_at_or_below(uri, event, event_path.as_deref())
+                    && file_is_missing(uri) == Some(deleted)
+            })
+            .map(|(uri, _)| uri.clone())
+            .collect::<Vec<_>>();
+        changed
+            .into_iter()
+            .filter_map(|uri| {
+                let mut state = self.documents.get_mut(&uri)?;
+                state.missing_on_disk = deleted;
+                let transition = state.refresh_quarantine();
+                let version = (!state.buffer_authority_unknown)
+                    .then_some(state.version)
+                    .flatten();
+                Some(DiskStateChange {
+                    uri: uri.clone(),
+                    missing: deleted,
+                    transition,
+                    version,
+                })
+            })
+            .collect()
+    }
+
+    /// Whether the open document's file is recorded as gone from disk, under
+    /// any spelling of its URI.
+    pub(super) fn is_missing_on_disk(&self, uri: &Uri) -> bool {
+        self.state_for_uri(uri)
+            .is_some_and(|state| state.missing_on_disk)
     }
 
     /// Whether the just-opened buffer already matches the persisted saved
@@ -2809,6 +2944,45 @@ impl DocumentStore {
             return false;
         }
         state.analyzed_saved_digest = Some(committed_digest.to_string());
+        state.saved_after_analysis = false;
+        state.analyzed_input_identity = input_identity;
+        state.refresh_quarantine();
+        state.quarantine.is_none()
+    }
+
+    /// Adopt the persisted saved digest as the analyzed identity of a
+    /// just-opened non-Rust document whose buffer equals those saved bytes
+    /// (#18070). This is the basis `pending_analyzed_digests` records for an
+    /// open non-Rust document at refresh time; the caller has already checked
+    /// that a committed snapshot exists and no refresh is in flight. Returns
+    /// `false`, leaving the state untouched, for a Rust path, an unreadable
+    /// saved identity, an unknown buffer authority, a buffer that differs
+    /// from the saved bytes, or a file whose persisted bytes may postdate
+    /// `analysis_started` (created or rewritten on disk after the committed
+    /// analysis began, which that analysis may not have read).
+    pub(super) fn adopt_persisted_non_rust_identity(
+        &mut self,
+        uri: &Uri,
+        input_identity: Option<String>,
+        analysis_started: SystemTime,
+    ) -> bool {
+        let Some(mut state) = self.documents.get_mut(uri) else {
+            return false;
+        };
+        let Some(saved) = state.saved_digest.clone() else {
+            return false;
+        };
+        if state
+            .path
+            .extension()
+            .is_some_and(|extension| extension == "rs")
+            || state.buffer_authority_unknown
+            || state.buffer_digest() != saved
+            || !persisted_file_predates(&state.path, analysis_started)
+        {
+            return false;
+        }
+        state.analyzed_saved_digest = Some(saved);
         state.saved_after_analysis = false;
         state.analyzed_input_identity = input_identity;
         state.refresh_quarantine();
@@ -2977,6 +3151,8 @@ impl DocumentStore {
         let Some(mut state) = self.documents.get_mut(uri) else {
             return QuarantineTransition::Unchanged;
         };
+        // A client save wrote the file, so it exists again.
+        state.missing_on_disk = false;
         if !state.buffer_authority_unknown
             && text
                 .as_ref()
@@ -3160,6 +3336,7 @@ impl DocumentStore {
             buffer_authority_unknown: true,
             store_limit_refused: true,
             saved_after_analysis: false,
+            missing_on_disk: false,
             quarantine: None,
         };
         state.refresh_quarantine();
@@ -3253,6 +3430,85 @@ pub(super) fn format_duration(duration: Duration) -> String {
         return "1 second".to_string();
     }
     format!("{} seconds", duration.as_secs())
+}
+
+/// Timestamp slack for [`persisted_file_predates`]: a write within this
+/// window of the analysis start may share a coarse filesystem timestamp tick
+/// with it, so it is not treated as older (#18070).
+const PERSISTED_PREDATES_SLACK: Duration = Duration::from_secs(2);
+
+/// Whether the file at `path` was last written, changed and created clearly
+/// before `analysis_started`, so an analysis that began then read its
+/// current bytes. Unreadable metadata, a missing required timestamp, or a
+/// timestamp within [`PERSISTED_PREDATES_SLACK`] of the start returns
+/// `false`, the conservative answer (#18070).
+pub(super) fn persisted_file_predates(path: &Path, analysis_started: SystemTime) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    #[cfg(unix)]
+    let changed = {
+        use std::os::unix::fs::MetadataExt;
+        match (
+            u64::try_from(meta.ctime()),
+            u32::try_from(meta.ctime_nsec()),
+        ) {
+            (Ok(secs), Ok(nanos)) => SystemTime::UNIX_EPOCH.checked_add(Duration::new(secs, nanos)),
+            _ => None,
+        }
+    };
+    #[cfg(not(unix))]
+    let changed = None;
+    persisted_timestamps_predate(
+        analysis_started,
+        PersistedTimestamps {
+            modified: meta.modified().ok(),
+            changed,
+            created: meta.created().ok(),
+        },
+    )
+}
+
+/// The persisted-file timestamps [`persisted_file_predates`] weighs.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct PersistedTimestamps {
+    /// Last write time. A copy or archive extraction can preserve it, so it
+    /// is never enough alone.
+    pub(super) modified: Option<SystemTime>,
+    /// Inode change time (Unix). No writer can set it back, so a file put in
+    /// place after the analysis started always shows it.
+    pub(super) changed: Option<SystemTime>,
+    /// Creation (birth) time where the platform reports it. On Windows,
+    /// which has no change time in std, an ordinary copy keeps the source's
+    /// write time but gets a new creation time. This is a best-effort
+    /// heuristic there: a same-volume move, or a tool that copies creation
+    /// times too, keeps both old timestamps and is not detected (#18070
+    /// route (a), producer-captured bytes, would close that).
+    pub(super) created: Option<SystemTime>,
+}
+
+/// The decision behind [`persisted_file_predates`]: the write time must
+/// predate the analysis start, every reported change or creation time must
+/// too, and at least one of those two must be reported, because a write
+/// time alone can be preserved by a copy made after the analysis started.
+pub(super) fn persisted_timestamps_predate(
+    analysis_started: SystemTime,
+    timestamps: PersistedTimestamps,
+) -> bool {
+    let predates = |instant: SystemTime| {
+        analysis_started
+            .duration_since(instant)
+            .is_ok_and(|age| age > PERSISTED_PREDATES_SLACK)
+    };
+    let PersistedTimestamps {
+        modified,
+        changed,
+        created,
+    } = timestamps;
+    modified.is_some_and(predates)
+        && (changed.is_some() || created.is_some())
+        && changed.is_none_or(predates)
+        && created.is_none_or(predates)
 }
 
 #[cfg(test)]
