@@ -3212,7 +3212,7 @@ exec sleep 60
     /// misclassify an MCP-capable ripr as `unknown` and never reach
     /// `approval_required`.
     ///
-    /// The stub exits right after its reply, so the probe sees one of two
+    /// The peer exits right after its reply, so the probe sees one of two
     /// things first: the reply (it then ends the trial, "handshake complete")
     /// or the exit (no termination note). Both are correct and both must keep
     /// the reply; requiring the first failed about 1 local run in 800 and one
