@@ -1,0 +1,94 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/python_inserted_guard_entering_input/input
+config: <cwd>/fixtures/python_inserted_guard_entering_input/input/ripr.toml
+
+Summary: 2 changed behavior(s) checked: 2 exposed, 0 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 2 of 2 finding(s) unsuppressed
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Changed file(s) by language: python = 1
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 2 changed line(s), 2 candidate line(s), 2 changed behavior(s) checked, 2 finding(s)
+
+Shared evidence and guidance
+  E1 [findings 1, 2]: reach yes: 1 related Python test(s) found for owner `scale`
+  E2 [findings 1, 2]: observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)
+  E3 [findings 1, 2]: discriminator yes: Related Python test uses an `exact_value` oracle; static evidence suggests the changed behavior is discriminated
+  E4 [findings 1, 2]: related test tests/test_scale.py:4 test_scale uses strong exact value oracle: assert scale(-1) == 0
+  N1 [findings 1, 2]: Python preview: changed behavior is observed under a strong oracle; verify the assertion targets the changed behavior
+
+Finding 1: INFO src/scale.py:2
+  id: probe:src_scale.py:python_preview:948d8fa7
+Changed
+  after:      if count < 0:
+Change type
+  a condition or comparison changed
+  family: predicate
+  delta:  control (changes which code path runs)
+  owner:  python:src/scale.py::scale
+  gap id (for scripts): gap:python:src/scale.py:scale:predicate_boundary:predicate:count<0
+Language
+  language: python
+  status: preview
+  owner kind: function
+Static exposure
+  exposed (info, confidence 0.60)
+  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution. Preview score, not on the same scale as Rust confidence.
+Evidence
+  shared evidence: E1
+  - infection yes: Changed Python predicate can alter branch selection: `if count < 0:`
+  - propagation weak: Changed Python control flow can propagate by selecting a different branch; preview evidence does not prove the concrete downstream sink
+  shared evidence: E2, E3
+  - local flow reaches unknown sink: if count < 0: (line 2) — ripr could not classify where the changed value ends up; propagation confidence is limited
+  shared evidence: E4
+  - source function argument value count = -1 at line 5
+  - source function argument value count == -1 at line 5
+Weakness
+  - Related Python test reaches `scale` with an `exact_value` oracle. Static evidence suggests the changed behavior is observed under an exact-value check
+Next step
+  shared guidance: N1
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/python_inserted_guard_entering_input/input --diff <cwd>/fixtures/python_inserted_guard_entering_input/diff.patch --mode fast probe:src_scale.py:python_preview:948d8fa7
+  ripr context --root <cwd>/fixtures/python_inserted_guard_entering_input/input --diff <cwd>/fixtures/python_inserted_guard_entering_input/diff.patch --mode fast --at probe:src_scale.py:python_preview:948d8fa7
+
+Finding 2: INFO src/scale.py:3
+  id: probe:src_scale.py:python_preview:5d2c1cff
+Changed
+  after:          return 0
+Change type
+  a returned value changed
+  family: return_value
+  delta:  value (changes a computed value)
+  owner:  python:src/scale.py::scale
+  gap id (for scripts): gap:python:src/scale.py:scale:return_value:return_value:0
+Language
+  language: python
+  status: preview
+  owner kind: function
+Static exposure
+  exposed (info, confidence 0.60)
+  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution. Preview score, not on the same scale as Rust confidence.
+Evidence
+  shared evidence: E1
+  - infection yes: Changed Python return expression can alter the owner return value: `return 0`
+  - propagation yes: Changed Python return value is already at the owner output boundary
+  shared evidence: E2, E3
+  - local flow reaches returned value: return 0 (line 3)
+  shared evidence: E4
+Weakness
+  - Related Python test reaches `scale` with an `exact_value` oracle. Static evidence suggests the changed behavior is observed under an exact-value check
+Next step
+  shared guidance: N1
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/python_inserted_guard_entering_input/input --diff <cwd>/fixtures/python_inserted_guard_entering_input/diff.patch --mode fast probe:src_scale.py:python_preview:5d2c1cff
+  ripr context --root <cwd>/fixtures/python_inserted_guard_entering_input/input --diff <cwd>/fixtures/python_inserted_guard_entering_input/diff.patch --mode fast --at probe:src_scale.py:python_preview:5d2c1cff
+
+Note: 1 Python file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory.
