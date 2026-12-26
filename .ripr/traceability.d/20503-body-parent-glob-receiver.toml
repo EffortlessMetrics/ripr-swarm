@@ -1,5 +1,4 @@
-[[extend]    "crates/ripr/tests/test_body_parent_glob_receiver.rs::a_gated_receiver_or_a_callable_constant_stays_unestablished",
-]
+[[extend]]
 id = "RIPR-SPEC-0197"
 tests = [
     "crates/ripr/tests/test_body_parent_glob_receiver.rs::a_body_parent_glob_keeps_an_exact_assertion_credited",
