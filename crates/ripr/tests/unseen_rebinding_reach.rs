@@ -857,6 +857,25 @@ fn an_item_written_beside_a_glob_takes_the_name() -> Result<(), String> {
             "src/lib.rs",
         )?,
     )?;
+    // Two targets paste one file whose own `include!` is the builtin in
+    // the first and a local macro in the second, which keeps the function.
+    let builtin = with_test("use fx::*;\ninclude!(\"shared.in\");\n");
+    let local = with_test(
+        "use fx::*;\nmacro_rules! include { ($path:literal) => {}; }\nstd::include!(\"shared.in\");\n",
+    );
+    confirm(
+        "pasted file whose include is a local macro in one target",
+        true,
+        reading(
+            &[
+                ("tests/a.rs", &builtin),
+                ("tests/b.rs", &local),
+                ("tests/shared.in", "include!(\"deep.in\");\n"),
+                ("tests/deep.in", TWIN),
+            ],
+            "src/lib.rs",
+        )?,
+    )?;
     // The call is the library's exported macro; the local definition of
     // the name is compiled out.
     let imported = with_test(
