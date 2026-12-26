@@ -1,0 +1,7 @@
+# Registers the Django SimpleTestCase honesty pair (#17441) under RIPR-SPEC-0108.
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_django_simple_test_case_boundary_input_exposed",
+  "fixtures/python_django_simple_test_case_agreeing_input_weak",
+]

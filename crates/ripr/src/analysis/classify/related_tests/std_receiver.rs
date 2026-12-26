@@ -108,7 +108,9 @@ fn visit_executable_sites(
     let Some(function) = syntax.children().find_map(ast::Fn::cast) else {
         return;
     };
-    let executable = |node: &SyntaxNode| node_executes_in(node, function.syntax());
+    let file_for_block_on = super::test_module_syntax(index, test);
+    let executable =
+        |node: &SyntaxNode| node_executes_in(node, function.syntax(), file_for_block_on.as_ref());
     for node in syntax.descendants().filter(executable) {
         visit(node.clone(), None);
         if let Some(call) = ast::MacroCall::cast(node) {
@@ -447,7 +449,7 @@ fn file_binds_std_name(index: &RustIndex, file: &Path, head: &str) -> bool {
 fn trait_implemented_for(index: &RustIndex, trait_name: &str, head: &str) -> bool {
     let indexed = index.functions().iter().any(|function| {
         matches!(&function.item.container,
-            FunctionContainer::TraitImpl { trait_path, self_ty }
+            FunctionContainer::TraitImpl { trait_path, self_ty, .. }
                 if impl_trait_name_matches(index, &function.file, trait_path, trait_name)
                     && (last_segment_name(strip_reference_prefix(self_ty)) == head
                         || impl_self_reaches_std(self_ty)))

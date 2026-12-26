@@ -125,6 +125,356 @@ fn the_return_value(lib: &str, patch: &str, line: usize) -> Result<Finding, Stri
 
 const PINNED: &str = "assert_eq!(wire::read_u16(&[0x12, 0x34]), 0x1234);";
 
+/// #12609: exercise the claims payload caller with a real fenced example,
+/// rather than calling the scoped-import helper with synthetic test text.
+fn claims_payload_doc_example(
+    example_import: &str,
+    holding_import: &str,
+) -> Result<Finding, String> {
+    claims_payload_doc_case(
+        example_import,
+        holding_import,
+        "assert_ok",
+        "claims = \"0.8\"",
+    )
+}
+
+fn claims_payload_doc_case(
+    example_import: &str,
+    holding_import: &str,
+    macro_name: &str,
+    dependency: &str,
+) -> Result<Finding, String> {
+    let example = format!(
+        "use wire::checked_div;\n{example_import}\nlet q = {macro_name}!(checked_div(17, 5));\nassert_eq!(q, 3);"
+    );
+    claims_example_finding(&example, holding_import, dependency)
+}
+
+fn claims_example_finding(
+    example: &str,
+    holding_import: &str,
+    dependency: &str,
+) -> Result<Finding, String> {
+    let doc: String = example
+        .lines()
+        .map(|line| format!("/// {line}\n"))
+        .collect();
+    let source = format!(
+        "{holding_import}\n/// Divide, retaining the Ok payload.\n/// ```\n{doc}/// ```\n\
+         pub fn checked_div(a: u32, b: u32) -> Result<u32, ()> {{\n\
+             if b == 0 {{ return Err(()); }}\n\
+             Ok(a / b)\n\
+         }}\n"
+    );
+    claims_return_finding(&source, "Ok(a / b + 1)", "Ok(a / b)", dependency)
+}
+
+fn claims_return_finding(
+    source: &str,
+    before: &str,
+    after: &str,
+    dependency: &str,
+) -> Result<Finding, String> {
+    let manifest = format!(
+        "[package]\nname = \"wire\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[dev-dependencies]\n{dependency}\n\n[workspace]\n"
+    );
+    claims_finding_with_manifest(source, before, after, &manifest)
+}
+
+fn claims_finding_with_manifest(
+    source: &str,
+    before: &str,
+    after: &str,
+    manifest: &str,
+) -> Result<Finding, String> {
+    let line = source
+        .lines()
+        .position(|line| line.trim() == after)
+        .ok_or("premise: missing changed return value")?
+        + 1;
+    let patch = format!(
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -{line},1 +{line},1 @@\n-{before}\n+{after}\n"
+    );
+    let repo = TempRepo::create(source, &patch)?;
+    std::fs::write(repo.root.join("Cargo.toml"), manifest)
+        .map_err(|error| format!("write claims manifest failed: {error}"))?;
+    let findings = repo.findings()?;
+    let mut returns = findings.into_iter().filter(|finding| {
+        finding.probe.family == ProbeFamily::ReturnValue && finding.probe.location.line == line
+    });
+    match (returns.next(), returns.next()) {
+        (Some(finding), None) => Ok(finding),
+        other => Err(format!(
+            "premise: expected one Ok-tail return finding, got {other:?}"
+        )),
+    }
+}
+
+#[test]
+fn a_claims_payload_doc_example_needs_its_own_import() -> Result<(), String> {
+    let finding = claims_payload_doc_example("use claims::assert_ok;", "")?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_claims_payload_doc_example_cannot_borrow_the_holding_files_import() -> Result<(), String> {
+    let finding = claims_payload_doc_example("", "use claims::assert_ok;")?;
+    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn a_claims_payload_doc_example_without_an_import_stays_unpinned() -> Result<(), String> {
+    let finding = claims_payload_doc_example("", "")?;
+    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn claims_doc_example_admission_preserves_binding_and_manifest_refusals() -> Result<(), String> {
+    let registry = "claims = \"0.8\"";
+    for (name, import, invocation, dependency, exposed) in [
+        (
+            "grouped import",
+            "use claims::{assert_err, assert_ok};",
+            "assert_ok",
+            registry,
+            true,
+        ),
+        (
+            "renamed import",
+            "use claims::assert_ok as check_ok;",
+            "check_ok",
+            registry,
+            false,
+        ),
+        (
+            "same-name alias",
+            "use claims::assert_ok as assert_ok;",
+            "assert_ok",
+            registry,
+            false,
+        ),
+        (
+            "local macro",
+            "use claims::assert_ok; macro_rules! assert_ok { ($e:expr) => { 3 }; }",
+            "assert_ok",
+            registry,
+            false,
+        ),
+        (
+            "shadowed crate",
+            "use claims::assert_ok; mod claims {}",
+            "assert_ok",
+            registry,
+            false,
+        ),
+        (
+            "nested block",
+            "{ use claims::assert_ok; }",
+            "assert_ok",
+            registry,
+            false,
+        ),
+        (
+            "compiled-out import",
+            "#[cfg(any())] use claims::assert_ok;",
+            "assert_ok",
+            registry,
+            false,
+        ),
+        (
+            "foreign import",
+            "use other::assert_ok;",
+            "assert_ok",
+            registry,
+            false,
+        ),
+        (
+            "missing dependency",
+            "use claims::assert_ok;",
+            "assert_ok",
+            "",
+            false,
+        ),
+        (
+            "path dependency",
+            "use claims::assert_ok;",
+            "assert_ok",
+            "claims = { path = \"../claims\" }",
+            false,
+        ),
+        (
+            "renamed package",
+            "use claims::assert_ok;",
+            "assert_ok",
+            "claims = { package = \"other\", version = \"1\" }",
+            false,
+        ),
+        (
+            "opaque macro",
+            "use claims::assert_ok; unknown!();",
+            "assert_ok",
+            registry,
+            false,
+        ),
+        (
+            "other drop-in remains opaque",
+            "use pretty_assertions::assert_eq; use claims::assert_ok;",
+            "assert_ok",
+            "claims = \"0.8\"\npretty_assertions = \"1\"",
+            false,
+        ),
+    ] {
+        let finding = claims_payload_doc_case(import, "", invocation, dependency)?;
+        assert_eq!(
+            finding.class == ExposureClass::Exposed,
+            exposed,
+            "{name}: {finding:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn only_an_evaluated_claims_operand_reaches_the_imported_owner() -> Result<(), String> {
+    let imports = "use wire::checked_div; use claims::assert_ok;";
+    let registry = "claims = \"0.8\"";
+    for (name, body) in [
+        (
+            "opaque qualified macro",
+            "macro_rules! inert { ($arg:expr) => { 3 }; } mod other { pub(crate) use inert as assert_ok; } let q = other::assert_ok!(checked_div(17, 5)); assert_eq!(q, 3);",
+        ),
+        (
+            "inert argument",
+            "let q = assert_ok!(Ok::<_, ()>({ let _ = stringify!(checked_div(17, 5)); 3 })); assert_eq!(q, 3);",
+        ),
+        (
+            "disabled call",
+            "#[cfg(any())] let q = assert_ok!(checked_div(17, 5)); let q = 3; assert_eq!(q, 3);",
+        ),
+        (
+            "earlier return",
+            "return; let q = assert_ok!(checked_div(17, 5)); assert_eq!(q, 3);",
+        ),
+        (
+            "earlier conditional return",
+            "if true { return; } let q = assert_ok!(checked_div(17, 5)); assert_eq!(q, 3);",
+        ),
+        (
+            "earlier macro argument exits",
+            "let _ = assert_ok!({ return; Ok::<(), ()>(()) }); let q = assert_ok!(checked_div(17, 5)); assert_eq!(q, 3);",
+        ),
+        (
+            "rebound earlier assertion exits",
+            "macro_rules! assert { () => { return }; } assert!(); let q = assert_ok!(checked_div(17, 5)); assert_eq!(q, 3);",
+        ),
+        (
+            "owner argument exits the example",
+            "let q = assert_ok!(checked_div(return, 5)); assert_eq!(q, 3);",
+        ),
+        (
+            "unexecuted closure",
+            "let unused = || { let q = assert_ok!(checked_div(17, 5)); assert_eq!(q, 3); };",
+        ),
+        (
+            "shadowed macro",
+            "macro_rules! assert_ok { ($arg:expr) => { 3 }; } let q = assert_ok!(checked_div(17, 5)); assert_eq!(q, 3);",
+        ),
+    ] {
+        let finding = claims_example_finding(&format!("{imports}\n{body}"), "", registry)?;
+        assert_eq!(
+            finding.ripr.reach.state,
+            StageState::No,
+            "{name}: {finding:?}"
+        );
+        assert!(finding.related_tests.is_empty(), "{name}: {finding:?}");
+    }
+    let body = format!("{imports}\nlet q = assert_ok!(checked_div(17, 5));\nassert_eq!(q, 3);");
+    for dependency in [
+        "claims = \"not a version\"",
+        "claims = { version = 42 }",
+        "[build-dependencies]\nclaims = \"0.8\"",
+        "[target.'cfg(any())'.dev-dependencies]\nclaims = \"0.8\"",
+    ] {
+        let finding = claims_example_finding(&body, "", dependency)?;
+        assert!(
+            finding.related_tests.is_empty(),
+            "{dependency}: {finding:?}"
+        );
+    }
+    let reads = format!("{imports}\nlet q = assert_ok!(checked_div(17, 5));\nlet _ = q;");
+    let finding = claims_example_finding(&reads, "", registry)?;
+    assert!(
+        finding
+            .related_tests
+            .iter()
+            .any(|row| row.relation_reason == Some(RelationReason::DirectOwnerCall)),
+        "{finding:?}"
+    );
+    assert_ne!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
+#[test]
+fn doc_claims_dependency_follows_cargo_edition_and_table_precedence() -> Result<(), String> {
+    let source = "/// ```\n/// use wire::checked_div; use claims::assert_ok;\n\
+        /// let q = assert_ok!(checked_div(17, 5));\n/// assert_eq!(q, 3);\n/// ```\n\
+        pub fn checked_div(a: u32, b: u32) -> Result<u32, ()> {\n\
+        if b == 0 { return Err(()); }\n    Ok(a / b)\n}\n";
+    let canonical = "[dev-dependencies]\nclaims='0.8'";
+    let legacy = "[dev_dependencies]\nclaims='0.8'";
+    let overridden = format!("{legacy}\n[dev-dependencies]");
+    let legacy_target = format!("{canonical}\n[target.'cfg(any())'.build_dependencies]");
+    for (edition, sections, exposed) in [
+        ("edition='2021'", legacy, true),
+        ("edition='2024'", canonical, true),
+        ("edition='2024'", legacy, false),
+        ("edition='2021'", &overridden, false),
+        ("edition='2024'", &legacy_target, false),
+        (
+            "edition.workspace=true\n[workspace.package]\nedition='2021'",
+            legacy,
+            true,
+        ),
+        (
+            "edition.workspace=true\n[workspace.package]\nedition='2024'",
+            legacy,
+            false,
+        ),
+    ] {
+        let manifest = format!("[package]\nname='wire'\nversion='0.0.0'\n{edition}\n{sections}\n");
+        let finding =
+            claims_finding_with_manifest(source, "Ok(a / b + 1)", "Ok(a / b)", &manifest)?;
+        assert_eq!(
+            finding.class == ExposureClass::Exposed,
+            exposed,
+            "{manifest}: {finding:?}"
+        );
+        if !exposed {
+            assert!(finding.related_tests.is_empty(), "{manifest}: {finding:?}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_claims_some_payload_in_a_doc_example_reaches_and_pins_the_return() -> Result<(), String> {
+    let source = "/// ```\n/// use wire::checked_div;\n/// use claims::assert_some;\n\
+        /// let q = assert_some!(checked_div(17, 5));\n/// assert_eq!(q, 3);\n/// ```\n\
+        pub fn checked_div(a: u32, b: u32) -> Option<u32> {\n    if b == 0 { return None; }\n    Some(a / b)\n}\n";
+    let finding = claims_return_finding(
+        source,
+        "Some(a / b + 1)",
+        "Some(a / b)",
+        "claims = { version = \"^0.8\" }",
+    )?;
+    assert_eq!(finding.class, ExposureClass::Exposed, "{finding:?}");
+    Ok(())
+}
+
 fn assert_pinned(fence: &str, example: &[&str]) -> Result<(), String> {
     let finding = return_value(fence, example, "")?;
     assert!(

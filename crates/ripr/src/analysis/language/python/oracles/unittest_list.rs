@@ -7,31 +7,42 @@ use crate::domain::{OracleKind, OracleStrength};
 use rustpython_parser::ast::{self, Expr, Mod, Stmt};
 use std::path::Path;
 
-pub(in crate::analysis::language::python) fn eligible_class(
+/// The import root of a class whose only base is the directly imported stock
+/// `unittest.TestCase`, so a caller can check that exact binding is unchanged.
+fn stock_testcase_root(
     class: &ast::StmtClassDef,
     imports: &[PythonImport],
-) -> bool {
+) -> Option<&'static str> {
     if class.bases.len() != 1 || !class.keywords.is_empty() || !class.decorator_list.is_empty() {
-        return false;
+        return None;
     }
-    let authentic = match class.bases.first() {
-        Some(Expr::Attribute(attr)) if attr.attr.as_str() == "TestCase" => {
-            matches!(attr.value.as_ref(), Expr::Name(name) if name.id.as_str() == "unittest")
-                && imports.iter().any(|import| {
-                    import.source_module.is_empty()
-                        && import.imported == "unittest"
-                        && import.alias == "unittest"
-                })
+    let (root, source_module) = match class.bases.first()? {
+        Expr::Attribute(attr)
+            if attr.attr.as_str() == "TestCase"
+                && matches!(attr.value.as_ref(), Expr::Name(name) if name.id.as_str() == "unittest") =>
+        {
+            ("unittest", "")
         }
-        Some(Expr::Name(name)) if name.id.as_str() == "TestCase" => imports.iter().any(|import| {
-            import.source_module == "unittest"
-                && import.imported == "TestCase"
-                && import.alias == "TestCase"
-        }),
-        _ => false,
+        Expr::Name(name) if name.id.as_str() == "TestCase" => ("TestCase", "unittest"),
+        _ => return None,
     };
-    authentic
-        && class.body.iter().all(|statement| match statement {
+    imports
+        .iter()
+        .any(|import| {
+            import.source_module == source_module && import.imported == root && import.alias == root
+        })
+        .then_some(root)
+}
+
+pub(in crate::analysis::language::python) fn eligible_class_root(
+    class: &ast::StmtClassDef,
+    imports: &[PythonImport],
+) -> Option<&'static str> {
+    let root = stock_testcase_root(class, imports)?;
+    class
+        .body
+        .iter()
+        .all(|statement| match statement {
             // Reject setup/teardown, overrides, descriptors and dynamic hooks, as
             // assertListEqual delegates through assertSequenceEqual and fail.
             Stmt::FunctionDef(function) => function.name.as_str().starts_with("test"),
@@ -39,6 +50,67 @@ pub(in crate::analysis::language::python) fn eligible_class(
             if matches!(constant.value, ast::Constant::Str(_))),
             _ => false,
         })
+        .then_some(root)
+}
+
+/// Names whose class-level definition can replace the bound `assertAlmostEqual`,
+/// change what its failure raises, or intercept how a test method's outcome
+/// reaches the runner.
+const ALMOST_REPLACERS: &[&str] = &[
+    "assertAlmostEqual",
+    "fail",
+    "failureException",
+    "run",
+    "debug",
+    "__call__",
+    "__class__",
+    "__getattr__",
+    "__getattribute__",
+    "__init_subclass__",
+    "__new__",
+    "_callTestMethod",
+];
+
+/// RIPR-SPEC-0238 rule 12 (#7567): unlike `assertListEqual`, the bound
+/// `assertAlmostEqual` compares its operands itself, so setup and teardown
+/// hooks, helper methods and plain class attributes leave it unchanged. The
+/// class still needs the stock TestCase base, and no statement of the class
+/// may rebind the assertion, its failure path or the runner entry points,
+/// whether as a class-level name or as an attribute assigned inside a method.
+/// `setattr` and `__dict__` writes are opaque, so their presence withholds.
+pub(in crate::analysis::language::python) fn almost_class_root(
+    class: &ast::StmtClassDef,
+    imports: &[PythonImport],
+    class_text: &str,
+) -> Option<&'static str> {
+    let root = stock_testcase_root(class, imports)?;
+    if class_text.contains("setattr") || class_text.contains("__dict__") {
+        return None;
+    }
+    let replaces = |name: &str| ALMOST_REPLACERS.contains(&name);
+    let name_target =
+        |target: &Expr| matches!(target, Expr::Name(name) if !replaces(name.id.as_str()));
+    let method_keeps = |name: &str, body: &[Stmt]| {
+        !replaces(name)
+            && !super::super::module_constants::assigned_attribute_names(body)
+                .iter()
+                .any(|attribute| replaces(attribute))
+    };
+    class
+        .body
+        .iter()
+        .all(|statement| match statement {
+            Stmt::FunctionDef(function) => method_keeps(function.name.as_str(), &function.body),
+            Stmt::AsyncFunctionDef(function) => {
+                method_keeps(function.name.as_str(), &function.body)
+            }
+            Stmt::Assign(assign) => assign.targets.iter().all(name_target),
+            Stmt::AnnAssign(assign) => name_target(&assign.target),
+            Stmt::Expr(expr) => matches!(expr.value.as_ref(), Expr::Constant(_)),
+            Stmt::Pass(_) => true,
+            _ => false,
+        })
+        .then_some(root)
 }
 
 pub(in crate::analysis::language::python) fn eligible_method(

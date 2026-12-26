@@ -1,0 +1,9 @@
+diff --git a/src/names/__init__.py b/src/names/__init__.py
+index 66e2c98..04ba210 100644
+--- a/src/names/__init__.py
++++ b/src/names/__init__.py
+@@ -1,3 +1,3 @@
+ def canonicalize(name):
+-    value = name.lower().replace("_", "-").replace(".", "-")
++    value = name.lower().replace(".", "_").replace(".", "-")
+     return value

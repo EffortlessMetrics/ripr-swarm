@@ -6,7 +6,6 @@ crates/ripr/src/lsp/gap_artifacts.rs|3
 crates/ripr/src/output/evidence_record.rs|4
 crates/ripr/src/output/gap_decision_ledger.rs|16
 crates/ripr/src/output/json/finding_alignment.rs|27
-crates/ripr/src/output/perl_preview_card.rs|1
 crates/ripr/src/output/pr_evidence_ledger.rs|1
 crates/ripr/src/output/sarif.rs|1
 crates/ripr/src/output/typescript_false_actionable.rs|2

@@ -62,6 +62,21 @@ this repository's license, one per test library or library feature:
   of the same name in another module and a test that calls the helper
   directly. Every module and class name is unique across the subject, because
   a shared name makes the analyzer relate the wrong module's tests.
+- `authored-py-pytest-spec-controls` (#10617) pairs RIPR-SPEC-0028
+  example 6's credited route with a call that leaves the status unchecked.
+  Both 400 and 422 pass. The gap must suggest `response.status_code == 422`.
+  Three additional tests exercise RIPR-SPEC-0201 examples 1, 5 and 6
+  outside the single-return chain model. Each catches the edit. Only
+  the constructed ledger names `python_transitive_reach_unresolved`. The
+  façade constructs its own request, and the six-hop class-method call has
+  no constructor in the test to supply an alternative entry. The original
+  single-return controls still earn credit.
+- `authored-py-pytest-dunder-helper` covers RIPR-SPEC-0201 examples 7
+  and 8. Subscript assignment invokes `__setitem__`, which calls the
+  changed helper. The assertion on the stored value catches the edit.
+  Both that helper and an unused function have zero related tests.
+  The row for the helper records `dynamic_dispatch` and reach unknown.
+  The unused function stays at reach no with no named limit.
 - `authored-py-pytest-shapes`: language shapes. Dataclass defaults, `@property`,
   `@classmethod` and `@staticmethod`; decorator factories and wrappers;
   `asyncio.run` coroutines; list, dict and generator comprehensions and a
@@ -73,7 +88,7 @@ this repository's license, one per test library or library feature:
   rows pass some spellings and not others, so one removal survives and one is
   caught.
 - `authored-py-pytest-idioms`: test-library idioms beyond the first seven.
-  `MagicMock` call expectations, `patch`, `monkeypatch.setenv`, doctests
+  `MagicMock` call expectations, `patch`, `monkeypatch.setenv`, explicit absence with `monkeypatch.delenv`, doctests
   collected with `--doctest-modules`, `pytest.approx`, `pytest.raises(match=)`,
   `skip` and non-strict `xfail`, `caplog`, `parametrize` with ids, a Hypothesis
   round-trip property whose oracle calls the changed function, a
@@ -92,9 +107,31 @@ this repository's license, one per test library or library feature:
   `TestClient`, with route owners whose request client is a conftest fixture
   over the owner's own app, a fixture over another module's `app` on the same
   path, a client built over a factory call, and a fixture built on a second
-  fixture. Each test only asserts the response is not `None`, so every mutant
-  survives and the cases score how the client's application is read, not the
-  oracle (run under Python 3.13.16 and pytest 9.1.1).
+  fixture. The original four cases use a weak response assertion. For
+  `/stock`, a differently named fixture constructs the client over the
+  route owner's app; `test_stock_route` uses an exact body assertion that
+  fails when the stock count changes from five to six. The other cases
+  still score how the client's application is read (run under Python 3.13.16
+  and pytest 9.1.1).
+- `authored-py-pytest-route-factory-exact` and `authored-py-pytest-route-routers`:
+  #14144 and #14145. In the first (the framework-free registry), a `client`
+  conftest fixture builds its client over `build_app()`, which returns the
+  route's `app`, and the test asserts the exact response. The second uses
+  FastAPI itself, since only FastAPI's `APIRouter` constructor is read as an
+  unprefixed router: routes live on an `APIRouter` that `routeapps/main.py`'s
+  `app` includes at module level, and the tests' `TestClient` is built over
+  that `app`, with one exact assertion (discriminated) and one `is not None`
+  assertion (not discriminated). Run under Python 3.13.18 and pytest 9.1.1;
+  the second with FastAPI 0.141.1 and httpx 0.29.0.
+- `authored-py-pytest-route-client-patches`: #19385. A framework-free route
+  registry (the `mini.py` of `authored-py-pytest-route-clients`) whose client
+  fixtures are built over the route's own app, then changed before the test
+  reads them: `tests/decorated` stacks a second decorator that replaces the
+  registered client with a canned stub, and `tests/patched` imports an autouse
+  fixture from `support.patches` that swaps the client's `get`. Both exact
+  assertions pass after the edit, so the truth is `not_discriminated`, and
+  removing the decorator or the import makes both fail. Run under Python
+  3.13.18 and pytest 9.2.0.
 - `authored-py-pytest-fixture-patch`: RIPR-SPEC-0238's fixture-substitution
   read, one directory per case so a conftest reaches only its own test. An
   autouse conftest fixture, a requested module fixture and a `setUp`
@@ -109,6 +146,11 @@ this repository's license, one per test library or library feature:
   and bound exception assertions; `and`/`or`/`not` chains). Cases are
   one-line edits or rewrites labeled by real pytest runs (Python 3.13.16,
   pytest 9.1.1, pytest-mock 3.17.0).
+  The same unittest subject records three rule 12 receiver cases. The ordinary
+  instance method with a first argument named `cls` and the instance call
+  through `super()` each fail when their owner returns 31 instead of 30. A
+  classmethod that catches the unbound assertion's `TypeError` passes on both
+  values. See `evidence/7567-unittest.txt` for the native runs.
 - `authored-py-pytest-offsets`: RIPR-SPEC-0238 rule 16's constant offset
   operand (`LIMIT - 1`, `LIMIT + 1`, `threshold - 1` from a parametrize row).
   Where a test calls the owner at the offset boundary value and pins the
@@ -205,9 +247,11 @@ checks this corpus with every other.
 
 Each case scores as ideal, abstained, false actionable, false exposed, or
 false silent, and every row must equal its file under `expected/rows/`.
-Where RIPR-SPEC-0238 names a verdict that differs from today's ("today X"),
-the case keeps today's verdict in its labeling observation and its reasoning
-names the spec's.
+Cases with `record_evidence` also compare the exact missing discriminators
+and static limit kinds at the anchor, including their absence. This pins
+both halves of RIPR-SPEC-0238 example 33 and guards examples 26, 28 and 29
+against spurious limits. Labeling observations retain the historical reading
+when the expected row changes.
 
 ## Must Not
 

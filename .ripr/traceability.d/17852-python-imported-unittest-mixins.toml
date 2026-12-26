@@ -1,0 +1,21 @@
+# Registers the sibling-module unittest mixin collection tests (#17852, #6650)
+# under the Python preview static-facts spec that documents test discovery.
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/imported_mixins_tests.rs::a_mixin_in_the_test_package_init_relates_its_test_under_the_consumer_selector",
+  "crates/ripr/src/analysis/language/python/imported_mixins_tests.rs::a_submodule_mixin_relates_like_the_package_one",
+  "crates/ripr/src/analysis/language/python/imported_mixins_tests.rs::a_same_name_decoy_never_takes_the_repair_placement_from_the_inherited_test",
+  "crates/ripr/src/analysis/language/python/imported_mixins_tests.rs::a_member_the_consumer_defines_is_not_inherited",
+  "crates/ripr/src/analysis/language/python/imported_mixins_tests.rs::a_member_the_consumer_binds_by_unpacking_or_in_an_unread_statement_is_not_inherited",
+  "crates/ripr/src/analysis/language/python/imported_mixins_tests.rs::unresolvable_or_rebound_mixin_bases_are_not_read",
+  "crates/ripr/src/analysis/language/python/imported_mixins_tests.rs::the_consumer_class_controls_ride_on_the_inherited_test",
+  "crates/ripr/src/analysis/language/python/imported_mixins_tests.rs::a_consumer_in_a_module_no_runner_collects_earns_no_credit",
+  "crates/ripr/src/analysis/language/python/imported_mixins_tests.rs::a_skipped_or_plain_consumer_earns_no_credit",
+  "crates/ripr/src/analysis/language/python/imported_mixins_tests.rs::a_consumer_or_mixin_that_may_change_the_run_earns_no_credit",
+  "crates/ripr/src/analysis/language/python/imported_mixins_tests.rs::a_consumer_module_that_patches_the_owner_earns_no_credit",
+  "crates/ripr/src/analysis/language/python/imported_mixins_tests.rs::ordinary_consumer_members_keep_the_inherited_credit",
+  "crates/ripr/src/analysis/language/python/imported_mixins_tests.rs::a_mixin_after_testcase_cannot_override_the_runner",
+  "crates/ripr/src/analysis/language/python/imported_mixins_tests.rs::a_mark_hook_or_expectation_written_another_way_earns_no_credit",
+  "crates/ripr/src/analysis/language/python/imported_mixins_tests.rs::an_unread_second_module_makes_the_mixin_import_ambiguous",
+]

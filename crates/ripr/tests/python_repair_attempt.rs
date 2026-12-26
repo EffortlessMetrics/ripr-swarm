@@ -32,6 +32,7 @@ struct TempFixture {
 impl Drop for TempFixture {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.root);
+        let _ = std::fs::remove_dir_all(self.root.with_extension("bin"));
         for ext in [
             "focused-result.json",
             "trust-focused-result.json",
@@ -66,9 +67,28 @@ fn canonical_row_digest(row: &Value) -> Result<String, String> {
     Ok(sha256_hex(text.as_bytes()))
 }
 
+/// The fixture's own name for the `ripr` binary, beside its root.
+fn fixture_ripr(root: &Path) -> PathBuf {
+    root.with_extension("bin")
+        .join(format!("ripr{}", std::env::consts::EXE_SUFFIX))
+}
+
+/// Give the fixture its own link to the built binary, so a Cargo run that
+/// replaces the shared `target/debug/ripr` mid-test cannot change the analyzer
+/// identity between two commands of one fixture (#20613, the #11197 rule).
+/// A link opens no writable descriptor that could fail a later spawn with
+/// `ETXTBSY` (#11449); only a filesystem that refuses it gets a copy.
+fn install_fixture_ripr(built: &Path, root: &Path) -> Result<(), String> {
+    let installed = fixture_ripr(root);
+    std::fs::create_dir_all(root.with_extension("bin"))
+        .map_err(|error| format!("create fixture bin: {error}"))?;
+    std::fs::hard_link(built, &installed)
+        .or_else(|_| std::fs::copy(built, &installed).map(|_| ()))
+        .map_err(|error| format!("install {}: {error}", installed.display()))
+}
+
 fn run_ripr(root: &Path, args: &[&str]) -> Result<Output, String> {
-    let bin = env!("CARGO_BIN_EXE_ripr");
-    Command::new(bin)
+    Command::new(fixture_ripr(root))
         .current_dir(root)
         .args(args)
         .output()
@@ -79,8 +99,7 @@ fn run_ripr(root: &Path, args: &[&str]) -> Result<Output, String> {
 /// workspace root, so cwd-relative path resolution bugs surface. `root_arg`
 /// is the value passed as `--root`; `args` are the flags after it.
 fn run_ripr_repair_from(cwd: &Path, root_arg: &Path, args: &[&str]) -> Result<Output, String> {
-    let bin = env!("CARGO_BIN_EXE_ripr");
-    let mut command = Command::new(bin);
+    let mut command = Command::new(fixture_ripr(root_arg));
     command
         .current_dir(cwd)
         .args(["agent", "repair", "--root"])
@@ -209,6 +228,7 @@ fn unique_root(label: &str) -> Result<PathBuf, String> {
 /// before phase requires.
 fn build_fixture(label: &str) -> Result<TempFixture, String> {
     let root = unique_root(label)?;
+    install_fixture_ripr(Path::new(env!("CARGO_BIN_EXE_ripr")), &root)?;
     std::fs::create_dir_all(root.join("src")).map_err(|error| format!("create src: {error}"))?;
     std::fs::create_dir_all(root.join("tests"))
         .map_err(|error| format!("create tests: {error}"))?;
@@ -1762,7 +1782,7 @@ int linkat(int olddir, const char *old, int newdir, const char *new, int flags) 
     if marker.exists() {
         std::fs::remove_file(&marker).map_err(|error| error.to_string())?;
     }
-    let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
+    let output = Command::new(fixture_ripr(&fixture.root))
         .current_dir(&fixture.root)
         .env("LD_PRELOAD", &library)
         .env("RIPR_TRUST_HOOK_TARGET", target)
@@ -2300,6 +2320,81 @@ fn without_volatile_artifact_identity(mut value: Value) -> Value {
     value
 }
 
+/// Every JSON pointer at which two documents differ, with both values, so a
+/// failed equality names its cause (#20613). `<absent>` marks a member or
+/// element only one side has.
+fn differing_fields(first: &Value, second: &Value) -> Vec<String> {
+    fn walk(at: &str, first: Option<&Value>, second: Option<&Value>, found: &mut Vec<String>) {
+        match (first, second) {
+            (Some(first), Some(second)) if first == second => {}
+            (Some(Value::Object(first)), Some(Value::Object(second))) => {
+                let names: std::collections::BTreeSet<&String> =
+                    first.keys().chain(second.keys()).collect();
+                for name in names {
+                    let escaped = name.replace('~', "~0").replace('/', "~1");
+                    walk(
+                        &format!("{at}/{escaped}"),
+                        first.get(name),
+                        second.get(name),
+                        found,
+                    );
+                }
+            }
+            (Some(Value::Array(first)), Some(Value::Array(second))) => {
+                for index in 0..first.len().max(second.len()) {
+                    walk(
+                        &format!("{at}/{index}"),
+                        first.get(index),
+                        second.get(index),
+                        found,
+                    );
+                }
+            }
+            (first, second) => {
+                let show =
+                    |side: Option<&Value>| side.map_or("<absent>".to_string(), Value::to_string);
+                found.push(format!("{at}: {} != {}", show(first), show(second)));
+            }
+        }
+    }
+    let mut found = Vec::new();
+    walk("", Some(first), Some(second), &mut found);
+    found
+}
+
+#[test]
+fn a_fixture_keeps_its_ripr_when_the_built_one_is_replaced() -> Result<(), String> {
+    let fixture = TempFixture {
+        root: unique_root("own-binary")?,
+    };
+    std::fs::create_dir_all(&fixture.root).map_err(|error| error.to_string())?;
+    let built = fixture.root.join("built");
+    std::fs::write(&built, "first build").map_err(|error| error.to_string())?;
+    install_fixture_ripr(&built, &fixture.root)?;
+    // Cargo removes the old binary and links the new one under the same name.
+    std::fs::remove_file(&built).map_err(|error| error.to_string())?;
+    std::fs::write(&built, "second build").map_err(|error| error.to_string())?;
+    assert_eq!(
+        std::fs::read_to_string(fixture_ripr(&fixture.root)).map_err(|error| error.to_string())?,
+        "first build"
+    );
+    Ok(())
+}
+
+#[test]
+fn differing_fields_names_each_differing_value_and_nothing_else() {
+    let first = serde_json::json!({"same": 1, "a/b": {"worktree": "clean"}, "list": [1, 2]});
+    let second = serde_json::json!({"same": 1, "a/b": {"worktree": "unavailable"}, "list": [1]});
+    assert_eq!(
+        differing_fields(&first, &second),
+        [
+            "/a~1b/worktree: \"clean\" != \"unavailable\"",
+            "/list/1: 2 != <absent>",
+        ]
+    );
+    assert!(differing_fields(&first, &first).is_empty());
+}
+
 #[test]
 fn distinct_prepared_attempts_bind_their_exact_packet_inputs() -> Result<(), String> {
     let fixture = build_fixture("deterministic")?;
@@ -2410,11 +2505,23 @@ fn distinct_prepared_attempts_bind_their_exact_packet_inputs() -> Result<(), Str
             .ok_or("binding input lost before snapshot digest")?;
         records.push(record);
     }
-    if before_snapshots.first() != before_snapshots.get(1) {
-        return Err("equal selections produced different before snapshot content".to_string());
+    let [first_snapshot, second_snapshot] = before_snapshots.as_slice() else {
+        return Err("expected one before snapshot per attempt".to_string());
+    };
+    if first_snapshot != second_snapshot {
+        return Err(format!(
+            "equal selections produced different before snapshot content:\n{}",
+            differing_fields(first_snapshot, second_snapshot).join("\n")
+        ));
     }
-    if records.first() != records.get(1) {
-        return Err("equal non-packet inputs produced different binding fields".to_string());
+    let [first_record, second_record] = records.as_slice() else {
+        return Err("expected one binding record per attempt".to_string());
+    };
+    if first_record != second_record {
+        return Err(format!(
+            "equal non-packet inputs produced different binding fields:\n{}",
+            differing_fields(first_record, second_record).join("\n")
+        ));
     }
     let second_manifest = std::fs::read(
         fixture

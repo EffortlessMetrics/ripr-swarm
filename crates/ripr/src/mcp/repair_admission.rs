@@ -218,11 +218,26 @@ impl SeamAdmission {
                         // emitted next command here; the sources are still
                         // read under it, so a refusal never offers a stub
                         // command that would itself refuse.
-                        let mut outcome = resolve_repair_subject_in(
+                        // #18062: the finding's own changed line picks the
+                        // seam when identical arms share its probe id.
+                        let mut outcome = crate::app::task_first::narrow_probe_ambiguity_to_change(
+                            resolve_repair_subject_in(
+                                candidate_seams,
+                                policy,
+                                &finding.id,
+                                RefusalRoot::implicit(Some(root)),
+                            ),
+                            &finding.id,
                             candidate_seams,
                             policy,
-                            &finding.id,
                             RefusalRoot::implicit(Some(root)),
+                            |entry| {
+                                crate::app::task_first::seam_holds_line(
+                                    entry,
+                                    &finding.probe.location.file,
+                                    finding.probe.location.line,
+                                )
+                            },
                         );
                         // A `probe:` finding id re-mints from the seam's own
                         // expression, which a changed line the seam parses

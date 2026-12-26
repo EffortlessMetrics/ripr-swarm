@@ -129,31 +129,51 @@ fn pilot_current_change_uses_the_given_base() -> TestResult {
         )?;
         std::fs::write(
             repo.join("src/lib.rs"),
-            "pub fn is_large(n: u32) -> bool {\n    n > 10\n}\n",
+            "pub fn is_large(n: u32) -> bool {\n    n > 10\n}\n\npub fn is_small(n: u32) -> bool {\n    n < 3\n}\n",
         )?;
         git(&repo, &["init", "-q", "--initial-branch=main"])?;
         git(&repo, &["add", "."])?;
         git(&repo, &["commit", "-q", "-m", "base"])?;
         git(&repo, &["branch", "release"])?;
-        std::fs::write(
-            repo.join("src/lib.rs"),
-            "pub fn is_large(n: u32) -> bool {\n    n >= 10\n}\n",
-        )?;
-        git(&repo, &["commit", "-q", "-am", "change"])?;
+        // Two commits on main, so the default range (the last commit) holds
+        // one changed function and the range since `release` holds both.
+        for (from, to) in [("n > 10", "n >= 10"), ("n < 3", "n <= 3")] {
+            let source = std::fs::read_to_string(repo.join("src/lib.rs"))?;
+            std::fs::write(repo.join("src/lib.rs"), source.replace(from, to))?;
+            git(&repo, &["commit", "-q", "-am", to])?;
+        }
 
         let ripr = env!("CARGO_BIN_EXE_ripr");
-        let pilot = |extra: &[&str]| -> Result<String, Box<dyn std::error::Error>> {
-            let mut args = vec!["pilot", "--root", ".", "--quiet"];
+        let pilot = |out: &str,
+                     extra: &[&str]|
+         -> Result<(String, serde_json::Value), Box<dyn std::error::Error>> {
+            let mut args = vec!["pilot", "--root", ".", "--quiet", "--out", out];
             args.extend_from_slice(extra);
             let output = run_command(ripr, Some(&repo), &args)?;
             assert_eq!(output.status.code(), Some(0), "{output:?}");
-            Ok(String::from_utf8(output.stdout)?)
+            let summary = std::fs::read_to_string(repo.join(out).join("pilot-summary.json"))?;
+            Ok((
+                String::from_utf8(output.stdout)?,
+                serde_json::from_str(&summary)?,
+            ))
         };
-        let unavailable = "current change unavailable";
-        let with_release = pilot(&["--base", "release"])?;
-        assert!(!with_release.contains(unavailable), "{with_release}");
-        let with_missing = pilot(&["--base", "no-such-base-rev"])?;
-        assert!(with_missing.contains(unavailable), "{with_missing}");
+        let (_, default_range) = pilot("out-default", &[])?;
+        assert_eq!(default_range["current_change"]["base"], "HEAD~1");
+        assert_eq!(
+            default_range["current_change"]["actionable_seams_in_change"],
+            2
+        );
+        let (with_release, release_range) = pilot("out-release", &["--base", "release"])?;
+        assert_eq!(release_range["current_change"]["base"], "release");
+        assert_eq!(
+            release_range["current_change"]["actionable_seams_in_change"], 4,
+            "{with_release}"
+        );
+        let (with_missing, _) = pilot("out-missing", &["--base", "no-such-base-rev"])?;
+        assert!(
+            with_missing.contains("current change unavailable"),
+            "{with_missing}"
+        );
         Ok(())
     })();
     let _ = std::fs::remove_dir_all(&repo);

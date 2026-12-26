@@ -218,11 +218,11 @@ and never moves a class toward `exposed`; a doubt keeps the current gap.
 
 ## Implementation Mapping
 
-- `classify/receiver_unestablished.rs` owns the rule; `classify/related_tests.rs`
+- `crates/ripr/src/analysis/classify/receiver_unestablished.rs` owns the rule; `classify/related_tests.rs`
   (`inherent_owner_call_resolves_if_macros_trusted`, `PinGate`) and
   `classify/owner_pin.rs` (`macro_binding_is_unambiguous_if_unplaced`) read the
   existing decisions with only the placement input lifted.
-- `analysis/classifier.rs` marks the finding; `analysis/language/rust/mod.rs`
+- `crates/ripr/src/analysis/classifier.rs` marks the finding; `analysis/language/rust/mod.rs`
   consumes the marker; `domain/language.rs` owns the wire value.
 
 ## Metrics

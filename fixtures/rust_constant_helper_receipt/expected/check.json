@@ -1,0 +1,183 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/rust_constant_helper_receipt/input",
+  "summary": {"changed_rust_files":1,"probes":1,"findings":1,"exposed":0,"weakly_exposed":1,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"rust","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":null,"base_revision":null,"input_identity":"sha256:a4124a31d3760fe5742aae030795b2d4ac611d4b87ac50297b720998886ba593","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":1,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:src_lib.rs:call_deletion:a3bf6290",
+      "canonical_gap_id": "gap:rust:src/lib.rs:impl Inventory::receive:call_deletion:call_deletion:self.refresh_low_stock",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:rust:src/lib.rs:impl Inventory::receive:call_deletion:call_deletion:self.refresh_low_stock",
+        "language": "rust",
+        "file": "src/lib.rs",
+        "owner": "impl Inventory::receive",
+        "behavior_kind": "call_deletion",
+        "probe_kind": "call_deletion",
+        "normalized_discriminator": "self.refresh_low_stock"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.92,
+      "probe": {
+        "id": "probe:src_lib.rs:call_deletion:a3bf6290",
+        "family": "call_deletion",
+        "delta": "effect",
+        "file": "./src/lib.rs",
+        "line": 15,
+        "expression": "self.refresh_low_stock()"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach receive: remaining, remaining_trailing_comma, remaining_with_message"},
+        "infect": {"state":"yes","confidence":"medium","summary":"Reachable tests can plausibly activate this changed behavior"},
+        "propagate": {"state":"yes","confidence":"medium","summary":"Changed behavior appears to influence call effect: self.refresh_low_stock()"},
+        "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
+        "discriminate": {"state":"weak","confidence":"medium","summary":"Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)"}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"yes","confidence":"medium"},
+        {"stage":"propagate","state":"yes","confidence":"medium"},
+        {"stage":"observe","state":"yes","confidence":"medium"},
+        {"stage":"discriminate","state":"weak","confidence":"medium"}
+      ],
+      "evidence_path": ["reach yes: Related tests appear to reach receive: remaining, remaining_trailing_comma, remaining_with_message", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Changed behavior appears to influence call effect: self.refresh_low_stock()", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "local flow reaches call effect: self.refresh_low_stock() (line 15)", "related test tests/api.rs:8 remaining uses strong whole object equality oracle: assert_eq!(actual, Receipt { remaining: 0 });", "related test tests/api.rs:16 remaining_trailing_comma uses strong whole object equality oracle: assert_eq!(actual, Receipt { remaining: 0 },);", "related test tests/api.rs:24 remaining_with_message uses strong whole object equality oracle: assert_eq!(actual, Receipt { remaining: 0 }, \"receipt after receive\");", "source function argument value qty = 5 at line 10", "source assertion argument value 0 at line 12", "source function argument value qty = 5 at line 18", "source assertion argument value 0 at line 20", "source function argument value qty = 5 at line 26", "source assertion argument value 0 at line 28"],
+      "flow_sinks": [
+        {"kind":"call_effect","text":"self.refresh_low_stock()","line":15}
+      ],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Changed behavior appears to influence call effect: self.refresh_low_stock()", "Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach receive: remaining, remaining_trailing_comma, remaining_with_message"],
+      "missing": ["No strong discriminator was detected"],
+      "assertion_texts": {
+        "10": "inv.receive(5);",
+        "12": "assert_eq!(actual, Receipt { remaining: 0 });",
+        "18": "inv.receive(5);",
+        "20": "assert_eq!(actual, Receipt { remaining: 0 },);",
+        "26": "inv.receive(5);",
+        "28": "assert_eq!(actual, Receipt { remaining: 0 }, \"receipt after receive\");"
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 10,
+            "value": "qty = 5",
+            "context": "function_argument"
+          },
+          {
+            "line": 12,
+            "value": "0",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 18,
+            "value": "qty = 5",
+            "context": "function_argument"
+          },
+          {
+            "line": 20,
+            "value": "0",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 26,
+            "value": "qty = 5",
+            "context": "function_argument"
+          },
+          {
+            "line": 28,
+            "value": "0",
+            "context": "assertion_argument"
+          }
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 10,
+          "value": "qty = 5",
+          "context": "function_argument"
+        },
+        {
+          "line": 12,
+          "value": "0",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 18,
+          "value": "qty = 5",
+          "context": "function_argument"
+        },
+        {
+          "line": 20,
+          "value": "0",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 26,
+          "value": "qty = 5",
+          "context": "function_argument"
+        },
+        {
+          "line": 28,
+          "value": "0",
+          "context": "assertion_argument"
+        }
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 3,
+      "related_tests": [
+        {
+          "name": "remaining",
+          "file": "tests/api.rs",
+          "line": 8,
+          "oracle_strength": "strong",
+          "oracle_kind": "whole_object_equality",
+          "oracle": "assert_eq!(actual, Receipt { remaining: 0 });",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high",
+          "miss": "observation_unconfirmed",
+          "why": "ripr could not confirm that this assertion observes the changed behavior"
+        },
+        {
+          "name": "remaining_trailing_comma",
+          "file": "tests/api.rs",
+          "line": 16,
+          "oracle_strength": "strong",
+          "oracle_kind": "whole_object_equality",
+          "oracle": "assert_eq!(actual, Receipt { remaining: 0 },);",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high",
+          "miss": "observation_unconfirmed",
+          "why": "ripr could not confirm that this assertion observes the changed behavior"
+        },
+        {
+          "name": "remaining_with_message",
+          "file": "tests/api.rs",
+          "line": 24,
+          "oracle_strength": "strong",
+          "oracle_kind": "whole_object_equality",
+          "oracle": "assert_eq!(actual, Receipt { remaining: 0 }, \"receipt after receive\");",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high",
+          "miss": "observation_unconfirmed",
+          "why": "ripr could not confirm that this assertion observes the changed behavior"
+        }
+      ],
+      "stop_reasons": [],
+      "oracle_kind": "unknown",
+      "oracle_strength": "none",
+      "recommended_next_step": "The related test `remaining_with_message` already asserts an exact value; the gap is not the assertion shape. Check whether the value that test asserts depends on the changed call. If it does, the assertion may already notice this change, which ripr could not confirm from the source. If it does not, assert the effect the call produces.",
+      "suggested_next_action": "The related test `remaining_with_message` already asserts an exact value; the gap is not the assertion shape. Check whether the value that test asserts depends on the changed call. If it does, the assertion may already notice this change, which ripr could not confirm from the source. If it does not, assert the effect the call produces.",
+      "language": "rust",
+      "source_currentness": "candidate_current"
+    }
+  ]
+}

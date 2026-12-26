@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "app"))]
 #[test]
 fn perl_facts_cache_dir_resolves_under_the_analyzed_root() {
     let root = Path::new("checkout");
@@ -250,6 +251,33 @@ fn loaded_config_identity_requires_an_actually_loaded_file_and_tracks_the_text()
         identity, other,
         "a different loaded config text must publish a different identity"
     );
+}
+
+#[test]
+fn loaded_config_identity_ignores_line_endings_only() {
+    let identity = |text: &str| {
+        crate::config::loaded_config_identity(&RiprConfig {
+            source_text: Some(text.to_string()),
+            ..RiprConfig::default()
+        })
+    };
+    let lf = "[languages]\nenabled = [\"rust\"]\n";
+    // An LF config keeps the identity it had before CRLF was folded.
+    assert_eq!(
+        identity(lf),
+        Some(crate::config::config_fingerprint(lf)),
+        "an LF config is fingerprinted as written"
+    );
+    assert_eq!(identity(&lf.replace('\n', "\r\n")), identity(lf));
+    // Only the line ending is folded: an added blank line, a lost final
+    // newline and a lone carriage return are still different text.
+    for other in [
+        "[languages]\n\nenabled = [\"rust\"]\n",
+        "[languages]\nenabled = [\"rust\"]",
+        "[languages]\nenabled = [\"rust\"]\r",
+    ] {
+        assert_ne!(identity(other), identity(lf), "{other:?}");
+    }
 }
 
 #[test]
@@ -623,8 +651,11 @@ fn invoke_perl_lsp_producer_surfaces_missing_producer_clearly() -> Result<(), St
     // In an environment WITHOUT a Perl facts exporter, this must be an
     // Err naming the missing producer.
     if let Err(reason) = result {
+        // #17514: the exporter is resolved on PATH before the spawn, so an
+        // absent one is named there, with the same recovery.
         assert!(
-            reason.contains("failed to spawn Perl facts exporter"),
+            reason.contains("was not found on PATH") && reason.contains("[perl].executable")
+                || reason.contains("failed to spawn Perl facts exporter"),
             "missing producer must surface a clear message: {reason}"
         );
     }
@@ -884,4 +915,49 @@ fn default_executable_derives_from_producer_name() -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// #18828: the verbose language line says why each language is in the run.
+#[test]
+fn verbose_language_line_names_default_detected_configured_and_perl_facts() {
+    use super::language_line::{analyzing_line, language_reasons};
+    use crate::domain::LanguageId::{Perl, Python, Rust, TypeScript};
+
+    // No `[languages] enabled` list: Rust is the default, TypeScript was
+    // detected from project markers.
+    let line = |languages: &[crate::domain::LanguageId],
+                configured: &[crate::domain::LanguageId],
+                explicit: bool| {
+        analyzing_line(&language_reasons(languages, configured, explicit))
+    };
+    assert_eq!(
+        line(&[Rust, TypeScript], &[Rust, TypeScript], false),
+        "analyzing 2 language(s): rust (default), typescript (detected)"
+    );
+    assert_eq!(
+        line(&[Rust, Python], &[Rust, Python], false),
+        "analyzing 2 language(s): rust (default), python (detected)"
+    );
+    assert_eq!(
+        line(&[Rust], &[Rust], false),
+        "analyzing 1 language(s): rust (default)"
+    );
+    // An explicit list names ripr.toml for every entry, Rust included.
+    assert_eq!(
+        line(&[Rust, Python], &[Rust, Python], true),
+        "analyzing 2 language(s): rust (set in ripr.toml), python (set in ripr.toml)"
+    );
+    assert_eq!(
+        line(&[TypeScript], &[TypeScript], true),
+        "analyzing 1 language(s): typescript (set in ripr.toml)"
+    );
+    // Perl appended for a facts packet is named as such, in either mode.
+    assert_eq!(
+        line(&[Rust, Perl], &[Rust], false),
+        "analyzing 2 language(s): rust (default), perl (Perl facts)"
+    );
+    assert_eq!(
+        line(&[Rust, Perl], &[Rust, Perl], true),
+        "analyzing 2 language(s): rust (set in ripr.toml), perl (set in ripr.toml)"
+    );
 }

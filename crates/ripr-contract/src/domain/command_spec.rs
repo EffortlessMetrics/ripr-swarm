@@ -4,6 +4,7 @@
 //! to execute that route. In particular, the human display string is never
 //! the source from which a consumer may reconstruct `program` or `args`.
 
+use super::operational_identity::CommandId;
 use std::fmt;
 use std::path::{Component, Path};
 
@@ -81,14 +82,18 @@ fn unittest_module_for_path(path: &str) -> Option<String> {
 /// Windows hosts the quote is double quotes — the common denominator of cmd
 /// and PowerShell for literal text — but both shells still expand some bytes
 /// inside double quotes (PowerShell: `$()`, `$var`, and backtick escapes;
-/// cmd: `%VAR%`). A token carrying any of those bytes gets no paste-ready
+/// cmd: `%VAR%`), and PowerShell reads the typographic quotes U+201C-U+201E
+/// as a closing double quote. A token carrying any of those bytes gets no paste-ready
 /// command at all: the verify route stays silent rather than emitting a
 /// command whose paste executes the file name. An embedded `"` in a
 /// quotable token is doubled per the PowerShell grammar; cmd has no
 /// representation for an embedded quote, which stays a documented limit.
 /// Stored node ids and test-file paths stay the raw spelling; only the
 /// command text is quoted. This does not run the command.
-fn shell_quote_file_arg_for_host(file_str: &str, windows: bool) -> Option<String> {
+///
+/// The TypeScript verify route quotes its test-file argument here too
+/// (#20657), so both preview languages follow one rule per host.
+pub fn shell_quote_file_arg_for_host(file_str: &str, windows: bool) -> Option<String> {
     let in_safe_class = |c: char| {
         c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '/' | '-') || (windows && c == ':')
     };
@@ -96,7 +101,9 @@ fn shell_quote_file_arg_for_host(file_str: &str, windows: bool) -> Option<String
         return Some(file_str.to_string());
     }
     if windows {
-        if file_str.contains(['$', '`', '%']) {
+        // PowerShell also closes a double-quoted string at U+201C-U+201E,
+        // which NTFS allows in a file name.
+        if file_str.contains(['$', '`', '%', '\u{201c}', '\u{201d}', '\u{201e}']) {
             return None;
         }
         return Some(format!("\"{}\"", file_str.replace('"', "\"\"")));
@@ -163,7 +170,7 @@ pub struct CommandSpec {
     /// Must equal [`CommandSpec::SCHEMA_VERSION`].
     pub schema_version: String,
     /// The route identity; must be non-empty.
-    pub command_id: String,
+    pub command_id: CommandId,
     /// What the route is for; must match `authority_boundary`.
     pub role: CommandRole,
     /// How the route may be run.
@@ -503,10 +510,10 @@ impl CommandSpec {
                 self.schema_version.clone(),
             ));
         }
-        validate_non_empty("command_id", &self.command_id)?;
+        validate_non_empty("command_id", self.command_id.as_str())?;
         validate_non_empty("program", &self.program)?;
         validate_non_empty("display", &self.display)?;
-        validate_no_nul("command_id", &self.command_id)?;
+        validate_no_nul("command_id", self.command_id.as_str())?;
         validate_no_nul("program", &self.program)?;
         validate_no_nul("display", &self.display)?;
         for argument in &self.args {

@@ -1,0 +1,21 @@
+# RIPR-SPEC-0028: a method called through an attribute of a typed receiver is weakly reached by the tests that reach the calling function (#19633).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/receiver_attribute_call_tests.rs::given_a_method_called_through_a_typed_receivers_attribute_then_the_callers_tests_reach_it",
+  "crates/ripr/src/analysis/language/python/receiver_attribute_call_tests.rs::given_the_call_names_another_method_or_class_then_no_edge_is_made",
+  "crates/ripr/src/analysis/language/python/receiver_attribute_call_tests.rs::given_the_receivers_class_is_not_determined_then_the_gap_stays",
+  "crates/ripr/src/analysis/language/python/receiver_attribute_call_tests.rs::given_a_shadowed_receiver_or_an_open_class_then_no_edge_is_made",
+  "crates/ripr/src/analysis/language/python/receiver_attribute_call_tests.rs::given_a_receiver_the_function_constructs_itself_then_the_edge_is_made",
+  "crates/ripr/src/analysis/language/python/receiver_attribute_call_tests.rs::given_a_string_or_keyword_only_annotation_then_the_edge_is_made",
+  "crates/ripr/src/analysis/language/python/receiver_attribute_call_tests.rs::given_a_methods_annotation_names_a_class_of_its_own_class_scope_then_no_edge_is_made",
+  "crates/ripr/src/analysis/language/python/receiver_attribute_call_tests.rs::given_a_caller_two_calls_up_then_the_evidence_names_the_function_between",
+  "crates/ripr/src/analysis/language/python/receiver_attribute_call_tests.rs::given_a_method_makes_the_call_then_it_is_no_caller_and_the_walk_is_incomplete",
+  "crates/ripr/src/analysis/language/python/receiver_attribute_call_tests.rs::given_a_list_comprehension_makes_the_call_then_the_edge_is_made",
+  "crates/ripr/src/analysis/language/python/receiver_attribute_call_tests.rs::given_a_method_calls_the_calling_function_then_it_is_left_unfollowed",
+  "crates/ripr/src/analysis/language/python/receiver_attribute_call_tests.rs::given_the_calling_function_is_bound_twice_then_no_edge_is_made",
+  "crates/ripr/src/analysis/language/python/receiver_attribute_call_tests.rs::given_a_direct_test_then_a_test_through_a_typed_receiver_changes_nothing",
+]
+code = [
+  "crates/ripr/src/analysis/language/python/receiver_attribute_calls.rs",
+]

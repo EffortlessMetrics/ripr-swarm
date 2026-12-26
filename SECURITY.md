@@ -28,7 +28,11 @@ repository's own configuration names. A `git clone` never copies
 checkout can carry one. Every `ripr` git call therefore:
 
 - disables `core.fsmonitor`, points `core.hooksPath` at the null device and
-  takes no optional index lock, so no file-system monitor or hook runs;
+  takes no optional index lock, so no file-system monitor or hook file runs;
+- switches off every hook that Git configuration defines by name
+  (`hook.<name>.command`, Git 2.54 and later), your own included. `ripr`
+  refuses to run git where such a name contains `=`, because it cannot be
+  switched off;
 - passes `--no-ext-diff --no-textconv` on the diffs it parses, so no external
   diff or text-conversion program runs;
 - sets `log.showSignature=false`, so `gpg.program` is not run to verify
@@ -46,7 +50,17 @@ checkout can carry one. Every `ripr` git call therefore:
   pointer but never examines that submodule's working tree. No git process
   runs inside a submodule, so programs that the submodule's own configuration
   names (such as its filter drivers) do not run. Uncommitted edits inside a
-  submodule are therefore not reported; a moved submodule commit still is.
+  submodule are therefore not reported; a moved submodule commit still is;
+- limits the transports a partial clone's on-demand fetch of a missing
+  object may use to `https`, `http` and `ssh` (`GIT_ALLOW_PROTOCOL`, unless
+  you exported your own), so a repository-configured `file://` remote's
+  `uploadpack` program, an `ext::` command or a `git://` proxy never runs.
+  The repository's own `core.sshCommand`, `core.askPass` and credential
+  helpers are reset like filter drivers: your system or global values, and
+  an exported `GIT_SSH`, keep working, so a partial clone over `https` or
+  `ssh` still fetches. Calls that
+  never need a missing object (such as `rev-parse` and `merge-base`) do not
+  fetch at all.
 
 `ripr` also asks Cargo for resolved workspace metadata when it checks the
 identity of a few audited dependencies (such as `serde_json` or `anyhow`).

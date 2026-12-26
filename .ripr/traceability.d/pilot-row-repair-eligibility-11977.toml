@@ -1,0 +1,10 @@
+[[extend]]
+id = "RIPR-SPEC-0237"
+tests = [
+  "crates/ripr/src/output/pilot/tests.rs::pilot_json_rows_state_repair_eligibility_and_the_failing_gate",
+  "crates/ripr/src/output/pilot/tests.rs::pilot_json_top_row_without_a_route_reads_ineligible_beside_a_null_command",
+  "crates/ripr/src/output/pilot/tests.rs::repair_ineligibility_reason_tokens_are_pinned",
+]
+code = [
+  "crates/ripr/src/output/pilot/commands.rs",
+]

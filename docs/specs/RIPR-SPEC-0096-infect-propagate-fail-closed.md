@@ -78,8 +78,10 @@ concern; it is tracked separately and not addressed in this PR.
 
 ### A — INFECT: wildcard discard → `infection_unknown`
 
-If `probe.expression.trim_start().starts_with("let _ =")` or
-`starts_with("let _:")` (exact wildcard discard, NOT `let _name`), return
+When the expression starts with the tokens `let`, `_` and either `=` or
+`:`, the infection and flow stages recognize the same wildcard discard.
+Rust lexical whitespace can vary, so both `let _=value` and
+`let _ : Ty = value` qualify. For a discard, the infection stage returns
 `StageEvidence { state: Unknown, confidence: Low, summary: "Changed value
 is bound to a discard pattern; it cannot infect a sink" }`.
 
@@ -214,7 +216,16 @@ escape.
 - `fixtures/propagate_stdout_macro`
 - `fixtures/propagate_log_message`
 
+The shared wildcard predicate has three direct controls.
+
+- `crates/ripr/src/analysis/classify/text/wildcard/tests.rs::accepts_wildcard_discards_across_whitespace_shapes`
+- `crates/ripr/src/analysis/classify/text/wildcard/tests.rs::rejects_named_bindings_and_non_binding_wildcards`
+- `crates/ripr/src/analysis/classify/text/wildcard/tests.rs::whitespace_is_the_rust_lexical_set_not_general_unicode`
+
 ## Implementation Mapping
+
+- `crates/ripr/src/analysis/classify/text/wildcard.rs` owns the shared
+  `is_wildcard_discard_binding` predicate for infection and flow.
 
 - `crates/ripr/src/analysis/classify/infection.rs` — `is_wildcard_discard`
   + guard in `_ =>` arm.
@@ -248,9 +259,8 @@ escape.
 
 ## Failure Modes
 
-- A: `let _:` prefix check covers typed discards but NOT destructuring
-  (`let (_, b) = …`). Those patterns fall through to `Yes` (fail-open).
-  This is intentional — tuple destructuring may still use `b`.
+- The wildcard check covers typed discards. It leaves tuple destructuring
+  (`let (_, b) = …`) to the remaining rules because the code may use `b`.
 - B: Only exact tail patterns are matched; compound chains (e.g.
   `.ok().unwrap()`) fall through to `Yes` (fail-open). Intentional.
 - C: Local-receiver detection uses string matching on owner body; it can

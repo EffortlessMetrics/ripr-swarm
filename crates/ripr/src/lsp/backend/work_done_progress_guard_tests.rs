@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "lsp"))]
 use super::refresh_orchestrator::RefreshCancellationGuard;
 use super::*;
 use crate::lsp::progress::ProgressEvent;

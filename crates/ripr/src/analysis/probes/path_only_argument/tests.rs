@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::probes"))]
 use super::only_atomic_ordering_differs as differs;
 
 #[test]

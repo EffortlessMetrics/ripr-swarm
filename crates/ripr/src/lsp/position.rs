@@ -32,7 +32,7 @@
 //!
 //! Hover, code-action, and lens surfaces reuse these ranges or the analyzer's
 //! own locators; none measure source-text width independently. Finding hover
-//! matches [`expression_span_range_on_saved_line`] via `position_in_range`.
+//! matches [`expression_span_range_on_saved_line`] via `diagnostic_covers_position`.
 //! Line terminators (CR/LF) never appear inside a single-line expression span.
 
 use tower_lsp_server::ls_types::{Position, PositionEncodingKind, Range};

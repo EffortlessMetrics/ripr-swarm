@@ -32,7 +32,7 @@ Add equality-boundary discriminator test.
 
 - File: `tests/pricing.rs`
 - Related test: `tests/pricing.rs::below_threshold_has_no_discount`
-- Suggested test: `discounted_total_boundary_discriminator`
+- Suggested test: `discounted_total_boundary_test`
 
 ## Analysis Outcome For The Receipt
 

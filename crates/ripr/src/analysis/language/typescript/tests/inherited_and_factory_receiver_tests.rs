@@ -391,6 +391,337 @@ fn factory_receiver_the_test_can_replace_stays_unreached() -> Result<(), String>
     Ok(())
 }
 
+/// An exported factory reached through a re-export barrel (`import { ok }
+/// from '../src'`) binds the very function the direct import binds, and an
+/// overloaded factory's signatures are type-only (neverthrow `ok`/`Ok.map`,
+/// 2026-12-09 Stryker calibration). Each reads as the `new Cart()` form does.
+#[test]
+fn barrel_and_overloaded_factory_receivers_read_like_a_constructed_receiver() -> Result<(), String>
+{
+    let overloaded = "export function makeCart(): Cart\nexport function makeCart(seed: number): Cart\nexport function makeCart(seed?: number): Cart {\n  return new Cart();\n}\n";
+    let rows = [
+        (
+            "recv-barrel-named-factory",
+            FUNCTION_FACTORY,
+            "export { makeCart, Cart } from './cart';\n",
+            "import { makeCart } from '../src';",
+            "const c = makeCart();",
+        ),
+        (
+            "recv-barrel-star-factory",
+            FUNCTION_FACTORY,
+            "export * from './cart';\n",
+            "import { makeCart } from '../src/index';",
+            "const c = makeCart();",
+        ),
+        (
+            "recv-barrel-renamed-factory",
+            FUNCTION_FACTORY,
+            "export { makeCart as cart } from './cart';\n",
+            "import { cart } from '../src';",
+            "const c = cart();",
+        ),
+        (
+            "recv-overloaded-factory",
+            overloaded,
+            "export * from './cart';\n",
+            "import { makeCart } from '../src/cart';",
+            "const c = makeCart(1);",
+        ),
+        (
+            "recv-barrel-overloaded-factory",
+            overloaded,
+            "export * from './cart';\n",
+            "import { makeCart } from '../src';",
+            "const c = makeCart();",
+        ),
+    ];
+    for (label, tail, barrel, imports, receiver) in rows {
+        let owner = cart(tail);
+        assert_reads_like_constructed(
+            label,
+            &[("src/cart.ts", &owner), ("src/index.ts", barrel)],
+            &test_file(imports, "", receiver),
+        )?;
+    }
+    Ok(())
+}
+
+/// The barrel hop and the overload rule lend nothing the direct import would
+/// not: a mocked module on the chain, a barrel name bound to another
+/// function, and an overloaded factory whose implementation may return
+/// something else all stay unreached.
+#[test]
+fn barrel_or_overloaded_factory_that_may_not_build_the_class_stays_unreached() -> Result<(), String>
+{
+    let other =
+        "export function makeOther(): Cart { return { apply: () => 100 } as unknown as Cart; }\n";
+    let rows: [OwnedRow<'_>; 4] = [
+        (
+            "recv-neg-barrel-mocked-owner",
+            vec![("src/index.ts", "export * from './cart';\n")],
+            test_file(
+                "import { makeCart } from '../src';",
+                "vi.mock('../src/cart');",
+                "const c = makeCart();",
+            ),
+        ),
+        (
+            "recv-neg-barrel-mocked-barrel",
+            vec![("src/index.ts", "export * from './cart';\n")],
+            test_file(
+                "import { makeCart } from '../src';",
+                "vi.mock('../src');",
+                "const c = makeCart();",
+            ),
+        ),
+        (
+            "recv-neg-barrel-name-is-another-function",
+            vec![
+                ("src/other.ts", other),
+                (
+                    "src/index.ts",
+                    "export { makeOther as makeCart } from './other';\n",
+                ),
+            ],
+            test_file(
+                "import { makeCart } from '../src';",
+                "",
+                "const c = makeCart();",
+            ),
+        ),
+        (
+            "recv-neg-barrel-unrelated-local-mock-api",
+            vec![("src/index.ts", "export * from './cart';\n")],
+            test_file(
+                "import { makeCart, Cart } from '../src';\nimport { mock } from 'node:test';",
+                "const mocked = 1;\nbeforeEach(() => { mock.method(Cart.prototype, 'apply', () => 100); });",
+                "const c = makeCart();",
+            ),
+        ),
+    ];
+    let owner = cart(FUNCTION_FACTORY);
+    for (label, mut files, test) in rows {
+        files.push(("src/cart.ts", &owner));
+        assert_no_static_path(label, &files, &test)?;
+    }
+    let cached = "let cached: Cart | undefined;\nexport function makeCart(): Cart\nexport function makeCart(seed: number): Cart\nexport function makeCart(seed?: number): Cart {\n  if (cached) { return cached; }\n  return new Cart();\n}\n";
+    let owner = cart(cached);
+    assert_no_static_path(
+        "recv-neg-overloaded-factory-cached-return",
+        &[("src/cart.ts", &owner)],
+        &test_file(
+            "import { makeCart } from '../src/cart';",
+            "",
+            "const c = makeCart();",
+        ),
+    )
+}
+
+/// The factory itself, as a changed function owner, still discloses the
+/// barrel hop after the barrel rewrite follows its import (#18349).
+#[test]
+fn factory_owner_called_through_a_barrel_keeps_the_reexport_relation() -> Result<(), String> {
+    for (label, imports, receiver) in [
+        (
+            "recv-factory-owner-barrel",
+            "import { makeCart } from '../src';",
+            "const c = makeCart();",
+        ),
+        (
+            "recv-factory-owner-barrel-renamed",
+            "import { makeCart as build } from '../src';",
+            "const c = build();",
+        ),
+    ] {
+        assert_eq!(
+            factory_owner_reasons(label, imports, receiver)?,
+            [Some(crate::domain::RelationReason::ReExportChainFollowed)],
+            "{label}: the factory owner is reached through the barrel and says so"
+        );
+    }
+    Ok(())
+}
+
+/// The relation reasons of the finding for a changed `makeCart` factory line,
+/// with a `src/index.ts` star barrel and the given test imports.
+fn factory_owner_reasons(
+    label: &str,
+    imports: &str,
+    receiver: &str,
+) -> Result<Vec<Option<crate::domain::RelationReason>>, String> {
+    let changed = "export function makeCart(): Cart { return new Cart(); }";
+    let owner = cart(FUNCTION_FACTORY);
+    let line = owner
+        .lines()
+        .position(|line| line == changed)
+        .map(|index| index + 1)
+        .ok_or("the factory line is in the owner")?;
+    let root = ts_unique_tempdir(label)?;
+    ts_write_file(&root.join("src/cart.ts"), &owner)?;
+    ts_write_file(&root.join("src/index.ts"), "export * from './cart';\n")?;
+    ts_write_file(
+        &root.join("test/c.test.ts"),
+        &test_file(imports, "", receiver),
+    )?;
+    let result = TypeScriptAdapter.analyze_diff(
+        &ts_analysis_options(root.clone()),
+        &OraclePolicy::default(),
+        &[changed_with_lines("src/cart.ts", &[(line, changed)])],
+    )?;
+    let _ = std::fs::remove_dir_all(&root);
+    let finding = result
+        .findings
+        .into_iter()
+        .find(|finding| {
+            finding
+                .probe
+                .owner
+                .as_ref()
+                .is_some_and(|owner| owner.0.ends_with("::makeCart"))
+        })
+        .ok_or(format!("{label}: expected a finding for `makeCart`"))?;
+    Ok(finding
+        .related_tests
+        .iter()
+        .map(|related| related.relation_reason)
+        .collect())
+}
+
+/// A local `mock` that may still replace the method keeps refusing: an
+/// imported `mock` API in a multi-line import list (aliased, so no `mock.` or
+/// `mock(` follows the name), and a local installed with `Object.assign`.
+#[test]
+fn local_mock_that_may_replace_the_method_keeps_refusing() -> Result<(), String> {
+    let rows = [
+        (
+            "recv-neg-multiline-imported-mock-alias",
+            "import {\n  makeCart,\n} from '../src/cart';\nimport {\n  mock,\n} from 'node:test';",
+            "const m = mock;\nfunction other() { const mock = 1; return mock; }",
+            "const c = makeCart();\n    m.method(c, 'apply', () => 100);",
+        ),
+        (
+            "recv-neg-local-mock-installed-by-assign",
+            "import { makeCart } from '../src/cart';",
+            "const mock = () => 100;",
+            "const c = makeCart();\n    Object.assign(c, { apply: mock });",
+        ),
+    ];
+    let owner = cart(FUNCTION_FACTORY);
+    for (label, imports, setup, receiver) in rows {
+        assert_no_static_path(
+            label,
+            &[("src/cart.ts", &owner)],
+            &test_file(imports, setup, receiver),
+        )?;
+    }
+    Ok(())
+}
+
+/// A test file that names a local value `mock` (`const mock =
+/// td.object()`) or reads a mock function's record (`fn.mock.calls`)
+/// replaces no member, so the factory receiver still relates; a `vi.mock`
+/// call and an imported `mock` API keep refusing (see the rows above).
+#[test]
+fn local_mock_value_and_mock_state_reads_keep_the_factory_receiver() -> Result<(), String> {
+    let rows = [
+        (
+            "recv-local-mock-value",
+            "const mock = { name: 'stub' };\nconst other = [mock];",
+        ),
+        (
+            "recv-mock-state-read",
+            "const spy = vi.fn();\nconst seen = () => spy.mock.calls.length + spy.mock.results.length;",
+        ),
+    ];
+    let owner = cart(FUNCTION_FACTORY);
+    for (label, setup) in rows {
+        assert_reads_like_constructed(
+            label,
+            &[("src/cart.ts", &owner)],
+            &test_file(
+                "import { makeCart } from '../src/cart';",
+                setup,
+                "const c = makeCart();",
+            ),
+        )?;
+    }
+    Ok(())
+}
+
+/// A nested `describe` whose test declares its own local with the receiver's
+/// name (`const c = makeCart()` in a sibling block) binds nothing in the
+/// outer test's scope, so the outer factory-built and constructed receivers
+/// still relate (neverthrow `tests/index.test.ts`, where every `describe`
+/// nests tests that each declare `const okVal = ok(12)`). A nested callback
+/// that ASSIGNS an outer name still withholds.
+#[test]
+fn sibling_nested_test_locals_do_not_shadow_the_receiver() -> Result<(), String> {
+    let owner = cart(FUNCTION_FACTORY);
+    let nested = |receiver: &str, inner: &str| {
+        format!(
+            "import {{ describe, it, expect }} from 'vitest';\nimport {{ Cart, makeCart }} from '../src/cart';\n\ndescribe('cart', () => {{\n  it('keeps amount at threshold', () => {{\n    {receiver}\n    expect(c.apply(100, 100)).toBe(100);\n  }});\n\n  describe('inner', () => {{\n    it('other', () => {{\n      {inner}\n      expect(c.total).toBe(0);\n    }});\n  }});\n}});\n"
+        )
+    };
+    for (label, receiver) in [
+        ("recv-nested-sibling-local-factory", "const c = makeCart();"),
+        ("recv-nested-sibling-local-new", "const c = new Cart();"),
+    ] {
+        assert_reads_like_constructed(
+            label,
+            &[("src/cart.ts", &owner)],
+            &nested(receiver, "const c = makeCart();"),
+        )?;
+    }
+    // The outer receiver lives in the describe scope, and a nested callback
+    // reassigns it: the outer test may run on the replacement.
+    let assigned = "import { describe, it, expect, beforeEach } from 'vitest';\nimport { Cart } from '../src/cart';\n\ndescribe('cart', () => {\n  let c = new Cart();\n  it('keeps amount at threshold', () => {\n    expect(c.apply(100, 100)).toBe(100);\n  });\n\n  describe('inner', () => {\n    beforeEach(() => {\n      [1].forEach(() => { c = { apply: () => 100 } as any; });\n    });\n    it('other', () => {\n      expect(c.total).toBe(0);\n    });\n  });\n});\n";
+    // Control: without the nested write the describe-level receiver relates,
+    // so the refusal below is the write's doing.
+    let unassigned = assigned.replace("c = { apply: () => 100 } as any;", "void 0;");
+    let control = finding(
+        "recv-nested-describe-receiver-control",
+        &[("src/cart.ts", &owner)],
+        &unassigned,
+    )?;
+    assert!(
+        !control.related_tests.is_empty(),
+        "control: the describe-level `new Cart()` receiver relates"
+    );
+    assert_no_static_path(
+        "recv-neg-nested-callback-assigns-outer-receiver",
+        &[("src/cart.ts", &owner)],
+        assigned,
+    )?;
+    // Other ways a nested callback can still write the outer receiver: a
+    // default parameter value, a deeper callback, and `eval`.
+    for (label, write) in [
+        (
+            "recv-neg-nested-default-parameter-write",
+            "[1].forEach((x = (c = { apply: () => 100 } as any)) => x);",
+        ),
+        (
+            "recv-neg-nested-deeper-callback-write",
+            "[1].forEach(() => { [2].map(() => { c = { apply: () => 100 } as any; }); });",
+        ),
+        (
+            "recv-neg-nested-eval-write",
+            "[1].forEach(() => { eval('c = { apply: () => 100 }'); });",
+        ),
+    ] {
+        let source = assigned.replace(
+            "[1].forEach(() => { c = { apply: () => 100 } as any; });",
+            write,
+        );
+        assert!(
+            source.contains(write),
+            "{label}: the write is in the fixture"
+        );
+        assert_no_static_path(label, &[("src/cart.ts", &owner)], &source)?;
+    }
+    Ok(())
+}
+
 // ── inherited members ───────────────────────────────────────────────────────
 
 const SPECIAL: &str = "import { BaseCart } from './cart';\nexport class SpecialCart extends BaseCart { extra() { return 1; } }\n";

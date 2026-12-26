@@ -106,7 +106,7 @@ pub(crate) fn render_review_comments_json_with_scope(
     analysis_outcome: Option<&AnalysisOutcome>,
 ) -> Result<String, String> {
     let (causal_projection, causal_projection_warning) =
-        load_causal_projection_for_review(context.root);
+        load_causal_projection_for_review(context.root, context.base, context.head);
     let mut comments = Vec::new();
     let mut summary_only = Vec::new();
     let mut suppressed = Vec::new();
@@ -265,6 +265,12 @@ pub(crate) fn render_review_comments_json_with_scope(
     // Always emitted (0 when none) so a consumer can tell "nothing omitted"
     // from a producer that predates the disclosure.
     scope_json["cap_omitted_seams"] = json!(selection.omitted_by_cap);
+    // #17806: whether the cap can have dropped a seam on a changed line.
+    // Emitted only with a nonzero cap so other documents stay byte-stable.
+    if selection.omitted_by_cap > 0 {
+        scope_json["cap_omitted_seams_may_include_changed_lines"] =
+            json!(cap_may_omit_changed_line_seams(selection));
+    }
     scope_json["omitted_by_policy"] = json!(selection.omitted_by_policy);
     // #14082: the part of the policy omissions ripr could not judge. Emitted
     // only when nonzero so documents with nothing withheld stay byte-stable.
@@ -345,7 +351,45 @@ pub(crate) fn render_gap_record_review_comments_json(
     gap_ledger_path: &str,
     records: &[GapRecord],
 ) -> Result<String, String> {
-    let (causal_projection, causal_projection_warning) = load_causal_projection_for_review(root);
+    render_gap_record_review_comments_json_with_outcome(
+        root,
+        base,
+        head,
+        mode,
+        gap_ledger_path,
+        records,
+        None,
+    )
+}
+
+/// The ledger's `analysis_outcome` projection, when it is one: an object
+/// whose `analysis_complete` is a boolean and whose `outcome` is an object.
+/// Anything else is dropped, so a consumer reads the document as it would
+/// without the field (not complete).
+pub(crate) fn gap_ledger_analysis_outcome(ledger: &Value) -> Option<Value> {
+    let projection = ledger.get("analysis_outcome")?;
+    (projection
+        .get("analysis_complete")
+        .is_some_and(Value::is_boolean)
+        && projection.get("outcome").is_some_and(Value::is_object))
+    .then(|| projection.clone())
+}
+
+/// [`render_gap_record_review_comments_json`] carrying the source ledger's
+/// `analysis_outcome` projection (#17926). The ledger records are the whole
+/// result of the analysis that wrote them, so a summary reader can tell a
+/// finished PR ledger with no records from an analysis that did not finish.
+pub(crate) fn render_gap_record_review_comments_json_with_outcome(
+    root: &Path,
+    base: &str,
+    head: &str,
+    mode: &Mode,
+    gap_ledger_path: &str,
+    records: &[GapRecord],
+    analysis_outcome: Option<&Value>,
+) -> Result<String, String> {
+    let (causal_projection, causal_projection_warning) =
+        load_causal_projection_for_review(root, base, head);
     let mut comments = Vec::new();
     let mut summary_only = Vec::new();
     let mut suppressed = Vec::new();
@@ -435,6 +479,14 @@ pub(crate) fn render_gap_record_review_comments_json(
         "limits_note": "Advisory static evidence only; gap-ledger repair cards do not edit source, generate tests, run mutation testing, or change CI/gate authority.",
     });
     let mut value = value;
+    if let Some(projection) = analysis_outcome
+        && let Some(object) = value.as_object_mut()
+    {
+        if projection["analysis_complete"] == false {
+            object.insert("status".to_string(), json!("incomplete"));
+        }
+        object.insert("analysis_outcome".to_string(), projection.clone());
+    }
     if let Some(projection) = &causal_projection
         && let Some(object) = value.as_object_mut()
     {
@@ -444,8 +496,15 @@ pub(crate) fn render_gap_record_review_comments_json(
     super::json::render_pretty(&value, "gap-ledger review comments")
 }
 
-fn load_causal_projection_for_review(root: &Path) -> (Option<CausalDeltaArtifact>, Option<String>) {
-    CausalDeltaArtifact::load_optional(root)
+/// Bind the workspace canonical delta to this run's base and head, resolved
+/// the way the run receipt resolves them (#18061).
+fn load_causal_projection_for_review(
+    root: &Path,
+    base: &str,
+    head: &str,
+) -> (Option<CausalDeltaArtifact>, Option<String>) {
+    let subject = crate::app::causal_projection::CausalDeltaSubject::resolve(root, base, head);
+    CausalDeltaArtifact::load_optional(root, subject.as_ref())
 }
 
 #[cfg(test)]
@@ -523,10 +582,17 @@ pub(crate) fn render_gap_record_review_comments_markdown(
     mode: &Mode,
     gap_ledger_path: &str,
     records: &[GapRecord],
+    analysis_outcome: Option<&Value>,
 ) -> String {
-    let Ok(rendered) =
-        render_gap_record_review_comments_json(root, base, head, mode, gap_ledger_path, records)
-    else {
+    let Ok(rendered) = render_gap_record_review_comments_json_with_outcome(
+        root,
+        base,
+        head,
+        mode,
+        gap_ledger_path,
+        records,
+        analysis_outcome,
+    ) else {
         return "# RIPR PR Guidance\n\nUnable to render gap-ledger PR guidance.\n".to_string();
     };
     let Ok(value) = serde_json::from_str::<Value>(&rendered) else {
@@ -543,7 +609,7 @@ pub(crate) fn gap_ledger_analysis_scope_json(
     owner_opt_outs: Option<&Value>,
 ) -> Value {
     let mut scope = if let Some(coverage) = coverage {
-        json!({
+        let mut scope = json!({
             "scope": "rust_workspace_complete",
             "run_status": "complete",
             "basis": "repo_exposure_complete_run",
@@ -551,7 +617,19 @@ pub(crate) fn gap_ledger_analysis_scope_json(
             "records_total": records.len(),
             "records_digest": coverage.get("records_digest").cloned().unwrap_or(Value::Null),
             "downstream_consumable": true,
-        })
+        });
+        // #10166: admitted without comparing machine-level Cargo setup; say so
+        // beside the scope, additive and absent on the same-path route.
+        if coverage
+            .get(crate::output::gap_source_subject::IN_TREE_ONLY_KEY)
+            .and_then(Value::as_bool)
+            == Some(true)
+        {
+            scope["workspace_inputs_compared"] = json!("in_tree_only");
+            scope["workspace_inputs_note"] =
+                json!(crate::output::gap_source_subject::IN_TREE_ONLY_NOTE);
+        }
+        scope
     } else {
         let mut scope =
             analysis_scope_json(&ReviewCommentsAnalysisScope::gap_ledger_artifact(records));
@@ -571,6 +649,26 @@ pub(crate) fn gap_ledger_analysis_scope_json(
 }
 
 pub(crate) const LLM_PROMPT_VERIFY_SENTENCE: &str = "Verify with ripr agent verify.";
+
+/// Whether the brief cap can have dropped a seam on a changed line (#17806).
+/// The selection ranks explicit and changed-line seams ahead of every other
+/// why-now reason, and a cap or retention drop removes only seams ranked at
+/// or below the last one kept. So when the last kept seam is not on a changed
+/// line, no changed-line seam was dropped. A retention overflow, or a
+/// selection with nothing kept, keeps the conservative reading.
+fn cap_may_omit_changed_line_seams(selection: &AgentBriefSelection<'_>) -> bool {
+    selection
+        .warnings
+        .iter()
+        .any(|warning| warning == crate::app::agent_brief::RETENTION_OVERFLOW_WARNING)
+        || selection.top_seams.last().is_none_or(|last| {
+            matches!(
+                last.why_now.reason,
+                AgentBriefWhyNowReason::ExplicitSeamId
+                    | AgentBriefWhyNowReason::ChangedLineIntersectsSeam
+            )
+        })
+}
 
 #[cfg(test)]
 mod tests;

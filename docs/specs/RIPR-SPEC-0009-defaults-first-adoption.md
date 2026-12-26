@@ -101,6 +101,17 @@ The default contract is:
   (compared with the host path case rule). It lives only in the reviewable file
   `init` writes, so `doctor` does not ask the user to enable a language that
   `init` could have enabled. No-config detection is unchanged.
+- The same list has a fallback for a repository with no Rust (#20301): `init`
+  adds the available preview languages whose source is present below the root,
+  such as `mypkg/price.py` with no `pyproject.toml`, to the detected ones, in
+  the order `python`, then `typescript`. A root that is a recognized Python
+  project gains nothing from it. Hidden, `docs`/`doc`, dependency (including
+  `fixtures`), virtualenv, cache and build-output directories do not count, nor
+  do generated files, `.d.ts` declarations, Python files under `typing_tests`,
+  or (JavaScript/TypeScript only) tool config files and files under the root
+  `scripts/`. Perl is never added, and the walk stops after 50,000
+  directory entries. A repository with Rust is unaffected, and `["rust"]`
+  stays when nothing is detected or found. No-config detection is unchanged.
 - `ripr init --agents` writes language-appropriate agent instructions. The
   Rust block stays byte-identical to `docs/AGENT_QUICKSTART.md`; a preview
   language (Python, TypeScript/JavaScript) gets its own test runner and
@@ -373,6 +384,24 @@ work-tree blocker retains its separate saved-patch remedy.
 An empty actionable ranking does not justify adding an unnamed focused test
 or a whole-repository clean claim. Markdown says the Rust scan did not run
 when Rust is absent or disabled; a numeric zero requires an actual Rust scan.
+
+An empty ranking from a run that analyzed no Rust is not a clean result
+(#20253): with Rust enabled, no production Rust file and no seam, pilot gives
+the reason (the Rust source was skipped as generated, or none of it is library
+or program source) and never says Rust code was checked. The closing line says
+to pass `--root <dir>` if this is the wrong directory or, when every skipped
+file was skipped for its name alone, to list hand-written ones in
+`handwritten_files`. Other languages keep their
+routes. JSON adds `analysis_status: "incomplete"` with
+`analysis_scope.limited_scope: "no_source_analyzed"` and withholds the snapshot
+pair, unless a declined or unreadable file, incomplete scope, a Python repair
+card or (with no Rust source at all) another language already explains the
+ranking. A declined file, an unreadable path or an incomplete change scope gives
+its own cause instead of this reason; when no production file was selected, the
+scope line then still says pilot analyzed no Rust code to rank.
+`ripr agent status` gives the same reason. The exit code stays `0`.
+Source that was read but holds no behavior to check keeps the ordinary no-gap
+close.
 
 Pilot's Rust ranking is repository-wide within its disclosed language scope,
 but a developer who just ran `ripr check` on a branch reads its top
@@ -746,6 +775,12 @@ then ripr cancels promptly and writes the timeout partial summary without
 running for multiples of the stated budget alone,
 and `ripr help pilot` states the total default wall budget including the
 extension and cancel grace.
+
+Given a run that completes only inside the automatic extension,
+when ripr writes the complete pilot summaries,
+then terminal and Markdown name the default plus extension separately and the
+JSON summary records `timeout_extension_ms`; an explicit budget of the same
+total keeps the plain control wording and omits that field (#16532).
 ```
 
 ### Pilot names languages its Rust scan did not rank
@@ -896,8 +931,9 @@ developer knows (for example `assert_eq!(total(/* boundary input where a >= b
 */), /* expected */)`) is printed in human handoff output as
 `assertion shape: ...`, followed by a note to replace each `/* ... */` comment
 with a real value from the developer's test before using it, where the
-expected value is what the changed code produces now; an input the change
-left alone keeps its value (#15361). Any other
+expected value is what the change is meant to produce, and code that
+produces something else is reported instead of asserted (#20247); an input
+the change left alone keeps its value (#15361). Any other
 assertion text keeps its existing label and gets no note. The same fill-in note
 follows other human handoff lines that print the placeholder string under a
 different field name (`Focused proof intent`, Markdown `Assertion shape`,
@@ -1005,6 +1041,7 @@ baseline failure policy.
 
 Current tests and reports that support the contract:
 
+- `crates/ripr/tests/pilot_subdirectory_scope.rs::pilot_that_analyzed_no_code_is_not_a_clean_result`
 - `crates/ripr/src/output/placeholder_assertion/tests.rs::placeholder_shape_is_labelled_a_shape_with_a_fill_in_note`
 - `crates/ripr/src/output/placeholder_assertion/tests.rs::concrete_assertion_keeps_its_label_and_gets_no_note`
 - `crates/ripr/src/output/placeholder_assertion/tests.rs::empty_and_not_applicable_text_are_not_placeholders`
@@ -1117,6 +1154,7 @@ Current tests and reports that support the contract:
 - `crates/ripr/src/cli/commands/pilot_tests.rs::remove_unwritten_timeout_packet_siblings_unlinks_a_symlink_and_keeps_its_target`
 - `crates/ripr/src/cli/commands/pilot_tests.rs::remove_unwritten_timeout_packet_siblings_refuses_a_directory`
 - `crates/ripr/src/output/pilot/tests.rs::timeout_summary_json_is_partial_and_points_to_retry`
+- `crates/ripr/src/output/pilot/tests.rs::complete_summary_discloses_an_automatic_timeout_extension`
 - `crates/ripr/src/output/pilot/tests/timeout_retry.rs::timeout_json_retry_preserves_format_and_unknown_analysis`
 - `crates/ripr/tests/cli_smoke/pilot_timeout_retry.rs::timeout_json_retry_replays_as_json_from_a_foreign_directory`
 - `crates/ripr/src/cli/commands/pilot_tests.rs::pilot_default_extension_wall_clock_stays_within_total_budget`
@@ -1184,8 +1222,9 @@ Current implementation pieces:
 - `crates/ripr/src/output/mutation_calibration.rs` imports supplied
   cargo-mutants JSON, joins it to repo-exposure snapshots, and renders the
   public advisory calibration report.
-- `editors/vscode/package.json` exposes `ripr.check.mode` with the same
-  `draft` default as the CLI and LSP missing-config path.
+- `editors/vscode/package.json` exposes `ripr.check.mode` with an `inherit`
+  default that forwards nothing, so `ripr.toml` or the CLI and LSP
+  missing-config default (`draft`) applies (#15930).
 - `.github/workflows/publish-extension.yml` packages the version-normalized VSIX
   and waits for matching server assets before marketplace publishing.
 - `xtask/src/main.rs` currently owns repo-local mutation calibration, LSP

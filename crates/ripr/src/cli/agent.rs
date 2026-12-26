@@ -73,6 +73,9 @@ pub(super) struct AgentCardOptions {
     /// `--root` was typed, so the root is used as given (#8872).
     pub(super) root_explicit: bool,
     pub(super) seam_id: String,
+    /// Diff base for the card's witness pass: the `--base` given to
+    /// `ripr repair` (#17670). `None` resolves the default base.
+    pub(super) base: Option<String>,
     /// Emit the versioned `RepairCardV1` JSON document instead of the compact
     /// human summary. The card is the default handoff; the JSON document is
     /// the machine-readable form of the same typed fields.
@@ -1147,6 +1150,7 @@ pub(super) fn parse_agent_card_options(args: &[String]) -> Result<AgentCardOptio
         root,
         root_explicit,
         seam_id,
+        base: None,
         json,
     })
 }

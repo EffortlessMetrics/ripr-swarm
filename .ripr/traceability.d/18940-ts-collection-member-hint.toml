@@ -1,0 +1,17 @@
+# A changed lookup-collection member no other indexed source spells is named as the input to add (#18940).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/collection_member_hint_tests.rs::a_skipped_link_turns_the_hint_off",
+  "crates/ripr/src/analysis/language/typescript/tests/collection_member_hint_tests.rs::a_member_no_other_source_spells_is_named",
+  "crates/ripr/src/analysis/language/typescript/tests/collection_member_hint_tests.rs::a_member_a_test_spells_is_not_named",
+  "crates/ripr/src/analysis/language/typescript/tests/collection_member_hint_tests.rs::an_unread_shape_names_nothing",
+  "crates/ripr/src/analysis/language/typescript/tests/collection_member_hint_tests.rs::typed_sets_and_arrays_are_read",
+  "crates/ripr/src/analysis/language/typescript/tests/collection_member_hint_tests.rs::the_sentence_names_the_members_and_the_callers",
+  "crates/ripr/src/analysis/language/typescript/tests/collection_member_hint_tests.rs::a_member_spelled_in_its_own_file_outside_the_collection_is_not_named",
+  "crates/ripr/src/analysis/language/typescript/tests/collection_member_hint_tests.rs::removed_members_are_bounded_per_owner",
+  "crates/ripr/src/analysis/language/typescript/tests/collection_member_hint_tests.rs::the_finding_names_the_member_and_keeps_its_class",
+  "crates/ripr/src/analysis/language/typescript/tests/collection_member_hint_tests.rs::a_cut_short_or_link_skipping_walk_is_not_complete",
+  "crates/ripr/src/analysis/language/typescript/tests/collection_member_hint_tests.rs::an_unreadable_source_turns_the_hint_off",
+  "crates/ripr/src/analysis/language/typescript/tests/collection_member_hint_tests.rs::an_unlistable_directory_turns_the_hint_off",
+]

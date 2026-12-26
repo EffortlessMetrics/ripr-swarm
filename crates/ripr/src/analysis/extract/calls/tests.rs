@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::extract"))]
 use super::*;
 
 fn alias_call_names(body: &str) -> Vec<(usize, String)> {
@@ -322,6 +323,23 @@ fn an_unclosed_attribute_keeps_the_plain_call_reading() {
     assert_eq!(call_names(&calls), vec!["before", "derive"]);
 }
 
+/// A generic list that opens the line has no room for `::` before it. It is
+/// no turbofish, and later calls on the line are still read.
+#[test]
+fn a_generic_list_at_the_start_of_a_line_is_no_turbofish() {
+    for line in ["<T>(value) + total(1)", "x<T>(value) + total(1)"] {
+        assert_eq!(
+            call_names(&extract_call_facts(line, 1)),
+            ["total"],
+            "{line}"
+        );
+    }
+    assert_eq!(turbofish_start("f::<T>", 6), Some(1));
+    assert_eq!(turbofish_start("::<T>", 5), Some(0));
+    assert_eq!(turbofish_start(":<T>", 4), None);
+    assert_eq!(turbofish_start("<T>", 3), None);
+}
+
 #[test]
 fn call_extraction_recognizes_turbofish_function_calls() {
     let calls = extract_call_facts(
@@ -547,8 +565,39 @@ fn non_ascii_call_name_is_read_whole() {
         call_name_bounds_before_paren("    prëis(x)", "    prëis".len()),
         Some((4, "    prëis".len()))
     );
-    // Non-identifier punctuation glues on and names no real owner: `x→foo(y)`
+    // Non-ASCII punctuation glues on and names no real owner: `x→foo(y)`
     // records no call to `foo`.
     let names = alias_call_names("fn t() {\n    x→foo(y);\n}\n");
     assert!(!names.iter().any(|(_, name)| name == "foo"), "{names:?}");
+    // A decomposed identifier (`e` + U+0308 combining diaeresis) is read
+    // whole, never as its ASCII tail `is`.
+    let names = alias_call_names("fn t() {\n    pre\u{308}is(x);\n}\n");
+    assert!(
+        names.contains(&(2, "pre\u{308}is".to_string())),
+        "{names:?}"
+    );
+    assert!(!names.iter().any(|(_, name)| name == "is"), "{names:?}");
+}
+
+#[test]
+fn rust_unicode_whitespace_ends_a_call_name() {
+    // Rust's Pattern_White_Space includes non-ASCII separators (U+0085,
+    // U+200E, U+200F, U+2028, U+2029). A call after one keeps its plain
+    // name, beside a non-ASCII identifier on the same line.
+    for separator in ['\u{85}', '\u{200e}', '\u{200f}', '\u{2028}', '\u{2029}'] {
+        let body = format!("fn t() -> u32 {{\n    return{separator}price(1) + prëis(2)\n}}\n");
+        let names = alias_call_names(&body);
+        assert!(
+            names.contains(&(2, "price".to_string())),
+            "{separator:?}: {names:?}"
+        );
+        assert!(
+            names.contains(&(2, "prëis".to_string())),
+            "{separator:?}: {names:?}"
+        );
+        assert!(
+            !names.iter().any(|(_, name)| name.starts_with("return")),
+            "{separator:?}: {names:?}"
+        );
+    }
 }

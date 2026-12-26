@@ -1,0 +1,14 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -8,7 +8,8 @@
+ pub fn version(major: u64, minor: u64, patch: u64) -> Version {
+-    let j = 1;
++    let k = 2;
++    let _unused = 0;
+     Version {
+         major,
+-        minor: j + 1,
++        minor: k,
+         patch,
+     }

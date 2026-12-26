@@ -1,0 +1,15 @@
+# RIPR-SPEC-0260: an early exit that precedes an enclosing block (#17965).
+[[extend]]
+id = "RIPR-SPEC-0260"
+tests = [
+  "crates/ripr/src/analysis/language/python/enclosing_exit_tests.rs::an_arm_behind_an_exit_every_input_takes_does_not_credit",
+  "crates/ripr/src/analysis/language/python/enclosing_exit_tests.rs::an_input_that_passes_the_exit_and_enters_the_arm_keeps_credit",
+  "crates/ripr/src/analysis/language/python/enclosing_exit_tests.rs::an_exit_two_levels_out_is_read",
+  "crates/ripr/src/analysis/language/python/enclosing_exit_tests.rs::an_exit_before_a_loop_or_try_that_holds_the_edit_is_read",
+  "crates/ripr/src/analysis/language/python/enclosing_exit_tests.rs::an_exit_that_does_not_always_leave_keeps_credit",
+  "crates/ripr/src/analysis/language/python/enclosing_exit_tests.rs::an_exit_inside_the_handler_of_the_raising_try_keeps_credit",
+]
+fixtures = [
+  "fixtures/python_exit_above_guard_weakly_exposed",
+  "fixtures/python_exit_above_guard_entered_control",
+]

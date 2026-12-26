@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::test_stub"))]
 use super::*;
 use crate::analysis::new_test_target::NewTestProposalProvenance;
 use crate::analysis::seams::ExpectedSink;
@@ -65,7 +66,7 @@ fn boundary_stub_inserts_into_the_existing_inline_module_and_stops_at_the_expect
             offset: close,
         }
     );
-    assert_eq!(stub.test_name, "price_boundary_discriminator");
+    assert_eq!(stub.test_name, "price_boundary_test");
     assert_eq!(
         stub.derived_inputs,
         vec!["amount = 100".to_string(), "threshold = 100".to_string()]
@@ -74,11 +75,11 @@ fn boundary_stub_inserts_into_the_existing_inline_module_and_stops_at_the_expect
     // ripr: discriminate `amount >= threshold` in `price` (src/lib.rs:2).
     #[test]
     #[allow(unreachable_code)] // delete with the last todo!()
-    fn price_boundary_discriminator() {
+    fn price_boundary_test() {
         use super::*;
         let amount: u32 = 100;
         let threshold: u32 = 100;
-        let expected: u32 = todo!(\"ripr: write the value `price` should return for amount = 100, threshold = 100 before the predicate change\");
+        let expected: u32 = todo!(\"ripr: write the value `price` should return for amount = 100, threshold = 100 after the predicate change (what the change is meant to return; report a mismatch instead of asserting it)\");
         assert_eq!(price(amount, threshold), expected);
     }
 ";
@@ -125,7 +126,7 @@ fn recomputed_stub_for_the_same_seam_is_flagged_already_present() -> Result<(), 
     )?;
     let first = rust_test_stub(&seam, None, PRICE, None).map_err(|r| r.reason().to_string())?;
     assert!(!first.already_present);
-    assert_eq!(first.test_name, "price_boundary_discriminator");
+    assert_eq!(first.test_name, "price_boundary_test");
     // Simulate the first `--write`: the insertion is the stub text at the
     // placement offset.
     let close = PRICE.rfind('}').ok_or("module close brace")?;
@@ -145,7 +146,7 @@ fn recomputed_stub_for_the_same_seam_is_flagged_already_present() -> Result<(), 
         "the byte-identical recompute must be detected as already present"
     );
     assert_eq!(
-        second.test_name, "price_boundary_discriminator",
+        second.test_name, "price_boundary_test",
         "no `_2` suffix for ripr's own earlier write"
     );
     Ok(())
@@ -165,7 +166,7 @@ fn same_named_but_different_test_still_suffixes() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn price_boundary_discriminator() {
+    fn price_boundary_test() {
         assert_eq!(price(100, 100), 90);
     }
 }
@@ -179,7 +180,7 @@ mod tests {
     )?;
     let stub =
         rust_test_stub(&seam, None, with_other_test, None).map_err(|r| r.reason().to_string())?;
-    assert_eq!(stub.test_name, "price_boundary_discriminator_2");
+    assert_eq!(stub.test_name, "price_boundary_test_2");
     assert!(
         !stub.already_present,
         "a genuinely different test with the same name is not an already-written stub"
@@ -204,7 +205,7 @@ mod tests {
         "the second run must find ripr's own `_2` write under the suffixed name, not suffix a `_3`"
     );
     assert_eq!(
-        second.test_name, "price_boundary_discriminator_2",
+        second.test_name, "price_boundary_test_2",
         "the already-written report names the test on disk"
     );
     // The library still renders the stub text; the no-edit guarantee is the
@@ -249,7 +250,7 @@ fn commented_stub_does_not_count_as_written_or_named() -> Result<(), String> {
         let stub =
             rust_test_stub(&seam, None, &source, None).map_err(|r| r.reason().to_string())?;
         assert_eq!(
-            stub.test_name, "price_boundary_discriminator",
+            stub.test_name, "price_boundary_test",
             "a commented-out stub does not occupy the base name: {embedded}"
         );
         assert!(
@@ -482,7 +483,7 @@ pub fn count(n: u8) -> Option<Vec<u8>> { if n > 2 { Some(vec![n]) } else { None 
 
 #[test]
 fn existing_test_name_gets_a_numbered_suffix() -> Result<(), String> {
-    let source = PRICE.replace("fn price_works()", "fn price_boundary_discriminator()");
+    let source = PRICE.replace("fn price_works()", "fn price_boundary_test()");
     let seam = seam_at(
         "src/lib.rs",
         &source,
@@ -491,7 +492,66 @@ fn existing_test_name_gets_a_numbered_suffix() -> Result<(), String> {
         boundary("amount == threshold"),
     )?;
     let stub = rust_test_stub(&seam, None, &source, None).map_err(|r| r.reason().to_string())?;
-    assert_eq!(stub.test_name, "price_boundary_discriminator_2");
+    assert_eq!(stub.test_name, "price_boundary_test_2");
+    Ok(())
+}
+
+/// A free helper or inherent method that writes through a `&mut Formatter`
+/// gets a named refusal, never a `let mut f: Formatter = todo!()` no test
+/// can fill in (#18827). A `&mut String` out-parameter and the `Display::fmt`
+/// method itself keep their stubs.
+#[test]
+fn formatter_parameter_outside_a_fmt_trait_method_is_refused() -> Result<(), String> {
+    let refused = [
+        "use core::fmt;\npub fn lower(s: &str, f: &mut fmt::Formatter) -> fmt::Result { if s.len() > 3 { write!(f, \"long\") } else { write!(f, \"short\") } }\n",
+        "pub fn lower(s: &str, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { if s.len() > 3 { write!(f, \"long\") } else { write!(f, \"short\") } }\n",
+        "use std::fmt::Formatter;\npub fn lower<'a>(s: &str, f: &'a mut Formatter<'_>) -> std::fmt::Result { if s.len() > 3 { write!(f, \"long\") } else { write!(f, \"short\") } }\n",
+        "extern crate alloc;\npub fn lower(s: &str, f: &mut ::alloc::fmt::Formatter<'_>) -> core::fmt::Result { if s.len() > 3 { write!(f, \"long\") } else { write!(f, \"short\") } }\n",
+        "use core::fmt;\npub struct W(pub u8);\nimpl W { pub fn put(&self, s: &str, f: &mut fmt::Formatter) -> fmt::Result { if s.len() > 3 { write!(f, \"long\") } else { write!(f, \"short\") } } }\n",
+        // #19004 review: `&mut` before a line break, and a spaced path.
+        "use core::fmt;\npub fn lower(\n    s: &str,\n    f: &mut\n        fmt::Formatter<'_>,\n) -> fmt::Result { if s.len() > 3 { write!(f, \"long\") } else { write!(f, \"short\") } }\n",
+        "pub fn lower(s: &str, f: &mut std :: fmt :: Formatter) -> std::fmt::Result { if s.len() > 3 { write!(f, \"long\") } else { write!(f, \"short\") } }\n",
+    ];
+    for source in refused {
+        let seam = seam_at(
+            "src/lib.rs",
+            source,
+            "s.len() > 3",
+            SeamKind::PredicateBoundary,
+            boundary(""),
+        )?;
+        assert_eq!(
+            rust_test_stub(&seam, None, source, None),
+            Err(TestStubRefusal::FormatterParameter),
+            "{source}"
+        );
+    }
+    assert!(
+        TestStubRefusal::FormatterParameter
+            .reason()
+            .contains("`Display::fmt`")
+    );
+    assert_eq!(
+        TestStubRefusal::FormatterParameter.as_str(),
+        "formatter_parameter"
+    );
+
+    let kept = [
+        "pub fn lower(s: &str, out: &mut String) -> bool { if s.len() > 3 { out.push('l'); true } else { false } }\n",
+        "use core::fmt;\npub struct W(pub u8);\nimpl fmt::Display for W { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { if self.0 > 3 { write!(f, \"long\") } else { write!(f, \"short\") } } }\n",
+    ];
+    for (source, needle) in kept.into_iter().zip(["s.len() > 3", "self.0 > 3"]) {
+        let seam = seam_at(
+            "src/lib.rs",
+            source,
+            needle,
+            SeamKind::PredicateBoundary,
+            boundary(""),
+        )?;
+        let stub = rust_test_stub(&seam, None, source, None)
+            .map_err(|refusal| format!("{source}: {}", refusal.reason()))?;
+        assert!(!stub.text.contains("Formatter ="), "{}", stub.text);
+    }
     Ok(())
 }
 
@@ -1232,7 +1292,7 @@ impl Number for u128 {{ {assignment}
                 // The inputs are not written for this boundary, so the label names
                 // the condition (#16390) and then the pre-change value contract.
                 let expected = format!(
-                    "ripr: write the value `score` should return when {condition} before the predicate change"
+                    "ripr: write the value `score` should return when {condition} after the predicate change (what the change is meant to return; report a mismatch instead of asserting it)"
                 );
                 assert!(
                     stub.fill_ins.iter().any(|line| line.as_str() == expected),
@@ -1454,8 +1514,9 @@ impl Number for u128 { fn score(self) -> Self::Buffer { if self != 0 { 7 } else 
     // No input is written for this boundary: the label names the condition
     // (#16390) and then the pre-change value contract.
     assert!(
-        stub.text
-            .contains("when self != 0 before the predicate change")
+        stub.text.contains(
+            "when self != 0 after the predicate change (what the change is meant to return; report a mismatch instead of asserting it)"
+        )
     );
     Ok(())
 }
@@ -1558,7 +1619,10 @@ impl fmt::Display for Level {
         .iter()
         .find(|line| line.starts_with("ripr: write the exact text `"))
         .ok_or_else(|| format!("format fill-in: {:?}", stub.fill_ins))?;
-    assert!(label.ends_with(" before the predicate change"), "{label}");
+    assert!(
+        label.ends_with(" after the predicate change (what the change is meant to return; report a mismatch instead of asserting it)"),
+        "{label}"
+    );
     Ok(())
 }
 
@@ -1594,7 +1658,7 @@ fn format_trait_fmt_owner_stub_formats_the_value_instead_of_building_a_formatter
         assert!(!stub.text.contains("Formatter"), "{needle}: {}", stub.text);
         assert!(!stub.text.contains("::fmt("), "{needle}: {}", stub.text);
         assert!(
-            !stub.text.contains("before the predicate change"),
+            !stub.text.contains("predicate change"),
             "{needle}: {}",
             stub.text
         );
@@ -2057,7 +2121,7 @@ fn field_of_the_returned_struct_literal_asserts_the_whole_return_value() -> Resu
         field("minor: self.minor + 1"),
     )?;
     let stub = rust_test_stub(&seam, None, VERSION, None).map_err(|r| r.reason().to_string())?;
-    assert_eq!(stub.test_name, "next_minor_field_discriminator");
+    assert_eq!(stub.test_name, "next_minor_field_test");
     assert!(
         stub.text
             .contains("assert_eq!(subject.next_minor(), expected);"),
@@ -2592,6 +2656,70 @@ impl Bucket {
         stub.text
     );
     Ok(())
+}
+
+/// #20654: the boundary condition goes only on an input the boundary names
+/// as a whole identifier. `n` and `d` are letters of `bound`, and `limit` is
+/// a field of `cfg` here, not the parameter.
+#[test]
+fn boundary_condition_is_not_attached_by_substring() -> Result<(), String> {
+    const SOURCE: &str = "pub struct Cfg {
+    pub limit: u64,
+}
+
+pub fn f(n: &str, d: &str, cfg: &Cfg, limit: &str, bound: &str, k: &str) -> usize {
+    if k.len() <= bound.len() + cfg.limit as usize { n.len() + d.len() + limit.len() } else { 0 }
+}
+";
+    const COMPARISON: &str = "k.len() <= bound.len() + cfg.limit as usize";
+    let seam = seam_at(
+        "src/lib.rs",
+        SOURCE,
+        COMPARISON,
+        SeamKind::PredicateBoundary,
+        boundary(COMPARISON),
+    )?;
+    let stub = rust_test_stub(&seam, None, SOURCE, None).map_err(|r| r.reason().to_string())?;
+    for named in ["k", "bound", "cfg"] {
+        assert!(
+            stub.fill_ins
+                .iter()
+                .any(|fill_in| fill_in.starts_with(&format!("ripr: choose `{named}` so that "))),
+            "`{named}` is in the boundary: {:?}",
+            stub.fill_ins
+        );
+    }
+    for other in ["n", "d", "limit"] {
+        assert!(
+            stub.fill_ins
+                .iter()
+                .any(|fill_in| fill_in == &format!("ripr: choose `{other}`")),
+            "`{other}` cannot affect the boundary: {:?}",
+            stub.fill_ins
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn names_input_needs_a_whole_identifier_that_is_not_a_field() {
+    assert!(names_input("k <= bound", "k"));
+    assert!(names_input("k <= bound", "bound"));
+    assert!(names_input("self.tokens == n", "n"));
+    assert!(names_input("x.len() > 3", "x"));
+    assert!(names_input("(a+b)>c", "b"));
+    assert!(!names_input("k <= bound", "n"));
+    assert!(!names_input("k <= bound", "d"));
+    assert!(!names_input("k <= bound", "boun"));
+    assert!(!names_input("cfg.limit > 3", "limit"));
+    assert!(!names_input("limit_max > 3", "limit"));
+    assert!(!names_input("k <= bound", ""));
+    assert!(names_input("cfg.limit > limit", "limit"));
+    assert!(names_input("(0..n).contains(&k)", "n"));
+    assert!(names_input("(0..=n).contains(&k)", "n"));
+    assert!(!names_input("a.n > 3", "n"));
+    assert!(names_input("größe > 3", "größe"));
+    assert!(!names_input("größe > 3", "gr"));
 }
 
 #[test]
@@ -3724,11 +3852,233 @@ impl Machine {
     Ok(())
 }
 
+#[test]
+fn old_predicate_prompt_preserves_existing_written_stub() -> Result<(), String> {
+    let seam = seam_at(
+        "src/lib.rs",
+        PRICE,
+        "amount >= threshold",
+        SeamKind::PredicateBoundary,
+        boundary("amount == threshold"),
+    )?;
+    let first = rust_test_stub(&seam, None, PRICE, None).map_err(|r| r.reason().to_string())?;
+    let TestStubPlacement::ExistingInlineModule { offset, .. } = first.placement else {
+        return Err("expected inline placement".to_string());
+    };
+    // Both earlier endings: the pre-change prompt, and the #17726 one that
+    // asked for what the changed code returns (replaced in #20247).
+    for old_hint in PREVIOUS_PREDICATE_CHANGE_HINTS {
+        let previous = first.text.replace(PREDICATE_CHANGE_HINT, old_hint);
+        if previous == first.text {
+            return Err("fixture must contain the predicate prompt".to_string());
+        }
+        let (head, tail) = PRICE
+            .split_at_checked(offset)
+            .ok_or("invalid placement offset")?;
+        let source = format!("{head}{previous}{tail}");
+        let second =
+            rust_test_stub(&seam, None, &source, None).map_err(|r| r.reason().to_string())?;
+        if !second.already_present || second.test_name != first.test_name {
+            return Err(format!(
+                "old predicate prompt {old_hint:?} would create a duplicate: {}",
+                second.test_name
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A stub with one prompt per mutable output carries the previous wording
+/// once per prompt; matching it must replace every occurrence, or `--write`
+/// adds `_2` beside the stub an older ripr already wrote (#19158 review).
+#[test]
+fn old_predicate_prompts_for_two_outputs_preserve_the_written_stub() -> Result<(), String> {
+    const TWO_OUTPUTS: &str = "pub fn split(x: u32, a: &mut u32, b: &mut u32) {
+    if x >= 10 { *a = 1; *b = 2; } else { *a = 0; *b = 0; }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn split_works() {
+        let (mut a, mut b) = (0, 0);
+        split(1, &mut a, &mut b);
+        assert_eq!(a + b, 0);
+    }
+}
+";
+    let seam = seam_at(
+        "src/lib.rs",
+        TWO_OUTPUTS,
+        "x >= 10",
+        SeamKind::PredicateBoundary,
+        boundary("x == 10"),
+    )?;
+    let first =
+        rust_test_stub(&seam, None, TWO_OUTPUTS, None).map_err(|r| r.reason().to_string())?;
+    if first.text.matches(PREDICATE_CHANGE_HINT).count() < 2 {
+        return Err(format!(
+            "fixture must carry one prompt per mutable output:\n{}",
+            first.text
+        ));
+    }
+    let TestStubPlacement::ExistingInlineModule { offset, .. } = first.placement else {
+        return Err("expected inline placement".to_string());
+    };
+    let previous = first
+        .text
+        .replace(PREDICATE_CHANGE_HINT, " before the predicate change");
+    let (head, tail) = TWO_OUTPUTS
+        .split_at_checked(offset)
+        .ok_or("invalid placement offset")?;
+    let source = format!("{head}{previous}{tail}");
+    let second = rust_test_stub(&seam, None, &source, None).map_err(|r| r.reason().to_string())?;
+    if !second.already_present || second.test_name != first.test_name {
+        return Err(format!(
+            "two old prompts would create a duplicate: {}",
+            second.test_name
+        ));
+    }
+    Ok(())
+}
+
+/// The known-result comparison reads integer spellings inside a tuple or a
+/// prelude wrapper too (#19158 review): `Some(0x78_u32)` at `x == 120` is
+/// `Some(120)` under both operators, while `Some(121)` still discriminates.
+#[test]
+fn boundary_stub_compares_wrapped_and_tuple_returns_by_value() -> Result<(), String> {
+    for (ret, body, refused) in [
+        (
+            "Option<u32>",
+            "if x > 120 { Some(0x78_u32) } else { Some(x) }",
+            true,
+        ),
+        (
+            "Option<u32>",
+            "if x > 120 { Some(121) } else { Some(x) }",
+            false,
+        ),
+        (
+            "(u32, u32)",
+            "if x > 120 { (0x78, 1_u32) } else { (x, 1) }",
+            true,
+        ),
+        (
+            "(u32, u32)",
+            "if x > 120 { (0x78, 2) } else { (x, 1) }",
+            false,
+        ),
+        (
+            "&'static str",
+            "if x > 120 { \"0x78\" } else { \"120\" }",
+            false,
+        ),
+        (
+            "Option<&'static str>",
+            "if x > 120 { Some(\"1_0\") } else { Some(\"10\") }",
+            false,
+        ),
+        (
+            "(u32, &'static str)",
+            "if x > 120 { (0x78_u32, \"same\") } else { (x, \"same\") }",
+            true,
+        ),
+        (
+            "(u32, &'static str)",
+            "if x > 120 { (0x78_u32, \"a\\\"0x1\") } else { (x, \"a\\\"1\") }",
+            false,
+        ),
+        (
+            "(u32, char)",
+            "if x > 120 { (0x78_u32, 'a') } else { (x, 'a') }",
+            true,
+        ),
+        (
+            "(u32, &'static str)",
+            "if x > 120 { (0x78_u32, \"bar\") } else { (x, \"bar\") }",
+            true,
+        ),
+        (
+            "(u32, char)",
+            "if x > 120 { (0x78_u32, '1') } else { (x, '2') }",
+            false,
+        ),
+    ] {
+        let source = format!("pub fn cap(x: u32) -> {ret} {{ {body} }}");
+        let seam = seam_at(
+            "src/lib.rs",
+            &source,
+            "x > 120",
+            SeamKind::PredicateBoundary,
+            boundary("x == 120"),
+        )?;
+        match rust_test_stub(&seam, None, &source, None) {
+            Err(reason) if refused && reason.as_str() == "same_boundary_output" => {}
+            Ok(stub) if !refused && stub.derived_inputs.iter().any(|input| input == "x = 120") => {}
+            result => return Err(format!("{body}: unexpected stub result: {result:?}")),
+        }
+    }
+    Ok(())
+}
+
+/// Integer normalization touches only integer tokens: quoted contents,
+/// escapes and lifetimes are copied as written, and text the scan cannot
+/// delimit is not normalized.
+#[test]
+fn integer_spellings_normalized_leaves_quoted_text_alone() {
+    use super::expected_value::integer_spellings_normalized as norm;
+    let cases: [(&str, Option<&str>); 12] = [
+        ("Some(0x78_u32)", Some("Some(120)")),
+        ("(0x78, \"0x78\")", Some("(120, \"0x78\")")),
+        ("(1_0, \"a\\\"0x1\")", Some("(10, \"a\\\"0x1\")")),
+        ("(0x78, 'a')", Some("(120, 'a')")),
+        ("(0b1, '1')", Some("(1, '1')")),
+        ("(0x78, '\\'')", Some("(120, '\\'')")),
+        ("Wrap<'a>(0x10)", Some("Wrap<'a>(16)")),
+        ("(0x78, \"bar\")", Some("(120, \"bar\")")),
+        ("(0x78, \"r#\")", Some("(120, \"r#\")")),
+        ("(1, r\"2\")", None),
+        ("(1, r#\"2\"#)", None),
+        ("(1, \"open)", None),
+    ];
+    for (text, expected) in cases {
+        assert_eq!(norm(text).as_deref(), expected, "{text}");
+    }
+}
+
+/// The same equality input can either distinguish a strict boundary or make
+/// both arms return the same value. A missing neighboring result is neither.
+#[test]
+fn boundary_stub_requires_a_discriminating_known_return() -> Result<(), String> {
+    for (body, refused) in [
+        ("if x > 120 { 120 } else { x }", true),
+        ("if x > 120 { 0x78_u32 } else { x }", true),
+        ("if x > 120 { 121 } else { x }", false),
+        ("if x > 120 { x + 1 } else { x }", false),
+    ] {
+        let source = format!("pub fn cap(x: u32) -> u32 {{ {body} }}");
+        let seam = seam_at(
+            "src/lib.rs",
+            &source,
+            "x > 120",
+            SeamKind::PredicateBoundary,
+            boundary("x == 120"),
+        )?;
+        match rust_test_stub(&seam, None, &source, None) {
+            Err(reason) if refused && reason.as_str() == "same_boundary_output" => {}
+            Ok(stub) if !refused && stub.derived_inputs.iter().any(|input| input == "x = 120") => {}
+            result => return Err(format!("{body}: unexpected stub result: {result:?}")),
+        }
+    }
+    Ok(())
+}
+
 /// #8361: when the written inputs decide the owner's path to a constant, the
 /// `expected` fill-in names what the changed code returns (and, for a
 /// relational boundary, what the neighbor operator returns); the value
-/// itself stays a `todo!()`. Anything the evaluation cannot decide gets no
-/// hint.
+/// itself stays a `todo!()`. An undecided path gets no inferred value.
+/// Predicate guidance still asks for the current result.
 #[test]
 fn expected_fill_in_names_what_the_changed_code_returns() -> Result<(), String> {
     let module = "\n#[cfg(test)]\nmod tests {\n    use super::*;\n}\n";
@@ -3894,10 +4244,15 @@ fn expected_fill_in_names_what_the_changed_code_returns() -> Result<(), String> 
             "{needle}: {}",
             stub.text
         );
+        assert_eq!(
+            expected.contains("after the predicate change (what the change is meant to return; report a mismatch instead of asserting it)"),
+            kind == SeamKind::PredicateBoundary,
+            "{needle}: {expected}"
+        );
         match hint {
             Some(hint) => assert!(expected.ends_with(hint), "{needle}: {expected}"),
             None => assert!(
-                !expected.contains("the changed code returns"),
+                !expected.contains("(the changed code returns "),
                 "{needle}: {expected}"
             ),
         }
@@ -4596,11 +4951,19 @@ fn boundary_stub_copies_other_inputs_from_an_existing_test() -> Result<(), Strin
         )?;
         let stub =
             rust_test_stub(&seam, None, &source, None).map_err(|r| r.reason().to_string())?;
-        assert!(
-            stub.text.contains("let rate: u32 = 10_000;"),
-            "{}",
-            stub.text
-        );
+        // #20286: a `mut` parameter reassigned before the comparison, a
+        // `let rate = ..` rebinding and a non-standard macro call naming
+        // `rate` (which could rebind it) leave no boundary value of the parameter's own,
+        // so `rate` stays a fill-in there.
+        let rate_line = if ["mut rate", "let rate", "zero!(rate"]
+            .iter()
+            .any(|form| source.contains(form))
+        {
+            "let rate: u32 = todo!("
+        } else {
+            "let rate: u32 = 10_000;"
+        };
+        assert!(stub.text.contains(rate_line), "{source}\n{}", stub.text);
         // The expected value always stays the developer's to write.
         assert!(
             stub.text.contains(if source.contains("-> Unit {") {
@@ -4824,5 +5187,66 @@ fn placed_file_edition_reads_the_owning_member_and_inherited_editions() -> Resul
         pointed.path(),
         Path::new("nested/plain/tests/new.rs")
     ));
+    Ok(())
+}
+
+/// #20286: a boundary input is written only where the compared name still
+/// holds the parameter's value, and a constant the owner declares in its
+/// own body stays a fill-in. The plain owner keeps its derived input.
+#[test]
+fn boundary_input_needs_the_parameter_itself_at_the_comparison() -> Result<(), String> {
+    let module = |body: &str| {
+        format!(
+            "pub fn over(amount: u32) -> u32 {{\n{body}}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn works() {{\n        assert!(over(1) < 2);\n    }}\n}}\n"
+        )
+    };
+    let derived = |source: &str, needle: &str| -> Result<Vec<String>, String> {
+        let seam = seam_at(
+            "src/lib.rs",
+            source,
+            needle,
+            SeamKind::PredicateBoundary,
+            boundary(&needle.replace(">=", "==")),
+        )?;
+        rust_test_stub(&seam, None, source, None)
+            .map(|stub| stub.derived_inputs)
+            .map_err(|refusal| refusal.reason().to_string())
+    };
+    let plain = module("    if amount >= 100 { 1 } else { 0 }\n");
+    assert_eq!(
+        derived(&plain, "amount >= 100")?,
+        vec!["amount = 100".to_string()],
+        "the plain parameter keeps its boundary input"
+    );
+    let checked = module("    debug_assert!(amount > 0);\n    if amount >= 100 { 1 } else { 0 }\n");
+    assert_eq!(
+        derived(&checked, "amount >= 100")?,
+        vec!["amount = 100".to_string()],
+        "a standard assertion that only reads the parameter keeps it"
+    );
+    for (label, body, needle) in [
+        (
+            "rebound",
+            "    let amount = amount * 2;\n    if amount >= 100 { 1 } else { 0 }\n",
+            "amount >= 100",
+        ),
+        (
+            "mutated",
+            "    let mut amount = amount;\n    amount += 7;\n    if amount >= 100 { 1 } else { 0 }\n",
+            "amount >= 100",
+        ),
+        (
+            "local constant",
+            "    const LIMIT: u32 = 100;\n    if amount >= LIMIT { 1 } else { 0 }\n",
+            "amount >= LIMIT",
+        ),
+    ] {
+        let source = module(body);
+        let inputs = derived(&source, needle)?;
+        assert!(
+            !inputs.iter().any(|input| input.starts_with("amount = ")),
+            "{label}: no boundary input for `amount`, got {inputs:?}"
+        );
+    }
     Ok(())
 }

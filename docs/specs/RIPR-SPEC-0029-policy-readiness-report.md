@@ -47,6 +47,10 @@ defaults.
 
 ## Behavior
 
+`ripr policy readiness` resolves the workspace root the way `ripr check` does
+when `--root` is omitted; the default and relative `--out` / `--out-md` paths
+are written under that root (#17768). Supplied input paths are read as typed.
+
 The readiness producer joins existing report artifacts into a control-room
 inspection:
 
@@ -479,7 +483,12 @@ Preview evidence present:
 
 ## Test Mapping
 
-Follow-up implementation should include:
+- `crates/ripr/src/cli/commands/tests.rs::policy_readiness_command_writes_reports`
+- `crates/ripr/src/cli/commands/tests.rs::policy_readiness_refuses_an_unusable_supplied_input`
+- `crates/ripr/tests/cli_smoke/root_anchored_outputs.rs::policy_readiness_anchors_reports_to_the_resolved_root` (#17768)
+
+These command tests exercise report generation and input refusal. The
+original coverage plan also called for the following checks.
 
 - CLI option parsing tests for `ripr policy readiness`.
 - JSON/Markdown fixture cases for advisory-only, visible-only,
@@ -495,6 +504,10 @@ Follow-up implementation should include:
   those tests must prove advisory-only behavior.
 
 ## Implementation Mapping
+
+- `crates/ripr/src/cli/commands/policy/parse.rs` parses options.
+- `crates/ripr/src/cli/commands/policy/reports.rs` routes the report.
+- `crates/ripr/src/output/policy_readiness.rs` evaluates readiness.
 
 This spec is the contract for the focused Lane 2 tracker:
 

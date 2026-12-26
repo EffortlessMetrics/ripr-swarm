@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::facts"))]
 //! #10839: property authority through the real index and seam consumers.
 use super::*;
 use crate::analysis::seams::{SeamGripClass, SeamKind};

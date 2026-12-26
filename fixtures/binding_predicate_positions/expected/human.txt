@@ -8,18 +8,15 @@ Analysis outcome: findings below (analysis complete)
   Counts: 1 changed file(s), 6 changed line(s), 3 candidate line(s), 3 changed behavior(s) checked, 3 finding(s)
 
 Start here:
-  State: a test gap to inspect or repair
-  Safe next action: follow the Next step below; this is static advisory evidence only
+  State: ripr found no Rust tests in the analyzed workspace
+  Safe next action: write a first Rust test for `admission`
   File: ./src/lib.rs:3
   Static exposure: no path (severity: warning, confidence 0.48)
   Why no path: no related test was found that reaches this change
   Gap ID (for scripts): gap:rust:src/lib.rs:admission:predicate_boundary:predicate:open
   Changed behavior: false
   Missing check: No detected boundary input for the changed predicate
-  Next step: ripr found no static test path to this change — this is not a coverage assessment. A
-    test may already exercise it through macros, helper-call chains, or integration tests that
-    ripr's static model does not yet trace. If none does, add a co-located test that reaches and
-    observes the changed behavior so an assertion can notice if it is wrong
+  Next step: Add a Rust test with an input that reaches the changed line and assert the result or effect you expect
   Evidence: reach no · infection unknown · propagation yes · observation no · assertion no
     Terms: rerun with `--legend` for the stage, state and summary definitions
     - reach no: No static test path found for the changed owner (unreferenced in workspace)
@@ -57,6 +54,4 @@ Hidden:
 
 Note: ripr found no static test path for any of the 3 changed expression(s) in this diff. Scope
   analyzed: 1 changed Rust file(s), 3 changed expression(s), and 0 statically linked related
-  test(s). This is not a coverage assessment. A test may already exercise these changes through
-  macros, helper-call chains, or integration tests that ripr's static model does not yet trace; if
-  none does, add co-located tests that observe the changed behavior.
+  test(s). ripr found no Rust tests in the analyzed workspace.

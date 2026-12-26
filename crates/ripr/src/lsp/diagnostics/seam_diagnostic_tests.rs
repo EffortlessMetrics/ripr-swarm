@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "lsp"))]
 use super::*;
 use crate::analysis::seams::{
     ExpectedSink, RepoSeam, RequiredDiscriminator, SeamGripClass, SeamKind,
@@ -7,6 +8,7 @@ use crate::analysis::test_grip_evidence::{
 };
 use crate::domain::{Confidence, OracleKind, OracleStrength, StageEvidence, StageState};
 use crate::output::gap_decision_ledger::{GapAnchor, GapRepairRoute, ProjectionEligibility};
+use std::collections::BTreeMap;
 use std::fs;
 
 fn stage(state: StageState) -> StageEvidence {
@@ -39,6 +41,7 @@ fn classified(class: SeamGripClass) -> ClassifiedSeam {
         missing_discriminators: Vec::new(),
         statically_contradicted_related_tests: 0,
         new_test_target: None,
+        repair_target_spelled_function_names: BTreeMap::new(),
     };
     ClassifiedSeam {
         seam,
@@ -640,6 +643,7 @@ fn emitted_named_family_codes_keep_catalog_metadata() -> Result<(), String> {
         LanguageId::Python,
         "src/lib.py",
         &LspAnalysisConfig::default(),
+        None,
     );
     let Some(NumberOrString::String(unsupported_code)) = unsupported.code.as_ref() else {
         return Err(format!(
@@ -1184,6 +1188,7 @@ fn gap_record(lsp_eligible: bool) -> GapRecord {
         authority_boundary: "advisory".to_string(),
         typescript_package_root: None,
         verify_cwd: None,
+        project_verify: None,
     }
 }
 
@@ -1447,6 +1452,155 @@ fn gap_diagnostic_commands_bind_the_selected_root_not_the_server_cwd() -> Result
     fs::remove_dir_all(&root_b)
         .map_err(|err| format!("remove temp root {} failed: {err}", root_b.display()))?;
     result
+}
+
+const PORTABLE_REGENERATION: &str = "ripr check --root . --mode instant --format repo-exposure-json > target/ripr/reports/repo-exposure.json";
+
+/// A record whose legacy regeneration strings are `commands`, with one typed
+/// spec whose route is the canonical repo-exposure check and whose display is
+/// `spec_display`.
+fn regeneration_record(commands: &[&str], spec_display: &str) -> Result<GapRecord, String> {
+    let mut spec = crate::agent::command_specs::report_regeneration_command_spec_from_display(
+        PORTABLE_REGENERATION,
+        Path::new("."),
+    )
+    .ok_or("the repo-exposure check route was not recoverable")?;
+    spec.display = spec_display.to_string();
+    let mut record = gap_record(true);
+    record.regeneration_commands = commands.iter().map(|text| text.to_string()).collect();
+    record
+        .command_specs
+        .get_or_insert_with(Default::default)
+        .regeneration = vec![spec];
+    Ok(record)
+}
+
+fn regeneration_data(root: &Path, record: &GapRecord) -> serde_json::Value {
+    gap_record_diagnostic_data_with_causal(
+        root,
+        Path::new("target/ripr/reports/gap-decision-ledger.json"),
+        record,
+        None,
+    )
+}
+
+fn regeneration_diagnostic(data: serde_json::Value) -> Diagnostic {
+    Diagnostic {
+        range: Range::default(),
+        message: "gap".to_string(),
+        code: Some(NumberOrString::String("ripr-gap-Test".to_string())),
+        source: Some("ripr".to_string()),
+        data: Some(data),
+        ..Diagnostic::default()
+    }
+}
+
+fn regeneration_hover(data: serde_json::Value) -> Result<String, String> {
+    let hover = crate::lsp::hover::diagnostic_hover_response(&regeneration_diagnostic(data));
+    match hover.contents {
+        tower_lsp_server::ls_types::HoverContents::Markup(markup) => Ok(markup.value),
+        other => Err(format!("expected markup hover, got {other:?}")),
+    }
+}
+
+/// #4001 controls 8 and 11: the regeneration strings and the typed spec's
+/// display name the selected root in the diagnostic data and the hover, while
+/// the typed route and the normalized identity stay portable.
+#[test]
+fn regeneration_displays_bind_the_selected_root_and_keep_a_portable_route() -> Result<(), String> {
+    let record = regeneration_record(&[PORTABLE_REGENERATION], PORTABLE_REGENERATION)?;
+    let recorded = record
+        .command_specs
+        .as_ref()
+        .and_then(|specs| specs.regeneration.first())
+        .ok_or("fixture record lost its typed spec")?;
+    let mut digests = Vec::new();
+    // The second root needs quoting where the first does not.
+    for root in [Path::new("/workspace"), Path::new("/relocated & checkout")] {
+        let data = regeneration_data(root, &record);
+        let expected = crate::agent::loop_commands::check_repo_exposure_command(
+            &crate::agent::loop_commands::bound_root(&root.to_string_lossy()),
+            "instant",
+            "target/ripr/reports/repo-exposure.json",
+        );
+        assert_eq!(data["regeneration_commands"], serde_json::json!([expected]));
+        let projected: CommandSpec =
+            serde_json::from_value(data["regeneration_command_specs"][0].clone())
+                .map_err(|err| format!("projected spec does not parse: {err}"))?;
+        assert_eq!(projected.display, expected);
+        assert!(projected.same_route(recorded), "{projected:?}");
+        assert!(data.get("regeneration_commands_withheld").is_none());
+
+        let hover = regeneration_hover(data.clone())?;
+        for line in [
+            format!("- regenerate (shell_required): `{expected}`"),
+            format!("- regenerate: `{expected}`"),
+        ] {
+            if !hover.contains(&line) {
+                return Err(format!("missing {line:?} in:\n{hover}"));
+            }
+        }
+        if hover.contains("--root . ") || hover.contains("not shown") {
+            return Err(format!("hover kept a portable root:\n{hover}"));
+        }
+        digests.push(normalized_diagnostic_payload_digest(
+            root,
+            &[regeneration_diagnostic(data)],
+        ));
+    }
+    assert_eq!(
+        digests[0], digests[1],
+        "relocated checkouts must share one diagnostic identity"
+    );
+    Ok(())
+}
+
+/// #4001: an unsafe or foreign-root regeneration command is withheld from the
+/// data and the hover says so; a sibling command that binds is still shown.
+#[test]
+fn unbindable_regeneration_commands_are_withheld_with_a_reason() -> Result<(), String> {
+    let root = Path::new("/workspace");
+    let withheld =
+        "- regenerate: not shown: the recorded command cannot be bound to this workspace root";
+    for (refused, leak) in [
+        ("ripr check --root . --json; echo injected", "injected"),
+        ("ripr check --root /elsewhere --json", "elsewhere"),
+        ("ripr check --root elsewhere --json", "elsewhere"),
+    ] {
+        let sibling = "cargo xtask ripr-pr --check";
+        let data = regeneration_data(root, &regeneration_record(&[refused, sibling], refused)?);
+        assert_eq!(data["regeneration_commands"], serde_json::json!([sibling]));
+        assert_eq!(data["regeneration_command_specs"], serde_json::json!([]));
+        assert_eq!(data["regeneration_commands_withheld"], true);
+        let hover = regeneration_hover(data)?;
+        if !hover.contains(withheld) || !hover.contains(&format!("- regenerate: `{sibling}`")) {
+            return Err(format!(
+                "{refused:?} was not withheld with a reason:\n{hover}"
+            ));
+        }
+        if hover.contains(leak) {
+            return Err(format!("hover prints a withheld command:\n{hover}"));
+        }
+
+        // Only the typed display is refused: the string still shows, and the
+        // withheld spec is still disclosed.
+        let data = regeneration_data(root, &regeneration_record(&[sibling], refused)?);
+        assert_eq!(data["regeneration_command_specs"], serde_json::json!([]));
+        assert!(regeneration_hover(data)?.contains(withheld));
+    }
+    Ok(())
+}
+
+/// A bound display past the `CommandSpec` limit is no longer a valid spec, so
+/// it is withheld rather than projected as one.
+#[test]
+fn regeneration_spec_that_outgrows_its_display_limit_is_withheld() -> Result<(), String> {
+    let record = regeneration_record(&[], PORTABLE_REGENERATION)?;
+    let long_root = PathBuf::from(format!("/{}", "deep/".repeat(110)));
+    let data = regeneration_data(&long_root, &record);
+    assert_eq!(data["regeneration_command_specs"], serde_json::json!([]));
+    assert_eq!(data["regeneration_commands_withheld"], true);
+    Ok(())
 }
 
 #[test]
@@ -1715,6 +1869,81 @@ fn partition_drops_anchors_no_module_tree_reaches() -> Result<(), String> {
     fs::remove_dir_all(&root).map_err(|err| err.to_string())
 }
 
+#[test]
+fn stored_project_pytest_argv_must_match_the_recorded_root_command() -> Result<(), String> {
+    use crate::output::python_repair_card::ProjectPytestRoute;
+    let mut record = gap_record(true);
+    record.language = "python".into();
+    record.verification_commands = vec!["python -m pytest py/test_prices.py::test_total".into()];
+    let repair = record.repair_route.as_mut().ok_or("no repair")?;
+    repair.target_file = Some("py/test_prices.py".into());
+    repair.related_test = Some("test_total".into());
+    let mut stored = serde_json::to_value(&record).map_err(|error| error.to_string())?;
+    let decode = |stored: &serde_json::Value| {
+        serde_json::from_value::<GapRecord>(stored.clone()).map_err(|error| error.to_string())
+    };
+    stored["project_verify"] = serde_json::json!({ "cwd": "py", "program": "python", "args": ["-m","pytest","test_prices.py::test_total"] });
+    assert!(ProjectPytestRoute::from_record(&decode(&stored)?).is_some());
+    stored["project_verify"]["args"][2] = "test_prices.py::test_elsewhere".into();
+    assert!(ProjectPytestRoute::from_record(&decode(&stored)?).is_none());
+    stored["project_verify"] = "unstructured legacy value".into();
+    let recovered = decode(&stored)?;
+    assert!(ProjectPytestRoute::from_record(&recovered).is_none());
+    assert_eq!(
+        recovered.verification_commands,
+        record.verification_commands
+    );
+    Ok(())
+}
+
+/// A Windows ledger preserves its root-relative command. Named project
+/// options are rebuilt from the same test, confined to the selected workspace.
+#[cfg(windows)]
+#[test]
+fn windows_project_pytest_diagnostic_confines_the_copy_and_keeps_the_root_command()
+-> Result<(), String> {
+    let root = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let ledger = Path::new("target/ripr/reports/gap-decision-ledger.json");
+    let cwd = "O'Brien's [API]";
+    let file = format!("{cwd}/test_prices.py");
+    let name = "test_total";
+    let raw = crate::domain::python_pytest_verify_display_for("python", &file, name, true)
+        .ok_or("no root command")?;
+    let mut record = gap_record(true);
+    record.language = "python".into();
+    record.project_verify = Some(
+        serde_json::from_value(serde_json::json!({
+            "cwd": cwd, "program": "python", "args": ["-m", "pytest", "test_prices.py::test_total"],
+        }))
+        .map_err(|error| error.to_string())?,
+    );
+    record.verification_commands = vec![raw.clone()];
+    let repair = record.repair_route.as_mut().ok_or("missing test repair")?;
+    repair.target_file = Some(file);
+    repair.related_test = Some(name.into());
+    let project = root.path().join(cwd);
+    fs::create_dir(&project).map_err(|error| error.to_string())?;
+    let render = |record: &GapRecord| {
+        gap_record_diagnostic_data_with_causal(root.path(), ledger, record, None)
+    };
+    let data = render(&record);
+    let expected = crate::agent::loop_commands::root_path_display(
+        &project.canonicalize().map_err(|error| error.to_string())?,
+    );
+    assert_eq!(data["project_verify"]["cwd"], expected);
+    assert_eq!(
+        data["project_verify"]["args"],
+        serde_json::json!(["-m", "pytest", "test_prices.py::test_total"])
+    );
+    assert!(data["project_verify"]["shells"]["powershell"].is_string());
+    assert!(data["project_verify"]["shells"]["bash"].is_string());
+    assert!(data.get("verify_cwd").is_none());
+    assert_eq!(record.verification_commands, [raw]);
+    fs::remove_dir(project).map_err(|error| error.to_string())?;
+    assert!(render(&record).get("project_verify").is_none());
+    Ok(())
+}
+
 /// #15500: a nested Python project's verify command is spelled relative to
 /// the record's `verify_cwd`. The copy payload binds it to that directory, or
 /// carries nothing when the directory is not confined under the root; a
@@ -1746,8 +1975,11 @@ fn nested_python_gap_clipboard_runs_from_the_project_directory() -> Result<(), S
         let clipboard = nested["verify_command_clipboard"]
             .as_str()
             .ok_or_else(|| format!("nested record carried no clipboard: {nested}"))?;
+        // The command forms spell the directory as `human_path` displays it:
+        // forward slashes and no Windows verbatim prefix (#18384).
+        let project = crate::output::path::human_path(&project);
         if nested["verify_cwd"] != "py"
-            || !clipboard.contains(project.to_string_lossy().as_ref())
+            || !clipboard.contains(&project)
             || !clipboard.ends_with(&format!("&& {command})"))
         {
             return Err(format!("clipboard does not run from py: {nested}"));

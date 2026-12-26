@@ -126,7 +126,8 @@ other keys are unaffected):
 - `corpus` counts the selected and scored repositories, while top-level
   `limitations` explicitly names each selected repository that produced no
   scored run and why (`leg_incomplete`, `mutants_timeout`, `runner_shutdown`,
-  `missing_stryker_report`, `invalid_stryker_report`, or
+  `missing_stryker_report`, `invalid_stryker_report`, `instrument_disagrees`,
+  `instrument_replay_failed`, or
   `instrument_baseline_failed`: the package's own tests did not all load and
   pass before any mutant was applied, so its outcomes would not measure the
   suite, #17792). The Markdown headline
@@ -337,6 +338,27 @@ package's tests once unmutated. If any test file fails to load or any test
 fails, Stryker is not run for that package and the receipt names it with the
 `instrument_baseline_failed` limitation (#17792): outcomes from a suite that
 did not run are not evidence about ripr's verdicts.
+A report is read only when this run's unmutated tests passed and this run's
+Stryker exited 0. When install or the prepare script stops a package, its
+baseline row reads `not_run`, any `reports/mutation` directory already in the
+checkout is ignored, and the receipt names `missing_stryker_report`.
+
+Before scoring, the hosted workflow replays the first, middle and last
+reported survivor edits in source order, once per selected mutant (#17470). It runs
+the package's own Vitest on a fresh copy for the baseline and each edit.
+A failing test gives `instrument_disagrees`. A failed copy baseline, source
+mismatch, changed test inventory, timeout or other inconclusive run gives
+`instrument_replay_failed`. Either limitation excludes the entire package.
+A package with no reported survivors has no edits to replay. Passing this
+sample cannot establish that every outcome is correct.
+
+The uploaded `stryker-replay/<package>.json` records the probes and the
+raw caught count, total mutants and their ratio, even for excluded packages
+that reached replay. The Stryker tool record for scored packages includes
+the same counts before scoring exclusions or caps. An empty report has a
+null rate. Local `--stryker-report` reads the supplied data directly and
+does not run third-party tests.
+
 First hosted run (2026-11-08, Stryker 9.6.1): defu and ufo installed, ran
 under Stryker and were scored (1,107 mutants); scule was dropped because its
 vitest crashes the Stryker vitest runner. Figures bind to the recorded
@@ -432,7 +454,11 @@ receipt records them per repo (`mutation_tool.test_args`, `excluded_tests`,
 `reduced_suite`). A left-out test cannot kill a mutant, so a mutant only it
 would catch reads as missed: the language figure then lists those repos under
 `reduced_suite_repos` and the markdown says it is computed under a reduced
-suite. pytest is pinned in the corpus beside mutmut, and both jobs build xtask
+suite. A file or directory the run left out with `--ignore=<path>` is also
+removed from the scratch copy ripr checks, and listed under
+`mutation_tool.scratch_removed_tests`, so ripr is not scored against tests the
+mutation run never executed (#18926); a `--deselect` node id cannot be removed
+as a file and stays under the reduced-suite note. pytest is pinned in the corpus beside mutmut, and both jobs build xtask
 with the repository's pinned Rust toolchain.
 The recall figure the scoreboard reads is
 `recall_of_missed.by_language.python`: of the runtime-missed mutants with a

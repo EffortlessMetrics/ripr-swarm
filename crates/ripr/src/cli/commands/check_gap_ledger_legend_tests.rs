@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "cli"))]
 //! Gap-ledger badge rendering and the first-run legend marker of `ripr check`:
 //! the success path of `--gap-ledger` for every `repo-badge-*` format, and the
 //! containment rule that keeps the legend marker inside the workspace.

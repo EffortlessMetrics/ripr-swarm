@@ -8,6 +8,10 @@ fn entry(kind: &str, strength: &str, reason: &str) -> TestEvidenceEntry {
         oracle_kind: kind.to_string(),
         oracle_strength: strength.to_string(),
         relation_reason: reason.to_string(),
+        relation_confidence: "high".to_string(),
+        assertion_shape: "exact value assertion".to_string(),
+        exact_assertion_text: None,
+        test_target_identity: Some("fixture".to_string()),
         has_test_target: true,
     }
 }

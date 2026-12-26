@@ -109,6 +109,7 @@ use super::eval_sweep_check::{
 };
 use crate::run::{capture_bytes_in_dir_with_timeout, capture_output_with_timeout};
 
+mod replay;
 mod retention;
 
 const DEFAULT_MANIFEST: &str = "fixtures/python-eval-sweep/manifest.json";
@@ -288,6 +289,11 @@ pub(crate) fn run_refresh_with_env(
 
     write_candidate_file(&destinations.staging, RECEIPT_FILE, &receipt)?;
     write_candidate_file(&destinations.staging, EXEC_RECEIPT_FILE, &exec_receipt)?;
+    let replay_dir = destinations.staging.join("replay");
+    if replay_dir.exists() {
+        std::fs::remove_dir_all(&replay_dir)
+            .map_err(|error| format!("cannot discard the candidate replay trees: {error}"))?;
+    }
     finalize_candidate_generation(&destinations.staging, &destinations.out)?;
 
     println!(
@@ -698,12 +704,33 @@ fn materialize_subject(
 /// paths use git's local transport; the manifest URL is https. Bounded by
 /// `clone_timeout` through the shared capture helper, with terminal prompts
 /// disabled so a credential prompt can never hang the run.
+///
+/// The checkout serves the pinned blob bytes whatever the host's line-ending
+/// defaults are: the clone records `core.autocrlf=false` and `core.eol=lf` in
+/// its own config, so Git for Windows' `core.autocrlf=true` cannot add a CR
+/// that the replay's exact-image check and the analyzer would then read as
+/// source text (#19516). A repository that itself declares `eol=crlf` in its
+/// attributes still checks out as it asks.
 fn clone_into(
     from: &Path,
     to: &Path,
     clone_timeout: Duration,
     subject: &AcceptedSubject,
 ) -> Result<(), String> {
+    clone_into_on_host(from, to, clone_timeout, subject, &[])
+}
+
+/// `clone_into` with extra environment for its git commands, so a test can
+/// stand in a host whose global git config differs.
+fn clone_into_on_host(
+    from: &Path,
+    to: &Path,
+    clone_timeout: Duration,
+    subject: &AcceptedSubject,
+    host_environment: &[(&str, &str)],
+) -> Result<(), String> {
+    let mut environment = vec![("GIT_TERMINAL_PROMPT", "0")];
+    environment.extend_from_slice(host_environment);
     if let Some(parent) = to.parent() {
         std::fs::create_dir_all(parent).map_err(|error| {
             format!(
@@ -717,12 +744,16 @@ fn clone_into(
         "git",
         &[
             "clone".to_string(),
+            "-c".to_string(),
+            "core.autocrlf=false".to_string(),
+            "-c".to_string(),
+            "core.eol=lf".to_string(),
             "--filter=blob:none".to_string(),
             "--no-checkout".to_string(),
             from.to_string_lossy().to_string(),
             to_text.clone(),
         ],
-        &[("GIT_TERMINAL_PROMPT", "0")],
+        &environment,
         clone_timeout,
         &format!("eval-sweep refresh git clone for `{}`", subject.id),
     )
@@ -750,7 +781,7 @@ fn clone_into(
             "--detach".to_string(),
             subject.sha.clone(),
         ],
-        &[("GIT_TERMINAL_PROMPT", "0")],
+        &environment,
         clone_timeout,
         &format!("eval-sweep refresh git checkout for `{}`", subject.id),
     )
@@ -1372,12 +1403,6 @@ fn resolve_diff(manifest_dir: &Path, declared: &str) -> Result<PathBuf, String> 
     Err(format!(
         "synthetic diff `{declared}` was not found relative to the manifest directory or the repository root"
     ))
-}
-
-fn diff_bytes_digest(path: &Path) -> Result<String, String> {
-    let bytes = std::fs::read(path)
-        .map_err(|error| format!("cannot read diff `{}`: {error}", path.display()))?;
-    Ok(sha256_hex(&bytes))
 }
 
 // ---------------------------------------------------------------------------
@@ -2026,8 +2051,7 @@ enum SubjectPhase {
     Ready {
         dir: PathBuf,
         source: &'static str,
-        diff_absolute: PathBuf,
-        diff_digest: String,
+        diff_bytes: Vec<u8>,
     },
 }
 
@@ -2042,16 +2066,15 @@ fn plan_subject(
         Ok(path) => path,
         Err(limitation) => return SubjectPhase::InputUnavailable { limitation },
     };
-    let diff_digest = match diff_bytes_digest(&diff_absolute) {
-        Ok(digest) => digest,
+    let diff_bytes = match replay::read_diff(&diff_absolute) {
+        Ok(bytes) => bytes,
         Err(limitation) => return SubjectPhase::InputUnavailable { limitation },
     };
     match materialize_subject(subject, out_abs, checkout_root, clone_timeout) {
         Materialization::Materialized { dir, source } => SubjectPhase::Ready {
             dir,
             source,
-            diff_absolute,
-            diff_digest,
+            diff_bytes,
         },
         other => SubjectPhase::NotMaterialized(other),
     }
@@ -2209,9 +2232,9 @@ fn refresh_subject(
         SubjectPhase::Ready {
             dir,
             source,
-            diff_absolute,
-            diff_digest,
+            diff_bytes,
         } => {
+            let diff_digest = sha256_hex(&diff_bytes);
             // Bounded corpus walk over the verified tree.
             let corpus = count_corpus(&dir);
             // Honest config identity from the materialized tree: a subject
@@ -2240,16 +2263,37 @@ fn refresh_subject(
                     ),
                 );
             }
-            let first =
-                match run_analysis_pass(binary, &dir, &diff_absolute, &cache_dir, timeout, id) {
-                    Ok(pass) => pass,
-                    Err(error) => {
-                        return infrastructure_failure_execution(
-                            context(),
-                            format!("the analysis pass could not run: {error}"),
-                        );
-                    }
-                };
+            let (replay_dir, diff_absolute) = match replay::prepare(
+                &dir,
+                &diff_bytes,
+                &staging.join("replay"),
+                subject,
+                clone_timeout,
+            ) {
+                Ok(root) => root,
+                Err(error) => {
+                    return infrastructure_failure_execution(
+                        context(),
+                        format!("cannot prepare synthetic diff replay: {error}"),
+                    );
+                }
+            };
+            let first = match run_analysis_pass(
+                binary,
+                &replay_dir,
+                &diff_absolute,
+                &cache_dir,
+                timeout,
+                id,
+            ) {
+                Ok(pass) => pass,
+                Err(error) => {
+                    return infrastructure_failure_execution(
+                        context(),
+                        format!("the analysis pass could not run: {error}"),
+                    );
+                }
+            };
             if let Err(error) = write_raw_output(staging, id, "pass1", &first.stdout, &first.stderr)
             {
                 return infrastructure_failure_execution(
@@ -2265,7 +2309,7 @@ fn refresh_subject(
             let stability = if matches!(first.status, RunStatus::Complete) {
                 Some(run_stability_pass(
                     binary,
-                    &dir,
+                    &replay_dir,
                     &diff_absolute,
                     &cache_dir,
                     timeout,
@@ -2506,6 +2550,7 @@ mod python_eval_sweep_refresh {
     use super::*;
 
     mod repeat_retention;
+    mod source_replay;
 
     const DIGEST_ONE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const VALID_SHA_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -2670,6 +2715,95 @@ mod python_eval_sweep_refresh {
             return Err(format!("git {args:?} failed: {}", output.stderr.trim()));
         }
         Ok(output.stdout)
+    }
+
+    /// #19516: the materialized checkout serves the pinned LF bytes on a host
+    /// whose global git config converts line endings (Git for Windows ships
+    /// `core.autocrlf=true`). The plain clone is the control: the same host
+    /// config does add a CR there, so the LF result is the clone's own policy
+    /// and not a host that never converts.
+    #[test]
+    fn clone_into_serves_pinned_bytes_on_a_crlf_host() -> Result<(), String> {
+        let root = temp_root("crlf-host");
+        super::discard_partial_dir(&root);
+        std::fs::create_dir_all(&root).map_err(|error| format!("create root: {error}"))?;
+        let seed = root.join("seed");
+        std::fs::create_dir_all(&seed).map_err(|error| format!("create seed: {error}"))?;
+        std::fs::write(seed.join(".gitattributes"), "*.py text=auto\n")
+            .map_err(|error| format!("write attributes: {error}"))?;
+        let sha = build_seed(&seed)?;
+        let pinned = "def boundary(value):\n    if value > 0:\n        return \"ok\"\n    return \"negative\"\n";
+        let subject = test_subject("crlf", &sha, "python");
+
+        for (name, host_config) in [
+            ("autocrlf", "[core]\n\tautocrlf = true\n"),
+            ("eol", "[core]\n\tautocrlf = false\n\teol = crlf\n"),
+        ] {
+            let host = root.join(format!("{name}-host.gitconfig"));
+            std::fs::write(&host, host_config).map_err(|error| format!("write host: {error}"))?;
+            let host_text = host.to_str().ok_or("temp root is not UTF-8")?;
+            // No system config: only the stand-in host file decides line endings.
+            let environment = [
+                ("GIT_CONFIG_GLOBAL", host_text),
+                ("GIT_CONFIG_NOSYSTEM", "1"),
+            ];
+
+            let plain = root.join(format!("{name}-plain"));
+            let output = capture_output_with_timeout(
+                "git",
+                &[
+                    "clone".to_string(),
+                    "-q".to_string(),
+                    seed.to_string_lossy().to_string(),
+                    plain.to_string_lossy().to_string(),
+                ],
+                &environment,
+                Duration::from_mins(2),
+                "python_eval_sweep_refresh test plain clone",
+            )?;
+            assert!(
+                output.status.is_some_and(|status| status.success()),
+                "plain clone under the {name} host: {}",
+                output.stderr
+            );
+            let converted = std::fs::read_to_string(plain.join("app.py"))
+                .map_err(|error| format!("read plain app.py: {error}"))?;
+            assert_eq!(
+                converted,
+                pinned.replace('\n', "\r\n"),
+                "the {name} host config must convert a plain checkout, or this test proves nothing"
+            );
+
+            let materialized = root.join(format!("{name}-materialized"));
+            clone_into_on_host(
+                &seed,
+                &materialized,
+                Duration::from_mins(2),
+                &subject,
+                &environment,
+            )?;
+            let served = std::fs::read_to_string(materialized.join("app.py"))
+                .map_err(|error| format!("read materialized app.py: {error}"))?;
+            assert_eq!(
+                served, pinned,
+                "{name} host: checkout serves the blob bytes"
+            );
+            let status = capture_output_with_timeout(
+                "git",
+                &[
+                    "-C".to_string(),
+                    materialized.to_string_lossy().to_string(),
+                    "status".to_string(),
+                    "--porcelain".to_string(),
+                ],
+                &environment,
+                Duration::from_mins(2),
+                "python_eval_sweep_refresh test status",
+            )?;
+            assert_eq!(status.stdout.trim(), "", "{name} host: checkout is clean");
+        }
+        std::fs::remove_dir_all(&root).map_err(|error| format!("remove root: {error}"))?;
+        Ok(())
     }
 
     /// Creates a directory link (`link` -> `target`): a real symlink on Unix,

@@ -1,0 +1,6 @@
+# The gate refuses a blocked gap decision ledger and keeps an empty no_records ledger admissible (#19575).
+[[extend]]
+id = "RIPR-SPEC-0362"
+tests = [
+  "crates/ripr/src/output/gate/tests.rs::gate_refuses_a_blocked_gap_ledger_and_admits_an_empty_clean_one",
+]

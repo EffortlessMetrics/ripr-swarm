@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "lsp"))]
 use super::*;
 use crate::lsp::diagnostic_budget::{
     DiagnosticBudget, DiagnosticDeliverySelection, DiagnosticDeliveryUnavailableReason,
@@ -101,6 +102,7 @@ fn snapshot_with_selection(selection: Option<DiagnosticDeliverySelection>) -> An
         out_of_scope_test_file_findings: 0,
         owner_opt_out_findings: 0,
         unavailable_adapter: crate::lsp::state::UnavailableAdapterCoverage::default(),
+        untracked_routed_paths: Vec::new(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
     }
@@ -673,7 +675,7 @@ fn list_actionable_items_names_a_deletion_only_saved_diff() -> Result<(), String
         "the disclosure must name the deletion: {disclosure}"
     );
     assert!(
-        disclosure.contains("saved diff"),
+        disclosure.starts_with("The saved diff"),
         "the LSP names the saved diff, not a committed one: {disclosure}"
     );
     assert!(

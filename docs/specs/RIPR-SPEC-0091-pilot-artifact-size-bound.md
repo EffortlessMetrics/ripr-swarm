@@ -291,8 +291,8 @@ cut that stands in for the budget remains a single budget limitation.
 
 ## Metrics
 
-- Gate: all 12 mapped tests pass: four inventory tests, four packet renderer
-  tests, two repo-exposure disclosure tests, one PR-summary consumer test,
-  and the built CLI cap/replay control.
+- Gate: run the mapped inventory and packet tests, both repo-exposure
+  disclosure tests, the PR-summary consumer and the built CLI replay.
+  Check seam limits and packet limits independently.
 - Promote to accepted when a large-workspace pilot run confirms artifact sizes are
   bounded by the 2,000-seam default.

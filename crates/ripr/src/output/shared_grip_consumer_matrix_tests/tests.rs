@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use crate::analysis::ClassifiedSeam;
 use crate::analysis::seams::{
     ExpectedSink, RepoSeam, RequiredDiscriminator, SeamGripClass, SeamKind,
@@ -11,6 +12,7 @@ use crate::output::agent_seam_packets::render_agent_seam_packet_json;
 use crate::output::evidence_record::evidence_record_for;
 use crate::output::repo_exposure::render_repo_exposure_json;
 use crate::output::sarif::render_repo_seams_sarif;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -66,6 +68,7 @@ fn classified_seam(line: usize, related: Arc<RelatedTestGrip>) -> ClassifiedSeam
             observed_values: Vec::new(),
             missing_discriminators: Vec::new(),
             new_test_target: None,
+            repair_target_spelled_function_names: BTreeMap::new(),
             statically_contradicted_related_tests: 0,
             unresolved_reach_limit: None,
         },

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 //! A top-level test's call to a same-file assertion helper reads as the
 //! helper's assertions, credit-or-unknown only (#9636).
 
@@ -435,4 +436,48 @@ fn ts_value_helper_with_an_operator_result_is_parenthesised() -> Result<(), Stri
         test.body_text
     );
     Ok(())
+}
+
+/// #17978: the rewrite with every helper declaration dropped, or `None`.
+fn without_helpers(source: &str) -> Option<String> {
+    let allocator = oxc_allocator::Allocator::default();
+    let file = Path::new("tests/lib.test.ts");
+    let ret = oxc_parser::Parser::new(&allocator, source, source_type_for(file)).parse();
+    super::helper_inline::inlined_source_without_helpers(&ret.program.body, source)
+}
+
+#[test]
+fn ts_helper_declarations_are_dropped_only_when_no_call_of_them_remains() {
+    let inlined = without_helpers(&source(HELPER, "  checkPass(50, true);\n"));
+    let Some(inlined) = inlined else {
+        assert!(inlined.is_some(), "one literal call is inlined");
+        return;
+    };
+    assert!(!inlined.contains("checkPass"), "{inlined}");
+    assert!(
+        inlined.contains("assert.equal(passes(50), true);"),
+        "{inlined}"
+    );
+    assert_eq!(
+        inlined.lines().count(),
+        source(HELPER, "  checkPass(50, true);\n").lines().count(),
+        "lines are kept"
+    );
+    for (name, body) in [
+        (
+            "a call with a non-literal argument remains",
+            "  checkPass(50, true);\n  checkPass(Number(\"49\"), false);\n",
+        ),
+        (
+            "a call under a condition remains",
+            "  checkPass(50, true);\n  if (passes(1)) checkPass(49, false);\n",
+        ),
+    ] {
+        assert_eq!(without_helpers(&source(HELPER, body)), None, "{name}");
+    }
+    // Nothing to inline is not a rewrite.
+    assert_eq!(
+        without_helpers(&source(HELPER, "  assert.equal(passes(50), true);\n")),
+        None
+    );
 }

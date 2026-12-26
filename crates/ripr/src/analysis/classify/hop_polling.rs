@@ -52,9 +52,6 @@ use ra_ap_syntax::{
     AstNode, SyntaxNode,
     ast::{self, HasAttrs, HasName},
 };
-use std::cell::OnceCell;
-use std::collections::BTreeSet;
-
 /// The related tests and the chain activation should read.
 pub(in crate::analysis) struct PolledHops<'a> {
     pub(in crate::analysis) related: Vec<(&'a TestSummary, RelationReason)>,
@@ -130,7 +127,6 @@ pub(in crate::analysis) fn related_through_polled_hops<'a>(
     let oracle = PollOracle {
         index,
         syntax: candidate_index.owner_pin_syntax(),
-        verified: OnceCell::new(),
     };
     let mut top: Option<usize> = None;
     let mut changed = false;
@@ -171,16 +167,13 @@ pub(in crate::analysis) fn related_through_polled_hops<'a>(
 struct PollOracle<'a> {
     index: &'a RustIndex,
     syntax: &'a OwnerPinSyntax,
-    verified: OnceCell<BTreeSet<String>>,
 }
 
 impl PollOracle<'_> {
     /// `name` is a test-local poll-to-completion helper bound to its verified
     /// definition (RIPR-SPEC-0197), not merely spelled like one.
     fn drives(&self, test: &TestSummary, name: &str) -> bool {
-        self.verified
-            .get_or_init(|| super::poll_helper::verified_helpers(self.index))
-            .contains(name)
+        super::poll_helper::verified_polling_helpers(self.index).contains(name)
             && super::poll_helper::binding_is_verified(test, name, self.index, self.syntax)
     }
 }
@@ -446,11 +439,11 @@ fn scan(
     for node in scope.descendants() {
         if call_name(&node).as_deref() == Some(callee) {
             found = true;
-            if !node_executes_in(&node, scope) || !call_is_driven(&node, helper) {
+            if !node_executes_in(&node, scope, None) || !call_is_driven(&node, helper) {
                 return Sites::Unpolled;
             }
         } else if let Some(call) = ast::MacroCall::cast(node.clone())
-            && node_executes_in(&node, scope)
+            && node_executes_in(&node, scope, None)
         {
             for operand in macro_operands(&call) {
                 let text = format!("fn ripr_hop_operand() {{ let _ = {operand}; }}");
@@ -464,7 +457,7 @@ fn scan(
                 for inner in wrapper.syntax().descendants() {
                     if call_name(&inner).as_deref() == Some(callee) {
                         found = true;
-                        if !node_executes_in(&inner, wrapper.syntax())
+                        if !node_executes_in(&inner, wrapper.syntax(), None)
                             || !call_is_driven(&inner, helper)
                         {
                             return Sites::Unpolled;

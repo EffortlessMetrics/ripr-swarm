@@ -285,7 +285,7 @@ The JSON report uses schema version `0.1`:
   "target": {
     "file": "tests/pricing.rs",
     "related_test": "below_threshold_has_no_discount",
-    "suggested_test_name": "discounted_total_boundary_discriminator",
+    "suggested_test_name": "discounted_total_boundary_test",
     "suggested_assertion": "Assert the exact returned discount at the equality boundary."
   },
   "commands": {
@@ -375,7 +375,7 @@ Why first:
 Where:
 - File: tests/pricing.rs
 - Related test: below_threshold_has_no_discount
-- Suggested test: discounted_total_boundary_discriminator
+- Suggested test: discounted_total_boundary_test
 
 Verify:
 `ripr agent verify --root . --before target/ripr/workflow/before.repo-exposure.json --after target/ripr/workflow/after.repo-exposure.json --json`

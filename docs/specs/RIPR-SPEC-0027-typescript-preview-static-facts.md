@@ -218,13 +218,16 @@ Test discovery:
 - a Vitest `test.for(rows)(title, fn)` / `it.for(rows)(title, fn)`
   registration whose root is a named `test` / `it` import from `vitest` and
   whose table is an inline literal table is indexed with one concrete case
-  per row (#10760). Vitest passes each row whole as the callback's first
-  argument, so the row binding is read from that parameter only: plain
+  per row (#10760). The native boundary fixture at
+  `crates/ripr/tests/fixtures/vitest_for_boundary` records the original and
+  changed Vitest outcomes. Its CLI/JSON/MCP regression checks the same
+  saved edit through each surface. Vitest passes each row whole as the
+  callback's first argument, so the row binding is read from that parameter only: plain
   array destructuring whose element count equals every row's length, a
   plain identifier over a table of literal scalars, a plain identifier read
   only as `row[<digit index>]` over array rows, or no parameter. The second
   parameter is the `TestContext`: exactly `{ expect }` supplies the runner
-  `expect` unless the body re-declares it, and a named context is accepted
+  `expect` unless the body re-declares it or writes to it. A named context is accepted
   only when the body never mentions it (so `ctx.skip()` withdraws the test).
   Any other `.for` registration (a global `test`, a variable, object or
   spread table, defaulted, rest or extra destructured parameters, an
@@ -388,6 +391,20 @@ owners may use a bounded direct class member relation only when the test calls
 import alias. Dependency injection, mocked modules, prototype aliases,
 namespace chains, and dynamic property access remain advisory or unsupported.
 
+A test file's `let`/`var` binding declared once with no initializer, and
+written only by plain `=` assignments of one literal `require('<path>')`
+(the Jest `beforeEach(() => { jest.resetModules(); P = require('../index'); })`
+pattern), is a namespace binding of that module like
+`const P = require('../index')`, so `P.check(...)` relates to the module's
+`check` (#17781). Any other write of the name (another module, a stub object,
+a computed path, `||=`, an update, a destructuring target, or a write through
+a type wrapper) leaves it unbound, and so does any second binding of the
+name anywhere in the file (a function or arrow parameter, an inner
+declaration, a catch parameter), because the write may land on that shadow
+and leave the top-level binding unset. Fixtures:
+`javascript_hook_require_binding_linked` and the control
+`javascript_hook_require_binding_restubbed`.
+
 A top-level function owner may also relate through a same-module entry: an
 exported name of the owner's module whose code reaches the owner within three
 call edges. An edge is a bare call to a top-level declaration name, and only
@@ -522,10 +539,21 @@ assertion's observed expression (`expect(<expr>)`) calls the owner at the
 changed boundary: an argument carries the literal operand (`total >= 50` needs
 a call such as `shippingFee(50)`), or, when neither operand is a literal, the
 call passes two identical arguments or an object-literal argument binds both
-operands to the same value. Predicates without a comparable boundary (such as
+operands to the same value. An object field counts only when its member is the
+last one that can set it: a later spread, computed key, accessor, shorthand or
+duplicate replaces the value the function receives (#20808).
+Predicates without a comparable boundary (such as
 `Number.isNaN(n)`) and boundaries reached only through locals or computed
 values stay `weakly_exposed`; the literal or operand-pair boundary becomes the
 missing discriminator when one is known.
+
+A changed return names the missing check `return value == <expression>`. An
+expression whose top-level operator binds no tighter than `==` (comparison,
+equality, bitwise, logical, nullish, conditional, assignment, arrow, comma,
+`in` or `instanceof`) is wrapped in one pair of parentheses, so the check reads
+as the returned expression (`return value == (min <= v && v <= max)`) rather
+than a regrouped one (#18993). The first line of a multi-line return, which
+ends in an operator, keeps its text.
 
 The named boundary is the comparison the edit changed (#10399). On a compound
 condition (`a > b || c >= d`) the adapter compares parser-owned tokens of the old and new line and reads
@@ -548,6 +576,11 @@ whole-side and verbatim-line gates need the source line's statement context and
 line identity, so a fact stays available on a compound line whose single
 comparison sits next to the statement opening (`if (total > 100 && ready) {`)
 and refuses on narrowed text alone or on a line holding several comparisons.
+When the comparison opens a continuation line, the operand must also start
+there in the owner's parsed expression. For example, `return base +` followed
+by `a > 60` compares the sum. A test calling a recursive owner can also reach
+the comparison with different inputs inside that call. An off-boundary argument
+written in the test supplies no missing boundary case for such an owner (#18223).
 Returned-ternary arm edits retain their sole condition boundary only when the
 condition tokens are unchanged.
 
@@ -568,7 +601,86 @@ the same boundary written the other way round and is still named; a swap plus
 any other edit in the line, and exchanging operands without mirroring the
 operator, are withheld. The named clause is a boundary fact only: under
 `&&` it is observable when the other clauses hold, so it never claims that a
-test can drive that clause independently.
+test can drive that clause independently. A related call's boundary input
+therefore witnesses a clause of a top-level `&&` condition only when every other
+clause is statically known to hold at that call, and a clause of a top-level
+`||` condition only when every other clause is known to fail (#19510). A clause
+is known from a literal argument at an owner parameter's position: a bare
+boolean parameter or its `!` negation with a `true` or `false` argument, or a
+parameter, its `typeof` or the `.length` of a string argument compared with a
+number, string or boolean literal of the same kind, or
+`Number.isInteger`, `isSafeInteger`, `isFinite` or `isNaN` of such a parameter
+when the owner text does not rebind `Number`. A clause wrapped whole in
+parentheses is read as the clause. Everything else is unknown and withholds the
+witness: a mixed `&&` / `||` condition, a group around several clauses, a
+conditional expression whose test holds a join, `??`, a template or comment
+among the clauses, a derived local, call, property read or non-literal
+argument, a spread, a missing argument, an owner with no parameter facts, a
+parameter the owner text rebinds in a spelling the scan reads (an assignment
+operator after the name or after a pattern that names it, `++` / `--`, a
+declaration, loop head, `catch` or inner-function parameter of the same name),
+a clause on its own line whose neighbouring code line carries the join, an
+owner text whose scan ends inside an open string, template or comment or
+finds a string or regex literal running into a line break (JSX text such as
+`<p>don't</p>` reads that way), and a
+joined condition that is not the test of an `if` / `while` or the value of a
+`return` or expression arrow. A single-clause condition is unchanged: `&&` or `||`
+spelled only inside a string, comment, regex literal or the branch of a
+conditional expression is not a join. The scan is textual, so a rebinding it
+cannot read (a comment between the name and `=`, a non-null, `as` or
+`satisfies` target, a unicode-escaped name, `eval`, a `;` inside a
+destructuring default, a patched `Number` method, a regex literal right
+after `<` or a `/>` regex after `}`, which read as JSX tags) and a `return a && b` value,
+which is not a predicate boundary, keep the reading they have without this
+rule.
+`crates/ripr/tests/typescript_clause_boundary_witness.rs` checks both joins.
+
+A constant-only edit (#18978) keeps the operator and the non-constant side of
+the selected comparison and replaces a literal constant (`x > 5` to `x > 4`,
+`=== false` to `=== true`, `=== "replace"` to `=== "add"`). The old and new
+code agree at the new constant, so the boundary is read from both lines. For
+an ordering comparison of two unsigned decimal constants the answer changes on
+the half-open range between them (`(min, max]` for `>` and `<=`, `[min, max)`
+for `>=` and `<`, mirrored for a constant on the left), and its included end,
+always one of the two constants, is the named boundary and the only witnessing
+literal (`x > 5` to `x > 4` names `x == 5`). For an equality the old and the
+new value each discriminate: either witnesses, and the new value is named. The
+module boundary-input fact is re-pointed at the end only when the range holds
+exactly one integer; otherwise it is dropped, so a test at another input in the
+range is never read as off the boundary. A negative, non-decimal or
+non-numeric ordering constant names no boundary. A `.length` member of an
+array parameter reads an array-literal argument's element count; a spread, a
+hole, a comment or a slash (a regular expression may hold a comma) reads no
+count. In a line with a logical operator (`x > 4 && enabled`) the clause's
+boundary is named but no call input witnesses it and no module fact is kept:
+another clause can keep both versions' answers equal, and a call's other
+arguments are not read (#19510). The boundary is withheld, never named from
+the other constant, when another line of the file was also edited
+(a changed branch result can make both versions return alike), and for a loose
+`==`/`!=` edit unless both constants are numbers or both are strings (`x == 0`
+and `x == false` decide alike).
+
+A test can also observe a changed comparison through a mutable argument
+(#18988). A synchronous, directly imported function with plain parameters
+must start with the changed guard and return its first argument. All edits
+in the file must be aligned replacements, with only one in this owner.
+The test must have one positive `toEqual` or `toStrictEqual` check.
+
+- At offset zero, changing `offset < 0` to `offset <= 0` can throw before
+  filling a fresh `Uint8Array`. The remaining upper bound must allow the
+  write. Literal writes must produce exactly the bytes the same test
+  checks on that buffer with `Uint8Array.of`.
+- Changing `now > state.ms` to `now >= state.ms` can select a different
+  set of assignments. A literal call or a destructured row of a local
+  literal table must reach equality. Only safe integer values, direct
+  assignments to existing data properties and simple field increments
+  are supported. The old result must match every expected field for
+  every row, and the new result must differ at the boundary.
+
+An unrelated buffer, a computed field, a spread, a table mutation or a
+second edit in the owner receives no additional credit. Only the proven
+assertion loses its unresolved dynamic argument limitation.
+`crates/ripr/tests/typescript_argument_boundary.rs` checks both cases.
 
 Three one-hop input resolutions credit the idiom shapes that reach the same
 boundary without changing the guards (#4104 E):
@@ -577,14 +689,48 @@ boundary without changing the guards (#4104 E):
   `const`/`let` initializer IS the owner call (`const result =
   applyDiscount(100); expect(result).toBe(90)`) witnesses through the
   initializer's arguments â€” position, arity, standalone-literal, and
-  anchoring guards unchanged. The declaration must be the binding visible at
+  anchoring guards unchanged. For a sole direct `expect` reading the local,
+  the parsed argument offset can place the read on a later line (#19354).
+  The declaration must be the binding visible at
   the assertion (the same lexical scope walk as the shadow guard: a
   top-level declaration binds the whole body; a declaration inside a nested
   block binds only that block, so an outer assertion is never attributed to
   a nested helper's same-named `const`). A wrapper around the call, a
   derived value, a `let` reassigned after the call (plain or compound
   assignment, or an increment/decrement), or a twice-declared name stays
-  fail-closed.
+  fail-closed. This includes destructuring, loop writes and assignments
+  through a type assertion. Direct `eval` can also replace a mutable
+  result. A write to a different object's same-named property leaves
+  the binding intact. Comments inside a call do not change the input
+  that the assertion observes (#19354).
+- **Grouped local calls** (#19354). Parentheses can enclose an entire
+  direct call or the bare name being called, as in `const r = (pick(2))`
+  or `const r = (pick)(2)`. The parser must identify the same bare
+  callee and the entire argument list. A comma expression, optional
+  call or expression that transforms the result gets no credit from
+  this rule. The same scope, write and input checks apply.
+- **Wrapped generic calls in local initializers** (#19354). An assertion
+  on a single, unchanged local may establish a direct TypeScript call
+  relation when the first input resolves to an integer. In
+  `const r = pick<number>(2)`, the value arguments may wrap across lines.
+  The name, type arguments and opening parenthesis normally share a
+  line. One observed local may use an LF or CRLF break among these
+  tokens when the type argument is exactly `number`. The text between
+  the bare name and `(` must fit in 512 bytes and contain only
+  `<number>` and ordinary whitespace. The call must have one safe
+  decimal integer literal, optionally asserted as `number` below.
+  The general generic call scan retains its single-line restriction.
+  Parentheses may group the whole generic call, as in
+  `const r = (pick<number>(2))`. The bounded scan and the parser must
+  agree on where the value arguments start. The parser must confirm
+  that the whole initializer calls the owner. Existing import, shadow
+  and boundary checks still apply.
+- **Numeric input to an observed local call** (#19354). Both `pick(2 as
+  number)` and `pick<number>(2 as number)` supply the same boundary
+  input as `pick(2)`. The parser must confirm the whole initializer is a
+  direct call with one argument. The assertion must wrap a decimal
+  integer within JavaScript's safe range.
+  This rule does not evaluate expressions or convert strings to numbers.
 - **Operand shapes the comparison parser previously rejected**: `?.`
   normalizes to member access and `??` reads as the nullish boundary
   comparison (quote-aware, so literal contents never normalize â€” and a
@@ -653,6 +799,14 @@ boundary without changing the guards (#4104 E):
   reads its own argument position. When both operands name parameters, only
   equal arguments at those two positions witness the equality boundary. An
   empty array passed to the receiver parameter witnesses a length of zero.
+  For a stable receiver, a plain quoted string in that position witnesses
+  its length in UTF-16 code units (#11137). So does a string built only from
+  literals: `'1'.repeat(100)` with a plain integer count, a template whose
+  interpolations are such strings, a `+` of them, or a name the test's own
+  callback binds once with `const` to one (#20342). A name read any other
+  way, another method and a tagged template leave the boundary unconfirmed.
+  The string rule also abstains on parameter defaults or Unicode escapes in
+  the owner.
 - **Boundary parameters evidence** (#4759): when both sides of that
   discriminator are distinct plain positional parameters of the owner
   (`amount == threshold`), the adapter instead emits
@@ -667,6 +821,15 @@ boundary without changing the guards (#4104 E):
   simple operands. A compound (`&&`, `||`) or arithmetic condition stays
   unparsed, and a line whose condition equals the removed line's condition
   (an edit to the statement) is not a predicate boundary change.
+  For a synchronous function's direct `if (condition) return [ ... ];`
+  (#18984), a single replacement that keeps the guard and changes the
+  length of a dense literal array reads `return_value` when a strong
+  `toEqual` or `toStrictEqual` compares a whole named-import call with the
+  old array as written. The call must supply literal scalar arguments and
+  must not be known to skip the arm. A second literal return of the old
+  length, an asynchronous modifier, a spread or a computed cell gives no
+  such credit. `crates/ripr/tests/typescript_inline_array_return.rs` checks
+  the braced control and the guarded form.
 - **Unreadable changed `if` withholds** (#10776): the dead-expectation check
   folds the two branch returns of the changed `if` and withholds a boundary
   witness whose numeric expectation equals neither. When the changed line is a

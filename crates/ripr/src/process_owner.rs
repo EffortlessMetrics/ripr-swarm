@@ -284,6 +284,11 @@ pub struct OwnedProcess {
     /// successful group signal and never renewed by polls or cleanup retries.
     #[cfg(target_os = "linux")]
     group_settlement_deadline: Option<Instant>,
+    /// Unix, ungrouped owners only: before the direct kill in
+    /// [`Self::terminate_tree`], stop and kill the primary's descendants
+    /// (#19412, #19417). Set by [`Self::sweep_descendants_on_terminate`].
+    #[cfg(unix)]
+    sweep_descendants: bool,
     /// Model a persistently nonterminal snapshot without creating an
     /// unkillable kernel process. The public owner paths still enforce time.
     #[cfg(all(test, target_os = "linux"))]
@@ -404,6 +409,8 @@ impl OwnedProcess {
             group_quiescent: false,
             #[cfg(target_os = "linux")]
             group_settlement_deadline: None,
+            #[cfg(unix)]
+            sweep_descendants: false,
             #[cfg(all(test, target_os = "linux"))]
             injected_group_nonterminal: false,
             #[cfg(test)]
@@ -430,6 +437,35 @@ impl OwnedProcess {
             child,
             #[cfg(test)]
             injected_kill_failure: None,
+        }
+    }
+
+    /// Also terminate the primary's descendants when an ungrouped owner is
+    /// terminated (#19412).
+    ///
+    /// An owner that stays in ripr's own process group, so that a terminal
+    /// Ctrl-C reaches it directly, can only kill its direct child on a
+    /// timeout or cooperative cancellation. A wrapper program's children then
+    /// keep running. On Unix this opts the owner into a best-effort sweep:
+    /// stop the primary, stop every process whose parent chain reaches it,
+    /// kill them, then kill and reap the primary as before. Stopped parents
+    /// cannot reap, so a found PID stays valid until it is terminated. A process
+    /// already re-parented away from the tree (a double-forked daemon) is not
+    /// found. Linux reads the parent chain from `/proc`; macOS and the other
+    /// Unix platforms read it from a bounded `ps -A -o pid=,ppid=` listing
+    /// (#19417), and keep the direct kill when no `ps` answers. Group-owned
+    /// and Windows owners already contain the whole tree.
+    #[must_use]
+    pub fn sweep_descendants_on_terminate(self) -> Self {
+        #[cfg(unix)]
+        {
+            let mut owner = self;
+            owner.sweep_descendants = true;
+            owner
+        }
+        #[cfg(not(unix))]
+        {
+            self
         }
     }
 
@@ -742,6 +778,10 @@ impl OwnedProcess {
             }
             return Ok(());
         }
+        #[cfg(unix)]
+        if self.sweep_descendants && !self.group_owned {
+            stop_and_kill_descendants(self.child.id(), platform_parent_links);
+        }
         let termination = self.request_kill().map_err(|err| err.to_string());
         if let Err(termination_err) = termination {
             return Err(self.failed_termination_fallback(termination_err));
@@ -859,6 +899,208 @@ fn linux_stat_group_is_quiescent(stat: impl AsRef<[u8]>, group: u32) -> std::io:
     }
     let threads = field(17)?.parse::<u32>().map_err(std::io::Error::other)?;
     Ok(matches!(field(0)?, "Z" | "X") && threads <= 1)
+}
+
+/// Hard cap on rounds of the descendant discovery below. Each round stops
+/// one more level of the tree, plus any process a parent forked before it
+/// was stopped. Discovery normally ends at the first round that finds
+/// nothing new; the cap and [`DESCENDANT_SWEEP_BUDGET`] keep a hostile fork
+/// chain from holding termination open.
+#[cfg(unix)]
+const DESCENDANT_SWEEP_ROUNDS: usize = 1024;
+
+/// How long descendant discovery may run in total before the sweep stops
+/// looking and terminates what it has stopped so far.
+#[cfg(unix)]
+const DESCENDANT_SWEEP_BUDGET: Duration = Duration::from_secs(5);
+
+/// The processes one sweep round may signal, or `None` when the snapshot
+/// cannot be trusted.
+///
+/// A round targets only a process whose parent in `links` (`(pid, parent
+/// pid)` pairs) is `root` or a process an earlier round already stopped.
+/// Such a parent was stopped before the snapshot was taken, so it cannot
+/// have reaped the child since, and the child's PID still names the same
+/// process when the signal is sent. A deeper descendant, whose parent was
+/// still running at the snapshot, waits for the round after that parent is
+/// stopped.
+///
+/// Residual: `SIGSTOP` is delivered asynchronously, so a parent stopped in
+/// one round can finish a wait already in progress before the next
+/// snapshot. That snapshot then no longer lists the reaped child, which is
+/// simply not signalled.
+///
+/// A snapshot that places this process (`owner`), or PID 0 or 1, under the
+/// tree contradicts the fact that `root` is this process's own child (a
+/// recycled PID or a misread listing), so the round yields nothing rather
+/// than stop its own ancestors.
+#[cfg(unix)]
+fn sweep_targets(
+    root: u32,
+    owner: u32,
+    stopped: &std::collections::BTreeSet<u32>,
+    links: &[(u32, u32)],
+) -> Option<std::collections::BTreeSet<u32>> {
+    let found: std::collections::BTreeSet<u32> = links
+        .iter()
+        .filter(|(pid, parent)| {
+            *pid != root && (*parent == root || stopped.contains(parent)) && !stopped.contains(pid)
+        })
+        .map(|(pid, _)| *pid)
+        .collect();
+    let untrusted = [0, 1, owner].iter().any(|pid| found.contains(pid));
+    (!untrusted).then_some(found)
+}
+
+/// Best-effort Unix descendant termination for an ungrouped owner (#19412,
+/// #19417): stop `root`, then level by level stop every process whose
+/// parent is already stopped until a round finds no new one, then terminate
+/// the stopped descendants. `root` itself is left stopped for the caller's
+/// own kill and reap. `parent_links` supplies one process-table snapshot per
+/// round; an empty or partial snapshot and refused signals are skipped, a
+/// snapshot that [`sweep_targets`] refuses ends discovery, and the caller's
+/// direct kill still runs. A tree that discovery cannot walk to the bottom
+/// within [`DESCENDANT_SWEEP_BUDGET`] or [`DESCENDANT_SWEEP_ROUNDS`] keeps
+/// its deepest levels.
+#[cfg(unix)]
+fn stop_and_kill_descendants(root: u32, mut parent_links: impl FnMut() -> Vec<(u32, u32)>) {
+    use rustix::process::{Pid, Signal, kill_process};
+    let signal = |pid: u32, signal: Signal| {
+        if let Some(pid) = i32::try_from(pid).ok().and_then(Pid::from_raw) {
+            let _ = kill_process(pid, signal);
+        }
+    };
+    signal(root, Signal::STOP);
+    let mut stopped = std::collections::BTreeSet::new();
+    let deadline = Instant::now() + DESCENDANT_SWEEP_BUDGET;
+    for _ in 0..DESCENDANT_SWEEP_ROUNDS {
+        if Instant::now() >= deadline {
+            break;
+        }
+        let Some(found) = sweep_targets(root, std::process::id(), &stopped, &parent_links()) else {
+            break;
+        };
+        if found.is_empty() {
+            break;
+        }
+        for pid in found {
+            signal(pid, Signal::STOP);
+            stopped.insert(pid);
+        }
+    }
+    for pid in stopped {
+        signal(pid, Signal::KILL);
+    }
+}
+
+/// The platform's process-table snapshot for the sweep above.
+#[cfg(unix)]
+fn platform_parent_links() -> Vec<(u32, u32)> {
+    #[cfg(target_os = "linux")]
+    {
+        linux_parent_links()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        ps_parent_links()
+    }
+}
+
+/// Where the non-Linux sweep looks for `ps`. Absolute paths only: the
+/// listing runs during cleanup and must not resolve through a `PATH` the
+/// analyzed repository could influence.
+#[cfg(any(all(unix, not(target_os = "linux")), all(test, unix)))]
+const PS_PROGRAMS: [&str; 2] = ["/bin/ps", "/usr/bin/ps"];
+
+/// How long one `ps` listing may take before the sweep gives that round up.
+#[cfg(any(all(unix, not(target_os = "linux")), all(test, unix)))]
+const PS_LISTING_BUDGET: Duration = Duration::from_secs(2);
+
+/// `(pid, parent pid)` for every row of `ps -A -o pid=,ppid=` output. A row
+/// that is not exactly two decimal numbers is skipped.
+#[cfg(any(all(unix, not(target_os = "linux")), all(test, unix)))]
+fn parse_ps_parent_links(listing: &[u8]) -> Vec<(u32, u32)> {
+    String::from_utf8_lossy(listing)
+        .lines()
+        .filter_map(|row| {
+            let mut fields = row.split_whitespace();
+            let pid = fields.next()?.parse::<u32>().ok()?;
+            let parent = fields.next()?.parse::<u32>().ok()?;
+            fields.next().is_none().then_some((pid, parent))
+        })
+        .collect()
+}
+
+/// `(pid, parent pid)` for every process the system `ps` lists (#19417).
+///
+/// macOS and the BSDs have no `/proc`, and `unsafe_code = "forbid"` rules
+/// out calling `libproc` or `sysctl` directly, so the snapshot comes from
+/// one bounded `ps -A -o pid=,ppid=` run per sweep round. The listing runs
+/// under its own [`OwnedProcess`] with an emptied environment; a missing
+/// `ps`, a failed spawn or a listing that overruns its budget yields no
+/// links, which ends the sweep and leaves the caller's direct kill.
+#[cfg(any(all(unix, not(target_os = "linux")), all(test, unix)))]
+fn ps_parent_links() -> Vec<(u32, u32)> {
+    use std::io::Read as _;
+    use std::process::Stdio;
+    let Some(program) = PS_PROGRAMS
+        .iter()
+        .find(|program| std::path::Path::new(program).is_file())
+    else {
+        return Vec::new();
+    };
+    let mut command = Command::new(program);
+    command
+        .args(["-A", "-o", "pid=,ppid="])
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let Ok(mut listing) = OwnedProcess::spawn(command) else {
+        return Vec::new();
+    };
+    let Some(mut stdout) = listing.stdout_pipe().take() else {
+        let _ = listing.terminate_tree();
+        return Vec::new();
+    };
+    // Read on a helper thread so a `ps` that stalls cannot hold termination
+    // open: ending the listing below closes the pipe and ends the reader.
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let reader = std::thread::Builder::new()
+        .name("ripr-ps-listing".to_string())
+        .spawn(move || {
+            let mut bytes = Vec::new();
+            let complete = stdout.read_to_end(&mut bytes).is_ok();
+            let _ = sender.send(complete.then_some(bytes));
+        });
+    let bytes = match reader {
+        Ok(_) => receiver.recv_timeout(PS_LISTING_BUDGET).ok().flatten(),
+        Err(_) => None,
+    };
+    let _ = listing.terminate_tree();
+    bytes.map_or_else(Vec::new, |bytes| parse_ps_parent_links(&bytes))
+}
+
+/// `(pid, parent pid)` for every readable `/proc/<pid>/stat`.
+#[cfg(target_os = "linux")]
+fn linux_parent_links() -> Vec<(u32, u32)> {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str()?.parse::<u32>().ok())
+        .filter_map(|pid| {
+            let stat = std::fs::read(format!("/proc/{pid}/stat")).ok()?;
+            let parent = linux_stat_tail(&stat)
+                .ok()?
+                .split_whitespace()
+                .nth(1)?
+                .parse::<u32>()
+                .ok()?;
+            Some((pid, parent))
+        })
+        .collect()
 }
 
 #[cfg(target_os = "linux")]
@@ -1078,6 +1320,8 @@ impl Drop for OwnedProcess {
         }
     }
 }
+
+pub(crate) mod program_path;
 
 #[cfg(test)]
 mod tests;

@@ -99,7 +99,6 @@ const PALETTE_HIDDEN_SPECIALIZED_COMMANDS = [
   'ripr.copyTopVerifyCommand',
   'ripr.copyTopReceiptCommand',
   'ripr.openReport',
-  'ripr.showTopLimitation',
   'ripr.showReceiptStatus',
   'ripr.showAttemptStatus',
   'ripr.copyReceiptCommand',
@@ -117,7 +116,8 @@ const EXPECTED_PALETTE_VISIBLE_COMMANDS = [
   'ripr.diagnoseSetup',
   'ripr.startOrContinueRepair',
   'ripr.copyRepairPacketAtCursor',
-  'ripr.openSettings'
+  'ripr.openSettings',
+  'ripr.showTopLimitation'
 ];
 
 const EXPECTED_KEYBINDINGS: Array<{ command: string; key: string; mac: string }> = [
@@ -129,6 +129,56 @@ const EXPECTED_KEYBINDINGS: Array<{ command: string; key: string; mac: string }>
 async function readManifest(): Promise<CommandMenusManifest> {
   const manifestPath = path.resolve(__dirname, '../../../package.json');
   return JSON.parse(await fs.readFile(manifestPath, 'utf8')) as CommandMenusManifest;
+}
+
+interface PaletteCommandTitle {
+  title: string;
+  hidden: boolean;
+}
+
+interface CommandTitleMention {
+  title: string;
+  hidden: boolean;
+  line: number;
+}
+
+/**
+ * Palette-hidden command titles that extension text may still name, each with
+ * the reason the mention is not a dead end for the reader. Empty today.
+ */
+const HIDDEN_TITLE_MENTIONS_ALLOWED: Record<string, string> = {};
+
+function paletteCommandTitles(manifest: CommandMenusManifest): PaletteCommandTitle[] {
+  const hidden = new Set(
+    (manifest.contributes?.menus?.commandPalette ?? [])
+      .filter((entry) => entry.when === 'false')
+      .map((entry) => entry.command)
+  );
+  return (manifest.contributes?.commands ?? []).map((entry) => ({
+    title: String(entry.title),
+    hidden: hidden.has(entry.command as string)
+  }));
+}
+
+/**
+ * Every place `text` spells a contributed command title. Where two titles
+ * start at the same position, the longer one is the command named.
+ */
+function commandTitleMentions(text: string, commands: PaletteCommandTitle[]): CommandTitleMention[] {
+  const byLength = [...commands].sort((a, b) => b.title.length - a.title.length);
+  const mentions: CommandTitleMention[] = [];
+  text.split('\n').forEach((lineText, index) => {
+    let at = lineText.indexOf('ripr: ');
+    while (at >= 0) {
+      const rest = lineText.slice(at);
+      const named = byLength.find((entry) => rest.startsWith(entry.title));
+      if (named) {
+        mentions.push({ title: named.title, hidden: named.hidden, line: index + 1 });
+      }
+      at = lineText.indexOf('ripr: ', at + 1);
+    }
+  });
+  return mentions;
 }
 
 suite('Command Menus Manifest', () => {
@@ -273,6 +323,73 @@ suite('Command Menus Manifest', () => {
     assert.ok(
       readme.includes('`ripr repair` accepts both repository-scoped seam IDs and `probe:` finding IDs'),
       'README must document that ripr repair accepts both seam IDs and probe: IDs'
+    );
+  });
+
+  test('extension text names only Command Palette commands (#17414, #18812)', async () => {
+    // A next step such as "Run ripr: Show Main Analysis Limit" is a dead end
+    // when that command is hidden from the palette (#17161). Every
+    // `ripr: <title>` mention in the extension source is checked, whatever
+    // verb or conjunction comes before it.
+    const manifest = await readManifest();
+    const commands = paletteCommandTitles(manifest);
+    const srcDir = path.resolve(__dirname, '../../../src');
+    const offenders: string[] = [];
+    let visibleMentions = 0;
+    for (const file of (await fs.readdir(srcDir)).sort()) {
+      if (!file.endsWith('.ts')) {
+        continue;
+      }
+      const text = await fs.readFile(path.join(srcDir, file), 'utf8');
+      for (const mention of commandTitleMentions(text, commands)) {
+        if (!mention.hidden) {
+          visibleMentions += 1;
+        } else if (!(mention.title in HIDDEN_TITLE_MENTIONS_ALLOWED)) {
+          offenders.push(`${file}:${mention.line}: ${mention.title}`);
+        }
+      }
+    }
+    assert.deepStrictEqual(offenders, [], 'extension text names a command the palette hides');
+    // The scan must be reading real text: status and messages name several
+    // palette commands today (Restart Server, Select Workspace Root, ...).
+    assert.ok(visibleMentions >= 10, `scan saw only ${visibleMentions} palette command mentions`);
+    for (const title of Object.keys(HIDDEN_TITLE_MENTIONS_ALLOWED)) {
+      assert.ok(
+        commands.some((entry) => entry.hidden && entry.title === title),
+        `allowed mention "${title}" is not a palette-hidden command title`
+      );
+    }
+  });
+
+  test('the command mention scan catches hidden titles after any verb or conjunction (#18812)', () => {
+    const commands = [
+      { title: 'ripr: Start or Continue Repair', hidden: false },
+      { title: 'ripr: Copy Repair Packet at Cursor', hidden: false },
+      { title: 'ripr: Copy Repair Packet', hidden: true },
+      { title: 'ripr: Copy Current Repair Packet', hidden: true },
+      { title: 'ripr: Open Report', hidden: true }
+    ];
+    const text = [
+      "lines.push('Next: run ripr: Start or Continue Repair, or ripr: Copy Current Repair Packet.');",
+      "lines.push('- Use ripr: Copy Current Repair Packet only for a validated gap.');",
+      "show('Open a workspace before using ripr: Open Report.');",
+      "show('Try ripr: Copy Repair Packet at Cursor.');",
+      "bar.text = 'ripr: ready';"
+    ].join('\n');
+    const mentions = commandTitleMentions(text, commands);
+    assert.deepStrictEqual(
+      mentions.filter((mention) => mention.hidden).map((mention) => `${mention.line}: ${mention.title}`),
+      [
+        '1: ripr: Copy Current Repair Packet',
+        '2: ripr: Copy Current Repair Packet',
+        '3: ripr: Open Report'
+      ]
+    );
+    // The longest title wins, so a visible command whose title extends a
+    // hidden one is not reported, and plain status text matches nothing.
+    assert.deepStrictEqual(
+      mentions.filter((mention) => !mention.hidden).map((mention) => `${mention.line}: ${mention.title}`),
+      ['1: ripr: Start or Continue Repair', '4: ripr: Copy Repair Packet at Cursor']
     );
   });
 

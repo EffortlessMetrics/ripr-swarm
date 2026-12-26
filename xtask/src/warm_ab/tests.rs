@@ -224,28 +224,87 @@ fn a_stalled_remote_times_out_at_its_deadline() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[cfg(unix)]
 mod stub {
     use super::super::judge::Limits;
     use super::super::{build_packet, control_delay_ms, control_refusal, parse_args};
     use std::fs;
-    use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
 
     type TestResult = Result<(), String>;
 
+    /// The stub's own file name. A host that resolves a program by its
+    /// extension needs the extension, and the measured copy keeps it.
+    fn stub_name(name: &str) -> String {
+        if cfg!(windows) {
+            format!("{name}.cmd")
+        } else {
+            name.to_string()
+        }
+    }
+
     fn stub(dir: &Path, name: &str, script: &str) -> Result<PathBuf, String> {
         fs::create_dir_all(dir).map_err(|error| error.to_string())?;
-        let path = dir.join(name);
-        fs::write(&path, format!("#!/bin/sh\n{script}\n")).map_err(|error| error.to_string())?;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755))
-            .map_err(|error| error.to_string())?;
+        let path = dir.join(stub_name(name));
+        write_stub(&path, script)?;
         Ok(path)
     }
 
-    const HEALTHY: &str = "printf '%s' '{\"findings\":[{\"id\":1}]}'\nexit 0";
-    const EMPTY: &str = "printf '%s' '{\"findings\":[]}'\nexit 0";
-    const MISSING: &str = "printf '%s' '{\"other\":[]}'\nexit 0";
+    /// The stub's body, written in the host's own command language.
+    #[cfg(unix)]
+    fn write_stub(path: &Path, body: &str) -> Result<(), String> {
+        use std::os::unix::fs::PermissionsExt;
+        fs::write(path, format!("#!/bin/sh\n{body}\n")).map_err(|error| error.to_string())?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755))
+            .map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    fn write_stub(path: &Path, body: &str) -> Result<(), String> {
+        fs::write(path, format!("@echo off\r\n{body}\r\n")).map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    /// The command that prints a report, in the host's own command language.
+    #[cfg(unix)]
+    fn print_command(json: &str) -> String {
+        format!("printf '%s' '{json}'")
+    }
+
+    #[cfg(windows)]
+    fn print_command(json: &str) -> String {
+        format!("echo {json}")
+    }
+
+    /// The command that ends the stub with a chosen exit code.
+    #[cfg(unix)]
+    fn exit_command(code: u8) -> String {
+        format!("exit {code}")
+    }
+
+    #[cfg(windows)]
+    fn exit_command(code: u8) -> String {
+        format!("exit /b {code}")
+    }
+
+    const HEALTHY_JSON: &str = r#"{"findings":[{"id":1}]}"#;
+    const EMPTY_JSON: &str = r#"{"findings":[]}"#;
+    const MISSING_JSON: &str = r#"{"other":[]}"#;
+
+    /// A report with one finding, as the real binary prints it.
+    fn healthy() -> String {
+        format!("{}\n{}", print_command(HEALTHY_JSON), exit_command(0))
+    }
+
+    /// A report with no findings.
+    fn empty() -> String {
+        format!("{}\n{}", print_command(EMPTY_JSON), exit_command(0))
+    }
+
+    /// A report with no findings array at all.
+    fn missing() -> String {
+        format!("{}\n{}", print_command(MISSING_JSON), exit_command(0))
+    }
 
     fn packet_for(
         name: &str,
@@ -300,27 +359,31 @@ mod stub {
 
     #[test]
     fn a_fast_empty_candidate_cannot_pass_against_a_nonempty_baseline() -> TestResult {
-        let packet = packet_for("cand-empty", HEALTHY, EMPTY)?;
+        let packet = packet_for("cand-empty", &healthy(), &empty())?;
         assert!(!packet.passed, "1/0 candidate passed: {}", packet.detail);
         Ok(())
     }
 
     #[test]
     fn a_fast_empty_baseline_cannot_pass_against_a_nonempty_candidate() -> TestResult {
-        let packet = packet_for("base-empty", EMPTY, HEALTHY)?;
+        let packet = packet_for("base-empty", &empty(), &healthy())?;
         assert!(!packet.passed, "0/1 baseline passed: {}", packet.detail);
         Ok(())
     }
 
     #[test]
     fn both_empty_reports_fail_and_healthy_reports_pass() -> TestResult {
-        let both = packet_for("both-empty", EMPTY, EMPTY)?;
+        let both = packet_for("both-empty", &empty(), &empty())?;
         assert!(!both.passed, "0/0 passed: {}", both.detail);
-        let healthy = packet_for("healthy", HEALTHY, HEALTHY)?;
+        let healthy = packet_for("healthy", &healthy(), &healthy())?;
         assert!(healthy.passed, "healthy pair failed: {}", healthy.detail);
         Ok(())
     }
 
+    /// The warm-output change needs a shell that can branch on a marker file,
+    /// so it stays on the hosts that have one. The judge's own parity rule is
+    /// checked on every host.
+    #[cfg(unix)]
     #[test]
     fn final_pair_parity_cannot_hide_an_earlier_warm_output_change() -> TestResult {
         // Two timed pairs after the cold prime. Only the first candidate
@@ -333,9 +396,9 @@ else
     touch "$RIPR_CACHE_DIR/cold"
     printf '%s' '{"findings":[{"id":1}]}'
 fi"#;
-        let same = packet_for("all-warm-match", HEALTHY, HEALTHY)?;
+        let same = packet_for("all-warm-match", &healthy(), &healthy())?;
         assert!(same.all_warm_reports_identical && same.findings_identical);
-        let changed = packet_for("one-warm-mismatch", HEALTHY, change_once)?;
+        let changed = packet_for("one-warm-mismatch", &healthy(), change_once)?;
         assert!(changed.passed && changed.findings_identical);
         assert!(!changed.all_warm_reports_identical);
         let value = serde_json::to_value(&changed).map_err(|error| error.to_string())?;
@@ -362,7 +425,7 @@ fi"#;
 
     #[test]
     fn a_candidate_report_missing_findings_is_rejected() {
-        let error = packet_for("cand-missing", HEALTHY, MISSING)
+        let error = packet_for("cand-missing", &healthy(), &missing())
             .err()
             .unwrap_or_default();
         assert!(
@@ -371,8 +434,38 @@ fi"#;
         );
     }
 
+    #[test]
+    fn the_measured_copy_keeps_the_executable_extension() -> TestResult {
+        let dir =
+            std::env::temp_dir().join(format!("ripr-warm-ab-extension-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+        let named = dir.join("ripr-source.exe");
+        fs::write(&named, b"binary").map_err(|error| error.to_string())?;
+        let plain = dir.join("ripr-source");
+        fs::write(&plain, b"binary").map_err(|error| error.to_string())?;
+        let measured = |prepared: &super::super::Prepared| {
+            prepared
+                .binary
+                .file_name()
+                .map(|name| name.to_string_lossy().to_string())
+                .unwrap_or_default()
+        };
+        let named_copy = measured(&super::super::prepare(&named, "baseline", &dir)?);
+        assert!(
+            named_copy.ends_with(".exe"),
+            "the measured copy lost its extension: {named_copy}"
+        );
+        let plain_copy = measured(&super::super::prepare(&plain, "candidate", &dir)?);
+        assert_eq!(plain_copy, "ripr-candidate");
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
     // The cold check primes each side's private cache. Only the warm checks
-    // enter the ratio and noise-floor comparison (#12244).
+    // enter the ratio and noise-floor comparison (#12244). The marker file and
+    // the sleep need a shell, so this stub stays on the hosts that have one.
+    #[cfg(unix)]
     fn warm_check_stub(seconds: u8) -> String {
         format!(
             r#"set -eu
@@ -382,10 +475,12 @@ if [ -f "$marker" ]; then
 else
     : > "$marker"
 fi
-{HEALTHY}"#
+{}"#,
+            healthy()
         )
     }
 
+    #[cfg(unix)]
     #[test]
     fn control_slowdown_fails_a_pin_at_1_6x_and_a_clean_run_passes_at_1_0x() -> TestResult {
         // A 1.6x control on a 4 s warm baseline clears the 2 s noise floor.
@@ -486,6 +581,7 @@ fi
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_fast_candidate_still_fails_the_control() -> TestResult {
         let slow = warm_check_stub(4);

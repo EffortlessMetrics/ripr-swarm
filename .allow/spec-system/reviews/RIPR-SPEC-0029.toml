@@ -1,0 +1,16 @@
+schema_version = "1"
+producer = "xtask specs close"
+spec_id = "RIPR-SPEC-0029"
+spec_path = "docs/specs/RIPR-SPEC-0029-policy-readiness-report.md"
+content_digest = "sha256:96cb530a8d92ca623b78f6f54f17c9b814382d2c1ff384dcb4206b91782c6efd"
+status_observed = "proposed"
+observed_at = "2026-12-11"
+reviewed_by = "OpenAI Codex review for #2708 (verified by landing PR review)"
+disposition = "retain_proposed_named_evidence_gap"
+disposition_detail = "Command tests verify that a readiness report is written and that unusable supplied input stops the operation. Readiness is advisory. The full transition matrix with independent calibration evidence has not been established here."
+reasons_inspected = []
+evidence_refs = []
+limitations = []
+receipt_id = "sha256:19dab979ecfa181bb56f2638ddec509eaa317fe0a635941c7fcc7c30d63e4aa5"
+claim_boundary = "An asserted, content-bound record that this exact spec content was observed by the named reviewer and reached the labeled advisory maintenance disposition; the PR review that lands the receipt is the verification act."
+non_claims = ["specification correctness or completeness", "normative document status, requirement lifecycle, implementation, evidence, or support state", "acceptance, deprecation, supersession, migration, merge eligibility, or branch protection"]

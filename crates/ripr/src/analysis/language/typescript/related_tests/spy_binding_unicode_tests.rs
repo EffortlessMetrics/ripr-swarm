@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 use super::*;
 
 /// A non-ASCII identifier run before `.spyOn(` is measured in bytes, not

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! A conftest fixture that only builds a `CliRunner` with literal arguments
 //! hides no discriminator or expected value, so it does not trigger the
 //! `unresolved_pytest_fixture` limit (#11016, pallets/click's `runner`). Every

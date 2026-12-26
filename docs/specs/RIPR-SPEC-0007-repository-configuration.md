@@ -72,7 +72,13 @@ The configuration layer should:
   `languages.*.handwritten_files`) names no regular file under the root
   (#15495), naming every offending key and value; existence uses workspace
   discovery's no-follow check, so a path reached through a link counts as
-  missing; glob keys are not checked;
+  missing; glob keys are not checked. An entry that resolves but whose
+  spelling differs in case from the real directory entries (possible on
+  case-insensitive filesystems) also fails validation, naming the key, the
+  configured spelling and the real one (#16396); a wrong-case entry on a
+  case-sensitive host stays missing and the refusal names the real spelling;
+  only case differences are detected, not Unicode normalization or NTFS 8.3
+  short-name and trailing-dot aliases;
 - keep output schemas stable unless a later scoped PR explicitly adds config
   metadata.
 
@@ -188,6 +194,14 @@ artifact root not covered by git ignore rules, the artifact root tracked by
 git, and an unwritable cache each use `~`. `ripr doctor --help` documents both
 marks. This obligation does not change JSON fields or output schemas.
 
+A missing language runtime (`python3`/`python`, `node`) is advisory in every
+profile (#17341, #17615). `ripr check` parses Python and TypeScript itself and
+never spawns either interpreter, so a sandbox or container without them gets
+the same findings. Doctor still probes the primary runtime of each detected or
+enabled language and reports it with `required: false`; a missing one prints a
+`~` line saying check runs without it and naming the install route for the
+verify commands ripr prints, and doctor still recommends `ripr check`.
+
 When a repository has a `.mcp.json`, doctor also checks that it registers a
 `ripr` server whose command is `ripr` and whose args are exactly `mcp`,
 `--stdio` (what `ripr init --mcp` writes). A missing entry, a mismatched entry
@@ -287,8 +301,8 @@ is rejected, as is a duplicate `(path, function)` and any unknown field. A
 `finding_id` hashes the parsed expression, so editing a suppressed function
 changes it; the function selector ignores `finding_id` and keeps matching. It
 is exact and fails closed: another file, another function in the same file, a
-missing owner, or an owner the producer disambiguated with a `#L<line>` suffix
-(duplicate owners) never matches. Expired entries still do not apply.
+missing owner, or an owner the producer disambiguated with a `#<n>` suffix
+(duplicate owners; `#L<line>` before #18075) never matches. Expired entries still do not apply.
 
 **Stale id warning and suppression health (#14129).** An unmatched
 `finding_id` entry that is not a known ripr 0.10 id keeps its "did not match
@@ -730,14 +744,22 @@ candidate (a depth-1 CI checkout that fetched only its own commit, a
 repository whose branch is neither `main` nor `master` with no `origin/HEAD`),
 a bare `ripr check` stops with that search's message. Doctor records an
 advisory `git_default_base` check whose evidence ends with that same message,
-keeps exit 0 when the other checks pass, and recommends
-`ripr check --base REF` bound to the diagnosed root instead of a bare
-`ripr check`. The probe runs only after `HEAD` resolved, so an unanswered Git
+keeps exit 0 when the other checks pass, and recommends a check with an
+explicit base, bound to the diagnosed root, instead of a bare `ripr check`.
+The command never carries a placeholder (#17363): it names a branch that shares
+history with `HEAD` and lacks commits on it, from the same branch search as the
+message above; else `--base HEAD~1` when `HEAD` has a parent; else, on the
+first commit, `--base HEAD --worktree`, with a note that only uncommitted
+tracked edits can be compared. A shallow clone, a set `analysis.base_ref`, or
+an unanswered Git probe names no command and points to the repair in the check
+above. The probe runs only after `HEAD` resolved, so an unanswered Git
 never produces the advisory, and a failed prerequisite still outranks it.
 
 When the repository is mid-merge, mid-rebase, mid-am, mid-cherry-pick or
-mid-revert (Git's
-operation marker exists), doctor records an advisory `git_operation` check
+mid-revert (Git's operation marker exists, or, under the reftable ref backend,
+the root ref `CHERRY_PICK_HEAD` or `REVERT_HEAD` itself exists; a branch of
+that name does not count), doctor records an
+advisory `git_operation` check
 naming the operation and its finish and abort commands, and keeps exit 0 when
 the other checks pass. While conflict markers remain, `ripr check` quarantines
 their regions, including regions a zero-context diff splits across hunks,
@@ -779,7 +801,8 @@ failures first and a `Fix:` line each; `-v`/`--verbose` restores the full
 detail dump. `ripr doctor --json` remains the complete typed report. Compact
 `--profile source-build` still reports enabled primary language runtimes as
 advisory lines; optional extra tools stay behind verbose. Compact still
-discloses a refused `[perl].executable` (not run). A failing `cargo_toml`
+discloses a refused `[perl].executable` (not run) and names its
+`RIPR_ALLOW_REPO_PERL_EXECUTABLE=1` recovery route. A failing `cargo_toml`
 or required runtime does not recommend `ripr check`. The compact enablement
 tip is one physical line and names `enabled = [...]` under `[languages]`,
 not as same-line TOML. A tool probe that ran and then exited nonzero
@@ -842,9 +865,11 @@ languages,
 when ripr doctor runs with the human screen,
 then the detected-languages line says where the scan looked and names the
 languages the loaded ripr.toml enables, instead of "none detected" (#15195);
-and with no loaded ripr.toml the line still says "none detected";
+and with no ripr.toml the line and the JSON list rust when the cargo_toml
+check credits a crate below the root, and the line says "none detected" when
+nothing is credited (#21034);
 and any detected language keeps the ordinary detected-languages line;
-and the marker scan and doctor JSON output are unchanged.
+and the marker scan is unchanged.
 ```
 
 ### Literal artifact-root rule excludes no source sibling
@@ -1079,6 +1104,8 @@ Current tests:
 - `crates/ripr/tests/cli_smoke.rs::doctor_file_root_is_not_reported_as_missing`
 - `crates/ripr/src/cli/commands/doctor_tests.rs::source_build_profile_keeps_enabled_language_runtime_failure_advisory`
 - `crates/ripr/src/cli/commands/doctor_tests.rs::required_runtime_failure_gets_a_fix_line`
+- `crates/ripr/src/cli/commands/doctor_tests.rs::missing_primary_runtime_is_advisory_and_still_recommends_check`
+- `crates/ripr/src/cli/commands/doctor_tests.rs::configured_primary_runtime_failure_stays_advisory`
 - `crates/ripr/src/cli/commands/doctor_tests.rs::cargo_toml_failure_suppresses_check`
 - `crates/ripr/src/cli/commands/doctor_tests.rs::compact_discloses_ignored_perl_executable`
 - `crates/ripr/src/cli/commands/doctor_tests.rs::perl_path_exporter_refused_only_inside_root_without_opt_in`

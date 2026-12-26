@@ -106,6 +106,12 @@ pub(crate) fn humanize_evidence(evidence: &str) -> String {
     // #11025: the stage the static chain stopped at, in plain words. The
     // machine list keeps the stable `incomplete evidence stage: <stage>` code;
     // a stage this table does not know passes through unchanged.
+    // #12257: an unknown activation stage is a lack of static evidence, not a
+    // finding that no suitable test input exists, so it is not rendered as a
+    // missing input.
+    if evidence == UNCONFIRMED_ACTIVATION_EVIDENCE {
+        return "static confirmation that a test input reaches the changed code".to_string();
+    }
     if let Some(stage) = evidence.strip_prefix("incomplete evidence stage: ") {
         let phrase = match stage {
             "activation" => Some("a test input that reaches the changed code"),
@@ -141,6 +147,39 @@ pub(crate) fn humanize_evidence(evidence: &str) -> String {
     } else {
         evidence.to_string()
     }
+}
+
+/// The first entry of a route's missing evidence that [`humanize_evidence`]
+/// puts in plain words and that reads as a thing the route "still needs"
+/// (#19156). Internal codes it passes through unchanged (the safe test
+/// target, a blocked proposal) name where a test could go, not what it must
+/// check, and the opaque stage and the collection-contents check are whole
+/// sentences of their own, so none of those is returned. An unconfirmed
+/// activation stage says what ripr could not confirm, not what a test must do
+/// (#12257). `None` means the readiness names no check a reader could act on.
+///
+/// A missing activation stage comes first wherever it sits: a test that calls
+/// the owner without reaching the change (every call misses a guard) needs a
+/// reaching input before any assertion about those calls can tell the change
+/// apart, and the grip-class ceiling appends the stage after the
+/// discriminator.
+pub(crate) fn first_plain_missing_check(missing_evidence: &[String]) -> Option<String> {
+    if let Some(activation) = missing_evidence
+        .iter()
+        .find(|evidence| evidence.as_str() == "incomplete evidence stage: activation")
+    {
+        return Some(humanize_evidence(activation));
+    }
+    missing_evidence.iter().find_map(|evidence| {
+        if evidence == COLLECTION_CONTENTS_CHECK_EVIDENCE
+            || evidence == "incomplete evidence stage: opaque"
+            || evidence == UNCONFIRMED_ACTIVATION_EVIDENCE
+        {
+            return None;
+        }
+        let plain = humanize_evidence(evidence);
+        (plain != *evidence).then_some(plain)
+    })
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
@@ -268,6 +307,23 @@ pub(crate) enum RepairPacketIneligibility {
     NamedStaticLimitation,
 }
 
+impl RepairPacketIneligibility {
+    /// The stable machine token for this gate, for structured output that
+    /// states why a seam has no automatic repair start (#11977). Human
+    /// surfaces word the same gate in sentences of their own.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::ClassNotHeadlineEligible => "class_not_headline_eligible",
+            Self::CrossLanguageOracleVisibilityUnresolved => {
+                "cross_language_oracle_visibility_unresolved"
+            }
+            Self::CrossLanguageTestTargetUnresolved => "cross_language_test_target_unresolved",
+            Self::RouteNotReady => "route_not_ready",
+            Self::NamedStaticLimitation => "named_static_limitation",
+        }
+    }
+}
+
 /// Producer-owned repair-packet eligibility: the single authority for the
 /// safe-for-repair-packet flip. Computed once from analyzer facts so no
 /// output surface hand-conjoins readiness, class, and cross-language
@@ -322,6 +378,16 @@ pub(crate) fn is_safe_for_repair_packet(entry: &ClassifiedSeam) -> bool {
     repair_packet_eligibility(entry).eligible()
 }
 
+/// RIPR-SPEC-0370: a loop-header integer-range iterable probed as
+/// `return_value`. It names a `ripr check` gap but has no automatic repair
+/// route; repair scope must stay on #11111's "no code to start on" lead.
+pub(crate) fn loop_header_range_bound_probe(entry: &ClassifiedSeam) -> bool {
+    entry.seam.kind() == SeamKind::ReturnValue
+        && crate::analysis::syntax::loop_accumulator::is_loop_header_range_probe_expression(
+            entry.seam.expression(),
+        )
+}
+
 /// Whether the seam appears in the agent packet queue at all. This is the
 /// queue-inclusion decision, not the repair flip: queued seams that are not
 /// repair-packet eligible render as `inspect_static_limitation` packets.
@@ -348,6 +414,7 @@ pub(crate) fn repair_route_readiness(entry: &ClassifiedSeam) -> RepairRouteReadi
         SeamKind::SideEffect | SeamKind::CallPresence => effect_route_readiness(seam, evidence),
     };
     apply_grip_class_ceiling(entry.class, &mut readiness);
+    apply_unknown_activation_stage(entry.class, evidence, &mut readiness);
     readiness.seam_id = seam.id().as_str().to_string();
     readiness.canonical_gap_id = canonical_gap_identity(entry).map(|identity| identity.id);
     readiness.authority_boundary = REPAIR_ROUTE_AUTHORITY_BOUNDARY;
@@ -389,6 +456,47 @@ fn apply_grip_class_ceiling(class: SeamGripClass, readiness: &mut RepairRouteRea
         SeamGripClass::WeaklyGripped
         | SeamGripClass::Ungripped
         | SeamGripClass::ReachableUnrevealed => {}
+    }
+}
+
+/// Distinct from `incomplete evidence stage: activation`: that item says the
+/// chain stopped because no test reaches the code, while an unknown activation
+/// stage only says static analysis could not confirm a reaching input (an
+/// unresolved operand or hidden input leaves it unknown even when a test does
+/// call the changed code). The wording must keep that uncertainty.
+pub(crate) const UNCONFIRMED_ACTIVATION_EVIDENCE: &str = "unconfirmed evidence stage: activation";
+
+/// #12257: a seam can be `reachable_unrevealed` while the activation stage
+/// still reads unknown. The class-based ceiling no longer carries an
+/// activation item for that class, but the missing list must still name the
+/// activation need whenever the stage is unknown.
+fn apply_unknown_activation_stage(
+    class: SeamGripClass,
+    evidence: &TestGripEvidence,
+    readiness: &mut RepairRouteReadiness,
+) {
+    // Only `reachable_unrevealed` lost its activation item to the ceiling. A
+    // `weakly_gripped` seam with an unknown activation stage keeps the
+    // #10622 stub-route wording, so it must not pick this item up.
+    if class != SeamGripClass::ReachableUnrevealed || evidence.activate.state != StageState::Unknown
+    {
+        return;
+    }
+    // A route the readiness calls ready names nothing missing: its repair card
+    // would otherwise list a gap beside `repair_ready=true`.
+    if readiness.is_repair_ready() {
+        return;
+    }
+    for list in [
+        &mut readiness.required_evidence,
+        &mut readiness.missing_evidence,
+    ] {
+        if !list
+            .iter()
+            .any(|item| item == UNCONFIRMED_ACTIVATION_EVIDENCE)
+        {
+            list.push(UNCONFIRMED_ACTIVATION_EVIDENCE.to_string());
+        }
     }
 }
 
@@ -854,6 +962,7 @@ fn direct_owner_related_test_with_target(evidence: &TestGripEvidence) -> Option<
         .find(|test| {
             test.relation_reason == crate::domain::RelationReason::DirectOwnerCall
                 && test.test_target.is_some()
+                && super::test_grip_evidence::related_test_is_example_to_follow(test)
         })
         .map(Arc::as_ref)
 }
@@ -900,6 +1009,7 @@ fn existing_test_target(
             (!require_direct_owner
                 || test.relation_reason == crate::domain::RelationReason::DirectOwnerCall)
                 && test.test_target.is_some()
+                && super::test_grip_evidence::related_test_is_example_to_follow(test)
         })
         .and_then(|test| test.test_target.clone())
 }
@@ -916,6 +1026,7 @@ fn current_oracle(
             (!require_direct_owner
                 || test.relation_reason == crate::domain::RelationReason::DirectOwnerCall)
                 && (!require_test_target || test.test_target.is_some())
+                && super::test_grip_evidence::related_test_is_example_to_follow(test)
         })
         .map(|test| test.oracle_kind.clone())
 }

@@ -33,8 +33,8 @@ use super::syntax::{
     owner_gated_by_parent_mod_declarations, parse_clean_source_file,
 };
 use super::test_grip_evidence::TestKind;
-use ra_ap_syntax::AstNode;
 use ra_ap_syntax::ast::{self, HasName, HasVisibility};
+use ra_ap_syntax::{AstNode, SyntaxKind};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
@@ -130,10 +130,14 @@ pub(crate) struct RustTestStub {
     pub(crate) input_setup: Option<String>,
 }
 
+/// Next step after a proposed return-value assertion cannot distinguish the operators.
+pub(crate) const SAME_BOUNDARY_OUTPUT_GUIDANCE: &str = "Inspect the intended behavior. Add a test if you find an input or observable side effect that distinguishes the change.";
+
 /// Typed reason no stub was produced. Every refusal names what blocked it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum TestStubRefusal {
     NotAGap,
+    SameBoundaryOutput,
     CrossLanguage,
     NotRustSource,
     ObserverRequired,
@@ -147,6 +151,7 @@ pub(crate) enum TestStubRefusal {
     OwnerGeneric,
     OwnerGenericImpl,
     ParameterUnsupported,
+    FormatterParameter,
     NoReturnValue,
     OpaqueReturn,
     OutOfLineTestModule,
@@ -159,6 +164,7 @@ impl TestStubRefusal {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::NotAGap => "not_a_gap",
+            Self::SameBoundaryOutput => "same_boundary_output",
             Self::CrossLanguage => "cross_language_target",
             Self::NotRustSource => "not_rust_source",
             Self::ObserverRequired => "observer_required",
@@ -172,6 +178,7 @@ impl TestStubRefusal {
             Self::OwnerGeneric => "owner_generic",
             Self::OwnerGenericImpl => "owner_generic_impl",
             Self::ParameterUnsupported => "parameter_unsupported",
+            Self::FormatterParameter => "formatter_parameter",
             Self::NoReturnValue => "no_return_value",
             Self::OpaqueReturn => "opaque_return",
             Self::OutOfLineTestModule => "out_of_line_test_module",
@@ -184,6 +191,9 @@ impl TestStubRefusal {
     pub(crate) fn reason(self) -> &'static str {
         match self {
             Self::NotAGap => "the seam is not a reported gap",
+            Self::SameBoundaryOutput => {
+                "the proposed boundary input returns the same value with both comparison operators, so asserting on that return value cannot distinguish them"
+            }
             Self::CrossLanguage => "the test target is in another language",
             Self::NotRustSource => "the owner is not a Rust source file",
             Self::ObserverRequired => {
@@ -210,6 +220,9 @@ impl TestStubRefusal {
             }
             Self::ParameterUnsupported => {
                 "a parameter or the return type uses `impl Trait`, an unnamed pattern, a module-relative path the test cannot reach, or an associated type the stub cannot name through this impl"
+            }
+            Self::FormatterParameter => {
+                "a parameter is a `&mut fmt::Formatter`, which a test cannot build, and the text the owner writes leaves only through it; call the owner from a small type's `Display::fmt` in the test and assert on the formatted string"
             }
             Self::NoReturnValue => "the owner returns no value to assert on",
             Self::OpaqueReturn => "the owner returns `impl Trait`, which cannot be compared",
@@ -602,6 +615,18 @@ fn scope_contains_test_fn(scope: &StubScope<'_>, rendered: &str, name: &str) -> 
     let Some(parse) = parse_clean_source_file(scope.parse_unit) else {
         return false;
     };
+    let expected = normalize_test_fn_text(rendered);
+    // A previous ripr wrote an earlier prompt for this same test. Match
+    // those complete renderings too so --write preserves an existing stub.
+    let previous: Vec<String> = if expected.contains(PREDICATE_CHANGE_HINT) {
+        PREVIOUS_PREDICATE_CHANGE_HINTS
+            .iter()
+            // Every prompt in the stub: one per mutable output.
+            .map(|hint| expected.replace(PREDICATE_CHANGE_HINT, hint))
+            .collect()
+    } else {
+        Vec::new()
+    };
     parse
         .tree()
         .syntax()
@@ -616,10 +641,11 @@ fn scope_contains_test_fn(scope: &StubScope<'_>, rendered: &str, name: &str) -> 
             let end = usize::from(range.end());
             // The whole fn item — attributes, signature, and body — sits inside
             // the uniqueness scope.
-            start >= scope.range.start
-                && end <= scope.range.end
-                && normalize_test_fn_text(&function.syntax().text().to_string())
-                    == normalize_test_fn_text(rendered)
+            if start < scope.range.start || end > scope.range.end {
+                return false;
+            }
+            let actual = normalize_test_fn_text(&function.syntax().text().to_string());
+            actual == expected || previous.contains(&actual)
         })
 }
 
@@ -945,6 +971,13 @@ fn stub_body(
     let mut written_inputs: Vec<(String, String)> = Vec::new();
     let mut receiver_setup = None;
     let mut boundary = boundary_inputs(seam, signature);
+    // #20286: a boundary input is the parameter's value only where the
+    // compared name still holds it. A `let amount = amount * 2;`, a `mut`
+    // parameter or an assignment before the comparison moves the boundary
+    // away from the value written here, and a constant the owner declares
+    // in its own body is a name no test can spell.
+    boundary
+        .retain(|(binding, value)| boundary_names_hold(source, seam.byte_offset(), binding, value));
     if matches!(path_scope, PathScope::Integration(_)) {
         // A `tests/` file sees crate-root `pub const` items through
         // `use crate_name::*;`. Private, `pub(crate)`, nested-module, and
@@ -1135,7 +1168,7 @@ fn stub_body(
         }
         let label = format!(
             "ripr: write the exact text `{rendered}` should produce{}",
-            before_predicate_change(seam, discriminator_hint(seam, &[subject.to_string()]))
+            after_predicate_change(seam, discriminator_hint(seam, &[subject.to_string()]))
         );
         lines.push(format!(
             "let expected: &str = todo!(\"{}\");",
@@ -1165,7 +1198,17 @@ fn stub_body(
         ));
     }
     let mut arguments = Vec::new();
+    // A free function or inherent method that takes a `&mut Formatter`
+    // has no value a test can write for it: `Formatter` has no public
+    // constructor, so `let mut f: Formatter = todo!()` could never be
+    // filled in (#18827). A trait's own `fmt` method is left to the
+    // format-trait rule above and its direct-call fallback.
+    let trait_fmt_method =
+        signature.name == "fmt" && matches!(signature.container, OwnerContainer::TraitImpl { .. });
     for (param, binding) in signature.params.iter().zip(bindings) {
+        if !trait_fmt_method && is_formatter_parameter(&param.ty) {
+            return Err(TestStubRefusal::FormatterParameter);
+        }
         let declared = impl_stand_in(&param.ty).unwrap_or_else(|| param.ty.clone());
         let ty = rebase_paths(
             &concrete_type(&declared, owner_self, owner_trait),
@@ -1321,6 +1364,13 @@ fn stub_body(
                     )
                 })
                 .flatten();
+            if seam.kind() == SeamKind::PredicateBoundary
+                && value_hint
+                    .as_ref()
+                    .is_some_and(expected_value::ExpectedHint::same_boundary_output)
+            {
+                return Err(TestStubRefusal::SameBoundaryOutput);
+            }
             let hint = if !derived_inputs.is_empty() {
                 format!(" for {}", inputs_text(&written_inputs))
             } else if value_hint.is_some()
@@ -1335,7 +1385,7 @@ fn stub_body(
             } else {
                 discriminator_hint(seam, &input_names)
             };
-            let hint = before_predicate_change(seam, hint);
+            let hint = after_predicate_change(seam, hint);
             let label = match traits {
                 ValueTraits::Unknown => format!(
                     "ripr: assert that `actual` is the value `{}` should return{hint}",
@@ -1405,7 +1455,7 @@ fn stub_body(
         } else {
             format!(" for {}", inputs_text(&written_inputs))
         };
-        let hint = before_predicate_change(seam, hint);
+        let hint = after_predicate_change(seam, hint);
         for (binding, ty) in targets {
             let label = if pushed.as_ref().is_some_and(|(name, _)| name == &binding) {
                 format!(
@@ -1418,7 +1468,12 @@ fn stub_body(
                     signature.name
                 )
             };
-            match value_traits(&ty, source) {
+            // An unsized `&mut [T]` or `&mut str` target is bound as an owned
+            // `Vec<T>` or `String` above; a bare `let expected: [T]` does not
+            // compile, so the expected value takes the same owned type. The
+            // element type decides whether it can be compared.
+            let (ty, compared) = owned_expected_type(&ty);
+            match value_traits(&compared, source) {
                 ValueTraits::PartialEqAndDebug => {
                     lines.push(format!(
                         "let expected_{binding}: {ty} = todo!(\"{}\");",
@@ -1576,6 +1631,119 @@ fn boundary_inputs(seam: &RepoSeam, signature: &OwnerSignature) -> Vec<(String, 
             .unwrap_or_default(),
         _ => Vec::new(),
     }
+}
+
+/// Whether `binding` is still the owner's parameter where the comparison at
+/// `offset` reads it (no `mut`, rebinding, assignment or local item of the
+/// name before it), and `value`, when it names something rather than being
+/// a literal, is not an item or binding of the owner's own body. Fails
+/// closed when the source does not parse or no `fn` holds the offset.
+fn boundary_names_hold(source: &str, offset: usize, binding: &str, value: &str) -> bool {
+    let Some(parse) = parse_clean_source_file(source) else {
+        return false;
+    };
+    let Ok(at) = ra_ap_syntax::TextSize::try_from(offset) else {
+        return false;
+    };
+    let Some(owner) = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .filter_map(ast::Fn::cast)
+        .filter(|function| function.syntax().text_range().contains(at))
+        .max_by_key(|function| function.syntax().text_range().start())
+    else {
+        return false;
+    };
+    let value = value.trim_start_matches('-');
+    let literal = value.starts_with(|c: char| c.is_ascii_digit());
+    let file = parse.tree();
+    // A standard macro (`debug_assert!(rate > 0)`) that this file does not
+    // redefine or import, with no assignment, `let` or `mut` among its
+    // tokens, cannot rebind or assign the name, so it does not count.
+    let harmless_macro = |node: &ra_ap_syntax::SyntaxNode| {
+        let Some(call) = ast::MacroCall::cast(node.clone()) else {
+            return false;
+        };
+        let Some(called) = call
+            .path()
+            .filter(|path| path.qualifier().is_none())
+            .and_then(|path| {
+                path.segment()
+                    .and_then(|segment| segment.name_ref())
+                    .map(|name| match_inputs::unraw(name.text()).to_string())
+            })
+        else {
+            return false;
+        };
+        if !reused_inputs::STANDARD_MACROS.contains(&called.as_str()) {
+            return false;
+        }
+        let replaced = file.syntax().descendants().any(|item| {
+            let named = |name: Option<String>| {
+                name.is_some_and(|name| match_inputs::unraw(&name) == called)
+            };
+            if matches!(item.kind(), SyntaxKind::MACRO_RULES | SyntaxKind::MACRO_DEF) {
+                return named(
+                    item.children()
+                        .find_map(ast::Name::cast)
+                        .map(|n| n.text().to_string()),
+                );
+            }
+            if let Some(rename) = ast::Rename::cast(item.clone()) {
+                return named(rename.name().map(|n| n.text().to_string()));
+            }
+            ast::UseTree::cast(item).is_some_and(|tree| {
+                named(
+                    tree.path()
+                        .and_then(|path| path.segment())
+                        .and_then(|segment| segment.name_ref())
+                        .map(|n| n.text().to_string()),
+                )
+            })
+        });
+        let writes = call.token_tree().is_some_and(|tree| {
+            tree.syntax()
+                .descendants_with_tokens()
+                .filter_map(|element| element.into_token())
+                .any(|token| {
+                    matches!(
+                        token.kind(),
+                        SyntaxKind::EQ
+                            | SyntaxKind::PLUSEQ
+                            | SyntaxKind::MINUSEQ
+                            | SyntaxKind::STAREQ
+                            | SyntaxKind::SLASHEQ
+                            | SyntaxKind::PERCENTEQ
+                            | SyntaxKind::AMPEQ
+                            | SyntaxKind::PIPEEQ
+                            | SyntaxKind::CARETEQ
+                            | SyntaxKind::SHLEQ
+                            | SyntaxKind::SHREQ
+                            | SyntaxKind::LET_KW
+                            | SyntaxKind::MUT_KW
+                    )
+                })
+        });
+        !replaced && !writes
+    };
+    let stable = |name: &str| {
+        // A `mut` parameter or a body-level item of the name (offset 0
+        // skips the shared helper's own scan), then a rebinding, assignment
+        // or macro naming it that ends before the comparison. An assignment
+        // that holds the comparison (`hit[usize::from(rate >= 10_000)] =
+        // ..`) reads the parameter first, so it does not count.
+        !match_inputs::unstable_before_offset(&owner, name, ra_ap_syntax::TextSize::from(0))
+            && !owner.body().is_some_and(|body| {
+                body.syntax()
+                    .descendants()
+                    .filter(|node| node.text_range().end() <= at)
+                    .any(|node| {
+                        match_inputs::binds_or_assigns(&node, name) && !harmless_macro(&node)
+                    })
+            })
+    };
+    stable(binding) && (literal || stable(value))
 }
 
 /// True when `name` is a crate-root `pub const` in `source`. Nested-module,
@@ -1974,6 +2142,26 @@ fn owned_mut_binding(inner: &str, binding: &str) -> (String, String) {
     (inner.to_string(), format!("&mut {binding}"))
 }
 
+/// The type of the expected value for a `&mut <inner>` target, and the type
+/// whose traits decide whether it can be asserted with `assert_eq!`. A slice
+/// or `str` target is held in the owned stand-in [`owned_mut_binding`] binds
+/// (`Vec<T>`, `String`), which compares as its element type or `str` does;
+/// any other target keeps its own type.
+fn owned_expected_type(inner: &str) -> (String, String) {
+    if let Some(element) = inner
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        .filter(|element| !is_array_length_suffix(element))
+    {
+        let element = element.trim();
+        return (format!("std::vec::Vec<{element}>"), element.to_string());
+    }
+    if inner == "str" {
+        return ("std::string::String".to_string(), inner.to_string());
+    }
+    (inner.to_string(), inner.to_string())
+}
+
 /// True when the text between the outer brackets of `[..]` is `T; N`, a
 /// sized array, rather than a slice element that merely contains an array
 /// (`[u8; 4]` inside `[[u8; 4]]`): a `;` at bracket depth zero.
@@ -2035,10 +2223,24 @@ fn variant_pattern(variant: &str, self_type: Option<&str>, scope: PathScope<'_>)
     Some(format!("{path} {{ .. }}"))
 }
 
+/// True when `text` names `binding` as a whole identifier that is not a
+/// field or method after `.` (#20654). A substring test let `n` and `d`
+/// match the word `bound`, and a parameter `limit` match `cfg.limit`, so
+/// inputs that cannot affect the boundary were told to meet it. This reads
+/// text, not syntax: a name inside a string literal, a path segment
+/// (`Kind::n`) or a shadowing local still counts.
+fn names_input(text: &str, binding: &str) -> bool {
+    word_offsets(text, binding).into_iter().any(|at| {
+        let head = &text[..at];
+        // `a.n` is a field, `0..n` is a range end.
+        !head.ends_with('.') || head.ends_with("..")
+    })
+}
+
 fn input_hint(seam: &RepoSeam, binding: &str) -> String {
     match seam.required_discriminator() {
         RequiredDiscriminator::BoundaryValue { description }
-            if description.contains(binding) && !description.trim().is_empty() =>
+            if names_input(description, binding) =>
         {
             match relational_boundary(seam).or_else(|| logical_split(seam)) {
                 Some(boundary) => format!(" so that {boundary}"),
@@ -2251,12 +2453,28 @@ fn chosen_inputs_text(inputs: &[String]) -> String {
     }
 }
 
+/// What earlier versions ended a predicate-boundary prompt with. A stub
+/// written with one of them is the same test, so `--write` keeps it instead
+/// of adding a `_2` beside it.
+const PREVIOUS_PREDICATE_CHANGE_HINTS: [&str; 2] = [
+    " before the predicate change",
+    " after the predicate change (what the changed code returns now)",
+];
+
+/// The value contract a predicate-boundary prompt ends with.
+const PREDICATE_CHANGE_HINT: &str = " after the predicate change (what the change is meant to return; report a mismatch instead of asserting it)";
+
 /// A predicate change alters which branch the written inputs reach, so the
-/// value the developer writes is the one the code returned before the change.
-/// The label says so instead of letting it read as the changed code's result.
-fn before_predicate_change(seam: &RepoSeam, hint: String) -> String {
+/// label names which side to pin: what the change is meant to return, the
+/// same rule as the repair card and the `ripr init --agents` block (#17726).
+/// Either side discriminates the change at the boundary input, and only the
+/// current value passes against the working tree the loop verifies. The
+/// change itself may be the bug (#20247), so the label never asks for
+/// whatever the code returns: where the code returns something else, the
+/// label says to report it instead of asserting it.
+fn after_predicate_change(seam: &RepoSeam, hint: String) -> String {
     if seam.kind() == SeamKind::PredicateBoundary {
-        format!("{hint} before the predicate change")
+        format!("{hint}{PREDICATE_CHANGE_HINT}")
     } else {
         hint
     }
@@ -2291,6 +2509,30 @@ fn discriminator_hint(seam: &RepoSeam, inputs: &[String]) -> String {
         }
         _ => format!(" for these inputs (`{}`)", one_line(seam.expression())),
     }
+}
+
+/// A `&mut Formatter` parameter, by any of the spellings the owner file can
+/// use for `std::fmt::Formatter`. A reference lifetime and the formatter's
+/// own lifetime argument are ignored, and so is a leading `::`. The match is
+/// by spelling: a file's own type named `Formatter` is refused too, which
+/// withholds a stub and never offers a wrong one.
+fn is_formatter_parameter(ty: &str) -> bool {
+    // The type is read as written: `&mut` may be followed by a newline and a
+    // path may space its `::` (`std :: fmt :: Formatter`), so collapse
+    // whitespace before the reference and drop it inside the path.
+    let ty = ty.split_whitespace().collect::<Vec<_>>().join(" ");
+    strip_mut_reference(&ty).is_some_and(|inner| {
+        let inner: String = inner.split_whitespace().collect();
+        let path = strip_generic_arguments(&inner);
+        matches!(
+            path.strip_prefix("::").unwrap_or(path),
+            "Formatter"
+                | "fmt::Formatter"
+                | "std::fmt::Formatter"
+                | "core::fmt::Formatter"
+                | "alloc::fmt::Formatter"
+        )
+    })
 }
 
 /// The format spec (`""` for `Display`, `":?"` for `Debug`, ...) when the
@@ -2604,14 +2846,17 @@ fn full_use_path(tree: &ast::UseTree) -> String {
     full.trim_start_matches("::").to_string()
 }
 
-fn name_suffix(kind: SeamKind) -> &'static str {
+/// The ending of a generated test name for a probe kind. The one table:
+/// `ripr agent stub` and the repair packet's `recommended_test.name` both
+/// read it, so the two cannot name the same gap differently (#19136).
+pub(crate) fn name_suffix(kind: SeamKind) -> &'static str {
     match kind {
-        SeamKind::PredicateBoundary => "boundary_discriminator",
+        SeamKind::PredicateBoundary => "boundary_test",
         SeamKind::ErrorVariant => "exact_error_variant",
-        SeamKind::ReturnValue => "return_value_discriminator",
-        SeamKind::FieldConstruction => "field_discriminator",
+        SeamKind::ReturnValue => "return_value_test",
+        SeamKind::FieldConstruction => "field_test",
         SeamKind::SideEffect => "side_effect_observer",
-        SeamKind::MatchArm => "match_arm_discriminator",
+        SeamKind::MatchArm => "match_arm_test",
         SeamKind::CallPresence => "call_presence_observer",
     }
 }
@@ -2699,9 +2944,10 @@ fn escape(text: &str) -> String {
 }
 
 mod expected_value;
+pub(in crate::analysis) use expected_value::condition_value;
 mod format_alignment;
 mod length_inputs;
-mod match_inputs;
+pub(in crate::analysis) mod match_inputs;
 mod receiver;
 mod reused_inputs;
 

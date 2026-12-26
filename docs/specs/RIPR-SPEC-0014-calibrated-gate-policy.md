@@ -193,8 +193,8 @@ the generated workflow explicitly maps that label to a gate mode.
 
 A policy-eligible candidate must satisfy all of these conditions:
 
-1. The candidate comes from current PR guidance, repo exposure, or an equivalent
-   changed-seam static evidence surface.
+1. Current PR guidance or a gap ledger supplies the candidate. Repo exposure
+   provides advisory context only. A baseline supplies comparison data.
 2. The candidate is visible under configured severity and suppression policy.
 3. The candidate is tied to a changed seam, changed owner function, or accepted
    PR-guidance changed-line fallback.
@@ -241,6 +241,32 @@ Stable identity comparison order:
 Canonical gap identity is semantic evidence identity, not a new policy mode.
 When present it lets reviewed baseline debt survive line movement and ordinary
 refactors without making generated workflows blocking by default.
+
+Rules 2-4 name where a gap is, not what it is. A seam id is minted from the
+file, owner, kind and byte offset, so an edit to the condition at that offset
+keeps the seam id while the missing value changes. When the baseline entry and
+the candidate both carry a canonical gap id and the ids differ, no other rule
+may join them: the candidate is new, and its reason names both ids (issue
+#20364). The rules still join when either side carries no canonical gap id.
+
+One baseline entry covers one gap. Two conditions in one owner can miss the
+same value and share a canonical gap id. When more current gaps carry an id than
+the baseline has entries for it (issue #20365):
+
+- an entry covers the gap with the same seam id first;
+- a remaining entry covers a gap on unchanged code before a gap on a changed
+  line, and a suppressed gap last;
+- when more gaps of one of those kinds remain than entries, none of them is
+  covered, because the baseline cannot say which one was reviewed. Each is new,
+  and its reason states how many gaps share the id and how many entries exist.
+  Those entries do not pass on to a gap of a later kind.
+
+`ripr check` names a Rust gap with a readable `gap:rust:...` id, and
+`ripr baseline create --from-check` records that id. The evaluator derives the
+same id from a guidance card's seam file, owner, kind and expression, records it
+as `check_gap_id`, and treats it as a second spelling of the canonical gap id
+for these rules (issue #20363). `ripr baseline diff` and `ripr baseline update`
+apply the same divergence, one-entry-one-gap and `check_gap_id` rules.
 
 Rule 5 is the legacy fallback selector. It is the least stable identity: a
 stale entry left behind by a source edit, or a genuinely different gap that
@@ -630,15 +656,20 @@ Initial implementation should add tests for:
   A document with both `document_complete: false` and `analysis_complete:
   false` keeps the already-incomplete typed outcome kind in refusals.
 
+These two controls exercise the candidate source boundary.
+
+- `crates/ripr/src/cli/commands/gate_tests.rs::gate_evaluate_refuses_repo_exposure_only_up_front`
+- `crates/ripr/src/cli/commands/gate_tests.rs::gate_evaluate_pr_guidance_with_repo_exposure_still_evaluates`
+
 ## Implementation Mapping
 
-The implementation should map this spec to:
+- `crates/ripr/src/cli/commands/gate.rs` validates the request before writing
+  reports and maps the decision to the command exit status.
+- `crates/ripr/src/output/gate.rs` builds the report and renders the gate
+  decision as JSON and Markdown.
 
-- a CLI adapter for `ripr gate evaluate`;
-- an app/use-case module that reads existing repo exposure, PR guidance, SARIF
-  policy, suppressions, labels, receipts, recommendation calibration, and
-  optional mutation calibration reports;
-- an output module for gate decision JSON and Markdown;
+Additional evidence comes from these surfaces.
+
 - fixture expectations under the boundary-gap corpus;
 - generated workflow opt-in wiring only after the pure evaluator is
   fixture-backed.

@@ -425,7 +425,7 @@ Route-quality proof:
 
 Current implementation surfaces:
 
-- `crates/ripr/src/analysis/language/typescript.rs` emits configured Bun Blob
+- `crates/ripr/src/analysis/language/typescript/mod.rs` emits configured Bun Blob
   and MarkdownObject cross-language preview evidence lines with graph-leg raw
   refs, missing graph legs, and unlock conditions for limitation states.
   Credited configured bridge evidence uses the `binding_edge` raw-ref leg;
@@ -435,7 +435,7 @@ Current implementation surfaces:
   TypeScript preview card, including Bun cross-language limitation category,
   route, graph legs, unlock condition, configured missing-discriminator
   placement when present, and raw refs while keeping `repair_packet_ready=false`.
-- `crates/ripr/src/output/review_comments.rs`, LSP gap artifacts, readiness,
+- `crates/ripr/src/output/review_comments/mod.rs`, LSP gap artifacts, readiness,
   and scorecard code already suppress repair actions when target placement or
   public packet fields are unresolved.
 - `xtask/src/main.rs` projects the SPEC-0062 corpus into

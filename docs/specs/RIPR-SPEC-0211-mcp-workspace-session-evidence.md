@@ -183,7 +183,13 @@ official SDK transport:
   `completed`, `failed`), last completed snapshot identity,
   last-known-good, freshness relative to the last completed refresh
   (`current_at_last_refresh`, or `stale_after_failed_attempt` once a later
-  attempt fails, leaving the retained snapshot unverified for that attempt),
+  attempt fails, leaving the retained snapshot unverified for that attempt;
+  the retained `snapshot`, `last_completed_snapshot` and `scope` then
+  additively carry `stale: true`, `freshness_state:
+  "stale_after_failed_attempt"`, `retained_from: "last_good"` and
+  `failed_request_base` (the base the failed request named, or `"default"`),
+  recorded on the failure so a newer request cannot relabel it; the next
+  successful refresh clears all four, #17007),
   the committed
   snapshot's typed `AnalysisOutcome`, and profile/support facts. No
   evidence detail is returned.
@@ -274,6 +280,20 @@ official SDK transport:
     and a failed committed request never relabels a retained worktree one.
     Callers that pass no `source` on a clean tree see the unchanged v1
     shapes.
+  - `since_previous` (#18063) is added to a successful refresh result that
+    replaces an earlier snapshot in the same session; the first refresh and
+    a failed one omit it. The server keeps only a per-item digest of the
+    replaced snapshot (canonical id, class, related-test count, static
+    limitation), never its evidence. The block names the previous snapshot
+    id, base and source, `comparable` (false when the previous snapshot
+    analyzed another base; a committed-then-worktree pair over one base is
+    comparable, since the worktree capture adds saved edits to the same base
+    diff; the base is compared as requested, so an omitted base and the same
+    branch named explicitly read as not comparable), `identical`, the ids added and removed, each class change and
+    related-test count change, the count of items that kept their class
+    (`unchanged`) and those that still carry a static limitation, each list capped at 20 beside an
+    exact total, and a `note`. It compares static readings only and never
+    states that a test fails or kills the change.
   - A zero-item empty-scope snapshot (`no_scope`,
     `no_changed_lines`, `no_behavioral_candidates`) examined no behavior, so
     its `last_completed_snapshot` summary adds `analysis_status:
@@ -683,6 +703,13 @@ official SDK transport:
   `#[mutants::skip]` is not a canonical item. Snapshot binding filters on the
   shared `CheckOutput::withheld_finding_ids()` owner; no attribute is read
   under `mcp/`, and the adapter stays read-only (ADR 0022).
+- After a failed refresh the retained summaries and scope disclosure carry
+  the additive stale marker (`stale`, `freshness_state`, `retained_from`,
+  `failed_request_base`) described under freshness; a successful refresh
+  clears it (#17007). Every other document served from that retained
+  snapshot (gap list, gap, top limitation, snapshot resource, repair card and
+  prepare repair) carries the same marker at its document root, from the same
+  helper, so no read of the snapshot looks fresher than status (#18296).
 - The gap list and the snapshot resource carry the additive
   `owner_opt_outs: {"withheld": N, "reason": "owner_mutants_skip"}`; the
   refresh `snapshot` summary and the status `last_completed_snapshot` carry
@@ -1069,7 +1096,8 @@ strings and are not URI-decoded. RIPR-SPEC-0283 owns the decoding contract.
 - `crates/ripr/tests/mcp_stdio.rs::malformed_catalog_cursors_preserve_protocol_validation_and_recover`
   — malformed cursor refusal retains SDK metadata/protocol precedence, bounded
   request-ID refusal, unknown-method routing and same-session recovery.
-- `crates/ripr/src/mcp/protocol/tests.rs` + `server_tests.rs` —
+- `crates/ripr/src/mcp/protocol/tests.rs` +
+  `crates/ripr/src/mcp/server_tests.rs` —
   descriptor and dispatch contracts.
 - `crates/ripr/src/mcp/server_tests.rs::unknown_argument_names_keep_bounded_explicit_diagnostics`
   + `crates/ripr/tests/mcp_stdio.rs::unknown_argument_names_stay_typed_bounded_and_recover`

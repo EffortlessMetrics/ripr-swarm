@@ -13,6 +13,7 @@ pub(super) const KNOWN_KEYS: &[&str] = &[
     "activation_unknown",
     "adapter",
     "analysis",
+    "base_ref",
     "bridge_hints",
     "broad_error_strength",
     "bun_ub",
