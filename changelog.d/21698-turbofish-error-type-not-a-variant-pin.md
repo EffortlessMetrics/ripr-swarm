@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- A Rust assertion that only names the error type no longer counts as pinning a changed error variant. `assert_eq!(level("abc"), Ok::<u64, Error>(3))`, `.unwrap(), (3, Error::Empty).0)` and similar read `exposed` for a changed `return Err(..)`; they now read `weakly_exposed`, like the plain `Ok(3)` spelling. Type arguments of std constructors and discarded tuple or array elements are no longer read as compared values (#21698).

@@ -1,0 +1,7 @@
+# A type argument or discarded element names no compared error variant (#21698).
+[[extend]]
+id = "RIPR-SPEC-0106"
+tests = [
+  "crates/ripr/tests/error_type_argument_not_a_variant_21698.rs::a_pin_of_the_changed_variant_keeps_its_credit",
+  "crates/ripr/tests/error_type_argument_not_a_variant_21698.rs::an_assertion_that_only_names_the_error_type_is_not_exposed",
+]
