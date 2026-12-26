@@ -846,7 +846,7 @@ fn preflight_refuses_test_named_production_modules_and_too_many_test_programs() 
 
     write("crates/ripr/src/lib.rs", "mod added_tests;\n")?;
     write("crates/ripr/src/added_tests.rs", "pub struct Added;\n")?;
-    for index in 0..151 {
+    for index in 0..251 {
         write(&format!("crates/ripr/tests/case_{index}.rs"), "")?;
     }
     fixture.git(&["add", "crates/ripr"])?;
@@ -858,7 +858,7 @@ fn preflight_refuses_test_named_production_modules_and_too_many_test_programs() 
         "{message}"
     );
     assert!(
-        message.contains("151 files in crates/ripr/tests/"),
+        message.contains("251 files in crates/ripr/tests/"),
         "{message}"
     );
     Ok(())
