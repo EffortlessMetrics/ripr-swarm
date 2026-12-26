@@ -168,6 +168,25 @@ pub(crate) fn bounded_report(report: &Value) -> bool {
         || cap_may_hide_changed_lines(scope)
 }
 
+/// How many findings the item limit left out of the report altogether, when
+/// one of them may sit on a changed line (#20325). `None` when there is none
+/// or the count is unreadable. The flag says the count is a minimum: the
+/// analysis also stopped before evaluating every seam.
+pub(super) fn cap_omitted_findings(report: &Value) -> Option<(u64, bool)> {
+    let scope = &report["analysis_scope"];
+    let count = scope["cap_omitted_seams"]
+        .as_u64()
+        .filter(|count| *count > 0 && cap_may_hide_changed_lines(scope))?;
+    let minimum = ["budget_stopped_seams", "unevaluated_seams"]
+        .iter()
+        .any(|key| {
+            scope
+                .get(*key)
+                .is_some_and(|value| value.as_u64() != Some(0))
+        });
+    Some((count, minimum))
+}
+
 /// A cap that dropped seams hides something from a pull-request reader only
 /// when a dropped seam can sit on a changed line (#17806). The producer says
 /// so explicitly; a document without that statement keeps the conservative
