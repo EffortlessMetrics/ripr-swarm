@@ -61,11 +61,17 @@ use crate::analysis::language::python::guard_credit::condition_literals_supporte
 use crate::analysis::language::python::module_constants::{
     visit_exprs_in_statements, visit_statement_exprs, visit_statements, walk_expr,
 };
+use crate::analysis::language::python::module_parse::parse_module_shared;
 use crate::analysis::language::python::related_tests::import_source_module_matches_owner;
 use crate::analysis::language::python::sink_alignment::parse_test_function_scope;
 use crate::analysis::language::python::source_facts::{extract_source_facts, parse_module_result};
 use rustpython_parser::ast::{CmpOp, Expr, Ranged, Stmt};
+use std::cell::RefCell;
 use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+#[cfg(test)]
+mod module_read_tests;
 
 /// Whether the changed line is one whole statement whose comparison nothing
 /// else on it can skip: no `and`/`or`, comprehension or lambda, and at most
@@ -100,7 +106,7 @@ fn without_elif(line: &str) -> &str {
 
 /// The one statement `line` holds. A header gets a body to parse.
 fn whole_statement(line: &str) -> Option<Stmt> {
-    let path = std::path::Path::new("line.py");
+    let path = Path::new("line.py");
     let Ok(rustpython_parser::ast::Mod::Module(module)) = parse_module_result(path, line)
         .or_else(|_| parse_module_result(path, &format!("{line}\n    pass\n")))
     else {
@@ -258,7 +264,7 @@ fn gates_of_line(owner: &PythonOwner, source: &str, line_text: &str) -> Option<V
             .get(..usize::from(offset))
             .map(|before| before.matches('\n').count())
     };
-    let module = parse_module_result(&owner.file, source).ok()?;
+    let module = parse_module_shared(&owner.file, source).ok()?;
     let mut body = class_definition(&module, &owner.class_path)?
         .body
         .iter()
@@ -330,6 +336,51 @@ fn gates_of_line(owner: &PythonOwner, source: &str, line_text: &str) -> Option<V
     }
 }
 
+/// The constructors of the owner module read last.
+struct ModuleConstructors {
+    file: PathBuf,
+    source: String,
+    constructors: Vec<PythonOwner>,
+}
+
+// The changed lines of one file are read one after another, and reading a
+// module's owners costs its whole size. Keep the constructors of the last one.
+thread_local! {
+    static LAST_CONSTRUCTORS: RefCell<Option<ModuleConstructors>> = const { RefCell::new(None) };
+    #[cfg(test)]
+    static CONSTRUCTOR_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The `__init__` of the top-level class `class` in the module `source`.
+fn constructor_of(file: &Path, source: &str, class: &str) -> Option<PythonOwner> {
+    LAST_CONSTRUCTORS.with_borrow_mut(|last| {
+        let entry = match last {
+            Some(entry) if entry.file == file && entry.source == source => entry,
+            _ => last.insert(ModuleConstructors {
+                file: file.to_path_buf(),
+                source: source.to_owned(),
+                constructors: read_constructors(file, source),
+            }),
+        };
+        let name = format!("{class}.__init__");
+        entry
+            .constructors
+            .iter()
+            .find(|constructor| constructor.qualified_name == name)
+            .cloned()
+    })
+}
+
+fn read_constructors(file: &Path, source: &str) -> Vec<PythonOwner> {
+    #[cfg(test)]
+    CONSTRUCTOR_READS.with(|count| count.set(count.get() + 1));
+    extract_source_facts(file, source)
+        .owners
+        .into_iter()
+        .filter(|owner| owner.name == "__init__" && owner.owner_kind == Some(OwnerKind::Method))
+        .collect()
+}
+
 /// Adds a `self.<field>` binding to each of `rows` whose test builds the
 /// owner's receiver in a way this module reads. `fields` are the attribute
 /// names the changed comparison reads through `self`; `old_line_text` is the
@@ -358,14 +409,7 @@ pub(in crate::analysis::language::python) fn bind_receiver_fields(
         return;
     };
     let class = owner.class_path.as_str();
-    let Some(init) = extract_source_facts(&owner.file, owner_source)
-        .owners
-        .into_iter()
-        .find(|candidate| {
-            candidate.qualified_name == format!("{class}.__init__")
-                && candidate.owner_kind == Some(OwnerKind::Method)
-        })
-    else {
+    let Some(init) = constructor_of(&owner.file, owner_source, class) else {
         return;
     };
     let Some((parameters, aliases)) = init_inputs(&init, owner_source, class) else {
@@ -447,10 +491,12 @@ pub(in crate::analysis::language::python) fn bind_receiver_fields(
         if values.len() != field_parameters.len() {
             continue;
         }
-        let last_line = test.line + test.body_text.lines().count();
+        // The line at `end` belongs to whatever follows the test, which may be
+        // the next test, with another receiver.
+        let end = test.line + test.body_text.lines().count();
         for row in rows
             .iter_mut()
-            .filter(|row| row.file == test.file && (test.line..=last_line).contains(&row.line))
+            .filter(|row| row.file == test.file && (test.line..end).contains(&row.line))
         {
             if !gates
                 .iter()
@@ -493,7 +539,7 @@ fn class_leaves_field_alone(
     class: &str,
     field: &str,
 ) -> bool {
-    let Ok(module) = parse_module_result(&owner.file, owner_source) else {
+    let Ok(module) = parse_module_shared(&owner.file, owner_source) else {
         return false;
     };
     let Some(definition) = class_definition(&module, class) else {

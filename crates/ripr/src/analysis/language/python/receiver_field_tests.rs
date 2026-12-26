@@ -166,6 +166,31 @@ fn a_same_named_class_of_another_module_lends_no_field() -> Result<(), String> {
     Ok(())
 }
 
+#[test]
+fn a_build_lends_nothing_to_the_test_on_the_next_line() -> Result<(), String> {
+    // `test_b` runs on another object, whose balance is 200: both versions
+    // return True to it. Only the space between the two tests differs.
+    let first = "def test_a(): assert Account(100).can_withdraw(5) is True\n";
+    let second = "def test_b(acct): assert acct.can_withdraw(100) is True\n";
+    for space in ["", "\n", "\n\n"] {
+        assert_eq!(
+            classify(&account(""), &format!("{IMPORTS}{first}{space}{second}"))?,
+            ExposureClass::WeaklyExposed,
+            "{space:?}"
+        );
+    }
+    // The last line of the test that builds the object is still its own.
+    let on = "def test_a(): assert Account(100).can_withdraw(100) is True\n";
+    for tests in [format!("{on}{second}"), format!("{ON_LOCAL}{second}")] {
+        assert_eq!(
+            classify(&account(""), &format!("{IMPORTS}{tests}"))?,
+            ExposureClass::Exposed,
+            "{tests}"
+        );
+    }
+    Ok(())
+}
+
 /// The class of `self.x > 3` changed to `self.x > 4` in `body`, for one call
 /// of `Gate(4).ok(..)`, and whether the finding shows a value for `self.x`.
 fn gate_reading(body: &str, argument: &str) -> Result<(ExposureClass, bool), String> {

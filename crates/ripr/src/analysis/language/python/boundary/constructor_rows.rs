@@ -38,6 +38,7 @@ use crate::analysis::language::python::call_chain::signature_runs_code;
 use crate::analysis::language::python::module_constants::{
     mentions_identifier, visit_exprs_in_statements, visit_statements, walk_expr,
 };
+use crate::analysis::language::python::module_parse::parse_module_shared;
 use crate::analysis::language::python::related_tests::{
     import_source_module_matches_owner, python_text_hides_code,
 };
@@ -603,7 +604,7 @@ fn method_stores(
     {
         return None;
     }
-    let module = parse_module_result(&owner.file, owner_source).ok()?;
+    let module = parse_module_shared(&owner.file, owner_source).ok()?;
     // A `__new__` may return an object without running `__init__`, and a
     // dataclass's own `__init__` may not pass the fields on to
     // `__post_init__`: the call's arguments are then not the owner's inputs
