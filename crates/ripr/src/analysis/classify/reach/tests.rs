@@ -1643,6 +1643,57 @@ fn a_name_inside_the_owners_own_body_is_not_an_unseen_caller() {
     assert!(verdicts(&format!("impl W {{ {own} }}\n"), false));
 }
 
+/// #21271: a comment that cannot run names no caller of a method either. The
+/// new method's own docs often name the method they mirror
+/// (``/// Analogous to [`slice::nth`].``).
+#[test]
+fn a_doc_link_or_line_comment_is_not_an_unseen_caller_of_a_method() {
+    let own = "pub fn nth(&self) -> u32 { self.0 }";
+    let verdict = |rest: &str| {
+        let source = format!("impl W {{ {own} }}\n{rest}");
+        let mut owner = function("nth");
+        owner.body = own.into();
+        owner.item.has_body = true;
+        let index = RustIndex::from_owned(OwnedRustIndex {
+            files: BTreeMap::from([(
+                PathBuf::from("src/lib.rs"),
+                FileFacts {
+                    path: PathBuf::from("src/lib.rs"),
+                    source: source.as_str().into(),
+                    ..FileFacts::default()
+                },
+            )]),
+            functions: vec![owner.clone()],
+            ..Default::default()
+        });
+        let single = owner_may_be_reached_unseen(&owner, &index);
+        let batch = UnseenReachNames::build(&index).may_reach_unseen(&owner);
+        assert_eq!(single, batch, "{source}");
+        single
+    };
+    for inert in [
+        "",
+        "/// Analogous to [`slice::nth`].\n",
+        "/// Like `W::nth()`, but sorted.\n",
+        "// w.nth() used to be here\n",
+    ] {
+        assert!(!verdict(inert), "{inert}");
+    }
+    for may_run in [
+        // A doctest, and prose that is not told from one.
+        "/// ```\n/// w.nth();\n/// ```\n",
+        "/// See nth for details.\n",
+        // Code that names it, and a comment that trails code.
+        "fn g(w: W) { w.nth(); }\n",
+        "fn g(w: W) { w.map(W::nth); }\n",
+        "m! { w.nth() }\n",
+        "fn g() {} // w.nth()\n",
+        "/* a\n// */ fn g(w: W) { w.nth(); }\n",
+    ] {
+        assert!(verdict(may_run), "{may_run}");
+    }
+}
+
 #[test]
 fn includes_external_docs_many_answers_like_the_single_form() {
     let sources = [
