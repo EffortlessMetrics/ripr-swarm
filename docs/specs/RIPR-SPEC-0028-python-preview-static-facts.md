@@ -3716,7 +3716,7 @@ Tests: `route_identity_tests.rs::a_module_level_client_identifies_the_applicatio
 `route_identity_tests.rs::a_fixture_that_can_patch_the_module_client_withholds_it`,
 `route_identity_tests.rs::a_module_level_client_does_not_widen_the_path_or_verb`,
 `route_identity_tests.rs::a_fixture_body_does_not_borrow_the_test_modules_client`,
-`route_identity_tests.rs::a_foreign_write_onto_the_test_module_withholds_its_client`
+`route_identity_tests.rs::a_foreign_write_onto_the_test_module_withholds_its_client`,
 `route_identity_tests.rs::a_module_client_another_file_imports_stays_unidentified`,
 `route_identity_tests.rs::a_relative_import_of_the_client_class_stays_unidentified`
 and
