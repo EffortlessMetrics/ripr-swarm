@@ -11921,7 +11921,8 @@ fn classify_resolved_owner_once(
                 import_source_matches_owner(import, test_file, owner, alias_map, workspace_root)
             },
         );
-        if let Some(module) = module_source.as_deref() {
+        if let (Some(module), Some(sources)) = (module_source.as_deref(), sources) {
+            let modules = super::mock_payload_guard::Modules::new(root, sources, alias_map);
             mock_facts.read_new_default(
                 line_text,
                 owner_body,
@@ -11931,6 +11932,7 @@ fn classify_resolved_owner_once(
                     file: &owner.file,
                     start_line: owner.start_line,
                     module,
+                    modules: &modules,
                 },
                 related_candidates
                     .iter()

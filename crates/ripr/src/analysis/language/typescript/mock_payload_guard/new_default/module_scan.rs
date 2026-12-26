@@ -1,0 +1,955 @@
+//! What one module does with a method name, for RIPR-SPEC-0247 rule 7.
+//!
+//! The rule credits a recorded literal only when the changed line is the one
+//! place it can come from. That needs every other place that could call the
+//! mock, so this scan records each mention of the method, how each name is
+//! used, and which modules the file loads. A construct it cannot read sets
+//! [`ModuleScan::opaque`], and the rule refuses.
+
+use super::super::super::parse::parse_on_worker;
+use super::super::super::source_type_for;
+use oxc_ast::ast::*;
+use oxc_ast_visit::{Visit, walk};
+use oxc_parser::Parser;
+use oxc_syntax::scope::ScopeFlags;
+use std::ops::RangeInclusive;
+use std::path::Path;
+
+/// The lines a `test(..)` or `describe(..)` call covers.
+pub(super) type Lines = RangeInclusive<usize>;
+
+/// One mention of the method.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Mention {
+    /// A class or object gives the method a body.
+    Definition,
+    /// `this.method = mock` or `method: mock`.
+    Bound {
+        mock: String,
+        /// The mocked module and its export, inside `vi.mock(module, ..)`.
+        export: Option<(String, String)>,
+    },
+    /// `vi.spyOn(.., 'method')`, with the test around it.
+    Spied(Option<Lines>),
+    /// A call, a read, or text that can name it.
+    Other,
+}
+
+/// One use of a name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Use {
+    /// `name.member`.
+    Member(String),
+    /// In the dependency list of a React hook, which only compares it.
+    Dependency,
+    /// `new name(..)`.
+    Constructed,
+    /// `expect(name)`.
+    Expected,
+    /// The value of a [`Mention::Bound`].
+    Bound,
+    /// Named by an `export`.
+    Exported,
+    Other,
+}
+
+/// The packages whose hooks keep what a callback makes and compare what a
+/// dependency list holds, without calling into either.
+pub(super) const HOOK_PACKAGES: [&str; 3] = ["react", "preact/hooks", "preact/compat"];
+
+/// How a module is loaded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum LoadKind {
+    /// An import, or a load that hands out what [`Load::names`] holds.
+    Import,
+    /// `export * from`.
+    ReExportAll,
+    /// `export { local as exported } from`.
+    ReExport(Vec<(String, String)>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Load {
+    pub(super) specifier: String,
+    pub(super) kind: LoadKind,
+    /// `(export, local name)`; `*` stands for the module itself.
+    pub(super) names: Vec<(String, String)>,
+    /// The test that runs an `import()` or `require()`.
+    pub(super) test: Option<Lines>,
+}
+
+/// A call that empties mocks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Clear {
+    /// `None` for every mock.
+    pub(super) mock: Option<String>,
+    pub(super) runs: Runs,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Runs {
+    /// Before each test of the `describe`, or of the file.
+    BeforeEach(Option<Lines>),
+    /// After every test of the file.
+    AfterEach,
+    /// As a statement of this test's body, on this line.
+    InTest(Lines, usize),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct ModuleScan {
+    pub(super) mentions: Vec<Mention>,
+    pub(super) uses: Vec<(String, Use)>,
+    /// Every binding, imports included.
+    pub(super) bound: Vec<String>,
+    /// `(name, class)` for `const name = new class(..)`, bare or as the one
+    /// value a `useState` or `useMemo` callback makes.
+    pub(super) instances: Vec<(String, String)>,
+    pub(super) loads: Vec<Load>,
+    /// `(class, whether it extends or is decorated)`.
+    pub(super) classes: Vec<(String, bool)>,
+    /// The functions that are module statements or `const`s of their own.
+    pub(super) plain_functions: Vec<String>,
+    /// The modules `vi.mock` replaces, each with the exports its factory names.
+    pub(super) replaced: Vec<(String, Vec<String>)>,
+    pub(super) clears: Vec<Clear>,
+    /// The imported names behind each React hook this scan relied on.
+    pub(super) hooks: Vec<String>,
+    /// `this` is handed on, so other code may call the method on it.
+    pub(super) this_escapes: bool,
+    /// A member or code chosen at run time.
+    pub(super) opaque: bool,
+    /// A module chosen at run time, or loaded into names not read here.
+    pub(super) opaque_load: bool,
+}
+
+impl ModuleScan {
+    pub(super) fn read(file: &Path, source: &str, method: &str) -> Option<Self> {
+        let method = method.to_string();
+        parse_on_worker(file, source, move |file, source, allocator| {
+            let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
+            if parsed.panicked || !parsed.errors.is_empty() {
+                return None;
+            }
+            let mut scan = Scanner {
+                source,
+                method: &method,
+                found: Self::default(),
+                test: None,
+                suite: None,
+                factory: None,
+            };
+            scan.found.plain_functions = plain_functions(&parsed.program);
+            scan.visit_program(&parsed.program);
+            Some(scan.found)
+        })
+        .ok()?
+    }
+
+    pub(super) fn uses_of<'s>(&'s self, name: &'s str) -> impl Iterator<Item = &'s Use> {
+        self.uses
+            .iter()
+            .filter(move |(used, _)| used == name)
+            .map(|(_, how)| how)
+    }
+
+    pub(super) fn bound_once(&self, name: &str) -> bool {
+        self.bound.iter().filter(|bound| *bound == name).count() == 1
+    }
+
+    pub(super) fn calls_or_reads_the_method(&self) -> usize {
+        self.mentions
+            .iter()
+            .filter(|mention| **mention == Mention::Other)
+            .count()
+    }
+}
+
+/// `function open`, `export function open`, `export default function open`
+/// and `const open = () => ..`. A function some other call wraps is left out,
+/// because the wrapper can hand it a value of its own.
+fn plain_functions(program: &Program<'_>) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut declared = |declaration: &Declaration<'_>| match declaration {
+        Declaration::FunctionDeclaration(function) => {
+            names.extend(function.id.iter().map(|id| id.name.to_string()));
+        }
+        Declaration::VariableDeclaration(variables) => {
+            for one in &variables.declarations {
+                if let BindingPattern::BindingIdentifier(id) = &one.id
+                    && matches!(
+                        one.init.as_ref().map(Expression::get_inner_expression),
+                        Some(
+                            Expression::ArrowFunctionExpression(_)
+                                | Expression::FunctionExpression(_)
+                        )
+                    )
+                {
+                    names.push(id.name.to_string());
+                }
+            }
+        }
+        _ => {}
+    };
+    for statement in &program.body {
+        match statement {
+            Statement::ExportNamedDeclaration(export) => {
+                if let Some(declaration) = &export.declaration {
+                    declared(declaration);
+                }
+            }
+            Statement::ExportDefaultDeclaration(_) => {}
+            other => {
+                if let Some(declaration) = other.as_declaration() {
+                    declared(declaration);
+                }
+            }
+        }
+    }
+    for statement in &program.body {
+        if let Statement::ExportDefaultDeclaration(export) = statement
+            && let ExportDefaultDeclarationKind::FunctionDeclaration(function) = &export.declaration
+        {
+            names.extend(function.id.iter().map(|id| id.name.to_string()));
+        }
+    }
+    names
+}
+
+/// The export a mocked module's factory is describing.
+struct Factory {
+    module: String,
+    export: Option<String>,
+}
+
+struct Scanner<'s> {
+    source: &'s str,
+    method: &'s str,
+    found: ModuleScan,
+    test: Option<Lines>,
+    suite: Option<Lines>,
+    factory: Option<Factory>,
+}
+
+impl Scanner<'_> {
+    fn lines(&self, span: oxc_span::Span) -> Lines {
+        let line = |offset: u32| {
+            self.source
+                .get(..offset as usize)
+                .map_or(0, |before| before.matches('\n').count() + 1)
+        };
+        line(span.start)..=line(span.end)
+    }
+
+    fn mention(&mut self, how: Mention) {
+        self.found.mentions.push(how);
+    }
+
+    fn used(&mut self, name: &str, how: Use) {
+        self.found.uses.push((name.to_string(), how));
+    }
+
+    /// `mock` stands for the method here.
+    fn bind(&mut self, mock: &str) {
+        let export = self
+            .factory
+            .as_ref()
+            .and_then(|factory| Some((factory.module.clone(), factory.export.clone()?)));
+        self.mention(Mention::Bound {
+            mock: mock.to_string(),
+            export,
+        });
+        self.used(mock, Use::Bound);
+    }
+
+    fn load(&mut self, specifier: Option<&str>, kind: LoadKind, names: Vec<(String, String)>) {
+        match specifier {
+            Some(specifier) => self.found.loads.push(Load {
+                specifier: specifier.to_string(),
+                kind,
+                names,
+                test: self.test.clone(),
+            }),
+            None => self.found.opaque_load = true,
+        }
+    }
+
+    /// The object of a member access: a name or `this` alone goes no further.
+    fn object(&mut self, object: &Expression<'_>, member: &str) {
+        match object.get_inner_expression() {
+            Expression::Identifier(id) => self.used(id.name.as_str(), Use::Member(member.into())),
+            Expression::ThisExpression(_) => {}
+            other => self.visit_expression(other),
+        }
+    }
+
+    /// The hook `call` runs, when its name comes from a React package.
+    fn react_hook<'e>(&mut self, call: &'e CallExpression<'_>) -> Option<&'e str> {
+        let (root, hook) = match call.callee.get_inner_expression() {
+            Expression::Identifier(id) => (id.name.as_str(), None),
+            callee => named_member(callee).map(|(root, hook)| (root, Some(hook)))?,
+        };
+        let hook = self
+            .found
+            .loads
+            .iter()
+            .filter(|load| HOOK_PACKAGES.contains(&load.specifier.as_str()))
+            .flat_map(|load| &load.names)
+            .find(|(_, local)| local == root)
+            .and_then(|(export, _)| match hook {
+                Some(hook) => ["*", "default"].contains(&export.as_str()).then_some(hook),
+                None => (export == root).then_some(root),
+            })?;
+        self.found.hooks.push(root.to_string());
+        Some(hook)
+    }
+
+    /// The class of the one instance that `value`, a call of `hook`, keeps.
+    fn kept_instance<'e>(&mut self, value: &'e Expression<'_>, hook: &str) -> Option<&'e str> {
+        let Expression::CallExpression(call) = value.get_inner_expression() else {
+            return None;
+        };
+        let class = made_by_callback(call)?;
+        (self.react_hook(call)? == hook).then_some(class)
+    }
+
+    fn clears(&mut self, statement: &Statement<'_>, runs: Runs) {
+        if let Statement::ExpressionStatement(statement) = statement {
+            self.clears_in(&statement.expression, runs);
+        }
+    }
+
+    fn clears_in(&mut self, value: &Expression<'_>, runs: Runs) {
+        let Expression::CallExpression(call) = value.get_inner_expression() else {
+            return;
+        };
+        let Some((object, member)) = named_member(&call.callee) else {
+            return;
+        };
+        let mock = match member {
+            "clearAllMocks" | "resetAllMocks" if is_runner(object) => None,
+            "mockClear" | "mockReset" | "mockRestore" => Some(object.to_string()),
+            _ => return,
+        };
+        self.found.clears.push(Clear { mock, runs });
+    }
+
+    /// Records the clears that surely run in a hook or test callback.
+    fn callback_clears(&mut self, callback: Option<&Argument<'_>>, runs: impl Fn(usize) -> Runs) {
+        let body = match callback
+            .and_then(Argument::as_expression)
+            .map(Expression::get_inner_expression)
+        {
+            Some(Expression::ArrowFunctionExpression(arrow)) => &arrow.body,
+            Some(Expression::FunctionExpression(function)) => match &function.body {
+                Some(body) => body,
+                None => return,
+            },
+            _ => return,
+        };
+        for statement in &body.statements {
+            let line = *self.lines(oxc_span::GetSpan::span(statement)).start();
+            self.clears(statement, runs(line));
+        }
+    }
+}
+
+fn is_runner(name: &str) -> bool {
+    matches!(name, "vi" | "jest")
+}
+
+/// `object.member` with a plain name in front.
+fn named_member<'e>(value: &'e Expression<'_>) -> Option<(&'e str, &'e str)> {
+    let Expression::StaticMemberExpression(member) = value.get_inner_expression() else {
+        return None;
+    };
+    let Expression::Identifier(object) = member.object.get_inner_expression() else {
+        return None;
+    };
+    Some((object.name.as_str(), member.property.name.as_str()))
+}
+
+/// The text of a string, or of a template without a value in it.
+fn plain_text<'e>(value: &'e Expression<'_>) -> Option<&'e str> {
+    match value.get_inner_expression() {
+        Expression::StringLiteral(text) => Some(text.value.as_str()),
+        Expression::TemplateLiteral(text) if text.expressions.is_empty() => text
+            .quasis
+            .first()
+            .and_then(|quasi| quasi.value.cooked.as_ref())
+            .map(|text| text.as_str()),
+        _ => None,
+    }
+}
+
+/// The specifier of `import(..)` or of a [`dynamic_load_of`] call, awaited or
+/// not. The outer `None` means no such call.
+fn dynamic_load<'e>(value: &'e Expression<'_>) -> Option<Option<&'e str>> {
+    match value.get_inner_expression() {
+        Expression::AwaitExpression(awaited) => dynamic_load(&awaited.argument),
+        Expression::ImportExpression(import) => Some(plain_text(&import.source)),
+        Expression::CallExpression(call) => dynamic_load_of(call),
+        _ => None,
+    }
+}
+
+/// The specifier of `require(..)` or `vi.importActual(..)`.
+fn dynamic_load_of<'e>(call: &'e CallExpression<'_>) -> Option<Option<&'e str>> {
+    let loads = match call.callee.get_inner_expression() {
+        Expression::Identifier(id) => id.name == "require",
+        callee => named_member(callee).is_some_and(|(object, member)| {
+            is_runner(object)
+                && ["importActual", "importMock", "requireActual", "requireMock"].contains(&member)
+        }),
+    };
+    loads.then(|| {
+        call.arguments
+            .first()
+            .and_then(Argument::as_expression)
+            .and_then(plain_text)
+    })
+}
+
+/// The class whose instance `value` is.
+fn constructed<'e>(value: &'e Expression<'_>) -> Option<&'e str> {
+    let Expression::NewExpression(made) = value.get_inner_expression() else {
+        return None;
+    };
+    match made.callee.get_inner_expression() {
+        Expression::Identifier(id) => Some(id.name.as_str()),
+        _ => None,
+    }
+}
+
+/// The class a `useState(() => new Class(..))` or `useMemo` keeps one of.
+fn made_by_callback<'e>(call: &'e CallExpression<'_>) -> Option<&'e str> {
+    let Expression::ArrowFunctionExpression(make) = call
+        .arguments
+        .first()?
+        .as_expression()?
+        .get_inner_expression()
+    else {
+        return None;
+    };
+    let [statement] = make.body.statements.as_slice() else {
+        return None;
+    };
+    constructed(match statement {
+        Statement::ExpressionStatement(only) if make.expression => &only.expression,
+        Statement::ReturnStatement(only) => only.argument.as_ref()?,
+        _ => return None,
+    })
+}
+
+/// What a pattern takes from a loaded module: `(export, local name)`.
+fn taken_by_pattern(pattern: &BindingPattern<'_>) -> Option<Vec<(String, String)>> {
+    match pattern {
+        BindingPattern::BindingIdentifier(id) => Some(vec![("*".to_string(), id.name.to_string())]),
+        BindingPattern::ObjectPattern(object) if object.rest.is_none() => object
+            .properties
+            .iter()
+            .map(|property| match &property.value {
+                BindingPattern::BindingIdentifier(id) => Some((
+                    property.key.static_name()?.into_owned(),
+                    id.name.to_string(),
+                )),
+                _ => None,
+            })
+            .collect(),
+        _ => None,
+    }
+}
+
+/// The same for `({ Panel } = await import(..))` and `mod = await import(..)`.
+fn taken_by_target(target: &AssignmentTarget<'_>) -> Option<Vec<(String, String)>> {
+    match target {
+        AssignmentTarget::AssignmentTargetIdentifier(id) => {
+            Some(vec![("*".to_string(), id.name.to_string())])
+        }
+        AssignmentTarget::ObjectAssignmentTarget(object) if object.rest.is_none() => object
+            .properties
+            .iter()
+            .map(|property| match property {
+                AssignmentTargetProperty::AssignmentTargetPropertyIdentifier(one)
+                    if one.init.is_none() =>
+                {
+                    let name = one.binding.name.to_string();
+                    Some((name.clone(), name))
+                }
+                AssignmentTargetProperty::AssignmentTargetPropertyProperty(one) => {
+                    match &one.binding {
+                        AssignmentTargetMaybeDefault::AssignmentTargetIdentifier(id) => {
+                            Some((one.name.static_name()?.into_owned(), id.name.to_string()))
+                        }
+                        _ => None,
+                    }
+                }
+                AssignmentTargetProperty::AssignmentTargetPropertyIdentifier(_) => None,
+            })
+            .collect(),
+        _ => None,
+    }
+}
+
+/// `(await import(..)).Panel`: the load and the export read from it.
+fn member_of_load<'e>(value: &'e Expression<'_>) -> Option<(Option<&'e str>, &'e str)> {
+    let Expression::StaticMemberExpression(member) = value.get_inner_expression() else {
+        return None;
+    };
+    Some((dynamic_load(&member.object)?, member.property.name.as_str()))
+}
+
+impl<'a> Visit<'a> for Scanner<'_> {
+    fn visit_binding_identifier(&mut self, id: &BindingIdentifier<'a>) {
+        self.found.bound.push(id.name.to_string());
+    }
+
+    fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
+        if matches!(id.name.as_str(), "eval" | "Function") {
+            self.found.opaque = true;
+        }
+        self.used(id.name.as_str(), Use::Other);
+    }
+
+    fn visit_this_expression(&mut self, _: &ThisExpression) {
+        self.found.this_escapes = true;
+    }
+
+    fn visit_string_literal(&mut self, text: &StringLiteral<'a>) {
+        if text.value == self.method {
+            self.mention(Mention::Other);
+        }
+    }
+
+    fn visit_template_element(&mut self, text: &TemplateElement<'a>) {
+        if text
+            .value
+            .cooked
+            .as_ref()
+            .is_some_and(|text| text == self.method)
+        {
+            self.mention(Mention::Other);
+        }
+    }
+
+    fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
+        if member.property.name == self.method {
+            self.mention(Mention::Other);
+        }
+        self.object(&member.object, member.property.name.as_str());
+    }
+
+    fn visit_private_field_expression(&mut self, member: &PrivateFieldExpression<'a>) {
+        self.object(&member.object, "#");
+    }
+
+    fn visit_computed_member_expression(&mut self, member: &ComputedMemberExpression<'a>) {
+        match member.expression.get_inner_expression() {
+            Expression::NumericLiteral(_) => {}
+            key => match plain_text(key) {
+                Some(name) if name == self.method => self.mention(Mention::Other),
+                Some(_) => {}
+                None => self.found.opaque = true,
+            },
+        }
+        self.visit_expression(&member.expression);
+        self.object(&member.object, "[]");
+    }
+
+    fn visit_new_expression(&mut self, made: &NewExpression<'a>) {
+        match constructed_name(made) {
+            Some(class) => {
+                if class == "Function" {
+                    self.found.opaque = true;
+                }
+                self.used(class, Use::Constructed);
+            }
+            None => self.visit_expression(&made.callee),
+        }
+        for argument in &made.arguments {
+            self.visit_argument(argument);
+        }
+    }
+
+    fn visit_method_definition(&mut self, method: &MethodDefinition<'a>) {
+        self.key(&method.key, method.computed, Mention::Definition);
+        self.visit_function(&method.value, ScopeFlags::Function);
+    }
+
+    fn visit_property_definition(&mut self, property: &PropertyDefinition<'a>) {
+        // A field of that name sits on the instance, in front of a spy.
+        self.key(&property.key, property.computed, Mention::Other);
+        if let Some(value) = &property.value {
+            self.visit_expression(value);
+        }
+    }
+
+    fn visit_class(&mut self, class: &Class<'a>) {
+        if let Some(id) = &class.id {
+            self.found.classes.push((
+                id.name.to_string(),
+                class.super_class.is_some() || !class.decorators.is_empty(),
+            ));
+        }
+        walk::walk_class(self, class);
+    }
+
+    fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {
+        let name = property.key.static_name();
+        let opened = match (&mut self.factory, &name) {
+            (Some(factory), Some(name)) if factory.export.is_none() => {
+                factory.export = Some(name.to_string());
+                if let Some((_, exports)) = self.found.replaced.last_mut() {
+                    exports.push(name.to_string());
+                }
+                true
+            }
+            _ => false,
+        };
+        let is_method = name.as_deref() == Some(self.method);
+        match property.value.get_inner_expression() {
+            Expression::Identifier(mock) if is_method && !property.shorthand => {
+                self.bind(mock.name.as_str());
+            }
+            value => {
+                let how = match value {
+                    Expression::FunctionExpression(_) | Expression::ArrowFunctionExpression(_) => {
+                        Mention::Definition
+                    }
+                    _ => Mention::Other,
+                };
+                self.key(&property.key, property.computed, how);
+                self.visit_expression(&property.value);
+            }
+        }
+        if opened && let Some(factory) = &mut self.factory {
+            factory.export = None;
+        }
+    }
+
+    fn visit_binding_property(&mut self, property: &BindingProperty<'a>) {
+        self.key(&property.key, property.computed, Mention::Other);
+        self.visit_binding_pattern(&property.value);
+    }
+
+    fn visit_assignment_target_property_identifier(
+        &mut self,
+        property: &AssignmentTargetPropertyIdentifier<'a>,
+    ) {
+        if property.binding.name == self.method {
+            self.mention(Mention::Other);
+        }
+        walk::walk_assignment_target_property_identifier(self, property);
+    }
+
+    fn visit_assignment_target_property_property(
+        &mut self,
+        property: &AssignmentTargetPropertyProperty<'a>,
+    ) {
+        self.key(&property.name, property.computed, Mention::Other);
+        self.visit_assignment_target_maybe_default(&property.binding);
+    }
+
+    fn visit_assignment_expression(&mut self, assignment: &AssignmentExpression<'a>) {
+        if let AssignmentTarget::StaticMemberExpression(member) = &assignment.left
+            && member.property.name == self.method
+            && matches!(&member.object, Expression::ThisExpression(_))
+            && assignment.operator == AssignmentOperator::Assign
+            && let Expression::Identifier(mock) = assignment.right.get_inner_expression()
+        {
+            self.bind(mock.name.as_str());
+            return;
+        }
+        if let Some(specifier) = dynamic_load(&assignment.right) {
+            match taken_by_target(&assignment.left) {
+                Some(names) => self.load(specifier, LoadKind::Import, names),
+                None => self.found.opaque_load = true,
+            }
+            return;
+        }
+        if let (Some((specifier, export)), AssignmentTarget::AssignmentTargetIdentifier(id)) =
+            (member_of_load(&assignment.right), &assignment.left)
+        {
+            let names = vec![(export.to_string(), id.name.to_string())];
+            self.load(specifier, LoadKind::Import, names);
+            return;
+        }
+        walk::walk_assignment_expression(self, assignment);
+    }
+
+    fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
+        self.visit_binding_pattern(&declarator.id);
+        let Some(value) = &declarator.init else {
+            return;
+        };
+        if let Some(specifier) = dynamic_load(value) {
+            match taken_by_pattern(&declarator.id) {
+                Some(names) => self.load(specifier, LoadKind::Import, names),
+                None => self.found.opaque_load = true,
+            }
+            return;
+        }
+        if let (Some((specifier, export)), BindingPattern::BindingIdentifier(id)) =
+            (member_of_load(value), &declarator.id)
+        {
+            let names = vec![(export.to_string(), id.name.to_string())];
+            self.load(specifier, LoadKind::Import, names);
+            return;
+        }
+        let instance = match &declarator.id {
+            BindingPattern::BindingIdentifier(id) => constructed(value)
+                .or_else(|| self.kept_instance(value, "useMemo"))
+                .map(|class| (id.name.to_string(), class.to_string())),
+            BindingPattern::ArrayPattern(array) => match array.elements.first() {
+                Some(Some(BindingPattern::BindingIdentifier(id))) => self
+                    .kept_instance(value, "useState")
+                    .map(|class| (id.name.to_string(), class.to_string())),
+                _ => None,
+            },
+            _ => None,
+        };
+        self.found.instances.extend(instance);
+        self.visit_expression(value);
+    }
+
+    fn visit_import_expression(&mut self, import: &ImportExpression<'a>) {
+        // Its module goes somewhere this scan does not follow by name.
+        self.load(plain_text(&import.source), LoadKind::Import, Vec::new());
+    }
+
+    fn visit_import_declaration(&mut self, import: &ImportDeclaration<'a>) {
+        if import.import_kind.is_type() {
+            return;
+        }
+        let names: Vec<(String, String)> = import
+            .specifiers
+            .iter()
+            .flatten()
+            .filter_map(|specifier| match specifier {
+                ImportDeclarationSpecifier::ImportSpecifier(one) => (!one.import_kind.is_type())
+                    .then(|| (one.imported.name().to_string(), one.local.name.to_string())),
+                ImportDeclarationSpecifier::ImportDefaultSpecifier(one) => {
+                    Some(("default".to_string(), one.local.name.to_string()))
+                }
+                ImportDeclarationSpecifier::ImportNamespaceSpecifier(one) => {
+                    Some(("*".to_string(), one.local.name.to_string()))
+                }
+            })
+            .collect();
+        self.found
+            .bound
+            .extend(names.iter().map(|(_, local)| local.clone()));
+        self.load(Some(import.source.value.as_str()), LoadKind::Import, names);
+    }
+
+    fn visit_export_all_declaration(&mut self, export: &ExportAllDeclaration<'a>) {
+        if export.export_kind.is_type() {
+            return;
+        }
+        let kind = match export.exported {
+            None => LoadKind::ReExportAll,
+            Some(_) => LoadKind::Import,
+        };
+        self.load(Some(export.source.value.as_str()), kind, Vec::new());
+    }
+
+    fn visit_export_named_declaration(&mut self, export: &ExportNamedDeclaration<'a>) {
+        if export.export_kind.is_type() {
+            return;
+        }
+        if let Some(source) = &export.source {
+            let names = export
+                .specifiers
+                .iter()
+                .filter(|one| !one.export_kind.is_type())
+                .map(|one| {
+                    (
+                        one.local.name().to_string(),
+                        one.exported.name().to_string(),
+                    )
+                })
+                .collect();
+            self.load(
+                Some(source.value.as_str()),
+                LoadKind::ReExport(names),
+                Vec::new(),
+            );
+            return;
+        }
+        for one in &export.specifiers {
+            // Another name for it is a way in that callers can use unseen.
+            let how = if one.local.name() == one.exported.name() || one.exported.name() == "default"
+            {
+                Use::Exported
+            } else {
+                Use::Other
+            };
+            self.used(one.local.name().as_str(), how);
+        }
+        if let Some(declaration) = &export.declaration {
+            self.visit_declaration(declaration);
+        }
+    }
+
+    fn visit_export_default_declaration(&mut self, export: &ExportDefaultDeclaration<'a>) {
+        if let ExportDefaultDeclarationKind::Identifier(id) = &export.declaration {
+            self.used(id.name.as_str(), Use::Exported);
+        } else {
+            walk::walk_export_default_declaration(self, export);
+        }
+    }
+
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        if let Some(specifier) = dynamic_load_of(call) {
+            // Its module goes somewhere this scan does not follow by name.
+            self.load(specifier, LoadKind::Import, Vec::new());
+            return;
+        }
+        if let Expression::Identifier(id) = &call.callee {
+            match id.name.as_str() {
+                "expect" => {
+                    if let Some(Expression::Identifier(checked)) = call
+                        .arguments
+                        .first()
+                        .and_then(Argument::as_expression)
+                        .map(Expression::get_inner_expression)
+                    {
+                        self.used(checked.name.as_str(), Use::Expected);
+                        for argument in call.arguments.iter().skip(1) {
+                            self.visit_argument(argument);
+                        }
+                        return;
+                    }
+                }
+                "beforeEach" => {
+                    let suite = self.suite.clone();
+                    self.callback_clears(call.arguments.first(), |_| {
+                        Runs::BeforeEach(suite.clone())
+                    });
+                }
+                "afterEach" if self.suite.is_none() => {
+                    self.callback_clears(call.arguments.first(), |_| Runs::AfterEach);
+                }
+                "it" | "test" if self.test.is_none() => {
+                    let lines = self.lines(call.span);
+                    self.callback_clears(call.arguments.get(1), |line| {
+                        Runs::InTest(lines.clone(), line)
+                    });
+                    self.test = Some(lines);
+                    walk::walk_call_expression(self, call);
+                    self.test = None;
+                    return;
+                }
+                _ => {}
+            }
+        }
+        if self.is_suite(&call.callee) {
+            let outer = self.suite.replace(self.lines(call.span));
+            walk::walk_call_expression(self, call);
+            self.suite = outer;
+            return;
+        }
+        if let Some((object, member)) = named_member(&call.callee)
+            && is_runner(object)
+        {
+            let first = call.arguments.first().and_then(Argument::as_expression);
+            match member {
+                "mock" | "doMock" => {
+                    // `vi.mock(import('..'))` names its module too.
+                    let module = first.and_then(|first| {
+                        plain_text(first).or_else(|| dynamic_load(first).flatten())
+                    });
+                    let Some(module) = module else {
+                        self.found.opaque = true;
+                        return;
+                    };
+                    self.found.replaced.push((module.to_string(), Vec::new()));
+                    let outer = self.factory.replace(Factory {
+                        module: module.to_string(),
+                        export: None,
+                    });
+                    for argument in call.arguments.iter().skip(1) {
+                        self.visit_argument(argument);
+                    }
+                    self.factory = outer;
+                    return;
+                }
+                "spyOn"
+                    if call
+                        .arguments
+                        .get(1)
+                        .and_then(Argument::as_expression)
+                        .and_then(plain_text)
+                        == Some(self.method) =>
+                {
+                    let test = self.test.clone();
+                    self.mention(Mention::Spied(test));
+                    if let Some(target) = first {
+                        self.visit_expression(target);
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+        // `useEffect(() => .., [position, devtools])`.
+        if let [work, Argument::ArrayExpression(list)] = call.arguments.as_slice()
+            && self.react_hook(call).is_some_and(|hook| {
+                [
+                    "useEffect",
+                    "useLayoutEffect",
+                    "useInsertionEffect",
+                    "useMemo",
+                    "useCallback",
+                ]
+                .contains(&hook)
+            })
+        {
+            self.visit_expression(&call.callee);
+            self.visit_argument(work);
+            for item in &list.elements {
+                match item {
+                    ArrayExpressionElement::Identifier(id) => {
+                        self.used(id.name.as_str(), Use::Dependency);
+                    }
+                    other => self.visit_array_expression_element(other),
+                }
+            }
+            return;
+        }
+        walk::walk_call_expression(self, call);
+    }
+
+    // Types run nothing.
+    fn visit_ts_type(&mut self, _: &TSType<'a>) {}
+    fn visit_ts_type_name(&mut self, _: &TSTypeName<'a>) {}
+    fn visit_ts_interface_declaration(&mut self, _: &TSInterfaceDeclaration<'a>) {}
+}
+
+impl Scanner<'_> {
+    fn key(&mut self, key: &PropertyKey<'_>, computed: bool, how: Mention) {
+        match key.static_name() {
+            Some(name) => {
+                if name == self.method {
+                    self.mention(how);
+                }
+            }
+            // `#name` is not the method; `[name]` may be.
+            None => self.found.opaque |= computed,
+        }
+    }
+
+    fn is_suite(&self, callee: &Expression<'_>) -> bool {
+        match callee.get_inner_expression() {
+            Expression::Identifier(id) => id.name == "describe",
+            other => named_member(other).is_some_and(|(object, _)| object == "describe"),
+        }
+    }
+}
+
+fn constructed_name<'e>(made: &'e NewExpression<'_>) -> Option<&'e str> {
+    match made.callee.get_inner_expression() {
+        Expression::Identifier(id) => Some(id.name.as_str()),
+        _ => None,
+    }
+}

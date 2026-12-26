@@ -8,15 +8,22 @@
 //!
 //! `expect(setPositionMock).toHaveBeenCalledWith('bottom')` passes only when
 //! some call hands `'bottom'` over. The owner names it once, on the changed
-//! line; the old call passed the same expression without it; and the test
-//! shows that it leaves that value out ([`absent_value`]), so no prop or
-//! argument carries the literal. The mock need not be passed to the owner: it stands for the called method of a
-//! class the test file replaces (`this.setPosition = setPositionMock`) or
-//! spies on (`vi.spyOn(Devtools.prototype, 'setPosition')`).
+//! line; the old call passed the same expression without it; the test shows
+//! that it leaves that value out ([`absent_value`]), so no prop or argument
+//! carries the literal; and no other code can call the mock ([`sole_caller`]).
+//! The mock need not be passed to the owner: it stands for the called method
+//! of a class the test file replaces (`this.setPosition = setPositionMock`)
+//! or spies on (`vi.spyOn(Devtools.prototype, 'setPosition')`).
 
 mod absent_value;
+mod module_scan;
+mod sole_caller;
 
-use self::absent_value::{Input, OwnerUses};
+pub(crate) use self::sole_caller::Modules;
+
+use self::absent_value::{Input, OwnerNames, OwnerUses, Reading, Recorder};
+use self::module_scan::{HOOK_PACKAGES, Load, Mention, ModuleScan, Use};
+use self::sole_caller::{Export, Walk};
 use super::super::classifier::ts_mask_literals_and_comments;
 use super::super::{TypeScriptMockPayload, TypeScriptMockPayloadKind, TypeScriptTest};
 use super::{identifier_offsets, is_identifier_part, is_identifier_start};
@@ -28,14 +35,27 @@ pub(super) struct NewDefault {
     method: String,
     /// The content of the string literal.
     literal: String,
-    /// `(test file, mock)` for each file-level mock bound to `method`.
-    file_mocks: Vec<(PathBuf, String)>,
     /// `||` or `??`.
     operator: &'static str,
     /// What the owner reads in front of the default.
     input: Input,
-    /// What each test file passes for it.
-    uses: Vec<(PathBuf, OwnerUses)>,
+    /// The class whose instance the owner calls.
+    class: Export,
+    /// What the owner's module loads.
+    owner_loads: Vec<Load>,
+    /// The test files in which only the owner can call the method.
+    files: Vec<TestFile>,
+}
+
+/// One test file that accounts for every call of the method.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TestFile {
+    file: PathBuf,
+    uses: OwnerUses,
+    /// The file-level mock that the replaced class holds as the method.
+    mock: Option<String>,
+    /// `Devtools.prototype`, when a spy on it sees the owner's call.
+    spied: Option<String>,
 }
 
 /// The function that holds the changed line.
@@ -45,6 +65,7 @@ pub(crate) struct OwnerModule<'a> {
     pub(crate) start_line: usize,
     /// The text of `file`.
     pub(crate) module: &'a str,
+    pub(crate) modules: &'a Modules<'a>,
 }
 
 impl NewDefault {
@@ -55,20 +76,15 @@ impl NewDefault {
         removed: &[String],
         owner: &OwnerModule<'_>,
     ) -> Option<Self> {
-        let (method, argument) = whole_method_call(line)?;
+        let (receiver, method, argument) = whole_method_call(line)?;
         let (operator, (value, literal)) = ["||", "??"]
             .into_iter()
             .find_map(|operator| Some((operator, argument.rsplit_once(operator)?)))?;
         let value = value.trim();
         let literal = string_content(literal.trim())?;
-        let masked = ts_mask_literals_and_comments(owner_source);
-        // A second call of the method, or a second place the literal comes
-        // from, may satisfy the payload without this line.
-        if !is_path(value)
-            || literal.is_empty()
-            || method_calls(&masked, method) != 1
-            || spellings(owner_source, literal) != 1
-        {
+        // A second place the literal comes from may satisfy the payload
+        // without this line.
+        if !is_path(value) || literal.is_empty() || spellings(owner_source, literal) != 1 {
             return None;
         }
         let same_value = |argument: &str| {
@@ -95,81 +111,247 @@ impl NewDefault {
         if !from_the_caller {
             return None;
         }
+        let scan = ModuleScan::read(owner.file, owner.module, method)?;
+        let class = called_class(&scan, receiver, owner)?;
         Some(Self {
             method: method.to_string(),
             literal: literal.to_string(),
-            file_mocks: Vec::new(),
             operator,
             input: Input::find(owner.file, owner.module, owner.start_line, line, value)?,
-            uses: Vec::new(),
+            class,
+            owner_loads: scan.loads,
+            files: Vec::new(),
         })
     }
 
-    /// Records the mocks `source`, the text of the test file, puts in place of
-    /// the method: `this.m = mock`, `m: mock`, for `const mock = vi.fn(..)`.
-    /// Reads what the file passes to `owner` too.
-    pub(super) fn admit_file(&mut self, file: &Path, source: &str, owner: &str) {
-        let Some(uses) = OwnerUses::read(
-            file,
-            source,
-            owner,
-            &self.input,
-            self.operator,
-            &self.literal,
-        ) else {
-            return;
-        };
-        self.uses.push((file.to_path_buf(), uses));
-        let masked = ts_mask_literals_and_comments(source);
-        for (at, _) in masked.match_indices(self.method.as_str()) {
-            let before = &masked[..at];
-            let after = masked[at + self.method.len()..].trim_start();
-            let bound = if before.ends_with("this.") {
-                after.strip_prefix('=')
-            } else if before.trim_end().ends_with(['{', ',']) {
-                after.strip_prefix(':')
-            } else {
-                None
-            };
-            let Some(bound) = bound.map(str::trim_start) else {
+    /// Records what `source`, the text of a test file, puts in place of the
+    /// method, when nothing but the owner can call it from there.
+    pub(super) fn admit_file(&mut self, file: &Path, source: &str, owner: &OwnerModule<'_>) {
+        let admitted = owner.modules.with_walk(&self.method, owner.file, |walk| {
+            self.read_file(file, source, owner, walk)
+        });
+        self.files.extend(admitted);
+    }
+
+    fn read_file(
+        &self,
+        file: &Path,
+        source: &str,
+        owner: &OwnerModule<'_>,
+        walk: &Walk<'_>,
+    ) -> Option<TestFile> {
+        let scan = ModuleScan::read(file, source, &self.method)?;
+        if scan.opaque || scan.opaque_load || scan.calls_or_reads_the_method() != 0 {
+            return None;
+        }
+        // A replaced hook gets the instance in its dependency list.
+        if scan
+            .replaced
+            .iter()
+            .any(|(module, _)| HOOK_PACKAGES.contains(&module.as_str()))
+        {
+            return None;
+        }
+        // Another module that a test loads while it runs can use the owner in
+        // that test, and only there.
+        let (loads, unseen): (Vec<Load>, Vec<Load>) =
+            scan.loads.iter().cloned().partition(|load| {
+                load.test.is_none()
+                    || walk.loads_owner(file, &load.specifier)
+                    || !walk.is_workspace(file, &load.specifier)
+            });
+        if !self.leaves_the_class_alone(file, &scan, walk) {
+            return None;
+        }
+        let mut known = OwnerNames::new(owner.name);
+        for load in &scan.loads {
+            if !walk.is_workspace(file, &load.specifier) {
                 continue;
-            };
-            let end = bound
-                .find(|ch| !is_identifier_part(ch))
-                .unwrap_or(bound.len());
-            let mock = &bound[..end];
-            // The declaration and this one binding. A second binding would
-            // make the mock stand for another method too.
-            let bindings = identifier_offsets(&masked, mock)
-                .into_iter()
-                .filter(|at| {
-                    let lead = masked[..*at].trim_end();
-                    lead.ends_with([':', '=']) || lead.ends_with("return")
-                })
-                .count();
-            if is_name(mock) && bindings == 1 && is_mock_function(&masked, mock) {
-                self.file_mocks.push((file.to_path_buf(), mock.to_string()));
+            }
+            for (export, local) in &load.names {
+                if export == "*" {
+                    known.namespaces.push(local.clone());
+                } else if export == owner.name
+                    || (export == "default" && walk.loads_owner(file, &load.specifier))
+                {
+                    known.functions.push(local.clone());
+                }
             }
         }
+        let reading = Reading {
+            input: &self.input,
+            nullish: self.operator == "??",
+            default: &self.literal,
+        };
+        let mut uses = OwnerUses::read(file, source, known, &reading)?;
+        uses.clears.clone_from(&scan.clears);
+        uses.unseen(unseen.into_iter().filter_map(|load| load.test));
+        for mention in &scan.mentions {
+            if let Mention::Spied(test) = mention {
+                uses.spies.push(test.clone());
+            }
+        }
+        let replacements: Vec<&(String, Vec<String>)> = scan
+            .replaced
+            .iter()
+            .filter(|(module, _)| walk.same_module(&self.class, file, module))
+            .collect();
+        let roots = |class: Option<(PathBuf, Vec<Load>)>| {
+            let mut roots = vec![
+                (file.to_path_buf(), loads.clone()),
+                (owner.file.to_path_buf(), self.owner_loads.clone()),
+            ];
+            roots.extend(class);
+            roots
+        };
+        let (mut mock, mut spied) = (None, None);
+        match replacements.as_slice() {
+            [(module, exports)] => {
+                let once = exports
+                    .iter()
+                    .filter(|name| **name == self.class.name)
+                    .count()
+                    == 1;
+                if once
+                    && !scan.this_escapes
+                    && walk.is_closed(file, &roots(None), &self.class, None)
+                {
+                    mock = self.only_mock(&scan, module, source);
+                }
+            }
+            [] => {
+                if let Some((class, class_file, class_loads)) = walk.plain_class(&self.class)
+                    && walk.is_closed(
+                        file,
+                        &roots(Some((class_file, class_loads))),
+                        &self.class,
+                        Some(&class),
+                    )
+                {
+                    spied = scan
+                        .loads
+                        .iter()
+                        .filter(|load| walk.same_module(&self.class, file, &load.specifier))
+                        .flat_map(|load| &load.names)
+                        .find(|(export, local)| {
+                            *export == self.class.name && scan.bound_once(local)
+                        })
+                        .map(|(_, local)| format!("{local}.prototype"));
+                }
+            }
+            _ => {}
+        }
+        (mock.is_some() || spied.is_some()).then(|| TestFile {
+            file: file.to_path_buf(),
+            uses,
+            mock,
+            spied,
+        })
+    }
+
+    /// Whether the test file only checks the class or names its prototype. An
+    /// instance it makes, or takes from the mocked class, can be handed on.
+    fn leaves_the_class_alone(&self, file: &Path, scan: &ModuleScan, walk: &Walk<'_>) -> bool {
+        scan.loads
+            .iter()
+            .filter(|load| {
+                walk.is_workspace(file, &load.specifier)
+                    || walk.same_module(&self.class, file, &load.specifier)
+            })
+            .flat_map(|load| &load.names)
+            .filter(|(export, _)| *export == self.class.name || export == "*")
+            .all(|(_, local)| {
+                scan.uses_of(local).all(|how| match how {
+                    Use::Expected => true,
+                    // `mod.Devtools` or `Devtools.mock.instances`.
+                    Use::Member(member) => {
+                        *member != self.class.name && !["[]", "mock"].contains(&member.as_str())
+                    }
+                    _ => false,
+                })
+            })
+    }
+
+    /// The `const mock = vi.fn(..)` that the replaced class holds as the
+    /// method and that the file otherwise only checks or resets.
+    fn only_mock(&self, scan: &ModuleScan, module: &str, source: &str) -> Option<String> {
+        let mut bound = scan.mentions.iter().filter_map(|mention| match mention {
+            Mention::Bound {
+                mock,
+                export: Some((of, export)),
+            } if of == module && *export == self.class.name => Some(mock),
+            _ => None,
+        });
+        let (Some(mock), None) = (bound.next(), bound.next()) else {
+            return None;
+        };
+        let only_checked = scan.uses_of(mock).all(|how| match how {
+            Use::Expected | Use::Bound => true,
+            Use::Member(member) => member.starts_with("mock"),
+            _ => false,
+        });
+        (only_checked
+            && scan.uses_of(mock).filter(|how| **how == Use::Bound).count() == 1
+            && scan.bound_once(mock)
+            && is_mock_function(&ts_mask_literals_and_comments(source), mock))
+        .then(|| mock.clone())
     }
 
     pub(super) fn credits(&self, payload: &TypeScriptMockPayload, test: &TypeScriptTest) -> bool {
         payload.kind == TypeScriptMockPayloadKind::CalledWith
             && string_content(payload.expected.trim()) == Some(self.literal.as_str())
             && spellings(&test.body_text, &self.literal) == 1
-            && self
-                .uses
-                .iter()
-                .any(|(file, uses)| *file == test.file && uses.leave_the_value_out(test.line))
-            && if spies_on(&test.body_text, &payload.target, &self.method) {
-                other_uses(&test.body_text, &payload.target) == 1
-            } else {
-                self.file_mocks
-                    .iter()
-                    .any(|(file, mock)| *file == test.file && *mock == payload.target)
-                    && other_uses(&test.body_text, &payload.target) == 0
-            }
+            && self.files.iter().any(|admitted| {
+                if admitted.file != test.file {
+                    return false;
+                }
+                if admitted.mock.as_ref() == Some(&payload.target) {
+                    return admitted
+                        .uses
+                        .leave_the_value_out(test.line, Recorder::FileMock(&payload.target));
+                }
+                admitted.spied.as_ref().is_some_and(|target| {
+                    spies_on(&test.body_text, &payload.target, target, &self.method)
+                }) && other_uses(&test.body_text, &payload.target) == 1
+                    && admitted
+                        .uses
+                        .leave_the_value_out(test.line, Recorder::Spy(&payload.target))
+            })
     }
+}
+
+/// The class whose instance `receiver` holds, when the owner's module calls
+/// the method once and hands neither the instance, the class nor the owner to
+/// other code.
+fn called_class(scan: &ModuleScan, receiver: &str, owner: &OwnerModule<'_>) -> Option<Export> {
+    let mut made = scan.instances.iter().filter(|(name, _)| name == receiver);
+    let (Some((_, class)), None) = (made.next(), made.next()) else {
+        return None;
+    };
+    let only_calls = !scan.opaque
+        && !scan.opaque_load
+        && scan.mentions == [Mention::Other]
+        && scan.bound_once(receiver)
+        && scan.uses_of(receiver).all(|how| {
+            matches!(how, Use::Member(member) if member != "[]") || *how == Use::Dependency
+        })
+        && scan.uses_of(class).eq([&Use::Constructed])
+        && scan.bound_once(class)
+        && scan.plain_functions.iter().any(|name| name == owner.name)
+        && scan.bound_once(owner.name)
+        && scan.hooks.iter().all(|hook| scan.bound_once(hook))
+        && scan.uses_of(owner.name).all(|how| *how == Use::Exported);
+    if !only_calls {
+        return None;
+    }
+    scan.loads.iter().find_map(|load| {
+        let (name, _) = load.names.iter().find(|(_, local)| local == class)?;
+        (name != "*").then(|| Export {
+            importer: owner.file.to_path_buf(),
+            specifier: load.specifier.clone(),
+            name: name.clone(),
+        })
+    })
 }
 
 /// Mentions of `mock` that neither check nor reset it: its declaration, or a
@@ -185,17 +367,17 @@ fn other_uses(body: &str, mock: &str) -> usize {
         .count()
 }
 
-/// `method` and the argument text of `receiver.method(argument)` as a whole
-/// line, with one argument.
-fn whole_method_call(line: &str) -> Option<(&str, &str)> {
+/// The three parts of `receiver.method(argument)` as a whole line, with one
+/// argument.
+fn whole_method_call(line: &str) -> Option<(&str, &str, &str)> {
     let call = line.trim().trim_end_matches(';').trim_end();
     let masked = ts_mask_literals_and_comments(call);
     let open = masked.find('(')?;
     let (receiver, method) = call.get(..open)?.rsplit_once('.')?;
     let argument = call.get(open + 1..)?.strip_suffix(')')?;
     let code = masked.get(open + 1..masked.len().checked_sub(1)?)?;
-    (is_path(receiver) && is_name(method) && !code.contains([',', '(', ')', '`', '{', '[']))
-        .then_some((method, argument))
+    (is_name(receiver) && is_name(method) && !code.contains([',', '(', ')', '`', '{', '[']))
+        .then_some((receiver, method, argument))
 }
 
 /// `position` of `if (position) devtools.setPosition(position);`: what the one
@@ -261,18 +443,17 @@ fn is_mock_function(masked: &str, mock: &str) -> bool {
 }
 
 /// `const mock = vi.spyOn(Devtools.prototype, 'method')` in the test body.
-fn spies_on(body: &str, mock: &str, method: &str) -> bool {
+fn spies_on(body: &str, mock: &str, target: &str, method: &str) -> bool {
     let plain: String = body.split_whitespace().collect();
-    if !is_name(mock) || plain.matches(&format!("const{mock}=")).count() != 1 {
-        return false;
-    }
-    let Some((_, made)) = plain.split_once(&format!("const{mock}=")) else {
-        return false;
-    };
-    ["vi.spyOn(", "jest.spyOn("]
-        .iter()
-        .filter_map(|spy| made.strip_prefix(spy))
-        .filter_map(|rest| rest.split_once(')'))
-        .filter_map(|(arguments, _)| arguments.trim_end_matches(',').split_once(','))
-        .any(|(target, name)| is_path(target) && string_content(name) == Some(method))
+    let declared = format!("const{mock}=");
+    is_name(mock)
+        && plain.matches(&declared).count() == 1
+        && plain.split_once(&declared).is_some_and(|(_, made)| {
+            ["vi.spyOn(", "jest.spyOn("]
+                .iter()
+                .filter_map(|spy| made.strip_prefix(spy))
+                .filter_map(|rest| rest.split_once(')'))
+                .filter_map(|(arguments, _)| arguments.trim_end_matches(',').split_once(','))
+                .any(|(spied, name)| spied == target && string_content(name) == Some(method))
+        })
 }

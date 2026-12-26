@@ -14,7 +14,7 @@ use super::*;
 mod new_default;
 mod spy;
 
-pub(crate) use new_default::OwnerModule;
+pub(crate) use new_default::{Modules, OwnerModule};
 
 /// The facts rule 1 reads from one changed line.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -232,7 +232,7 @@ impl MockCallFacts {
             }
             seen.push(file);
             if let Some(source) = read_file(file) {
-                added.admit_file(file, &source, owner.name);
+                added.admit_file(file, &source, owner);
             }
         }
         self.new_default = Some(added);

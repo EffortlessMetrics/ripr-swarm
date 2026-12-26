@@ -35,6 +35,7 @@ export class Devtools {
   setSize(_at: string) {}
 }
 ";
+const PACKAGE: &str = "{\"name\": \"app\", \"dependencies\": {\"react\": \"^19\"}, \"devDependencies\": {\"vitest\": \"^3\", \"@testing-library/react\": \"^16\"}}";
 const GUARDED: &str = "if (position) { devtools.setPosition(position); }";
 const DEFAULTED: &str = "devtools.setPosition(position || 'bottom');";
 /// The test file replaces the class; its method is the mock.
@@ -50,11 +51,23 @@ fn is_credited(old: &str, then: &str, setup: &str, body: &str) -> Result<bool, S
     is_credited_in(OPEN, old, then, setup, body)
 }
 
+/// [`is_credited_with`] without files of its own.
+fn is_credited_in(
+    head: &str,
+    old: &str,
+    then: &str,
+    setup: &str,
+    body: &str,
+) -> Result<bool, String> {
+    is_credited_with(&[], head, old, then, setup, body)
+}
+
 /// Whether some finding on the changed line reads `exposed`, after `old`
 /// became `DEFAULTED` in front of `then` in the function that begins with
 /// `head`, beside a test file that runs `setup` at its top and `body` in its
-/// test.
-fn is_credited_in(
+/// test. `files` are written last, so they may replace `DEVTOOLS`.
+fn is_credited_with(
+    files: &[(&str, &str)],
     head: &str,
     old: &str,
     then: &str,
@@ -76,6 +89,7 @@ fn is_credited_in(
     let workspace = Workspace(root);
     let root = &workspace.0;
     write_file(root, "ripr.toml", "[languages]\nenabled = ['typescript']\n")?;
+    write_file(root, "package.json", PACKAGE)?;
     write_file(root, "src/devtools.ts", DEVTOOLS)?;
     write_file(
         root,
@@ -91,6 +105,9 @@ fn is_credited_in(
             "import {{ beforeEach, expect, test, vi }} from 'vitest';\nimport {{ render }} from '@testing-library/react';\nimport {{ Devtools, FALLBACK }} from '../src/devtools';\nimport {{ {name} }} from '../src/open';\n\n{setup}\n\ntest('places it', () => {{\n  {body}\n}});\n"
         ),
     )?;
+    for (path, contents) in files {
+        write_file(root, path, contents)?;
+    }
     // One import, one empty line, `head`, and the line that makes `devtools`.
     let line = head.lines().count() + 4;
     write_file(
@@ -380,6 +397,247 @@ fn a_new_default_is_credited_only_when_the_test_leaves_the_value_out() -> Result
         ),
     ] {
         if is_credited_in(head, GUARDED, "", setup, &format!("{body}\n  {CHECK}"))? != credited {
+            wrong.push(format!("{label}: expected credit {credited}"));
+        }
+    }
+    if wrong.is_empty() {
+        Ok(())
+    } else {
+        Err(wrong.join("\n"))
+    }
+}
+
+/// The refused rows pass before and after the change in a real Vitest run:
+/// something other than the changed line hands the mock `'bottom'`, or may.
+#[test]
+fn a_new_default_is_credited_only_when_no_other_code_can_call_the_mock() -> Result<(), String> {
+    const RUN: &str = "open();\n  expect(setPositionMock).toHaveBeenCalledWith('bottom');";
+    const SPY: &str = "const placed = vi.spyOn(Devtools.prototype, 'setPosition');\n  open();\n  expect(placed).toHaveBeenCalledWith('bottom');";
+    const POKE: (&str, &str) = (
+        "src/poke.ts",
+        "export const poke = (d: any) => { d.setPosition('bot' + 'tom'); };\n",
+    );
+    const GO: (&str, &str) = (
+        "src/go.ts",
+        "import { open } from './open';\nexport const go = () => { open('bottom'); };\n",
+    );
+    let replaced = |more: &str| format!("{more}\n{REPLACED}");
+    let earlier = |hooks: &str| {
+        format!(
+            "{REPLACED}\nconst other = vi.fn();\n{hooks}\ntest('earlier', () => {{ open(FALLBACK); }});"
+        )
+    };
+    let class = |change: &str, to: &str| DEVTOOLS.replace(change, to);
+    let mut wrong = Vec::new();
+    for (label, credited, files, head, then, setup, body) in [
+        (
+            "a React hook lists the instance",
+            true,
+            vec![],
+            "import { useEffect } from 'react';\nexport function open(position?: string) {",
+            "useEffect(() => {}, [position, devtools]);",
+            replaced(""),
+            RUN.to_string(),
+        ),
+        (
+            "a hook of the workspace gets the instance",
+            false,
+            vec![(
+                "src/watch.ts",
+                "export const useEffect = (_f: any, d: any[]) => { d[1].setPosition('bot' + 'tom'); };\n".to_string(),
+            )],
+            "import { useEffect } from './watch';\nexport function open(position?: string) {",
+            "useEffect(() => {}, [position, devtools]);",
+            replaced(""),
+            RUN.to_string(),
+        ),
+        (
+            "the owner hands the instance on",
+            false,
+            vec![(POKE.0, POKE.1.to_string())],
+            "import { poke } from './poke';\nexport function open(position?: string) {",
+            "poke(devtools);",
+            replaced(""),
+            RUN.to_string(),
+        ),
+        (
+            "the owner returns the instance",
+            false,
+            vec![(POKE.0, POKE.1.to_string())],
+            OPEN,
+            "return devtools;",
+            replaced("import { poke } from '../src/poke';"),
+            RUN.replace("open();", "poke(open());"),
+        ),
+        (
+            "a computed call",
+            false,
+            vec![],
+            OPEN,
+            "devtools['set' + 'Position'](FALLBACK);",
+            replaced(""),
+            RUN.to_string(),
+        ),
+        (
+            "a second function of the module",
+            false,
+            vec![],
+            "export function openAll() { open(FALLBACK); }\nexport function open(position?: string) {",
+            "",
+            replaced(""),
+            RUN.to_string(),
+        ),
+        (
+            "a module that calls the owner",
+            false,
+            vec![(GO.0, GO.1.to_string())],
+            OPEN,
+            "",
+            replaced("import { go } from '../src/go';"),
+            RUN.replace("open();", "open(); go();"),
+        ),
+        (
+            "a module that calls the owner through two barrels",
+            false,
+            vec![
+                ("src/a.ts", "export * from './b';\n".to_string()),
+                ("src/b.ts", "export { open } from './open';\n".to_string()),
+                (GO.0, GO.1.replace("./open", "./a")),
+            ],
+            OPEN,
+            "",
+            replaced("import { go } from '../src/go';"),
+            RUN.replace("open();", "open(); go();"),
+        ),
+        (
+            "a module loaded past the mocks",
+            false,
+            vec![(GO.0, GO.1.to_string())],
+            OPEN,
+            "",
+            replaced(""),
+            RUN.replace(
+                "open();",
+                "(await vi.importActual<any>('../src/go')).go(); open();",
+            ),
+        ),
+        (
+            "a module that calls nothing",
+            true,
+            vec![("src/log.ts", "export const log = () => 1;\n".to_string())],
+            "import { log } from './log';\nexport function open(position?: string) {",
+            "log();",
+            replaced(""),
+            RUN.to_string(),
+        ),
+        (
+            "the test makes an instance",
+            false,
+            vec![],
+            OPEN,
+            "",
+            replaced(""),
+            RUN.replace("open();", "open(); poke(new Devtools());"),
+        ),
+        (
+            "the test takes an instance from the mock",
+            false,
+            vec![],
+            OPEN,
+            "",
+            replaced(""),
+            RUN.replace("open();", "open(); poke(Devtools.mock.instances[0]);"),
+        ),
+        (
+            "the constructor hands `this` on",
+            false,
+            vec![(
+                "src/devtools.ts",
+                class(
+                    "  setPosition",
+                    "  constructor() { init(this); }\n  setPosition",
+                ) + "function init(d: any) { d['set' + 'Position']('bottom'); }\n",
+            )],
+            OPEN,
+            "",
+            String::new(),
+            SPY.to_string(),
+        ),
+        (
+            "a base class",
+            false,
+            vec![(
+                "src/devtools.ts",
+                class("export class Devtools", "import { Base } from './base';\nexport class Devtools extends Base"),
+            )],
+            OPEN,
+            "",
+            String::new(),
+            SPY.to_string(),
+        ),
+        (
+            "a spy on another class with the method",
+            false,
+            vec![(
+                "src/panel.ts",
+                "export class Panel { setPosition(_a: string) {} }\n".to_string(),
+            )],
+            OPEN,
+            "",
+            "import { Panel } from '../src/panel';".to_string(),
+            SPY.replace("Devtools.prototype", "Panel.prototype"),
+        ),
+        (
+            "another mock cleared",
+            false,
+            vec![],
+            OPEN,
+            "",
+            earlier("beforeEach(() => { other.mockClear(); });"),
+            RUN.to_string(),
+        ),
+        (
+            "cleared once",
+            false,
+            vec![],
+            OPEN,
+            "",
+            earlier("beforeAll(() => { vi.clearAllMocks(); });"),
+            RUN.to_string(),
+        ),
+        (
+            "cleared for another suite",
+            false,
+            vec![],
+            OPEN,
+            "",
+            earlier("describe('x', () => { beforeEach(() => { vi.clearAllMocks(); }); });"),
+            RUN.to_string(),
+        ),
+        (
+            "cleared after the check",
+            false,
+            vec![],
+            OPEN,
+            "",
+            earlier(""),
+            format!("{RUN}\n  vi.clearAllMocks();"),
+        ),
+        (
+            "the mock itself cleared",
+            true,
+            vec![],
+            OPEN,
+            "",
+            earlier("beforeEach(() => { setPositionMock.mockClear(); });"),
+            RUN.to_string(),
+        ),
+    ] {
+        let files: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(path, contents)| (*path, contents.as_str()))
+            .collect();
+        if is_credited_with(&files, head, GUARDED, then, &setup, &body)? != credited {
             wrong.push(format!("{label}: expected credit {credited}"));
         }
     }

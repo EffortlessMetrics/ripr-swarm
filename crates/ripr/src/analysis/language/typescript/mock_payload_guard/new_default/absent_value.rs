@@ -9,11 +9,11 @@
 use super::super::super::owners::identifier_writes;
 use super::super::super::parse::parse_on_worker;
 use super::super::super::source_type_for;
+use super::module_scan::{Clear, Lines, Runs};
 use oxc_ast::ast::*;
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::Parser;
 use oxc_syntax::scope::ScopeFlags;
-use std::ops::RangeInclusive;
 use std::path::Path;
 
 /// Where the owner reads the value from.
@@ -242,43 +242,64 @@ enum Passed {
     Unknown,
 }
 
+/// What a test file calls the owner.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct OwnerNames {
+    /// The owner, and what the file imports it as.
+    pub(super) functions: Vec<String>,
+    /// Names of whole modules that may hold it.
+    pub(super) namespaces: Vec<String>,
+}
+
+impl OwnerNames {
+    pub(super) fn new(owner: &str) -> Self {
+        Self {
+            functions: vec![owner.to_string()],
+            namespaces: Vec::new(),
+        }
+    }
+}
+
+/// How the changed call reads the value.
+pub(super) struct Reading<'a> {
+    pub(super) input: &'a Input,
+    /// `??`, so that an empty string is a value.
+    pub(super) nullish: bool,
+    pub(super) default: &'a str,
+}
+
+/// What records the call.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Recorder<'a> {
+    /// A mock of the whole file, which keeps the calls of earlier tests.
+    FileMock(&'a str),
+    /// A spy that the test installs itself.
+    Spy(&'a str),
+}
+
 /// The uses of the owner in one test file.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct OwnerUses {
     /// With the lines of the `test(..)` call around each use.
-    uses: Vec<(Passed, Option<RangeInclusive<usize>>)>,
-    /// The same for each `vi.clearAllMocks()` or `mock.mockClear()`.
-    clears: Vec<Option<RangeInclusive<usize>>>,
+    uses: Vec<(Passed, Option<Lines>, usize)>,
+    pub(super) clears: Vec<Clear>,
+    /// The test around each spy on the method.
+    pub(super) spies: Vec<Option<Lines>>,
 }
 
 impl OwnerUses {
     pub(super) fn read(
         file: &Path,
         source: &str,
-        owner: &str,
-        input: &Input,
-        operator: &str,
-        default: &str,
+        names: OwnerNames,
+        reading: &Reading<'_>,
     ) -> Option<Self> {
-        let nullish = operator == "??";
-        let (owner, input, default) = (owner.to_string(), input.clone(), default.to_string());
+        let nullish = reading.nullish;
+        let (input, default) = (reading.input.clone(), reading.default.to_string());
         parse_on_worker(file, source, move |file, source, allocator| {
             let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
             if parsed.panicked || !parsed.errors.is_empty() {
                 return None;
-            }
-            let mut names = vec![owner.clone()];
-            for statement in &parsed.program.body {
-                let Statement::ImportDeclaration(import) = statement else {
-                    continue;
-                };
-                for specifier in import.specifiers.iter().flatten() {
-                    if let ImportDeclarationSpecifier::ImportSpecifier(named) = specifier
-                        && named.imported.name() == owner.as_str()
-                    {
-                        names.push(named.local.name.to_string());
-                    }
-                }
             }
             let mut scan = UseScan {
                 source,
@@ -295,42 +316,109 @@ impl OwnerUses {
         .ok()?
     }
 
+    /// Adds a use nobody can read to each of these tests.
+    pub(super) fn unseen(&mut self, tests: impl IntoIterator<Item = Lines>) {
+        for test in tests {
+            let line = *test.start();
+            self.uses.push((Passed::Unknown, Some(test), line));
+        }
+    }
+
     /// Whether a recorded default in the test at `line` can only come from a
     /// use that passes nothing. Another test's calls stay on the mock until it
     /// is cleared.
-    pub(super) fn leave_the_value_out(&self, line: usize) -> bool {
-        let here = |lines: &Option<RangeInclusive<usize>>| {
-            lines.as_ref().is_none_or(|lines| lines.contains(&line))
-        };
-        let cleared = self.clears.iter().any(here);
-        self.uses
+    pub(super) fn leave_the_value_out(&self, line: usize, recorder: Recorder<'_>) -> bool {
+        let here = |lines: &Option<Lines>| lines.as_ref().is_none_or(|lines| lines.contains(&line));
+        let left_out = self
+            .uses
             .iter()
-            .any(|(passed, lines)| *passed == Passed::Absent && here(lines))
-            && !self
-                .uses
+            .any(|(passed, lines, _)| *passed == Passed::Absent && here(lines));
+        let unknown = |among: &dyn Fn(&Option<Lines>) -> bool| {
+            self.uses
                 .iter()
-                .any(|(passed, lines)| *passed == Passed::Unknown && (here(lines) || !cleared))
+                .any(|(passed, lines, _)| *passed == Passed::Unknown && among(lines))
+        };
+        // Calls from before this test: a file mock holds them, and so does a
+        // spy that another test put on the same method and left there.
+        let kept = match recorder {
+            Recorder::FileMock(_) => true,
+            Recorder::Spy(_) => self
+                .spies
+                .iter()
+                .any(|lines| lines.as_ref().is_none_or(|lines| !lines.contains(&line))),
+        };
+        left_out
+            && !unknown(&|lines| here(lines))
+            && (!kept || self.starts_empty(line, recorder) || !unknown(&|lines| !here(lines)))
+    }
+
+    /// Whether the mock is surely emptied between the tests before the one at
+    /// `line` and its first use of the owner.
+    fn starts_empty(&self, line: usize, recorder: Recorder<'_>) -> bool {
+        let (Recorder::FileMock(name) | Recorder::Spy(name)) = recorder;
+        let first_use = self
+            .uses
+            .iter()
+            .filter(|(_, lines, _)| lines.as_ref().is_some_and(|lines| lines.contains(&line)))
+            .map(|(_, _, at)| *at)
+            .min();
+        self.clears.iter().any(|clear| {
+            clear.mock.as_ref().is_none_or(|mock| mock == name)
+                && match &clear.runs {
+                    Runs::BeforeEach(suite) => {
+                        suite.as_ref().is_none_or(|lines| lines.contains(&line))
+                    }
+                    Runs::AfterEach => true,
+                    Runs::InTest(lines, at) => {
+                        lines.contains(&line) && first_use.is_some_and(|used| *at < used)
+                    }
+                }
+        })
     }
 }
 
 struct UseScan<'s> {
     source: &'s str,
-    /// The owner, and what the file imports it as.
-    names: Vec<String>,
+    names: OwnerNames,
     input: &'s Input,
     nullish: bool,
     default: &'s str,
-    test: Option<RangeInclusive<usize>>,
+    test: Option<Lines>,
     found: OwnerUses,
 }
 
 impl UseScan<'_> {
     fn is_owner(&self, name: &str) -> bool {
-        self.names.iter().any(|known| known == name)
+        self.names.functions.iter().any(|known| known == name)
     }
 
-    fn record(&mut self, passed: Passed) {
-        self.found.uses.push((passed, self.test.clone()));
+    fn is_namespace(&self, name: &str) -> bool {
+        self.names.namespaces.iter().any(|known| known == name)
+    }
+
+    /// `open`, `mod.open`, or `mod.default`.
+    fn is_owner_member(&self, member: &StaticMemberExpression<'_>) -> bool {
+        self.is_owner(member.property.name.as_str())
+            || (member.property.name == "default"
+                && matches!(
+                    member.object.get_inner_expression(),
+                    Expression::Identifier(id) if self.is_namespace(id.name.as_str())
+                ))
+    }
+
+    /// The object in front of `.member`; a module's own name goes nowhere.
+    fn object(&mut self, object: &Expression<'_>) {
+        if !matches!(
+            object.get_inner_expression(),
+            Expression::Identifier(id) if self.is_namespace(id.name.as_str())
+        ) {
+            self.visit_expression(object);
+        }
+    }
+
+    fn record(&mut self, passed: Passed, at: u32) {
+        let line = self.line(at);
+        self.found.uses.push((passed, self.test.clone(), line));
     }
 
     fn line(&self, offset: u32) -> usize {
@@ -442,31 +530,16 @@ impl UseScan<'_> {
 
 impl<'a> Visit<'a> for UseScan<'_> {
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
-        if let Expression::StaticMemberExpression(callee) = &call.callee
-            && [
-                "clearAllMocks",
-                "resetAllMocks",
-                "restoreAllMocks",
-                "mockClear",
-                "mockReset",
-                "mockRestore",
-            ]
-            .contains(&callee.property.name.as_str())
-        {
-            self.found.clears.push(self.test.clone());
-        }
         let used = match call.callee.get_inner_expression() {
             Expression::Identifier(id) => self.is_owner(id.name.as_str()),
-            Expression::StaticMemberExpression(member) => {
-                self.is_owner(member.property.name.as_str())
-            }
+            Expression::StaticMemberExpression(member) => self.is_owner_member(member),
             _ => false,
         };
         if used {
             let passed = self.arguments(&call.arguments);
-            self.record(passed);
+            self.record(passed, call.span.start);
             if let Expression::StaticMemberExpression(member) = call.callee.get_inner_expression() {
-                self.visit_expression(&member.object);
+                self.object(&member.object);
             }
             for argument in &call.arguments {
                 self.visit_argument(argument);
@@ -493,7 +566,7 @@ impl<'a> Visit<'a> for UseScan<'_> {
         };
         if used {
             let passed = self.attributes(element);
-            self.record(passed);
+            self.record(passed, element.span.start);
             for attribute in &element.attributes {
                 self.visit_jsx_attribute_item(attribute);
             }
@@ -505,16 +578,22 @@ impl<'a> Visit<'a> for UseScan<'_> {
     fn visit_jsx_closing_element(&mut self, _: &JSXClosingElement<'a>) {}
 
     fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
-        if self.is_owner(id.name.as_str()) {
-            self.record(Passed::Unknown);
+        if self.is_owner(id.name.as_str()) || self.is_namespace(id.name.as_str()) {
+            self.record(Passed::Unknown, id.span.start);
         }
     }
 
     fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
-        if self.is_owner(member.property.name.as_str()) {
-            self.record(Passed::Unknown);
+        if self.is_owner_member(member) {
+            self.record(Passed::Unknown, member.span.start);
         }
-        walk::walk_static_member_expression(self, member);
+        self.object(&member.object);
+    }
+
+    // `mod['open']`. A key chosen at run time refuses the whole file.
+    fn visit_computed_member_expression(&mut self, member: &ComputedMemberExpression<'a>) {
+        self.visit_expression(&member.expression);
+        self.visit_expression(&member.object);
     }
 
     fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {

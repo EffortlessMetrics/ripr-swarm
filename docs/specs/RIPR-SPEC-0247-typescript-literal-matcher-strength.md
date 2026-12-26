@@ -581,7 +581,8 @@ The changed line is a whole statement `receiver.method(value || 'literal')`
 `expect(mock).toHaveBeenCalledWith('literal')`. The payload is credited as the
 changed call's when all of these hold:
 
-- the owner names the literal once and calls `.method` once;
+- the owner names the literal once, and its module calls or reads `.method`
+  only on the changed line;
 - no removed line of the file names the literal, and each removed call of the
   method passed `value` itself, or a `const` a removed line bound to it. So
   the old code could not hand the literal over;
@@ -593,14 +594,36 @@ changed call's when all of these hold:
   property for it, or `undefined`, `null` or (with `||`) `''`. Every other use
   of the owner in the test, in a hook or in a helper of the file passes
   another string. A constant, a spread or an owner handed on as a value
-  refuses the credit, because it can carry the literal to the old call too. A
-  use in another test counts as well, unless a hook or this test clears the
-  mocks;
-- the mock stands for the method: the test file binds it once
-  (`this.method = mock` or `method: mock`, for `const mock = vi.fn(..)` or
-  `jest.fn(..)`), or the test declares it as
-  `vi.spyOn(<object>, 'method')`. The test uses it otherwise only through its
-  `.mock..` members.
+  refuses the credit, because it can carry the literal to the old call too;
+- a use in another test counts as well, unless the mock is cleared in between:
+  by a `beforeEach` of the file or of a suite around this test, by a file-level
+  `afterEach`, or by this test before it uses the owner. The clear is a plain
+  statement and clears every mock or this one;
+- `receiver` holds the one instance the owner makes of an imported class
+  (`new Class(..)`, or the one value of a React `useState` or `useMemo`
+  callback). The module uses the instance only as `receiver.member` and in the
+  dependency list of a React hook, uses the class only there, and only exports
+  the owner. So no other code gets the instance;
+- the mock stands for the method on that class. Either the test file replaces
+  the class's module once and binds the mock there (`this.method = mock` or
+  `method: mock`, for a file-level `const mock = vi.fn(..)` or `jest.fn(..)`),
+  or the test declares it as `vi.spyOn(Class.prototype, 'method')` and the
+  class extends nothing, has no decorator, keeps `this` to itself, and its file
+  names the method once. The test uses the mock otherwise only through its
+  `.mock..` members;
+- the test file makes no instance of the class and takes none from its mock;
+- no other module can reach the class or the owner. The rule reads each
+  workspace module that the test file, the owner's module and (for a spy) the
+  class's module load, directly or through others. None may load the class or
+  the owner, except to export it again under the same name. A package that the
+  nearest or root `package.json` declares with a version is not read, because
+  it cannot import workspace code. A module the rule cannot find or parse, a
+  specifier or member name computed at run time, `eval`, or more than 192
+  modules refuses the credit.
+
+Rejected: crediting a spy on any object with a method of that name, and
+reading any later `.mockClear()` as a clear of this mock. Both credited tests
+that pass before and after the change.
 
 The recorded call then shows that the line ran, inside whatever callback holds
 it, with an input that needs the default. So the rules that ask a test for
@@ -843,8 +866,9 @@ such an input, or for proof that a callback runs, do not withdraw this credit.
   parameter. `fixtures/typescript-verdict-corpus` pins it:
   `shape-barrel-namespace-reexport` reads `credited`.
 - `crates/ripr/tests/typescript_new_default_mock.rs` pins rule 7: the replaced
-  class and the prototype spy, each fact that refuses, and the ways a test
-  leaves the value out or may still pass it.
+  class and the prototype spy, each fact that refuses, the ways a test
+  leaves the value out or may still pass it, and the other code that can call
+  the mock.
 
 ## Implementation Mapping
 
@@ -866,6 +890,9 @@ such an input, or for proof that a callback runs, do not withdraw this credit.
   `NewDefault` (rule 7), read through `MockCallFacts::read_new_default` and
   `sees_new_default_in`. `new_default/absent_value.rs`: `Input` and
   `OwnerUses`, what the owner reads and what the test file passes.
+  `new_default/module_scan.rs`: `ModuleScan`, how one module uses the method,
+  the class and the mocks. `new_default/sole_caller.rs`: `Walk::is_closed` and
+  `Walk::plain_class`, whether other code can call the mock.
 - `crates/ripr/src/analysis/language/typescript/classifier.rs`:
   `strongest_family_matching_oracle` and `ts_changed_value_is_observed`
   read the credited payload as strong (rules 1 and 4), and `project_credited_mock_rows`
