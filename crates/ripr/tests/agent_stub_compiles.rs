@@ -1579,7 +1579,14 @@ fn bare_at_stubs_only_a_reported_gap() -> Result<(), String> {
         !pinned.status.success(),
         "a seam the tests pin is no gap to stub: {stdout}{stderr}"
     );
-    assert!(stderr.contains("no reported gap"), "{stderr}");
+    assert!(
+        stderr.contains("no gap ripr can stub is in the function at src/lib.rs:2"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("`ripr check` can still report a changed line there"),
+        "{stderr}"
+    );
 
     let open = stub_at("src/lib.rs:6")?;
     let stdout = String::from_utf8_lossy(&open.stdout).to_string();
