@@ -3157,15 +3157,12 @@ exit 2
 
     /// A probe peer that consumes stdin to EOF, prints one initialize reply,
     /// and exits immediately: the fastest possible reply shape, where the
-    /// reader thread races the child's exit.
+    /// reader thread races the child's exit. Windows only: a batch peer needs
+    /// a file. Unix peers are passed inline, see `inline_probe_peer`.
+    #[cfg(windows)]
     fn write_probe_reply_stub(root: &Path) -> Result<PathBuf, String> {
-        let stub = if cfg!(windows) {
-            root.join("stub-ripr-reply.cmd")
-        } else {
-            root.join("stub-ripr-reply.sh")
-        };
-        let body: &str = if cfg!(windows) {
-            r#"@echo off
+        let stub = root.join("stub-ripr-reply.cmd");
+        let body = r#"@echo off
 if /i "%1"=="mcp" (
   findstr /r /c:".*" >nul
   echo {"jsonrpc":"2.0","id":"setup-probe","result":{"protocolVersion":"2025-11-25"}}
@@ -3173,31 +3170,41 @@ if /i "%1"=="mcp" (
 )
 echo ripr 0.99.0-probe
 exit /b 0
-"#
-        } else {
-            r#"#!/bin/sh
-if [ "$1" = "mcp" ]; then
-  cat >/dev/null
-  echo '{"jsonrpc":"2.0","id":"setup-probe","result":{"protocolVersion":"2025-11-25"}}'
-  exit 0
-fi
-echo "ripr 0.99.0-probe"
-exit 0
-"#
-        };
+"#;
         fs::write(&stub, body).map_err(|err| format!("write probe stub: {err}"))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mut permissions = fs::metadata(&stub)
-                .map_err(|err| format!("stat probe stub: {err}"))?
-                .permissions();
-            permissions.set_mode(0o755);
-            fs::set_permissions(&stub, permissions)
-                .map_err(|err| format!("chmod probe stub: {err}"))?;
-        }
         Ok(stub)
     }
+
+    /// A probe peer run as `/bin/sh -c <script>`, with no script file.
+    ///
+    /// Writing a script and running it at once fails with `ETXTBSY` when
+    /// another test thread forks while the script is open for writing: the
+    /// forked child holds the write descriptor until its own `exec` (the
+    /// class recorded on `publish_spawnable_stub` in `reports/release.rs`).
+    /// With both probe tests running in one test process that failed 7 of
+    /// 4,000 runs ("Text file busy (os error 26)") (#21576). An inline script
+    /// has no file to hold open.
+    #[cfg(unix)]
+    fn inline_probe_peer(script: &str) -> Command {
+        muse_command(
+            Path::new("/bin/sh"),
+            &["-c".to_string(), script.to_string()],
+        )
+    }
+
+    /// The fast peer: consume stdin to EOF, print one initialize reply, exit.
+    #[cfg(unix)]
+    const FAST_PROBE_PEER: &str = r#"cat >/dev/null
+echo '{"jsonrpc":"2.0","id":"setup-probe","result":{"protocolVersion":"2025-11-25"}}'
+exit 0
+"#;
+
+    /// The held peer: the same reply, then one process that stays up.
+    #[cfg(unix)]
+    const HELD_PROBE_PEER: &str = r#"cat >/dev/null
+echo '{"jsonrpc":"2.0","id":"setup-probe","result":{"protocolVersion":"2025-11-25"}}'
+exec sleep 60
+"#;
 
     /// Regression for the reader/drain race: the peer's final reply must be
     /// retained in the probe evidence and reach the classification, even when
@@ -3214,16 +3221,19 @@ exit 0
     /// `held_probe_reply_ends_the_trial_and_is_retained`.
     #[test]
     fn fast_probe_reply_is_retained_for_classification() -> Result<(), String> {
+        #[cfg(unix)]
+        let outcome = probe_ripr_mcp(inline_probe_peer(FAST_PROBE_PEER))?;
+        #[cfg(windows)]
         let root = temp_root("probe-reply")?;
-        let stub = write_probe_reply_stub(&root)?;
+        #[cfg(windows)]
         let outcome = probe_ripr_mcp(muse_command(
-            &stub,
+            &write_probe_reply_stub(&root)?,
             &["mcp".to_string(), "--stdio".to_string()],
         ))?;
         assert!(
             outcome.got_initialize_reply,
-            "the fast reply must reach the classification; retained lines: {:?}",
-            outcome.stdout_lines
+            "the fast reply must reach the classification; retained lines: {:?}; spawn error: {:?}",
+            outcome.stdout_lines, outcome.spawn_error
         );
         let retained: Vec<u8> = outcome.stdout_lines.iter().flatten().copied().collect();
         assert!(
@@ -3245,6 +3255,7 @@ exit 0
                 ));
             }
         }
+        #[cfg(windows)]
         let _ = fs::remove_dir_all(&root);
         Ok(())
     }
@@ -3258,34 +3269,13 @@ exit 0
     #[cfg(unix)]
     #[test]
     fn held_probe_reply_ends_the_trial_and_is_retained() -> Result<(), String> {
-        use std::os::unix::fs::PermissionsExt;
-        let root = temp_root("probe-held-reply")?;
-        let stub = root.join("stub-ripr-held-reply.sh");
-        fs::write(
-            &stub,
-            r#"#!/bin/sh
-cat >/dev/null
-echo '{"jsonrpc":"2.0","id":"setup-probe","result":{"protocolVersion":"2025-11-25"}}'
-exec sleep 60
-"#,
-        )
-        .map_err(|err| format!("write held probe stub: {err}"))?;
-        let mut permissions = fs::metadata(&stub)
-            .map_err(|err| format!("stat held probe stub: {err}"))?
-            .permissions();
-        permissions.set_mode(0o755);
-        fs::set_permissions(&stub, permissions)
-            .map_err(|err| format!("chmod held probe stub: {err}"))?;
         let started = std::time::Instant::now();
-        let outcome = probe_ripr_mcp(muse_command(
-            &stub,
-            &["mcp".to_string(), "--stdio".to_string()],
-        ))?;
+        let outcome = probe_ripr_mcp(inline_probe_peer(HELD_PROBE_PEER))?;
         let elapsed = started.elapsed();
         assert!(
             outcome.got_initialize_reply,
-            "retained lines: {:?}",
-            outcome.stdout_lines
+            "retained lines: {:?}; spawn error: {:?}",
+            outcome.stdout_lines, outcome.spawn_error
         );
         let retained: Vec<u8> = outcome.stdout_lines.iter().flatten().copied().collect();
         assert!(
@@ -3303,7 +3293,6 @@ exec sleep 60
             elapsed < Duration::from_secs(30),
             "the probe returned only after {elapsed:?}; the replying peer was left running"
         );
-        let _ = fs::remove_dir_all(&root);
         Ok(())
     }
 
