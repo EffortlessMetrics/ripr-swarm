@@ -516,6 +516,7 @@ pub(super) fn inline_array_return_witnessed(
                 defaults: &defaults,
                 options: &[],
                 arguments: &arguments,
+                test_file: &test.file,
             };
             arguments.len() == owner.params.len()
                 && arguments.iter().all(|arg| is_scalar_literal(arg.trim()))

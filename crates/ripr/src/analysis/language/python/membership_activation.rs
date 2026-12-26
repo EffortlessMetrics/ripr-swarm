@@ -80,12 +80,16 @@
 //! side that can select another value (a conditional, `or`, an operator) does
 //! not engage the rule.
 //!
+//! A subject that is a plain attribute of an owner parameter other than
+//! `self`/`cls` (`response.status_code in (200, 500)`) takes its value from
+//! the object a test builds, and is read the same way (#17686).
+//!
 //! Not engaged, so the existing verdict stands: a whole-collection
 //! replacement with nothing else changed, a non-literal or computed display,
-//! a subject that is not a parameter, an environment-read local, one of the
-//! transforms above or an arithmetic expression of no owner parameter (an
-//! alias, `self.attr`, `cfg["key"]`), a source that does not parse, and a
-//! `match` arm.
+//! a subject that is not a parameter, a parameter attribute, an
+//! environment-read local, one of the transforms above or an arithmetic
+//! expression of no owner parameter (an alias, `self.attr`, `p.a.b`,
+//! `cfg["key"]`), a source that does not parse, and a `match` arm.
 
 mod unplaced_subject;
 
@@ -149,6 +153,9 @@ enum Transform {
     Upper,
     Strip,
     Str,
+    /// `p.attr`: an attribute of the parameter. No call input is placed on
+    /// it; the value comes from whatever object the test builds (#17686).
+    Attribute,
     /// `self.<attr>` in a plain `@property` getter (#15490): read through
     /// `property_read`, never placed by a call row.
     SelfAttribute,
@@ -633,6 +640,20 @@ fn member_gap(
         return Some(unevaluable_gap(new, readable.first()));
     }
     let altered = altered_members(&old.members, &new.members)?;
+    if new.transform == Transform::Attribute {
+        // #17686: the attribute's value comes from the object a test builds
+        // (`Response(500)`), which no call row carries.
+        if owner.term_facts.runs_beyond_test_calls() {
+            return None;
+        }
+        return unplaced_subject::attribute_gap(
+            owner,
+            owner_source,
+            new,
+            &altered,
+            related_candidates,
+        );
+    }
     let rebinding = subject_rebinding(owner, owner_source, new.lines.0 - 1, subject)?;
     // An owner that runs again inside a test call can test an altered member
     // no test spells (#19548): unlike an unread test call, which the reason
@@ -1120,6 +1141,12 @@ fn site(text: &SourceText<'_>, compare: &ast::ExprCompare) -> Option<Site> {
 fn subject(expr: &Expr) -> Option<(String, Transform)> {
     match expr {
         Expr::Name(name) => Some((name.id.to_string(), Transform::Identity)),
+        Expr::Attribute(attribute) => match attribute.value.as_ref() {
+            Expr::Name(name) if !matches!(name.id.as_str(), "self" | "cls") => {
+                Some((name.id.to_string(), Transform::Attribute))
+            }
+            _ => None,
+        },
         Expr::Call(call) if call.keywords.is_empty() => {
             match (call.func.as_ref(), call.args.as_slice()) {
                 (Expr::Attribute(attribute), []) => {
@@ -1439,6 +1466,7 @@ fn leaves_unchanged(transform: Transform, content: &str) -> bool {
     }
     match transform {
         Transform::Identity | Transform::Str => true,
+        Transform::Attribute => false,
         Transform::Lower => content.to_ascii_lowercase() == content,
         Transform::Upper => content.to_ascii_uppercase() == content,
         Transform::Strip => {
