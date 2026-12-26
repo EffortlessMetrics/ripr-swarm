@@ -267,23 +267,7 @@ pub(in crate::analysis) fn owner_unreferenced_in_workspace(
     if owner.name.is_empty() || owner.name == "main" {
         return false;
     }
-    let inert = |attr: &String| {
-        if attr.trim_start().starts_with("//") {
-            return true;
-        }
-        let inner = attr
-            .trim()
-            .trim_start_matches("#!")
-            .trim_start_matches('#')
-            .trim_start_matches('[')
-            .trim_start();
-        let name: String = inner
-            .chars()
-            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == ':')
-            .collect();
-        INERT_OWNER_ATTRS.contains(&name.as_str())
-    };
-    if !owner.attrs.iter().all(inert) || !owner.impl_attrs.iter().all(inert) {
+    if !attributes_are_inert(owner) {
         return false;
     }
     // `fn r#name` is called as `name(..)` too (#20755).
@@ -321,6 +305,28 @@ pub(in crate::analysis) fn owner_unreferenced_in_workspace(
         }
     }
     own_file_seen
+}
+
+/// Whether every attribute on `owner` and on its `impl` is one of
+/// [`INERT_OWNER_ATTRS`] or a comment.
+pub(super) fn attributes_are_inert(owner: &FunctionSummary) -> bool {
+    let inert = |attr: &String| {
+        if attr.trim_start().starts_with("//") {
+            return true;
+        }
+        let inner = attr
+            .trim()
+            .trim_start_matches("#!")
+            .trim_start_matches('#')
+            .trim_start_matches('[')
+            .trim_start();
+        let name: String = inner
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == ':')
+            .collect();
+        INERT_OWNER_ATTRS.contains(&name.as_str())
+    };
+    owner.attrs.iter().all(inert) && owner.impl_attrs.iter().all(inert)
 }
 
 fn contains_word(line: &str, word: &str) -> bool {
@@ -534,15 +540,22 @@ impl UnseenReachNames {
     pub(in crate::analysis) fn may_reach_unseen(&self, owner: &FunctionSummary) -> bool {
         self.runs_through_language_dispatch(owner)
             || self.external_docs
-            || named_outside_own_body(
-                owner,
-                if is_established_free_function(owner) {
-                    self.named_free.get(&owner.name).copied()
-                } else {
-                    self.named.get(&owner.name).copied()
-                }
-                .unwrap_or(0),
-            )
+            || named_outside_own_body(owner, self.namings_of(owner))
+    }
+
+    /// How often sources name `owner` in a spelling that can denote it.
+    pub(super) fn namings_of(&self, owner: &FunctionSummary) -> usize {
+        if is_established_free_function(owner) {
+            self.named_free.get(&owner.name).copied()
+        } else {
+            self.named.get(&owner.name).copied()
+        }
+        .unwrap_or(0)
+    }
+
+    /// Whether some file pulls in docs the index did not read.
+    pub(super) fn reads_external_docs(&self) -> bool {
+        self.external_docs
     }
 }
 
@@ -1114,7 +1127,7 @@ fn count_identifier_outside_fn_definition(source: &str, name: &str) -> usize {
 /// [`count_identifier_outside_fn_definition`] for the spellings that can
 /// reach `owner`: for an established free function only the namings of
 /// [`free_function_namings`] count, otherwise every naming does.
-fn count_namings_for_owner(source: &str, owner: &FunctionSummary) -> usize {
+pub(super) fn count_namings_for_owner(source: &str, owner: &FunctionSummary) -> usize {
     if !is_established_free_function(owner) {
         return count_identifier_outside_fn_definition(source, &owner.name);
     }
