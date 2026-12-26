@@ -6576,6 +6576,168 @@ fn pilot_names_changed_files_its_ranking_leaves_out() {
     );
 }
 
+/// #20892: a changed file pilot never ranks is not covered by an empty
+/// ranking, so every close names `ripr check` for it. The same run without
+/// such a file keeps its ordinary close.
+#[test]
+fn pilot_empty_ranking_points_to_check_for_a_changed_file_it_never_ranks() {
+    use crate::analysis::DiffOnlySource;
+    use crate::domain::LanguageId;
+    let artifacts = pilot_artifacts();
+    let change = |files: &[&str], build_script: bool, entries: &[ClassifiedSeam]| {
+        let diff = files
+            .iter()
+            .map(|file| one_line_diff(file, 3))
+            .collect::<String>();
+        let change =
+            PilotCurrentChange::from_diff_text(Path::new("."), Some("main".to_string()), &diff);
+        let change = if build_script {
+            change.with_diff_only_files(vec![(
+                PathBuf::from("build.rs"),
+                DiffOnlySource::BuildScript,
+            )])
+        } else {
+            change
+        };
+        change.with_seams_counted(entries, None)
+    };
+    let build_routes = |discovered: &[(LanguageId, PathBuf)],
+                        unanalyzed: Vec<(&'static str, usize)>| {
+        PilotLanguageRoutes::from_discovered(
+            Path::new("."),
+            true,
+            &[LanguageId::Rust, LanguageId::TypeScript],
+            true,
+            discovered,
+        )
+        .with_unanalyzed(unanalyzed, true)
+    };
+    let typescript = [(LanguageId::TypeScript, PathBuf::from("a.ts"))];
+    let withheld = [classified_with(
+        SeamGripClass::Opaque,
+        "src/lib.rs",
+        3,
+        Vec::new(),
+        Vec::new(),
+    )];
+    let none: &[ClassifiedSeam] = &[];
+    let whole =
+        "Pilot ranked no gap, but it did not check your changed Rust code: run `ripr check --root ";
+    let part = "Pilot ranked no gap, but it did not check all of your changed Rust code: run `ripr check --root ";
+    // Changed files, seams, routes, the pointer, and the control's close.
+    let cases = [
+        (
+            vec!["build.rs"],
+            none,
+            None,
+            whole,
+            "No gap was found, so there is no test to add;",
+        ),
+        (
+            vec!["build.rs", "src/lib.rs"],
+            none,
+            None,
+            part,
+            "No gap was found, so there is no test to add;",
+        ),
+        (
+            vec!["build.rs", "src/lib.rs"],
+            &withheld[..],
+            None,
+            part,
+            "Nothing to act on yet:",
+        ),
+        (
+            vec!["build.rs"],
+            none,
+            Some(build_routes(&[], vec![("Go", 2)])),
+            whole,
+            "No follow-up command applies:",
+        ),
+        (
+            vec!["build.rs"],
+            none,
+            Some(build_routes(&typescript, Vec::new())),
+            whole,
+            "",
+        ),
+    ];
+    for (files, entries, routes, pointer, ordinary) in cases {
+        for build_script in [true, false] {
+            let change = change(files.as_slice(), build_script, entries);
+            let context = PilotSummaryContext {
+                config: None,
+                current_change: Some(&change),
+                language_routes: routes.as_ref(),
+                ..pilot_context(&artifacts)
+            };
+            for text in [
+                render_pilot_terminal(entries, context),
+                render_pilot_summary_md(entries, context),
+            ] {
+                let close = text
+                    .rsplit_once("agent-seam-packets.json")
+                    .map_or(text.as_str(), |(_, close)| close);
+                assert_eq!(text.contains(pointer), build_script, "{files:?}:\n{text}");
+                if ordinary.starts_with("No follow-up") {
+                    assert!(
+                        close.contains("with their own tests."),
+                        "{files:?}:\n{text}"
+                    );
+                }
+                if !ordinary.is_empty() {
+                    assert_eq!(
+                        close.contains(ordinary),
+                        !build_script,
+                        "{files:?}:\n{text}"
+                    );
+                }
+            }
+            // A seam limit keeps its own close, which does not cover the file.
+            let limit = crate::analysis::SeamLimitInfo {
+                analyzed: 3,
+                total: 7,
+                source: crate::analysis::SeamLimitSource::Default,
+            };
+            let limited = PilotSummaryContext {
+                seam_limit: Some(&limit),
+                ..context
+            };
+            for text in [
+                render_pilot_terminal(entries, limited),
+                render_pilot_summary_md(entries, limited),
+            ] {
+                assert_eq!(text.contains(pointer), build_script, "{files:?}:\n{text}");
+                assert!(
+                    text.contains("raise or remove RIPR_PILOT_SEAM_BUDGET"),
+                    "{files:?}:\n{text}"
+                );
+            }
+            // So does a declined file, when nothing is withheld.
+            let declined = build_routes(&[], Vec::new()).with_declined_rust_files(vec![
+                crate::analysis::DeclinedRustFile {
+                    path: PathBuf::from("src/deep.rs"),
+                    reason: "static limit rust_nesting_budget".to_string(),
+                },
+            ]);
+            let declined = PilotSummaryContext {
+                language_routes: Some(&declined),
+                ..context
+            };
+            for text in [
+                render_pilot_terminal(none, declined),
+                render_pilot_summary_md(none, declined),
+            ] {
+                assert_eq!(text.contains(pointer), build_script, "{files:?}:\n{text}");
+                assert!(
+                    text.contains("split them as described"),
+                    "{files:?}:\n{text}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn pilot_renderers_say_whether_the_top_recommendation_is_in_the_current_change()
 -> Result<(), String> {
