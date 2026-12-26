@@ -19,7 +19,7 @@ use super::*;
 mod payload_call;
 
 pub(crate) use payload_call::{
-    PayloadCallReach, payload_call_may_reach_owner, payload_call_reach_owner,
+    PayloadCallReach, payload_call_may_reach_owner, payload_call_reach_owner, payload_is_owner_call,
 };
 
 /// One lexical token of a changed line, as far as rule 4 needs it.
@@ -540,6 +540,9 @@ pub(crate) struct ErrorChangeFacts {
     /// Both sides throw and the text before the throw site is the same, so
     /// the change lies inside the thrown expression (#17576).
     throw_prefix_unchanged: bool,
+    /// The properties of the thrown error the edit can move; `None` when
+    /// ripr does not follow them (#20319).
+    moved_error_keys: Option<match_object_keys::MovedErrorKeys>,
 }
 
 impl ErrorChangeFacts {
@@ -664,6 +667,7 @@ impl ErrorChangeFacts {
                 calls_unknown_function_except(&format!("{{{masked}"), &[], true)
             }),
             other_throw_sites: None,
+            moved_error_keys: None,
         }
     }
 
@@ -815,6 +819,27 @@ impl ErrorChangeFacts {
                 owner_source_start_line,
             )
         });
+        self
+    }
+
+    /// Reads which properties of the thrown error the edit can move, from
+    /// the owner's file after the change (#20319). Only a one-for-one line
+    /// replacement whose text before the throw is unchanged is read.
+    pub(crate) fn with_moved_error_keys(
+        mut self,
+        file: &Path,
+        line: usize,
+        old_line: Option<&str>,
+        new_line: &str,
+        read_source: impl FnOnce() -> Option<String>,
+    ) -> Self {
+        if self.throw_prefix_unchanged
+            && let Some(old_line) = old_line
+            && let Some(source) = read_source()
+        {
+            self.moved_error_keys =
+                match_object_keys::moved_error_keys(file, &source, line, old_line, new_line);
+        }
         self
     }
 
@@ -1339,6 +1364,21 @@ pub(crate) fn error_payload_credits(
     }
 }
 
+/// Whether a `rejects.toMatchObject` payload lists no property that the edit
+/// of the thrown error can move (#20319). It says so only for the error at
+/// the throw site: the caller also asks `payload_is_owner_call`, since a
+/// function between the owner and the test may replace that error.
+pub(crate) fn matched_object_misses_edit(
+    payload: &TypeScriptErrorPayload,
+    facts: &ErrorChangeFacts,
+) -> bool {
+    payload.kind == TypeScriptErrorPayloadKind::RejectsMatchObject
+        && facts
+            .moved_error_keys
+            .as_ref()
+            .is_some_and(|keys| !keys.listed_in(&payload.expected))
+}
+
 /// The value of a single string-literal source text.
 fn string_literal_value(text: &str) -> Option<String> {
     match tokenize(text)?.as_slice() {
@@ -1475,6 +1515,7 @@ pub(crate) fn test_error_payload_callback_mismatch_owner(
 }
 
 mod exact_message;
+mod match_object_keys;
 mod other_throw_sites;
 
 #[cfg(test)]
