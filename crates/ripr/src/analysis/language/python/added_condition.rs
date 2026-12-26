@@ -56,7 +56,8 @@ pub(super) fn added_if_arm_is_all_new(
     let Some(header_index) = header_line.checked_sub(1) else {
         return false;
     };
-    let (Some(header), Some(header_indent)) = (lines.line(header_index), lines.indent(header_index))
+    let (Some(header), Some(header_indent)) =
+        (lines.line(header_index), lines.indent(header_index))
     else {
         return false;
     };

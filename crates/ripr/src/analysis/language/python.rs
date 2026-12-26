@@ -2953,10 +2953,7 @@ impl PythonAdapter {
                                     source,
                                     added.line,
                                     |line| {
-                                        changed
-                                            .added_lines
-                                            .iter()
-                                            .any(|other| other.line == line)
+                                        changed.added_lines.iter().any(|other| other.line == line)
                                             && !counterparts.contains_key(&line)
                                     },
                                     |text| {

@@ -1,0 +1,25 @@
+{
+  "id": "python_added_condition_never_true",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_added_condition_never_true",
+  "vector": "an_added_condition_no_input_makes_true_is_not_credited",
+  "control": "must_stay_weakly_exposed",
+  "probe_family": "predicate",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 2
+    },
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

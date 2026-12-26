@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: an `if` added together with its whole body no longer reads `exposed` when every tested call leaves its condition false. Those calls run the code they ran before the change, so the finding reads `weakly_exposed` and names the condition as the missing input. A body of moved old code, an `else` arm, a recursive function or an unread call keeps the earlier reading (#21599).
