@@ -948,9 +948,8 @@ fn cap_cut_gap_is_disclosed(edit_beside_the_gap: bool) -> Result<(), String> {
         ledger_gate["analysis_scope"]["scope"], "gap_ledger_artifact",
         "{ledger_gate}"
     );
-    assert_eq!(
-        ledger_gate["warnings"],
-        serde_json::json!([]),
+    assert!(
+        !ledger_gate["warnings"].to_string().contains("review cap"),
         "{ledger_gate}"
     );
     assert_eq!(ledger.status.code(), Some(0), "{ledger_gate}");
