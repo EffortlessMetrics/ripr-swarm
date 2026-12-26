@@ -1,0 +1,111 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/owner_pin_guard_and_tail_mixed_pin/input
+
+Summary: 3 changed behavior(s) checked: 0 exposed, 3 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 3 of 3 finding(s) unsuppressed
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 1 changed file(s), 4 changed line(s), 2 candidate line(s), 3 changed behavior(s) checked, 3 finding(s)
+
+Shared evidence and guidance
+  E1 [findings 1, 3]: reach yes: Related tests appear to reach owner: owner_of_nine
+  E2 [findings 1, 3]: infection yes: Reachable tests can plausibly activate this changed behavior
+  E3 [findings 1, 3]: observation yes: A related test observes a value or effect near the changed behavior
+  E4 [findings 1, 3]: discriminator weak: Discriminator unconfirmed: no assertion text references the changed expression
+  E5 [findings 1, 3]: related test src/lib.rs:11 owner_of_nine uses strong exact value oracle: assert_eq!(owner(9), Ok(10)); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
+  E6 [findings 1, 3]: source assertion argument value 10 at line 12
+  E7 [findings 1, 3]: source function argument value a = 9 at line 12
+
+Finding 1: WARNING ./src/lib.rs:2
+  id: probe:src_lib.rs:error_path:51e73f00
+Changed
+  before: if a > 5 { return Err(1); }
+  after:  return Err(1)
+Change type
+  error handling changed
+  family: error_path
+  delta:  value (changes a computed value)
+  owner:  src/lib.rs::owner
+  gap id (for scripts): gap:rust:src/lib.rs:owner:error_variant:error_path:err_1
+Static exposure
+  weakly_exposed (warning, confidence 0.66)
+Evidence
+  shared evidence: E1, E2
+  - propagation weak: No complete owner-bound propagation witness found for error variant: Result::Err(1)
+  shared evidence: E3, E4
+  - local flow reaches error variant: Result::Err(1) (line 2)
+  shared evidence: E5, E6, E7
+Weakness
+  - No exact error variant discriminator was detected
+Next step
+  - The related test `owner_of_nine` already asserts an exact value; the gap is not the assertion shape. Add a test input that executes the changed error arm and assert the exact variant or payload it produces
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/owner_pin_guard_and_tail_mixed_pin/input --diff <cwd>/fixtures/owner_pin_guard_and_tail_mixed_pin/diff.patch --mode fast probe:src_lib.rs:error_path:51e73f00
+  ripr context --root <cwd>/fixtures/owner_pin_guard_and_tail_mixed_pin/input --diff <cwd>/fixtures/owner_pin_guard_and_tail_mixed_pin/diff.patch --mode fast --at probe:src_lib.rs:error_path:51e73f00
+
+Finding 2: WARNING ./src/lib.rs:2
+  id: probe:src_lib.rs:predicate:4114044a
+Changed
+  before: a > 5
+  after:  a > 20
+Change type
+  a condition or comparison changed
+  family: predicate
+  delta:  control (changes which code path runs)
+  owner:  src/lib.rs::owner
+  gap id (for scripts): gap:rust:src/lib.rs:owner:predicate_boundary:predicate:a==20
+Static exposure
+  weakly_exposed (warning, confidence 0.92)
+Evidence
+  - reach yes: Related tests appear to reach owner: owner_of_nine
+  - infection weak: Related tests contain input values, but the equality-boundary check is missing
+  - propagation yes: Changed behavior appears to influence error variant: Result::Err(1); }
+  - observation yes: A related test observes a value or effect near the changed behavior
+  - discriminator missing: `a == 20`; related oracle: Strong oracle found: exact value or pattern assertion
+  - local flow reaches error variant: Result::Err(1); } (line 2)
+  - related test src/lib.rs:11 owner_of_nine uses strong exact value oracle: assert_eq!(owner(9), Ok(10)); misses: no test input reaches `a == 20`
+  - source assertion argument value 10 at line 12
+  - source function argument value a = 9 at line 12
+Weakness
+  - missing discriminator a == 20: No related test call uses a equal to 20; observed a values: 9; target 20 value: 20
+Next step
+  - Add boundary tests for below, equal, and above the changed threshold with exact assertions
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/owner_pin_guard_and_tail_mixed_pin/input --diff <cwd>/fixtures/owner_pin_guard_and_tail_mixed_pin/diff.patch --mode fast probe:src_lib.rs:predicate:4114044a
+  ripr context --root <cwd>/fixtures/owner_pin_guard_and_tail_mixed_pin/input --diff <cwd>/fixtures/owner_pin_guard_and_tail_mixed_pin/diff.patch --mode fast --at probe:src_lib.rs:predicate:4114044a
+
+Finding 3: WARNING ./src/lib.rs:3
+  id: probe:src_lib.rs:return_value:6b7d805d
+Changed
+  before: Ok(a + 1)
+  after:  Ok(a - 1)
+Change type
+  a returned value changed
+  family: return_value
+  delta:  value (changes a computed value)
+  owner:  src/lib.rs::owner
+  gap id (for scripts): gap:rust:src/lib.rs:owner:return_value:return_value:ok_a-1
+Static exposure
+  weakly_exposed (warning, confidence 0.92)
+Evidence
+  shared evidence: E1, E2
+  - propagation yes: Complete propagation witness reaches returned value: Ok(a - 1)
+  shared evidence: E3, E4
+  - local flow reaches returned value: Ok(a - 1) (line 3)
+  shared evidence: E5, E6, E7
+Weakness
+  - No strong discriminator was detected
+Next step
+  - The related test `owner_of_nine` already has an exact assertion; this does not establish observation of the returned value. Check whether the change can affect the returned value. If it can, add a separating input and assert the exact returned value. If it cannot, test the changed effect separately; another input cannot distinguish unchanged returns
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/owner_pin_guard_and_tail_mixed_pin/input --diff <cwd>/fixtures/owner_pin_guard_and_tail_mixed_pin/diff.patch --mode fast probe:src_lib.rs:return_value:6b7d805d
+  ripr context --root <cwd>/fixtures/owner_pin_guard_and_tail_mixed_pin/input --diff <cwd>/fixtures/owner_pin_guard_and_tail_mixed_pin/diff.patch --mode fast --at probe:src_lib.rs:return_value:6b7d805d
