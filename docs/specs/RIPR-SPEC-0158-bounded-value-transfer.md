@@ -492,6 +492,88 @@ foreign import, a rename, an alias and a same-named item in the test's module
 chain. So that one file's own import does not decline the read. An import in any
 other file, and a second declaration of the name anywhere, still do.
 
+#### Named fields, `let` receivers and parameter operands (#20375)
+
+The same whole-body comparison is read in three more spellings, always against
+the pre-edit comparison of the same two operands:
+
+- The field may be a named one, `self.limit`. The struct is declared at top
+  level in the owner's own file, without generics, and is the only item of its
+  name in the workspace. The field has a builtin integer type. The receiver is
+  a literal of the struct, or a call of the type's only inherent function of
+  that name whose whole body is such a literal, `Self { limit, used: 0 }`. The
+  field is given an integer literal or a constructor parameter. Every other
+  field and argument is a literal, `None`, a parameter or a name the test binds
+  once to a literal, so building the receiver cannot panic. A `..base`, a
+  computed or clamped field, a statement in the constructor, and an attribute
+  that could rewrite or drop the item (`cfg`, an attribute macro) decline.
+- The receiver may be a name that the test's own block binds once, with
+  `let quota = Quota::new(10);`. A `mut` binding, a second binding of the name
+  (an import in an inner block that mentions it may be one), a pattern, and an
+  attribute on the statement decline.
+- The other operand may be one of the owner's integer parameters,
+  `n > self.limit`. The call's argument at that position is the boundary. Every
+  argument of the call is an integer literal, or a name the test binds once to
+  one. The receiver may be borrowed with `&`, not with `&mut`.
+
+The stored value and the boundary are the ones the new code has. So a row (the
+tuple-field ones above included) is read only when the old text of the owner's
+file, rebuilt from the diff, gives the test the same receiver and the same
+constants. The two syntax trees must agree on:
+
+- the owner's signature and the items around it, with one comparison as the
+  whole body on both sides;
+- every declaration of a name in play: a constant, type, macro or module. The
+  names in play are those the owner, the struct and the constructors the test
+  names use, and those that such a type, import, macro or module uses in turn;
+- every method called like the owner or such a constructor, in an `impl` for the
+  type or in a trait;
+- every import that mentions a name in play, every glob import from outside the
+  standard library, every item macro call, every macro call in a constant or
+  static outside a function's body, and every `impl` for the type of a trait that
+  may have a method called like the owner. Two kinds of trait may not: a common
+  standard one, spelled with its path, imported by name, or bare where no other
+  glob import reaches; and one spelled as the workspace's own (`crate`, `self`,
+  `super` or a module of the file), when no workspace trait of that name has
+  such a method and no file re-exports the name from another crate. In a module that holds
+  neither the owner, the type nor a constructor, only the re-exports and the
+  `impl`s count;
+- every constant, static and `pub use` whose name the test spells, with the items
+  around it, outside a `#[cfg(test)]` module. A private import counts too when it
+  sits in a module around the owner;
+- the file's own attributes.
+
+A tuple struct's constructor may be in another file. When the diff changes that
+file at all, a test that calls the constructor has no known old answer, since
+another file may have supplied it. The same holds when the diff removes a line
+that declares a function of that name, removes or rewrites a `mod name;` line or a
+`#[path]`, or adds a `#[path]`, a `cfg` other than `#[cfg(test)]`, or a `/*`.
+
+A trait's method that takes `self` goes before an inherent one that takes
+`&self`. So no row is read either when any file has an `impl` for the type of a trait
+that may have a method called like the owner, as above, and the test's file may
+have that trait in scope: it imports the name, or has a glob import from another
+crate or from the workspace where a `use` hands it on. `Iterator` is always in
+scope, and may answer for an owner called like one of its methods that take
+`self` and give a `bool`, such as `is_sorted`. An `impl` of such a trait
+that the diff removes, in any file it changes, counts the same way. A removed
+line in another file that declares a method taking `self` with the owner's name,
+and a removed derive that is not a standard or `serde` one, leave the old answer
+unknown. A derive that stays does not count, and neither does the text of a file
+the diff deletes: both are known limits.
+
+When the two sides differ, the old answer is unknown. Comments, blank lines, a trailing comma,
+visibility, `const fn`, the order of the items, attributes such as a standard `derive` and
+`doc`, and every other item the diff adds, changes or removes do not count. That
+includes what the test's expected value depends on without spelling its name (a
+function the test calls, a constant behind another constant, a private import or a type or test-file alias,
+a constant a macro or a trait `impl` supplies): when the diff changes one, the reading is the one any
+owner gets (#20854).
+
+Imports of the struct's name in other files do not decline the named-field
+read: the struct sits beside the owner, and the owner-pin receiver reader has
+established that the test's receiver has that type.
+
 ## Required Evidence
 
 - The complete retained `authored-tokens` subject's six Rust sources,

@@ -758,6 +758,8 @@ fn classify_with_owner(
             .map(|line| line.new_side_line)
             .collect()
     });
+    context.owner_file_diff = changed_file;
+    context.changed_files = Some(candidate_index.changed_files());
     // #5305: an inserted guard is read with the one return it holds. The
     // return's probe is not a predicate, so this recurses once at most. The
     // owner pin rules out another exit that returns the same error, and it

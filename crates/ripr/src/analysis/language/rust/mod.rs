@@ -4120,6 +4120,9 @@ impl RustAdapter {
                 .with_analysis_root(&options.root)
                 .with_withheld_macro_bindings(std::mem::take(&mut withheld_macro_bindings))
                 .with_diff_touched(diff_touched.clone())
+                .with_changed_files(classify::ChangedRustFiles::from_changed_files(
+                    changed_files,
+                ))
                 // #18826: every changed file, for the Display rendering gate.
                 // `None` when the pipeline set a section aside before this
                 // adapter ran: its per-file counts would read that file as
