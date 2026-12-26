@@ -1,0 +1,8 @@
+# Work on a large Rust test file is counted, not timed (#21393).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/cli_smoke/large_test_file_work.rs::twice_the_tests_in_one_file_read_about_twice_the_text",
+  "crates/ripr/tests/fuzz_inprocess.rs::large_test_module_regression_finishes_within_the_deadline",
+]
+code = ["crates/ripr/src/analysis/work_counts.rs"]

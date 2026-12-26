@@ -20,6 +20,12 @@
 //!   `rust_syntax_parses` counts the edition parses those calls ran (a file
 //!   that fails the current edition is parsed again as 2021, and maybe 2015).
 //!   A handful of snippet parses outside that function are not counted.
+//! * `rust_text_bytes_read`: bytes of text those parses read, plus the bytes
+//!   read by the Rust comment and string mask (memo misses) and by the
+//!   name-scope walks of a whole file. A count of passes cannot tell
+//!   a snippet from a file; this grows with the square of a test file when a
+//!   pass over the file runs once per test (#15185, #21393). Other whole-file
+//!   passes are not counted.
 //! * `typescript_parse_jobs`: `parse_on_worker` calls past the nesting budget.
 //!   Each normally runs one oxc parse; parses outside `parse_on_worker`
 //!   (a few discovery and snippet parses) are not counted.
@@ -55,6 +61,7 @@ pub(crate) const WORK_COUNTS_SCHEMA_VERSION: &str = "0.1";
 
 static RUST_FILE_PARSES: AtomicU64 = AtomicU64::new(0);
 static RUST_SYNTAX_PARSES: AtomicU64 = AtomicU64::new(0);
+static RUST_TEXT_BYTES_READ: AtomicU64 = AtomicU64::new(0);
 static TYPESCRIPT_PARSE_JOBS: AtomicU64 = AtomicU64::new(0);
 static TYPESCRIPT_PARSE_WORKERS_STARTED: AtomicU64 = AtomicU64::new(0);
 static PYTHON_MODULE_PARSES: AtomicU64 = AtomicU64::new(0);
@@ -76,6 +83,12 @@ pub(crate) fn record_rust_file_parse() {
 /// One rust-analyzer `SourceFile::parse` ran inside the uncached parse.
 pub(crate) fn record_rust_syntax_parse() {
     bump(&RUST_SYNTAX_PARSES);
+}
+
+/// One pass over `bytes` bytes of Rust text: a parse, a mask or a name-scope
+/// walk.
+pub(crate) fn record_rust_text_read(bytes: usize) {
+    RUST_TEXT_BYTES_READ.fetch_add(u64::try_from(bytes).unwrap_or(u64::MAX), Ordering::Relaxed);
 }
 
 /// One TypeScript parse job passed the nesting budget and will run.
@@ -126,6 +139,7 @@ pub(crate) struct WorkCounts {
     pub(crate) schema_version: &'static str,
     pub(crate) rust_file_parses: u64,
     pub(crate) rust_syntax_parses: u64,
+    pub(crate) rust_text_bytes_read: u64,
     pub(crate) typescript_parse_jobs: u64,
     pub(crate) typescript_parse_workers_started: u64,
     pub(crate) python_module_parses: u64,
@@ -142,6 +156,7 @@ impl WorkCounts {
             schema_version: WORK_COUNTS_SCHEMA_VERSION,
             rust_file_parses: read(&RUST_FILE_PARSES),
             rust_syntax_parses: read(&RUST_SYNTAX_PARSES),
+            rust_text_bytes_read: read(&RUST_TEXT_BYTES_READ),
             typescript_parse_jobs: read(&TYPESCRIPT_PARSE_JOBS),
             typescript_parse_workers_started: read(&TYPESCRIPT_PARSE_WORKERS_STARTED),
             python_module_parses: read(&PYTHON_MODULE_PARSES),

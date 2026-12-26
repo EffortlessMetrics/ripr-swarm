@@ -125,6 +125,19 @@ pub(super) fn judge(subject: &str, counts: [u64; 5], bounds: &[Bound]) -> Result
     Ok(())
 }
 
+/// One unsigned field of the single `ripr_work_counts` line on `stderr`.
+#[cfg(feature = "lang-rust")]
+pub(super) fn work_count(stderr: &str, field: &str) -> Result<u64, String> {
+    // The shared reader refuses a missing, repeated or malformed line.
+    counts_from_stderr(stderr)?;
+    stderr
+        .lines()
+        .find_map(|line| line.strip_prefix(LINE_PREFIX))
+        .and_then(|body| serde_json::from_str::<serde_json::Value>(body).ok())
+        .and_then(|row| row[field].as_u64())
+        .ok_or_else(|| format!("work-count line has no unsigned `{field}`"))
+}
+
 fn check_counts(project: &Path, diff: &str, expected_findings: usize) -> TestResult<[u64; 5]> {
     let cache_dir = project
         .join("parse-work-budget-cache")

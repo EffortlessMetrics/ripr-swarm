@@ -302,6 +302,7 @@ struct Scanned {
 /// the delimiter offsets of every terminated string literal and the LF offsets
 /// at which line comments return to code.
 fn scan(text: &str) -> Scanned {
+    crate::analysis::work_counts::record_rust_text_read(text.len());
     // Only `/` (comments), `"` (strings) and `'` (character literals) change
     // anything: a text with none of them is its own masked form. The
     // lexical assertion readers mask many short quote-free fragments per
