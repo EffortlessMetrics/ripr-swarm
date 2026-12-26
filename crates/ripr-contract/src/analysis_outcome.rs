@@ -703,6 +703,7 @@ pub struct AnalysisOutcome {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ChangedLineIndex {
     files: std::collections::BTreeMap<String, std::collections::BTreeSet<usize>>,
+    removed_lines: std::collections::BTreeMap<String, Vec<(usize, String)>>,
     configured_exclusions: std::collections::BTreeMap<String, String>,
     deleted_files: std::collections::BTreeSet<String>,
     other_file_sections: bool,
@@ -718,6 +719,27 @@ impl ChangedLineIndex {
     /// not touch that file.
     pub fn lines_of(&self, path: &str) -> Option<&std::collections::BTreeSet<usize>> {
         self.files.get(path)
+    }
+
+    /// Record the removed lines of one changed file, each as its place in the
+    /// new file and its text.
+    pub fn record_removed_lines(
+        &mut self,
+        path: String,
+        lines: impl IntoIterator<Item = (usize, String)>,
+    ) {
+        self.removed_lines.entry(path).or_default().extend(lines);
+    }
+
+    /// The removed lines of `path`, each as its place in the new file and its
+    /// text. Empty when the diff removes none there.
+    pub fn removed_lines_of(&self, path: &str) -> &[(usize, String)] {
+        self.removed_lines.get(path).map_or(&[], Vec::as_slice)
+    }
+
+    /// Every removed line this index holds, over all its files.
+    pub fn removed_lines(&self) -> impl Iterator<Item = &(usize, String)> {
+        self.removed_lines.values().flatten()
     }
 
     /// Record that `setting` in the operator's configuration left the

@@ -343,7 +343,10 @@ packet` remains the full-detail compatibility route. See
 
 To go from one Rust `ripr check` finding to a test in one step, run
 `ripr agent stub --root . --at FILE:LINE --kind FAMILY` as the finding prints
-it (or `--seam-id ID`). `--kind` is the finding's probe family; only seams of
+it (or `--seam-id ID`). When the change moved a limit or added a condition,
+the printed command also carries the old one (`--was 'value >= 10'`, or
+`--was false`), so the suggested input gives the two conditions different answers (#21814);
+add it yourself when you write the command by hand. `--kind` is the finding's probe family; only seams of
 that kind are tried, so it picks the seam the finding reported when its line
 holds several, and two separate seams of that kind on one line are refused
 with their seam IDs. With `--at` and `--kind`, selection reads that one file's seams without using

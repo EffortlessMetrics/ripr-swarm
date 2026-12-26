@@ -1,0 +1,674 @@
+//! #21814: inputs that tell the changed condition from the one it replaced.
+//!
+//! The seam holds only the changed comparison, so a stub writes the value on
+//! its boundary: `11 <= value` suggests `value = 11`. That value separates
+//! `<=` from `<`, but a moved limit needs a value between the two limits
+//! (`10 <= value` to `11 <= value` differ only at 10), and an added
+//! `if value < 0` needs a value that satisfies it. When the caller names the
+//! old condition (`ripr agent stub --was`), this module evaluates both
+//! conditions and keeps only values where they differ.
+//!
+//! - The old condition is a comparison, or `false`/`true` when there was none:
+//!   an added guard or `||` operand was `false`, an added `&&` operand `true`.
+//! - Integers only. Both conditions are step functions of the compared value,
+//!   so trying each limit and its neighbors finds a separating value when
+//!   the parameter's type has one, and proves there is none otherwise.
+//! - The new boundary is tried first and keeps today's text, so an edit that
+//!   it does separate (`>` to `>=`) reads exactly as without `--was`.
+//! - When no value can be written, the fill-in label states the condition.
+//!   When the two conditions cannot be compared, it says that instead of
+//!   naming the new boundary.
+
+use super::super::seams::{RepoSeam, SeamKind};
+use super::super::syntax::fn_signature::{
+    ComparisonFact, OwnerSignature, single_comparison, single_logical,
+};
+use super::super::syntax::parse_clean_source_file;
+use super::length_inputs::{self, MAX_LENGTH, Side};
+use super::match_inputs::parse_integer;
+use super::{boundary_names_hold, is_integer_type, one_line};
+use ra_ap_syntax::AstNode;
+use ra_ap_syntax::ast;
+
+/// One way to tell the changed condition from the old one.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Separation {
+    /// `(parameter, value)` for each input the comparison decides; empty when
+    /// none can be written.
+    pub(super) inputs: Vec<(String, String)>,
+    /// What the inputs must satisfy, for a fill-in label.
+    pub(super) condition: Condition,
+    /// How the `expected` label names the old behavior.
+    pub(super) old: String,
+}
+
+/// A condition the test's inputs must meet, as code plus what it must be.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Condition {
+    /// `code` holds there, and `why` says which conditions differ.
+    Holds { code: String, why: String },
+    /// `code` is true (or false).
+    Is { code: String, value: bool },
+    /// Plain text that names both conditions.
+    Text(String),
+}
+
+impl Condition {
+    /// The condition as it reads after "so that" or "when".
+    pub(super) fn text(&self) -> String {
+        match self {
+            Self::Holds { code, why } => format!("{code} ({why})"),
+            Self::Is { code, value } => format!("`{code}` is {value}"),
+            Self::Text(text) => text.clone(),
+        }
+    }
+
+    /// The code to respell on a receiver binding, and the words after it.
+    pub(super) fn code(&self) -> Option<(&str, String)> {
+        match self {
+            Self::Holds { code, .. } => Some((code, String::new())),
+            Self::Is { code, value } => Some((code, format!(" is {value}"))),
+            Self::Text(_) => None,
+        }
+    }
+}
+
+/// What comparing the changed condition with the old one established.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Comparison {
+    /// Every separation found, best first. `None` stands for the new
+    /// boundary, which the stub already writes.
+    Differ(Vec<Option<Separation>>),
+    /// The two conditions agree for every integer input.
+    Same,
+}
+
+/// The old condition, as far as this module reads it.
+enum Old {
+    Always(bool),
+    Compares(ComparisonFact),
+    Other,
+}
+
+impl Old {
+    fn read(text: &str) -> Self {
+        match text.trim() {
+            "true" => Self::Always(true),
+            "false" => Self::Always(false),
+            text => single_comparison(text).map_or(Self::Other, Self::Compares),
+        }
+    }
+}
+
+/// Whether `text` is one expression `--was` can hold: it parses on its own,
+/// so a stray `{` or a second statement is refused before it reaches a label.
+pub(crate) fn is_condition(text: &str) -> bool {
+    parse_condition(text).is_some()
+}
+
+/// `text` as one expression.
+pub(super) fn parse_condition(text: &str) -> Option<ast::Expr> {
+    let parse = parse_clean_source_file(&format!("fn ripr_probe() {{ let _ = {text}; }}"))?;
+    let function = parse.tree().syntax().children().find_map(ast::Fn::cast)?;
+    let list = function.body()?.stmt_list()?;
+    let mut statements = list.statements();
+    let ast::Stmt::LetStmt(statement) = statements.next()? else {
+        return None;
+    };
+    (statements.next().is_none() && list.tail_expr().is_none())
+        .then(|| statement.initializer())
+        .flatten()
+}
+
+/// Compare the seam's condition with `was`, the condition it replaced.
+/// `None` for a seam that is not a comparison or boolean condition.
+pub(super) fn compare(
+    seam: &RepoSeam,
+    signature: &OwnerSignature,
+    source: &str,
+    was: &str,
+) -> Option<Comparison> {
+    if seam.kind() != SeamKind::PredicateBoundary {
+        return None;
+    }
+    let new = one_line(seam_condition(seam));
+    let old = Old::read(was);
+    let Some(comparison) = single_comparison(seam.expression()) else {
+        return Some(Comparison::Differ(vec![logical(seam, &new, was, &old)]));
+    };
+    let Old::Compares(old_comparison) = &old else {
+        let Old::Always(value) = old else {
+            return Some(Comparison::Differ(vec![Some(unread(&new, was))]));
+        };
+        let sides = sides(seam, signature, source, &comparison, None);
+        let question = Question {
+            new: &new,
+            was: None,
+            old: Truth::Always(value),
+        };
+        return Some(question.answer(&comparison, sides.0));
+    };
+    let (new_sides, old_sides) = sides(seam, signature, source, &comparison, Some(old_comparison));
+    let question = Question {
+        new: &new,
+        was: Some(was),
+        old: Truth::Compares {
+            op: Op::read(&old_comparison.op)?,
+            sides: old_sides?,
+        },
+    };
+    Some(question.answer(&comparison, new_sides))
+}
+
+/// The seam's condition without a leading `if`.
+fn seam_condition(seam: &RepoSeam) -> &str {
+    let text = seam.expression().trim();
+    text.strip_prefix("if ").unwrap_or(text).trim()
+}
+
+/// A separation for two conditions this module cannot compare.
+fn unread(new: &str, was: &str) -> Separation {
+    Separation {
+        inputs: Vec::new(),
+        condition: Condition::Text(format!(
+            "`{new}` and the old `{}` give different results",
+            one_line(was)
+        )),
+        old: format!("with the old `{}`", one_line(was)),
+    }
+}
+
+/// A seam that is not one comparison: a whole `a && b`, or a boolean call.
+/// `None` keeps today's text, which is right when only the `&&` or `||`
+/// changed.
+fn logical(seam: &RepoSeam, new: &str, was: &str, old: &Old) -> Option<Separation> {
+    if let Old::Always(value) = old {
+        return Some(Separation {
+            inputs: Vec::new(),
+            condition: Condition::Is {
+                code: new.to_string(),
+                value: !value,
+            },
+            old: "without this condition".to_string(),
+        });
+    }
+    if let (Some(now), Some(before)) = (single_logical(seam.expression()), single_logical(was))
+        && now.op != before.op
+        && squash(&now.lhs) == squash(&before.lhs)
+        && squash(&now.rhs) == squash(&before.rhs)
+    {
+        return None;
+    }
+    Some(unread(new, was))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Op {
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    Eq,
+    Ne,
+}
+
+impl Op {
+    fn read(text: &str) -> Option<Self> {
+        Some(match text {
+            "<" => Self::Lt,
+            "<=" => Self::Le,
+            ">" => Self::Gt,
+            ">=" => Self::Ge,
+            "==" => Self::Eq,
+            "!=" => Self::Ne,
+            _ => return None,
+        })
+    }
+
+    fn swapped(self) -> Self {
+        match self {
+            Self::Lt => Self::Gt,
+            Self::Le => Self::Ge,
+            Self::Gt => Self::Lt,
+            Self::Ge => Self::Le,
+            other => other,
+        }
+    }
+
+    fn holds(self, left: i128, right: i128) -> bool {
+        match self {
+            Self::Lt => left < right,
+            Self::Le => left <= right,
+            Self::Gt => left > right,
+            Self::Ge => left >= right,
+            Self::Eq => left == right,
+            Self::Ne => left != right,
+        }
+    }
+}
+
+/// One operand of a comparison.
+#[derive(Clone, Debug, PartialEq)]
+enum Operand {
+    /// An integer parameter, with the range of its type.
+    Param {
+        name: String,
+        range: (i128, i128),
+    },
+    /// The length of a `&str` parameter, in characters or in bytes. The two
+    /// units differ for some strings, so neither stands for the other.
+    Length {
+        name: String,
+        chars: bool,
+    },
+    Number(i128),
+    /// A constant by name, with its value when this file shows it.
+    Const {
+        name: String,
+        value: Option<i128>,
+    },
+    /// Anything else, by its text.
+    Text(String),
+}
+
+impl Operand {
+    fn number(&self) -> Option<i128> {
+        match self {
+            Self::Number(value) => Some(*value),
+            Self::Const { value, .. } => *value,
+            _ => None,
+        }
+    }
+
+    fn range(&self) -> (i128, i128) {
+        match self {
+            Self::Param { range, .. } => *range,
+            Self::Length { .. } => (0, MAX_LENGTH),
+            _ => (i128::MIN, i128::MAX),
+        }
+    }
+
+    fn writable(&self) -> bool {
+        matches!(self, Self::Param { .. } | Self::Length { .. })
+    }
+}
+
+type Sides = (Operand, Operand);
+
+fn sides(
+    seam: &RepoSeam,
+    signature: &OwnerSignature,
+    source: &str,
+    new: &ComparisonFact,
+    old: Option<&ComparisonFact>,
+) -> (Sides, Option<Sides>) {
+    let mut texts = vec![new.lhs.as_str(), new.rhs.as_str()];
+    if let Some(old) = old {
+        texts.extend([old.lhs.as_str(), old.rhs.as_str()]);
+    }
+    let read = length_inputs::sides_of(seam, signature, source, &texts);
+    let mut operands = texts.iter().zip(read).map(|(text, side)| {
+        let text = text.trim();
+        let param = signature
+            .params
+            .iter()
+            .find(|param| param.name.as_deref() == Some(text) && is_integer_type(&param.ty))
+            // A rebound name holds another value, maybe outside the type.
+            .filter(|_| boundary_names_hold(source, seam.byte_offset(), text, "0"));
+        if let Some(param) = param {
+            return Operand::Param {
+                name: text.to_string(),
+                range: type_range(param.ty.trim()),
+            };
+        }
+        if let Some(value) = parse_integer(text) {
+            return Operand::Number(value);
+        }
+        let named = text.starts_with(|c: char| c.is_ascii_uppercase())
+            && text
+                .chars()
+                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
+        match side {
+            Some(Side::Length { param, chars }) => Operand::Length { name: param, chars },
+            Some(Side::Number(value)) if named => Operand::Const {
+                name: text.to_string(),
+                value: Some(value),
+            },
+            _ if named => Operand::Const {
+                name: text.to_string(),
+                value: None,
+            },
+            _ => Operand::Text(squash(text)),
+        }
+    });
+    let mut pair = || Some((operands.next()?, operands.next()?));
+    let unknown = || Operand::Text(String::new());
+    let new = pair().unwrap_or_else(|| (unknown(), unknown()));
+    (new, pair())
+}
+
+/// The values of an integer type. `isize` and `usize` read as 64-bit, and the
+/// upper half of `u128` is out of reach, which only drops candidates.
+fn type_range(ty: &str) -> (i128, i128) {
+    match ty {
+        "u8" => (0, u8::MAX.into()),
+        "u16" => (0, u16::MAX.into()),
+        "u32" => (0, u32::MAX.into()),
+        "u64" | "usize" => (0, u64::MAX.into()),
+        "u128" => (0, i128::MAX),
+        "i8" => (i8::MIN.into(), i8::MAX.into()),
+        "i16" => (i16::MIN.into(), i16::MAX.into()),
+        "i32" => (i32::MIN.into(), i32::MAX.into()),
+        "i64" | "isize" => (i64::MIN.into(), i64::MAX.into()),
+        _ => (i128::MIN, i128::MAX),
+    }
+}
+
+enum Truth {
+    Always(bool),
+    Compares { op: Op, sides: Sides },
+}
+
+struct Question<'a> {
+    new: &'a str,
+    /// The old condition's text; `None` when there was no condition.
+    was: Option<&'a str>,
+    old: Truth,
+}
+
+/// The two operands of the changed comparison, the free one first.
+struct Pair {
+    left: Operand,
+    left_text: String,
+    right: Operand,
+    right_text: String,
+    op: Op,
+}
+
+impl Question<'_> {
+    fn answer(&self, comparison: &ComparisonFact, sides: Sides) -> Comparison {
+        self.solve(comparison, sides)
+            .unwrap_or_else(|| Comparison::Differ(vec![Some(self.undecided())]))
+    }
+
+    /// The separation stated without a value.
+    fn undecided(&self) -> Separation {
+        match (self.was, &self.old) {
+            (Some(was), _) => unread(self.new, was),
+            (None, Truth::Always(value)) => self.separation(
+                Vec::new(),
+                Condition::Is {
+                    code: self.new.to_string(),
+                    value: !value,
+                },
+            ),
+            (None, Truth::Compares { .. }) => unread(self.new, self.new),
+        }
+    }
+
+    fn separation(&self, inputs: Vec<(String, String)>, condition: Condition) -> Separation {
+        Separation {
+            inputs,
+            condition,
+            old: self.was.map_or_else(
+                || "without this condition".to_string(),
+                |was| format!("with the old `{}`", one_line(was)),
+            ),
+        }
+    }
+
+    fn solve(&self, comparison: &ComparisonFact, sides: Sides) -> Option<Comparison> {
+        let op = Op::read(&comparison.op)?;
+        let text = |text: &str| one_line(text.trim());
+        // The compared quantity goes left: `10 <= value` reads `value >= 10`.
+        let pair = if sides.0.number().is_some() || matches!(sides.0, Operand::Const { .. }) {
+            Pair {
+                left: sides.1,
+                left_text: text(&comparison.rhs),
+                right: sides.0,
+                right_text: text(&comparison.lhs),
+                op: op.swapped(),
+            }
+        } else {
+            Pair {
+                left: sides.0,
+                left_text: text(&comparison.lhs),
+                right: sides.1,
+                right_text: text(&comparison.rhs),
+                op,
+            }
+        };
+        if pair.left.number().is_some() {
+            return None;
+        }
+        let points = match pair.right.number() {
+            Some(limit) => self.against_number(&pair, limit)?,
+            None => self.against_operand(&pair)?,
+        };
+        if points.is_empty() {
+            return Some(Comparison::Same);
+        }
+        Some(Comparison::Differ(points))
+    }
+
+    /// The old condition read as `quantity OP other` for `quantity`.
+    fn old_about(&self, quantity: &Operand) -> Option<(Op, &Operand)> {
+        match &self.old {
+            Truth::Compares { op, sides } if sides.0 == *quantity => Some((*op, &sides.1)),
+            Truth::Compares { op, sides } if sides.1 == *quantity => Some((op.swapped(), &sides.0)),
+            _ => None,
+        }
+    }
+
+    /// `quantity OP number` against an old limit on the same quantity.
+    fn against_number(&self, pair: &Pair, limit: i128) -> Option<Vec<Option<Separation>>> {
+        let old: Box<dyn Fn(i128) -> bool> = match &self.old {
+            Truth::Always(value) => {
+                let value = *value;
+                Box::new(move |_| value)
+            }
+            Truth::Compares { .. } => {
+                let (op, other) = self.old_about(&pair.left)?;
+                let old_limit = other.number()?;
+                Box::new(move |value| op.holds(value, old_limit))
+            }
+        };
+        let old_limit = self
+            .old_about(&pair.left)
+            .and_then(|(_, other)| other.number());
+        let (low, high) = pair.left.range();
+        let mut points = Vec::new();
+        let mut seen = Vec::new();
+        // The old limit goes second: `ripr check` names it on its own
+        // `Missing check` line whenever it separates a moved limit.
+        let limits = [Some(limit), old_limit];
+        // Two steps away helps where the results meet beside the limit:
+        // `v` and `v * v` are the same at 1 and at 0.
+        let neighbors = [-1, 1, -2, 2]
+            .into_iter()
+            .flat_map(|step| limits.map(|at| at.and_then(|at| at.checked_add(step))));
+        for value in limits.into_iter().chain(neighbors).flatten() {
+            if seen.contains(&value)
+                || value < low
+                || value > high
+                || pair.op.holds(value, limit) == old(value)
+            {
+                continue;
+            }
+            seen.push(value);
+            if value == limit {
+                points.push(None);
+                continue;
+            }
+            let spelled = match &pair.right {
+                Operand::Const { name, .. } if value.checked_sub(limit) == Some(1) => {
+                    format!("{name} + 1")
+                }
+                Operand::Const { name, .. } if limit.checked_sub(value) == Some(1) => {
+                    format!("{name} - 1")
+                }
+                _ => value.to_string(),
+            };
+            let inputs = match &pair.left {
+                Operand::Param { name, .. } => vec![(name.clone(), spelled.clone())],
+                Operand::Length { name, .. } => vec![(name.clone(), string_of(value, "x"))],
+                _ => Vec::new(),
+            };
+            points.push(Some(self.separation(
+                inputs,
+                self.condition(format!("{} == {spelled}", pair.left_text)),
+            )));
+        }
+        // A length past what a stub writes out may still separate them.
+        if points.is_empty() && matches!(pair.left, Operand::Length { .. }) {
+            let beyond = |at: i128| at.checked_add(1).is_some_and(|next| next > MAX_LENGTH);
+            if beyond(limit) || old_limit.is_some_and(beyond) {
+                return None;
+            }
+        }
+        Some(points)
+    }
+
+    /// `quantity OP other`, where `other` has no known value.
+    fn against_operand(&self, pair: &Pair) -> Option<Vec<Option<Separation>>> {
+        let old: Box<dyn Fn(i128, i128) -> bool> = match &self.old {
+            Truth::Always(value) => {
+                let value = *value;
+                Box::new(move |_, _| value)
+            }
+            Truth::Compares { .. } => match self.old_about(&pair.left) {
+                Some((op, other)) if *other == pair.right => {
+                    Box::new(move |left, right| op.holds(left, right))
+                }
+                Some((op, other)) => {
+                    let number = other.number().filter(|_| pair.right.writable())?;
+                    return self.two_inputs(pair, number, |left, _| op.holds(left, number));
+                }
+                None => {
+                    let (op, other) = self.old_about(&pair.right)?;
+                    let number = other.number()?;
+                    return self.two_inputs(pair, number, |_, right| op.holds(right, number));
+                }
+            },
+        };
+        let mut points = Vec::new();
+        for (offset, relation) in [(0, "=="), (-1, "<"), (1, ">")] {
+            if pair.op.holds(offset, 0) == old(offset, 0) {
+                continue;
+            }
+            if offset == 0 {
+                points.push(None);
+                continue;
+            }
+            let inputs = match (&pair.left, &pair.right) {
+                (
+                    Operand::Param { name, range },
+                    Operand::Param {
+                        name: other,
+                        range: same,
+                    },
+                ) if range == same => {
+                    vec![
+                        (name.clone(), (100 + offset).to_string()),
+                        (other.clone(), "100".to_string()),
+                    ]
+                }
+                (Operand::Length { name, .. }, Operand::Length { name: other, .. })
+                    if name != other =>
+                {
+                    vec![
+                        (name.clone(), string_of(2 + offset, "ab")),
+                        (other.clone(), string_of(2, "cd")),
+                    ]
+                }
+                (Operand::Param { name, .. }, Operand::Const { name: limit, .. }) => {
+                    let sign = if offset < 0 { '-' } else { '+' };
+                    vec![(name.clone(), format!("{limit} {sign} 1"))]
+                }
+                _ => Vec::new(),
+            };
+            points.push(Some(self.separation(
+                inputs,
+                self.condition(format!("{} {relation} {}", pair.left_text, pair.right_text)),
+            )));
+        }
+        Some(points)
+    }
+
+    /// Two integer parameters compared with each other, where the old
+    /// condition compared one of them with `number`.
+    fn two_inputs(
+        &self,
+        pair: &Pair,
+        number: i128,
+        old: impl Fn(i128, i128) -> bool,
+    ) -> Option<Vec<Option<Separation>>> {
+        let (
+            Operand::Param { name, range },
+            Operand::Param {
+                name: other,
+                range: same,
+            },
+        ) = (&pair.left, &pair.right)
+        else {
+            return None;
+        };
+        if range != same {
+            return None;
+        }
+        // The pair the stub writes today comes first and keeps its text.
+        if pair.op.holds(100, 100) != old(100, 100) {
+            return Some(vec![None]);
+        }
+        let around = (-2..=2)
+            .filter_map(|step| number.checked_add(step))
+            .filter(|value| (range.0..=range.1).contains(value))
+            .collect::<Vec<_>>();
+        let points = around
+            .iter()
+            .flat_map(|left| around.iter().map(move |right| (*left, *right)))
+            .filter(|(left, right)| pair.op.holds(*left, *right) != old(*left, *right))
+            .map(|(left, right)| {
+                Some(self.separation(
+                    vec![
+                        (name.clone(), left.to_string()),
+                        (other.clone(), right.to_string()),
+                    ],
+                    self.condition(format!(
+                        "{} == {left} and {} == {right}",
+                        pair.left_text, pair.right_text
+                    )),
+                ))
+            })
+            .collect::<Vec<_>>();
+        (!points.is_empty()).then_some(points)
+    }
+
+    fn condition(&self, code: String) -> Condition {
+        match self.was {
+            Some(was) => Condition::Holds {
+                code,
+                why: format!(
+                    "where `{}` and the old `{}` differ",
+                    self.new,
+                    one_line(was)
+                ),
+            },
+            None => Condition::Is {
+                code: self.new.to_string(),
+                value: matches!(self.old, Truth::Always(false)),
+            },
+        }
+    }
+}
+
+/// A string literal of `length` characters, repeating `pattern`.
+fn string_of(length: i128, pattern: &str) -> String {
+    let length = usize::try_from(length).unwrap_or(0);
+    let text = pattern.chars().cycle().take(length).collect::<String>();
+    format!("\"{text}\"")
+}
+
+fn squash(text: &str) -> String {
+    text.split_whitespace().collect()
+}

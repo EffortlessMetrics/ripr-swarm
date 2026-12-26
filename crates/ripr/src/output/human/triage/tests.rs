@@ -210,6 +210,7 @@ fn stub_block_names_the_inputs_the_stub_already_holds() {
                     line: 42,
                     kind: "predicate",
                     preview: StubPreview { derived_inputs },
+                    was: None,
                 },
             }]);
         let drill_in = FindingDrillIn::Commands(navigation);
@@ -292,6 +293,7 @@ fn limited_journey_hidden_unique_route_is_not_rendered() {
         line: 42,
         kind: "predicate",
         preview: crate::app::test_stub::StubPreview::default(),
+        was: None,
     });
     let hidden_block = unique
         .split_once("Hidden:")
@@ -305,7 +307,11 @@ fn limited_journey_hidden_unique_route_is_not_rendered() {
             "0123456789abcdef".to_string(),
             "fedcba9876543210".to_string(),
         ],
+        // #21814: the second spot's inputs depend on its old condition.
+        was: std::iter::once(("fedcba9876543210".to_string(), "v < 9".to_string())).collect(),
     });
+    assert!(ambiguous.contains("--seam-id fedcba9876543210 --was 'v < 9'\n"));
+    assert!(ambiguous.contains("--seam-id 0123456789abcdef\n"));
     assert!(ambiguous.contains("Choose a test-stub spot for finding:hidden-unique:"));
     assert!(ambiguous.contains("--seam-id 0123456789abcdef"));
     assert!(ambiguous.contains("--seam-id fedcba9876543210"));
