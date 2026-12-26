@@ -1477,9 +1477,21 @@ fn a_stub_in_its_file_names_no_repair_start() -> Result<(), String> {
         for (pass, extra) in [("written", &["--write"][..]), ("already present", &[][..])] {
             let human = stub(extra)?;
             assert!(!human.contains("Next repair"), "{pass}: {human}");
-            assert!(
-                human.contains("Then: fill it in, run it, and rerun `ripr check`."),
-                "{pass}: {human}"
+            // The command names the project, so it works from any directory.
+            let check = human
+                .lines()
+                .find_map(|line| line.strip_prefix("Then: fill it in, run it, and rerun `"))
+                .and_then(|rest| rest.strip_suffix("`."))
+                .ok_or_else(|| format!("{pass}: {human}"))?;
+            let named = check
+                .strip_prefix("ripr check --root ")
+                .ok_or_else(|| format!("{pass}: {check}"))?;
+            let named = std::fs::canonicalize(named.trim_matches('\''))
+                .map_err(|error| format!("{pass}: {named}: {error}"))?;
+            assert_eq!(
+                named,
+                std::fs::canonicalize(&root).map_err(|error| error.to_string())?,
+                "{pass}"
             );
         }
         let present = stub(&["--json"])?;

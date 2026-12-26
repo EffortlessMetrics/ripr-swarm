@@ -97,7 +97,7 @@ not hold, or no classified entry is found for a selected shape, the
 also absent once the stub is in its file, after `--write` or when an earlier
 write is found (#20912): the repair starts from the committed test file and
 adds the test itself, so its start would refuse that file as uncommitted, and
-after a commit the unfinished stub leaves it no test to add. The projection
+after a commit the suggested test is already there. The projection
 is computed from the
 classified entry the resolver already loaded; no second inventory pass is
 made and no packet file is read. For explicit `--at --kind`, the existing

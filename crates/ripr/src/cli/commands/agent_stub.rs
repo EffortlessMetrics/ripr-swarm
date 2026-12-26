@@ -234,8 +234,8 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
 
     // #20912: a repair starts from the committed test file and adds the test
     // itself. Once the stub is in that file, the start refuses it as an
-    // uncommitted change, and after a commit the unfinished stub leaves no
-    // test for a repair to add. No start is named then.
+    // uncommitted change, and after a commit it finds the suggested test
+    // already there. No start is named then.
     let in_file = written.is_some() || stub.already_present;
     let next_repair = resolution.next_repair.as_ref().filter(|_| !in_file);
 
@@ -324,7 +324,10 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
     // name both files here instead of letting the before phase refuse the
     // edit later at the dirty-premise gate.
     if in_file {
-        println!("Then: fill it in, run it, and rerun `ripr check`.");
+        println!(
+            "Then: fill it in, run it, and rerun `{}`.",
+            single_line(&check_command(&options))
+        );
     }
     if let Some(next_repair) = next_repair {
         println!("Next repair: {}", single_line(&next_repair.start_command));
@@ -452,6 +455,13 @@ fn divergent_write_refusal(seam_id: &str, next_repair: &StubNextRepair) -> Optio
 #[cfg(test)]
 #[path = "agent_stub_run_line_tests.rs"]
 mod run_line_tests;
+
+/// The check to rerun after the stub is filled in. It names the root, so it
+/// reads the stubbed project from any directory.
+fn check_command(options: &AgentStubOptions) -> String {
+    let root = shell_arg(&bound_root(&options.root.to_string_lossy()));
+    format!("ripr check --root {root}")
+}
 
 fn write_command(options: &AgentStubOptions) -> String {
     let root = shell_arg(&bound_root(&options.root.to_string_lossy()));
