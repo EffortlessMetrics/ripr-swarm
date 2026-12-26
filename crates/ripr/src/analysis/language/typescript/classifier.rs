@@ -12118,6 +12118,18 @@ fn classify_resolved_owner_once(
     } else {
         ""
     };
+    // #20482: a comparison of a local no call argument can equal.
+    let boundary_on_local = probe_shape
+        .specific
+        .then(|| {
+            super::local_boundary_operand::LocalComparison::read(
+                boundary_text,
+                old_line_text,
+                line_text,
+                owner,
+            )
+        })
+        .flatten();
     // #18978: when the edit changes only a comparison's constant, the old
     // and new code agree at the new constant; the discriminating input
     // comes from both constants, or the boundary is withheld.
@@ -12786,8 +12798,10 @@ fn classify_resolved_owner_once(
         } else if let Some(limitation) = &spread_limitation {
             limitation.clone()
         } else {
-            let limitation =
-                ts_predicate_boundary_limitation(&probe_shape, boundary_text, &owner.name);
+            let limitation = match &boundary_on_local {
+                Some(comparison) => comparison.limitation(&owner.name),
+                None => ts_predicate_boundary_limitation(&probe_shape, boundary_text, &owner.name),
+            };
             // Only the two readings that name no comparable boundary; one
             // that names the boundary input a test lacks is a concrete gap.
             if !probe_shape.specific || typescript_boundary_discriminator(boundary_text).is_none() {
@@ -13958,6 +13972,13 @@ fn classify_resolved_owner_once(
                 &discriminator.value,
             )
         }
+        ExposureClass::WeaklyExposed
+            if strongest_strength >= OracleStrength::Strong.rank()
+                && !boundary_witnessed
+                && let Some(comparison) = &boundary_on_local =>
+        {
+            comparison.next_step(&owner.name)
+        }
         _ if let Some(discriminator) = missing_discriminators.first() => {
             weak_oracle_recommendation(
                 &strongest_kind,
@@ -14176,6 +14197,13 @@ fn classify_resolved_owner_once(
         .chain(named_limitations_from_listed_field.iter())
     {
         evidence.extend(named_limit.evidence_lines());
+    }
+    // The packet projection must not read a call argument as the value of a
+    // local the owner computes (#20482).
+    if class == ExposureClass::WeaklyExposed
+        && let Some(comparison) = &boundary_on_local
+    {
+        evidence.push(comparison.evidence_line());
     }
     // Emit additive oracle metadata evidence lines (RIPR-SPEC-0085 §PR5).
     // ADDITIVE: oracle_kind, oracle_strength, static_limit_kind, and
