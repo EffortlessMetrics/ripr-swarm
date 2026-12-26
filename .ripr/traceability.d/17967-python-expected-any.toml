@@ -10,10 +10,14 @@ tests = [
   "crates/ripr/src/analysis/language/python/wildcard_expected_tests.rs::a_name_any_bound_to_something_else_stays_exact",
   "crates/ripr/src/analysis/language/python/wildcard_expected_tests.rs::a_wildcard_name_that_may_be_rebound_stays_exact",
   "crates/ripr/src/analysis/language/python/wildcard_expected_tests.rs::a_parameter_named_like_the_wildcard_stays_exact",
+  "crates/ripr/src/analysis/language/python/wildcard_expected_tests.rs::a_permissive_hand_written_matcher_is_a_weak_relational_check",
+  "crates/ripr/src/analysis/language/python/wildcard_expected_tests.rs::a_value_comparing_or_unstable_matcher_stays_exact",
 ]
 fixtures = [
   "fixtures/python_expected_any_only_weakly_exposed",
   "fixtures/python_expected_any_beside_pinned_value_control",
   "fixtures/python_expected_any_named_constant_control",
   "fixtures/python_expected_any_import_alias_weakly_exposed",
+  "fixtures/python_expected_matcher_only_weakly_exposed",
+  "fixtures/python_expected_matcher_value_control",
 ]

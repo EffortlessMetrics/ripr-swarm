@@ -76,7 +76,7 @@ fn sentinel_is_bounded_and_repository_scoped() -> Result<(), String> {
     let lines = executable_lines(&source);
     require(
         &lines,
-        "if: github.repository == 'EffortlessMetrics/ripr-swarm' && github.ref == 'refs/heads/main'",
+        "if: github.repository == 'EffortlessMetrics/ripr-swarm' && (github.ref == 'refs/heads/main')",
         "a fork running the workflow must not open issues on the upstream tracker, \
          and a dispatch from a non-main ref must not judge that ref as main health",
     )?;

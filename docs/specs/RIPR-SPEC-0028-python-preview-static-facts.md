@@ -312,7 +312,11 @@ Test discovery:
   `ripr doctor` checks PATH `python -m pytest` instead when there is no
   project venv; with a venv, doctor reads the same static venv facts
   (RIPR-SPEC-0007). The
-  unittest route keeps PATH `python`. JSON (`evidence`, `repair_placement`,
+  unittest route names the same venv interpreter (#20823): the test imports
+  the project's dependencies there, and in a uv workspace PATH `python` has
+  none of them. `unittest` ships with every interpreter, so this changes no
+  confidence and adds no fact. `python manage.py test` keeps PATH `python`.
+  JSON (`evidence`, `repair_placement`,
   `python_repair_card`), SARIF, GitHub, human, pilot and MCP gap evidence all
   carry this one decision; renderers never read the filesystem, and the
   native pytest route accepts only `python`, `.venv/bin/python` or
@@ -543,6 +547,13 @@ mock expectations, and custom `assert_*` helpers.
     autouse fixtures that patch the callee, a collaborator patched out of
     sight, and a direct `rules.f = fake` assignment (caught by the binding
     scan, not by patch reading).
+- For repair placement only, an uncredited truthiness assertion such as
+  `self.assertFalse(mi.exactly_n([], -1))` can already exercise the changed
+  comparison boundary (#17344). Accept a dotted call only when the imported
+  module or a package re-export identifies the owner and the assertion is
+  the only owner call on its line. When the boundary reader places that
+  call on the boundary, keep the weak verdict and direct the user to run
+  the existing test before suggesting another assertion.
 - `assert a == b` â†’ exact-value oracle; `assert a != b` and other
   non-equality comparisons â†’ relational check, weak
 - `assert isinstance(value, SomeType)` â†’ relational check, weak
@@ -1395,7 +1406,8 @@ builds the class from literals, leaves the field unset and reads it through an
 undecorated one-`return` method or an attribute is the oracle when it holds with
 the old default and fails with the new one. For this read the evaluator adds floats
 (`+`, `-`, `*`, `/`, comparisons and unary signs, declining integers beyond 2^53)
-and the unshadowed one-argument builtin `round`.
+and the unshadowed builtin `round` in its one-argument form or with a
+non-negative integer digit count of at most 20.
 An explicit value for the field, a field default that is `field(...)` or
 computed, a method outside the evaluator, a rebound class or field, or a test
 that shadows, writes or may skip the construction keeps `decorator_indirection`.
@@ -2087,6 +2099,44 @@ an unrebound parameter. An owner with a `match`, `try`, import, `del`, nested
 guard, or a parameter value that is not a readable literal keeps the
 limitation.
 
+A rebinding below the changed condition does not count either (#20255): when
+the owner's first statement below any docstring is an `if` and the changed line
+belongs to its condition (`if value <= floor: value = floor`), the comparison
+read the call's argument. Any statement above it keeps the limitation, because
+it may leave, raise or change the other operand. So does a condition that holds
+anything but names, constants, attributes, operators, comparisons, subscripts,
+tuple, list or set displays and calls: a walrus binds, and a lambda or a
+comprehension may read the operand later.
+
+A condition that is exactly one `<`, `<=`, `>` or `>=` between `len(name)` and
+an integer literal is placed by the number of items each strong call passes
+(#20255). The name is a parameter, or a local bound once as an earlier
+statement of the owner body to a same-length copy of one: a comprehension with
+one loop and no filter, `list(p)`, `tuple(p)` or `sorted(p)`. The call's
+argument must be a list or tuple display without a starred item, or a plain
+string literal. A parametrize row's list counts only when the test body names
+its argname once. A call in a test that holds a `with` or `try`
+block or a `raises` check is read only when nothing above the condition can
+raise: a docstring, a readable length condition, or a plain, `str`, `list` or
+`tuple` copy. Every mention of the name up to the condition must be `len`,
+one of those copies, a subscript read, a loop or comprehension iterable, or a
+truth test, so nothing the owner does can change the length first. The name in a string or a
+trailing comment there is not told apart from a use and refuses too. An
+`async def` owner is not read. Only `if`
+arms may enclose the condition. Each enclosing arm, each earlier arm of its
+chain and each earlier `if` that returns or raises must test the same length
+(`not items`, `len(items) == 1`), and a call one of them keeps from getting
+there is no witness. An owner that can leave earlier in any other way (another
+condition, an `else` or nested arm, an `assert`, a loop that returns) or that
+yields is not read. On a changed line,
+whose old condition must have the same shape over the same name, a call is a
+witness when the two comparisons give its length different results. An added
+condition needs the length at the bound, unless an earlier arm takes it, and one
+that enters the new arm: the bound alone may never run it. The first length still
+missing is named (`len(items) == 5`) unless a strong call passes an input the
+reader cannot see, or code outside the tests names the owner. Any other shape
+keeps the existing reading.
+
 For a changed `if` or `elif len(sequence) == N` threshold, a single
 `assert owner(*args) == expected` (either operand order) can establish an
 observed boundary (#16974). A direct pytest row must supply exactly one
@@ -2182,6 +2232,15 @@ row, the finding is `weakly_exposed` and the missing discriminator asks for
 inputs that give the predicates different results. A distinguishing call, an
 unresolved call path or a rebinding that could execute leaves the existing
 verdict in place (#18203).
+
+For a plain two-return function whose only edit widens `a == b` to
+`a <= b` or `a >= b`, equality takes the same path on both versions.
+The distinguishing side is respectively `a < b` or `a > b`. A strong
+direct pytest equality on that side witnesses the edit when exactly one
+return matches the asserted scalar and the other direct assertions in that
+test can pass on the same version. The reader supports bounded integers,
+booleans, printable ASCII strings and simple f-strings over those values. A row
+with an unreadable return or assertion cannot establish a witness (#18448).
 
 Static-limit findings must fail closed. They keep any observed reachability and
 oracle facts, but their infection and propagation stages remain `unknown`, the
@@ -3119,6 +3178,40 @@ Tests: `connective_swap_tests.rs::agreeing_operands_do_not_expose_an_and_or_swap
 `connective_swap_tests.rs::an_if_condition_with_a_module_constant_reads_agreeing_calls`,
 `connective_swap_tests.rs::only_a_lone_connective_swap_between_simple_operands_is_read`.
 
+A one-line `return`, `if`, `elif` or `while` condition that is one chain of a
+single top-level connective, where the edit rewrites exactly one operand or
+adds or drops exactly one (#18855, #18856), changes the result only for a call
+that activates that operand. When every strong related call either lets an
+unchanged operand to its left decide the chain (truthy under `or`, falsy under
+`and`), so the edited operand is never evaluated, or gives the old and the new
+chain the same truth value (an added `and not gnu` under `gnu=False`), the
+edit reads `weakly_exposed` and the missing discriminator names the whole input
+that separates the versions: the edited operand differs and every other operand
+is neutral. Operands are read as the connective-swap rule reads
+them, plus `<parameter>.startswith("lit")` and `<parameter>.endswith("lit")`
+on a plain string argument. Under `return`, equal truth counts as an equal
+result only when every operand is a comparison, a `not` or such an affix test.
+The rule only withholds: a mixed chain, a conditional expression, an operand
+it cannot read on the way, or no resolved call at all, leaves the reading to
+the other rules.
+When the edited operand compares receiver state inside a
+compound condition (#18217), that rule's reading stands and no repair card
+names the operand, because no test input binds it.
+The same holds where the boundary rule names no input, such as a condition of
+several comparisons (#13790): its reason stays, and `ripr agent repair` refuses
+on it.
+Where the whole-condition reading above (#18203) finds the same edit unnoticed,
+this rule words the finding, because it names the operand and the input that
+reaches it; the class is the same under both.
+
+Tests: `crates/ripr/tests/python_operand_activation.rs::an_operand_edit_is_noticed_only_by_a_call_that_activates_it`,
+`crates/ripr/tests/python_operand_activation.rs::a_skipped_operand_on_receiver_state_offers_no_repair_card`
+and
+`crates/ripr/tests/python_operand_activation.rs::a_skipped_operand_beside_another_comparison_keeps_the_repair_refusal`.
+Fixtures: `python_operand_or_never_evaluated`, `python_operand_and_added_true`
+(both stay `weakly_exposed`) and the credited control
+`python_operand_and_added_false`.
+
 A one-line edit whose only change picks another `strip`, `lstrip` or `rstrip`
 on a parameter with no arguments, or another literal digit count in
 `round(<parameter>, <int>)` (a negative count rounds to tens and coarser; the
@@ -3183,6 +3276,38 @@ Python equality in any key order; a float key, or a comparison the reader
 cannot settle with no other key matching, leaves the call unread. The key and
 both fallbacks must be literals other than f-strings, and the two fallbacks
 must differ in value.
+
+The same gate reads a one-line edit inside an expression Python never
+evaluates for the inputs the related calls pass (#17965,
+`unevaluated_expression.rs`). The line is `return <expr>` or
+`<name> = <expr>`, and its text is the same outside one of two parts:
+
+- the scalar literal fallback of `<parameter>.get(<key>, _)`,
+  `.pop(<key>, _)` or `.setdefault(<key>, _)`, with a literal key or an owner
+  parameter as the key, and of `next(<iterator>, _)`,
+  `max(<iterable>, default=_)` and `min(<iterable>, default=_)`. It is skipped
+  when the dict holds the key, or when the iterable yields an element;
+- the element (for a dict, the key or the value) of a list, set or dict
+  comprehension or a generator expression. It is skipped when the first
+  loop's iterable is empty, or when its filters, unchanged by the edit, reject
+  every element.
+
+The iterable is an owner parameter, or `iter`, `sorted`, `reversed`,
+`enumerate`, `.keys()`, `.values()` or `.items()` of one. When every strong
+related call spells that collection as a display of scalar literals (or a plain
+string) at the call and skips the edited part, the edit reads
+`weakly_exposed` and the missing discriminator names the input that reaches
+it. As for `.get`, the changed line must start the first top-level statement
+that mentions the parameter, a parametrize case value is not read, and
+nothing else Python evaluates on the line may mention it. A filter is read
+only when it holds literals, names, comparisons and operators. A computed
+fallback is never read, because Python evaluates it even when the call
+ignores it. A walrus, `yield` or `await` on either line, a rebound builtin, a
+lambda body, a line inside an enclosing block and an edit to the filter
+itself leave the reading to the other rules.
+
+Tests: `python_unevaluated_expression.rs::an_edit_no_call_evaluates_is_not_credited`,
+`python_unevaluated_expression.rs::an_edit_a_call_may_evaluate_keeps_its_credit`.
 
 Tests: `call_variant_tests.rs::inputs_without_trailing_whitespace_do_not_expose_strip_to_lstrip`,
 `call_variant_tests.rs::an_input_with_trailing_whitespace_keeps_strip_to_lstrip_exposed`,
