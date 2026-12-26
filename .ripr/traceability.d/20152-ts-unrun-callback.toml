@@ -1,0 +1,7 @@
+# Pin RIPR-SPEC-0246 rule 13: a changed line in a callback the tests never run (#20152).
+[[extend]]
+id = "RIPR-SPEC-0246"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/unrun_callback_tests.rs::a_callback_the_tested_input_never_runs_is_not_exposed",
+  "crates/ripr/src/analysis/language/typescript/tests/unrun_callback_tests.rs::a_callback_the_tested_input_runs_keeps_exposed",
+]
