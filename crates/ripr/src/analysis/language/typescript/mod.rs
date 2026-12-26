@@ -138,6 +138,7 @@ mod fast_check_tests;
 mod named_object_calls;
 mod passed_closure_guard;
 mod push_argument_guard;
+mod returned_member_effect;
 #[cfg(test)]
 mod signed_literal_boundary_input_tests;
 mod spy_test_file_names;
@@ -291,6 +292,7 @@ mod row_evidence;
 mod row_miss;
 #[cfg(test)]
 mod row_miss_tests;
+mod runner_alias_stubs;
 mod runner_test_exclude;
 mod runner_test_include;
 #[cfg(test)]
@@ -1411,11 +1413,20 @@ impl TypeScriptAdapter {
 
         // Setup mocks affect module resolution for every test under their config.
         // Track local registrations separately for finding-level guidance.
-        let local_mock_counts = setup_file_mocks::apply_setup_file_mocks(
+        let mut local_mock_counts = setup_file_mocks::apply_setup_file_mocks(
             &options.root,
             &workspace_files,
             &source_cache,
             &mut all_tests,
+        );
+        // A runner alias onto a stub replaces the module the same way (#20821).
+        runner_alias_stubs::apply_runner_alias_stubs(
+            &options.root,
+            &workspace_files,
+            &source_cache,
+            alias_map_ref,
+            &mut all_tests,
+            &mut local_mock_counts,
         );
         reexport_index.index_default_spies(&all_tests, &source_cache, alias_map_ref, &options.root);
 

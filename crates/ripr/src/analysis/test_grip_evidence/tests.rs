@@ -26739,6 +26739,9 @@ fn given_direct_owner_alias_when_a_macro_input_or_a_body_import_rebinds_it_then_
         "use crate::fakes::*;\n    assert_eq!(dt(100), 0);",
         "use crate::fakes::{self, *};\n    assert_eq!(dt(100), 0);",
         "use crate::fakes::{other as dt}; assert_eq!(dt(100), 0);",
+        // #19458: a body-local macro's rules are expanded at `imp!()`.
+        "macro_rules! imp { () => { use crate::fakes::other as dt; }; }\n    imp!();\n    assert_eq!(dt(100), 0);",
+        "macro_rules! imp { () => { use crate::fakes::*; }; }\n    imp!();\n    assert_eq!(dt(100), 0);",
     ] {
         let tests_src = format!(
             "use lib_proptest::owner as dt;\n\n#[test]\nfn rebound() {{\n    {rebound}\n}}\n\n#[test]\nfn genuine() {{\n    assert_eq!(dt(100), 90);\n}}\n"

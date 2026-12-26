@@ -150,6 +150,8 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+      actions: read
+      checks: read
       # The history-sync route reads who last applied its label (#12437).
       issues: read
       pull-requests: read
@@ -183,6 +185,14 @@ jobs:
       constituents: ${{ steps.entry.outputs.constituents }}
       request: ${{ steps.entry.outputs.request }}
     steps:
+      # One monotonic deadline covers checkout and every constituent's downloads.
+      # Keep the last two minutes for exact admission, review and formatting.
+      - name: Start native admission clock
+        if: github.event_name == 'merge_group'
+        id: admission_clock
+        shell: bash
+        run: |
+          python3 -I -c 'import time; print("deadline=" + str(int(time.monotonic()) + 480))' >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
@@ -265,7 +275,7 @@ jobs:
         with:
           ref: ${{ steps.trusted.outputs.sha }}
           path: .admission-trusted
-          sparse-checkout: .github/actions/pr-candidate-admission
+          sparse-checkout: .github/actions
           persist-credentials: false
       - name: Verify trusted admission bundle
         shell: bash
@@ -296,9 +306,13 @@ jobs:
           mode: self-test
           max-changed-files: '160'
           max-changed-lines: '3700'
+      - name: Check native queue group before history fetch
+        if: github.event_name == 'merge_group'
+        uses: ./.admission-trusted/.github/actions/queue-group-current
       - name: Resolve queued PR
         id: entry
         env:
+          QUEUE_RESOLUTION_DEADLINE: ${{ steps.admission_clock.outputs.deadline }}
           GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
           REPOSITORY: ${{ github.repository }}
@@ -309,6 +323,9 @@ jobs:
           GROUP_BASE_SHA: ${{ github.event.merge_group.base_sha }}
           GROUP_HEAD_SHA: ${{ github.event.merge_group.head_sha }}
         run: |
+          set -euo pipefail
+          # GitHub values stay in the environment, never interpolated into the script.
+          resolve=$(cat <<'RESOLVE_QUEUED_PR'
           set -euo pipefail
           pr="$PR_NUMBER" head="$PR_HEAD_SHA" labels="$PR_LABELS" queue_entry="" constituents="[]" tip_docs_only=""
           classify_constituent_docs() {
@@ -341,6 +358,7 @@ jobs:
             git cat-file -e "${GROUP_BASE_SHA}^{commit}" 2>/dev/null || git fetch --no-tags origin "$GROUP_BASE_SHA"
             git cat-file -e "${GROUP_HEAD_SHA}^{commit}" 2>/dev/null || git fetch --no-tags origin "$GROUP_HEAD_SHA"
             git merge-base --is-ancestor "$GROUP_BASE_SHA" "$GROUP_HEAD_SHA" || { echo "::error::group base $GROUP_BASE_SHA is not an ancestor of group head $GROUP_HEAD_SHA"; exit 1; }
+            [ "$(git rev-parse --is-shallow-repository)" = false ] || { echo "::error::queue history remains shallow for PR #${ref_pr}"; exit 1; }
             commits="$(git rev-list --reverse "${GROUP_BASE_SHA}..${GROUP_HEAD_SHA}")"
             [ -n "$commits" ] || { echo "::error::merge group ${GROUP_BASE_SHA}..${GROUP_HEAD_SHA} contains no commits"; exit 1; }
             expected_parent="$GROUP_BASE_SHA"
@@ -377,9 +395,42 @@ jobs:
             [ "$expected_parent" = "$GROUP_HEAD_SHA" ] || { echo "::error::merge group chain ended at $expected_parent instead of $GROUP_HEAD_SHA"; exit 1; }
             [ "$pr" = "$ref_pr" ] || { echo "::error::merge group tip PR #$pr does not match queue ref PR #$ref_pr"; exit 1; }
             { [ "$ref_sha" = "$head" ] || [ "$ref_sha" = "$GROUP_BASE_SHA" ]; } || { echo "::error::queue ref sha $ref_sha is neither the live head $head of PR #${pr} (pushed after enqueue) nor the group base $GROUP_BASE_SHA"; exit 1; }
+            now=$(python3 -I -c 'import time; print(int(time.monotonic()))')
+            (( now < QUEUE_RESOLUTION_DEADLINE )) || { echo "::error::queue resolution deadline exhausted before admission" >&2; exit 1; }
             labels="$(printf '%s' "$all_labels" | tr ',' '\n' | sed '/^$/d' | awk '!seen[$0]++' | paste -sd, -)"
           fi
           { echo "pr=$pr"; echo "head=$head"; echo "labels=$labels"; echo "queue_entry=$queue_entry"; echo "constituents=$constituents"; echo "tip_docs_only=$tip_docs_only"; echo "request=$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"; } >> "$GITHUB_OUTPUT"
+          RESOLVE_QUEUED_PR
+          )
+          if [ "$EVENT_NAME" != merge_group ]; then exec bash -euo pipefail -c "$resolve"; fi
+          python3 -I - "$resolve" <<'PY'
+          import os, re, signal, subprocess, sys, time
+
+          deadline = os.environ.get("QUEUE_RESOLUTION_DEADLINE", "")
+          if not re.fullmatch("[1-9][0-9]{0,11}", deadline):
+              sys.exit("::error::missing or invalid queue resolution deadline")
+          remaining = int(deadline) - int(time.monotonic())
+          if not 0 < remaining <= 480:
+              sys.exit("::error::invalid or exhausted queue resolution deadline")
+          # A per-transfer timeout may create a separate process group. Keep
+          # all groups in a new session and hold its leader PID until cleanup.
+          child = subprocess.Popen(["bash", "-euo", "pipefail", "-c", sys.argv[1]], start_new_session=True)
+          try:
+              code = child.wait(timeout=remaining)
+          except subprocess.TimeoutExpired:
+              print("::error::queue resolution deadline exceeded before exact admission", file=sys.stderr)
+              try:
+                  for sig in ("TERM", "KILL"):
+                      subprocess.run(["pkill", "-" + sig, "--session", str(child.pid)], timeout=2, check=False)
+                      if sig == "TERM":
+                          time.sleep(0.25)
+              finally:
+                  if child.poll() is None:
+                      os.killpg(child.pid, signal.SIGKILL)
+                  child.wait(timeout=2)
+              sys.exit(124)
+          sys.exit(code if code >= 0 else 128 - code)
+          PY
       - name: Admit exact candidate
         id: candidate
         uses: ./.admission-trusted/.github/actions/pr-candidate-admission
@@ -671,6 +722,12 @@ jobs:
             *) echo "::error::unknown native proof event: $EVENT_NAME"; exit 1 ;;
           esac
           echo "proof_phase=$proof_phase" >> "$GITHUB_OUTPUT"
+
+      - name: Check native queue group before qualification
+        if: github.event_name == 'merge_group'
+        uses: ./.admission-trusted/.github/actions/queue-group-current
+        with:
+          predecessors: 'true'
 
       # #8198: reject formatting before any product job can be allocated.
       # H checks its preview separately. Only G/full qualification emits this receipt.
