@@ -89,11 +89,11 @@ fn expect_command(test_script: &str, command: &str) -> Result<(), String> {
 fn jest_verify_command_passes_the_config_that_the_test_script_names() -> Result<(), String> {
     expect_command(
         "jest --config ./scripts/jest/Jest.config.js",
-        "npx --no-install jest --coverage=false --config ./scripts/jest/Jest.config.js test/age.test.js",
+        "npx --no-install jest --config ./scripts/jest/Jest.config.js --coverage=false test/age.test.js",
     )?;
     expect_command(
         "jest -c 'conf/unit jest.js' --silent",
-        "npx --no-install jest --coverage=false --config 'conf/unit jest.js' test/age.test.js",
+        "npx --no-install jest --config 'conf/unit jest.js' --coverage=false test/age.test.js",
     )
 }
 

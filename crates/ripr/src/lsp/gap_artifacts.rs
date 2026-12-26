@@ -1936,7 +1936,14 @@ pub(super) fn command_payload_is_safe(root: &Path, command: &str) -> bool {
 /// (#8153).
 fn command_payload_is_safe_for(root: &Path, command: &str, windows: bool) -> bool {
     let trimmed = command.trim();
-    if trimmed.is_empty() || trimmed.contains('\n') || trimmed.contains('\r') {
+    // Control and invisible formatting characters act on the terminal the
+    // command is pasted into, or hide part of it from the reader; no producer
+    // writes one.
+    if trimmed.is_empty()
+        || trimmed.chars().any(|character| {
+            character == '\n' || crate::agent::loop_commands::needs_terminal_escape(character)
+        })
+    {
         return false;
     }
     let Some(trimmed) = strip_workspace_redirect_for(root, trimmed, windows) else {
@@ -2566,7 +2573,7 @@ fn command_program_is_allowed(tokens: &[String]) -> bool {
     // node ids only, plus the package-local config its own script names; any
     // other option token could load a config, plugin or module,
     // and an absolute or parent path could run tests outside the package.
-    test_runner_arguments(&words).is_some_and(|arguments| {
+    test_runner_arguments(&without_script_config(&words)).is_some_and(|arguments| {
         arguments
             .iter()
             .all(|word| test_argument_is_package_local(word))
@@ -2595,7 +2602,7 @@ fn test_runner_arguments<'a>(words: &'a [&'a str]) -> Option<&'a [&'a str]> {
         [
             ".venv/bin/python" | "venv/bin/python",
             "-m",
-            "pytest",
+            "pytest" | "unittest",
             arguments @ ..,
         ] => Some(arguments),
         // TypeScript verify commands (RIPR-SPEC-0085). Package scripts first,
@@ -2609,24 +2616,45 @@ fn test_runner_arguments<'a>(words: &'a [&'a str]) -> Option<&'a [&'a str]> {
         | ["pnpm", "exec", binary @ ..]
         | ["bun", "run", binary @ ..]
         | ["yarn", binary @ ..] => match binary {
-            // The options a producer emits (#17346): a single-file Jest run
-            // turns coverage off so a global threshold cannot fail it, and
-            // the config `scripts.test` names follows as `--config <path>`.
-            ["jest", "--coverage=false", arguments @ ..] | ["vitest", "run", arguments @ ..] => {
-                Some(match arguments {
-                    ["--config", config, rest @ ..]
-                        if crate::domain::verify_config_path_is_package_local(config) =>
-                    {
-                        rest
-                    }
-                    _ => arguments,
-                })
-            }
-            ["jest" | "ava" | "mocha", arguments @ ..] => Some(arguments),
+            // The one option a producer emits: a single-file Jest run turns
+            // coverage off so a global threshold cannot fail it (#17346).
+            ["jest", "--coverage=false", arguments @ ..]
+            | ["jest" | "ava" | "mocha", arguments @ ..]
+            | ["vitest", "run", arguments @ ..] => Some(arguments),
             _ => None,
         },
         _ => None,
     }
+}
+
+/// The words without the one `--config <path>` the TypeScript producer puts
+/// directly after `jest` or `vitest run` when `scripts.test` names a config
+/// (#17346). A path outside the package stays, and is refused as an option.
+/// For Jest the producer's `--coverage=false` must follow.
+fn without_script_config<'a>(words: &[&'a str]) -> Vec<&'a str> {
+    use crate::domain::verify_config_path_is_package_local as is_local;
+
+    let flag_at = match words {
+        ["npx", "--no-install", binary @ ..]
+        | ["pnpm", "exec", binary @ ..]
+        | ["bun", "run", binary @ ..]
+        | ["yarn", binary @ ..] => {
+            let launcher = words.len() - binary.len();
+            match binary {
+                ["jest", "--config", config, "--coverage=false", ..] if is_local(config) => {
+                    Some(launcher + 1)
+                }
+                ["vitest", "run", "--config", config, ..] if is_local(config) => Some(launcher + 2),
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    let mut words = words.to_vec();
+    if let Some(at) = flag_at {
+        words.drain(at..at + 2);
+    }
+    words
 }
 
 fn looks_like_command_payload(value: &str) -> bool {

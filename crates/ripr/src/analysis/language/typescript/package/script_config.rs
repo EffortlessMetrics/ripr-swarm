@@ -2,7 +2,9 @@
 //! (`jest --config ./scripts/jest/jest.config.js`), so the single-file verify
 //! command loads the same config (#17346).
 
-use super::{TsFramework, script_commands, script_executable};
+use super::{
+    PackageDiscovery, TsFramework, local_binary_launcher, script_commands, script_executable,
+};
 
 /// The runner and unquoted config path that `scripts.test` passes with
 /// `--config <path>`, `--config=<path>` or `-c <path>`.
@@ -43,6 +45,37 @@ pub(super) fn script_framework_config(pkg_json: &str) -> Option<(TsFramework, St
         return None;
     }
     Some((framework, path.to_string()))
+}
+
+/// `command` with `--config <path>` directly after the runner when
+/// `scripts.test` passes that runner a config, else unchanged (#17346).
+///
+/// `None` when the script names a config the command cannot carry (outside
+/// the package, or not quotable on the host): the command without it would
+/// load another config.
+pub(super) fn with_script_config(
+    command: String,
+    discovery: &PackageDiscovery,
+    windows: bool,
+) -> Option<String> {
+    let Some((framework, path)) = &discovery.script_framework_config else {
+        return Some(command);
+    };
+    if discovery.framework_hint != Some(*framework) {
+        return Some(command);
+    }
+    let runner = match framework {
+        TsFramework::Jest => "jest",
+        TsFramework::Vitest => "vitest run",
+        _ => return Some(command),
+    };
+    if !crate::domain::verify_config_path_is_package_local(path) {
+        return None;
+    }
+    let path = crate::domain::shell_quote_file_arg_for_host(path, windows)?;
+    let runner = format!("{} {runner}", local_binary_launcher(discovery.runner_hint));
+    let arguments = command.strip_prefix(&runner)?;
+    Some(format!("{runner} --config {path}{arguments}"))
 }
 
 #[cfg(test)]

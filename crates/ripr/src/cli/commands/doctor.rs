@@ -232,10 +232,16 @@ pub(in crate::cli) fn doctor(args: &[String]) -> Result<(), CommandError> {
             timings,
             &mut progress,
         );
-        if result.is_ok()
-            && let Some(sink) = &progress_sink
-        {
-            sink.commit_success();
+        if let Some(sink) = &progress_sink {
+            match &result {
+                Ok(()) => sink.commit_success(),
+                // #20301: failed checks are a completed diagnosis the
+                // document already carries, not a crashed run.
+                Err(CommandError::Decision(_)) => {
+                    AnalysisProgressSink::user_fixable_failure(sink);
+                }
+                Err(_) => {}
+            }
         }
         return result;
     }
@@ -278,6 +284,15 @@ pub(in crate::cli) fn doctor(args: &[String]) -> Result<(), CommandError> {
         false,
         probe_runtime,
     );
+    // Probed once, so every line of the screen reads the same answer.
+    if output::doctor::DoctorFirstCommand::resolve_for_report(&report, || false)
+        == output::doctor::DoctorFirstCommand::NoDefaultBase
+    {
+        report.no_default_base = Some(analysis::no_default_base_step(
+            &root,
+            Some(output::doctor::DOCTOR_TOOL_TIMEOUT),
+        ));
+    }
     check_doctor_cancelled()?;
     for name in ["root_directory", "cargo_toml", "git_repository"] {
         if check_named(&report, name).is_none() {
@@ -316,23 +331,25 @@ pub(in crate::cli) fn doctor(args: &[String]) -> Result<(), CommandError> {
     // The shared styling policy (ADR 0029), env-driven on this surface:
     // doctor's status glyphs are ripr-owned line starts.
     let screen = {
-        use std::io::IsTerminal as _;
         let choice = std::env::var("RIPR_COLOR")
             .map(|value| crate::output::style::ColorChoice::parse(&value))
             .unwrap_or_default();
-        let enabled = choice.enabled(
-            std::io::stdout().is_terminal(),
-            std::env::var_os("NO_COLOR").is_some(),
-        );
+        let enabled = choice.enabled_for_stdout();
         crate::output::style::style_human_report(&screen, enabled)
     };
     println!("{screen}");
     progress.complete();
     // The sink holds the completed terminal until success is committed; a
     // passing run that never commits drops into a `failed` projection
-    // (#17168 review). Failed checks keep the held terminal uncommitted.
-    if passed && let Some(sink) = &progress_sink {
-        sink.commit_success();
+    // (#17168 review). Failed checks are a completed diagnosis whose `!`
+    // lines are already on the screen, so the held terminal is discarded
+    // instead of projecting `ripr progress: failed` under them (#20301).
+    if let Some(sink) = &progress_sink {
+        if passed {
+            sink.commit_success();
+        } else {
+            AnalysisProgressSink::user_fixable_failure(sink);
+        }
     }
 
     if passed {
@@ -488,7 +505,11 @@ impl DoctorEnvironment {
         Self {
             facts: output::doctor::DoctorEnvironmentFacts {
                 detected_languages: detected_language_entries(
-                    &listed_languages(detected, nested_cargo_manifest),
+                    &listed_languages(
+                        detected,
+                        nested_cargo_manifest,
+                        loaded.is_some_and(|config| config.source_text().is_none()),
+                    ),
                     loaded.map(|config| config.languages().enabled()),
                     loaded.is_some_and(|config| config.source_text().is_none()),
                 ),
@@ -512,12 +533,20 @@ impl DoctorEnvironment {
 /// the root and the scan named another language (#17341). `ripr check`
 /// analyzes that nested Rust under the default enablement, so a line naming
 /// only Python beside a passing `Cargo.toml found at safetensors/Cargo.toml`
-/// contradicts itself. An empty scan keeps its own line (#15195), which names
-/// the configured languages instead. Only the listing changes: scope, probes
+/// contradicts itself. The same holds for an empty scan without a `ripr.toml`
+/// (#21034); with one, the line names the configured languages instead (#15195).
+/// Only the listing changes: scope, probes
 /// and tips keep reading the shallow scan.
-fn listed_languages(detected: &[LanguageId], nested_cargo_manifest: bool) -> Vec<LanguageId> {
+fn listed_languages(
+    detected: &[LanguageId],
+    nested_cargo_manifest: bool,
+    built_in_config: bool,
+) -> Vec<LanguageId> {
     let mut listed = detected.to_vec();
-    if nested_cargo_manifest && !listed.is_empty() && !listed.contains(&LanguageId::Rust) {
+    if nested_cargo_manifest
+        && (built_in_config || !listed.is_empty())
+        && !listed.contains(&LanguageId::Rust)
+    {
         // Rust first, matching `detect_languages` order.
         listed.insert(0, LanguageId::Rust);
     }
@@ -1178,8 +1207,8 @@ fn render_doctor_human_screen(screen: DoctorHumanScreen<'_>) -> Vec<String> {
     if (!cache.relocated_by_env && !root.is_dir()) || output_location_refused {
         // A missing root already failed `root_directory`, and a refused
         // output location already has its `!` line; do not probe.
-    } else if let Some(reason) =
-        cache_unwritable_reason(&analysis::seam_cache::cache_base_dir(root))
+    } else if let Some(reason) = default_cache_link_reason(root, cache.relocated_by_env)
+        .or_else(|| cache_unwritable_reason(&analysis::seam_cache::cache_base_dir(root)))
     {
         lines.push(format!(
             "~ Cache not writable: {}; results stay correct but every run recomputes. \
@@ -1251,7 +1280,7 @@ Point RIPR_CACHE_DIR at a writable directory.",
             // still fits 80x24 (#8168).
             if passed && packet.is_file() {
                 lines.extend(doctor_packet_status_lines(root));
-            } else if let Err(error) = first.command_line_for_root(root) {
+            } else if let Err(error) = first.command_line_for_report(report, root) {
                 lines.push(format!(
                     "- Safe next action: {error}; restore access or select a lossless root alias, then rerun doctor."
                 ));
@@ -1261,7 +1290,7 @@ Point RIPR_CACHE_DIR at a writable directory.",
             {
                 lines.push(line.to_string());
             }
-            lines.extend(first.recommendation_lines_for(root));
+            lines.extend(first.recommendation_lines_for_report(report, root));
             if matches!(first, output::doctor::DoctorFirstCommand::Worktree) {
                 lines.push(
                     "- Scope note: `--worktree` analyzes staged and unstaged tracked edits; untracked files remain out of scope until staged or supplied through `--diff`."
@@ -1474,7 +1503,7 @@ fn doctor_start_here_lines(
     let first = output::doctor::DoctorFirstCommand::resolve_for_report(report, || {
         analysis::working_tree_has_tracked_changes(root)
     });
-    let recommendation = first.command_line_for_root(root);
+    let recommendation = first.command_line_for_report(report, root);
     // The safe next action follows the packet's freshness, because `first-pr`
     // composes the packet out of artifacts `ripr check` produces -- it runs no
     // analysis of its own (the boundary `help --all` states). Recommending it
@@ -1518,12 +1547,16 @@ fn doctor_start_here_lines(
                 .to_string(),
         );
         match &recommendation {
-            Ok(_) => {
+            Ok(command) => {
                 // The missing-root recommendation is a recovery action, not a
                 // runnable command (#5252 item 3): sending the reader to "run"
                 // it would prescribe the failure doctor just diagnosed.
                 let fallback = if first == output::doctor::DoctorFirstCommand::NoAnalyzableSource {
                     output::doctor::SAFE_NEXT_ACTION_NO_ANALYZABLE_SOURCE_LINE
+                } else if command.is_empty()
+                    && first == output::doctor::DoctorFirstCommand::NoDefaultBase
+                {
+                    output::doctor::SAFE_NEXT_ACTION_REPAIR_BASE_LINE
                 } else {
                     output::doctor::SAFE_NEXT_ACTION_RUN_FIRST_LINE
                 };
@@ -1557,7 +1590,7 @@ fn doctor_start_here_lines(
     // Git will not read (#4531) cannot run the diff-scoped first command, and
     // probing its working tree only prints a raw git failure for a problem the
     // checks above already name.
-    lines.extend(first.recommendation_lines_for(root));
+    lines.extend(first.recommendation_lines_for_report(report, root));
     match first {
         output::doctor::DoctorFirstCommand::Worktree => {
             lines.push(
@@ -1582,14 +1615,8 @@ fn doctor_start_here_lines(
         // #5259: the recommended line above already names the commit-first
         // repair; the advisory `git_head` check line carries the same state.
         output::doctor::DoctorFirstCommand::UnbornHead => {}
-        // The advisory `git_default_base` line carries the reason and repair;
-        // say what the placeholder stands for and how to read local edits.
-        output::doctor::DoctorFirstCommand::NoDefaultBase => {
-            lines.push(
-                "- Base note: replace `REF` with the branch or commit this work started from; `--base HEAD` reads uncommitted tracked edits."
-                    .to_string(),
-            );
-        }
+        // The recommendation carries its own base note, on both screens.
+        output::doctor::DoctorFirstCommand::NoDefaultBase => {}
     }
     // A detected preview language that is not enabled is skipped by `ripr
     // check`, so in a TypeScript-only repository the recommended command is a
@@ -1660,7 +1687,9 @@ fn add_language_runtime_probes<F>(
     for (language, tool, hint) in language_runtime_probes_for(root, detected, enabled) {
         let probe_started = std::time::Instant::now();
         let (status, evidence) = if language == "python" && tool == "pytest" {
-            python_pytest_runtime_probe(root, &mut probe)
+            let (status, evidence) = python_pytest_runtime_probe(root, &mut probe);
+            let evidence = with_python_src_layout_note(root, status, evidence);
+            (status, evidence)
         } else if tool == NODE_MODULES_PROBE {
             node_modules_runtime_probe(root)
         } else {
@@ -1689,6 +1718,48 @@ fn add_language_runtime_probes<F>(
             println!("{}", language_runtime_probe_display_line(probe));
         }
     }
+}
+
+/// #17341: on a `src/`-layout project whose package nothing static makes
+/// importable, the printed pytest command fails at import until the project
+/// is installed into the verify interpreter. A passing pytest line names that
+/// step; a failing one already names an install and stays one message.
+fn with_python_src_layout_note(
+    root: &Path,
+    status: output::doctor::DoctorStatus,
+    evidence: String,
+) -> String {
+    #[cfg(feature = "lang-python")]
+    if status == output::doctor::DoctorStatus::Pass
+        && analysis::python_src_layout_needs_install(root)
+    {
+        // Paste from the caller's directory even with `--root` elsewhere.
+        let at_root = root.as_os_str().is_empty() || root == Path::new(".");
+        let quoted = |path: &Path| crate::agent::loop_commands::shell_arg(&path.to_string_lossy());
+        let project = if at_root {
+            ".".to_string()
+        } else {
+            quoted(root)
+        };
+        let venv = analysis::python_env::project_venv_python(root).map(|venv| {
+            if at_root {
+                venv.to_string()
+            } else {
+                quoted(&root.join(venv))
+            }
+        });
+        let install = match (venv, root.join("uv.lock").exists()) {
+            (Some(venv), true) => format!("uv pip install --python {venv} -e {project}"),
+            (Some(venv), false) => format!("{venv} -m pip install -e {project}"),
+            (None, _) => format!("python -m pip install -e {project}"),
+        };
+        return format!(
+            "{evidence}; src layout: install the project into that interpreter before running the printed verify command (`{install}`)"
+        );
+    }
+    #[cfg(not(feature = "lang-python"))]
+    let _ = (root, status);
+    evidence
 }
 
 /// The pytest probe describes the interpreter the printed verify command
@@ -1805,6 +1876,15 @@ fn node_modules_runtime_probe(root: &Path) -> (output::doctor::DoctorStatus, Str
             ),
         );
     }
+    // `npm install` in a package that declares no dependency installs
+    // nothing, and a runner such as `node --test` needs no node_modules
+    // (#20301).
+    if package_json_declares_no_dependencies(root) {
+        return (
+            output::doctor::DoctorStatus::Pass,
+            "no dependencies declared in package.json, so there is nothing to install".to_string(),
+        );
+    }
     let install = node_install_command(root);
     (
         output::doctor::DoctorStatus::Fail,
@@ -1813,6 +1893,56 @@ fn node_modules_runtime_probe(root: &Path) -> (output::doctor::DoctorStatus, Str
              launch the project's test runner; install dependencies with `{install}`"
         ),
     )
+}
+
+/// Whether `npm install` has nothing to install for `root`: its own
+/// `package.json` is readable, is not a workspace root and lists no entry
+/// under any dependency key, and the same holds for every `package.json`
+/// above it up to the repository top (a workspace member's runner is usually
+/// declared by a parent). A `pnpm-workspace.yaml` on that path declares
+/// members outside `package.json`, so it answers `false`. Without a
+/// repository top every ancestor is read. An unreadable or malformed
+/// manifest answers `false`, so the missing-`node_modules` line stays.
+fn package_json_declares_no_dependencies(root: &Path) -> bool {
+    if !package_manifest_declares_no_dependencies(&root.join("package.json")) {
+        return false;
+    }
+    let Ok(absolute) = std::path::absolute(root) else {
+        return false;
+    };
+    let top = absolute.ancestors().find(|dir| dir.join(".git").exists());
+    absolute
+        .ancestors()
+        .take_while(|dir| top.is_none_or(|top| dir.starts_with(top)))
+        .all(|dir| {
+            let manifest = dir.join("package.json");
+            !dir.join("pnpm-workspace.yaml").exists()
+                && (dir == absolute
+                    || !manifest.is_file()
+                    || package_manifest_declares_no_dependencies(&manifest))
+        })
+}
+
+fn package_manifest_declares_no_dependencies(manifest: &Path) -> bool {
+    const DEPENDENCY_KEYS: [&str; 4] = [
+        "dependencies",
+        "devDependencies",
+        "optionalDependencies",
+        "peerDependencies",
+    ];
+    let Ok(text) = crate::bounded_input::read_repository_artifact(manifest) else {
+        return false;
+    };
+    let Ok(manifest) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return false;
+    };
+    manifest.is_object()
+        && !crate::config::package_json_declares_workspace(&manifest)
+        && DEPENDENCY_KEYS.iter().all(|key| {
+            manifest
+                .get(key)
+                .is_none_or(|entries| entries.as_object().is_some_and(serde_json::Map::is_empty))
+        })
 }
 
 /// The nearest parent directory of `root`, up to and including the
@@ -1916,14 +2046,25 @@ fn append_missing_primary_runtime_probes(
 ) {
     for (language, tool, hint) in primary_runtime_probes() {
         let enabled_language = enabled.iter().any(|id| id.as_str() == language);
+        // JavaScript source is analyzed by the adapter named `typescript`,
+        // so a JavaScript-only project already carries this Node probe under
+        // its detected language; a second row for the adapter name repeats
+        // the same version (#20301).
+        let same_runtime_family = |found: &str| {
+            found == language || (is_node_language(found) && is_node_language(language))
+        };
         if enabled_language
-            && !probes
-                .iter()
-                .any(|(found, detected_tool, _)| *found == language && *detected_tool == tool)
+            && !probes.iter().any(|(found, detected_tool, _)| {
+                same_runtime_family(found) && *detected_tool == tool
+            })
         {
             probes.push((language, tool, hint));
         }
     }
+}
+
+fn is_node_language(language: &str) -> bool {
+    matches!(language, "typescript" | "javascript")
 }
 
 fn language_runtime_probe_display_line(probe: &output::doctor::DoctorRuntimeProbe) -> String {
@@ -3015,6 +3156,7 @@ fn run_exporter_probe(
     timeout: std::time::Duration,
 ) -> Option<std::process::Output> {
     let mut command = std::process::Command::new(candidate);
+    crate::process_owner::program_path::drop_relative_path_entries(&mut command);
     command.args(args);
     crate::git::collect_output_with_deadline_and_limit(
         command,
@@ -3403,6 +3545,10 @@ fn preemptive_artifact_ignore(
         .filter(|relative| {
             analysis::artifact_root_pathspec(relative) != crate::atomic_file::DEFAULT_OUTPUT_ROOT
         })
+        // #20604: nothing can be written under a path that runs through a
+        // file (`RIPR_CACHE_DIR` naming a file), so there is nothing to
+        // ignore; the cache note says what is wrong instead.
+        .filter(|relative| !runs_through_a_file(root, relative))
         .cloned()
         .collect();
     if relocated.is_empty() {
@@ -3423,6 +3569,17 @@ fn preemptive_artifact_ignore(
             artifact_gitignore_advice(&uncovered),
         ),
     }
+}
+
+/// True when `relative` or one of its ancestors below `root` exists and is
+/// not a directory, so no file can ever be created under it.
+fn runs_through_a_file(root: &Path, relative: &Path) -> bool {
+    relative
+        .ancestors()
+        .filter(|ancestor| !ancestor.as_os_str().is_empty())
+        .any(|ancestor| {
+            std::fs::metadata(root.join(ancestor)).is_ok_and(|metadata| !metadata.is_dir())
+        })
 }
 
 /// The one ignore verdict doctor and the first-`check` note share. Existing
@@ -3628,6 +3785,34 @@ fn artifact_roots_display(roots: &[String]) -> String {
 // `analysis::untrack_artifacts_command` (#12432): doctor's tracking fact,
 // the first-`check` ignore note, and the tracked-cache-base advisory spell
 // one cure through one owner.
+
+/// Why the default cache would refuse a write: a link checked in below
+/// `target/ripr/cache` moves one of its folders out of the repository. Judges
+/// every folder the probes below write in, the per-key folders of a sharded
+/// store included, before they would write through that link. A cache the user
+/// relocated is theirs to link.
+fn default_cache_link_reason(root: &Path, relocated: bool) -> Option<String> {
+    if relocated {
+        return None;
+    }
+    analysis::seam_cache::production_entry_dirs(&root.join("target/ripr/cache"))
+        .iter()
+        .find_map(|(dir, makes_subdirs)| {
+            let refused = |path: &Path| {
+                crate::atomic_file::ensure_path_within_root(root, path, "cache folder").err()
+            };
+            refused(dir).or_else(|| {
+                let key_dirs = makes_subdirs
+                    .then(|| std::fs::read_dir(dir).ok())
+                    .flatten()?;
+                key_dirs
+                    .flatten()
+                    .map(|entry| entry.path())
+                    .filter(|path| path.is_dir())
+                    .find_map(|path| refused(&path))
+            })
+        })
+}
 
 /// Why a cache entry could not be created under `cache_dir`, or `None` when
 /// one could. For every directory a production cache writes entries into,

@@ -88,11 +88,16 @@ Its `Pick the ripr check base` step (#14800, #15399) chooses the base and
 the one remote ref that holds it, then the `Run ripr check` step runs with it:
 
 - with no explicit `base`: on `pull_request`, the base branch; on `push` to the
-  default branch, the commit before the push (`github.event.before`; an
-  all-zero value leaves the base to ripr); on `push` to another branch, the
-  default branch; elsewhere, ripr's own detection;
+  default branch with a usable `github.event.before`, the commit before the
+  push; otherwise the default branch by name (`origin/<default branch>`),
+  including a manual, scheduled or first-push run on it, which is then an empty
+  diff whatever the branch is called (#20395). On the default branch a
+  `ripr.toml` that sets `analysis.base_ref` leaves the base to ripr instead,
+  unless `fetch-base` is on. Where the event names no default branch, ripr's
+  own detection;
 - an explicit `origin/<branch>`, bare branch name or full commit SHA is fetched
-  the same way; a bare name with no remote branch reaches ripr unchanged; a
+  the same way (`refs/heads/<branch>` counts as the bare name, #20408); a
+  bare name with no remote branch reaches ripr unchanged; a
   `base` starting with `-` or spanning lines is refused with exit 2 before git
   or ripr runs;
 - fetches that ref and, only in a shallow checkout, deepens both sides in

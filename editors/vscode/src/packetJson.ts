@@ -36,6 +36,10 @@ export function stringValues(value: Record<string, unknown> | undefined): string
  * with them gone a single-quoted span means the same thing in bash, zsh,
  * fish and PowerShell: nothing inside it expands.
  *
+ * Control and invisible formatting characters (`ripr`'s
+ * `needs_terminal_escape` set) are refused anywhere too: they act on
+ * the terminal the command is pasted into, or hide part of it.
+ *
  * Refused outside single-quoted spans: `$`, `(` and `)`, which open command
  * and process substitution (`$(cmd)`, `<(cmd)`, `>(cmd)`; #4225). The server
  * quotes all three, so a quoted gap id such as `'len(x)>0'` still passes.
@@ -49,6 +53,9 @@ export function stringValues(value: Record<string, unknown> | undefined): string
  * Callers pass `isWindowsHost()`: the server quotes for its own host.
  */
 export function hasUnsafeShellMetacharacter(command: string, windowsQuoting = false): boolean {
+  if (TERMINAL_CONTROL.test(command)) {
+    return true;
+  }
   // Single-quoted spans are skipped as a whole so a `"` inside one is still
   // refused and cannot pair up with a later `"` as a console-quoted span.
   const checked = windowsQuoting
@@ -65,6 +72,9 @@ export function hasUnsafeShellMetacharacter(command: string, windowsQuoting = fa
     || spans.some((span, index) => index % 2 === 0 && /[$()]/.test(span))
     || (windowsQuoting && spans.some((span, index) => index % 2 === 1 && /[<>]/.test(span)));
 }
+
+const TERMINAL_CONTROL =
+  /[\u0000-\u0008\u000a-\u001f\u007f-\u009f\u061c\u180e\u200b\u200e\u200f\u2028-\u202e\u2060-\u2064\u2066-\u2069\ufeff\ufff9-\ufffb\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]/u;
 
 /**
  * One span in the Windows console form the server's `windows_console_quote`
@@ -107,7 +117,7 @@ export const TEST_RUNNER_VERIFY_COMMAND_PREFIXES: readonly string[] = [
   'pytest',
   'python -m unittest',
   // `jest --coverage=false` precedes `jest` so the longer prefix is matched
-  // first: it is the option a producer always emits for Jest (#17346).
+  // first: it is the one option a producer emits (#17346).
   ...['jest --coverage=false', 'jest', 'vitest run', 'ava', 'mocha'].flatMap((bin) => [
     `npx --no-install ${bin}`,
     `pnpm exec ${bin}`,
@@ -130,41 +140,42 @@ export const TEST_RUNNER_VERIFY_COMMAND_PREFIXES: readonly string[] = [
  * the producer's package-local scope.
  */
 export function testRunnerCommandLeavesScope(normalized: string): boolean {
+  const command = withoutScriptConfig(normalized);
   const prefix = TEST_RUNNER_VERIFY_COMMAND_PREFIXES.find((candidate) =>
-    normalized === candidate || normalized.startsWith(`${candidate} `)
+    command === candidate || command.startsWith(`${candidate} `)
   );
   if (prefix === undefined) {
     return false;
   }
   return normalized.includes('../')
     || normalized.includes('..\\')
-    || withoutScriptConfig(prefix, normalized.slice(prefix.length)).split(' ').some((word) => {
-      const bare = word.replace(/^['"]/, '');
+    || command.slice(prefix.length).split(' ').some((word) => {
+      // Every quote goes: `''-p` and `"-p"` both reach the runner as `-p`.
+      const bare = word.replace(/['"]/g, '');
       return /^[-/\\~]/.test(bare) || /^[A-Za-z]:/.test(bare) || bare === '..';
     });
 }
 
 /**
- * The arguments without the one leading `--config <path>` the TypeScript
- * producer emits for Jest and Vitest when `scripts.test` names a config
- * (#17346). The path must pass the server's
- * `verify_config_path_is_package_local` test: package-local, literal in every
- * supported shell and not an option. Anything else is left in place, where the
- * leading `-` is refused.
+ * The command without the one `--config <path>` the TypeScript producer puts
+ * directly after `jest` or `vitest run` when `scripts.test` names a config
+ * (#17346); for Jest its `--coverage=false` must follow. The path must pass
+ * the server's `verify_config_path_is_package_local` test: package-local,
+ * literal in every supported shell and not an option. Anything else is left in
+ * place, where the leading `-` is refused.
  */
-function withoutScriptConfig(prefix: string, args: string): string {
-  if (!/ (?:jest --coverage=false|vitest run)$/.test(prefix)) {
-    return args;
-  }
-  const match = /^ --config (?:'([^']*)'|"([^"]*)"|([^\s'"]+))(?= |$)/.exec(args);
-  const config = match?.[1] ?? match?.[2] ?? match?.[3];
+function withoutScriptConfig(command: string): string {
+  const match = /^((?:npx --no-install|pnpm exec|yarn|bun run) (?:jest|vitest run)) --config (?:'([^']*)'|"([^"]*)"|([^\s'"]+))( .*)?$/.exec(command);
+  const config = match?.[2] ?? match?.[3] ?? match?.[4];
   if (match === null || config === undefined) {
-    return args;
+    return command;
   }
+  const rest = match[5] ?? '';
   const packageLocal = /^[A-Za-z0-9._@+][A-Za-z0-9._/@+ -]*$/.test(config)
     && config.trim() === config
     && !config.split('/').includes('..');
-  return packageLocal ? args.slice(match[0].length) : args;
+  const inPlace = match[1].endsWith('vitest run') || `${rest} `.startsWith(' --coverage=false ');
+  return packageLocal && inPlace ? `${match[1]}${rest}` : command;
 }
 
 /**

@@ -1958,6 +1958,26 @@ fn command_payload_accepts_the_producers_anchored_verify_redirect() -> Result<()
     Ok(())
 }
 
+/// A pasted command carries its control and invisible characters into the
+/// terminal, quoted or not.
+#[test]
+fn command_payload_refuses_control_and_invisible_characters() {
+    let workspace = root();
+    for character in [
+        '\u{1b}', '\u{7}', '\u{7f}', '\u{9b}', '\u{202e}', '\u{200b}',
+    ] {
+        for command in [
+            format!("ripr agent verify --root . --gap-id 'gap{character}a' --json"),
+            format!("ripr agent verify --root . --json {character}"),
+        ] {
+            assert!(
+                !command_payload_is_safe(&workspace, &command),
+                "accepted {command:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn command_payload_accepts_python_test_verify_commands() {
     let workspace = root();
@@ -2054,6 +2074,41 @@ fn command_payload_accepts_windows_quoted_typescript_verify_paths() {
     }
 }
 
+/// The package-local config the package's own `scripts.test` names, once and
+/// in the producer's place (#17346).
+#[test]
+fn command_payload_accepts_only_the_producer_form_of_a_script_config() {
+    let workspace = root();
+    for command in [
+        "npx --no-install jest --config ./scripts/jest/Jest.config.js --coverage=false tests/a.test.ts",
+        "yarn jest --config 'conf/unit jest.js' --coverage=false tests/a.test.ts",
+        "pnpm exec vitest run --config vite.test.config.ts src/util.test.ts",
+    ] {
+        assert!(command_payload_is_safe(&workspace, command), "{command}");
+    }
+    for command in [
+        "npx --no-install jest --config a.js tests/a.test.ts",
+        "npx --no-install jest --coverage=false --config a.js tests/a.test.ts",
+        "npx --no-install jest --config ../jest.config.js --coverage=false tests/a.test.ts",
+        "npx --no-install jest --config .. --coverage=false tests/a.test.ts",
+        "npx --no-install jest --config /tmp/jest.config.js --coverage=false tests/a.test.ts",
+        "npx --no-install jest --config ~/jest.config.js --coverage=false tests/a.test.ts",
+        "npx --no-install jest --config --watch --coverage=false tests/a.test.ts",
+        "npx --no-install jest --config '$HOME/jest.js' --coverage=false tests/a.test.ts",
+        "npx --no-install jest --config a.js --config b.js --coverage=false tests/a.test.ts",
+        "npx --no-install jest --config a.js --coverage=false --config b.js tests/a.test.ts",
+        "npx --no-install jest --config=a.js --coverage=false tests/a.test.ts",
+        "npx --no-install jest --config a.js --coverage=false --watch tests/a.test.ts",
+        "npx --no-install jest --config",
+        "npx jest --config a.js --coverage=false tests/a.test.ts",
+        "npx --no-install mocha --config a.js tests/a.test.ts",
+        "npx --no-install vitest run --config ../vite.config.ts tests/a.test.ts",
+        "npx --no-install vitest run --config a.ts --config b.ts tests/a.test.ts",
+    ] {
+        assert!(!command_payload_is_safe(&workspace, command), "{command}");
+    }
+}
+
 #[test]
 fn command_payload_accepts_typescript_local_runner_verify_commands() {
     let workspace = root();
@@ -2079,10 +2134,6 @@ fn command_payload_accepts_typescript_local_runner_verify_commands() {
         "npx --no-install jest --coverage=false tests/discount.test.ts",
         "pnpm exec jest --coverage=false tests/token.test.ts",
         "yarn jest --coverage=false 'tests/my file.test.ts'",
-        // The package-local config the package's own script names (#17346).
-        "npx --no-install jest --coverage=false --config ./scripts/jest/Jest.config.js tests/a.test.ts",
-        "yarn jest --coverage=false --config 'conf/unit jest.js' tests/a.test.ts",
-        "pnpm exec vitest run --config vite.test.config.ts src/util.test.ts",
     ] {
         assert!(command_payload_is_safe(&workspace, command), "{command}");
     }
@@ -2108,20 +2159,7 @@ fn command_payload_accepts_typescript_local_runner_verify_commands() {
         // one test the packet names.
         "npx --no-install jest --config other.config.js tests/a.test.ts",
         // Only the one coverage-off option, only for Jest, only first.
-        "npx --no-install jest --config other.config.js --coverage=false tests/a.test.ts",
-        // One `--config`, package-local, literal and in the producer's place.
-        "npx --no-install jest --coverage=false --config ../jest.config.js tests/a.test.ts",
-        "npx --no-install jest --coverage=false --config .. tests/a.test.ts",
-        "npx --no-install jest --coverage=false --config /tmp/jest.config.js tests/a.test.ts",
-        "npx --no-install jest --coverage=false --config ~/jest.config.js tests/a.test.ts",
-        "npx --no-install jest --coverage=false --config --watch tests/a.test.ts",
-        "npx --no-install jest --coverage=false --config '$HOME/jest.js' tests/a.test.ts",
-        "npx --no-install jest --coverage=false --config a.js --config b.js tests/a.test.ts",
-        "npx --no-install jest --coverage=false --config=a.js tests/a.test.ts",
-        "npx --no-install jest --coverage=false tests/a.test.ts --config a.js",
-        "npx --no-install jest --coverage=false --config",
-        "npx --no-install mocha --config a.js tests/a.test.ts",
-        "npx --no-install vitest run --config ../vite.config.ts tests/a.test.ts",
+        "npx --no-install jest --coverage=false --config other.config.js tests/a.test.ts",
         "npx --no-install jest tests/a.test.ts --coverage=false",
         "npx --no-install jest --coverage=true tests/a.test.ts",
         "npx --no-install vitest run --coverage=false tests/a.test.ts",

@@ -602,6 +602,7 @@ fn metadata_probe(root: &Path) -> Option<Vec<u8>> {
 
 fn metadata_command(root: &Path, output: std::fs::File) -> std::process::Command {
     let mut command = std::process::Command::new("cargo");
+    crate::process_owner::program_path::drop_relative_path_entries(&mut command);
     command
         .args([
             "metadata",

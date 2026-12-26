@@ -600,8 +600,8 @@ Two pattern terms are used below.
      reached, and so does a closure that is not bound by a plain `let`;
    - the statements after an unconditional `return`, `panic!`,
      `unreachable!`, `todo!` or `unimplemented!` (bare, `std::` or
-     `core::` qualified), `std::process::exit(..)` or `process::exit(..)`
-     statement, up to the end of the same block (examples 36 and 37). The
+     `core::` qualified), `std::process::exit(..)`, `process::exit(..)`,
+     `std::process::abort()` or `process::abort()` (#15005) statement, up to the end of the same block (examples 36 and 37). The
      region stops early at an item declaration or attribute at statement
      start, because a nested `fn` stays callable from earlier code; a
      divergence nested in a condition, a match arm or a closure ends only
@@ -612,7 +612,8 @@ Two pattern terms are used below.
      variant and whose value is a literal of another variant
      (`let Some(x) = None::<i32> else { return; };`), or a statement that
      starts with a literal `Err(..)?` or `None?` (each optionally with a
-     turbofish). A value that can match, an or-pattern, a computed value,
+     turbofish), also spelled through its type as `Result::Err(..)?` or
+     `Option::None?` with an optional turbofish on the type (#15005). A value that can match, an or-pattern, a computed value,
      `Ok(..)?` and `Some(..)?` stay reached. When the `else` block holds a
      `return` at its own depth, RIPR-SPEC-0197 execution admission reads
      that earlier return, so a strong assertion after it stays for that
@@ -625,8 +626,8 @@ Two pattern terms are used below.
    assertion's owner pin and names why in the finding's "not credited"
    note, so dropping it here would only hide that explanation and could
    let a weaker sibling oracle stand as the test's evidence. That
-   admission reads no exit in a diverging macro or `process::exit(..)`, so
-   after one of those every oracle is dropped, a strong `assert_eq!`
+   admission reads no exit in a diverging macro, `process::exit(..)` or
+   `process::abort()`, so after one of those every oracle is dropped, a strong `assert_eq!`
    included (example 37).
 
    The reading is fail-closed toward the existing credit: unbalanced

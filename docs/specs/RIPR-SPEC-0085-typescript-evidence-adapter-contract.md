@@ -192,16 +192,8 @@ command separator prevents the package-script file fallback (#17146).
 
 Jest runs with `--coverage=false` (#17346): a single-file run cannot meet a
 global `coverageThreshold`, so with `collectCoverage: true` it exits 1 after
-every test passes. The command validators accept it only directly after `jest`.
-
-When `scripts.test` is one plain `jest` or `vitest` command that names a config
-(`--config <path>`, `--config=<path>` or `-c <path>`), the Jest or Vitest
-command passes the same config: `jest --coverage=false --config <path> <file>`
-or `vitest run --config <path> <file>` (#17346). The path must stay inside the
-package and hold only ASCII letters, digits, spaces and `.` `_` `/` `-` `@`
-`+`. A script that names any other path gets no `verify_command`, because the
-command without the flag would load a different config. The command validators
-apply the same path test and accept the flag once, in that place only.
+every test passes. That is the one runner option a producer emits, and the
+command validators accept it only directly after `jest`.
 
 A framework binary installed as a devDependency lives in
 `node_modules/.bin`, which is not on `PATH`, so `<launch>` is the resolved
@@ -211,6 +203,16 @@ resolved runner), `pnpm exec` (pnpm), `yarn` (Yarn), or `bun run` (Bun). A bare
 the package root. Each launcher runs only the installed binary: `npx` without
 `--no-install` and `bunx` fetch a missing package from the registry (npx skips
 its prompt in a non-interactive shell), which would run an unlocked version.
+
+One more option comes from the package itself (#17346). When `scripts.test` is
+one plain `jest` or `vitest` command that names a config (`--config <path>`,
+`--config=<path>` or `-c <path>`), the command passes the same config directly
+after the runner: `<launch> jest --config <path> --coverage=false <file>` or
+`<launch> vitest run --config <path> <file>`. The path must stay inside the
+package and hold only ASCII letters, digits, spaces and `.` `_` `/` `-` `@`
+`+`. A script that names any other path gets no `verify_command`, because the
+command without the flag would load a different config. The command validators
+apply the same path test and accept the flag once, in that place only.
 
 `npm test -- <file>`, `pnpm test -- <file>` and `yarn test <file>` run the
 manifest's `scripts.test`, so they are never emitted when that script is the
