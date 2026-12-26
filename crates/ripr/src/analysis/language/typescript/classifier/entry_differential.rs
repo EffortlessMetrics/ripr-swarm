@@ -937,6 +937,7 @@ fn registers_all(statements: &[Statement<'_>], depth: usize) -> bool {
                 "describe" => {
                     depth < 8
                         && registration_arguments(call)
+                        && !async_callback(call)
                         && suite_callback(call)
                             .is_some_and(|body| registers_all(&body.statements, depth + 1))
                 }
@@ -945,6 +946,15 @@ fn registers_all(statements: &[Statement<'_>], depth: usize) -> bool {
         }
         _ => false,
     })
+}
+
+/// Jest refuses a `describe` that returns a promise.
+fn async_callback(call: &oxc_ast::ast::CallExpression<'_>) -> bool {
+    match call.arguments.get(1) {
+        Some(Argument::ArrowFunctionExpression(arrow)) => arrow.r#async,
+        Some(Argument::FunctionExpression(function)) => function.r#async,
+        _ => false,
+    }
 }
 
 /// A written title, a function and at most a numeric timeout: evaluating

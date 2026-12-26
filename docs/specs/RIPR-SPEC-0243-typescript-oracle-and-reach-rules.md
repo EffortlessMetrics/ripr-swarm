@@ -2670,7 +2670,7 @@ the module evaluates and no assertion tells the versions apart.
   `return`, `throw`, other call, `require`, `await`, class) refuses the whole
   file, because it could skip a registration or fail the load. The assertion is
   a direct statement of a parameterless `it`/`test` callback reached through
-  parameterless `describe` calls. Every earlier statement of that body is a
+  parameterless, synchronous `describe` calls. Every earlier statement of that body is a
   literal declaration or an assertion of the form above that the written module
   satisfies. A related test under a conditional-registration marker refuses.
   The test file imports only runner and assertion modules and the owner's

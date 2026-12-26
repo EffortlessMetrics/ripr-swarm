@@ -469,6 +469,7 @@ fn a_registration_that_may_not_happen_earns_nothing() -> Result<(), String> {
         "  class C { static { throw 1; } }",
         "  describe('inner', () => { if (true) throw new Error('x'); });",
         "  describe('inner', async () => { await ready; });",
+        "  describe('inner', async () => {});",
     ] {
         let findings = helper_findings(OLD, &added(), &suite(head))?;
         withheld(head, &findings);
