@@ -1,5 +1,17 @@
 # Golden Output Changes
 
+## Pending — typescript_sinon_spy_arguments
+
+Reason:
+RIPR-SPEC-0243 #17346. Describe observed `assert.*` checks without inferring a test runner.
+
+Command:
+`ripr check --root fixtures/typescript_sinon_spy_arguments/input --diff fixtures/typescript_sinon_spy_arguments/diff.patch --mode fast` with the affected output formats.
+
+Updated:
+- `expected/check.json`
+- `expected/human-full.txt`
+
 ## Pending — typescript_sinon_spy_arguments (1)
 
 Reason:

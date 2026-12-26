@@ -1012,6 +1012,11 @@ Each assertion expression is tried in this order; the first match wins:
    function-reference callback may be demoted although they would fail; this
    over-demotion is accepted (fail-closed). See RIPR-SPEC-0246 rule 4.
 
+In the already-observed explanation, label `assert.*` evidence by
+assertion family (#17346). It cannot identify a test runner. For
+mixed `assert.*` and `expect` evidence, use a generic assertion label.
+Execution-context labels retain precedence.
+
 **Rule 2. Jest negation is an assertion with capped strength.** `.not`
 between `expect(...)` (or `.resolves` / `.rejects`) and the matcher is
 recognised. The negated matcher reads:
