@@ -22190,7 +22190,7 @@ fn resolved_findings_name_only_a_new_test() -> Result<(), String> {
     reject(&|row| row.relation_reason = Some(crate::domain::RelationReason::SameTestFile))?;
     reject(&|row| row.oracle = None)?;
     reject(&|row| row.miss = Some(crate::domain::RelatedTestMiss::NoAssertion))?;
-    reject(&|row| row.role = crate::domain::RelatedTestRole::Examined)?;
+    reject(&|row| row.role = crate::domain::RelatedTestRole::ExaminedOnly)?;
 
     // A bounded row list can hide a test, so "new" is not provable.
     let mut bounded = one_added.clone();
