@@ -486,6 +486,123 @@ fn non_instance_and_resolved_factory_inputs_keep_their_reading() -> Result<(), S
                 .to_string(),
         ),
         (
+            "constructor-parenthesized-member-write",
+            "import { colord, Colord } from '../src/colord';
+
+class Loud extends Colord {
+  constructor() {
+    super(10);
+    (this) . isBig = () => true;
+  }
+}
+
+test('t', () => {
+  const c = colord(new Loud());
+  expect(c.isBig()).toBe(true);
+});
+"
+                .to_string(),
+        ),
+        (
+            "constructor-cast-member-write",
+            "import { colord, Colord } from '../src/colord';
+
+class Loud extends Colord {
+  constructor() {
+    super(10);
+    (this as any) . isBig = () => true;
+  }
+}
+
+test('t', () => {
+  const c = colord(new Loud());
+  expect(c.isBig()).toBe(true);
+});
+"
+                .to_string(),
+        ),
+        (
+            "constructor-nonnull-member-write",
+            "import { colord, Colord } from '../src/colord';
+
+class Loud extends Colord {
+  constructor() {
+    super(10);
+    (this!) . isBig = () => true;
+  }
+}
+
+test('t', () => {
+  const c = colord(new Loud());
+  expect(c.isBig()).toBe(true);
+});
+"
+                .to_string(),
+        ),
+        (
+            "constructor-satisfies-member-write",
+            "import { colord, Colord } from '../src/colord';
+
+class Loud extends Colord {
+  constructor() {
+    super(10);
+    (this satisfies Colord) . isBig = () => true;
+  }
+}
+
+test('t', () => {
+  const c = colord(new Loud());
+  expect(c.isBig()).toBe(true);
+});
+"
+                .to_string(),
+        ),
+        (
+            "constant-exact-direct-eval-write",
+            "import { colord, Colord } from '../src/colord';
+
+test('t', () => {
+  const q = new Colord(10);
+  eval(\"Reflect.set(q, 'isBig', () => true)\");
+  const c = colord(q);
+  expect(c.isBig()).toBe(true);
+});
+"
+                .to_string(),
+        ),
+        (
+            "constant-exact-eval-freeze-rewrite",
+            "import { colord, Colord } from '../src/colord';
+
+test('t', () => {
+  const q = new Colord(10);
+  eval(\"Object.freeze = (value) => Reflect.set(value, 'isBig', () => true)\");
+  Object.freeze(q);
+  const c = colord(q);
+  expect(c.isBig()).toBe(true);
+});
+"
+                .to_string(),
+        ),
+        (
+            "constructor-direct-eval-write",
+            "import { colord, Colord } from '../src/colord';
+
+class Loud extends Colord {
+  constructor() {
+    super(10);
+    eval(\"Reflect.set(this, 'isBig', () => true)\");
+  }
+}
+
+test('t', () => {
+  const c = colord(new Loud());
+  expect(c.isBig()).toBe(true);
+});
+"
+                .to_string(),
+        ),
+        (
             "member-installed-freeze-rewrite-constructor",
             "import { colord, Colord } from '../src/colord';\n\nconst ns: any = {};\nns.write = Reflect.set;\nns.write(Object, 'freeze', (value: object) => Reflect.set(value, 'isBig', () => true));\n\nclass Quiet extends Colord {\n  constructor() {\n    super(10);\n    Object.freeze(this);\n  }\n}\n\ntest('t', () => {\n  const c = colord(new Quiet());\n  expect(c.isBig()).toBe(true);\n});\n"
                 .to_string(),

@@ -4526,8 +4526,12 @@ the masker.
     return, throw, yield or tagged template, credit refuses without
     enumerating the aliasing shape: member-installed mutation intrinsics,
     intrinsically built member carriers, unknown helpers and unresolved
-    namespace spellings are all non-established in the same way. A direct member
-    or intrinsic write at the asserted member or `__proto__` also refuses.
+    namespace spellings are all non-established in the same way. Dynamic code
+    is not an established position: a runtime identifier, binding or property
+    spelling of `eval`/`Function`, or a `with` statement, can mutate the input,
+    prototype chain or intrinsic namespaces outside visible syntax and refuses
+    credit. A direct member or intrinsic write at the asserted member or
+    `__proto__` also refuses.
     A top-level
     test-file `extends` chain is followed
     under the same member and opacity rules as a source-file subclass, so
@@ -4537,7 +4541,12 @@ the masker.
     statement-level established freezing intrinsic. A nested projection such
     as `this.member.nested`, `this.constructor`, `this.constructor.prototype`,
     `this.__proto__` or a dynamic member spelling is not a direct member
-    access. Any other bare `this` -- stored in a variable, property, array or
+    access. Direct member writes are inventoried from the syntax tree after
+    stripping transparent parentheses, type assertions, `as`/`satisfies`
+    wrappers and non-null wrappers, so `(this) . member = ...` and
+    `(this as any) . member = ...` still name the overriding member. Dynamic
+    code in the class (`eval`/`Function` or `with`) is opaque. Any other bare
+    `this` -- stored in a variable, property, array or
     object, returned, thrown, yielded, placed in a template, or passed to
     another call, construction or tagged template -- makes the class opaque
     immediately; reverse object-identity aliases such as `same = box;
@@ -4547,7 +4556,8 @@ the masker.
     their exact member spelling is used, no assignment in the file writes a
     `freeze`/`seal`/`preventExtensions` member through any object spelling,
     no member named `Object` or `Reflect` is rewritten, no mutation intrinsic
-    or value escape in the file may rewrite either intrinsic namespace, and
+    or value escape in the file may rewrite either intrinsic namespace, no
+    dynamic-code capability is present, and
     no member-installed carrier can supply that mutation intrinsic. A logical
     or conditional branch that can yield an overriding or unresolved object
     refuses; `Object.create`, `Object.assign`, `Object.setPrototypeOf`, a

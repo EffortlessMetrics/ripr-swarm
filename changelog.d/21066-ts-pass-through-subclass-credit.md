@@ -20,10 +20,14 @@
   statically destructured member; member-installed lookalikes, rewrites,
   namespace-carrier mutations and namespace value escapes remove that trust.
   `Object.getPrototypeOf` is not a safe read because its result exposes the
-  mutable prototype object. Subclass constructors are opaque immediately when
-  bare `this` appears outside direct member reads/writes or an established
-  statement-level freezing intrinsic, including nested member, constructor,
-  prototype and reverse object-identity carrier aliases.
+  mutable prototype object. Dynamic-code capability (`eval`/`Function`) or a
+  `with` statement also fails closed because it can mutate inputs,
+  prototypes, or intrinsic namespaces outside visible syntax. Subclass
+  constructors inventory direct member writes through transparent
+  parentheses, casts, non-null and satisfies wrappers, and are opaque
+  immediately when bare `this` appears outside direct member reads/writes or
+  an established statement-level freezing intrinsic, including nested member,
+  constructor, prototype and reverse object-identity carrier aliases.
   Overriding subclasses, prototype/object mutation shapes, composed
   expressions that can yield them, unresolved helper/import calls, and
   overridden object constants do not receive credit. File-level pass-through

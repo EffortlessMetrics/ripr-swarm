@@ -1904,12 +1904,13 @@ fn arrow_expression_body<'a>(arrow: &'a ArrowFunctionExpression<'a>) -> Option<&
     }
 }
 
-/// Strip `as T`, `satisfies T`, `x!` and parentheses, which do not change the
-/// runtime value.
+/// Strip type wrappers and parentheses, which do not change the runtime
+/// value.
 pub(crate) fn unwrap_type_wrappers<'a>(expression: &'a Expression<'a>) -> &'a Expression<'a> {
     match expression {
         Expression::TSAsExpression(inner) => unwrap_type_wrappers(&inner.expression),
         Expression::TSSatisfiesExpression(inner) => unwrap_type_wrappers(&inner.expression),
+        Expression::TSTypeAssertion(inner) => unwrap_type_wrappers(&inner.expression),
         Expression::TSNonNullExpression(inner) => unwrap_type_wrappers(&inner.expression),
         Expression::ParenthesizedExpression(inner) => unwrap_type_wrappers(&inner.expression),
         other => other,

@@ -15,8 +15,10 @@
 //! prototype capability and are never ordinary reads. Positive intrinsics
 //! require an exact `Object`/`Reflect` origin; lookalike members, rewrites,
 //! member-installed mutation carriers, or namespace value escapes withhold
-//! that trust. An opaque call or unresolved value can yield any object, so it
-//! does not receive pass-through credit.
+//! that trust. Dynamic code (`eval`, `Function` or `with`) can mutate an
+//! input or the intrinsic namespaces outside visible syntax, so its presence
+//! also fails closed. An opaque call or unresolved value can yield any object,
+//! so it does not receive pass-through credit.
 
 use super::parse::parse_on_worker;
 use super::{TypeScriptOwner, TypeScriptTest, bounded_read, read_source_text, source_type_for};
@@ -78,6 +80,7 @@ pub(super) struct EnvironmentLayer {
     member_writes: HashMap<String, HashSet<Option<String>>>,
     intrinsic_mutations: HashSet<String>,
     intrinsic_read_intrinsics_uncertain: bool,
+    dynamic_code: bool,
     identity_aliases: HashMap<String, HashSet<String>>,
     escaped_bindings: HashSet<String>,
     factory_output_bindings: HashSet<String>,
@@ -211,6 +214,9 @@ pub(super) fn input_is_safe(
     else {
         return false;
     };
+    if environment.any_layer(|layer| layer.dynamic_code) {
+        return false;
+    }
     let context = InputContext {
         environment: &environment,
         member_name: owner.name.as_str(),
@@ -629,6 +635,13 @@ fn object_pattern_is_plain_read(pattern: &oxc_ast::ast::ObjectPattern<'_>) -> bo
         })
 }
 
+/// Identifier spellings that can construct or invoke dynamic code. Property
+/// and binding spellings are included with references: once the capability is
+/// installed or aliased, the call that uses it need not name the intrinsic.
+pub(super) fn dynamic_code_name(name: &str) -> bool {
+    matches!(name, "eval" | "Function")
+}
+
 #[derive(Default)]
 struct BindingScan {
     bindings: HashMap<String, usize>,
@@ -655,6 +668,7 @@ struct BindingScan {
     member_receiver_uses: Vec<(String, (u32, u32))>,
     factory_spellings: Vec<(String, Option<usize>)>,
     factory_output_bindings: HashSet<String>,
+    dynamic_code: bool,
 }
 
 impl BindingScan {
@@ -685,6 +699,7 @@ impl BindingScan {
             member_receiver_uses,
             factory_spellings: _,
             factory_output_bindings,
+            dynamic_code,
         } = self;
         let mut initializers = HashMap::new();
         for candidate in candidates {
@@ -862,8 +877,9 @@ impl BindingScan {
         if intrinsic_namespace_value_escapes {
             escaped_bindings.extend(read_only_argument_reads);
         }
-        let intrinsic_read_intrinsics_uncertain =
-            namespace_read_intrinsics_rewritten || intrinsic_namespace_value_escapes;
+        let intrinsic_read_intrinsics_uncertain = dynamic_code
+            || namespace_read_intrinsics_rewritten
+            || intrinsic_namespace_value_escapes;
         for (name, span) in member_receiver_uses {
             let observed = assertion_spans
                 .iter()
@@ -878,6 +894,7 @@ impl BindingScan {
             member_writes,
             intrinsic_mutations,
             intrinsic_read_intrinsics_uncertain,
+            dynamic_code,
             identity_aliases,
             escaped_bindings,
             factory_output_bindings,
@@ -1077,10 +1094,26 @@ impl BindingScan {
 
 impl<'a> Visit<'a> for BindingScan {
     fn visit_binding_identifier(&mut self, identifier: &oxc_ast::ast::BindingIdentifier<'a>) {
+        self.dynamic_code |= dynamic_code_name(identifier.name.as_str());
         *self
             .bindings
             .entry(identifier.name.to_string())
             .or_insert(0) += 1;
+    }
+
+    fn visit_identifier_reference(&mut self, identifier: &oxc_ast::ast::IdentifierReference<'a>) {
+        self.dynamic_code |= dynamic_code_name(identifier.name.as_str());
+    }
+
+    fn visit_identifier_name(&mut self, identifier: &oxc_ast::ast::IdentifierName<'a>) {
+        self.dynamic_code |= dynamic_code_name(identifier.name.as_str());
+    }
+
+    fn visit_ts_type(&mut self, _type: &oxc_ast::ast::TSType<'a>) {}
+
+    fn visit_with_statement(&mut self, statement: &oxc_ast::ast::WithStatement<'a>) {
+        self.dynamic_code = true;
+        walk::walk_with_statement(self, statement);
     }
 
     fn visit_variable_declarator(&mut self, declarator: &oxc_ast::ast::VariableDeclarator<'a>) {

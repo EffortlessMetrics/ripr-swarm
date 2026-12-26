@@ -27,8 +27,10 @@
 //! other bare `this` outside a direct member read/write or an established
 //! statement-level freezing intrinsic. Nested member projections and
 //! constructor/prototype/`__proto__` projections are not direct member
-//! accesses. Storing `this` in any variable, property or container is opaque
-//! immediately; no carrier-alias shape is enumerated. A
+//! accesses. Dynamic code (`eval`, `Function` or `with`) can mutate the
+//! instance or intrinsics outside visible syntax and is opaque. Storing
+//! `this` in any variable, property or container is opaque immediately; no
+//! carrier-alias shape is enumerated. A
 //! second declaration or a reassignment of the class name, or any mention in
 //! the file of `defineProperty`, `defineProperties`, `setPrototypeOf`,
 //! `__proto__` or `<Class>.prototype`. A class expression,
@@ -261,6 +263,7 @@ pub(crate) fn class_heritage_facts(
                 },
             }
         }
+        members.extend(this_member_write_names(class));
         members.extend(this_rebound_names(text));
         let compact_text: String = text.chars().filter(|ch| !ch.is_whitespace()).collect();
         members.extend(this_rebound_names(&compact_text));
@@ -435,6 +438,31 @@ fn rewriting_call_takes_this(class: &Class<'_>, freezing_intrinsics_uncertain: b
         fn visit_this_expression(&mut self, expression: &oxc_ast::ast::ThisExpression) {
             self.this_spans
                 .insert((expression.span.start, expression.span.end));
+        }
+
+        fn visit_binding_identifier(&mut self, identifier: &oxc_ast::ast::BindingIdentifier<'a>) {
+            self.receiver_exposes_this |=
+                super::pass_through_input::dynamic_code_name(identifier.name.as_str());
+        }
+
+        fn visit_identifier_reference(
+            &mut self,
+            identifier: &oxc_ast::ast::IdentifierReference<'a>,
+        ) {
+            self.receiver_exposes_this |=
+                super::pass_through_input::dynamic_code_name(identifier.name.as_str());
+        }
+
+        fn visit_identifier_name(&mut self, identifier: &oxc_ast::ast::IdentifierName<'a>) {
+            self.receiver_exposes_this |=
+                super::pass_through_input::dynamic_code_name(identifier.name.as_str());
+        }
+
+        fn visit_ts_type(&mut self, _type: &oxc_ast::ast::TSType<'a>) {}
+
+        fn visit_with_statement(&mut self, statement: &oxc_ast::ast::WithStatement<'a>) {
+            self.receiver_exposes_this = true;
+            walk::walk_with_statement(self, statement);
         }
 
         fn visit_static_member_expression(
@@ -618,6 +646,85 @@ fn returns_a_value(constructor: &str) -> bool {
                 .is_none_or(|ch| !is_javascript_identifier_char(ch))
             && !rest.trim_start().starts_with([';', '}'])
     })
+}
+
+/// Names assigned or deleted through a member whose receiver unwraps to
+/// `this`. The AST scan is the precise inventory: parentheses, type wrappers
+/// and whitespace do not change the runtime receiver but do defeat the older
+/// textual `this.` spelling.
+fn this_member_write_names(class: &Class<'_>) -> Vec<String> {
+    use oxc_ast_visit::{Visit, walk};
+
+    fn object_is_this(expression: &Expression<'_>) -> bool {
+        matches!(
+            unwrap_type_wrappers(expression),
+            Expression::ThisExpression(_)
+        )
+    }
+
+    fn member_write_name(expression: &Expression<'_>) -> Option<String> {
+        match unwrap_type_wrappers(expression) {
+            Expression::StaticMemberExpression(member) if object_is_this(&member.object) => {
+                Some(member.property.name.to_string())
+            }
+            Expression::ComputedMemberExpression(member) if object_is_this(&member.object) => {
+                member
+                    .static_property_name()
+                    .map(|name| name.as_ref().to_string())
+            }
+            _ => None,
+        }
+    }
+
+    fn assignment_target_name(target: &oxc_ast::ast::SimpleAssignmentTarget<'_>) -> Option<String> {
+        use oxc_ast::ast::SimpleAssignmentTarget as Target;
+        match target {
+            Target::StaticMemberExpression(member) if object_is_this(&member.object) => {
+                Some(member.property.name.to_string())
+            }
+            Target::ComputedMemberExpression(member) if object_is_this(&member.object) => member
+                .static_property_name()
+                .map(|name| name.as_ref().to_string()),
+            Target::TSAsExpression(wrapped) => member_write_name(&wrapped.expression),
+            Target::TSSatisfiesExpression(wrapped) => member_write_name(&wrapped.expression),
+            Target::TSNonNullExpression(wrapped) => member_write_name(&wrapped.expression),
+            Target::TSTypeAssertion(wrapped) => member_write_name(&wrapped.expression),
+            _ => None,
+        }
+    }
+
+    #[derive(Default)]
+    struct Visitor {
+        names: Vec<String>,
+    }
+
+    impl<'a> Visit<'a> for Visitor {
+        fn visit_simple_assignment_target(
+            &mut self,
+            target: &oxc_ast::ast::SimpleAssignmentTarget<'a>,
+        ) {
+            if let Some(name) = assignment_target_name(target)
+                && !self.names.contains(&name)
+            {
+                self.names.push(name);
+            }
+            walk::walk_simple_assignment_target(self, target);
+        }
+
+        fn visit_unary_expression(&mut self, unary: &oxc_ast::ast::UnaryExpression<'a>) {
+            if unary.operator == oxc_ast::ast::UnaryOperator::Delete
+                && let Some(name) = member_write_name(&unary.argument)
+                && !self.names.contains(&name)
+            {
+                self.names.push(name);
+            }
+            walk::walk_unary_expression(self, unary);
+        }
+    }
+
+    let mut visitor = Visitor::default();
+    visitor.visit_class(class);
+    visitor.names
 }
 
 /// Names the class text assigns, deletes or defines on `this`.
