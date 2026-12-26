@@ -101,17 +101,31 @@ These bounds compose with, and do not duplicate, the existing authorities:
 
 - expensive analysis work is already funneled through the refresh scheduler
   (`lsp/refresh_scheduler.rs`: one active attempt plus coalesced pending);
-- egress payloads are already bounded by the diagnostic budget
-  (`lsp/diagnostic_budget.rs`); when push delivery omits eligible diagnostics,
+- egress payloads are bounded by the diagnostic budget
+  (`lsp/diagnostic_budget.rs`) on two independent axes: a selection count
+  (per document / per workspace) and a 64 KiB serialized-byte bound. The byte
+  bound applies to every selected diagnostic — a lone diagnostic larger than
+  the budget is omitted, never selected — and is re-applied to the complete
+  per-document emitted list after the fallback disclosures and pull-only
+  markers are added, so transport output cannot exceed it even when an exempt
+  or omission item is present. When push delivery omits eligible diagnostics,
   it adds one informational `ripr-diagnostic-budget-omitted` summary for each
-  affected document. The summary is delivery metadata outside the selected
-  finding count and directs users to the governed retrieval route. The same
-  typed limitation is appended on document and workspace pull diagnostics from
-  the committed selection (#7770, #2596); packaged editor composition proof
-  for Problems visibility remains separate from these server transport contracts;
-  the passive `ripr-diagnostic-preview-withheld` Hint (#11296, #11798) sits outside
-  that budget and is instead bounded by the producer (one marker per file; markers plus #13442 per-line
-  rows share 50 per snapshot; RIPR-SPEC-0126);
+  affected document. The summary is delivery metadata outside the selection
+  count and directs users to the governed retrieval route, while still
+  counting against the serialized byte bound. The same typed limitation is
+  appended on document and workspace pull diagnostics from the committed
+  selection (#7770, #2596); packaged editor composition proof for Problems
+  visibility remains separate from these server transport contracts; the
+  passive `ripr-diagnostic-preview-withheld` Hint (#11296, #11798) does not
+  consume a selection slot and is instead bounded by the producer (one marker
+  per file; markers plus #13442 per-line rows share 50 per snapshot;
+  RIPR-SPEC-0126), but it is still a diagnostic on the wire and counts against
+  the serialized byte bound;
+- hover and code-lens responses carry their own egress bounds because neither
+  is part of the diagnostic budget: a hover is capped at
+  `MAX_HOVER_SERIALIZED_BYTES` (16 KiB, with a visible truncation disclosure)
+  and a code-lens response at `MAX_CODE_LENSES_PER_FILE` finding lenses plus
+  one command-less disclosure lens naming the omitted count;
 - cancellation is the tower-lsp built-in `$/cancelRequest` plus the ripr
   cancellation substrate (`analysis/cancellation.rs`), both of which stay
   serviceable because request concurrency is above 1;

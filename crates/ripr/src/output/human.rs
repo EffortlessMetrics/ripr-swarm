@@ -1753,7 +1753,7 @@ fn render_preview_language_advisories(out: &mut String, output: &CheckOutput, co
         } else {
             format!("{file_language} files")
         };
-        if advisory.analyzed(&output.language_runs) {
+        if advisory.analyzed(&output.language_runs, &output.dispatched_preview_languages) {
             // The empty-result caveat only applies when there is no finding.
             let caveat = if output.findings.is_empty() {
                 "An empty result here is not an all-clear."
@@ -1807,8 +1807,10 @@ fn render_preview_language_advisories(out: &mut String, output: &CheckOutput, co
                 run.status.as_str(), advisory.file_count, file_label,
             ));
         } else {
+            // Enabled with routed files and no failed run, but no dispatch
+            // evidence in the completeness view: never claim the adapter ran.
             out.push_str(&format!(
-                "\nNote: the {language} preview adapter was enabled but no {file_label} were routed, so nothing was analyzed — this is not an all-clear.\n"
+                "\nNote: the {language} preview adapter was enabled but ripr has no completion evidence that the {file_label} were analyzed, so this is not an all-clear.\n"
             ));
         }
     }
@@ -1826,7 +1828,7 @@ fn not_analyzed_languages_line(output: &CheckOutput) -> Option<String> {
         .preview_language_advisories
         .iter()
         .filter(|advisory| {
-            !advisory.analyzed(&output.language_runs)
+            !advisory.analyzed(&output.language_runs, &output.dispatched_preview_languages)
                 && (!advisory.enabled || advisory.unavailable_adapter_recovery().is_some())
         })
         .map(|advisory| {
@@ -1860,7 +1862,7 @@ fn enable_snippet_advisories(
         .preview_language_advisories
         .iter()
         .filter(|advisory| {
-            !advisory.analyzed(&output.language_runs)
+            !advisory.analyzed(&output.language_runs, &output.dispatched_preview_languages)
                 && advisory.unavailable_adapter_recovery().is_none()
                 && !advisory.enabled
         })

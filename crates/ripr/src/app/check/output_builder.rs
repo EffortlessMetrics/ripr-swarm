@@ -42,5 +42,8 @@ pub(super) fn check_output_from_analysis(
         partial_scope: analysis.partial_scope,
         analyzed_revisions: analysis.analyzed_revisions,
         file_fact_cache: None,
+        dispatched_preview_languages: crate::analysis::dispatched_preview_languages(
+            &analysis.language_view,
+        ),
     }
 }

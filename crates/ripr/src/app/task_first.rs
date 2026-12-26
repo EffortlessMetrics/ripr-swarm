@@ -3819,7 +3819,7 @@ fn startable_gap_bound_record(
 ) -> Option<crate::output::gap_decision_ledger::GapRecord> {
     match non_rust_language(&finding.probe.location.file)? {
         "TypeScript" | "JavaScript" => {
-            super::gap_bound_repair::startable_typescript_gap_record(finding)
+            super::gap_bound_repair::startable_typescript_gap_record(finding, &output.root)
         }
         "Python" => {
             super::gap_bound_repair::startable_python_gap_record(output, check_config, finding)

@@ -30793,11 +30793,23 @@ fn network_policy_candidate_extensions_cover_supported_script_sources() {
         "src/client.rs",
         "src/client.ts",
         "src/client.tsx",
+        "src/client.mts",
+        "src/client.cts",
         "src/client.py",
         "src/client.js",
         "src/client.jsx",
+        "src/client.cjs",
+        "src/client.mjs",
+        "editors/vscode/src/x.mjs",
+        "tools/other.cjs",
         "scripts/check.sh",
+        "scripts/check.bash",
         "scripts/check.ps1",
+        "scripts/mod.psm1",
+        "scripts/run.bat",
+        "scripts/run.cmd",
+        "scripts/X.PS1",
+        "scripts/X.BAT",
         ".github/workflows/check.yml",
         ".github/workflows/check.yaml",
     ] {
@@ -30808,6 +30820,9 @@ fn network_policy_candidate_extensions_cover_supported_script_sources() {
     }
 
     assert!(!is_network_policy_candidate("docs/network-policy.md"));
+    assert!(!is_network_policy_candidate("docs/x.json"));
+    assert!(!is_network_policy_candidate("src/x.psd1"));
+    assert!(!is_network_policy_candidate("src/x.pm"));
 }
 
 #[test]
@@ -31005,6 +31020,294 @@ fn network_policy_rejects_node_core_transports() -> Result<(), String> {
             !failure.contains("src/clean.ts"),
             "clean control must not be reported: {failure}"
         );
+        Ok(())
+    })
+}
+
+#[test]
+fn network_policy_rejects_untracked_candidates_but_ignores_gitignored() -> Result<(), String> {
+    with_temp_cwd("network-policy-untracked", |root| {
+        write(&root.join("policy/network_allowlist.txt"), "");
+        write(&root.join(".gitignore"), "ignored.cjs\n");
+        // Untracked network surfaces: must fail even though never `git add`ed.
+        write(
+            &root.join("src/new.mjs"),
+            concat!("export const load = () => fet", "ch('/api/data');\n"),
+        );
+        write(
+            &root.join("tools/x.cjs"),
+            concat!("const downloader = 'cu", "rl';\n"),
+        );
+        // Controls: a clean untracked `.cjs` and a git-ignored `.cjs` with a
+        // needle are both silent.
+        write(&root.join("tools/clean.cjs"), "module.exports = 42;\n");
+        write(
+            &root.join("ignored.cjs"),
+            concat!("const downloader = 'cu", "rl';\n"),
+        );
+
+        let init = run("git", &["init", "--quiet"])?;
+        if !init.success() {
+            return Err(format!("temporary git init failed with {init}"));
+        }
+        // Only the allowlist is staged: every source file stays untracked.
+        let add = run(
+            "git",
+            &["add", "policy/network_allowlist.txt", ".gitignore"],
+        )?;
+        if !add.success() {
+            return Err(format!("temporary git add failed with {add}"));
+        }
+
+        let failure = check_network_policy()
+            .expect_err("untracked network surfaces must fail network policy");
+        assert!(
+            failure.contains("src/new.mjs"),
+            "untracked .mjs must be reported: {failure}"
+        );
+        assert!(
+            failure.contains("tools/x.cjs"),
+            "untracked .cjs must be reported: {failure}"
+        );
+        assert!(
+            !failure.contains("tools/clean.cjs"),
+            "clean untracked control must not be reported: {failure}"
+        );
+        assert!(
+            !failure.contains("ignored.cjs"),
+            "git-ignored control must not be reported: {failure}"
+        );
+        Ok(())
+    })
+}
+
+/// Prose that spells a command only once its spaces are removed is not a
+/// network surface; the command itself still is.
+#[test]
+fn network_policy_reads_one_word_needles_as_written() -> Result<(), String> {
+    with_temp_cwd("network-policy-one-word", |root| {
+        write(&root.join("policy/network_allowlist.txt"), "");
+        write(
+            &root.join("src/prose.rs"),
+            "// Each owner now gets one pick; the arm below gets none.\n",
+        );
+        for args in [
+            &["init", "--quiet"][..],
+            &["add", "policy/network_allowlist.txt", "src/prose.rs"][..],
+        ] {
+            let status = run("git", args)?;
+            if !status.success() {
+                return Err(format!("temporary git {args:?} failed with {status}"));
+            }
+        }
+        check_network_policy()?;
+
+        write(
+            &root.join("src/fetch.sh"),
+            concat!("w", "get https://example.invalid\n"),
+        );
+        let failure = check_network_policy()
+            .err()
+            .ok_or("a real download command must fail the gate")?;
+        assert!(failure.contains("src/fetch.sh"), "{failure}");
+        assert!(!failure.contains("src/prose.rs"), "{failure}");
+        Ok(())
+    })
+}
+
+#[test]
+fn network_policy_counts_whitespace_split_spellings() -> Result<(), String> {
+    with_temp_cwd("network-policy-spaced", |root| {
+        write(&root.join("policy/network_allowlist.txt"), "");
+        write(
+            &root.join("src/net.py"),
+            concat!(
+                "import  requ",
+                "ests\nimport ht",
+                "tpx\nclient = ht",
+                "tpx.Client()\nrequ",
+                "ests .get(\"https://example.invalid\")\n"
+            ),
+        );
+        write(
+            &root.join("src/spaced.ts"),
+            concat!("export const load = () => fet", "ch (url);\n"),
+        );
+        // Controls: `urllib.parse`-only, a same-substring non-import, clean.
+        write(
+            &root.join("src/quoting.py"),
+            "from urllib.parse import quote\npath = quote(\"a b\")\n",
+        );
+        write(&root.join("src/count.py"), "request_count = 1\n");
+        write(&root.join("src/clean.ts"), "export const x = 1;\n");
+
+        let init = run("git", &["init", "--quiet"])?;
+        if !init.success() {
+            return Err(format!("temporary git init failed with {init}"));
+        }
+        let add = run(
+            "git",
+            &[
+                "add",
+                "policy/network_allowlist.txt",
+                "src/net.py",
+                "src/spaced.ts",
+                "src/quoting.py",
+                "src/count.py",
+                "src/clean.ts",
+            ],
+        )?;
+        if !add.success() {
+            return Err(format!("temporary git add failed with {add}"));
+        }
+
+        let failure = check_network_policy()
+            .expect_err("whitespace-split network spellings must fail network policy");
+        // Both the file text and multi-word needles are whitespace-stripped
+        // before matching, so double-spaced imports count exactly once
+        // against their import needle; a bare attribute call with no import
+        // prefix matches nothing.
+        for expected in [
+            concat!(
+                "src/net.py contains `import requ",
+                "ests` 1 time(s), allowed 0"
+            ),
+            concat!(
+                "src/net.py contains `import ht",
+                "tpx` 1 time(s), allowed 0"
+            ),
+            concat!("src/spaced.ts contains `fet", "ch(` 1 time(s), allowed 0"),
+        ] {
+            assert!(
+                failure.contains(expected),
+                "missing expected violation `{expected}` in: {failure}"
+            );
+        }
+        assert!(
+            !failure.contains("src/quoting.py"),
+            "urllib.parse-only control must not be reported: {failure}"
+        );
+        assert!(
+            !failure.contains("src/count.py"),
+            "request_count control must not be reported: {failure}"
+        );
+        assert!(
+            !failure.contains("src/clean.ts"),
+            "clean TS control must not be reported: {failure}"
+        );
+        Ok(())
+    })
+}
+
+#[test]
+fn network_policy_rejects_bat_and_psm1_surfaces() -> Result<(), String> {
+    with_temp_cwd("network-policy-bat-psm1", |root| {
+        write(&root.join("policy/network_allowlist.txt"), "");
+        write(
+            &root.join("scripts/run.bat"),
+            concat!("cu", "rl https://example.invalid/package.zip\n"),
+        );
+        write(
+            &root.join("scripts/mod.psm1"),
+            concat!(
+                "invoke-",
+                "webrequest https://example.invalid/package.zip\n"
+            ),
+        );
+        write(&root.join("scripts/clean.bat"), "echo done\n");
+
+        let init = run("git", &["init", "--quiet"])?;
+        if !init.success() {
+            return Err(format!("temporary git init failed with {init}"));
+        }
+        let add = run(
+            "git",
+            &[
+                "add",
+                "policy/network_allowlist.txt",
+                "scripts/run.bat",
+                "scripts/mod.psm1",
+                "scripts/clean.bat",
+            ],
+        )?;
+        if !add.success() {
+            return Err(format!("temporary git add failed with {add}"));
+        }
+
+        let failure = check_network_policy()
+            .expect_err("unallowlisted .bat/.psm1 downloaders must fail network policy");
+        assert!(
+            failure.contains("scripts/run.bat"),
+            "batch downloader must be reported: {failure}"
+        );
+        assert!(
+            failure.contains("scripts/mod.psm1"),
+            "lowercase webrequest twin must be reported: {failure}"
+        );
+        assert!(
+            !failure.contains("scripts/clean.bat"),
+            "clean batch control must not be reported: {failure}"
+        );
+        Ok(())
+    })
+}
+
+#[test]
+fn network_policy_untracked_never_makes_allowlist_stale_or_orphaned() -> Result<(), String> {
+    with_temp_cwd("network-policy-two-tier", |root| {
+        // An over-generous bound for an untracked file must not fail the
+        // gate: untracked files are outside the stale/orphan tier.
+        let loose_row = concat!("src/loose.mjs|fet", "ch(|5|owner|reason\n");
+        write(&root.join("policy/network_allowlist.txt"), loose_row);
+        write(
+            &root.join("src/loose.mjs"),
+            concat!("export const load = () => fet", "ch('/api');\n"),
+        );
+        write(&root.join("src/clean.ts"), "export const x = 1;\n");
+
+        let init = run("git", &["init", "--quiet"])?;
+        if !init.success() {
+            return Err(format!("temporary git init failed with {init}"));
+        }
+        // Only the allowlist and the clean file are staged: `loose.mjs` is
+        // untracked with 1 hit under its bound of 5.
+        let add = run(
+            "git",
+            &["add", "policy/network_allowlist.txt", "src/clean.ts"],
+        )?;
+        if !add.success() {
+            return Err(format!("temporary git add failed with {add}"));
+        }
+
+        check_network_policy().map_err(|failure| {
+            format!("untracked tier must not force stale/orphan failures, got: {failure}")
+        })?;
+
+        // A row whose file is gone is orphaned, for both count policies.
+        write(
+            &root.join("policy/network_allowlist.txt"),
+            &format!(
+                "{loose_row}{}",
+                concat!("src/absent.ts|fet", "ch(|3|owner|reason\n")
+            ),
+        );
+        write(
+            &root.join("policy/process_allowlist.txt"),
+            concat!("src/absent.rs|Command", "::new|1|owner|reason\n"),
+        );
+        for (result, path) in [
+            (check_network_policy(), "src/absent.ts"),
+            (super::check_process_policy_impl(), "src/absent.rs"),
+        ] {
+            let failure = result
+                .err()
+                .ok_or_else(|| format!("the row for the deleted {path} must fail the gate"))?;
+            assert!(
+                failure.contains(path) && failure.contains("orphaned"),
+                "{failure}"
+            );
+            assert!(!failure.contains("src/loose.mjs"), "{failure}");
+        }
         Ok(())
     })
 }

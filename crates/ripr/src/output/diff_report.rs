@@ -216,23 +216,35 @@ impl From<AnalysisOutcome> for DiffAnalysisOutcome {
     }
 }
 
+/// Projection status for the diff report. Three arms, never two: a present
+/// complete outcome reads complete and consumable; a present incomplete
+/// outcome reads incomplete and blocked; an ABSENT outcome (no analysis ran
+/// or its outcome never reached the report) reads unknown and blocked.
+/// Unknown is not incomplete — incomplete names a known limitation, while
+/// unknown admits the analysis state was never established — and unknown
+/// never requires an `analysis_outcome` key that does not exist.
 fn diff_projection_status(
     outcome: Option<&AnalysisOutcome>,
 ) -> (&'static str, &'static str, bool, &'static str) {
-    if outcome.is_some_and(|outcome| !outcome.kind.is_complete()) {
-        (
+    match outcome {
+        Some(outcome) if !outcome.kind.is_complete() => (
             "diff_incomplete_full_repo_limited",
             "diff_incomplete",
             false,
             "diff_incomplete/full_repo_limited",
-        )
-    } else {
-        (
+        ),
+        Some(_) => (
             "diff_complete_full_repo_limited",
             "diff_complete",
             true,
             "diff_complete/full_repo_limited",
-        )
+        ),
+        None => (
+            "diff_unknown_full_repo_limited",
+            "diff_unknown",
+            false,
+            "diff_unknown/full_repo_limited",
+        ),
     }
 }
 
@@ -322,7 +334,8 @@ pub(crate) fn build_diff_report(
             .preview_language_advisories
             .iter()
             .map(|advisory| {
-                let analyzed = advisory.analyzed(&output.language_runs);
+                let analyzed =
+                    advisory.analyzed(&output.language_runs, &output.dispatched_preview_languages);
                 {
                     let nested = crate::output::nested_python_preview::disclosure_from_advisory(
                         advisory,
@@ -345,7 +358,10 @@ pub(crate) fn build_diff_report(
                         enabled: advisory.enabled,
                         analyzed,
                         category: "preview_language_advisory",
-                        why: advisory.report_why(&output.language_runs),
+                        why: advisory.report_why(
+                            &output.language_runs,
+                            &output.dispatched_preview_languages,
+                        ),
                         nested_packages,
                         nested_packages_with_changes,
                         suggested_check_root,

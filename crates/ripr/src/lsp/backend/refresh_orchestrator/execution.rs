@@ -4,7 +4,7 @@ use super::super::{
     AnalysisAbortKind, AnalysisFailureKind, Backend, DiagnosticDeliveryOutcome, MessageType,
     RefreshAttemptOutcome, RefreshLogSummary, RefreshRequest, analysis_error_was_cancellation,
     cancellation_outcome, compute_delivery_selection, delivered_diagnostics_for_uri,
-    delivery_omission_diagnostic, empty_scope_marker_payload, file_uris_match, lens_view_identity,
+    empty_scope_marker_payload, file_uris_match, lens_view_identity,
     push_budget_omission_disclosure, push_budget_unavailable_log_message,
     push_budget_zero_selection_log_message, quarantine_for_pending_from_state,
     quarantine_from_state, quarantine_restored_log_message, quarantine_withdrawal_log_message,
@@ -334,7 +334,6 @@ impl RefreshExecution<'_> {
                 }
             }
 
-            let document_omissions = selection.document_omissions();
             for batch in &plan.publish_batches {
                 if !self.refresh_request_is_current(request) {
                     self.rollback_refresh_transaction_if_authority_is_current(
@@ -346,18 +345,18 @@ impl RefreshExecution<'_> {
                     return cancellation_outcome(request);
                 }
                 // The stored selection is the membership authority: an
-                // unavailable budget publishes the batch unfiltered (named by
-                // the fallback disclosure); a computed selection is applied
+                // unavailable budget publishes a bounded per-document subset
+                // plus an in-band unavailable diagnostic (named by the
+                // fallback disclosure); a computed selection is applied
                 // strictly, so zero selected means zero published. A
                 // document quarantined under this transaction's pending
                 // analyzed identity is withdrawn instead (#1970): its
                 // saved-state line identity no longer matches the client's
-                // buffer.
-                let mut diagnostics_to_publish =
+                // buffer. The selection also appends this document's own
+                // omission disclosure and applies the serialized-byte bound
+                // to the complete list, so the caller never adds to it.
+                let diagnostics_to_publish =
                     selection.diagnostics_for_document(batch.uri.as_str(), &batch.diagnostics);
-                if let Some(omission) = document_omissions.get(batch.uri.as_str()) {
-                    diagnostics_to_publish.push(delivery_omission_diagnostic(omission));
-                }
                 self.publish_served_diagnostics_for_transaction(
                     &batch.uri,
                     diagnostics_to_publish,

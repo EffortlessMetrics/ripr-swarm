@@ -679,13 +679,14 @@ impl LanguageScope {
     fn from_output(output: &crate::app::CheckOutput) -> Self {
         let mut scope = Self::default();
         for advisory in &output.preview_language_advisories {
-            let analyzed = advisory.analyzed(&output.language_runs);
+            let analyzed =
+                advisory.analyzed(&output.language_runs, &output.dispatched_preview_languages);
             let row = json!({
                 "language": advisory.language,
                 "file_count": advisory.file_count,
                 "enabled": advisory.enabled,
                 "analyzed": analyzed,
-                "why": advisory.report_why(&output.language_runs),
+                "why": advisory.report_why(&output.language_runs, &output.dispatched_preview_languages),
             });
             if analyzed {
                 scope.preview.push(row);

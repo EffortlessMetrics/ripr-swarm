@@ -73,8 +73,11 @@ use tokio::time::{Instant as TokioInstant, Sleep};
 /// Chosen from the largest legitimate ingress class: `textDocument/didOpen`
 /// and `didSave` carry full document text, and multi-MiB generated Rust
 /// sources are plausible. Egress is independently bounded by the diagnostic
-/// budget (500 items and 64 KiB serialized caps in
-/// `lsp/diagnostic_budget.rs`), so ingress dominates; 16 MiB gives wide
+/// budget (500 items and a hard 64 KiB serialized bound in
+/// `lsp/diagnostic_budget.rs`; a lone diagnostic larger than that bound is
+/// omitted with a disclosure, and the complete per-document payload —
+/// disclosures included — is re-bounded before transport), so ingress
+/// dominates; 16 MiB gives wide
 /// headroom over any real source file while capping the bytes a single frame
 /// can force the codec's read buffer to hold.
 pub(crate) const MAX_MESSAGE_BYTES: usize = 16 * 1024 * 1024;

@@ -140,6 +140,7 @@ fn perl_static_limit_missing_runner_keeps_observation() -> Result<(), String> {
         suppression: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     };

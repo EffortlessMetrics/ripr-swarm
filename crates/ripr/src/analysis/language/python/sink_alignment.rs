@@ -1989,6 +1989,20 @@ pub(super) fn sink_alignment_and_rows(
         }
         _ => false,
     };
+    // The method call the assertion rests on runs on another class that the
+    // test names: that class's own method produced the asserted value.
+    let runs_on_another_class = |unit: &AlignmentUnit<'_>| match (
+        unit.test,
+        owner_class_token.as_ref(),
+        method_name_token.as_ref(),
+    ) {
+        (Some(test), Some(class), Some(method)) => {
+            super::related_tests::oracle_reads_method_of_another_class(
+                test, owner, class, method, &unit.text,
+            )
+        }
+        _ => false,
+    };
     // Free-function module identity: a non-method owner's bare function-name token
     // credits `direct` only when the test holding the assertion imports it from
     // the owner's module. A same-named free function imported from a different
@@ -2477,7 +2491,11 @@ pub(super) fn sink_alignment_and_rows(
         // Gate the changed-sink-token path with the same free-function module
         // identity as the direct/alias paths: a same-named free function from a
         // different module must not credit `exposed` via this sibling branch
-        // either (the #1249 every-branch lesson). Method owners are unaffected.
+        // either (the #1249 every-branch lesson). For a method owner a delta
+        // token on another class's receiver is token coincidence, so a test
+        // that visibly runs the method on such a class does not credit. A
+        // receiver this reader cannot name (a loop target, a factory result, a
+        // subclass that inherits the method) keeps the credit.
         (
             "changed_sink_token",
             "strong_oracle_observes_changed_sink_token",
@@ -2491,7 +2509,8 @@ pub(super) fn sink_alignment_and_rows(
                     // through the effect branch below (#17962).
                     && !unread_by_test(unit)
                     && gates_ok(unit)
-                    && (method_owner_identity(unit) || free_fn_module_identity(unit))
+                    && (free_fn_module_identity(unit)
+                        || (method_owner_identity(unit) && !runs_on_another_class(unit)))
             },
         ),
         (

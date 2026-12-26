@@ -312,6 +312,58 @@ fn validator_parity_complete_finding_passes_shared_validator() {
     );
 }
 
+/// Repair-boundary parity: the same complete record with its verify command
+/// swapped for `echo owned` still renders (structural packet), but the
+/// repair gate refuses it — the forged command does not name the allowed
+/// edit surface. The temp root holds the real files so the refusal pins the
+/// binding, not the fixtures.
+#[test]
+fn validator_parity_forged_verify_command_fails_repair_gate() -> Result<(), String> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|error| format!("system time: {error}"))?
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("ripr-ts-parity-{stamp}-{}", std::process::id()));
+    for (relative, contents) in [
+        ("src/discount.ts", "export function a() {\n  return 1;\n}\n"),
+        (
+            "tests/discount.test.ts",
+            "import { a } from '../src/discount';\ntest('a', () => { expect(a()).toBe(1); });\n",
+        ),
+    ] {
+        let path = root.join(relative);
+        std::fs::create_dir_all(path.parent().ok_or("no parent")?)
+            .map_err(|error| format!("mkdir: {error}"))?;
+        std::fs::write(&path, contents).map_err(|error| format!("write: {error}"))?;
+    }
+    let proof = (|| -> Result<(), String> {
+        let mut finding = complete_finding();
+        finding
+            .evidence
+            .retain(|line| !line.starts_with("typescript_verify_command:"));
+        finding
+            .evidence
+            .push("typescript_verify_command: echo owned".to_string());
+        let record = typescript_gap_record_for(&finding)
+            .ok_or_else(|| "a forged verify command still projects a record".to_string())?;
+        validate_agent_gap_record_packet(&record).map_err(|error| {
+            format!("forged verify display must still render structurally: {error}")
+        })?;
+        let error = match crate::output::agent_seam_packets::validate_agent_gap_record_repair_packet(
+            &record, &root,
+        ) {
+            Ok(()) => return Err("a forged verify command must not start a repair".to_string()),
+            Err(error) => error,
+        };
+        if !error.contains("does not target the allowed edit surface") {
+            return Err(format!("unexpected refusal: {error}"));
+        }
+        Ok(())
+    })();
+    let _ = std::fs::remove_dir_all(&root);
+    proof
+}
+
 /// The target shape keeps the borrowed call but never the borrowed literal:
 /// the borrowed assertion belongs to a weaker check that does not pin the
 /// change, so `toBe(<its literal>)` would be a fabricated expectation.

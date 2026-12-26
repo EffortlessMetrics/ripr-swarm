@@ -678,7 +678,8 @@ pub(crate) fn render_with_config(
         out.push_str(",\n  \"preview_languages\": [\n");
         let advisories = &output.preview_language_advisories;
         for (idx, adv) in advisories.iter().enumerate() {
-            let analyzed = adv.analyzed(&output.language_runs);
+            let analyzed =
+                adv.analyzed(&output.language_runs, &output.dispatched_preview_languages);
             out.push_str("    {\n");
             field(&mut out, 3, "language", &adv.language, true);
             number_field(&mut out, 3, "file_count", adv.file_count, true);
@@ -688,7 +689,7 @@ pub(crate) fn render_with_config(
                 adv.enabled, analyzed
             ));
             field(&mut out, 3, "category", "preview_language_advisory", true);
-            let why = adv.report_why(&output.language_runs);
+            let why = adv.report_why(&output.language_runs, &output.dispatched_preview_languages);
             let nested =
                 crate::output::nested_python_preview::disclosure_from_advisory(adv, &output.root);
             field(&mut out, 3, "why", &why, nested.is_some());

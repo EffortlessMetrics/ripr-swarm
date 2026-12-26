@@ -2518,6 +2518,323 @@ fn gap_record_packet_rejects_missing_allowed_edit_surface() -> Result<(), String
     Ok(())
 }
 
+/// A workspace root holding the files a repair packet names: the probe
+/// anchor (`src/pricing.rs`, 42+ lines) and the edit surface
+/// (`tests/pricing.rs`). Forged-record negatives run against this root so a
+/// refusal names the forged field, not a missing fixture.
+fn repair_packet_root() -> Result<(std::path::PathBuf, impl FnOnce()), String> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|error| format!("system time: {error}"))?
+        .as_nanos();
+    let root =
+        std::env::temp_dir().join(format!("ripr-repair-packet-{stamp}-{}", std::process::id()));
+    for (relative, contents) in [
+        (
+            "src/pricing.rs",
+            (1..=50)
+                .map(|line| format!("// line {line}\n"))
+                .collect::<String>(),
+        ),
+        (
+            "tests/pricing.rs",
+            "#[test]\nfn discount_threshold_boundary() {}\n".to_string(),
+        ),
+    ] {
+        let path = root.join(relative);
+        std::fs::create_dir_all(path.parent().ok_or("no parent")?)
+            .map_err(|error| format!("mkdir: {error}"))?;
+        std::fs::write(&path, contents).map_err(|error| format!("write: {error}"))?;
+    }
+    let cleanup_root = root.clone();
+    let cleanup = move || {
+        let _ = std::fs::remove_dir_all(&cleanup_root);
+    };
+    Ok((root, cleanup))
+}
+
+fn repair_ready_pricing_record() -> Result<GapRecord, String> {
+    let records = crate::output::gap_decision_ledger::parse_gap_records_json(
+        r#"{"records":[{
+              "gap_id": "gap:pr:pricing",
+              "source_currentness": "candidate_current",
+              "canonical_gap_id":"gap:rust:pricing",
+              "kind":"MissingBoundaryAssertion",
+              "language":"rust",
+              "language_status":"stable",
+              "scope":"pr_local",
+              "evidence_class":"predicate_boundary",
+              "gap_state":"actionable",
+              "policy_state":"new",
+              "repairability":"repairable",
+              "anchor":{"file":"src/pricing.rs","line":42,"owner":"pricing::discount","dedupe_fingerprint":"gap:pricing"},
+              "evidence_ids":["evidence:pricing-boundary"],
+              "repair_route":{
+                "route_kind":"AddBoundaryAssertion",
+                "related_test":"tests/pricing.rs::discount_threshold_boundary",
+                "missing_discriminator":"amount == threshold",
+                "assertion_shape":"assert_eq!(discount(100, 100), 90)",
+                "changed_behavior":"amount == threshold",
+                "stop_conditions":["Stop if this is baseline debt."]
+              },
+              "verification_commands":["cargo test tests/pricing.rs"],
+              "receipt_command":"ripr receipt write --gap gap:rust:pricing --out target/ripr/receipts/gap-pr-pricing.json",
+              "projection_eligibility":{"agent_packet":{"eligible":true,"reason":"bounded repair route"}},
+              "authority_boundary":"Gate decision remains pass/fail authority."
+            }]}"#,
+    )?;
+    records
+        .into_iter()
+        .next()
+        .ok_or_else(|| "expected parsed gap record".to_string())
+}
+
+#[test]
+fn repair_packet_ready_record_resolves_in_the_workspace() -> Result<(), String> {
+    let (root, cleanup) = repair_packet_root()?;
+    let proof = (|| -> Result<(), String> {
+        let record = repair_ready_pricing_record()?;
+        validate_agent_gap_record_repair_packet(&record, &root)
+            .map_err(|error| format!("control: the complete packet must start: {error}"))?;
+        assert!(matches!(
+            validate_agent_gap_record_packet_classified(&record)?,
+            PacketReadiness::RepairReady
+        ));
+        Ok(())
+    })();
+    cleanup();
+    proof
+}
+
+#[test]
+fn repair_packet_rejects_garbage_verify_command() -> Result<(), String> {
+    let (root, cleanup) = repair_packet_root()?;
+    let proof = (|| -> Result<(), String> {
+        let mut record = repair_ready_pricing_record()?;
+        record.verification_commands = vec!["echo hi".to_string()];
+        let error = match validate_agent_gap_record_repair_packet(&record, &root) {
+            Ok(()) => return Err("a constant verify command must not start a repair".to_string()),
+            Err(error) => error,
+        };
+        assert!(
+            error.contains("does not target the allowed edit surface"),
+            "unexpected refusal: {error}"
+        );
+        // The structural packet still renders: repair refusal is a start
+        // authority, not a render authority.
+        validate_agent_gap_record_packet(&record)
+            .map_err(|error| format!("structural packet must still render: {error}"))?;
+        Ok(())
+    })();
+    cleanup();
+    proof
+}
+
+/// Every Python and TypeScript record names its preview tier as a static
+/// limit. That is a disclosure, so it must not stop a bounded repair; any
+/// other limit still must.
+#[test]
+fn repair_packet_starts_with_a_preview_tier_and_refuses_a_real_limit() -> Result<(), String> {
+    let (root, cleanup) = repair_packet_root()?;
+    let proof = (|| -> Result<(), String> {
+        for kind in ["python_preview", "typescript_preview"] {
+            let mut record = repair_ready_pricing_record()?;
+            record.static_limit_kind = Some(kind.to_string());
+            record.static_limits = vec![serde_json::json!({"kind": format!("{kind}_limit")})];
+            validate_agent_gap_record_repair_packet(&record, &root)
+                .map_err(|error| format!("{kind} must still start: {error}"))?;
+        }
+        let mut limited = repair_ready_pricing_record()?;
+        limited.static_limit_kind = Some("unresolved_test_boundary".to_string());
+        let mut limited_entry = repair_ready_pricing_record()?;
+        limited_entry.static_limit_kind = Some("python_preview".to_string());
+        limited_entry.static_limits = vec![serde_json::json!({"kind": "unresolved_test_boundary"})];
+        for record in [limited, limited_entry] {
+            let error = match validate_agent_gap_record_repair_packet(&record, &root) {
+                Ok(()) => return Err("a blocking static limit must not start".to_string()),
+                Err(error) => error,
+            };
+            assert!(
+                error.contains("static limits block"),
+                "unexpected refusal: {error}"
+            );
+        }
+        Ok(())
+    })();
+    cleanup();
+    proof
+}
+
+/// `python -m unittest` and `manage.py test` name a module, not a path.
+#[test]
+fn a_python_module_selector_names_its_test_file() {
+    let surface = "tests/test_risk.py";
+    for command in [
+        "python -m unittest tests.test_risk.RiskTests.test_high",
+        "python manage.py test tests.test_risk",
+        "python -m pytest tests/test_risk.py::test_high",
+    ] {
+        assert!(text_names_surface(command, surface), "{command}");
+    }
+    for command in [
+        "python -m unittest tests.test_risky.RiskTests.test_high",
+        "python -m unittest other.tests.test_risk.RiskTests",
+        "python -m unittest",
+        "echo hi",
+    ] {
+        assert!(!text_names_surface(command, surface), "{command}");
+    }
+    let quoted = "python -m pytest 'it'\\''s/test_risk.py::test_high'";
+    assert!(text_names_surface(quoted, "it's/test_risk.py"));
+    assert!(!text_names_surface(quoted, "its/test_risk.py"));
+    assert!(!text_names_surface(
+        "cargo test tests.pricing",
+        "tests/pricing.rs"
+    ));
+}
+
+/// A nested project's verify command names the test relative to `verify_cwd`.
+#[test]
+fn repair_packet_binds_a_nested_verify_command_through_its_own_directory() -> Result<(), String> {
+    let (root, cleanup) = repair_packet_root()?;
+    let proof = (|| -> Result<(), String> {
+        let mut record = repair_ready_pricing_record()?;
+        record.verification_commands = vec!["(cd tests && cargo test pricing.rs)".to_string()];
+        assert!(
+            validate_agent_gap_record_repair_packet(&record, &root).is_err(),
+            "a relative name needs a recorded directory"
+        );
+        record.verify_cwd = Some("other".to_string());
+        assert!(
+            validate_agent_gap_record_repair_packet(&record, &root).is_err(),
+            "another project's directory must not bind the surface"
+        );
+        record.verify_cwd = Some("tests".to_string());
+        validate_agent_gap_record_repair_packet(&record, &root)
+            .map_err(|error| format!("the nested command names the surface: {error}"))?;
+        record.verification_commands = vec!["(cd tests && echo hi)".to_string()];
+        assert!(
+            validate_agent_gap_record_repair_packet(&record, &root).is_err(),
+            "a command that names no surface must not bind"
+        );
+        Ok(())
+    })();
+    cleanup();
+    proof
+}
+
+#[test]
+fn repair_packet_rejects_nonexistent_allowed_edit_surface() -> Result<(), String> {
+    let (root, cleanup) = repair_packet_root()?;
+    let proof = (|| -> Result<(), String> {
+        let mut record = repair_ready_pricing_record()?;
+        if let Some(route) = record.repair_route.as_mut() {
+            route.related_test = Some("tests/no_such_test.rs::missing".to_string());
+            route.target_file = None;
+        }
+        record.verification_commands = vec!["cargo test tests/no_such_test.rs".to_string()];
+        let error = match validate_agent_gap_record_repair_packet(&record, &root) {
+            Ok(()) => return Err("a nonexistent surface must not start a repair".to_string()),
+            Err(error) => error,
+        };
+        assert!(
+            error.contains("does not resolve"),
+            "unexpected refusal: {error}"
+        );
+        Ok(())
+    })();
+    cleanup();
+    proof
+}
+
+#[test]
+fn repair_packet_rejects_forged_eligible_inspection_record() -> Result<(), String> {
+    let (root, cleanup) = repair_packet_root()?;
+    let proof = (|| -> Result<(), String> {
+        // A hand-built record that self-asserts eligibility on an
+        // InspectStaticLimit route: the structural packet renders
+        // (inspection-only), but the repair gate refuses.
+        let mut record = repair_ready_pricing_record()?;
+        record.repairability = "not_repairable".to_string();
+        if let Some(route) = record.repair_route.as_mut() {
+            route.route_kind = "InspectStaticLimit".to_string();
+        }
+        record.static_limit_kind = Some("unresolved_test_boundary".to_string());
+        assert!(matches!(
+            validate_agent_gap_record_packet_classified(&record)?,
+            PacketReadiness::InspectionOnly { .. }
+        ));
+        validate_agent_gap_record_packet(&record)
+            .map_err(|error| format!("inspection packet must still render: {error}"))?;
+        let error = match validate_agent_gap_record_repair_packet(&record, &root) {
+            Ok(()) => return Err("an inspection-only record must not start a repair".to_string()),
+            Err(error) => error,
+        };
+        assert!(
+            error.contains("inspect-only") || error.contains("InspectStaticLimit"),
+            "unexpected refusal: {error}"
+        );
+        assert!(
+            error.contains("next step: inspect the changed line, add the test by hand"),
+            "an inspection-only refusal must name the manual step: {error}"
+        );
+        Ok(())
+    })();
+    cleanup();
+    proof
+}
+
+#[test]
+fn repair_packet_rejects_stale_source_currentness() -> Result<(), String> {
+    let (root, cleanup) = repair_packet_root()?;
+    let proof = (|| -> Result<(), String> {
+        let mut record = repair_ready_pricing_record()?;
+        record.source_currentness = None;
+        // Authority projections already require candidate-current sources,
+        // so the structural packet refuses first; the repair gate keeps its
+        // own explicit currentness check as a second bar. Either way no
+        // start: assert the refusal names eligibility or currentness.
+        let error = match validate_agent_gap_record_repair_packet(&record, &root) {
+            Ok(()) => {
+                return Err("a record with no currentness must not start a repair".to_string());
+            }
+            Err(error) => error,
+        };
+        assert!(
+            error.contains("agent-packet eligible") || error.contains("candidate_current"),
+            "unexpected refusal: {error}"
+        );
+        Ok(())
+    })();
+    cleanup();
+    proof
+}
+
+#[test]
+fn repair_packet_rejects_anchor_past_end_of_file() -> Result<(), String> {
+    let (root, cleanup) = repair_packet_root()?;
+    let proof = (|| -> Result<(), String> {
+        let mut record = repair_ready_pricing_record()?;
+        if let Some(anchor) = record.anchor.as_mut() {
+            anchor.line = Some(5000);
+        }
+        let error = match validate_agent_gap_record_repair_packet(&record, &root) {
+            Ok(()) => return Err("an out-of-range anchor must not start a repair".to_string()),
+            Err(error) => error,
+        };
+        assert!(error.contains("anchor"), "unexpected refusal: {error}");
+        assert!(
+            error.ends_with(
+                "next step: save the change, rerun `ripr check` and use the start command it prints"
+            ),
+            "a stale record's refusal must send the reader back to check: {error}"
+        );
+        Ok(())
+    })();
+    cleanup();
+    proof
+}
+
 #[test]
 fn gap_record_packet_rejects_missing_receipt_command() -> Result<(), String> {
     let records = crate::output::gap_decision_ledger::parse_gap_records_json(

@@ -133,6 +133,7 @@ fn check_output(layout: Layout) -> Result<Value, String> {
         suppression: None,
         partial_scope: None,
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
 
         analyzed_revisions: None,
     };

@@ -103,6 +103,7 @@ fn output(findings: Vec<Finding>) -> CheckOutput {
         outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         file_fact_cache: None,
+        dispatched_preview_languages: Vec::new(),
         suppression: None,
         analysis_outcome: None,
         partial_scope: None,

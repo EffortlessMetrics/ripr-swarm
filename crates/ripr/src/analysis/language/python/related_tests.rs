@@ -5956,36 +5956,7 @@ pub(super) fn assertion_calls_method_only_on_foreign_receiver(
 /// method, so it does not relate the test to the owner. Any other receiver,
 /// including an unresolved one, keeps the call.
 pub(super) fn method_calls_only_on_test_module_classes(test: &PythonTest, method: &str) -> bool {
-    let classes: Vec<&super::local_receivers::TestModuleClass> = test
-        .module_classes
-        .iter()
-        .filter(|class| class.defines(method))
-        .collect();
-    if classes.is_empty() {
-        return false;
-    }
     let body = test.body_text.as_str();
-    let is_test_class = |name: &str| {
-        classes.iter().any(|class| class.name == name)
-            && !keyword_or_operator_binds_text(body, name, true)
-            && assignment_count(body, name) == 0
-    };
-    let local_instance = |receiver: &str| {
-        assignment_count(body, receiver) == 1
-            && !binds_other_than_assignment(test, receiver)
-            && classes.iter().any(|class| {
-                is_test_class(&class.name)
-                    && body
-                        .match_indices(&format!("{}(", class.name))
-                        .filter(|(idx, _)| {
-                            python_callee_start_has_boundary(body, *idx)
-                                && !line_prefix_looks_like_comment_or_string(body, *idx)
-                        })
-                        .any(|(idx, _)| {
-                            binding_target_for_construction(body, idx).as_deref() == Some(receiver)
-                        })
-            })
-    };
     let needle = format!(".{method}(");
     let mut saw_call = false;
     for (dot, _) in body.match_indices(&needle) {
@@ -5993,22 +5964,103 @@ pub(super) fn method_calls_only_on_test_module_classes(test: &PythonTest, method
             continue;
         }
         saw_call = true;
-        let before = body[..dot].trim_end();
-        let foreign = if before.ends_with(')') {
-            inline_construct_callee(before).is_some_and(is_test_class)
-        } else {
-            let start = before
-                .rfind(|ch: char| !is_python_identifier_char(ch))
-                .map_or(0, |idx| idx + 1);
-            let receiver = &before[start..];
-            // `a.b.get(` or a receiver ending in another token is not resolved.
-            !receiver.is_empty() && !before[..start].ends_with('.') && local_instance(receiver)
-        };
-        if !foreign {
+        if !receiver_is_test_module_class(test, method, body, dot) {
             return false;
         }
     }
     saw_call
+}
+
+/// Whether the receiver that ends at `dot` in `text` is an instance of a plain
+/// class the test module defines itself with its own `method`.
+fn receiver_is_test_module_class(test: &PythonTest, method: &str, text: &str, dot: usize) -> bool {
+    let body = test.body_text.as_str();
+    let is_test_class = |name: &str| {
+        test.module_classes
+            .iter()
+            .any(|class| class.defines(method) && class.name == name)
+            && !keyword_or_operator_binds_text(body, name, true)
+            && assignment_count(body, name) == 0
+    };
+    let before = text[..dot].trim_end();
+    if before.ends_with(')') {
+        return inline_construct_callee(before).is_some_and(is_test_class);
+    }
+    let start = before
+        .rfind(|ch: char| !is_python_identifier_char(ch))
+        .map_or(0, |idx| idx + 1);
+    let receiver = &before[start..];
+    // `a.b.get(` or a receiver ending in another token is not resolved.
+    !receiver.is_empty()
+        && !before[..start].ends_with('.')
+        && assignment_count(body, receiver) == 1
+        && !binds_other_than_assignment(test, receiver)
+        && test.module_classes.iter().any(|class| {
+            is_test_class(&class.name)
+                && body
+                    .match_indices(&format!("{}(", class.name))
+                    .filter(|(idx, _)| {
+                        python_callee_start_has_boundary(body, *idx)
+                            && !line_prefix_looks_like_comment_or_string(body, *idx)
+                    })
+                    .any(|(idx, _)| {
+                        binding_target_for_construction(body, idx).as_deref() == Some(receiver)
+                    })
+        })
+}
+
+/// Whether the value an assertion rests on comes from `method` of a class
+/// other than the owner's. Reads the `.method` accesses of the assertion, or
+/// of the whole test body when the assertion spells none (it reads a result
+/// local, say); every one must run on a class that defines `method` itself:
+///
+///   * a workspace class the test imports
+///     ([`PythonClassFacts::method_rivals`]), inline or through a local bound
+///     once to its construction, or the class itself;
+///   * a plain class of the test module.
+///
+/// A receiver that is neither is not judged: a loop target, a parametrized
+/// argument, a factory result or a subclass that inherits the method may well
+/// run the owner.
+pub(super) fn oracle_reads_method_of_another_class(
+    test: &PythonTest,
+    owner: &PythonOwner,
+    class: &str,
+    method: &str,
+    assertion_text: &str,
+) -> bool {
+    let needle = format!(".{method}");
+    let accesses = |text: &str| -> Vec<usize> {
+        text.match_indices(&needle)
+            .map(|(dot, _)| dot)
+            .filter(|dot| {
+                !text[dot + needle.len()..]
+                    .chars()
+                    .next()
+                    .is_some_and(is_python_identifier_char)
+                    && !line_prefix_looks_like_comment_or_string(text, *dot)
+            })
+            .collect()
+    };
+    let is_rival = |callee: &str| {
+        let last = callee.rsplit('.').next().unwrap_or(callee);
+        owner
+            .class_facts
+            .method_rivals
+            .iter()
+            .any(|rival| rival == last)
+    };
+    let mut text = assertion_text;
+    let mut dots = accesses(text);
+    if dots.is_empty() {
+        text = test.body_text.as_str();
+        dots = accesses(text);
+    }
+    !dots.is_empty()
+        && dots.iter().all(|dot| {
+            receiver_is_test_module_class(test, method, text, *dot)
+                || other_class_receiver(test, owner, class, text, dot + 1).is_some_and(is_rival)
+        })
 }
 
 /// Whether the attribute call whose method name starts at `name_start` in
@@ -6037,9 +6089,19 @@ pub(super) fn method_call_receiver_is_foreign(
     text: &str,
     name_start: usize,
 ) -> bool {
-    let Some(before) = text[..name_start].strip_suffix('.') else {
-        return false;
-    };
+    other_class_receiver(test, owner, class, text, name_start).is_some()
+}
+
+/// The class [`method_call_receiver_is_foreign`] finds the receiver bound to,
+/// as the test spells it.
+fn other_class_receiver<'a>(
+    test: &'a PythonTest,
+    owner: &PythonOwner,
+    class: &str,
+    text: &'a str,
+    name_start: usize,
+) -> Option<&'a str> {
+    let before = text[..name_start].strip_suffix('.')?;
     let before = before.trim_end();
     let class_locals = owner_class_locals(test, owner, class);
     let class_name = class.rsplit('.').next().unwrap_or(class);
@@ -6072,11 +6134,9 @@ pub(super) fn method_call_receiver_is_foreign(
         let mut before = before;
         let mut peeled = false;
         while inline_construct_callee(before) == Some("") {
-            let Some(inner) = trailing_group_content(before).map(str::trim) else {
-                return false;
-            };
+            let inner = trailing_group_content(before)?.trim();
             if !inner.ends_with(')') {
-                return false;
+                return None;
             }
             before = inner;
             peeled = true;
@@ -6084,38 +6144,34 @@ pub(super) fn method_call_receiver_is_foreign(
         // Inside a group the construction must be the whole expression: a
         // conditional or boolean group (`(Eligible() if c else Other())`)
         // may evaluate to the owner.
-        return inline_construct_callee(before).is_some_and(|callee| {
-            (!peeled || before.starts_with(callee)) && names_other_class(callee)
-        });
+        return inline_construct_callee(before)
+            .filter(|callee| (!peeled || before.starts_with(callee)) && names_other_class(callee));
     }
     let start = before
         .rfind(|ch: char| !(is_python_identifier_char(ch) || ch == '.'))
         .map_or(0, |idx| idx + 1);
     let receiver = &before[start..];
     if receiver.is_empty() || receiver.contains('.') {
-        return false;
+        return None;
     }
     // The class itself, imported under this name.
     if test.imports.iter().any(|import| import.alias == receiver) {
-        return names_other_class(receiver);
+        return Some(receiver).filter(|receiver| names_other_class(receiver));
     }
     // A local bound once, by plain assignment, to a construction.
     let body = test.body_text.as_str();
     if assignment_count(body, receiver) != 1 || binds_other_than_assignment(test, receiver) {
-        return false;
+        return None;
     }
     let assigned = format!("{receiver} =");
-    body.lines().any(|line| {
-        let trimmed = line.trim();
-        trimmed.strip_prefix(&assigned).is_some_and(|value| {
-            let value = value.trim();
-            !value.starts_with('=')
-                && value.ends_with(')')
-                && inline_construct_callee(value).is_some_and(|callee| {
-                    // The whole value is the one construction.
-                    value.starts_with(callee) && names_other_class(callee)
-                })
-        })
+    body.lines().find_map(|line| {
+        let value = line.trim().strip_prefix(&assigned)?.trim();
+        if value.starts_with('=') || !value.ends_with(')') {
+            return None;
+        }
+        // The whole value is the one construction.
+        inline_construct_callee(value)
+            .filter(|callee| value.starts_with(callee) && names_other_class(callee))
     })
 }
 

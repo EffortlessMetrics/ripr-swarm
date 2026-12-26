@@ -240,7 +240,7 @@ mod tests {
     }
 
     #[test]
-    fn timed_out_add_surfaces_the_original_timeout() -> Result<(), String> {
+    fn timed_out_add_is_retried_then_surfaces_the_timeout() -> Result<(), String> {
         let root = unique_root("add-timeout")?;
         let Err(error) = fixture_git_ok_with_deadline(
             &root,
@@ -249,7 +249,10 @@ mod tests {
         ) else {
             return Err("zero-deadline add unexpectedly succeeded".to_string());
         };
-        assert!(error.starts_with("fixture_git_timeout:"), "{error}");
+        // An idempotent add is retried once; neither attempt can start under a
+        // zero deadline, and the retry text preserves the original timeout.
+        assert!(error.contains("retry timed out"), "{error}");
+        assert!(error.contains("fixture_git_timeout"), "{error}");
         assert!(error.contains("(not spawned)"), "{error}");
         Ok(())
     }

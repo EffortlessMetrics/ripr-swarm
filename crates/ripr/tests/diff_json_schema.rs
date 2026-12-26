@@ -265,7 +265,7 @@ fn published_diff_schema_rejects_documents_it_forbids() -> Result<(), String> {
             report["analysis_outcome"]
         ));
     }
-    let cases: [(&str, Mutation); 15] = [
+    let cases: [(&str, Mutation); 17] = [
         ("complete run with an incomplete outcome flag", |doc| {
             doc["analysis_outcome"]["analysis_complete"] = json!(false)
         }),
@@ -305,6 +305,14 @@ fn published_diff_schema_rejects_documents_it_forbids() -> Result<(), String> {
         }),
         ("incomplete run without an outcome", |doc| {
             doc["run_status"] = json!("diff_incomplete_full_repo_limited")
+        }),
+        ("complete run with the outcome removed", |doc| {
+            if let Some(object) = doc.as_object_mut() {
+                object.remove("analysis_outcome");
+            }
+        }),
+        ("unknown run with a forged outcome", |doc| {
+            doc["run_status"] = json!("diff_unknown_full_repo_limited");
         }),
         ("full-repository context reported as consumable", |doc| {
             doc["runtime_status"]["full_repo_context"]["downstream_consumable"] = json!(true)
