@@ -23,7 +23,8 @@ mod macro_exit;
 mod slice_table;
 pub(crate) use fallible_check::{decimal_u8, literal_check_syntax, literal_owner_syntax};
 pub(crate) use slice_table::{
-    constant_table_call_column, direct_literal_call_column, owner_reference_count,
+    EmptyVec, constant_table_call_column, direct_literal_call_column, empty_vec_reference,
+    may_rebind_empty_vec, owner_reference_count, owner_reference_count_with_vec_argument,
 };
 mod process_readings;
 pub(crate) use process_readings::enable_process_assertion_readings;
@@ -830,6 +831,15 @@ impl MacroBindingCandidates {
             // `anyhow` is a forwarding-only candidate: no assertion or
             // reference-count consumer reads it (#10357).
             Self::Names(names) => names.iter().any(|name| name != "anyhow"),
+        }
+    }
+
+    /// [`Self::may_bind_any_trusted`] with `vec` set aside, for a caller
+    /// that separately refuses every `vec` macro definition (#6501).
+    pub(crate) fn may_bind_any_trusted_but_vec(&self) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Names(names) => names.iter().any(|name| name != "anyhow" && name != "vec"),
         }
     }
 }
