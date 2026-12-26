@@ -1357,7 +1357,7 @@ fn ready_cli_start(
         // The shared precondition's own text names the ignore rule to add.
         Some(SeamStartHold::BuildOutput(BuildOutputPreconditionError::NotIgnored(detail))) => {
             return Err(format!(
-                "(the before phase refuses to start): {detail} Then call ripr_prepare_repair again"
+                "(the before phase refuses to start): {detail} After that, run ripr_prepare_repair again"
             ));
         }
         // Its inspection text carries host paths, so it is not copied here.
@@ -1393,7 +1393,7 @@ const STORED_COMMAND_ROUTE_LIMITATION: &str = "`command_routes` is empty: this s
 fn with_cli_start(packet: &Value, cli_start: Option<Result<Value, String>>) -> Value {
     let mut document = packet.clone();
     let limitation = match cli_start
-        .unwrap_or_else(|| Err("(the workspace root is unavailable)".into()))
+        .unwrap_or_else(|| Err("(the workspace root is unavailable); restart the server with `ripr mcp --stdio --root <repository>`, then run ripr_refresh".into()))
     {
         Ok(route) => {
             document["next"]["cli_repair_route"] = route;
