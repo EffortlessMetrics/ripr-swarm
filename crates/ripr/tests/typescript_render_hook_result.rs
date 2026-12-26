@@ -530,6 +530,21 @@ fn a_render_hook_that_is_not_testing_librarys_keeps_its_reading() -> Result<(), 
         "{ \"moduleNameMapper\": { \"\\\\.css$\": \"<rootDir>/src/other.ts\" }, \"setupFilesAfterEnv\": [\"@testing-library/jest-dom\"] }\n",
     )?;
     assert_eq!(workspace.class(MEMBER)?, "exposed", "an unrelated mapping");
+    // A package whose name merely contains a mapping key is not a mapping.
+    for (path, contents) in [
+        (
+            "package.json",
+            r#"{"scripts":{"build":"tsc && tsc-alias"},"devDependencies":{"jest":"*","@testing-library/react":"*","tsconfig-paths":"*","vite-tsconfig-paths":"*"}}"#,
+        ),
+        (
+            "vite.config.ts",
+            "import tsconfigPaths from 'vite-tsconfig-paths';\nexport default { plugins: [tsconfigPaths()], test: { setupFiles: ['@testing-library/jest-dom/vitest'] } };\n",
+        ),
+    ] {
+        let workspace = Workspace::new(MEMBER, TESTING_LIBRARY, &body)?;
+        write_file(&workspace.0, path, contents)?;
+        assert_eq!(workspace.class(MEMBER)?, "exposed", "{path}");
+    }
     Ok(())
 }
 

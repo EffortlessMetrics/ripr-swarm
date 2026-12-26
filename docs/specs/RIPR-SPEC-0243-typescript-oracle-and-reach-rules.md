@@ -2872,8 +2872,9 @@ read the call's arguments see them. The test must establish the reading:
   files (`package.json`, `tsconfig.json`, `tsconfig.base.json`, `jsconfig.json`,
   `jest.config.*`, `vitest.config.*`, `vite.config.*`, `babel.config.*`,
   `.babelrc`) in the test's directory or above it, up to the analysis root,
-  spells `testing-library` inside a `moduleNameMapper`, `alias` or `paths`
-  value. A mapping value that is not a literal object or array there (a
+  spells `testing-library` inside the value of a `moduleNameMapper`, `alias`
+  or `paths` key (a whole key; a package name such as `tsconfig-paths` is
+  not one). A mapping value that is not a literal object or array there (a
   variable, a call) refuses when the file mentions `testing-library` at
   all. This is a text read of those names only: a pattern that matches the
   package without spelling it, or a config under another name, is not seen.

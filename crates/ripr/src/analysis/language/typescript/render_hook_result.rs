@@ -667,6 +667,16 @@ fn mapping_names_library(text: &str) -> bool {
     ["moduleNameMapper", "alias", "paths"].iter().any(|key| {
         text.match_indices(key).any(|(at, _)| {
             let rest = &text[at + key.len()..];
+            // A whole key only: `tsconfig-paths` or `tsc-alias` in a
+            // dependency list is not a mapping.
+            let starts_word = text[..at]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !is_ident_char(c) && !matches!(c, '-' | '/' | '.' | '@'));
+            let after_key = rest.strip_prefix(['"', '\'']).unwrap_or(rest).trim_start();
+            if !starts_word || !after_key.starts_with([':', '=', ',', '}']) {
+                return false;
+            }
             // A value that is not a literal object or array here (a
             // variable, a call) cannot be read: any mention of the library
             // in the file then counts.
