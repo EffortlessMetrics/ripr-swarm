@@ -297,7 +297,8 @@ is enforced and verified. Never emit unconditional/skipped required success or
 allow cheap admission to authorize a direct merge. Recheck current review and
 eligibility before G's final required result; unchanged H can acquire a blocker.
 
-The queue (ruleset `main`) builds up to 5 entries, squashes and requires all
+The queue (ruleset `main`) builds up to 15 entries (read on December 26, 2026;
+the depth was 5 from December 5, 2026), squashes and requires all
 entries to pass. Merge limits do not batch builds. Tune from measured first-G
 pass rate, invalidations, queue age, capacity and cost per accepted change.
 
@@ -465,21 +466,40 @@ and reconcile before trying again.
 
 Withdrawing a queued PR is not free. Queue groups are cumulative: each group
 is built on top of every entry ahead of it, so removing an entry that is
-already building cancels and rebuilds every group behind it. Between
-08:00Z on December 25, 2026 and 00:36Z on December 26, 2026 the queue recorded
-127 successful merge-group runs and 436 cancelled ones (#20587), and restarts,
-not runners, limited merge speed. So:
+already building cancels and rebuilds every group behind it, exactly as a
+failed group does. Between 08:00Z on December 25, 2026 and 00:36Z on
+December 26, 2026 the queue recorded 127 successful merge-group runs and 436
+cancelled ones, and restarts, not runners, limited merge speed (#20587). Those
+restarts all followed failed groups; none followed a withdrawal. The rules
+below keep withdrawals from becoming another cause.
 
-- Withdraw a PR whose group is already building (it is among the first
-  `max_entries_to_build` entries of the queue, 15 when this was written) only
-  when it is certain to fail its queue run or to break `main`. A wrong result,
-  a missed case, a wording fault or a review finding that leaves `main` green
-  is repaired in a follow-up PR after it lands.
-- A PR further back than that can be withdrawn at the cost of its own place.
+A queued PR is building when it has an unfinished merge-group run. Over REST,
+list `actions/runs?event=merge_group&status=in_progress` and look for a
+`head_branch` that starts with `gh-readonly-queue/main/pr-<n>-`. The queue
+position itself is a GraphQL field; when the run list cannot be read, treat
+the PR as building.
+
+- Withdraw a building PR when it will fail its queue run, when it would break
+  `main`, or when the finding is one that must not land at all: a false
+  promotion of static evidence, a wrong actionable repair signal, a security
+  or data-loss defect, or anything the product contract in `CLAUDE.md` refuses.
+  That such a defect passes every test is not a reason to let it land.
+- For any other valid finding on a building PR, such as a missed case, a
+  wording fault or a test gap, let the entry land and repair it in a follow-up
+  PR. This is the one exception to "a material finding withdraws readiness",
+  and it has to be made visible, because an unresolved thread or a refusing
+  review still fails the queue run's own recheck and would eject the entry
+  anyway: open the follow-up PR or issue first, reply on the thread with its
+  link, resolve the thread, and say in a Conversation comment what was deferred
+  and why. Do not post a refusing review for a finding handled this way.
+- A PR that is queued and not yet building can be withdrawn at the cost of its
+  own place.
 - A PR the queue removed for a failure it did not cause, such as a runner that
   ran out of disk or lost its connection, or a failure in a group ahead of it,
-  needs no repair. Read the failing job first, say what failed in a PR comment,
-  and enqueue it again under the conditions above.
+  needs no repair. Read the failing job's log first, quote what failed in a PR
+  comment, and enqueue it again only after reading back all of the enqueue
+  conditions above on the current head. If it is removed a second time, stop
+  and find the cause before a third attempt.
 
 To withdraw a PR that is already in the queue, for example when a material
 finding arrives after enqueue, a REST-only session has no dequeue mutation. Use

@@ -161,9 +161,11 @@ an integration-control blocker; do not claim the merge is contained. If the PR i
 already in the merge queue and the session has no native dequeue, follow the
 [enqueue interface](../../../docs/MERGE_FLOW.md#enqueue-interface) withdrawal:
 delete the auto-merge request, then convert the PR to Draft, and read back the
-queue removal. A withdrawal rebuilds every group behind the entry, so for a PR
-whose group is already building, withdraw only when it is certain to fail its
-queue run or break `main`; otherwise let it land and repair in a follow-up PR.
+queue removal. A withdrawal rebuilds every group behind the entry. For a PR whose
+group is already building, that section says which findings still require a
+withdrawal (a queue-run failure, a break of `main`, a false promotion, a wrong
+actionable signal, a security or data-loss defect) and how any other finding is
+deferred to a follow-up PR with the thread answered and resolved.
 After repair,
 affected proof and cumulative rereview must restore `REVIEW_READY` before the final merge judgment.
 Old green, an unrelated later comment, or a completed agent run cannot restore it.
