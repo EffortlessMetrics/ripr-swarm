@@ -1346,7 +1346,7 @@ fn ready_cli_start(
         Some(SeamStartHold::Uncommitted(files)) => {
             return Err(withheld(&format!(
                 "the before phase refuses to start over uncommitted {}; commit or restore it, then run ripr_refresh",
-                files.join(", ")
+                named_files(&files)
             )));
         }
         Some(SeamStartHold::UnreadableWorktree) => {
@@ -2339,6 +2339,25 @@ fn fix_site_file(item: &GapItem) -> String {
 #[cfg(test)]
 #[path = "repair/injected_prepare_panic_tests.rs"]
 pub(super) mod injected_prepare_panic;
+
+/// How many held files a withhold reason names before it counts the rest.
+const NAMED_HELD_FILES: usize = 5;
+
+/// The held files a withhold reason names: the first few, then a count. The
+/// reason rides on a packet under the response byte bound, so a large dirty
+/// tree must not grow it past that bound (#20435).
+fn named_files(files: &[String]) -> String {
+    let named = files
+        .iter()
+        .take(NAMED_HELD_FILES)
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(", ");
+    match files.len().saturating_sub(NAMED_HELD_FILES) {
+        0 => named,
+        more => format!("{named} and {more} more"),
+    }
+}
 
 #[cfg(test)]
 pub(super) mod tests;

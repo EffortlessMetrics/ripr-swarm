@@ -202,15 +202,18 @@ read-only and without execution authority (ADR 0022):
   <base> --root . --phase before`), spelled by the shared gap-bound start
   owner, with `run_from`, `gap_id`, `base`, `phase` and an ordering `note`.
   `base` is the refresh's explicit base, or else the default base the analysis
-  resolved. The route is projected on a call only when, at that call, the
-  CLI's own resolution of the gap id reaches the seam the packet is bound to,
+  resolved. The route is projected on a call only when the gap id resolves,
+  over the snapshot's seam inventory, to the seam the packet is bound to
+  (eligibility is as of the snapshot: a file added since is seen only after
+  the next refresh, and the CLI start can refuse over it),
   `HEAD` and the base still name the analyzed commits, and none of the shared
   before-phase preconditions holds the start: the root is the Git top-level;
   check does not read the changed seam as having no test path; the seam's
   packet names a test file the edit can be confined to; no uncommitted tracked
   file, including a staged change to the inline target, refuses it; and
   Cargo's build directory exists and is Git-ignored. Otherwise the route is
-  omitted and `command_route_limitation` names why and the next step. The
+  omitted and `command_route_limitation` names why and the next step (a long
+  list of held files is named by its first five and a count). The
   projection cannot answer for the CLI's workflow locks, writability and
   containment of `target/ripr`, edit-cage baseline capture, or changes made
   after the call; the start rechecks the live workspace and can still refuse.
@@ -477,8 +480,10 @@ read-only and without execution authority (ADR 0022):
   and near-token refusal. They do not establish producer or retention
   authenticity for those compatibility inputs.
 - `crates/ripr/tests/mcp_cli_repair_parity.rs::ready_prepare_packet_command_reaches_a_durable_receipt`
-  and `::prepare_withholds_the_durable_command_when_it_cannot_vouch_for_it`
-  (#20435).
+  `::replayed_prepare_reads_the_durable_command_again`,
+  `::prepare_withholds_the_command_until_the_build_directory_is_ignored`,
+  `::prepare_withholds_the_command_over_a_staged_inline_target` and
+  `::prepare_below_the_git_top_level_names_the_server_restart` (#20435).
 - `crates/ripr/src/mcp/gaps/tests.rs` — the committed producer
   repair-readiness evaluation and its fail-closed gates.
 - `crates/ripr/tests/mcp_stdio.rs`
