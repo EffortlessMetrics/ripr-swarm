@@ -1202,6 +1202,37 @@ export class AgentHandoffController {
       });
   }
 
+  /**
+   * Run the TypeScript repair-instructions action the server offers on the
+   * finding at `range`. `false` when it offers none or cannot be asked, so
+   * the caller goes on to say why there is no repair to start.
+   */
+  private async tryCopyFindingRepairInstructions(uri: vscode.Uri, range: vscode.Range): Promise<boolean> {
+    let actions: Array<vscode.CodeAction | vscode.Command> | undefined;
+    try {
+      actions = await vscode.commands.executeCommand<Array<vscode.CodeAction | vscode.Command>>(
+        'vscode.executeCodeActionProvider',
+        uri,
+        range
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.host.output.appendLine(`ripr start current repair failed to collect code actions: ${message}`);
+      return false;
+    }
+    const instructions = startRepairActions(actions ?? []).find((candidate) =>
+      firstArgumentLabelIs(candidate.command, 'typescript_repair_packet')
+    );
+    if (!instructions) {
+      return false;
+    }
+    await vscode.commands.executeCommand(
+      instructions.command.command,
+      ...(instructions.command.arguments ?? [])
+    );
+    return true;
+  }
+
   async startCurrentRepair(): Promise<void> {
     const editor = vscode.window.activeTextEditor;
     if (!editor || !this.host.isRiprFileDocument(editor.document)) {
@@ -1326,37 +1357,6 @@ export class AgentHandoffController {
       // refused open has already said why, so it gets no note.
       this.host.runtime.showInformationMessage(relatedTestFallbackMessage(selected.command));
     }
-  }
-
-  /**
-   * Run the TypeScript repair-instructions action the server offers on the
-   * finding at `range`. `false` when it offers none or cannot be asked, so
-   * the caller goes on to say why there is no repair to start.
-   */
-  private async tryCopyFindingRepairInstructions(uri: vscode.Uri, range: vscode.Range): Promise<boolean> {
-    let actions: Array<vscode.CodeAction | vscode.Command> | undefined;
-    try {
-      actions = await vscode.commands.executeCommand<Array<vscode.CodeAction | vscode.Command>>(
-        'vscode.executeCodeActionProvider',
-        uri,
-        range
-      );
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      this.host.output.appendLine(`ripr start current repair failed to collect code actions: ${message}`);
-      return false;
-    }
-    const instructions = startRepairActions(actions ?? []).find((candidate) =>
-      firstArgumentLabelIs(candidate.command, 'typescript_repair_packet')
-    );
-    if (!instructions) {
-      return false;
-    }
-    await vscode.commands.executeCommand(
-      instructions.command.command,
-      ...(instructions.command.arguments ?? [])
-    );
-    return true;
   }
 
   /**
