@@ -218,6 +218,16 @@ const VERSION_AUTHORITIES: &[(&str, &[VersionProducer])] = &[
         )],
     ),
     (
+        // `ripr agent verify --json` stdout and the agent-verify.json the
+        // after phase of `ripr agent repair` writes.
+        "agent-verify",
+        &[producer(
+            "crates/ripr/src/output/outcome/mod.rs",
+            "pub(crate) const AGENT_VERIFY_SCHEMA_VERSION: &str = \"",
+            1,
+        )],
+    ),
+    (
         // `ripr agent receipt --json` and the receipt the after phase of
         // `ripr agent repair` writes to target/ripr/reports/agent-receipt.json.
         "agent-receipt",
@@ -895,6 +905,16 @@ const CONTRACTS: &[VerificationContract] = &[
             "coverage_grip_frontier.status",
             "top_repair_route",
         ],
+    },
+    // `ripr agent verify --json` (#17458). The fixture is a real capture;
+    // the producer-byte authority is `agent_verify_json_schema.rs`.
+    VerificationContract {
+        schema_path: "schemas/ripr/agent-verify.schema.json",
+        schema_pointer: None,
+        fixture_path: "tests/fixtures/verification/ripr/agent-verify.valid.json",
+        subject: ContractSubject::Document,
+        doc_path: "docs/OUTPUT_SCHEMA.md",
+        doc_markers: &["artifact_currentness", "changed_seams[].gap_movement"],
     },
     // Agent receipt (#17458). The fixture is a real receipt from a seam
     // repair attempt with the host's absolute root replaced by

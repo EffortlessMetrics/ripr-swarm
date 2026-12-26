@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
 
 mod all_errors;
+mod bare_word;
 mod deprecation;
 mod diagnostic;
 mod inert_sections;
@@ -518,6 +519,7 @@ fn load_for_root_with_keys(
         .map_err(|err| {
             ConfigLoadFailure::Read(config_load_parse_error_for_host(&path, &err, cfg!(windows)))
         })?;
+    config.anchor_overrides_at(root);
     config.verification_contract_decision = Some(
         verification_contract::compile_repository_verification_contract(
             verification_contract::VerificationContractCompileInput {
@@ -892,20 +894,96 @@ pub(crate) fn generated_init_config_for_root(root: &Path) -> String {
 /// The `[languages] enabled` list `ripr init` writes for `root`: the detected
 /// preview languages, with `rust` first only when Rust is detected (the same
 /// authority the `ripr check` enable hint uses,
-/// [`crate::domain::enablement_tip_keeps_rust`]). Nothing detected keeps the
+/// [`crate::domain::enablement_tip_keeps_rust`]). In a repository with no
+/// Rust, the preview languages whose source is present are added to the
+/// detected ones ([`init_census_preview_languages`]). An empty list keeps the
 /// built-in `["rust"]`.
 pub(crate) fn init_enabled_languages(root: &Path) -> Vec<LanguageId> {
     let detected = init_detected_preview_languages(root);
-    if detected.is_empty() {
-        return vec![LanguageId::Rust];
-    }
     if crate::domain::enablement_tip_keeps_rust(root) {
         let mut enabled = vec![LanguageId::Rust];
         enabled.extend(detected);
-        enabled
-    } else {
-        detected
+        return enabled;
     }
+    let present = init_census_preview_languages(root);
+    let enabled: Vec<LanguageId> = [LanguageId::Python, LanguageId::TypeScript]
+        .into_iter()
+        .filter(|language| detected.contains(language) || present.contains(language))
+        .collect();
+    if enabled.is_empty() {
+        vec![LanguageId::Rust]
+    } else {
+        enabled
+    }
+}
+
+/// Directory entries the [`init_census_preview_languages`] walk may visit.
+const INIT_CENSUS_ENTRY_CAP: usize = 50_000;
+
+/// Preview languages whose source a Rust-free repository holds in a layout the
+/// project markers miss (#20301), such as `mypkg/price.py` with no
+/// `pyproject.toml`. The caller has already ruled out the shallow Rust markers.
+///
+/// Empty for a recognized Python project, and when the repository has Rust, so
+/// a stray script beside a crate adds nothing. A `.rs` file anywhere
+/// `workspace_has_rust_source` walks (including a vendored tree) keeps the
+/// list the markers gave, which is `["rust"]` when they detected nothing.
+///
+/// These do not count: hidden, `docs`/`doc`, dependency (including
+/// `fixtures`), virtualenv, cache and build-output directories; generated
+/// files; TypeScript declarations (`.d.ts`); Python files under
+/// `typing_tests`; and, for JavaScript and TypeScript only, tool config files
+/// and files under the root `scripts/` directory.
+fn init_census_preview_languages(root: &Path) -> Vec<LanguageId> {
+    // A recognized Python project keeps the marker reading, so a build without
+    // `lang-python` does not enable TypeScript for its static assets.
+    if detect_python_project(root) {
+        return Vec::new();
+    }
+    let mut python = false;
+    let mut typescript = false;
+    for (language, path) in
+        crate::analysis::workspace_preview_language_files_bounded(root, INIT_CENSUS_ENTRY_CAP)
+    {
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        let dirs = || {
+            path.parent()
+                .into_iter()
+                .flat_map(Path::components)
+                .filter_map(|component| component.as_os_str().to_str())
+        };
+        if dirs().any(|dir| matches!(dir, "docs" | "doc")) {
+            continue;
+        }
+        match language {
+            LanguageId::Python => {
+                python |= is_detectable_python_source_name(name)
+                    && !is_python_non_product_path(&path)
+                    && !dirs().any(is_python_excluded_dir_everywhere);
+            }
+            LanguageId::TypeScript | LanguageId::JavaScript => {
+                typescript |= is_detectable_package_source_name(name)
+                    && !is_typescript_non_product_path(&path)
+                    && !dirs().any(is_typescript_excluded_dir_everywhere);
+            }
+            LanguageId::Rust | LanguageId::Perl => {}
+        }
+    }
+    let mut present = Vec::new();
+    if python && LanguageId::Python.is_available() {
+        present.push(LanguageId::Python);
+    }
+    if typescript && LanguageId::TypeScript.is_available() {
+        present.push(LanguageId::TypeScript);
+    }
+    // Last, because this walk is only worth paying for when it can change the
+    // answer: it sees Rust below the depth the shallow markers read.
+    if !present.is_empty() && crate::analysis::workspace_has_rust_source(root) {
+        present.clear();
+    }
+    present
 }
 
 pub(crate) fn config_fingerprint(source_text: &str) -> String {
@@ -946,17 +1024,28 @@ pub(crate) fn check_artifact_config_identity_hash(config: &RiprConfig) -> String
 }
 
 /// The config identity published in the diff-check outcome identity block
-/// (#5988): the fingerprint of the exact `ripr.toml` text loaded for the run,
-/// so any change to the loaded config — finding-affecting allowlist fields,
-/// but also the mode / unchanged-test / enabled-language settings the
-/// check-artifact identity records in separate fields — moves the identity
-/// block agents compare (#6777 review: the finding-affecting allowlist alone
-/// let finding-changing settings share one block). `Some` exactly when a
+/// (#5988): the fingerprint of the `ripr.toml` text loaded for the run, read
+/// with LF line endings ([`config_text_identity`]), so any change to the
+/// loaded config — finding-affecting allowlist fields, but also the mode /
+/// unchanged-test / enabled-language settings the check-artifact identity
+/// records in separate fields — moves the identity block agents compare
+/// (#6777 review: the finding-affecting allowlist alone let
+/// finding-changing settings share one block). `Some` exactly when a
 /// `ripr.toml` was actually loaded ([`RiprConfig::source_text`] is present);
 /// a defaults-only run — no config file, or a bound Git-candidate subject
 /// that must ignore the worktree config — keeps `null`.
 pub(crate) fn loaded_config_identity(config: &RiprConfig) -> Option<String> {
-    config.source_text().map(config_fingerprint)
+    config.source_text().map(config_text_identity)
+}
+
+/// The fingerprint of a `ripr.toml` text with each CRLF read as LF. Git
+/// checks one committed config out with either line ending
+/// (`core.autocrlf`), and both parse to the same settings, so a Windows
+/// checkout and a Linux run of that config share an identity.
+pub(crate) fn config_text_identity(source_text: &str) -> String {
+    config_fingerprint(&crate::analysis::source_text::lf_cow(
+        std::borrow::Cow::Borrowed(source_text),
+    ))
 }
 
 /// The exact `ripr.toml` fields the repo-exposure producer (the seam
@@ -1325,6 +1414,7 @@ pub(crate) fn config_error_summary(error: &str) -> String {
                 .iter()
                 .any(|(key, table)| line == misplaced_key_hint_line(key, table))
             || VALUE_SHAPES.iter().any(|shape| line == shape.next)
+            || line == bare_word::HINT
     };
     let hint = error
         .lines()
@@ -1912,6 +2002,7 @@ fn parse_overrides(
             oracles,
             resolved_path_glob: None,
             nested_package_dirs: Vec::new(),
+            anchor_roots: Vec::new(),
         });
     }
     Ok(parsed)

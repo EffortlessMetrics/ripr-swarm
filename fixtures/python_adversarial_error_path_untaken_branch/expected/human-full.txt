@@ -36,7 +36,7 @@ Language
 
 Static exposure
   weakly_exposed (warning, confidence 0.40)
-  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; related tests hold no exact-value oracle (weak or smoke assertion). Preview score, not on the same scale as Rust confidence.
+  Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.
 
 Evidence
   - reach yes: 1 related Python test(s) found for owner `parse`
@@ -45,7 +45,7 @@ Evidence
   - observation weak: No related Python assertion observes the changed error path; the strongest related assertion observes another behavior (`exact_value`)
   - discriminator weak: Python preview adapter found no strong discriminator; missing proof: `raises KeyError matching "empty"`
   - local flow reaches error variant: raise KeyError("empty") (line 3)
-  - related test tests/test_parseint.py:4 test_parse_ok uses no oracle
+  - related test tests/test_parseint.py:4 test_parse_ok uses exact value oracle, not graded against this probe: assert parse("42") == 42; unconfirmed: ripr could not confirm that this assertion observes the changed behavior
 
 Weakness
   - Related Python test reaches `parse`, but its assertions observe a different behavior (strongest: `exact_value`) and none observes the changed error path; add or strengthen a focused assertion for the exact exception type/message
@@ -61,9 +61,9 @@ Python repair card (preview/advisory)
   repair action: strengthen_existing_test
   changed owner: parse
   changed behavior: exception_path changed at src/parseint.py:3: `raise KeyError("empty")`
-  current test evidence: tests/test_parseint.py:4 test_parse_ok currently has oracle_strength=unknown, oracle_kind=unknown
+  current test evidence: tests/test_parseint.py:4 test_parse_ok currently has oracle_strength=unknown, oracle_kind=exact_value: assert parse("42") == 42
   missing discriminator: raises KeyError matching "empty"
-  recommended test shape: Strengthen the existing pytest exception assertion for `raises KeyError matching "empty"`.
+  recommended test shape: Add a pytest exception assertion for `raises KeyError matching "empty"`.
   suggested assertion: with pytest.raises(KeyError, match="empty"): ...
   suggested file: tests/test_parseint.py
   suggested test: test_parse_ok

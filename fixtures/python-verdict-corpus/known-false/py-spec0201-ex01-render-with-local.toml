@@ -1,0 +1,4 @@
+case = "py-spec0201-ex01-render-with-local"
+issue = 9226
+accepted_growth = 9226
+reason = "py-spec0201-ex01-render-with-local is a false actionable that main already gives; this case is the first to measure it. The related test reaches the changed helper through a caller that saves the result in a local, and ripr does not grade the assertion through that caller, so the verdict reads gap (weakly_exposed) while the test catches the edit (#9226)."

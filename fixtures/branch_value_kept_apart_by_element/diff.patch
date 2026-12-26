@@ -1,0 +1,8 @@
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,3 +1,3 @@
+ pub fn tiers(quantity: u32) -> Vec<&'static str> {
+-    if quantity >= 10 { vec!["bulk", "free-ship"] } else { vec!["std", "paid-ship"] }
++    if quantity > 10 { vec!["bulk", "free-ship"] } else { vec!["std", "paid-ship"] }
+ }

@@ -1,0 +1,10 @@
+# `@types/node` alone names no runner for a test without `node:test` (#20823).
+[[extend]]
+id = "RIPR-SPEC-0027"
+tests = [
+  "crates/ripr/tests/typescript_nested_package_verify_cwd.rs::node_typings_print_node_test_only_for_a_file_that_names_it",
+  "crates/ripr/src/analysis/language/typescript/package/tests.rs::node_typings_name_the_runner_only_of_a_file_that_names_node_test",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/package.rs",
+]
