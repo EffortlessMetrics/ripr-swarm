@@ -1,0 +1,8 @@
+# Registers the `let owner = owner(..);` initializer-call tests (#20199)
+# under RIPR-SPEC-0001.
+[[extend]]
+id = "RIPR-SPEC-0001"
+tests = [
+  "crates/ripr/tests/let_named_like_owner.rs::a_local_named_like_the_owner_reads_like_any_other_name",
+  "crates/ripr/tests/let_named_like_owner.rs::a_closure_bound_to_the_owner_name_stays_shadowed",
+]

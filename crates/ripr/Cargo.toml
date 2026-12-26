@@ -106,6 +106,8 @@ name = "ripr"
 path = "src/main.rs"
 
 [dependencies]
+tree-sitter = { version = "=0.27.1", optional = true }
+tree-sitter-go = { version = "=0.25.0", optional = true }
 # Authenticate Cargo version requirements before crediting a doctest dependency.
 semver = "1"
 # ADR 0027 (#8382/#12726): internal contract crate, published in lockstep with
@@ -136,7 +138,7 @@ oxc_span = { version = "0.130", optional = true }
 oxc_syntax = { version = "0.130", optional = true }
 ra_ap_syntax = { version = "0.0.349", optional = true }
 rayon = "1"
-rmcp = { version = "=3.12.0", default-features = false, features = ["server", "transport-async-rw"] }
+rmcp = { version = "=3.13.0", default-features = false, features = ["server", "transport-async-rw"] }
 # Default features pull `malachite-bigint` (LGPL-3.0-only), which is
 # incompatible with our MIT/Apache-2.0 license posture. Disable the
 # default and select `num-bigint` (MIT/Apache-2.0) for arbitrary-precision
@@ -228,6 +230,7 @@ lang-rust = ["dep:ra_ap_syntax", "dep:unicode-properties", "ripr-contract/lang-r
 lang-typescript = ["dep:oxc_allocator", "dep:oxc_ast", "dep:oxc_ast_visit", "dep:oxc_parser", "dep:oxc_span", "dep:oxc_syntax", "ripr-contract/lang-typescript"]
 lang-python = ["dep:rustpython-parser", "ripr-contract/lang-python"]
 lang-perl = ["ripr-contract/lang-perl"]
+lang-go = ["go-identity-preview", "dep:tree-sitter", "dep:tree-sitter-go"]
 go-identity-preview = ["ripr-contract/go-identity-preview"]
 
 [dev-dependencies]
@@ -236,7 +239,7 @@ go-identity-preview = ["ripr-contract/go-identity-preview"]
 # from this crate's own features, and the contract's defaults would unify on.
 ripr-contract = { version = "=0.11.0", path = "../ripr-contract", default-features = false, features = ["test-fixtures"] }
 proptest = "1"
-rmcp = { version = "=3.12.0", default-features = false, features = ["client", "transport-async-rw"] }
+rmcp = { version = "=3.13.0", default-features = false, features = ["client", "transport-async-rw"] }
 # Resolve Rust item boundaries and module declarations in the refusal source floor.
 ra_ap_syntax = "0.0.349"
 serial_test = "4"
