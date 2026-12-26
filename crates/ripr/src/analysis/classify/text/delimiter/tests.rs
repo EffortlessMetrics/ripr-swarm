@@ -33,3 +33,25 @@ fn delimited_contents_at_reads_char_literals_as_one_unit_and_leaves_lifetimes() 
         assert_eq!(contents.as_deref(), Some(expected), "{text}");
     }
 }
+
+#[test]
+fn delimited_contents_at_reads_raw_strings_as_one_unit() {
+    for text in [
+        // The POSIX shell quote idiom: its inner quotes pair with nothing.
+        r##"check(r#"'"'"'"#, 1)"##,
+        r##"check(shell_quote("it's"), r#"'it'"'"'s'"#)"##,
+        r###"check(br##"a"#)"##, b'"')"###,
+        r##"check(cr#"")("#)"##,
+        r#"check(r"a\", ")")"#,
+    ] {
+        let contents = delimited_contents_at(text, "check".len());
+        let expected = text
+            .strip_prefix("check(")
+            .and_then(|rest| rest.strip_suffix(')'));
+
+        assert_eq!(contents.as_deref(), expected, "{text}");
+    }
+    // An identifier ending in `r` opens no raw string, and an unclosed raw
+    // string stays unclosed.
+    assert_eq!(delimited_contents_at(r#"check(r"a)"#, "check".len()), None);
+}

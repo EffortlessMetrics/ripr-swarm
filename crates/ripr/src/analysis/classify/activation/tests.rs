@@ -6972,3 +6972,21 @@ fn a_tuple_field_index_is_not_a_visible_operand() {
         assert!(visible_operand(literal, None).is_some(), "{literal}");
     }
 }
+
+#[test]
+fn split_top_level_args_keeps_raw_strings_whole() {
+    for (text, expected) in [
+        (r##"r#"'"'"'"#, 1"##, vec![r##"r#"'"'"'"#"##, "1"]),
+        (
+            r##"shell_quote("it's"), r#"'it'"'"'s'"#"##,
+            vec![r#"shell_quote("it's")"#, r##"r#"'it'"'"'s'"#"##],
+        ),
+        (
+            r###"br##"a"#,"##, b','"###,
+            vec![r###"br##"a"#,"##"###, "b','"],
+        ),
+        (r#"r"a\", ",""#, vec![r#"r"a\""#, r#"",""#]),
+    ] {
+        assert_eq!(split_top_level_args(text), expected, "{text}");
+    }
+}

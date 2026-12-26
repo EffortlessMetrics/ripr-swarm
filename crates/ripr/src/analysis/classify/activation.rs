@@ -14161,7 +14161,11 @@ fn split_top_level_args(text: &str) -> Vec<String> {
             continue;
         }
         match ch {
-            '"' => in_string = true,
+            // A raw string (`r#"'"'"#`) is one unit, like a char literal.
+            '"' => match crate::analysis::extract::mask::raw_string_close(text.as_bytes(), idx) {
+                Some(close) => resume = close + 1,
+                None => in_string = true,
+            },
             // A char or byte literal (`','`, `b')'`, `'"'`) is one unit,
             // never a delimiter (#7990); a lifetime is not closed here.
             '\'' => {

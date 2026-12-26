@@ -1,4 +1,4 @@
-use crate::analysis::extract::mask::char_literal_close;
+use crate::analysis::extract::mask::{char_literal_close, raw_string_close};
 
 pub(in crate::analysis) fn delimited_contents_at(text: &str, open_index: usize) -> Option<String> {
     let bytes = text.as_bytes();
@@ -24,7 +24,12 @@ pub(in crate::analysis) fn delimited_contents_at(text: &str, open_index: usize) 
             continue;
         }
         match ch {
-            '"' => in_string = true,
+            // A raw string (`r#"'"'"#`) is one unit: its inner quotes and
+            // backslashes are content (#7990).
+            '"' => match raw_string_close(bytes, idx) {
+                Some(close) => resume = close + 1,
+                None => in_string = true,
+            },
             // A paren or quote spelled as a char literal (`')'`, `b'"'`) is
             // not a delimiter (#7990).
             '\'' => {
