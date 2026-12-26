@@ -5824,10 +5824,13 @@ unmet condition keeps today's reading:
    when the diff retunes the const.
 4. At every such call the owner folds to the same value under the current and
    the baseline body, while a grid of integer arguments (each parameter over
-   `0, 1, 2, 3, 5, 6, 7, 10`, at most three parameters; a single-parameter
+   `0, 1, 2, 3, 5, 6, 7, 10`, for two or three parameters; four take `0`, `1`
+   and up to six spelled values (#21321), and more are not searched; a single-parameter
    owner also tries `16, 31, 64, 100, 255, 1000, 4096, 65536`, so a divisor or
-   saturation point above ten still separates the versions) finds a call at
-   which the two bodies fold to different values. An equivalent rewrite
+   saturation point above ten still separates the versions; and up to eight
+   integers that either body spells, or their neighbours, because
+   `a > 0 && n > 50` and `a > 0 && n >= 50` differ only at 50, #21289) finds
+   a call at which the two bodies fold to different values. An equivalent rewrite
    (`x * 3` to `3 * x`) has no such call and keeps today's reading: asking for
    a test that tells the versions apart would name one that cannot exist.
 5. The workspace does not rebind `assert`, `debug_assert`, `assert_eq`,

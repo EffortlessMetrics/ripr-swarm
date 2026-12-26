@@ -2454,6 +2454,22 @@ fn argument_list_activates_boundary(
     arguments: &[String],
     scope: super::argument_fold::FoldScope<'_>,
 ) -> bool {
+    // One part of a condition with several changed: the operands below are
+    // read from the first comparison, whichever one the edit touched.
+    if let Some(before) = probe.before.as_deref()
+        && ["&&", "||"]
+            .iter()
+            .any(|connective| probe.expression.contains(connective))
+        && crate::analysis::test_grip_evidence::condition_edit_separates_at(
+            owner,
+            (before.trim(), probe.expression.trim()),
+            test,
+            arguments,
+            &|name| scope.owner_constant(owner, name),
+        )
+    {
+        return true;
+    }
     let arg_values: Vec<Vec<String>> = arguments
         .iter()
         .map(|argument| pairing_argument_values(test, argument, scope))

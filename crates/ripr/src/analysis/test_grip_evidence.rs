@@ -80,6 +80,10 @@ use related_tests::{
 
 pub(in crate::analysis) use value_contradiction::same_wrapped_literal_count;
 
+pub(in crate::analysis) use value_contradiction::{
+    call_that_separates_the_edit, condition_agrees_at_every_call, condition_edit_separates_at,
+};
+
 use super::classify::{
     assertion_observes_collection_argument, assertion_observes_direct_collection_for_probe,
     assertion_pins_pushed_collection_count, call_text_may_call_free_function,

@@ -1472,6 +1472,32 @@ fn a_byte_literal_input_or_operand_is_read_as_its_integer() -> Result<(), String
     Ok(())
 }
 
+/// #21280: `'a'` is read as `97u32`. Where the owner spells that number too, the
+/// changed place is not known in the read text, and nothing is compared.
+#[test]
+fn a_changed_char_beside_its_own_number_is_not_compared() -> Result<(), String> {
+    for (number, compared) in [("96u32", true), ("97u32", false)] {
+        let source = format!(
+            "pub fn owner(c: char, n: u32) -> u32 {{\n    if n > {number} {{ 1 }} else if c > 'a' {{ 2 }} else {{ 3 }}\n}}\n"
+        );
+        let facts = RaRustSyntaxAdapter
+            .summarize_file(std::path::Path::new("src/lib.rs"), &source)
+            .map_err(|error| format!("source summarizes: {error}"))?;
+        let function = facts
+            .functions
+            .iter()
+            .find(|function| function.name == "owner")
+            .ok_or("owner function is indexed")?;
+        let change = PointerReturnChange::new(function, Some("'b'"), "'a'", true);
+        assert_eq!(change.is_some(), compared, "{number}");
+        if let Some(change) = change {
+            assert!(change.refuses_call("owner('c', 0)"));
+            assert!(!change.refuses_call("owner('b', 0)"));
+        }
+    }
+    Ok(())
+}
+
 /// #19705: the owner pin's both-versions comparison reads the same literals,
 /// so a separating byte input is told from one at which the versions agree.
 #[test]

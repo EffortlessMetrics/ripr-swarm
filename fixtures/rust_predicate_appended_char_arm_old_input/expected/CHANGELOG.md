@@ -91,3 +91,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_predicate_appended_char_arm_old_input (9)
+
+Reason:
+RIPR-SPEC-0197: a char parameter is read as its code point, so the reading sees that ',' and '.' give the same answer on both versions (#21280)
+
+Command:
+`cargo xtask goldens bless rust_predicate_appended_char_arm_old_input --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

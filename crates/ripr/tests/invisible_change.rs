@@ -131,6 +131,592 @@ const MIN: &str =
     "pub fn capped(attempt: u32) -> u32 {\n    attempt.min(6)\n}\n\npub fn tail() {}\n";
 const MIN_OLD: &str = "    attempt.min(5)";
 
+/// The class of the predicate finding on `f`, whose condition changed from
+/// `>=` to `>` where `condition` holds `@`.
+fn boundary(
+    parameters: &str,
+    condition: &str,
+    body: &str,
+) -> Result<(ExposureClass, bool), String> {
+    let line = |operator: &str| format!("    if {} {{", condition.replace('@', operator));
+    let lib = format!(
+        "pub fn f({parameters}) -> i32 {{\n{}\n        1\n    }} else {{\n        2\n    }}\n}}\n",
+        line(">")
+    );
+    let test = format!("use invisible::f;\n\n#[test]\nfn pinned() {{\n    {body}\n}}\n");
+    let findings = findings(&lib, &line(">="), &test)?;
+    let finding = findings
+        .iter()
+        .find(|finding| finding.probe.family == ripr::domain::ProbeFamily::Predicate)
+        .ok_or_else(|| format!("premise: a predicate finding: {findings:?}"))?;
+    let agrees = reads_same_value(finding)
+        || finding
+            .ripr
+            .infect
+            .summary
+            .contains("the changed condition and its baseline give the same answer");
+    Ok((finding.class.clone(), agrees))
+}
+
+const WITH_CHAR: &str = "c: char, n: i32";
+const WITH_INTEGER: &str = "a: i32, n: i32";
+
+#[test]
+fn boundary_inputs_at_which_both_versions_agree_do_not_expose_the_change() -> Result<(), String> {
+    // Each body passes on both versions, although each passes the boundary.
+    for (parameters, condition, body) in [
+        // #21280: a `char` parameter decides the call at the boundary.
+        (
+            WITH_CHAR,
+            "c == 'a' && n @ 5",
+            "assert_eq!(f('a', 9), 1);\n    assert_eq!(f('c', 5), 2);",
+        ),
+        (
+            WITH_CHAR,
+            "c == 'a' || n @ 5",
+            "assert_eq!(f('a', 5), 1);\n    assert_eq!(f('z', 9), 1);",
+        ),
+        // #21289: the versions differ only at a larger value.
+        (
+            WITH_INTEGER,
+            "a > 0 && n @ 50",
+            "assert_eq!(f(1, 90), 1);\n    assert_eq!(f(0, 50), 2);",
+        ),
+        (
+            WITH_INTEGER,
+            "a > 0 || n @ 50",
+            "assert_eq!(f(0, 90), 1);\n    assert_eq!(f(1, 50), 1);",
+        ),
+        (
+            WITH_INTEGER,
+            "a == 97 && n @ 5",
+            "assert_eq!(f(97, 9), 1);\n    assert_eq!(f(99, 5), 2);",
+        ),
+        // #21302: the table passes the boundary only where `a` decides.
+        (
+            WITH_INTEGER,
+            "a > 0 && n @ 5",
+            "for (a, n, want) in [(0, 5, 2), (1, 9, 1)] {\n        assert_eq!(f(a, n), want);\n    }",
+        ),
+        (
+            WITH_INTEGER,
+            "a > 0 && n @ 5",
+            "let cases = [(0, 5), (1, 0)];\n    for (a, n) in cases {\n        assert_eq!(f(a, n), 2);\n    }",
+        ),
+        (
+            WITH_INTEGER,
+            "a > 0 || n @ 5",
+            "for (a, n) in [(1, 5), (0, 9)] {\n        assert!(f(a, n) == 1);\n    }",
+        ),
+        (
+            WITH_CHAR,
+            "c == 'a' && n @ 5",
+            "for (c, n, want) in [('b', 5, 2), ('a', 9, 1)] {\n        assert_eq!(f(c, n), want);\n    }",
+        ),
+    ] {
+        assert_eq!(
+            boundary(parameters, condition, body)?,
+            (ExposureClass::WeaklyExposed, true),
+            "{condition}: {body}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn one_boundary_input_at_which_the_versions_differ_keeps_the_credit() -> Result<(), String> {
+    for (parameters, condition, body) in [
+        (
+            WITH_CHAR,
+            "c == 'a' && n @ 5",
+            "assert_eq!(f('a', 5), 2);\n    assert_eq!(f('c', 5), 2);",
+        ),
+        (
+            WITH_CHAR,
+            "c == 'a' || n @ 5",
+            "assert_eq!(f('a', 5), 1);\n    assert_eq!(f('z', 5), 2);",
+        ),
+        (
+            WITH_INTEGER,
+            "a > 0 && n @ 50",
+            "assert_eq!(f(1, 50), 2);\n    assert_eq!(f(0, 50), 2);",
+        ),
+        (
+            WITH_INTEGER,
+            "a > 0 || n @ 50",
+            "assert_eq!(f(0, 50), 2);\n    assert_eq!(f(1, 50), 1);",
+        ),
+        (
+            WITH_INTEGER,
+            "a > 0 && n @ 5",
+            "for (a, n, want) in [(0, 5, 2), (1, 5, 2)] {\n        assert_eq!(f(a, n), want);\n    }",
+        ),
+    ] {
+        assert_eq!(
+            boundary(parameters, condition, body)?,
+            (ExposureClass::Exposed, false),
+            "{condition}: {body}"
+        );
+    }
+    Ok(())
+}
+
+/// An edited comparison pairs with the assertion at its own boundary, wherever
+/// it stands in the condition.
+#[test]
+fn a_boundary_test_of_the_second_comparison_is_credited() -> Result<(), String> {
+    for (new, old, body, expected) in [
+        (
+            "a > 0 && n > 50",
+            "a > 0 && n >= 50",
+            "assert_eq!(f(1, 50), 2);",
+            ExposureClass::Exposed,
+        ),
+        (
+            "a > 0 || n > 50",
+            "a > 0 || n >= 50",
+            "assert_eq!(f(0, 50), 2);",
+            ExposureClass::Exposed,
+        ),
+        (
+            "a > 0 && n > 50",
+            "a > 0 && n >= 50",
+            "let got = f(1, 50);\n    assert_eq!(got, 2);",
+            ExposureClass::Exposed,
+        ),
+        // `a > 0` decides, so both versions give the same answer.
+        (
+            "a > 0 && n > 50",
+            "a > 0 && n >= 50",
+            "assert_eq!(f(0, 50), 2);",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "a > 0 || n > 50",
+            "a > 0 || n >= 50",
+            "assert_eq!(f(1, 50), 1);",
+            ExposureClass::WeaklyExposed,
+        ),
+        // The boundary call has no assertion of its own.
+        (
+            "a > 0 && n > 50",
+            "a > 0 && n >= 50",
+            "f(1, 50);\n    assert_eq!(f(1, 90), 1);",
+            ExposureClass::WeaklyExposed,
+        ),
+    ] {
+        let lib = format!(
+            "pub fn f(a: i32, n: i32) -> i32 {{\n    if {new} {{\n        1\n    }} else {{\n        2\n    }}\n}}\n"
+        );
+        let test = format!("use invisible::f;\n\n#[test]\nfn pinned() {{\n    {body}\n}}\n");
+        let findings = findings(&lib, &format!("    if {old} {{"), &test)?;
+        let class = findings
+            .iter()
+            .find(|finding| finding.probe.family == ripr::domain::ProbeFamily::Predicate)
+            .map(|finding| finding.class.clone())
+            .ok_or_else(|| format!("premise: a predicate finding: {findings:?}"))?;
+        assert_eq!(class, expected, "{new}: {body}");
+    }
+    Ok(())
+}
+
+/// A call at which the condition differs sees nothing when it does not reach
+/// the condition, or when both versions return one value.
+#[test]
+fn a_call_that_the_edit_does_not_change_is_not_credited() -> Result<(), String> {
+    const LEAVE: &str = "macro_rules! leave {\n    ($c:expr) => {\n        if $c {\n            return 2;\n        }\n    };\n}\n\n";
+    const EDIT: &str = "    if a > 0 && n >= 50 {";
+    const IF: &str = "    if a > 0 && n > 50 {\n        1\n    } else {\n        2\n    }\n";
+    for (before, after, body, exposed) in [
+        // An earlier `return` answers for the boundary input, or does not.
+        (
+            "    if n < 60 {\n        return 9;\n    }\n",
+            "",
+            "assert_eq!(f(1, 50), 9);",
+            false,
+        ),
+        (
+            "    if n < 40 {\n        return 9;\n    }\n",
+            "",
+            "assert_eq!(f(1, 50), 2);",
+            true,
+        ),
+        // The same, in a function whose value is not evaluated.
+        (
+            "    if n < 60 {\n        return side(9);\n    }\n",
+            "",
+            "assert_eq!(f(1, 50), 9);",
+            false,
+        ),
+        (
+            "    if n < 40 {\n        return side(9);\n    }\n",
+            "",
+            "assert_eq!(f(1, 50), 2);",
+            true,
+        ),
+        // An outer `if` that the input does not enter, or enters.
+        (
+            "    if n > 70 {\n",
+            "    } else {\n        2\n    }\n",
+            "assert_eq!(f(1, 50), 2);",
+            false,
+        ),
+        (
+            "    if n > 40 {\n",
+            "    } else {\n        2\n    }\n",
+            "assert_eq!(f(1, 50), 2);",
+            true,
+        ),
+        (
+            "    if n > 40 {\n        side(2)\n    } else {\n",
+            "    }\n",
+            "assert_eq!(f(1, 50), 2);",
+            false,
+        ),
+        // What stands before the condition may leave the function.
+        (
+            "    leave!(n < 60);\n",
+            "",
+            "assert_eq!(f(1, 50), 2);",
+            false,
+        ),
+        (
+            "    println!(\"{n}\");\n",
+            "",
+            "assert_eq!(f(1, 50), 2);",
+            true,
+        ),
+        // So may the arguments of a macro that itself returns nothing.
+        (
+            "    println!(\"{}\", { if n == 50 { return 9; } n });\n",
+            "",
+            "assert_eq!(f(1, 50), 9);",
+            false,
+        ),
+        (
+            "    println!(\"{}\", { leave!(n == 50); n });\n",
+            "",
+            "assert_eq!(f(1, 50), 2);",
+            false,
+        ),
+        (
+            "    assert!(n != 7, \"return {}?\", { let k = n; k });\n",
+            "",
+            "assert_eq!(f(1, 50), 2);",
+            true,
+        ),
+    ] {
+        let lib = format!(
+            "{LEAVE}pub fn f(a: i32, n: i32) -> i32 {{\n{before}{IF}{after}}}\n\npub fn side(n: i32) -> i32 {{\n    std::hint::black_box(n)\n}}\n"
+        );
+        let test = format!("use invisible::f;\n\n#[test]\nfn pinned() {{\n    {body}\n}}\n");
+        let line = LEAVE.lines().count() + 2 + before.lines().count();
+        let findings = findings_at(&lib, line, EDIT, &test)?;
+        let class = findings
+            .iter()
+            .find(|finding| finding.probe.family == ripr::domain::ProbeFamily::Predicate)
+            .map(|finding| finding.class.clone())
+            .ok_or_else(|| format!("premise: a predicate finding: {findings:?}"))?;
+        assert_eq!(
+            class == ExposureClass::Exposed,
+            exposed,
+            "{before}: {body}: {class:?}"
+        );
+    }
+    // Both branches give 2 at the boundary input, or 2 and 3.
+    for (constant, limit) in [("", "50"), ("const LIMIT: i32 = 50;\n", "LIMIT")] {
+        for (other, returned, exposed) in [("n - 48", 2, false), ("n - 47", 3, true)] {
+            let lib = format!(
+                "{constant}pub fn f(a: i32, n: i32) -> i32 {{\n    if a > 9 || n > {limit} {{\n        2\n    }} else {{\n        {other}\n    }}\n}}\n"
+            );
+            let old = format!("    if a > 9 || n >= {limit} {{");
+            let test = format!(
+                "use invisible::f;\n\n#[test]\nfn pinned() {{\n    assert_eq!(f(1, 50), {returned});\n}}\n"
+            );
+            let findings = findings_at(&lib, constant.lines().count() + 2, &old, &test)?;
+            assert!(!findings.is_empty(), "premise: {lib}");
+            assert_eq!(
+                findings
+                    .iter()
+                    .any(|finding| finding.class == ExposureClass::Exposed),
+                exposed,
+                "{limit}, {other}: {findings:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// A call separates the versions only when it runs and names the changed
+/// function. A computed part has no literal boundary, so such a call is the
+/// one thing that could speak for it.
+#[test]
+fn only_a_call_of_the_owner_that_runs_separates_the_versions() -> Result<(), String> {
+    const TWINS: &str = "struct X;\nimpl X {\n    fn f(a: i32, n: i32) -> i32 { if a > 0 && n * 2 >= 10 { 1 } else { 2 } }\n    fn g(&self) -> i32 { X::f(1, 5) }\n}\nmod other {\n    pub fn f(a: i32, n: i32) -> i32 { if a > 0 && n * 2 >= 10 { 1 } else { 2 } }\n}\n";
+    for (body, separates) in [
+        ("assert_eq!(f(1, 5), 2);", true),
+        ("assert_eq!(invisible::f(1, 5), 2);", true),
+        ("let g = || f(1, 5);\n    assert_eq!(g(), 2);", true),
+        (
+            "[(1, 5)].iter().for_each(|(a, n)| assert_eq!(f(*a, *n), 2));",
+            true,
+        ),
+        // Nothing calls the closure, the function or the future.
+        (
+            "assert_eq!(f(1, 4), 2);\n    let unused = || f(1, 5);",
+            false,
+        ),
+        ("assert_eq!(f(1, 4), 2);\n    let _ = || f(1, 5);", false),
+        (
+            "assert_eq!(f(1, 4), 2);\n    fn unused() { assert_eq!(f(1, 5), 2); }",
+            false,
+        ),
+        (
+            "assert_eq!(f(1, 4), 2);\n    let _later = async { f(1, 5) };",
+            false,
+        ),
+        // Another function of the same name.
+        (
+            "assert_eq!(f(1, 4), 2);\n    assert_eq!(other::f(1, 5), 1);",
+            false,
+        ),
+        (
+            "assert_eq!(f(1, 4), 2);\n    assert_eq!(X::f(1, 5), 1);",
+            false,
+        ),
+        (
+            "assert_eq!(f(1, 4), 2);\n    assert_eq!(other::f(f(1, 5), 1), 2);",
+            false,
+        ),
+    ] {
+        let lib = "pub fn f(a: i32, n: i32) -> i32 {\n    if a > 0 && n * 2 > 10 {\n        1\n    } else {\n        2\n    }\n}\n";
+        let test =
+            format!("use invisible::f;\n\n{TWINS}\n#[test]\nfn pinned() {{\n    {body}\n}}\n");
+        let findings = findings(lib, "    if a > 0 && n * 2 >= 10 {", &test)?;
+        assert!(!findings.is_empty(), "premise: {body}");
+        let named = findings.iter().any(|finding| {
+            finding
+                .ripr
+                .infect
+                .summary
+                .contains("give different answers at `f(")
+        });
+        let exposed = findings
+            .iter()
+            .any(|finding| finding.class == ExposureClass::Exposed);
+        assert_eq!(
+            (named, exposed),
+            (separates, separates),
+            "{body}: {findings:?}"
+        );
+    }
+    // An associated function is named through its own type.
+    for (call, exposed) in [("S::f(1, 5), 2", true), ("X::f(1, 5), 1", false)] {
+        let lib = "pub struct S;\nimpl S {\n    pub fn f(a: i32, n: i32) -> i32 {\n        if a > 0 && n * 2 > 10 { 1 } else { 2 }\n    }\n}\n";
+        let test = format!(
+            "use invisible::S;\n\n{TWINS}\n#[test]\nfn pinned() {{\n    assert_eq!(S::f(1, 4), 2);\n    assert_eq!({call});\n}}\n"
+        );
+        let findings = findings_at(
+            lib,
+            4,
+            "        if a > 0 && n * 2 >= 10 { 1 } else { 2 }",
+            &test,
+        )?;
+        assert!(!findings.is_empty(), "premise: {call}");
+        assert_eq!(
+            findings
+                .iter()
+                .any(|finding| finding.class == ExposureClass::Exposed),
+            exposed,
+            "{call}: {findings:?}"
+        );
+    }
+    Ok(())
+}
+
+/// The limit is the constant that the function reads, not one of the same name
+/// that another module of its file declares.
+#[test]
+fn an_imported_limit_is_not_read_from_another_module() -> Result<(), String> {
+    for (items, exposed) in [
+        ("const LIMIT: i32 = 50;", true),
+        (
+            "use limits::LIMIT; mod inner { pub const LIMIT: i32 = 50; }",
+            false,
+        ),
+        (
+            "use limits::*; mod inner { pub const LIMIT: i32 = 50; }",
+            false,
+        ),
+    ] {
+        let lib = format!(
+            "mod limits;\n{}\npub fn f(a: i32, n: i32) -> i32 {{\n    if a > 0 && n > LIMIT {{\n        1\n    }} else {{\n        2\n    }}\n}}\n",
+            items.replace("; ", ";\n").replace("{ ", "{\n")
+        );
+        let line = lib.lines().count() - 5;
+        let test = "use invisible::f;\n\n#[test]\nfn pinned() {\n    assert_eq!(f(1, 50), 2);\n}\n";
+        let findings = findings_with_modules(
+            &lib,
+            line,
+            "    if a > 0 && n >= LIMIT {",
+            test,
+            &[("src/limits.rs", "pub const LIMIT: i32 = 60;\n")],
+        )?;
+        assert!(!findings.is_empty(), "premise: {lib}");
+        assert_eq!(
+            findings
+                .iter()
+                .any(|finding| finding.class == ExposureClass::Exposed),
+            exposed,
+            "{items}: {findings:?}"
+        );
+    }
+    Ok(())
+}
+
+/// The boundary of a computed part is no literal of the test, and a call at
+/// which the versions differ is credited all the same.
+#[test]
+fn a_call_that_separates_a_computed_part_is_credited() -> Result<(), String> {
+    for (parameter, first, computed, call, exposed) in [
+        ("a: i32", "a == 7", "n * 2 >= 10", "f(7, 5)", true),
+        ("a: i32", "a == 7", "n + 1 >= 6", "f(7, 5)", true),
+        ("a: char", "a == 'k'", "n * 2 >= 10", "f('k', 5)", true),
+        // The other part decides, or the computed value is no boundary.
+        ("a: i32", "a == 7", "n * 2 >= 10", "f(6, 5)", false),
+        ("a: char", "a == 'k'", "n * 2 >= 10", "f('j', 5)", false),
+        ("a: i32", "a == 7", "n * 2 >= 10", "f(7, 4)", false),
+    ] {
+        let new = computed.replace(">=", ">");
+        let lib = format!(
+            "pub fn f({parameter}, n: i32) -> i32 {{\n    if {first} && {new} {{\n        1\n    }} else {{\n        2\n    }}\n}}\n"
+        );
+        let test = format!(
+            "use invisible::f;\n\n#[test]\nfn pinned() {{\n    assert_eq!({call}, 2);\n}}\n"
+        );
+        let findings = findings(&lib, &format!("    if {first} && {computed} {{"), &test)?;
+        assert!(!findings.is_empty(), "premise: {lib}");
+        assert_eq!(
+            findings
+                .iter()
+                .any(|finding| finding.class == ExposureClass::Exposed),
+            exposed,
+            "{first} && {computed}, {call}: {findings:?}"
+        );
+    }
+    Ok(())
+}
+
+/// #21321: a condition over four parameters is compared too.
+#[test]
+fn a_condition_over_four_parameters_is_read() -> Result<(), String> {
+    let lib = "pub fn f(a: i32, b: i32, c: i32, n: i32) -> i32 {\n    if a > b && c > 0 && n > 5 {\n        1\n    } else {\n        2\n    }\n}\n";
+    for (body, expected) in [
+        ("assert_eq!(f(2, 1, 1, 5), 2);", ExposureClass::Exposed),
+        (
+            "assert_eq!(f(0, 1, 1, 5), 2);\n    assert_eq!(f(2, 1, 1, 9), 1);",
+            ExposureClass::WeaklyExposed,
+        ),
+    ] {
+        let test = format!("use invisible::f;\n\n#[test]\nfn pinned() {{\n    {body}\n}}\n");
+        let findings = findings(lib, "    if a > b && c > 0 && n >= 5 {", &test)?;
+        let class = findings
+            .iter()
+            .find(|finding| finding.probe.family == ripr::domain::ProbeFamily::Predicate)
+            .map(|finding| finding.class.clone())
+            .ok_or_else(|| format!("premise: a predicate finding: {findings:?}"))?;
+        assert_eq!(class, expected, "{body}");
+    }
+    Ok(())
+}
+
+/// #21321: a limit that a constant names is the boundary, not the literal of
+/// the condition that the edit left alone.
+#[test]
+fn a_named_limit_beside_another_condition_is_the_boundary() -> Result<(), String> {
+    let class = |constant: &str, body: &str| -> Result<ExposureClass, String> {
+        let lib = format!(
+            "{constant}\npub fn f(a: i32, n: i32) -> i32 {{\n    if a > 0 && n > LIMIT {{\n        1\n    }} else {{\n        2\n    }}\n}}\n"
+        );
+        let test = format!("use invisible::f;\n\n#[test]\nfn pinned() {{\n    {body}\n}}\n");
+        let findings = findings_at(&lib, 3, "    if a > 0 && n >= LIMIT {", &test)?;
+        findings
+            .iter()
+            .find(|finding| finding.probe.family == ripr::domain::ProbeFamily::Predicate)
+            .map(|finding| finding.class.clone())
+            .ok_or_else(|| format!("premise: a predicate finding: {findings:?}"))
+    };
+    let limit = "pub const LIMIT: i32 = 1_050;";
+    for (body, expected) in [
+        ("assert_eq!(f(1, 1_050), 2);", ExposureClass::Exposed),
+        ("assert_eq!(f(1, 1050), 2);", ExposureClass::Exposed),
+        // `0` is the limit of the other condition.
+        ("assert_eq!(f(0, 1), 2);", ExposureClass::WeaklyExposed),
+        // `a > 0` decides at the boundary.
+        (
+            "assert_eq!(f(0, 1050), 2);\n    assert_eq!(f(1, 2000), 1);",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "for (a, n, want) in [(0, 1050, 2), (1, 9, 2)] {\n        assert_eq!(f(a, n), want);\n    }",
+            ExposureClass::WeaklyExposed,
+        ),
+    ] {
+        assert_eq!(class(limit, body)?, expected, "{body}");
+    }
+    Ok(())
+}
+
+/// The class of the predicate finding on `f`, which returns `ty` through
+/// `yes` and `no`.
+fn typed_boundary((ty, yes, no): (&str, &str, &str), body: &str) -> Result<ExposureClass, String> {
+    let lib = format!(
+        "pub fn f(a: i32, n: i32) -> {ty} {{\n    if a > 0 && n > 5 {{\n        {yes}\n    }} else {{\n        {no}\n    }}\n}}\n"
+    );
+    let test = format!("use invisible::f;\n\n#[test]\nfn pinned() {{\n    {body}\n}}\n");
+    let findings = findings(&lib, "    if a > 0 && n >= 5 {", &test)?;
+    let finding = findings
+        .iter()
+        .find(|finding| finding.probe.family == ripr::domain::ProbeFamily::Predicate)
+        .ok_or_else(|| format!("premise: a predicate finding: {findings:?}"))?;
+    Ok(finding.class.clone())
+}
+
+/// #21311: the changed condition is compared at each call, whatever the owner
+/// returns.
+#[test]
+fn a_boundary_needs_a_separating_input_whatever_the_owner_returns() -> Result<(), String> {
+    for (returns, agreeing, separating) in [
+        (
+            ("&'static str", "\"big\"", "\"small\""),
+            "assert_eq!(f(1, 9), \"big\");\n    assert_eq!(f(0, 5), \"small\");",
+            "assert_eq!(f(1, 5), \"small\");\n    assert_eq!(f(0, 5), \"small\");",
+        ),
+        (
+            ("Option<i32>", "Some(n)", "None"),
+            "assert_eq!(f(1, 9), Some(9));\n    assert_eq!(f(0, 5), None);",
+            "for (a, n, want) in [(0, 5, None), (1, 5, None)] {\n        assert_eq!(f(a, n), want);\n    }",
+        ),
+        (
+            ("Result<i32, String>", "Err(\"big\".to_string())", "Ok(n)"),
+            "for (a, n, want) in [(0, 5, Ok(5)), (0, 9, Ok(9))] {\n        assert_eq!(f(a, n), want);\n    }",
+            "for (a, n, want) in [(0, 5, Ok(5)), (1, 5, Ok(5))] {\n        assert_eq!(f(a, n), want);\n    }",
+        ),
+    ] {
+        assert_eq!(
+            typed_boundary(returns, agreeing)?,
+            ExposureClass::WeaklyExposed,
+            "{agreeing}"
+        );
+        assert_eq!(
+            typed_boundary(returns, separating)?,
+            ExposureClass::Exposed,
+            "{separating}"
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn macro_use_modules_preserve_the_same_value_reading_unless_they_may_rebind() -> Result<(), String>
 {
