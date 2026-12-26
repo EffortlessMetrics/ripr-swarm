@@ -479,9 +479,18 @@ run in any state, queued, running or finished: a group that has passed and is
 waiting for the entries ahead of it is still what the groups behind it are
 built on. Over REST, list `actions/runs?event=merge_group` and look for a run
 created after the PR's latest `added_to_merge_queue` event whose `head_branch`
-starts with `gh-readonly-queue/main/pr-<n>-`. The queue position itself is a
-GraphQL field; when the run list cannot be read, or the answer is unclear,
-treat the PR as building.
+starts with `gh-readonly-queue/main/pr-<n>-`. The list is paged and busy, so
+bound it by that event's time and read every page:
+
+```bash
+gh api -X GET repos/EffortlessMetrics/ripr-swarm/actions/runs \
+  -f event=merge_group -f 'created=>=<added_to_merge_queue time>' \
+  -f per_page=100 -f page=<k>
+```
+
+Only a complete read that finds no such run shows the PR is not building. The
+queue position itself is a GraphQL field; when the run list cannot be read in
+full, or the answer is unclear, treat the PR as building.
 
 - Withdraw a building PR when it will fail its queue run or is very likely to,
   when it would break `main` (a red required check, or a crash or regression
