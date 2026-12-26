@@ -4143,6 +4143,50 @@ fn header_names_untracked_files_left_out_of_a_committed_history_run() {
     );
 }
 
+/// #20830: paths follow `--`, a long list is not spelled out on the closing
+/// line, and an incomplete analysis says "not a clean result" once.
+#[test]
+fn closing_line_over_untracked_source_bounds_and_separates_the_paths() -> Result<(), String> {
+    let mut output = empty_live_output(false);
+    output.root = std::path::PathBuf::from(".");
+    output.untracked_working_tree_source_paths = vec!["-x.rs".to_string()];
+    let rendered = render(&output);
+    assert!(
+        rendered.contains(
+            "Run `git --literal-pathspecs add -N -- -x.rs`, then re-run `ripr check --base main`."
+        ),
+        "{rendered}"
+    );
+
+    output.untracked_working_tree_source_paths = (1..=11).map(|n| format!("t{n}.rs")).collect();
+    let rendered = render(&output);
+    assert!(
+        rendered
+            .contains("Run `git --literal-pathspecs add -N -- <paths>` for the untracked files"),
+        "{rendered}"
+    );
+
+    output.untracked_working_tree_source_paths = vec!["src/new.rs".to_string()];
+    output.analysis_outcome = partial_outcome_output(Vec::new())?.analysis_outcome;
+    let rendered = render(&output);
+    assert!(
+        rendered.contains(
+            "No findings reported: the analysis was incomplete, so this is not a clean result. Untracked source was also not analyzed. Run `git --literal-pathspecs add -N -- src/new.rs`, then re-run `ripr check --base main`."
+        ),
+        "{rendered}"
+    );
+    let closing = rendered
+        .lines()
+        .find(|line| line.starts_with("No findings"))
+        .ok_or("no closing line")?;
+    assert_eq!(
+        closing.matches("not a clean result").count(),
+        1,
+        "{closing}"
+    );
+    Ok(())
+}
+
 /// RIPR-SPEC-0116: an empty working-tree read names the
 /// merge-base-to-working-tree diff, not `main...HEAD`, never offers
 /// `--worktree` (already in effect), and names untracked routed files the

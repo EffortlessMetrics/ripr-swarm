@@ -102,6 +102,12 @@ pub(crate) fn name_paths(paths: &[String], display: impl Fn(&str) -> String) -> 
     }
 }
 
+/// Whether untracked files are left out of what this run claims to cover: a
+/// working-tree read, or a committed-history run with unanalyzed edits.
+pub(crate) fn untracked_is_relevant(output: &crate::app::CheckOutput) -> bool {
+    output.unanalyzed_working_tree || is_working_tree_read(output)
+}
+
 /// The disclosure for untracked routed source files on a working-tree read.
 /// `git diff <merge-base>` covers tracked files only, so these files are not
 /// in the analyzed diff; the remedy is intent-to-add or staging, never
