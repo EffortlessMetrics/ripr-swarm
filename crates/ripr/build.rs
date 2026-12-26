@@ -324,8 +324,9 @@ const LIB_TEST_AREAS_ENV: &str = "RIPR_LIB_TEST_AREAS";
 const LIB_TEST_AREA_GATE: &str = "#![cfg(not(ripr_lib_test_skip = \"";
 
 /// Lets a low-memory build of the lib unit tests compile only some areas
-/// (#17707). Unset or empty (every CI, queue and ordinary build), nothing is
-/// emitted and every test module compiles. Set to comma-separated module
+/// (#17707). Unset or empty (ordinary builds and every hosted build except the
+/// docs gate's two `docs/CI.md` contracts, #20606), nothing is emitted and
+/// every test module compiles. Set to comma-separated module
 /// paths such as `lsp` or `analysis::language::python`, it emits
 /// `ripr_lib_tests` plus `ripr_lib_test_skip = "<area>"` for every gated area
 /// no value names. A value names an area inside it (`analysis` selects every
