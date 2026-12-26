@@ -789,11 +789,8 @@ fn a_built_receiver_is_read_by_the_whole_test_run() -> Result<(), String> {
             ] {
                 let finding = return_value(&findings)?;
                 assert_eq!(reads_same_value(finding), same, "{body}: {finding:?}");
-                assert_eq!(
-                    finding.class == ExposureClass::Exposed,
-                    !same,
-                    "{finding:?}"
-                );
+                let exposed = finding.class == ExposureClass::Exposed;
+                assert_eq!(exposed, !same, "{finding:?}");
             }
         }
     }
@@ -802,18 +799,20 @@ fn a_built_receiver_is_read_by_the_whole_test_run() -> Result<(), String> {
 
 #[test]
 fn a_receiver_the_assertion_does_not_spell_keeps_the_credit() -> Result<(), String> {
-    // Control: the receiver's fields are read only from a record literal of
-    // the owner's self type. A constructor of the test file holds a value the
-    // assertion does not show.
-    let test = double_test(
+    // Controls: the receiver's fields are read only from a record literal of
+    // the owner's self type. A constructor and a call hold a value the assertion
+    // does not show.
+    for body in [
         "    assert_eq!(zero().double(), 0);\n}\n\nfn zero() -> Acc {\n    Acc { base: 0 }",
-    );
-    for findings in [
-        findings_at(DOUBLE, DOUBLE_LINE, DOUBLE_OLD, &test)?,
-        findings(DOUBLE_ONE_LINE, DOUBLE_ONE_LINE_OLD, &test)?,
+        "    assert_eq!(std::convert::identity(Acc { base: 0 }).double(), 0);",
     ] {
-        let finding = return_value(&findings)?;
-        assert!(!reads_same_value(finding), "{finding:?}");
+        for findings in [
+            findings_at(DOUBLE, DOUBLE_LINE, DOUBLE_OLD, &double_test(body))?,
+            findings(DOUBLE_ONE_LINE, DOUBLE_ONE_LINE_OLD, &double_test(body))?,
+        ] {
+            let finding = return_value(&findings)?;
+            assert!(!reads_same_value(finding), "{body}: {finding:?}");
+        }
     }
     Ok(())
 }
@@ -960,33 +959,24 @@ fn a_tuple_receiver_the_assertion_does_not_spell_keeps_its_reading() -> Result<(
     // A constructor fn of the test file holds a receiver value the assertion
     // does not show. The run of the whole test (#21085) reads a local: 2 gives
     // 4 on both versions, and 5 gives 7 changed and 10 before.
+    let two = "    assert_eq!(two().doubled(), 4);\n}\n\nfn two() -> Unicode {\n    Unicode(2)"
+        .to_string();
+    let object =
+        |n, value| format!("    let u = Unicode({n});\n    assert_eq!(u.doubled(), {value});");
+    let number =
+        |n, value| format!("    let n = {n};\n    assert_eq!(Unicode(n).doubled(), {value});");
     for (body, same) in [
-        (
-            "    assert_eq!(two().doubled(), 4);\n}\n\nfn two() -> Unicode {\n    Unicode(2)",
-            false,
-        ),
-        (
-            "    let u = Unicode(2);\n    assert_eq!(u.doubled(), 4);",
-            true,
-        ),
-        (
-            "    let n = 2;\n    assert_eq!(Unicode(n).doubled(), 4);",
-            true,
-        ),
-        (
-            "    let u = Unicode(5);\n    assert_eq!(u.doubled(), 7);",
-            false,
-        ),
-        (
-            "    let n = 5;\n    assert_eq!(Unicode(n).doubled(), 7);",
-            false,
-        ),
+        (two, false),
+        (object(2, 4), true),
+        (number(2, 4), true),
+        (object(5, 7), false),
+        (number(5, 7), false),
     ] {
         let findings = findings_at(
             TUPLE_DOUBLE,
             TUPLE_DOUBLE_LINE,
             TUPLE_DOUBLE_OLD,
-            &tuple_double_test(body),
+            &tuple_double_test(&body),
         )?;
         let finding = return_value(&findings)?;
         assert_eq!(reads_same_value(finding), same, "{body}: {finding:?}");

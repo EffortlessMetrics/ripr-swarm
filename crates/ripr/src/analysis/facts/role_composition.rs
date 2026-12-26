@@ -1929,6 +1929,28 @@ fn default_candidates(directory: &Path, name: &str) -> [PathBuf; 2] {
     ]
 }
 
+/// Whether a file of `package` names a module file or an `include!` that the
+/// index does not hold, as `mod fixtures;` does for a skipped folder (#21085).
+pub(crate) fn a_source_file_is_unread(index: &RustIndex, package: &Path) -> bool {
+    let mut includes = index.include_limitations.iter();
+    let mut files = index.files().iter();
+    includes.any(|include| include.parent.starts_with(package))
+        || files.any(|(path, file)| {
+            let read = |file: &PathBuf| index.files().get(file).is_some();
+            let mut declarations = file.data().module_declarations.iter();
+            let unread = |module: &ModuleDeclarationFact| match &module.path_target {
+                ModulePathTarget::Unknown => true,
+                ModulePathTarget::Literal(literal) => {
+                    !resolve_relative(&directory_of(path), literal).is_some_and(|file| read(&file))
+                }
+                ModulePathTarget::Default => ![directory_of(path), ordinary_module_directory(path)]
+                    .iter()
+                    .any(|folder| default_candidates(folder, &module.name).iter().any(read)),
+            };
+            path.starts_with(package) && declarations.any(unread)
+        })
+}
+
 /// The file a block-level literal `#[path]` inside inline modules names
 /// (#19984): the literal read below `<module directory>/<inline modules>/`.
 /// `None` for any other declaration or a literal that does not resolve.

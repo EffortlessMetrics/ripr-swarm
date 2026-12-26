@@ -18,8 +18,8 @@ pub(super) fn method(name: &str, parts: &[Data], arguments: &[Data]) -> Option<D
         [] => match name {
             "len" | "count" => length(parts.len()),
             "is_empty" => Some(Data::Bool(parts.is_empty())),
-            "iter" | "into_iter" | "to_vec" | "as_slice" | "copied" => list(parts.to_vec()),
-            "cloned" => (parts.iter().all(Data::clones_by_part))
+            "iter" | "into_iter" | "as_slice" | "copied" => list(parts.to_vec()),
+            "cloned" | "to_vec" => (parts.iter().all(Data::clones_by_part))
                 .then(|| list(parts.to_vec()))
                 .flatten(),
             "next" | "first" => Some(optional(parts.first().cloned())),
@@ -51,6 +51,7 @@ pub(super) fn method(name: &str, parts: &[Data], arguments: &[Data]) -> Option<D
             "split_last" => Some(optional(parts.split_last().map(|(last, rest)| {
                 Data::Tuple(vec![last.clone(), Data::Array(rest.to_vec())])
             }))),
+            "concat" if !parts.iter().all(Data::clones_by_part) => None,
             "concat" if matches!(parts.first(), Some(Data::Array(_))) => {
                 let parts = parts.iter().map(|part| match part {
                     Data::Array(parts) => Some(parts.as_slice()),
@@ -119,6 +120,11 @@ pub(super) fn method(name: &str, parts: &[Data], arguments: &[Data]) -> Option<D
 /// Whether the method takes parts out of the iterator it is called on.
 pub(super) fn advances(name: &str) -> bool {
     matches!(name, "next" | "nth")
+}
+
+/// Whether the method takes parts out of an iterator until it has its answer.
+pub(super) fn stops_early(name: &str) -> bool {
+    matches!(name, "any" | "all" | "find" | "position")
 }
 
 /// The text that `collect` or `concat` makes of characters and texts.
@@ -265,6 +271,9 @@ pub(super) fn change(name: &str, place: &mut Data, arguments: Vec<Data>) -> Opti
                 ("clear", None, None) => parts.clear(),
                 ("truncate", length, None) => parts.truncate(at(&length)?),
                 ("extend" | "extend_from_slice", Some(Data::Array(more)), None) => {
+                    if name != "extend" && !more.iter().all(Data::clones_by_part) {
+                        return None;
+                    }
                     parts.extend(more);
                 }
                 _ => return None,

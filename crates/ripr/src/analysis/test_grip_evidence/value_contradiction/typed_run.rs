@@ -1,12 +1,5 @@
 //! A whole test run on both versions of an owner (#21085).
 //!
-//! The other readings here compare the two versions at the calls an assertion
-//! spells, and each of them reads a few spellings of an owner and of an
-//! operand. A record taken apart by a `let`, unwrapped, written to, or passed
-//! back to the owner, and an owner that calls a helper, names a constant,
-//! casts or takes a record were left unread, so such a test kept its credit
-//! on inputs where both versions return the same thing.
-//!
 //! This evaluates the test body itself, once with each version: integers with
 //! the type Rust gives them, decimal numbers, booleans, characters, strings, records, tuples, arrays,
 //! `Option` and `Result`. When every test that names the owner is evaluated
@@ -33,6 +26,7 @@ mod integers;
 mod lists;
 mod locals;
 mod machine;
+mod names;
 mod parsing;
 mod reader;
 mod texts;
@@ -46,6 +40,7 @@ use context::Context;
 use imports::Imports;
 use inputs::versions_differ;
 use machine::Machine;
+use names::Names;
 use reader::{Program, Type};
 use values::Data;
 
@@ -55,6 +50,9 @@ pub(super) struct IntegerFunction(Program);
 
 impl IntegerFunction {
     pub(super) fn read(text: &str) -> Option<Self> {
+        if names::needs_its_file(text) {
+            return None;
+        }
         let program = Program::read(text, &Context::alone(), &[])?;
         let function = program.functions.first()?;
         let (_, integer) = function.parameters.first()?;
@@ -108,6 +106,8 @@ pub(in crate::analysis) fn tests_pass_on_both_versions(
     {
         return None;
     }
+    let names = Names::of(owner, &context, &tests, index)?;
+    let context = context.beside(names);
     let instances = instances::of_versions([current, &baseline]).into_iter();
     let mut runs = instances.map(|versions| instance_run(owner, versions, &tests, &context, index));
     let mut passes = None;

@@ -14,7 +14,7 @@ pub(crate) use literal_range::{
     LiteralRangeInputs, literal_range_inputs_at, names_bound_in_literal_range_loops,
 };
 mod pattern_payload;
-pub(crate) use pattern_payload::payload_initializer;
+pub(crate) use pattern_payload::{asserts_the_other_variant, payload_initializer};
 mod scan_memo;
 use literal_json::{
     crate_namespace_rebound, json_namespace_rebound, literal_json_import_visible_among,
