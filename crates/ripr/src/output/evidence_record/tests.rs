@@ -1536,6 +1536,11 @@ fn typed_stage_aliases_keep_the_stage_wire_values() {
             "opaque_helper_call",
         ),
         ("reach", K::DynamicDispatch, "dynamic_dispatch"),
+        (
+            "activate",
+            K::RustMacroReachUnresolved,
+            K::RustMacroReachUnresolved.as_str(),
+        ),
     ] {
         assert_eq!(
             StageLimitationCategory::from_kind(stage, kind).as_str(),
@@ -1846,7 +1851,18 @@ fn member_boundary_operand_route_requires_identifier_member_tokens() {
         );
     }
 
-    for token in ["1.0", "call.name()", "owner_name", ".field", "owner."] {
+    for token in [
+        "1.0",
+        "call.name()",
+        "owner_name",
+        ".field",
+        "owner.",
+        "owner.name.",
+        "(row.field",
+        "row.field)",
+        "((row.field))",
+        "row.my-field",
+    ] {
         assert!(
             !token_has_member_access(token),
             "non-member operand token should not match: {token}"
@@ -2608,6 +2624,72 @@ fn evidence_record_normalizes_static_limitation_categories() {
         (
             "activate",
             "unknown",
+            "operand comes from a cross file definition",
+            "cross_file_constant_unresolved",
+        ),
+        (
+            "activate",
+            "unknown",
+            "operand is an unresolved constant",
+            "cross_file_constant_unresolved",
+        ),
+        (
+            "activate",
+            "unknown",
+            "constant boundary has no literal",
+            "cross_file_constant_unresolved",
+        ),
+        (
+            "activate",
+            "unknown",
+            "macro expansion hides literal",
+            "macro_generated_value",
+        ),
+        (
+            "observe",
+            "unknown",
+            "opaque fixture hides field",
+            "opaque_helper_call",
+        ),
+        (
+            "propagate",
+            "unknown",
+            "opaque dispatch target",
+            "dynamic_dispatch",
+        ),
+        (
+            "propagate",
+            "unknown",
+            "side effect is unobserved",
+            "side_effect_sink_unknown",
+        ),
+        (
+            "propagate",
+            "unknown",
+            "effect sink is unobserved",
+            "side_effect_sink_unknown",
+        ),
+        (
+            "activate",
+            "unknown",
+            "no literal activation values",
+            "activation_value_unresolved",
+        ),
+        (
+            "classification",
+            "unknown",
+            "missing fact",
+            "opaque_static_evidence",
+        ),
+        (
+            "observe",
+            "opaque",
+            "missing fact",
+            "opaque_static_evidence",
+        ),
+        (
+            "activate",
+            "unknown",
             "macro generated value hides literal",
             "macro_generated_value",
         ),
@@ -2966,12 +3048,18 @@ fn public_repair_start_spelling_rewrites_only_the_seam_bound_template() {
         .as_deref(),
         Some("ripr repair seam-b --root 'my repo'")
     );
+    assert_eq!(
+        public_repair_start_spelling("ripr agent repair --root . --seam-id seam_b --phase before")
+            .as_deref(),
+        Some("ripr repair seam_b --root .")
+    );
     for unchanged in [
         "ripr agent repair --gap-id gap:ts:x --base main --root . --phase before",
         "ripr agent repair --root . --store s --seam-id abc --phase before",
         "ripr agent repair --root . --seam-id abc --phase after",
         "ripr agent repair --root . --seam-id 'a b' --phase before",
         "ripr agent repair --root  --seam-id abc --phase before",
+        "ripr agent repair --root . --seam-id  --phase before",
         "ripr check --root .",
         "",
     ] {

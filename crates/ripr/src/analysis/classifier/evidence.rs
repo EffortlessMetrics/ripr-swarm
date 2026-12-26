@@ -75,6 +75,9 @@ pub(in crate::analysis) struct ClassifiedProbeEvidence {
     pub(in crate::analysis) propagate: StageEvidence,
     /// The credited fixture-specific pin has read its actual receiver data.
     pub(in crate::analysis) literal_fixture_receiver_pinned: bool,
+    /// An owner-return pin matched an assertion on the owner's own call
+    /// (`RevealOutcome::owner_pin_credited`).
+    pub(in crate::analysis) owner_pin_credited: bool,
     pub(in crate::analysis) observe: StageEvidence,
     pub(in crate::analysis) discriminate: StageEvidence,
     /// Reach is `No` for a resolved owner that nothing in the workspace
@@ -830,6 +833,7 @@ impl ClassifiedProbeEvidence {
             .filter(|_| context.probe.family == ProbeFamily::ReturnValue)
             .map(|owner| {
                 crate::analysis::test_grip_evidence::FoldHelpers::for_owner(owner, context.index)
+                    .with_sole_change(context.owner_sole_change.is_some())
             });
         // #17347: an owner that casts its enum receiver is folded at each
         // asserted variant's declared discriminant.
@@ -906,6 +910,17 @@ impl ClassifiedProbeEvidence {
                 StageState::Yes,
                 Confidence::Medium,
                 "A related assertion uses a byte string that makes the comparison return a different result",
+            )
+        } else {
+            infect
+        };
+        // #5305: the return an inserted guard holds is `exposed`, so a test
+        // tied to its value ran it, and its input made the guard true.
+        let infect = if context.guarded_return_exposed && infect.state == StageState::Unknown {
+            StageEvidence::new(
+                StageState::Yes,
+                Confidence::Medium,
+                "A related test asserts the error this added guard returns, so its input makes the guard true",
             )
         } else {
             infect
@@ -3497,6 +3512,9 @@ impl ClassifiedProbeEvidence {
             && discriminate.state == StageState::Yes
             && !guard_side_flip_paired
             && !byte_peek_asserted
+            // #5305: the test that pins the guard's own return is the pair:
+            // its input makes the guard true and its assertion reads the result.
+            && !context.guarded_return_exposed
             && !gathered
                 .literal_length_boundary
                 .as_ref()
@@ -4498,6 +4516,7 @@ impl ClassifiedProbeEvidence {
             infect,
             propagate,
             literal_fixture_receiver_pinned,
+            owner_pin_credited: reveal.owner_pin_credited,
             observe,
             discriminate,
             reach_ruled_out,
