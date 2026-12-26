@@ -43,14 +43,16 @@ product-qualification shortcut.
   actual source-history merge, not necessarily a two-parent commit itself.
 - **G**: the exact tested GitHub merge composition with ordered parents
   [admitted base, H], whose tree and source reachability are checked. The
-  admitted base is the PR base the request carried; it must be live main or an
+  admitted base is G's own first parent; it must be live main or an
   ancestor of live main at admission and again before the terminal result. A
   historical PR synthetic merge, a recomposed merge on another base, or a base
-  that live main no longer contains is not G. Commits that reach main after
-  the admitted base are outside the tested tree. Parents [admitted base, H]
-  hold only when GitHub's merge preview was built on the PR's recorded base,
-  so the head's last push must have merged the then-live main; a preview
-  built on a later main is refused, and the head is merged with main again.
+  that live main no longer contains is not G. GitHub may recompose the live PR's
+  merge preview after main moves; continuity then still holds for G when that
+  preview merges the same H onto a live-main commit containing the admitted
+  base. Commits that reach main after the admitted base are outside the tested tree. GitHub keeps the PR's recorded
+  base at the last push while it rebuilds G on a later main, so the recorded
+  base must be the admitted base or an ancestor of it. A recorded base that the
+  admitted base does not contain is refused.
 - **M**: the live main commit at landing. Because M may be past the admitted
   base, a landing requires a passing local composition check of [M, H]
   (compile, goldens, architecture) that names M. Immediately before the merge

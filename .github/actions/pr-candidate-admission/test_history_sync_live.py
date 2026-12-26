@@ -13,7 +13,7 @@ from history_sync_live import Refused, fingerprint, snapshot
 REPO = 'EffortlessMetrics/ripr-swarm'
 ROOT = 'repos/' + REPO
 HEAD, BASE, GROUP, TREE, SOURCE_SHA = (char * 40 for char in 'abcde')
-LATER, OTHER = '1' * 40, '2' * 40
+LATER, OTHER, OLDER = '1' * 40, '2' * 40, '3' * 40
 SOURCE = 'EffortlessMetrics/ripr@' + SOURCE_SHA
 PR = ROOT + '/pulls/42'
 REF = ROOT + '/git/ref/heads/main'
@@ -101,12 +101,118 @@ class ContinuityTests(unittest.TestCase):
         self.refuses('live PR no longer')
 
     def test_changed_pr_base_refuses(self):
-        self.f.rows[PR]['base']['sha'] = 'f' * 40
+        for recorded in ('f' * 40, None, 'abc'):
+            self.f = Fixture()
+            self.f.rows[PR]['base']['sha'] = recorded
+            with self.subTest(recorded=recorded):
+                self.refuses('recorded PR base is not contained')
+
+    def record_base(self, status='ahead', merge_base=OLDER):
+        self.f.rows[PR]['base']['sha'] = OLDER
+        self.f.rows[f'{ROOT}/compare/{OLDER}...{BASE}?per_page=1'] = {
+            'status': status, 'base_commit': {'sha': OLDER},
+            'merge_base_commit': {'sha': merge_base}}
+
+    def test_merge_built_on_a_later_main_than_the_recorded_base_is_accepted(self):
+        # Run 52021824212: push recorded 9be0932465, G was built on e415f5a192,
+        # and the live merge was rebuilt again on c5b6560ab3 during the read.
+        expected = fingerprint(self.f.observe())
+        self.f = Fixture()
+        self.record_base()
+        self.recompose()
+        self.assertEqual(fingerprint(self.f.observe()), expected)
+
+    def test_recorded_base_the_admitted_base_lacks_refuses(self):
+        for status, merge_base in (('diverged', OTHER), ('behind', BASE),
+                                   ('identical', OLDER), ('ahead', OTHER)):
+            self.f = Fixture()
+            self.record_base(status, merge_base)
+            with self.subTest(status=status):
+                self.refuses('recorded PR base is not contained')
+
+    def test_older_recorded_base_does_not_license_other_parents(self):
+        # The recorded base must not stand in for B in G itself.
+        self.record_base()
+        self.f.rows[COMMIT]['parents'][0]['sha'] = OLDER
+        self.refuses('integration parents differ')
+
+    def test_older_recorded_base_does_not_license_a_base_off_main(self):
+        self.record_base()
+        self.f.rows[REF]['object']['sha'] = LATER
+        self.f.rows[compare(LATER)] = relation('diverged', OLDER)
+        self.refuses('admitted base is not an ancestor of live main')
+
+    def test_recorded_base_changing_during_readback_refuses(self):
+        self.f.after[PR] = deepcopy(self.f.rows[PR])
+        self.f.after[PR]['base']['sha'] = OTHER
+        self.refuses('subject moved while reading')
+
+    def test_other_base_branch_refuses(self):
+        self.f.rows[PR]['base']['ref'] = 'release'
         self.refuses('live PR no longer')
 
-    def test_recomposed_live_merge_refuses(self):
-        self.f.rows[PR]['merge_commit_sha'] = 'f' * 40
-        self.refuses('live PR no longer')
+    def recompose(self, onto=LATER, head=HEAD, status='ahead'):
+        live = 'f' * 40
+        self.f.rows[PR]['merge_commit_sha'] = live
+        self.f.rows[f'{ROOT}/git/commits/{live}'] = {
+            'sha': live, 'parents': [{'sha': onto}, {'sha': head}]}
+        self.f.rows[REF]['object']['sha'] = LATER
+        self.f.rows[compare(LATER)] = relation(status)
+
+    def test_unread_recomposed_merge_refuses(self):
+        for live in ('f' * 40, None, 'abc'):
+            self.f = Fixture()
+            self.f.rows[PR]['merge_commit_sha'] = live
+            with self.subTest(live=live):
+                self.refuses('live merge commit is not H')
+
+    def test_head_recomposed_on_a_later_main_keeps_the_same_witness(self):
+        initial = fingerprint(self.f.observe())
+        self.f = Fixture()
+        self.recompose()
+        recomposed = self.f.observe()
+        self.assertEqual(recomposed['integration'], GROUP)
+        self.assertEqual(initial, fingerprint(recomposed))
+
+    def test_recomposed_merge_of_another_head_refuses(self):
+        self.recompose(head=OTHER)
+        self.refuses('live merge commit is not H')
+
+    def test_merge_recomposed_off_the_admitted_base_refuses(self):
+        self.recompose(status='diverged')
+        self.refuses('live merge commit is not H')
+
+    def test_merge_recomposed_on_a_commit_main_lacks_refuses(self):
+        self.recompose(onto=OTHER)
+        self.f.rows[compare(OTHER)] = relation('ahead')
+        self.refuses('live merge commit is not H')
+
+    def test_merge_recomposed_on_main_older_than_the_admitted_base_refuses(self):
+        self.recompose(onto=OLDER)
+        self.f.rows[compare(OLDER)] = relation('behind', OLDER)
+        self.refuses('live merge commit is not H')
+
+    def test_recomposed_merge_with_wrong_shape_refuses(self):
+        live = 'f' * 40
+        for parents in ([HEAD, LATER], [LATER], [LATER, HEAD, OTHER], [], None):
+            self.f = Fixture()
+            self.recompose()
+            self.f.rows[f'{ROOT}/git/commits/{live}']['parents'] = (
+                parents and [{'sha': sha} for sha in parents])
+            with self.subTest(parents=parents):
+                self.refuses('live merge commit is not H')
+
+    def test_recomposed_merge_read_as_another_commit_refuses(self):
+        self.recompose()
+        self.f.rows[f'{ROOT}/git/commits/{"f" * 40}']['sha'] = OTHER
+        self.refuses('live merge commit is not H')
+
+    def test_merge_recomposed_during_the_read_on_another_head_refuses(self):
+        self.recompose(head=OTHER)
+        moved = self.f.rows[PR]
+        self.f.after[PR] = moved
+        self.f.rows[PR] = dict(moved, merge_commit_sha=GROUP)
+        self.refuses('subject moved while reading')
 
     def test_missing_either_label_refuses(self):
         for removed in ('history-sync', 'merge-ready'):
@@ -147,12 +253,12 @@ class ContinuityTests(unittest.TestCase):
                 self.refuses('admitted base is not an ancestor of live main')
 
     def test_pr_base_that_follows_main_refuses(self):
-        # The live PR must still name B itself; an advanced main does not
-        # license a PR base, or a merge, recomposed on the later tip.
+        # The recorded base may lag B; it may not move past B, even to a later
+        # tip that main does contain.
         self.f.rows[REF]['object']['sha'] = LATER
         self.f.rows[compare(LATER)] = relation('ahead')
         self.f.rows[PR]['base']['sha'] = LATER
-        self.refuses('live PR no longer')
+        self.refuses('recorded PR base is not contained')
 
     def test_parents_on_the_later_main_refuse(self):
         self.f.rows[REF]['object']['sha'] = LATER
@@ -220,6 +326,18 @@ class ContinuityTests(unittest.TestCase):
         self.f.after[PR] = deepcopy(self.f.rows[PR])
         self.f.after[PR]['body'] = 'other controls'
         self.refuses('subject moved while reading')
+
+    def test_identity_changing_during_readback_refuses(self):
+        def move_head(pr): pr['head']['sha'] = OTHER
+        def drop_request(pr): pr['labels'].pop()
+        def drop_sync(pr): pr['labels'].pop(0)
+        def close(pr): pr['state'] = 'closed'
+        for change in (move_head, drop_request, drop_sync, close):
+            self.f = Fixture()
+            self.f.after[PR] = deepcopy(self.f.rows[PR])
+            change(self.f.after[PR])
+            with self.subTest(change=change.__name__):
+                self.refuses('subject moved while reading')
 
     def test_main_advancing_during_readback_is_accepted(self):
         self.f.after[REF] = {'object': {'sha': LATER}}
