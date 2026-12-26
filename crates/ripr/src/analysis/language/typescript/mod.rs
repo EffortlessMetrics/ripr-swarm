@@ -1471,7 +1471,7 @@ impl TypeScriptAdapter {
 
         // An asserted `result.current` of a Testing Library `renderHook` reads
         // as the hook call it holds (RIPR-SPEC-0243 rule 30, #21694).
-        render_hook_result::apply(&source_cache, &mut all_tests);
+        render_hook_result::apply(&options.root, &source_cache, &mut all_tests);
 
         // #18359: a test that loads modules by a computed path may reach any
         // module under its directory, so an owner one of them imports reads

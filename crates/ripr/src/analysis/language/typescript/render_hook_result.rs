@@ -21,28 +21,6 @@ const RENDER_HOOK_MODULES: &[&str] = &[
     "@testing-library/preact-hooks",
 ];
 
-/// Builtin methods that change their receiver, or hand out a way to. A call
-/// of one on `result.current` is the test writing the value, not the hook.
-const RECEIVER_WRITING_METHODS: &[&str] = &[
-    "push",
-    "pop",
-    "shift",
-    "unshift",
-    "splice",
-    "sort",
-    "reverse",
-    "fill",
-    "copyWithin",
-    "set",
-    "add",
-    "delete",
-    "clear",
-    "append",
-    "valueOf",
-    "__defineGetter__",
-    "__defineSetter__",
-];
-
 fn is_ident_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '$'
 }
@@ -73,29 +51,28 @@ fn strip_member<'a>(text: &'a str, name: &str) -> Option<&'a str> {
         .then_some(rest)
 }
 
-/// `true` when `rest`, the text after a read of `result.current`, calls the
-/// value or one member of it (`.current()`, `.current.open(..)`,
-/// `.current[1](..)`): the test runs a function the hook returned. A builtin
-/// method that writes its receiver is not one.
-fn calls_returned_function(rest: &str) -> bool {
-    let rest = rest.trim_start();
-    let after_member = if let Some(member) = rest.strip_prefix('.') {
-        let after = member.trim_start_matches(is_ident_char);
-        let name = &member[..member.len() - after.len()];
-        if RECEIVER_WRITING_METHODS.contains(&name) {
-            return false;
-        }
-        after
-    } else if let Some(index) = rest.strip_prefix('[') {
-        let digits = index.trim_start_matches(|c: char| c.is_ascii_digit());
-        match digits.strip_prefix(']') {
-            Some(after) if digits.len() < index.len() => after,
-            _ => return false,
-        }
-    } else {
-        rest
+/// `true` when every line after the one that renders the hook is an
+/// assertion: it starts with `expect(`, continues a chain, or only closes
+/// one, and holds one statement. Anything else (a returned function called,
+/// `act`, a rerender, timers, an awaited wait) can change the hook's state
+/// between the render and the assertion, and a direct call does not model
+/// that.
+fn only_assertions_follow(masked: &str, call_at: usize) -> bool {
+    let Some(line_end) = masked[call_at..].find('\n') else {
+        return true;
     };
-    after_member.starts_with('(')
+    masked[call_at + line_end..].lines().all(|line| {
+        let line = line.trim();
+        let one_statement = line
+            .find(';')
+            .is_none_or(|at| line[at + 1..].trim().is_empty());
+        one_statement
+            && (line.starts_with("expect(")
+                || line.starts_with('.')
+                || line
+                    .chars()
+                    .all(|c| matches!(c, ')' | '}' | ']' | ';' | ',')))
+    })
 }
 
 /// The length of a pure read path at the start of `rest`, the text after an
@@ -237,12 +214,13 @@ struct Reading<'a> {
 ///
 /// - the body calls `renderHook` once, bound by `const`, with a
 ///   parameterless concise arrow whose whole body is one call on one line;
+/// - only assertions follow the render, so the value asserted is the one
+///   the render returned;
 /// - every other use of the bound name is an asserted pure read
-///   (`expect(<name>.current.label)`, `expect(<name>.current[1])`) or
-///   a call of a function the hook returned (`<name>.current.open()`), or,
-///   for a bound view, `.rerender` / `.unmount`, so a rebinding, a shadowing
-///   declaration, an alias, a write through `current` or a handed-off result
-///   keeps the assertions' own spelling.
+///   (`expect(<name>.current.label)`, `expect(<name>.current[1])`), so a
+///   rebinding, a shadowing declaration, an alias, a write through
+///   `current`, a returned function called or a handed-off result keeps the
+///   assertions' own spelling.
 fn reading(body: &str) -> Option<Reading<'_>> {
     let masked = ts_mask_literals_and_comments(body);
     let &[call_at] = bare_occurrences(&masked, "renderHook").as_slice() else {
@@ -278,24 +256,36 @@ fn reading(body: &str) -> Option<Reading<'_>> {
         Binding::Result(local) => (local, &["current"]),
         Binding::View(local) => (local, &["result", "current"]),
     };
-    let is_view = matches!(binding, Binding::View(_));
+    if !only_assertions_follow(&masked, call_at) {
+        return None;
+    }
+    // The hook is called by the callback alone. A second call (a value to
+    // compare with, an expected `useThing(1)`) is read by rules whose facts
+    // were taken from the test as written.
+    let callee = hook_call
+        .split(|c: char| !is_ident_char(c))
+        .next()
+        .filter(|name| !name.is_empty())?;
+    if bare_occurrences(&masked, callee).len() != 1 {
+        return None;
+    }
+    let mut asserted_reads = 0;
     for at in bare_occurrences(&masked, masked_local) {
         if (pattern_at..call_at).contains(&at) {
             continue;
         }
-        let rest = &masked[at + masked_local.len()..];
-        if is_view
-            && (strip_member(rest, "rerender").is_some() || strip_member(rest, "unmount").is_some())
-        {
-            continue;
-        }
         let after_read = read_path
             .iter()
-            .try_fold(rest, |rest, segment| strip_member(rest, segment))?;
-        let pure_assertion = asserted(&masked[..at]) && pure_read_len(after_read).is_some();
-        if !pure_assertion && !calls_returned_function(after_read) {
+            .try_fold(&masked[at + masked_local.len()..], |rest, segment| {
+                strip_member(rest, segment)
+            })?;
+        if !asserted(&masked[..at]) || pure_read_len(after_read).is_none() {
             return None;
         }
+        asserted_reads += 1;
+    }
+    if asserted_reads == 0 {
+        return None;
     }
     // The bound name is an identifier, so it reads the same in the raw text.
     let local_at = body[..raw_at].rfind(masked_local)?;
@@ -315,8 +305,7 @@ fn top_level_argument_end(inner: &str) -> Option<usize> {
 }
 
 /// `text` with every asserted `<local>.current` read replaced by the hook
-/// call. Only a read directly inside `expect(` is replaced; the calls of
-/// returned functions keep their spelling.
+/// call, and the callback's own copy of the call dropped.
 fn rewrite(text: &str, reading: &Reading<'_>) -> String {
     let mut out = String::with_capacity(text.len());
     let mut copied = 0;
@@ -337,6 +326,15 @@ fn rewrite(text: &str, reading: &Reading<'_>) -> String {
         copied = text.len() - after_read.len();
     }
     out.push_str(&text[copied..]);
+    // The assertions now hold the hook call, so the callback's copy is
+    // dropped: the rules that count a test's owner calls must see the calls
+    // a direct test would make, not one more.
+    if let Some(render_at) = out.find("renderHook")
+        && let Some(call_at) = out[render_at..].find(reading.hook_call)
+    {
+        let at = render_at + call_at;
+        out.replace_range(at..at + reading.hook_call.len(), "undefined");
+    }
     out
 }
 
@@ -347,9 +345,10 @@ fn rewrite(text: &str, reading: &Reading<'_>) -> String {
 /// The test file must import `renderHook` under its own name from a Testing
 /// Library package, with nothing that can replace it: no module mock of the
 /// package, no namespace or default binding of it, no quoted `renderHook`
-/// in any read source (a spy names its member in a string) and no
-/// `__mocks__` stand-in for the package among the read sources.
-pub(super) fn apply(sources: &HashMap<PathBuf, String>, tests: &mut [TypeScriptTest]) {
+/// in any read source (a spy names its member in a string), no `__mocks__`
+/// stand-in for the package among the read sources, and no runner or
+/// compiler config above the test that maps a Testing Library specifier.
+pub(super) fn apply(root: &Path, sources: &HashMap<PathBuf, String>, tests: &mut [TypeScriptTest]) {
     if !tests
         .iter()
         .any(|test| test.body_text.contains("renderHook"))
@@ -370,8 +369,12 @@ pub(super) fn apply(sources: &HashMap<PathBuf, String>, tests: &mut [TypeScriptT
     }) {
         return;
     }
+    let mut mapped_dirs: HashMap<PathBuf, bool> = HashMap::new();
     for test in tests.iter_mut() {
         if !test.body_text.contains("renderHook") || !imports_render_hook(test) {
+            continue;
+        }
+        if runner_config_maps_library(root, &test.file, &mut mapped_dirs) {
             continue;
         }
         let Some(reading) = reading(&test.body_text) else {
@@ -395,6 +398,25 @@ pub(super) fn apply(sources: &HashMap<PathBuf, String>, tests: &mut [TypeScriptT
         let prefix = std::iter::once(reading.local)
             .chain(reading.read_path.iter().copied())
             .collect::<Vec<_>>();
+        // The facts an assertion carries were read from the test as
+        // written. With a literal expected value they do not depend on how
+        // the observed side is spelled; a computed one keeps the test as
+        // written.
+        let reads_result = |assertion: &TypeScriptAssertion| {
+            assertion
+                .observed_expression
+                .as_deref()
+                .is_some_and(|text| text.trim().starts_with(prefix[0]))
+        };
+        if test.assertions.iter().any(|assertion| {
+            reads_result(assertion)
+                && (assertion.has_dynamic_matcher_arg
+                    || assertion.dynamic_expected_text.is_some()
+                    || assertion.mock_payload.is_some()
+                    || assertion.error_payload.is_some())
+        }) {
+            continue;
+        }
         let observed: Vec<Option<String>> = test
             .assertions
             .iter()
@@ -442,4 +464,82 @@ fn imports_render_hook(test: &TypeScriptTest) -> bool {
         .iter()
         .any(|mock| RENDER_HOOK_MODULES.contains(&mock.specifier.as_str()));
     named && !bound_whole && !mocked
+}
+
+/// The config files whose module mapping can point a package specifier at a
+/// project file.
+const MAPPING_CONFIGS: &[&str] = &[
+    "package.json",
+    "tsconfig.json",
+    "jsconfig.json",
+    "jest.config.js",
+    "jest.config.cjs",
+    "jest.config.mjs",
+    "jest.config.ts",
+    "jest.config.json",
+    "vitest.config.js",
+    "vitest.config.mjs",
+    "vitest.config.ts",
+    "vitest.config.mts",
+    "vite.config.js",
+    "vite.config.mjs",
+    "vite.config.ts",
+    "vite.config.mts",
+];
+
+/// `true` when a config in the test's directory or one above it, up to the
+/// root, has a module mapping (`moduleNameMapper`, `alias`, `paths`) that
+/// names Testing Library: the `renderHook` the test imports may then be a
+/// project stand-in.
+fn runner_config_maps_library(
+    root: &Path,
+    test_file: &Path,
+    mapped_dirs: &mut HashMap<PathBuf, bool>,
+) -> bool {
+    let mut dir = test_file.parent();
+    while let Some(current) = dir {
+        let mapped = *mapped_dirs.entry(current.to_path_buf()).or_insert_with(|| {
+            MAPPING_CONFIGS.iter().any(|name| {
+                read_source_text(&root.join(current).join(name))
+                    .is_some_and(|text| mapping_names_library(&text))
+            })
+        });
+        if mapped {
+            return true;
+        }
+        if current.as_os_str().is_empty() {
+            break;
+        }
+        dir = current.parent();
+    }
+    false
+}
+
+/// `true` when the bracketed value after a mapping key of `text` mentions
+/// Testing Library.
+fn mapping_names_library(text: &str) -> bool {
+    ["moduleNameMapper", "alias", "paths"].iter().any(|key| {
+        text.match_indices(key).any(|(at, _)| {
+            let rest = &text[at + key.len()..];
+            let Some(open) = rest.find(['{', '[']) else {
+                return false;
+            };
+            let mut depth = 0usize;
+            let mut end = rest.len();
+            for (offset, c) in rest[open..].char_indices() {
+                match c {
+                    '{' | '[' => depth += 1,
+                    '}' | ']' => {
+                        depth = depth.saturating_sub(1);
+                        if depth == 0 {
+                            end = open + offset;
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            rest[open..end].contains("testing-library")
+        })
+    })
 }

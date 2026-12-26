@@ -226,9 +226,8 @@ fn an_exact_assertion_on_result_current_observes_the_changed_return() -> Result<
         for template in [
             "  const { result } = renderHook(() => CALL);\n  expect(result.currentACCESS).toBe(EXPECTED);",
             "  const { result: hook } = renderHook(() => CALL);\n  expect(hook.currentACCESS).toBe(EXPECTED);",
-            "  const { result, rerender } = renderHook(() => CALL);\n  rerender();\n  expect(result.currentACCESS).toBe(EXPECTED);",
             "  const { result } = renderHook(() => CALL, { wrapper: undefined });\n  expect(result.currentACCESS).toEqual(EXPECTED);",
-            "  const view = renderHook(() => CALL);\n  view.rerender();\n  expect(view.result.currentACCESS).toBe(EXPECTED);\n  view.unmount();",
+            "  const view = renderHook(() => CALL);\n  expect(view.result.currentACCESS).toBe(EXPECTED);",
             "  const { result } = renderHook(() => CALL);\n  expect(result.current).toBeDefined();\n  expect(result.currentACCESS).toBe(EXPECTED);",
             "  const note = 'h\u{e9}llo'; // caf\u{e9}\n  const { result } = renderHook(() => CALL);\n  expect(result.currentACCESS).toBe(EXPECTED);",
         ] {
@@ -239,26 +238,34 @@ fn an_exact_assertion_on_result_current_observes_the_changed_return() -> Result<
     Ok(())
 }
 
-/// Calling a function the hook returned is how a hook test drives it; it
-/// does not hand the test a way to overwrite what `result.current` holds.
+/// A direct call models the value the render returned. A test that can
+/// change the hook's state between the render and the assertion (a returned
+/// function called, `act`, a rerender, a builtin setter, timers) keeps its
+/// own reading.
 #[test]
-fn calling_a_returned_function_keeps_the_reading() -> Result<(), String> {
-    for call in [
-        "(result.current as any)",
-        "result.current.reset()",
-        "result.current[1]()",
-        "act(() => { result.current.reset(); })",
+fn a_value_the_test_can_change_after_the_render_keeps_its_reading() -> Result<(), String> {
+    for step in [
+        "result.current.reset();",
+        "result.current[1]();",
+        "act(() => { result.current.reset(); });",
+        "result.current.setTime(0);",
+        "act(() => { jest.advanceTimersByTime(1000); });",
+        "waitFor(() => undefined);",
+        "jest.runAllTimers();",
     ] {
         let body = format!(
-            "  const {{ result }} = renderHook(() => useLabel());\n  {call};\n  expect(result.current.label).toBe('yes');"
+            "  const {{ result }} = renderHook(() => useLabel());\n  {step}\n  expect(result.current.label).toBe('yes');"
         );
-        let expected = if call.starts_with('(') {
-            // A bare parenthesized read is a use the rule does not know.
-            "weakly_exposed"
-        } else {
-            "exposed"
-        };
-        assert_eq!(class_for(MEMBER, &body)?, expected, "{body}");
+        assert_ne!(class_for(MEMBER, &body)?, "exposed", "{body}");
+    }
+    for body in [
+        "  const { result, rerender } = renderHook(() => useLabel());\n  rerender();\n  expect(result.current.label).toBe('yes');",
+        "  const view = renderHook(() => useLabel());\n  view.rerender();\n  expect(view.result.current.label).toBe('yes');",
+        "  const { result } = renderHook(() => useLabel());\n  expect(result.current.label).toBe('yes'); result.current.reset();",
+        // No asserted read of the value at all.
+        "  const { result } = renderHook(() => useLabel());\n  expect(1).toBe(1);",
+    ] {
+        assert_ne!(class_for(MEMBER, body)?, "exposed", "{body}");
     }
     Ok(())
 }
@@ -333,6 +340,30 @@ fn result_current_reads_exactly_as_the_direct_call_does() -> Result<(), String> 
             "{}",
             hook.old
         );
+    }
+    // Comparing the hook with itself tells nothing in either spelling: a
+    // second call of the hook keeps the test as written.
+    for (direct, rendered) in [
+        (
+            "  expect(useLabel('a')).toBe(useLabel('a'));",
+            "  const { result } = renderHook(() => useLabel('a'));\n  expect(result.current).toBe(useLabel('a'));",
+        ),
+        (
+            "  const e = useLabel('a');\n  expect(useLabel('a')).toBe(e);",
+            "  const e = useLabel('a');\n  const { result } = renderHook(() => useLabel('a'));\n  expect(result.current).toBe(e);",
+        ),
+    ] {
+        assert_ne!(class_for(COMPUTED, direct)?, "exposed", "{direct}");
+        assert_ne!(class_for(COMPUTED, rendered)?, "exposed", "{rendered}");
+    }
+    let direct = "  expect(useLabel().label).toEqual(useLabel().label);";
+    assert_ne!(class_for(MEMBER, direct)?, "exposed", "{direct}");
+    for rendered in [
+        "  const { result } = renderHook(() => useLabel());\n  expect(result.current.label).toEqual(useLabel().label);",
+        // An expected value the test computes keeps the test as written.
+        "  const expected = useOther().label;\n  const { result } = renderHook(() => useLabel());\n  expect(result.current.label).toBe(expected);",
+    ] {
+        assert_ne!(class_for(MEMBER, rendered)?, "exposed", "{rendered}");
     }
     // The first two are reads no rule credits in either spelling.
     for body in [
@@ -440,6 +471,20 @@ fn a_render_hook_that_is_not_testing_librarys_keeps_its_reading() -> Result<(), 
             "__mocks__/@testing-library/react.js",
             "module.exports = { renderHook: () => ({ result: { current: { label: 'yes' } } }) };\n",
         ),
+        // A runner or compiler config that maps the package to a project
+        // file.
+        (
+            "jest.config.json",
+            "{ \"moduleNameMapper\": { \"^@testing-library/react$\": \"<rootDir>/src/test-utils.ts\" } }\n",
+        ),
+        (
+            "vitest.config.ts",
+            "export default { resolve: { alias: { '@testing-library/react': './src/test-utils.ts' } } };\n",
+        ),
+        (
+            "tsconfig.json",
+            "{ \"compilerOptions\": { \"paths\": { \"@testing-library/*\": [\"./src/test-utils.ts\"] } } }\n",
+        ),
         (
             "test/setup.ts",
             "jest.spyOn(require('@testing-library/react'), 'renderHook');\n",
@@ -454,5 +499,13 @@ fn a_render_hook_that_is_not_testing_librarys_keeps_its_reading() -> Result<(), 
         write_file(&workspace.0, path, contents)?;
         assert_ne!(workspace.class(MEMBER)?, "exposed", "{path}");
     }
+    // A mapping that does not name the library changes nothing.
+    let workspace = Workspace::new(MEMBER, TESTING_LIBRARY, &body)?;
+    write_file(
+        &workspace.0,
+        "jest.config.json",
+        "{ \"moduleNameMapper\": { \"\\\\.css$\": \"<rootDir>/src/other.ts\" }, \"setupFilesAfterEnv\": [\"@testing-library/jest-dom\"] }\n",
+    )?;
+    assert_eq!(workspace.class(MEMBER)?, "exposed", "an unrelated mapping");
     Ok(())
 }

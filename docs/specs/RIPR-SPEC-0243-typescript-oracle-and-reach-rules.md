@@ -2866,38 +2866,46 @@ read the call's arguments see them. The test must establish the reading:
 - Nothing can replace `renderHook`: no `jest.mock` / `vi.mock` of the test
   file (or a setup file) names that package, no namespace or default import
   binds it, no analyzed source spells `renderHook` as a quoted string (a
-  `spyOn` names its member that way), and no `__mocks__/@testing-library/`
-  stand-in is among the analyzed sources.
-- Outside its declaration, every use of the bound name is one of two things.
-  An asserted pure read: `expect(` directly followed by `<name>.current` and
-  then only plain members, non-null marks and literal number indexes up to
-  the end of the argument (`expect(result.current.items[0].label)`). Or a
-  call of a function the hook returned (`<name>.current.open()`,
-  `<name>.current[1]()`, `<name>.current()`), bare or inside `act`, whose
-  name is not a builtin method that writes its receiver (`push`, `splice`,
-  `sort`, `fill`, `set`, `add`, `delete`, `clear`, `valueOf` and the like). A
-  bound view may also call `.rerender` or `.unmount`. Any other use keeps
-  the assertion's own spelling, because it could change or replace what the
-  assertion reads: a rebinding, a shadowing declaration (a rest binding
-  included), a write through `current` in any spelling (inside an `expect`
-  argument too), an alias or destructure of `current`, a result or `current`
-  handed to a call, an asserted expression with a call or an operator in it,
-  and a `toSatisfy` matcher, which runs the test's own function on the
-  value. Another object's `result` member and a member named `expect` are
-  not the bound name or the assertion entry.
+  `spyOn` names its member that way), no `__mocks__/@testing-library/`
+  stand-in is among the analyzed sources, and no `package.json`, `tsconfig`,
+  Jest, Vitest or Vite config in the test's directory or above it has a
+  module mapping (`moduleNameMapper`, `alias`, `paths`) that mentions Testing
+  Library.
+- Only assertions follow the render: every later line starts with `expect(`,
+  continues a matcher chain or closes one, and holds one statement. A
+  returned function called (`result.current.open()`), `act`, a rerender, a
+  timer advance or a wait can change the hook's state between the render and
+  the assertion, and a direct call does not model that, so such a test keeps
+  its own spelling.
+- Outside its declaration, every use of the bound name is an asserted pure
+  read: `expect(` directly followed by `<name>.current` and then only plain
+  members, non-null marks and literal number indexes up to the end of the
+  argument (`expect(result.current.items[0].label)`). Any other use keeps
+  the assertion's own spelling: a rebinding, a shadowing declaration (a rest
+  binding included), a write through `current` in any spelling (inside an
+  `expect` argument too), an alias or destructure of `current`, a result or
+  `current` handed to a call, an asserted expression with a call or an
+  operator in it, and a `toSatisfy` matcher, which runs the test's own
+  function on the value. Another object's `result` member and a member named
+  `expect` are not the bound name or the assertion entry.
+- The callback holds the test's only call of the hook, and every assertion
+  that reads the value compares it with a literal. A second call or a
+  computed expected value (`toBe(useThing(1))`, `toBe(expected)`) is read by
+  rules whose facts were taken from the test as written.
 
-The rewritten test reads as a direct call of the hook with the callback's
-arguments. State the test changes through a returned function, a rerender or
-a wrapper before asserting is not modelled: the reading is the same one a
-direct call made at the assertion would get.
+In the rewritten view the callback's own copy of the call is dropped, so the
+rules that count a test's calls of the owner see the calls a direct test
+would make. The rendered evidence names the hook call as the observed
+expression.
 
 The rewrite is made once per run on the extracted tests and is not stored in
 the fact cache. The test keeps the body as its file spells it beside the
 rewritten one, and the rules that find a test's text in its file (to read
 what else the file does, or the loop a test sits in) use that spelling, so a
-rewritten test changes nothing for them or for the other tests of its file. It does not apply to effect edits (#20694), to a helper that
-wraps `renderHook` (#18016) or to a `renderHook` a project module
-re-exports.
+rewritten test changes nothing for them or for the other tests of its file.
+It does not apply to a test that drives the hook before asserting, to effect
+edits (#20694), to a helper that wraps `renderHook` (#18016) or to a
+`renderHook` a project module re-exports.
 
 In JSX and TSX tests, bare calls must occur in code. Text such as
 `<b>price(1)</b>` and quoted attribute values do not supply that evidence
