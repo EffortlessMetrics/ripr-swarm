@@ -3203,9 +3203,12 @@ exit 0
     /// retained in the probe evidence and reach the classification, even when
     /// the child exits before the reader forwards the line. Losing it would
     /// misclassify an MCP-capable ripr as `unknown` and never reach
-    /// `approval_required`. The probe now runs under owned-tree containment,
-    /// so the "handshake complete" note below also pins that terminating the
-    /// contained tree does not disturb the retained bytes.
+    /// `approval_required`. The probe runs under owned-tree containment, and
+    /// the stub exits by itself right after replying, so two endings are
+    /// both correct: the probe reads the reply first and terminates the tree
+    /// ("handshake complete"), or it sees the natural exit first and the
+    /// reply arrives through the post-join drain (no termination note, exit
+    /// code 0). Either way the retained bytes must be undisturbed.
     #[test]
     fn fast_probe_reply_is_retained_for_classification() -> Result<(), String> {
         let root = temp_root("probe-reply")?;
@@ -3224,7 +3227,19 @@ exit 0
             String::from_utf8_lossy(&retained).contains("protocolVersion"),
             "the reply line stays in the retained probe stdout: {retained:?}"
         );
-        assert_eq!(outcome.terminated.as_deref(), Some("handshake complete"));
+        match outcome.terminated.as_deref() {
+            Some("handshake complete") => {}
+            None => assert_eq!(
+                outcome.exit_code,
+                Some(0),
+                "a probe that saw the peer exit by itself keeps its clean exit code"
+            ),
+            Some(other) => {
+                return Err(format!(
+                    "the fast reply ended with an unexpected termination note: {other}"
+                ));
+            }
+        }
         let _ = fs::remove_dir_all(&root);
         Ok(())
     }
