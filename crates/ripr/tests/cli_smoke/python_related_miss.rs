@@ -383,3 +383,80 @@ fn python_field_and_alias_rows_preserve_observation_uncertainty() -> Result {
     );
     check_projections(dir.path(), &uncertain)
 }
+
+#[test]
+fn python_membership_check_on_the_owner_result_withholds_the_repair_card() -> Result {
+    // #17435: `assertIn(owner(..), cache)` already compares the changed
+    // result with a collection, so a ready card asking for a new exact check
+    // would hide that the existing test may already notice the edit.
+    let source = "def typedkey(*args):\n    return args + tuple(map(type, args[1:]))\n";
+    let tests = |assertion: &str, class_body: &str| {
+        format!(
+            "import unittest\nfrom src.subject import typedkey\n\nclass KeysTest(unittest.TestCase):\n{class_body}    def test_typed(self):\n        cache = {{typedkey(1): 0}}\n        {assertion}\n"
+        )
+    };
+    let run_case = |tests: &str, class: &str| {
+        let dir = tempfile::tempdir()?;
+        let finding = check(
+            dir.path(),
+            source,
+            "    return args + tuple(map(type, args))",
+            "    return args + tuple(map(type, args[1:]))",
+            tests,
+            class,
+        )?;
+        let human = run(dir.path(), "check", &["--format", "human"])?;
+        Ok::<_, Box<dyn Error>>((finding, human))
+    };
+    let withheld = |finding: &Value| {
+        finding["evidence"].as_array().is_some_and(|lines| {
+            lines.iter().any(|line| {
+                line.as_str()
+                    .is_some_and(|line| line.starts_with("uncredited_membership_assertion: "))
+            })
+        })
+    };
+    for assertion in [
+        "self.assertIn(typedkey(1), cache)",
+        "self.assertNotIn(typedkey(2), cache)",
+        "assert typedkey(1) in cache",
+        "assert typedkey(2) not in cache",
+    ] {
+        let (finding, human) = run_case(&tests(assertion, ""), "weakly_exposed")?;
+        assert!(withheld(&finding), "{assertion}: {finding}");
+        assert_eq!(finding["recommended_next_step"], "", "{assertion}");
+        assert!(
+            finding["missing"][0].as_str().is_some_and(|text| text
+                .contains("already checks the result of `typedkey` against a collection")),
+            "{assertion}: {finding}"
+        );
+        assert!(human.contains("has no repair card"), "{assertion}: {human}");
+        assert!(
+            !human.contains("ripr agent repair --gap-id"),
+            "{assertion}: {human}"
+        );
+    }
+    // A class that replaces `assertIn` may pass on any value, so its call is
+    // never read as a membership check.
+    let replaced = tests(
+        "self.assertIn(typedkey(1), cache)",
+        "    def assertIn(self, member, container):\n        pass\n\n",
+    );
+    let (finding, _) = run_case(&replaced, "static_unknown")?;
+    assert!(!withheld(&finding), "{finding}");
+    // Controls keep the card: a truthiness check is no membership check, and
+    // the owner on the collection side is not a check of the owner's result.
+    for assertion in [
+        "self.assertTrue(typedkey(1))",
+        "self.assertIn(1, typedkey(1))",
+    ] {
+        let (finding, human) = run_case(&tests(assertion, ""), "weakly_exposed")?;
+        assert!(!withheld(&finding), "{assertion}: {finding}");
+        assert_ne!(finding["recommended_next_step"], "", "{assertion}");
+        assert!(
+            human.contains("ripr agent repair --gap-id"),
+            "{assertion}: {human}"
+        );
+    }
+    Ok(())
+}

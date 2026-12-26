@@ -522,7 +522,17 @@ fn route_not_ready_reason(
     // but `ripr agent stub` adds one, so the target facts do not keep the
     // manual routes below from applying: only the discriminator fact does.
     let routable = stub_routable_missing_evidence(entry, missing_evidence);
-    let adds_module = routable.is_some();
+    let stub_adds_home = routable.is_some();
+    // The note names a fact only the no-module blocker establishes (#15279).
+    let adds_module = stub_adds_home
+        && entry
+            .evidence
+            .new_test_target
+            .as_ref()
+            .is_some_and(|admission| {
+                admission.blocker
+                    == Some(crate::analysis::new_test_target::NewTestProposalBlocker::NoTestModule)
+            });
     let missing_evidence = routable.as_deref().unwrap_or(missing_evidence);
     // The skeleton's call to the owner is the missing test input when no test
     // calls the owner at all, so that gap does not keep the stub route back.
@@ -530,7 +540,7 @@ fn route_not_ready_reason(
     // Nothing else missing once the module blocker or the owner-call gap is
     // routed means only the test home or the call is absent, and the stub
     // supplies it (#11466, #11895).
-    let stub_supplies_rest = adds_module || without_owner_gap.is_some();
+    let stub_supplies_rest = stub_adds_home || without_owner_gap.is_some();
     let missing_evidence = without_owner_gap.as_deref().unwrap_or(missing_evidence);
     // #10622: a Rust predicate boundary whose only missing fact
     // is the boundary discriminator has a concrete manual route —
@@ -796,7 +806,15 @@ fn stub_routable_missing_evidence(
 ) -> Option<Vec<String>> {
     use crate::analysis::new_test_target::NewTestProposalBlocker;
     let admission = entry.evidence.new_test_target.as_ref()?;
-    if admission.blocker != Some(NewTestProposalBlocker::NoTestModule) {
+    // #15279: a package with no `tests/` layout is the same dead end from the
+    // other side. The proposal looked for an integration file because the
+    // owner file has no inline module, and the stub adds that module.
+    if !matches!(
+        admission.blocker,
+        Some(
+            NewTestProposalBlocker::NoTestModule | NewTestProposalBlocker::MissingIntegrationLayout
+        )
+    ) {
         return None;
     }
     let blocked = admission.missing_reason()?;

@@ -20300,6 +20300,74 @@ fn init_ci_gitlab_writes_advisory_merge_request_pipeline() -> Result<(), String>
     Ok(())
 }
 
+/// #20386: a repository's own pipeline is never one `--force` away from being
+/// lost without the refusal naming a route that keeps it.
+#[test]
+fn init_ci_gitlab_offers_to_keep_a_pipeline_it_did_not_generate() -> Result<(), String> {
+    let workspace = make_temp_workspace(None)?;
+    git_init_root(&workspace)?;
+    let root = workspace.display().to_string();
+    let pipeline = workspace.join(".gitlab-ci.yml");
+    let own = "unit:\n  script: [cargo test]\n";
+    std::fs::write(&pipeline, own).map_err(|e| format!("write pipeline: {e}"))?;
+    let read = || std::fs::read_to_string(&pipeline).map_err(|e| format!("read pipeline: {e}"));
+
+    for extra in [None, Some("--dry-run")] {
+        let args: Vec<&str> = ["init", "--root", &root, "--ci", "gitlab"]
+            .into_iter()
+            .chain(extra)
+            .collect();
+        let refused = run_ripr(&args);
+        assert_eq!(refused.status.code(), Some(2));
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(stderr.contains("- local: .gitlab/ripr.yml"), "{stderr}");
+        assert!(stderr.contains("--force --dry-run"), "{stderr}");
+        assert!(stderr.contains("replaces the whole file"), "{stderr}");
+        assert!(
+            stderr.contains("without the closing `Rerun without --dry-run` line"),
+            "{stderr}"
+        );
+    }
+    let preview = run_ripr(&[
+        "init",
+        "--root",
+        &root,
+        "--ci",
+        "gitlab",
+        "--force",
+        "--dry-run",
+    ]);
+    assert_success(&preview);
+    let stdout = String::from_utf8_lossy(&preview.stdout);
+    let job = stdout
+        .rsplit_once(".gitlab-ci.yml\n")
+        .and_then(|(_, job)| job.strip_suffix("\nRerun without --dry-run to apply.\n"))
+        .ok_or_else(|| format!("no pipeline body: {stdout}"))?;
+    // What is left to save is comments, `ripr-advisory:` and its indented
+    // lines: any other line would not be YAML.
+    let top_level: Vec<&str> = job
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with(['#', ' ']))
+        .collect();
+    assert_eq!(top_level, ["ripr-advisory:"]);
+    assert!(
+        job.contains("\n  variables:\n    GIT_DEPTH:"),
+        "an included file must not set variables for the other jobs: {job}"
+    );
+    assert_eq!(read()?, own);
+
+    // A pipeline ripr wrote keeps the plain refresh route.
+    assert_success(&run_ripr(&[
+        "init", "--root", &root, "--ci", "gitlab", "--force",
+    ]));
+    let refused = run_ripr(&["init", "--root", &root, "--ci", "gitlab"]);
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("to overwrite it"), "{stderr}");
+    assert!(!stderr.contains("include:"), "{stderr}");
+    ignore_remove_dir_all(&workspace);
+    Ok(())
+}
+
 #[test]
 fn init_ci_github_refuses_existing_workflow_without_force() -> Result<(), String> {
     let workspace = make_temp_workspace(None)?;
