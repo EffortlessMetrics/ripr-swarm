@@ -130,6 +130,12 @@ or unknown confidence. They must not invent evidence. Missing required inputs
 for a configured mode should produce `config_error` with a repair command in
 the Markdown output.
 
+The labels JSON is an array of labels, or an object with a `labels` array.
+Each label is a string, or an object with a string `name` (the shape
+`gh pr view --json labels` and the GitHub API write). A document or entry in
+any other shape adds a warning to the decision and contributes no label; it
+never acknowledges a candidate (#21198).
+
 Only `--pr-guidance` and `--gap-ledger` feed gate candidates. `--repo-exposure`
 is advisory context, never a gate candidate source, so `gate evaluate` refuses
 an invocation that supplies `--repo-exposure`, with or without `--baseline`,
