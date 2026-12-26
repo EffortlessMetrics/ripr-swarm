@@ -537,3 +537,89 @@ fn replaced_dynamic_import_binding_withholds_the_relation() -> Result<(), String
         "stub on a dynamic import binding",
     )
 }
+
+/// A tape file that calls `pricing.applyDiscount` through `require`, with
+/// `statement` in another test.
+fn tape_finding(helpers: &str, statement: &str) -> Result<Value, String> {
+    let workspace = Workspace::new("export", "", "")?;
+    write_file(
+        &workspace.0,
+        "test/pricing.test.ts",
+        &format!(
+            "const test = require('tape');\nconst pricing = require('../src/discount');\n{helpers}\ntest('other', (t) => {{\n  const k = 'x';\n  {statement}\n  t.end();\n}});\ntest('applyDiscount', (t) => {{\n  t.equal(pricing.applyDiscount(100, 100), 90);\n  t.end();\n}});\n"
+        ),
+    )?;
+    workspace.finding()
+}
+
+#[test]
+fn a_write_to_a_fresh_object_leaves_the_owner_related() -> Result<(), String> {
+    // #21857.
+    for statement in [
+        "t.equal(Object.defineProperty({}, k, { value: 1 }).x, 1);",
+        "Object.defineProperty(({}), k, { value: 1 });",
+        "Reflect.defineProperty([], k, { value: 1 });",
+        "Object.assign({}, { applyDiscount: 1 }, pricing);",
+        "const o = {}; Object.defineProperty(o, k, { value: 1 });",
+        "const o: Record<string, unknown> = {}; o[k] = pricing;",
+        "process.env[k] = 'x';",
+    ] {
+        let finding = tape_finding("", statement)?;
+        assert_eq!(
+            finding["classification"], "exposed",
+            "{statement}: {finding}"
+        );
+        assert!(!names_limitation(&finding), "{statement}: {finding}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_write_that_may_reach_the_module_is_withheld_with_its_certainty() -> Result<(), String> {
+    // #21857: a named member is a replacement, an unread one is a possible one.
+    let put = "function put(o, k) { Object.defineProperty(o, k, { value: () => 90 }); }";
+    for (helpers, statement, certain) in [
+        ("", "pricing['applyDiscount'] = () => 90;", true),
+        ("", "const o = pricing; o.applyDiscount = () => 90;", true),
+        ("", "pricing[k] = () => 90;", false),
+        (
+            "",
+            "Object.defineProperty(pricing, k, { value: () => 90 });",
+            false,
+        ),
+        (
+            "",
+            "Object.defineProperty(require('../src/discount'), k, { value: () => 90 });",
+            false,
+        ),
+        (
+            "",
+            "Object.assign(require('../src/discount'), { applyDiscount: () => 90 });",
+            false,
+        ),
+        (put, "put(pricing, k);", false),
+    ] {
+        let finding = tape_finding(helpers, statement)?;
+        assert_ne!(
+            finding["classification"], "exposed",
+            "{statement}: {finding}"
+        );
+        assert!(names_limitation(&finding), "{statement}: {finding}");
+        let text = finding.to_string();
+        assert_eq!(
+            text.contains("ripr cannot rule out that the file of test"),
+            !certain,
+            "{statement}: {finding}"
+        );
+        // The file runs tape, so the advice names no other runner.
+        assert!(
+            !text.contains("direct Jest/Vitest"),
+            "{statement}: {finding}"
+        );
+        assert!(
+            text.contains("add a direct owner call"),
+            "{statement}: {finding}"
+        );
+    }
+    Ok(())
+}

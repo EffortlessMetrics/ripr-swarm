@@ -2349,7 +2349,22 @@ write to the CommonJS module table (`require.cache[key] = ...`) or to the
 loader (`Module.prototype.require = ...`) anywhere in the file can hand a
 later `require` a substitute module, so it replaces every member of every
 object; `delete require.cache[key]` only forces a fresh load and still
-relates. Not read: a
+relates. An index
+write directly on a local (`x["owner"] = ...`, `x[key] = ...`), and
+`Object.assign(require("./m"), { owner: fake })`, are read as well (#21857).
+A write on another name for the module counts for the import it came from:
+`const o = x`, a later `o = x`, or a parameter `o` of a function declaration
+that the file calls with `x` in that position. Names are matched across the
+whole file, without scopes. A target written as a fresh literal, also in
+parentheses (`Object.defineProperty({}, key, d)`,
+`Reflect.defineProperty([], key, d)`), and a local bound to one, replaces
+nothing. When the member name or the target is not readable, the finding says
+that ripr cannot rule out a replacement; only a write that names the owner on
+an imported local is reported as one. Fixtures:
+`javascript_indexed_write_replaces_owner` and
+`javascript_fresh_object_write_control`. Not read: a
+module read back out of another object (`const o = { x }; o.x.owner = fake`), a
+local bound with a type annotation (`const o: any = x`), a
 replacement made by a helper in another file, and a restore before a sibling
 test's call (that sibling loses its relation). The fact is text-level and can
 only withhold.

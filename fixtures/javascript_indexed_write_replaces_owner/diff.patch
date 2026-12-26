@@ -1,0 +1,10 @@
+diff --git a/src/label.js b/src/label.js
+--- a/src/label.js
++++ b/src/label.js
+@@ -1,5 +1,5 @@
+ function label(n) {
+-  if (n > 10) {
++  if (n >= 10) {
+     return 'big';
+   }
+   return 'small';

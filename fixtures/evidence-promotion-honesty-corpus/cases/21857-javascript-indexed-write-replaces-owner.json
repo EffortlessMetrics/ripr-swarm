@@ -1,0 +1,23 @@
+{
+  "id": "javascript_indexed_write_replaces_owner",
+  "language": "javascript",
+  "tier": "pure",
+  "source_fixture": "fixtures/javascript_indexed_write_replaces_owner",
+  "vector": "javascript_indexed_write_replaces_owner",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    },
+    {
+      "type": "must_not_report_clean"
+    }
+  ]
+}

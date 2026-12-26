@@ -150,3 +150,68 @@ fn object_assign_and_module_table_writes_are_replacements() {
     );
     assert_eq!(names("if (Module.prototype.require === real) {}"), nothing);
 }
+
+#[test]
+fn a_fresh_object_target_replaces_nothing() {
+    // #21857.
+    let names = |source: &str| replaced_function_member_names(source);
+    let nothing: [&str; 0] = [];
+    for call in [
+        "Object.defineProperty({}, k, { value: 1 });",
+        "Object.defineProperty({ a: 1 }, k, { value: 1 });",
+        "Object.defineProperty(({}), k, { value: 1 });",
+        "Reflect.defineProperty([], k, { value: 1 });",
+        "Object.assign({}, { run: 1 }, ns);",
+        "Object.assign(({}), ns);",
+    ] {
+        assert_eq!(names(call), nothing, "{call}");
+    }
+    // A target that may hold the module keeps its entry.
+    for call in [
+        "Object.defineProperty({ ns }.ns, k, d);",
+        "Object.defineProperty(({}, ns), k, d);",
+        "Object.defineProperty({} && ns, k, d);",
+        "Object.defineProperty(require('../src/m'), k, d);",
+    ] {
+        assert_eq!(names(call), ["*"], "{call}");
+    }
+    assert_eq!(
+        names("Object.assign(require('../src/m'), { run: fake });"),
+        ["run"]
+    );
+}
+
+#[test]
+fn writes_through_an_index_or_another_name_reach_the_import() {
+    // #21857.
+    let names = |source: &str| replaced_function_member_names(source);
+    let nothing: [&str; 0] = [];
+    assert_eq!(names("ns[k] = fake;"), ["ns.*"]);
+    assert_eq!(names("ns[keys[0]] = fake;"), ["ns.*"]);
+    assert_eq!(names("ns['run'] = fake;"), ["ns.run"]);
+    for source in [
+        "process.env[k] = 'x';",
+        "const v = ns[k];",
+        "const rows: Row[] = [];",
+        "const size: Props['size'] = 1;",
+        "if (ns[k] === fake) {}",
+    ] {
+        assert_eq!(names(source), nothing, "{source}");
+    }
+    assert_eq!(names("const o = ns;\no.run = fake;"), ["ns.run", "o.run"]);
+    assert_eq!(
+        names("let o = {};\no = ns;\nObject.defineProperty(o, k, d);"),
+        ["ns.*", "o.*"]
+    );
+    assert_eq!(
+        names("function put(o, k) { Object.defineProperty(o, k, d); }\nput(ns, 'run');"),
+        ["ns.*", "o.*"]
+    );
+    // A fresh local, a fresh argument and a call result name no import.
+    assert_eq!(names("const o = {};\no.run = fake;"), ["o.run"]);
+    assert_eq!(
+        names("function put(o) { o.run = fake; }\nput({});"),
+        ["o.run"]
+    );
+    assert_eq!(names("const o = ns\n  .make();\no.run = 1;"), ["o.run"]);
+}
