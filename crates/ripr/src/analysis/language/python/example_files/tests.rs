@@ -113,6 +113,38 @@ fn anything_that_may_be_tested_or_shipped_keeps_its_findings() -> Result<(), Str
             vec![APP, PROJECT, TEST, ("pytest.ini", "testpaths = examples\n")],
             "examples/app.py",
         ),
+        (
+            vec![
+                APP,
+                PROJECT,
+                TEST,
+                (
+                    "pytest.toml",
+                    "[pytest]\npythonpath = [\".\", \"examples\"]\n",
+                ),
+            ],
+            "examples/app.py",
+        ),
+        (
+            vec![
+                APP,
+                PROJECT,
+                TEST,
+                (".pytest.toml", "[pytest]\ntestpaths = [\"examples\"]\n"),
+            ],
+            "examples/app.py",
+        ),
+        (
+            vec![
+                APP,
+                TEST,
+                (
+                    "pyproject.toml",
+                    "[tool]\npytest.ini_options.pythonpath = [\"examples\"]\n",
+                ),
+            ],
+            "examples/app.py",
+        ),
         // The settings of a folder above.
         (
             vec![

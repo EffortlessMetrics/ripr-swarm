@@ -23,7 +23,9 @@ const PACKAGING_FILES: [&str; 3] = ["pyproject.toml", "setup.py", "setup.cfg"];
 /// Files that may hold pytest settings, and whether pytest or tox owns the
 /// whole file. In the others only the pytest section counts: linters and
 /// package lists name the folder too.
-const PYTEST_FILES: [(&str, bool); 5] = [
+const PYTEST_FILES: [(&str, bool); 7] = [
+    ("pytest.toml", true),
+    (".pytest.toml", true),
     ("pytest.ini", true),
     (".pytest.ini", true),
     ("tox.ini", true),
@@ -83,7 +85,8 @@ fn settings_name_the_folder(text: &str, whole: bool) -> bool {
         if !whole && line.starts_with('[') {
             counts = line.contains("pytest");
         }
-        counts && uses(line).next().is_some()
+        // `pytest.ini_options.testpaths = [..]` below `[tool]`.
+        (counts || line.contains("pytest.ini_options")) && uses(line).next().is_some()
     })
 }
 
