@@ -566,7 +566,7 @@ fn nesting_budget_refusal_reason(estimated: usize) -> String {
 
 /// `Some(estimated_depth)` when the cheap nesting scan estimates the source
 /// over [`PARSE_NESTING_BUDGET`], else `None`.
-fn nesting_over_budget(source: &str, jsx: bool) -> Option<usize> {
+pub(super) fn nesting_over_budget(source: &str, jsx: bool) -> Option<usize> {
     let estimated = max_expression_nesting_estimate_with(source, jsx);
     (estimated > PARSE_NESTING_BUDGET).then_some(estimated)
 }

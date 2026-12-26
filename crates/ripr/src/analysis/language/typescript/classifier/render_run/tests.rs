@@ -1,0 +1,310 @@
+//! The render run answers like Vitest. Each component, edit and test below was
+//! run under Vitest with jsdom and Testing Library.
+
+use super::*;
+
+const HEAD: &str = "import { render, screen } from '@testing-library/react';\nimport { expect, it } from 'vitest';\nimport { C } from './C';\n";
+
+/// Whether the test passes with `component`, or what stopped the run.
+fn run(component: &str, body: &str) -> Result<bool, &'static str> {
+    run_file(
+        component,
+        &format!("{HEAD}it('works', async () => {{\n{body}\n}});\n"),
+        4,
+    )
+}
+
+fn run_file(component: &str, test: &str, line: usize) -> Result<bool, &'static str> {
+    let given = |file: &str, source: &str| RunSource {
+        file: PathBuf::from(file),
+        source: source.to_string(),
+    };
+    let (component, test) = (given("src/C.tsx", component), given("src/C.test.tsx", test));
+    // The product runs on the parse worker, whose stack is larger still.
+    std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(move || run_test(&component, &test, line, &Allocator::default()))
+        .map_err(|_error| "no thread")?
+        .join()
+        .unwrap_or(Err("panicked"))
+}
+
+/// `component` holds one `<<old|new>>` edit.
+fn before_and_after(component: &str, body: &str) -> [Result<bool, &'static str>; 2] {
+    let version = |new: bool| -> Option<String> {
+        let (head, rest) = component.split_once("<<")?;
+        let (edit, tail) = rest.split_once(">>")?;
+        let (old, after) = edit.split_once('~')?;
+        Some(format!("{head}{}{tail}", if new { after } else { old }))
+    };
+    [false, true].map(|new| match version(new) {
+        Some(source) => run(&source, body),
+        None => Err("no edit"),
+    })
+}
+
+/// Component with an edit, a test that catches it, and one that does not.
+const CASES: &[(&str, &str, &str)] = &[
+    (
+        r#"export function C({ name }: { name: string }) {
+  return <h1><<Hello~Goodbye>>, {name}</h1>;
+}"#,
+        r#"render(<C name="Ada" />);
+expect(screen.getByText('Hello, Ada')).toBeInTheDocument();"#,
+        r#"const { container } = render(<C name="Ada" />);
+expect(container.querySelector('h1')).not.toBeNull();"#,
+    ),
+    (
+        r#"export function C({ cents }: { cents: number }) {
+  return <span data-testid="price">{(cents / <<100~1000>>).toFixed(2)}</span>;
+}"#,
+        r#"render(<C cents={250} />);
+expect(screen.getByTestId('price').textContent).toBe('2.50');"#,
+        r#"render(<C cents={0} />);
+expect(screen.getByTestId('price').textContent).toBe('0.00');"#,
+    ),
+    (
+        r#"function Badge({ tone, children }: { tone: string; children: React.ReactNode }) {
+  return <em data-testid="badge" data-tone={tone}>{children}</em>;
+}
+export function C({ late }: { late: boolean }) {
+  return <Badge tone={late ? <<'red'~'amber'>> : 'green'}>Order</Badge>;
+}"#,
+        r#"render(<C late />);
+expect(screen.getByTestId('badge')).toHaveAttribute('data-tone', 'red');"#,
+        r#"render(<C late />);
+expect(screen.getByTestId('badge')).toBeInTheDocument();"#,
+    ),
+    (
+        r#"export function C({ items }: { items: string[] }) {
+  if (items.length === 0) {
+    return <p><<No results~Nothing here>></p>;
+  }
+  return <p>{items.length} results</p>;
+}"#,
+        r#"render(<C items={[]} />);
+expect(screen.getByText('No results')).toBeInTheDocument();"#,
+        r#"render(<C items={['a']} />);
+expect(screen.getByText('1 results')).toBeInTheDocument();"#,
+    ),
+    (
+        r#"export function C({ error, touched }: { error?: string; touched: boolean }) {
+  if (!error <<||~&&>> !touched) return null;
+  return <p role="alert">{error}</p>;
+}"#,
+        r#"render(<C error="Required" touched={false} />);
+expect(screen.queryByText('Required')).toBeNull();"#,
+        r#"render(<C error="Required" touched />);
+expect(screen.getByText('Required')).toHaveTextContent('Required');"#,
+    ),
+    (
+        r#"export function C({ tasks }: { tasks: { id: number; title: string; done: boolean }[] }) {
+  return (
+    <ul>
+      {tasks.filter((task) => <<!task.done~task.done>>).map((task) => (
+        <li key={task.id}>{task.title}</li>
+      ))}
+    </ul>
+  );
+}"#,
+        r#"render(<C tasks={[{ id: 1, title: 'Wash', done: false }, { id: 2, title: 'Cook', done: true }]} />);
+expect(screen.getByText('Wash')).toBeInTheDocument();
+expect(screen.queryByText('Cook')).not.toBeInTheDocument();"#,
+        r#"const { container } = render(<C tasks={[{ id: 1, title: 'Wash', done: false }, { id: 2, title: 'Cook', done: true }]} />);
+expect(container.querySelectorAll('li')).toHaveLength(1);"#,
+    ),
+    (
+        r#"function initials(name: string) {
+  return name.split(' ').map((part) => part[0]).join(<<''~'.'>>);
+}
+export function C({ name }: { name: string }) {
+  return <abbr data-testid="who">{initials(name)}</abbr>;
+}"#,
+        r#"render(<C name="Ada Byron" />);
+expect(screen.getByTestId('who').textContent).toBe('AB');"#,
+        r#"render(<C name="Ada" />);
+expect(screen.getByTestId('who').textContent).toBe('A');"#,
+    ),
+    (
+        r#"export function C({ n }: { n: number }) {
+  return <table><tbody><tr><td data-testid="cell" colSpan={n > 1 ? <<undefined~2>> : 1}>x</td></tr></tbody></table>;
+}"#,
+        r#"render(<C n={3} />);
+expect(screen.getByTestId('cell').getAttribute('colspan')).toBe(null);"#,
+        r#"render(<C n={1} />);
+expect(screen.getByTestId('cell').getAttribute('colspan')).toBe('1');"#,
+    ),
+    (
+        r#"export function C({ note }: { note: string }) {
+  return <form data-testid="form"><textarea defaultValue={<<note~note + 'q'>>} /> end</form>;
+}"#,
+        r#"render(<C note="" />);
+expect(screen.getByTestId('form').textContent).toBe(' end');"#,
+        r#"const { container } = render(<C note="a" />);
+expect(container.querySelectorAll('textarea')).toHaveLength(1);"#,
+    ),
+    (
+        r#"export function C({ n }: { n: number }) {
+  return <>{n > 1 ? <<'many'~'lots'>> : 'one'}</>;
+}"#,
+        r#"render(<C n={2} />);
+expect(screen.queryByText('many')).toBeInTheDocument();"#,
+        r#"render(<C n={1} />);
+expect(screen.getByText('one').textContent).toBe('one');"#,
+    ),
+];
+
+#[test]
+fn a_test_is_answered_on_both_versions_of_the_edit() {
+    for (component, catches, misses) in CASES {
+        assert_eq!(
+            before_and_after(component, catches),
+            [Ok(true), Ok(false)],
+            "{component}\n{catches}"
+        );
+        assert_eq!(
+            before_and_after(component, misses),
+            [Ok(true), Ok(true)],
+            "{component}\n{misses}"
+        );
+    }
+}
+
+#[test]
+fn anything_outside_the_subset_stops_the_run() {
+    let shows = "render(<C n={1} />);\nexpect(screen.getByText('1').textContent).toBe('1');";
+    let plain = "export function C({ n }) { return <b>{n}</b>; }";
+    assert_eq!(run(plain, shows), Ok(true));
+    for (component, why) in [
+        (
+            "import { Icon } from './Icon';\nexport function C({ n }) { return <b><Icon />{n}</b>; }",
+            "import of another file",
+        ),
+        (
+            "import { useState } from 'react';\nexport function C({ n }) { const [v] = useState(n); return <b>{v}</b>; }",
+            "package import",
+        ),
+        (
+            "register();\nexport function C({ n }) { return <b>{n}</b>; }",
+            "module with top-level effects",
+        ),
+        (
+            "export class C { render() { return null; } }",
+            "missing export",
+        ),
+        (
+            "let base = 0;\nexport function C({ n }) { return <b>{n + base}</b>; }",
+            "module variable",
+        ),
+        (
+            "export function C({ n }) { return <b>{Date.now() ? n : 0}</b>; }",
+            "unresolved name",
+        ),
+        (
+            "export function C({ n }) { return <C n={n} />; }",
+            "call depth",
+        ),
+        (
+            "export function C({ n }) { return <b ref={n}>{n}</b>; }",
+            "ref or raw HTML",
+        ),
+        (
+            "export function C({ n }) { return [<i key='a'>x</i>, <b key='a'>{n}</b>]; }",
+            "two children with one key",
+        ),
+        (
+            "export function C({ n }) { return <p><textarea value='a' defaultValue='b' /><b>{n}</b></p>; }",
+            "textarea value",
+        ),
+        (
+            "export function C({ n }) { return <b>&nbsp;{n}</b>; }",
+            "character reference",
+        ),
+    ] {
+        assert_eq!(run(component, shows), Err(why), "{component}");
+    }
+    for (body, why) in [
+        ("render(<C n={1} />, { wrapper: C });", "library call"),
+        (
+            "render(<C n={1} />);\nexpect(screen.getByText('1')).toMatchSnapshot();",
+            "matcher",
+        ),
+        (
+            "render(<C n={1} />);\nscreen.getByText('1').textContent = '2';",
+            "expression",
+        ),
+        ("render(<C n={1} />);", "no assertion ran"),
+        (
+            "render(<C n={1} />);\nexpect(screen.getByText('1').getAttribute('className')).toBeNull();",
+            "attribute name",
+        ),
+        (
+            "render(<C n={1} />);\nexpect(screen.getByRole('button')).toBeNull();",
+            "query",
+        ),
+        (
+            "render(<C n={1} />);\nexpect(1.005.toFixed(2)).toBe('1.00');\nexpect((2.5).toFixed(0)).toBe('3');",
+            "toFixed tie",
+        ),
+    ] {
+        assert_eq!(run(plain, body), Err(why), "{body}");
+    }
+}
+
+#[test]
+fn a_test_file_that_changes_its_environment_is_not_read() {
+    let component = "export function C({ n }) { return <b>{n}</b>; }";
+    let test = |setup: &str| {
+        format!(
+            "{HEAD}{setup}\nit('works', () => {{\nrender(<C n={{1}} />);\nexpect(screen.getByText('1').textContent).toBe('1');\n}});\n"
+        )
+    };
+    assert_eq!(run_file(component, &test("const unused = 1;"), 5), Ok(true));
+    for setup in [
+        "vi.mock('./C', () => ({ C: () => null }));",
+        "vi.spyOn(Math, 'round');",
+        "beforeEach(() => { document.body.innerHTML = ''; });",
+        "install();",
+    ] {
+        assert!(run_file(component, &test(setup), 5).is_err(), "{setup}");
+    }
+}
+
+#[test]
+fn hooks_and_suite_constants_around_the_test_are_read() {
+    let component = "export function C({ n }) { return <b>{n}</b>; }";
+    let test = format!(
+        "{HEAD}describe('C', () => {{\n  const n = 2;\n  beforeEach(() => {{ render(<C n={{n}} />); }});\n  it('one', () => {{ expect(screen.getByText('9')).toBeTruthy(); }});\n  it('two', () => {{ expect(screen.getByText('2').textContent).toBe('2'); }});\n}});\n"
+    );
+    assert_eq!(run_file(component, &test, 7), Ok(false));
+    assert_eq!(run_file(component, &test, 8), Ok(true));
+}
+
+#[test]
+fn work_is_bounded() {
+    let many = "const xs = [1,2,3,4,5,6,7,8,9,10];\nexport function C({ n }) { return <b>{xs.map((a) => xs.map((b) => xs.map((c) => xs.map((d) => a + b + c + d))))}{n}</b>; }";
+    assert_eq!(
+        run(
+            many,
+            "render(<C n={1} />);\nexpect(screen.getByText('1')).toBeTruthy();"
+        ),
+        Err("work limit")
+    );
+}
+
+#[test]
+fn an_attribute_under_another_name_is_not_read_as_absent() {
+    let component = "export function C() { return <b data-testid='b' acceptCharset='utf-8' strokeWidth={2} href=''>x</b>; }";
+    for (name, why) in [
+        ("accept-charset", "attribute under another name"),
+        ("stroke-width", "attribute under another name"),
+        ("href", "attribute React leaves out"),
+    ] {
+        let body = format!(
+            "render(<C />);\nexpect(screen.getByTestId('b').getAttribute('{name}')).toBeNull();"
+        );
+        assert_eq!(run(component, &body), Err(why), "{name}");
+    }
+    let body = "render(<C />);\nexpect(screen.getByTestId('b').getAttribute('id')).toBeNull();\nexpect((-0).toFixed(2)).toBe('0.00');";
+    assert_eq!(run(component, body), Ok(true));
+}
