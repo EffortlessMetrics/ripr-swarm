@@ -173,6 +173,12 @@ Type arguments of an `Err(..)` or `Some(..)` construction are kept
 error. Type arguments of other names are kept too (`"x".parse::<Error>()`
 picks the compared value's type), as are braced const arguments.
 
+Nothing is removed unless the spelling is certain. A `<..>` without `::` counts
+only when it touches a type name that no non-std path qualifies and reads as a
+list of types, so `Kind::Vec < k && .. && k > Kind::Box` stays whole. A
+projection is split by the parser, so the comma in `<W as C<A, B>>::f()` does
+not move an element.
+
 ### Part C — `ok_or(Variant)?` returns the variant from the owner (#6695)
 
 A changed statement `let d = helper(c).ok_or(Type::Variant)?;` (or
