@@ -6,7 +6,9 @@
 //! 1. `json-compact` parses to the same value as `json`;
 //! 2. `sarif-compact` parses to the same value as `sarif`;
 //! 3. `json-terse` decodes, by the rules `docs/OUTPUT_SCHEMA.md` publishes
-//!    under "json-terse", to exactly the `json` document;
+//!    under "json-terse", to exactly the `json` document without the one
+//!    field it is published to leave out of a finding,
+//!    `evidence_stages[].tests`;
 //! 4. `json-terse` keeps the identity and verdict fields of every finding
 //!    verbatim, before any decoding: `id`, `classification`, `severity`,
 //!    `confidence`, `probe`, and each `ripr` stage `state` and `confidence`.
@@ -447,6 +449,24 @@ fn restore_aliases(finding: &mut Map<String, Value>, dropped: &[String]) -> Resu
     Ok(())
 }
 
+/// The `json` document without `evidence_stages[].tests`, which `json-terse`
+/// is published to leave out (#13453).
+fn without_stage_tests(json: &Value) -> Value {
+    let mut document = json.clone();
+    let findings = document.get_mut("findings").and_then(Value::as_array_mut);
+    for finding in findings.into_iter().flatten() {
+        let rows = finding
+            .get_mut("evidence_stages")
+            .and_then(Value::as_array_mut);
+        for row in rows.into_iter().flatten() {
+            if let Some(row) = row.as_object_mut() {
+                row.remove("tests");
+            }
+        }
+    }
+    document
+}
+
 /// Relation 4: the identity and verdict fields of every finding, read
 /// straight from a document without decoding.
 fn verdicts(document: &Value) -> Result<Vec<Value>, String> {
@@ -494,7 +514,7 @@ fn profiles_agree(output: &CheckOutput) -> Result<(), String> {
     let terse = parsed(output, &OutputFormat::JsonTerse)?;
     same(
         "decoded json-terse against json",
-        &json,
+        &without_stage_tests(&json),
         &decode_terse(&terse)?,
     )?;
     if verdicts(&json)? != verdicts(&terse)? {
@@ -563,6 +583,10 @@ fn the_rich_subject_reaches_every_terse_coding_path() -> Result<(), String> {
     if dropped.is_empty() {
         return Err("dropped_aliases is empty".to_string());
     }
+    let json = parsed(&output, &OutputFormat::Json)?;
+    if json == without_stage_tests(&json) {
+        return Err("no stage row names its tests".to_string());
+    }
     profiles_agree(&output)
 }
 
@@ -581,7 +605,7 @@ fn a_missing_legend_entry_is_reported() -> Result<(), String> {
     legend.remove(&first);
     match same(
         "decoded json-terse against json",
-        &json,
+        &without_stage_tests(&json),
         &decode_terse(&terse)?,
     ) {
         Err(_) => Ok(()),
@@ -604,7 +628,7 @@ fn an_undeclared_omission_is_reported() -> Result<(), String> {
         .ok_or("first finding has no language")?;
     match same(
         "decoded json-terse against json",
-        &json,
+        &without_stage_tests(&json),
         &decode_terse(&terse)?,
     ) {
         Err(_) => Ok(()),

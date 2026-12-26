@@ -47,6 +47,7 @@ use boolean_boundary_pin::BooleanBoundaryPin;
 pub(in crate::analysis) use both_diff_versions::test_fails_on_both_diff_versions;
 use local_operand_alias::boundary_local_operand_parameter_index;
 pub(crate) use value_contradiction::CONTRADICTION_DISCLOSURE;
+pub(in crate::analysis) use value_contradiction::exact_separating_assertion;
 use value_contradiction::{
     ExactValueVerdict, boolean_assertion_verdict_for_test, contradiction_summary,
     exact_value_assertion_verdict_for_test,
@@ -59,8 +60,8 @@ pub(in crate::analysis) use value_contradiction::{
     change_is_invisible_with_module_constants, every_call_zeroes_a_factor_of_the_product,
     every_owner_call_separates, fold_owner_body_at, owner_change_visibility,
     owner_change_visibility_at_receiver, range_change_visibility, reached_tail_pin_operands,
-    return_seam_tail_reached_by_call, returned_tuple_tail_reached_by_call, skipped_branch_change,
-    tuple_branch_reached,
+    return_seam_tail_reached_by_call, returned_tuple_tail_reached_by_call, sign_test_notices,
+    skipped_branch_change, tuple_branch_reached,
 };
 
 pub(in crate::analysis) use value_contradiction::FoldHelpers;

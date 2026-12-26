@@ -175,6 +175,66 @@ impl Confidence {
     }
 }
 
+/// Row-distinct identity of one related-test assertion row (#13453).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RelatedTestRowIdentity {
+    /// Test function name as in the related-test row.
+    pub name: String,
+    /// Assertion source file path.
+    pub file: std::path::PathBuf,
+    /// Assertion start line in that file.
+    pub line: usize,
+    /// Assertion text when the producer credited a specific oracle.
+    pub oracle: Option<String>,
+}
+
+impl RelatedTestRowIdentity {
+    /// Build the identity the classifier uses for one rendered related-test row.
+    pub fn from_related_test(row: &super::RelatedTest) -> Self {
+        Self {
+            name: row.name.clone(),
+            file: row.file.clone(),
+            line: row.line,
+            oracle: row.oracle.clone(),
+        }
+    }
+
+    /// Whether this identity names the same assertion row as `row`.
+    pub fn matches_related_test(&self, row: &super::RelatedTest) -> bool {
+        self.name == row.name
+            && self.file == row.file
+            && self.line == row.line
+            && self.oracle == row.oracle
+    }
+}
+
+/// Whether a related-test row backs stage provenance or is only contextual (#13453).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StageTestAttributionRole {
+    /// The row backs the stage's credited reading.
+    Establishing,
+    /// The row explains a refusal or downgrade without establishing the stage.
+    Contextual,
+}
+
+impl StageTestAttributionRole {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Establishing => "establishing",
+            Self::Contextual => "contextual",
+        }
+    }
+}
+
+/// One producer-established related-test row attributed to a stage (#13453).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StageAttributedTestRef {
+    /// Row-distinct identity of the attributed related-test assertion.
+    pub identity: RelatedTestRowIdentity,
+    /// Whether this row establishes the stage or is only contextual.
+    pub role: StageTestAttributionRole,
+}
+
 /// Static evidence for one RIPR stage.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct StageEvidence {
@@ -187,6 +247,22 @@ pub struct StageEvidence {
     pub confidence: Confidence,
     /// A short human-readable explanation of the reading.
     pub summary: String,
+    /// Producer-established related-test rows backing this stage (#13453).
+    /// Projected to `evidence_stages[].tests`; not serialized on `ripr`.
+    #[serde(skip, default = "Vec::new")]
+    pub attributed_tests: Vec<StageAttributedTestRef>,
+}
+
+impl Default for StageEvidence {
+    fn default() -> Self {
+        Self {
+            static_limit_kind: None,
+            state: StageState::Unknown,
+            confidence: Confidence::Unknown,
+            summary: String::new(),
+            attributed_tests: Vec::new(),
+        }
+    }
 }
 
 impl StageEvidence {
@@ -197,7 +273,21 @@ impl StageEvidence {
             confidence,
             summary: summary.into(),
             static_limit_kind: None,
+            attributed_tests: Vec::new(),
         }
+    }
+
+    /// Clear producer-backed test attribution when a later stage override
+    /// withdraws the credited reading (#13453).
+    pub fn clear_attributed_tests(&mut self) {
+        self.attributed_tests.clear();
+    }
+}
+
+impl StageTestAttributionRole {
+    /// Wire token for `evidence_stages[].tests[].role`.
+    pub fn wire_token(self) -> &'static str {
+        self.as_str()
     }
 }
 

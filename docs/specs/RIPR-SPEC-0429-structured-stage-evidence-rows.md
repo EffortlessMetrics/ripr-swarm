@@ -75,14 +75,19 @@ array: exactly five rows, in the fixed Evidence-block order
   `boundary_input_not_matched`, `boundary_input_not_established`) claim no row. Rust findings carry no
   `confidence_basis`, so no row carries `basis`.
 
-No row carries test or assertion references. No producer records which
-assertion established a stage; the general `related_tests` role is the legacy
-decision set, not stage provenance, and a row of that set can carry a
-`no_call_path` or `no_assertion` miss while the stage reads `yes`. Projecting
-those rows onto a stage would be a wrong actionable signal. Producer-backed,
-row-distinct attribution is owned by #13453; until a producer records it,
-the rows claim nothing and consumers read the existing `related_tests` and
-`assertion_texts` for the test-side facts.
+Optional `tests` entries appear only when #13453 producer-backed attribution
+exists for that stage. Omitted means unavailable, not a proven empty set; the
+general `related_tests` decision set is not stage provenance on its own.
+
+On `discriminate`, a row is recorded only when the assertion was evaluated on
+both versions, holds on the change and fails on the old code. In every other
+case `tests` is omitted. An integer sign test that fails on the change is not
+named, though its two answers differ. The old code is the function with its
+replaced line put back, so nothing is named when the diff changes more than one
+line of the function.
+Under `a * 2` to `a + 2`, `d(2) == 4` and `d(3) == 5` are both strong exact
+assertions, and only the second one notices the change. `d(2) == 4` is not
+named when it is the only assertion either.
 
 `schema_version` stays `0.2`: the change is additive per the check contract's
 bump rule ("nested `finding` … may grow additively within the pinned
@@ -91,7 +96,9 @@ the new field (states and tokens are short shared vocabulary; `basis` entries
 ride the document unchanged). Since #14005 it omits the whole array when the
 rows are exactly the five basis-free rows the finding's `ripr` stages yield,
 and names `evidence_stages` in `dropped_aliases`; the rows are restored from
-`ripr`, not by expanding the legend. Any other array rides inline.
+`ripr`, not by expanding the legend. Any other array rides inline. It leaves
+`tests` (#13453) out of every row before that comparison; `json` and
+`json-compact` carry it.
 
 ### `stages=` compact row on the agent surfaces
 
@@ -109,7 +116,8 @@ lines.
   (rows, JSON emitter, agent line) with unit tests pinning: the five-row
   order and vocabulary; that stage-named basis entries land on their own
   stage row and finding-level caps land on none; that no row references a
-  related test whatever its role or miss (the #13453 negative control); and
+  related test when no producer attribution exists (the #13453 negative
+  control); producer-backed `tests` projection and integration witnesses; and
   the compact agent line.
 - `crates/ripr-contract/src/domain/confidence_basis.rs` pins the
   `capped_stage` mapping exhaustively over the closed cap set.
@@ -128,10 +136,8 @@ lines.
 - No change to `ripr`, `evidence_path`, `related_tests`,
   `confidence_basis` or `assertion_texts` values themselves — the rows
   project them.
-- No test or assertion references on any stage row: no producer records
-  per-stage attribution, and a renderer must not re-derive classifier
-  decisions (`establishes_reach` depends on owner-kind facts the finding does
-  not carry; the decision-set role is not provenance). Owned by #13453.
+- Per-stage `tests` references only from producer-backed attribution (#13453),
+  never from re-deriving classifier decisions in the renderer.
 - No schema_version bump, no removal or rename of existing fields.
 - No new stage states, cap codes, or exposure semantics.
 - Context-packet, evidence-record, repo-exposure and SARIF surfaces keep

@@ -123,6 +123,7 @@ fn typescript_script_preview_related_test_controls() {
             state,
             confidence: Confidence::Low,
             summary: String::new(),
+            ..Default::default()
         }
     }
 
@@ -257,6 +258,7 @@ fn typescript_strong_oracle_preview_keeps_at_threshold_related_test() {
             state,
             confidence: Confidence::Low,
             summary: String::new(),
+            ..Default::default()
         }
     }
 

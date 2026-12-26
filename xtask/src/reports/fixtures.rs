@@ -25,6 +25,7 @@ use std::sync::OnceLock;
 mod observation_tail_return;
 mod preparation;
 mod shared_lines;
+mod stage_tests;
 mod transitional;
 mod wording_migrations;
 
@@ -2090,6 +2091,11 @@ fn compare_golden_with(
         };
     let normalized_expected = normalize_golden_text(&expected_text);
     let normalized_actual = normalize_golden_text(&actual_text);
+    let normalized_actual = if shared_lines_by_class && surface == "check.json" {
+        stage_tests::drop_unpinned_stage_tests(&normalized_expected, &normalized_actual)
+    } else {
+        normalized_actual
+    };
     let aliased = surface != "check.json"
         && transitional_refusal_aliases_apply(
             fixture,

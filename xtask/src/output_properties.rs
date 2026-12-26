@@ -784,6 +784,13 @@ fn terse_multibyte_legend_round_trips_and_validates_check_schema() -> Result<(),
             gap_dropped |= restated;
         }
         if let Some(rows) = full_finding.get("evidence_stages") {
+            // #13453: terse carries no `tests` on a stage row.
+            let mut rows = rows.clone();
+            for row in rows.as_array_mut().into_iter().flatten() {
+                if let Some(row) = row.as_object_mut() {
+                    row.remove("tests");
+                }
+            }
             let rebuilt: Vec<Value> = stage_order
                 .iter()
                 .map(|stage| {
@@ -796,6 +803,9 @@ fn terse_multibyte_legend_round_trips_and_validates_check_schema() -> Result<(),
                 .collect();
             let restated = rows.as_array() == Some(&rebuilt);
             assert_eq!(terse_finding.get("evidence_stages").is_none(), restated);
+            if !restated {
+                assert_eq!(terse_finding["evidence_stages"], rows);
+            }
             stages_dropped |= restated;
         }
     }
