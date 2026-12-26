@@ -112,3 +112,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_predicate_added_disjunct_sibling_field (11)
+
+Reason:
+RIPR-SPEC-0197: the run of every related test on both versions (#21646) shows that no assertion tells the added disjunct apart
+
+Command:
+`cargo xtask goldens bless rust_predicate_added_disjunct_sibling_field --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
