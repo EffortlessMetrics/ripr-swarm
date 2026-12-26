@@ -1,0 +1,4 @@
+[package]
+name = "module_const_clamp_variable_argument_unpinned"
+version = "0.1.0"
+edition = "2024"

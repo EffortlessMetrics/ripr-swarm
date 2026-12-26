@@ -1485,6 +1485,40 @@ mod tests {
     }
 
     #[test]
+    fn cache_gc_collects_retired_compact_classified_layer_files() -> Result<(), String> {
+        let root = temp_root("gc-retired-compact")?;
+        write_bytes(
+            &root.join("target/ripr/cache/repo-compact-classified-seams/legacy.json"),
+            11,
+        )?;
+
+        let plan = build_gc_plan(
+            &root,
+            &GcOptions {
+                dry_run: true,
+                max_size_bytes: Some(0),
+                ttl_days: None,
+            },
+            SystemTime::now() + Duration::from_secs(1),
+        )?;
+
+        assert_eq!(plan.selected_files, 1);
+        assert_eq!(
+            plan.deletions[0].relative_path,
+            rel(&[
+                "target",
+                "ripr",
+                "cache",
+                "repo-compact-classified-seams",
+                "legacy.json"
+            ])
+        );
+
+        cleanup(root)?;
+        Ok(())
+    }
+
+    #[test]
     fn cache_gc_skips_files_modified_during_current_run() -> Result<(), String> {
         let root = temp_root("gc-current-run")?;
         write_bytes(

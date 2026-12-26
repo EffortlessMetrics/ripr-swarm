@@ -1,0 +1,11 @@
+diff --git a/src/subject.py b/src/subject.py
+--- a/src/subject.py
++++ b/src/subject.py
+@@ -1,6 +1,6 @@
+ def check(x):
+     if x < 0:
+-        raise BaseException("negative value: must be at least zero")
++        raise BaseException("negative value: must be at most zero")
+     if x > 9:
+         raise BaseException("too large")
+     return x

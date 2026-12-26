@@ -35,8 +35,14 @@ oracle from `far` do not combine: no test both feeds a boundary input and
 holds a discriminating oracle on that call. The discriminate summary names
 `same_test_pairing_missing`.
 
-The honesty corpus independently prohibits `exposed` even if a golden is
-changed.
+The `return_value` finding on the same line reads `weakly_exposed` too: the
+whole-return pin on `gate(100)` is an owner-return pin from a test that never
+feeds the boundary input, so it cannot tell the returned comparison from its
+old form (#16114). The control `returned_comparison_same_test_boundary_pin`
+keeps `exposed` when one test asserts both sides of the edge.
+
+The honesty corpus independently prohibits `exposed` for both probes even if
+a golden is changed.
 
 ## Must Not
 

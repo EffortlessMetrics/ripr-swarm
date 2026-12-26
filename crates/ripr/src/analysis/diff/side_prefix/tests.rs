@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::diff"))]
 use super::MnemonicSides;
 use crate::analysis::diff::{parse_unified_diff, parse_unified_diff_bounded_with_metadata};
 

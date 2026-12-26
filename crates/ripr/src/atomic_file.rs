@@ -3,6 +3,10 @@
 use std::io::Write;
 use std::path::Path;
 
+mod contained;
+pub(crate) use contained::ContainedFile;
+pub(crate) mod replace_retry;
+
 static TEMP_FILE_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Refuse to analyze a workspace whose default output tree
@@ -182,11 +186,30 @@ pub(crate) fn ensure_relative_output_contained(path: &Path) -> Result<(), String
     ensure_relative_output_contained_in(&cwd, path)
 }
 
-fn ensure_relative_output_contained_in(cwd: &Path, path: &Path) -> Result<(), String> {
+pub(crate) fn ensure_relative_output_contained_in(cwd: &Path, path: &Path) -> Result<(), String> {
     if path.is_absolute() {
         return Ok(());
     }
-    ensure_report_output_contained(cwd)
+    ensure_report_output_contained(cwd)?;
+    // #17514: ripr's fixed in-repository output trees (`.ripr/` for
+    // `baseline create`'s default `.ripr/gate-baseline.json` and the
+    // documented `--out-jsonl` ledgers, and anything deeper than the
+    // `target/ripr/<child>` level judged above) are repository content too.
+    // A committed `.ripr -> /elsewhere` link would redirect a fixed-name
+    // write, so judge every existing ancestor of such a path. Other relative
+    // paths are the caller's own choice and stay unjudged, so a deliberate
+    // `out -> /mnt/share` link keeps working.
+    // Only a path that starts in one of those trees (after any `./`) is
+    // judged; `../target/...` from a workspace member is the caller's choice.
+    let first = path
+        .components()
+        .find(|part| !matches!(part, std::path::Component::CurDir));
+    if first.is_some_and(|part| {
+        matches!(part, std::path::Component::Normal(name) if name == ".ripr" || name == "target")
+    }) {
+        ensure_path_within_root(cwd, &cwd.join(path), "ripr output")?;
+    }
+    Ok(())
 }
 
 pub(crate) fn ensure_default_output_contained_with(
@@ -274,16 +297,19 @@ pub(crate) fn ensure_default_output_contained_with(
 /// committed directory link from redirecting `create_dir_all` and the write
 /// that follows. This resolves the deepest existing component of `target`
 /// (a dangling or looping link counts as unresolvable) and requires it to stay
-/// under the canonical workspace root, before anything is created.
+/// under the canonical workspace root, before anything is created. A regular
+/// file in the way is judged where it is and left for the caller's own
+/// create error.
 ///
 /// A `..` component is refused outright: a not-yet-created `new/../..` prefix
 /// has no existing ancestor to resolve, so the OS would only apply the
 /// traversal after `create_dir_all` made `new`.
 ///
 /// Non-claim: this is check-then-use. A link swapped in between this check and
-/// the later `create_dir_all`/write is not defended against; that needs
-/// `openat`-style handling and the threat here is a link already committed in
-/// a cloned repository.
+/// the later `create_dir_all`/write is not defended against; the threat here is
+/// a link already committed in a cloned repository. A writer that must also
+/// survive a concurrent swap uses [`ContainedFile`] (#6688), which runs this
+/// check and then writes through a descriptor-relative, no-follow handle.
 pub(crate) fn ensure_path_within_root(
     root: &Path,
     target: &Path,
@@ -308,8 +334,19 @@ pub(crate) fn ensure_path_within_root(
         )
     })?;
     for ancestor in target.ancestors() {
+        // A path below a regular file reports `NotADirectory` on Unix (and
+        // `NotFound` on Windows). That is an obstacle the later
+        // `create_dir_all` reports in its own words, not a link, so keep
+        // walking up and judge the file itself.
         match std::fs::symlink_metadata(ancestor) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                continue;
+            }
             _ => {}
         }
         let problem = match ancestor.canonicalize() {
@@ -541,8 +578,26 @@ fn map_replace_failure(
     label: &str,
     error_path_policy: ErrorPathPolicy,
 ) -> String {
+    // A refused special destination already explains itself; its error kind
+    // is ripr's own, not the filesystem's.
+    let next = match failure.stage {
+        Stage::NoFileName | Stage::SpecialDestination => None,
+        _ => write_destination_next_step(&failure.error),
+    }
+    .map(|step| format!("; {step}"))
+    .unwrap_or_default();
+    let message = replace_failure_text(failure, label, error_path_policy);
+    format!("{message}{next}")
+}
+
+fn replace_failure_text(
+    failure: ReplaceFailure,
+    label: &str,
+    error_path_policy: ErrorPathPolicy,
+) -> String {
     let subject = error_path_policy.suffix(&failure.subject);
-    let err = failure.error;
+    // #15255: the OS reason in plain words, without the `(os error N)` suffix.
+    let err = crate::bounded_input::read_failure_detail(&failure.error);
     match failure.stage {
         Stage::CreateDirectory => format!("failed to create {label} directory{subject}: {err}"),
         Stage::NoFileName => format!("atomic write path{subject} has no file name"),
@@ -554,6 +609,28 @@ fn map_replace_failure(
         }
         Stage::Sync => format!("failed to fsync {label} temp file{subject}: {err}"),
         Stage::Finalize => format!("failed to finalize {label}{subject}: {err}"),
+    }
+}
+
+/// The next step for a write refused because of where it goes, or `None`
+/// when the OS reason names no destination problem. A full disk or an
+/// unwritable location is fixed by freeing space or writing elsewhere, not
+/// by rerunning unchanged (#17623).
+pub(crate) fn write_destination_next_step(err: &std::io::Error) -> Option<&'static str> {
+    // A Windows rename refused by another program's open handle reports
+    // `PermissionDenied` but already carries the held-file hint, which is
+    // the right step; "fix its permissions" would contradict it (#17912).
+    if err.to_string().contains(replace_retry::HOLDER_HINT) {
+        return None;
+    }
+    match err.kind() {
+        std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded => {
+            Some("the disk is full: free space there or write to another location, then rerun")
+        }
+        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem => Some(
+            "that location is not writable: fix its permissions or write to another location, then rerun",
+        ),
+        _ => None,
     }
 }
 
@@ -659,16 +736,19 @@ fn publish_with(
         );
         return Err(fail(Stage::SpecialDestination, path, err));
     }
+    let tmp_path = dir.join(staging_file_name());
+    publish_staged(path, &tmp_path, sync_before_publish, publish, fill)
+}
+
+/// Short, unique staging name `.ripr-atomic-<pid>-<nanos>-<seq>.tmp`; the
+/// stale-file sweep recognizes exactly this shape.
+fn staging_file_name() -> String {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_nanos())
         .unwrap_or(0);
     let sequence = TEMP_FILE_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let tmp_path = dir.join(format!(
-        ".ripr-atomic-{}-{nanos}-{sequence}.tmp",
-        std::process::id()
-    ));
-    publish_staged(path, &tmp_path, sync_before_publish, publish, fill)
+    format!(".ripr-atomic-{}-{nanos}-{sequence}.tmp", std::process::id())
 }
 
 /// Whether the entry at `path` is a device, FIFO or socket, either directly or
@@ -738,9 +818,20 @@ fn publish_staged(
                 .map_err(|err| fail(Stage::Sync, tmp_path, err))?;
         }
         drop(file);
+        pause_in_publish_window_for_test(path);
         match publish {
-            Publish::Replace => std::fs::rename(tmp_path, path)
-                .map_err(|err| fail(Stage::Finalize, path, plain_finalize_error(path, err))),
+            Publish::Replace => {
+                // A synced publish is a file the user asked for, so it rides
+                // out a brief hold by another program (#17912). An unsynced
+                // one is a best-effort cache entry: it fails at once, so a
+                // long hold cannot cost a wait per cache file.
+                let renamed = if sync_before_publish {
+                    replace_retry::rename_replacing(tmp_path, path)
+                } else {
+                    std::fs::rename(tmp_path, path)
+                };
+                renamed.map_err(|err| fail(Stage::Finalize, path, plain_finalize_error(path, err)))
+            }
             Publish::NoReplace => {
                 std::fs::hard_link(tmp_path, path)
                     .map_err(|err| fail(Stage::Finalize, path, err))?;
@@ -755,10 +846,53 @@ fn publish_staged(
     result
 }
 
+/// Environment variable naming a marker file for the interrupted-run chaos
+/// tests (#17994). Honored only in builds with debug assertions.
+#[cfg(debug_assertions)]
+const TEST_PAUSE_AFTER_TEMP_ENV: &str = "RIPR_TEST_ATOMIC_PAUSE_AFTER_TEMP";
+
+/// Optional directory narrowing the pause to publishes whose destination lies
+/// under it (#17995). A cold classified walk publishes several cache layers in
+/// sequence; without the filter the first publish always takes the pause, so a
+/// later layer's window cannot be reached.
+#[cfg(debug_assertions)]
+const TEST_PAUSE_ONLY_UNDER_ENV: &str = "RIPR_TEST_ATOMIC_PAUSE_ONLY_UNDER";
+
+/// How long a paused publish waits before carrying on, so a leaked paused
+/// process cannot hang forever.
+#[cfg(debug_assertions)]
+const TEST_PAUSE_LIMIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Test-only window opener: after the temporary file is complete and before it
+/// is published, create the marker file named by
+/// `RIPR_TEST_ATOMIC_PAUSE_AFTER_TEMP` and wait so a test can terminate the
+/// process inside the publish window. Compiled out of release builds; with the
+/// variable unset it does nothing. When `RIPR_TEST_ATOMIC_PAUSE_ONLY_UNDER`
+/// names a directory, only a publish to a destination under it pauses.
+#[cfg(debug_assertions)]
+fn pause_in_publish_window_for_test(destination: &Path) {
+    let Some(marker) = std::env::var_os(TEST_PAUSE_AFTER_TEMP_ENV) else {
+        return;
+    };
+    if let Some(only_under) = std::env::var_os(TEST_PAUSE_ONLY_UNDER_ENV)
+        && !destination.starts_with(Path::new(&only_under))
+    {
+        return;
+    }
+    if std::fs::write(&marker, b"paused").is_err() {
+        return;
+    }
+    std::thread::sleep(TEST_PAUSE_LIMIT);
+}
+
+#[cfg(not(debug_assertions))]
+fn pause_in_publish_window_for_test(_destination: &Path) {}
+
 /// A rename over a directory fails with a host errno that differs by
 /// platform (`Is a directory (os error 21)` on Unix, access denied on
 /// Windows) and does not say what to pass instead, so name the cause and the
-/// fix. Any other rename failure keeps its OS detail.
+/// fix. A Windows refusal that still looks like another program holding the
+/// file gains that hint (#17912). Any other rename failure keeps its OS detail.
 fn plain_finalize_error(path: &Path, err: std::io::Error) -> std::io::Error {
     if std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir()) {
         std::io::Error::new(
@@ -767,7 +901,7 @@ fn plain_finalize_error(path: &Path, err: std::io::Error) -> std::io::Error {
              that directory",
         )
     } else {
-        err
+        replace_retry::with_holder_hint(path, err)
     }
 }
 

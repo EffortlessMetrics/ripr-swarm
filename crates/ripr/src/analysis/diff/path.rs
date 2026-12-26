@@ -695,7 +695,12 @@ fn lexical_normalize(path: &Path) -> PathBuf {
         match component {
             Component::CurDir => {}
             Component::ParentDir => {
-                if out.file_name() == Some(std::ffi::OsStr::new("..")) || !out.pop() {
+                // `Path::file_name` is `None` for a trailing `..`, so test the
+                // last component: a retained leading `..` must not be popped
+                // by the next one (#19173).
+                if matches!(out.components().next_back(), Some(Component::Normal(_))) {
+                    out.pop();
+                } else {
                     out.push("..");
                 }
             }

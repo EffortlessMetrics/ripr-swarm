@@ -19,6 +19,7 @@
 //!   traversal, materialization error) fails closed naming the exact
 //!   identity — never an empty analysis.
 
+use crate::core_error::CoreError;
 use crate::domain::{
     GitCandidateBase, GitCandidateSubject, GitCandidateSubjectError as SubjectError,
 };
@@ -143,6 +144,33 @@ fn git(root: &Path, args: &[&str], deadline: Option<Duration>) -> Result<String,
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
+/// The one revision spelling `--candidate-tree` accepts besides a full object
+/// ID: a single word that POSIX sh, cmd.exe and PowerShell all pass through
+/// unchanged, so printed next-step commands can use it (#20658).
+pub(crate) const HEAD_CANDIDATE_SPELLING: &str = "HEAD";
+
+/// Resolve `HEAD` to the current commit's tree object ID, so the subject, and
+/// every output, binds that ID and never the spelling.
+pub(crate) fn resolve_head_tree(
+    root: &Path,
+    git_timeout: Option<Duration>,
+) -> Result<String, CoreError> {
+    let output = crate::git::run_git_output_with_deadline(
+        root,
+        &["rev-parse", "--verify", "HEAD^{tree}"],
+        git_timeout.or(GIT_DEADLINE),
+    )?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let detail = stderr.lines().next().unwrap_or("unknown git error").trim();
+        return Err(CoreError::from(format!(
+            "git candidate subject: could not resolve --candidate-tree HEAD to a tree: {detail}; \
+             run ripr check inside a Git repository that has a commit, or pass a full object ID"
+        )));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
 /// Resolve the base side to one exact tree object ID, using the
 /// repository's real empty-tree semantics when no base is requested.
 fn resolve_base_tree(
@@ -245,7 +273,7 @@ fn derive_diff(
 /// per-invocation deadline, multiplied the worst case to N × git_timeout and
 /// paid a process spawn per file). Every byte still comes from the bound
 /// blobs; the worktree and index are never consulted.
-fn materialize(
+pub(crate) fn materialize(
     root: &Path,
     candidate_tree: &str,
     deadline: Option<Duration>,

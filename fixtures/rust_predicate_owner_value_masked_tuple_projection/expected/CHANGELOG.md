@@ -56,3 +56,36 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_predicate_owner_value_masked_tuple_projection (6)
+
+Reason:
+RIPR-SPEC-0094:repo-agrees-masked-owner-value-weak-no-conflict
+
+Command:
+`cargo xtask goldens bless rust_predicate_owner_value_masked_tuple_projection --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — rust_predicate_owner_value_masked_tuple_projection (7)
+
+Reason:
+RIPR-SPEC-0094:owner-value-masked-guidance
+
+Command:
+`cargo xtask goldens bless rust_predicate_owner_value_masked_tuple_projection --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — rust_predicate_owner_value_masked_tuple_projection (8)
+
+Reason:
+RIPR-SPEC-0094: hosted formatting-only re-bless (renderer prose drift; PR #17185 merge 775a7772cd68208d06e36ba827c2d16b89e3dcd1; run https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/47878954238); note: Evidence legend prints once after the top finding (DX default-output layout); re-bless after main merge 775a7772
+
+Command:
+`cargo xtask goldens bless rust_predicate_owner_value_masked_tuple_projection --reason "..."`
+
+Updated:
+- `expected/human.txt`

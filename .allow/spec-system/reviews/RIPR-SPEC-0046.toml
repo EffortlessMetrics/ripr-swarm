@@ -1,0 +1,16 @@
+schema_version = "1"
+producer = "xtask specs close"
+spec_id = "RIPR-SPEC-0046"
+spec_path = "docs/specs/RIPR-SPEC-0046-gap-decision-ledger.md"
+content_digest = "sha256:998fb55cfa44dbbfdcada7613c8ce3361327d49cc54ea8e229a756c935d36e52"
+status_observed = "proposed"
+observed_at = "2026-12-11"
+reviewed_by = "OpenAI Codex review for #2708 (verified by landing PR review)"
+disposition = "retain_proposed_named_evidence_gap"
+disposition_detail = "The CLI command reads ledger input and the output module builds the report. The mapped tests cover rooted recovery, malformed and refused input, and the ledger projection. The producer evidence does not independently exercise every downstream editor and comment consumer in the slice sequence."
+reasons_inspected = []
+evidence_refs = []
+limitations = []
+receipt_id = "sha256:d361291cc6447b003f07929cf9e0916b9ba25a499b845360a2f89f7b2950ed06"
+claim_boundary = "An asserted, content-bound record that this exact spec content was observed by the named reviewer and reached the labeled advisory maintenance disposition; the PR review that lands the receipt is the verification act."
+non_claims = ["specification correctness or completeness", "normative document status, requirement lifecycle, implementation, evidence, or support state", "acceptance, deprecation, supersession, migration, merge eligibility, or branch protection"]

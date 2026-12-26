@@ -2,9 +2,9 @@
 //!
 //! The only production constructor reads the delivered event and independently
 //! checks the exact running Actions attempt. A rendered receipt is diagnostic
-//! evidence; it cannot be deserialized back into this capability. This first
-//! slice is read-only: durable execution start, channel dispatch and terminal
-//! consumption are the next join, before any live publication is callable.
+//! evidence; it cannot be deserialized back into this capability. Verification
+//! commands are read-only. Explicit execution-start recording uses the same
+//! admission and performs no publication.
 
 use std::path::{Path, PathBuf};
 
@@ -19,7 +19,12 @@ use super::{
 };
 
 mod bootstrap;
+mod crates_io;
+mod github_publish;
+mod journal;
 mod route;
+
+pub(crate) use crates_io::StartedCratesIoExecution;
 
 pub(super) fn bootstrap_workflow(args: &[String]) -> Result<(), String> {
     bootstrap::run(args)
@@ -80,11 +85,8 @@ impl VerifiedWorkflowEvent {
         let runner = RunnerFacts::read()?;
         let reader = LiveReader::new();
         let triggering_actor = runner.live_attempt(&reader)?;
-        let policy_text = std::fs::read_to_string(POLICY_PATH)
-            .map_err(|error| format!("read {POLICY_PATH}: {error}"))?;
-        let policy = AuthorizerPolicy::parse(&policy_text)?;
         let git = Git::new(Path::new("."));
-        let durable = observe_durable(&inputs, &git, &remote, &reader, policy, policy_text)?;
+        let durable = live_durable(&inputs, &remote, &reader, &git)?;
         let packet = durable.packet().ok_or_else(|| {
             format!(
                 "workflow record is not a live authorization: {}",
@@ -231,17 +233,19 @@ impl VerifiedWorkflowEvent {
     }
 
     fn accept_revalidation(&mut self, fresh: Self) -> Result<(), String> {
-        if fresh.runner != self.runner
-            || fresh.triggering_actor != self.triggering_actor
-            || fresh.facts != self.facts
-            || fresh.durable.packet() != self.durable.packet()
-            || fresh.durable.expected_tag_object != self.durable.expected_tag_object
-            || fresh.start != self.start
-        {
+        if !self.same_admission(&fresh) || fresh.start != self.start {
             return Err("workflow admission changed during revalidation".to_string());
         }
         *self = fresh;
         Ok(())
+    }
+
+    fn same_admission(&self, fresh: &Self) -> bool {
+        fresh.runner == self.runner
+            && fresh.triggering_actor == self.triggering_actor
+            && fresh.facts == self.facts
+            && fresh.durable.packet() == self.durable.packet()
+            && fresh.durable.expected_tag_object == self.durable.expected_tag_object
     }
 
     pub(in crate::release_authority) fn packet(&self) -> Result<&Packet, String> {
@@ -249,6 +253,19 @@ impl VerifiedWorkflowEvent {
             .packet()
             .ok_or_else(|| "no live workflow authorization".into())
     }
+}
+
+/// The live record, tag and complete comment index of one authorization.
+fn live_durable(
+    inputs: &RecordInputs,
+    remote: &str,
+    reader: &LiveReader,
+    git: &Git,
+) -> Result<Durable, String> {
+    let policy_text = std::fs::read_to_string(POLICY_PATH)
+        .map_err(|error| format!("read {POLICY_PATH}: {error}"))?;
+    let policy = AuthorizerPolicy::parse(&policy_text)?;
+    observe_durable(inputs, git, remote, reader, policy, policy_text)
 }
 
 /// Reuse the consumption owner for record authenticity and schema. A valid
@@ -379,24 +396,39 @@ fn observe_workflow(flags: &Flags<'_>, out: &Path) -> Result<(), String> {
 }
 
 pub(super) fn verify_ship_inputs(args: &[String]) -> Result<(), String> {
-    verify_inputs(args, InputInspection::Metadata)
+    run_with_inputs(args, InputAction::Metadata)
 }
 
 pub(super) fn verify_retained_inputs(args: &[String]) -> Result<(), String> {
-    verify_inputs(args, InputInspection::RetainedBytes)
+    run_with_inputs(args, InputAction::RetainedBytes)
 }
 
 pub(super) fn verify_publication_route(args: &[String]) -> Result<(), String> {
-    verify_inputs(args, InputInspection::PublicationRoute)
+    run_with_inputs(args, InputAction::PublicationRoute)
 }
 
-enum InputInspection {
+pub(super) fn record_publication_start(args: &[String]) -> Result<(), String> {
+    run_with_inputs(args, InputAction::RecordStart)
+}
+
+pub(super) fn publish_github(args: &[String]) -> Result<(), String> {
+    run_with_inputs(args, InputAction::PublishGithub)
+}
+
+pub(super) fn publish_crates_io(args: &[String]) -> Result<(), String> {
+    run_with_inputs(args, InputAction::PublishCratesIo)
+}
+
+enum InputAction {
     Metadata,
     RetainedBytes,
     PublicationRoute,
+    RecordStart,
+    PublishGithub,
+    PublishCratesIo,
 }
 
-fn verify_inputs(args: &[String], inspection: InputInspection) -> Result<(), String> {
+fn run_with_inputs(args: &[String], action: InputAction) -> Result<(), String> {
     let mut known = WORKFLOW_FLAGS.to_vec();
     known.extend([
         "--ship-packet",
@@ -405,11 +437,21 @@ fn verify_inputs(args: &[String], inspection: InputInspection) -> Result<(), Str
     ]);
     let flags = Flags::parse(args, &known)?;
     let out = PathBuf::from(flags.get("--out").unwrap_or(DEFAULT_OUT));
-    let receipt_name = match inspection {
-        InputInspection::Metadata => SHIP_INPUTS_RECEIPT,
-        InputInspection::RetainedBytes => RETAINED_INPUTS_RECEIPT,
-        InputInspection::PublicationRoute => PUBLICATION_ROUTE_RECEIPT,
+    let receipt_name = match action {
+        InputAction::Metadata => SHIP_INPUTS_RECEIPT,
+        InputAction::RetainedBytes => RETAINED_INPUTS_RECEIPT,
+        InputAction::PublicationRoute => PUBLICATION_ROUTE_RECEIPT,
+        InputAction::RecordStart => "publication-start-receipt.json",
+        InputAction::PublishGithub => github_publish::RECEIPT,
+        InputAction::PublishCratesIo => "crates-io-publication-receipt.json",
     };
+    if matches!(
+        action,
+        InputAction::PublishGithub | InputAction::PublishCratesIo
+    ) {
+        // A refused or incomplete writer must not leave an earlier completion.
+        with_current_receipt(&out, journal::COMPLETION_RECEIPT, || Ok(()))?;
+    }
     with_current_receipt(&out, receipt_name, || {
         use super::super::publication_inputs::{VerifiedShipInputs, read_input};
 
@@ -421,17 +463,40 @@ fn verify_inputs(args: &[String], inspection: InputInspection) -> Result<(), Str
         let inputs = VerifiedShipInputs::observe(&admitted, &ship, &catalog, &request, &git)?;
         admitted.revalidate()?;
         inputs.revalidate(&admitted, &git)?;
-        let receipt = match inspection {
-            InputInspection::Metadata => inputs.receipt(),
-            InputInspection::RetainedBytes | InputInspection::PublicationRoute => {
+        let receipt = match action {
+            InputAction::Metadata => inputs.receipt(),
+            InputAction::RetainedBytes
+            | InputAction::PublicationRoute
+            | InputAction::RecordStart
+            | InputAction::PublishGithub
+            | InputAction::PublishCratesIo => {
                 let captured = crate::release_github_transaction::capture_retained_inputs(&inputs)?;
                 admitted.revalidate()?;
                 inputs.revalidate(&admitted, &git)?;
                 let request_id = &admitted.packet()?.transaction_request_id;
                 let evidence = captured.receipt_evidence(&inputs, request_id)?;
                 let retained = retained_receipt(&admitted, &inputs, evidence);
-                if matches!(inspection, InputInspection::PublicationRoute) {
+                if !matches!(action, InputAction::RetainedBytes) {
                     let route = route::for_packet(admitted.packet()?)?;
+                    if matches!(action, InputAction::PublishGithub) {
+                        let (receipt, complete) = github_publish::publish(
+                            &mut admitted,
+                            route,
+                            &inputs,
+                            &captured,
+                            &request,
+                            &git,
+                        )?;
+                        finish(&out, receipt_name, &receipt, Outcome::Admitted, true, false)?;
+                        return if complete {
+                            record_completion(&mut admitted, route, &inputs, &git, &receipt, &out)
+                        } else {
+                            Err(
+                                "the GitHub release transaction did not complete; see the receipt"
+                                    .into(),
+                            )
+                        };
+                    }
                     let github_payload = if matches!(
                         route.channel(),
                         Channel::GithubPrerelease | Channel::GithubRelease
@@ -444,6 +509,33 @@ fn verify_inputs(args: &[String], inspection: InputInspection) -> Result<(), Str
                     } else {
                         None
                     };
+                    if matches!(action, InputAction::PublishCratesIo) {
+                        let (receipt, complete) = crates_io::publish(
+                            &mut admitted,
+                            route,
+                            &inputs,
+                            &captured,
+                            &request,
+                            &git,
+                        )?;
+                        let mut text = serde_json::to_string_pretty(&receipt)
+                            .map_err(|error| error.to_string())?;
+                        text.push('\n');
+                        crate::write_report_in(&out, receipt_name, &text)?;
+                        println!("Wrote {}/{receipt_name}", out.display());
+                        return if complete {
+                            record_completion(&mut admitted, route, &inputs, &git, &receipt, &out)
+                        } else {
+                            Err(format!(
+                                "crates.io publication did not complete: {}",
+                                receipt["outcome"].as_str().unwrap_or_default()
+                            ))
+                        };
+                    }
+                    if matches!(action, InputAction::RecordStart) {
+                        let start = journal::record(&mut admitted, route, &inputs, &git)?;
+                        return finish(&out, receipt_name, &start, Outcome::Admitted, true, false);
+                    }
                     with_receipt_id(serde_json::json!({
                         "schema": "ripr.release.publication_route.receipt.v1",
                         "route": route.diagnostic(),
@@ -463,6 +555,36 @@ fn verify_inputs(args: &[String], inspection: InputInspection) -> Result<(), Str
         };
         println!("Read-only input inspection; no execution start or publication was performed.");
         finish(&out, receipt_name, &receipt, Outcome::Admitted, true, false)
+    })
+}
+
+/// The writer's own receipt is already on disk. Post the completed result to
+/// the authorization issue, so the packet cannot be resumed or replayed.
+fn record_completion(
+    admitted: &mut VerifiedWorkflowEvent,
+    route: route::PublicationRoute,
+    inputs: &super::super::publication_inputs::VerifiedShipInputs,
+    git: &Git,
+    publication: &serde_json::Value,
+    out: &Path,
+) -> Result<(), String> {
+    with_current_receipt(out, journal::COMPLETION_RECEIPT, || {
+        let receipt = journal::record_completion(admitted, route, inputs, git, publication)
+            .map_err(|error| {
+                format!(
+                    "the publication is complete and must not be repeated, but its result is not \
+                     confirmed on the authorization issue: {error}. Read that issue; if no \
+                     completed record is there, rerun this failed job"
+                )
+            })?;
+        finish(
+            out,
+            journal::COMPLETION_RECEIPT,
+            &receipt,
+            Outcome::Admitted,
+            true,
+            false,
+        )
     })
 }
 

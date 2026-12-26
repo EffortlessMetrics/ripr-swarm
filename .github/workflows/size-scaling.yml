@@ -8,16 +8,16 @@ name: Size Scaling
 # run over run. Wall time only; peak memory is not measured (docs/SIZE_SCALING.md).
 #
 # The warm-ab job (#10639) times a warm `ripr check` of two pinned diffs of this
-# repository with a baseline build and a candidate build on the same runner and
-# fails when the candidate costs more than 1.5x the baseline, so runner class
-# and load cancel. The pins are fixed commits; the pinned trees do not drift
-# with main.
+# repository on the same runner, baseline first in every pair. The timing gate
+# fails when the candidate median exceeds 1.5x the baseline median and is over
+# 2,000 ms slower, or when the candidate median exceeds 300 s. The pins are
+# fixed commits.
 
 on:
   workflow_dispatch:
     inputs:
       baseline_ref:
-        description: "Ref built as the warm-ab baseline (default: newest first-parent commit at least 24 hours older than the candidate)"
+        description: "Ref built as the warm-ab baseline (default: newest commit in the candidate's first-parent history before the job's 24-hours-ago cutoff)"
         required: false
         default: ""
       candidate_ref:
@@ -42,6 +42,7 @@ concurrency:
 
 jobs:
   size-scaling:
+    if: github.repository == 'EffortlessMetrics/ripr-swarm'
     runs-on: ubuntu-latest
     # 11 cells x 3 steps x the 3-minute step deadline is 99 minutes in the worst
     # case, plus the release build; the report is written only after the last
@@ -52,9 +53,9 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
-          toolchain: stable
+          toolchain: 1.100.0
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
@@ -88,6 +89,7 @@ jobs:
   # runner instead of a stored number from another runner class. `baseline_ref` and `candidate_ref` exist so
   # the negative control (a pre-fix build as candidate) can run on a hosted runner.
   warm-ab:
+    if: github.repository == 'EffortlessMetrics/ripr-swarm'
     runs-on: ubuntu-latest
     # Worst case: 5 pins (2 of this repository, 3 external) x (2 cold + 2x3 warm
     # checks) x the 10-minute check deadline is 400 minutes, which exceeds the
@@ -101,9 +103,9 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
-          toolchain: stable
+          toolchain: 1.100.0
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::*;
 use crate::analysis::ClassifiedSeam;
 use crate::analysis::seams::{
@@ -16,6 +17,7 @@ use crate::domain::{
     StageEvidence, StageState,
 };
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -80,6 +82,7 @@ fn classified_at(offset: usize, line: usize) -> ClassifiedSeam {
             }],
             new_test_target: None,
             statically_contradicted_related_tests: 0,
+            repair_target_spelled_function_names: BTreeMap::new(),
         },
     }
 }
@@ -379,6 +382,7 @@ fn agent_brief_json_renders_loaded_config_and_empty_file_scope() -> Result<(), S
         omitted_by_policy: 0,
         withheld_changed_gaps: Vec::new(),
         omitted_static_limited: 0,
+        omitted_strongly_gripped: 0,
     };
 
     let json = render_agent_brief_json(&root, &Mode::Fast, &config, &working_set, &selection)?;
@@ -401,21 +405,17 @@ fn agent_brief_json_renders_loaded_config_and_empty_file_scope() -> Result<(), S
     assert_eq!(value["working_set"]["files"][0], "./src/pricing.rs");
     assert_eq!(value["limits"]["requested"], 0);
     assert_eq!(value["warnings"][0], "configured-off seam omitted");
-    // Issue #3872: the redirect anchors at the resolved --root, so the
-    // expectation builds from the same builder the renderer uses (the
-    // anchor math itself is pinned in loop_commands tests).
-    assert_eq!(
-        value["next"]["inspect_packet"],
-        prepare_workflow_command(
-            &display_path(&root),
-            agent_seam_packets_command(
-                &display_path(&root),
-                Mode::Fast.as_str(),
-                WORKFLOW_AGENT_SEAM_PACKETS_ARTIFACT,
-            ),
-        )
-        .as_str()
-    );
+    // #17072: with no seam selected there is no packet to inspect and no
+    // focused test to measure, so every `next` command is null. The #3872
+    // root anchoring stays pinned on the seam-selecting briefs above.
+    for field in [
+        "inspect_packet",
+        "before_snapshot_command",
+        "after_snapshot_command",
+        "verify_after_edit",
+    ] {
+        assert!(value["next"][field].is_null(), "next.{field}: {value}");
+    }
     Ok(())
 }
 
@@ -584,7 +584,12 @@ fn agent_brief_names_seam_values_as_changed_behavior_to_pin() -> Result<(), Stri
         "{named}"
     );
     assert_eq!(named["value_basis"], VALUE_BASIS_NOTE, "{named}");
-    assert!(VALUE_BASIS_NOTE.contains("assert what it does now"));
+    // #20247: the note asks for the value the change is meant to produce,
+    // and for a report when the code does otherwise, so a wrong change is
+    // not pinned by the test written for it.
+    assert!(VALUE_BASIS_NOTE.contains("assert what the change is meant to do"));
+    assert!(VALUE_BASIS_NOTE.contains("if the code does otherwise, report it"));
+    assert!(!VALUE_BASIS_NOTE.contains("does now"));
     // A change from `>` to `>=` leaves an input below the boundary with
     // the value it had before, and a test must assert that value.
     assert!(VALUE_BASIS_NOTE.contains("an input the change left alone keeps its value"));
@@ -616,10 +621,15 @@ fn agent_brief_names_seam_values_as_changed_behavior_to_pin() -> Result<(), Stri
     );
     // The fallback's value is the source's existing one: the note may not
     // call it changed code, and says where the changed-code reading lives.
-    assert!(!VALUE_BASIS_SOURCE_NOTE.contains("changed code, so assert"));
+    assert!(!VALUE_BASIS_SOURCE_NOTE.contains("changed code: assert"));
     assert!(VALUE_BASIS_SOURCE_NOTE.contains("current source behavior"));
     assert!(VALUE_BASIS_SOURCE_NOTE.contains("`why_now.reason` is `changed_line_intersects_seam`"));
-    assert!(VALUE_BASIS_SOURCE_NOTE.contains("assert what it does now"));
+    // #20247 review: a brief that mixes a changed-line seam with others, or
+    // names a changed seam by its ID, prints this note, so it asks for the
+    // intended value too.
+    assert!(VALUE_BASIS_SOURCE_NOTE.contains("assert what it is meant to do"));
+    assert!(VALUE_BASIS_SOURCE_NOTE.contains("if it does otherwise, report it"));
+    assert!(!VALUE_BASIS_SOURCE_NOTE.contains("does now"));
     assert!(
         VALUE_BASIS_SOURCE_NOTE.contains("`candidate_values`: inputs or values to assert"),
         "{VALUE_BASIS_SOURCE_NOTE}"

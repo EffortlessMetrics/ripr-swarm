@@ -88,7 +88,11 @@ Today, retained programming surfaces are:
 - the stdlib Python portable native-ripr consumer under
   `tools/python/portable-ripr-consumer/` (#4713), because the consumer has
   to run in Python-capable agent environments that cannot compile RIPR or
-  search PATH for it. Packet staging and oracles stay in Rust/`xtask`.
+  search PATH for it. Packet staging and oracles stay in Rust/`xtask`;
+- the verbatim upstream Go files under
+  `fixtures/go-judged-corpus/upstream/<subject>/input/` (#6547). Each subject
+  keeps its upstream license and pins every file by digest; repository checks
+  never execute them.
 
 The exact `tools/activate-rust.sh` and `tools/test-activate-rust.sh` paths are also
 retained for #13123. Activation must source exports into its Bash caller before

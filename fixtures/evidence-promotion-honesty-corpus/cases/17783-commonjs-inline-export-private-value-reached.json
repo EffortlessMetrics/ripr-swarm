@@ -1,0 +1,32 @@
+{
+  "id": "javascript_commonjs_inline_export_private_value_reached",
+  "language": "javascript",
+  "tier": "pure",
+  "source_fixture": "fixtures/javascript_commonjs_inline_export_private_value_reached",
+  "vector": "inline_commonjs_export_reading_private_value_is_reach_not_exposure",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "static_unknown"
+    },
+    {
+      "type": "expected_related_test",
+      "name": "parse parses mb",
+      "file": "test/parse.js",
+      "line": 5,
+      "kind": "exact_value",
+      "strength": "strong",
+      "relation_reason": "helper_owner_call"
+    }
+  ]
+}

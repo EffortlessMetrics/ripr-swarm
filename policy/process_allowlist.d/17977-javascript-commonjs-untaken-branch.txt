@@ -1,0 +1,1 @@
+crates/ripr/tests/javascript_commonjs_untaken_branch.rs|Command::new|1|typescript-preview|#17977: integration test runs the worktree-built ripr binary against isolated temporary JavaScript workspaces to compare CommonJS tests that enter and do not enter a changed branch; no shell, network, or user-repository mutation.

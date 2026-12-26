@@ -92,9 +92,9 @@ line, reviewers should see it in the summary rather than on an unrelated line.
 
 ## Generated CI Behavior
 
-`ripr init --ci github` generates an advisory workflow that runs
-`ripr review-comments` on pull requests before the existing RIPR advisory
-summary and annotation consumer steps. The generated workflow:
+`ripr init --ci github` generates an advisory workflow whose single
+`ripr reports ci-packet` step runs `ripr review-comments` on pull requests
+before the RIPR advisory summary and annotation stages. The generated workflow:
 
 - preserves the producer check JSON at `target/ripr/pr/check.json`;
 - writes `target/ripr/review/comments.json` and `comments.md`;
@@ -102,6 +102,10 @@ summary and annotation consumer steps. The generated workflow:
   --check-output` so incomplete analysis cannot become a clean review packet;
 - appends PR guidance counts and summary content to `$GITHUB_STEP_SUMMARY`;
 - emits non-blocking GitHub check annotations from `comments[]`;
+- posts or updates one RIPR summary comment on a same-repository pull
+  request when `target/ripr/review/comments.json` was written (set the
+  `RIPR_SUMMARY_COMMENT` repository variable to `false` to turn it off; fork
+  pull requests and `dependabot[bot]` runs get no comment);
 - uploads `target/ripr/review/` with the rest of the RIPR artifact packet;
 - continues on error by default.
 

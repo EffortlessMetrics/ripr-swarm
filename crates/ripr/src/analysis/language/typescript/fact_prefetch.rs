@@ -6,9 +6,10 @@
 //! (vscode: about 15k files) that serial derivation is most of the wall time.
 //!
 //! Both derivations are pure functions of their inputs and already run on a
-//! fresh large-stack parse worker ([`super::parse::parse_on_worker`]), so no
-//! caller thread state reaches them. This module derives a window of upcoming
-//! files on a few threads at once; the loop then seeds each result into the
+//! large-stack parse worker ([`super::parse::parse_on_worker`]); the worker is
+//! reused across parses, so its thread-local caches persist, but every one of
+//! them is keyed by its full inputs and no caller thread state reaches them.
+//! This module derives a window of upcoming files on a few threads at once; the loop then seeds each result into the
 //! process-lifetime cache immediately before its own unchanged lookup, which
 //! serves the seeded value. The loop body, its order, its cache admissions
 //! and every output stay exactly as in the serial run.
@@ -143,10 +144,11 @@ pub(super) fn derive_window(
     let next = AtomicUsize::new(0);
     let results: Mutex<Prefetched> = Mutex::new(Prefetched::default());
     std::thread::scope(|scope| {
+        let mut spawned = Vec::with_capacity(workers);
         for _ in 0..workers {
             // A refused spawn only narrows the pool: claimed work is never
             // lost, because claims happen inside the running threads.
-            let _spawned = std::thread::Builder::new()
+            let worker = std::thread::Builder::new()
                 .name("ripr-ts-prefetch".to_string())
                 .spawn_scoped(scope, || {
                     loop {
@@ -162,6 +164,13 @@ pub(super) fn derive_window(
                             }));
                     }
                 });
+            spawned.extend(worker);
+        }
+        // The scope waits for the workers anyway. Joining also keeps their
+        // handles from being dropped, which would detach threads that may be
+        // exiting: glibc can crash there (#17818).
+        for worker in spawned {
+            let _ = worker.join();
         }
     });
     results.into_inner().unwrap_or_default()

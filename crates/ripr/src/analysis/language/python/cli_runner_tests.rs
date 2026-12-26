@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Tests for the weak `cli_runner_invoke` relation (#9226): a test that
 //! passes a click command to `CliRunner.invoke` reaches the command, with
 //! reach-only evidence and no oracle.
@@ -320,7 +321,7 @@ fn without_a_recognised_runner_invoke_the_generic_line_stays() -> Result<(), Str
         let finding = lib_finding(source)?;
         assert_eq!(finding.class, ExposureClass::NoStaticPath, "{source}");
         assert!(
-            first_missing(&finding).starts_with("No Python test references"),
+            first_missing(&finding).starts_with("ripr found no Python test that references"),
             "{source}: {:?}",
             finding.missing
         );

@@ -15,7 +15,7 @@ use crate::analysis::syntax::{
 use crate::domain::{Probe, ProbeFamily};
 use ra_ap_syntax::{
     AstNode,
-    ast::{self, HasArgList, HasName},
+    ast::{self, HasArgList, HasLoopBody, HasName},
 };
 
 pub(in crate::analysis) fn compares_fresh_field_projection(
@@ -28,14 +28,17 @@ pub(in crate::analysis) fn compares_fresh_field_projection(
     if !matches!(
         probe.family,
         ProbeFamily::FieldConstruction | ProbeFamily::ReturnValue
-    ) || !(text.contains('|') || text.contains("=>"))
-        || !text.contains('.')
+    ) || !text.contains('.')
     {
         return false;
     }
     let Some(operands) = assertion_compared_operands(text) else {
         return false;
     };
+    if !(text.contains('|') || text.contains("=>")) {
+        return test.body.contains("for ")
+            && compares_fresh_loop_field(&operands, probe, test, assertion, index);
+    }
     let mut projected = false;
     operands.iter().all(|operand| {
         let Some(expr) = parse_operand(operand).and_then(ungroup) else {
@@ -52,6 +55,90 @@ pub(in crate::analysis) fn compares_fresh_field_projection(
             && constructed_field(source, &field, test, index)
     }) && projected
         && is_unconditional_statement(test, assertion)
+}
+
+/// A loop can introduce a receiver with no preceding `let` of that name.
+/// Ensure the array actually feeds this assertion's binding, with no
+/// intervening statement able to replace its value or mutate the field.
+fn compares_fresh_loop_field(
+    operands: &[String],
+    probe: &Probe,
+    test: &TestSummary,
+    assertion: &OracleFact,
+    index: &RustIndex,
+) -> bool {
+    let Some((binding, array)) = literal_array_at_assertion(test, assertion) else {
+        return false;
+    };
+    let mut projected = false;
+    operands.iter().all(|operand| {
+        let Some(expr) = parse_operand(operand).and_then(ungroup) else {
+            return false;
+        };
+        if matches!(expr, ast::Expr::Literal(_)) {
+            return true;
+        }
+        let Some(field) = projected_field(binding.clone(), expr) else {
+            return false;
+        };
+        projected = true;
+        super::super::reveal::contains_as_whole_word(&probe.expression, &field)
+            && array
+                .exprs()
+                .all(|entry| constructed_field(entry, &field, test, index))
+    }) && projected
+}
+
+fn literal_array_at_assertion(
+    test: &TestSummary,
+    assertion: &OracleFact,
+) -> Option<(ast::Pat, ast::ArrayExpr)> {
+    let body = test.body.as_str();
+    let text = assertion.text.trim().trim_end_matches(';');
+    let mut positions = body.match_indices(text);
+    let (offset, _) = positions.next()?;
+    if positions.next().is_some()
+        || test
+            .start_line
+            .saturating_add(body[..offset].matches('\n').count())
+            != assertion.line
+    {
+        return None;
+    }
+    let parse = crate::analysis::syntax::parse_clean_source_file_memoized(body)?;
+    let function = parse.tree().syntax().children().find_map(ast::Fn::cast)?;
+    let top = function.body()?.stmt_list()?;
+    let expressions = top
+        .statements()
+        .filter_map(|stmt| match stmt {
+            ast::Stmt::ExprStmt(expression) => expression.expr(),
+            _ => None,
+        })
+        .chain(top.tail_expr());
+    for expression in expressions {
+        let ast::Expr::ForExpr(table) = expression else {
+            continue;
+        };
+        let list = table.loop_body()?.stmt_list()?;
+        let first = list
+            .statements()
+            .next()
+            .map(|s| s.syntax().clone())
+            .or_else(|| list.tail_expr().map(|e| e.syntax().clone()));
+        if !first.is_some_and(|first| {
+            usize::from(first.text_range().start()) == offset
+                && first.text().to_string().trim_end_matches(';') == text
+        }) {
+            continue;
+        }
+        let ast::Expr::ArrayExpr(array) = table.iterable()? else {
+            return None;
+        };
+        if array.semicolon_token().is_none() && array.exprs().next().is_some() {
+            return Some((table.pat()?, array));
+        }
+    }
+    None
 }
 
 fn ungroup(mut expr: ast::Expr) -> Option<ast::Expr> {

@@ -49,6 +49,8 @@ use super::related_tests::PythonRelatedCandidate;
 use crate::domain::OwnerKind;
 use crate::{domain::ValueContext, value_origins::LocatedValueFact as ValueFact};
 
+mod attribute_writes;
+
 /// One single-operand test of a bare name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Test {
@@ -358,6 +360,7 @@ pub(super) fn python_truthiness_swap_evidence(
     let discriminator = distinguishing_example(&name, old_test, new_test)?;
     crate::analysis::classify::sort_value_facts(&mut observed_values);
     Some(PythonBoundaryEvidence {
+        observed_calls: Default::default(),
         activation: BoundaryActivation::Missing,
         discriminator: Some(discriminator),
         observed_values,
@@ -399,7 +402,7 @@ fn once_init_attr_mapping(source: &str, owner: &PythonOwner, attr: &str) -> Opti
         .copied()
         .filter(|line| line_writes_self_attr(line, attr))
         .collect();
-    if writes.len() != 1 {
+    if writes.len() != 1 || attribute_writes::may_replace(source, owner, attr) {
         return None;
     }
     let write = writes[0];

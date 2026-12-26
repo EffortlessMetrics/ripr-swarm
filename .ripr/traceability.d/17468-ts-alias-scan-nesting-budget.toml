@@ -1,0 +1,7 @@
+# Registers the budget-guarded directory-link alias scan parse (#17468) under RIPR-SPEC-0027.
+[[extend]]
+id = "RIPR-SPEC-0027"
+tests = [
+  "crates/ripr/tests/typescript_alias_scan_nesting_budget.rs::a_deep_file_without_a_directory_link_completes",
+  "crates/ripr/tests/typescript_alias_scan_nesting_budget.rs::a_deep_file_beside_a_directory_link_completes_instead_of_aborting",
+]

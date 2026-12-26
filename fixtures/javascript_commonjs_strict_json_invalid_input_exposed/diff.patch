@@ -1,0 +1,12 @@
+diff --git a/src/safe.js b/src/safe.js
+--- a/src/safe.js
++++ b/src/safe.js
+@@ -4,7 +4,7 @@ function safeParse (text) {
+   try {
+     result = JSON.parse(text)
+   } catch {
+-    result = undefined
++    result = null
+   }
+   return result
+ }

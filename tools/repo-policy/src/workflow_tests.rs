@@ -25,6 +25,7 @@ fn coverage_strip_is_generate_only_and_requires_native_controls() -> Result<(), 
         "        id: generate-coverage\n",
         "        env:\n",
         "          CARGO_PROFILE_TEST_STRIP: debuginfo\n",
+        "          RIPR_TEST_BINARY: ${{ github.workspace }}/target/llvm-cov-target/debug/ripr\n",
         "        run: target/debug/repo-policy run-coverage"
     );
     let controls = concat!(
@@ -46,6 +47,10 @@ fn coverage_strip_is_generate_only_and_requires_native_controls() -> Result<(), 
             && workflow.find(controls) < workflow.find(generate)
     };
     assert!(retained(&text));
+    assert!(!retained(&text.replace(
+        "target/llvm-cov-target/debug/ripr",
+        "target/debug/ripr"
+    )));
     for replacement in ["symbols", "true", "none"] {
         assert!(!retained(&text.replace(
             "CARGO_PROFILE_TEST_STRIP: debuginfo",
@@ -116,7 +121,7 @@ fn linux_llvm_proof_routes_prepare_the_pinned_component_before_tests() -> Result
         };
         let prepared = |text: &str, command: &str| {
             let setup = format!(
-                "      - uses: dtolnay/rust-toolchain@{action}\n        with:\n          toolchain: 1.95.0\n          components: llvm-tools-preview"
+                "      - uses: dtolnay/rust-toolchain@{action}\n        with:\n          toolchain: 1.100.0\n          components: llvm-tools-preview"
             );
             match (text.find(setup.as_str()), text.find(command)) {
                 (Some(setup), Some(test)) => {
@@ -146,7 +151,7 @@ fn linux_llvm_proof_routes_prepare_the_pinned_component_before_tests() -> Result
             command
         ));
         assert!(!prepared(
-            &text.replace("toolchain: 1.95.0", "toolchain: stable"),
+            &text.replace("toolchain: 1.100.0", "toolchain: stable"),
             command
         ));
         let test_first = format!("{command}\n{text}");
@@ -488,11 +493,13 @@ jobs:
   rust-github:
     needs: [admission, detect-docs-only]
     if: >-
+      github.repository == 'EffortlessMetrics/ripr-swarm' && (
       !cancelled() &&
       needs.admission.result == 'success' &&
       needs.admission.outputs.proof_phase == 'qualification' &&
       needs.detect-docs-only.result == 'success' &&
       needs.admission.outputs.docs_only != 'true'
+      )
     uses: ./.github/workflows/rust-gates.yml
     with:
       runner-config: '"ubuntu-latest"'
@@ -502,11 +509,13 @@ jobs:
   rust-github-tests:
     needs: [admission, detect-docs-only]
     if: >-
+      github.repository == 'EffortlessMetrics/ripr-swarm' && (
       !cancelled() &&
       needs.admission.result == 'success' &&
       needs.admission.outputs.proof_phase == 'qualification' &&
       needs.detect-docs-only.result == 'success' &&
       needs.admission.outputs.docs_only != 'true'
+      )
     uses: ./.github/workflows/rust-test-shards.yml
   docs-gate:
     name: Ripr Docs Gate
@@ -1265,8 +1274,8 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
         routed_rust_ready_event_contract_violations(&any_label_request)
     );
     let skippable_result = workflow.replace(
-        "    if: always()\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n      - name: Check out trusted admission bundle for the review recheck",
-        "    if: success()\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n      - name: Check out trusted admission bundle for the review recheck",
+        "    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (always())\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n      - name: Check out trusted admission bundle for the review recheck",
+        "    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (success())\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n      - name: Check out trusted admission bundle for the review recheck",
     );
     assert_ne!(
         skippable_result, workflow,
@@ -1275,7 +1284,7 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
     assert!(
         routed_rust_ready_event_contract_violations(&skippable_result)
             .iter()
-            .any(|violation| violation.contains("job-level `if: always()`")),
+            .any(|violation| violation.contains("result job must keep the job-level")),
         "a skippable result reports success when skipped: {:?}",
         routed_rust_ready_event_contract_violations(&skippable_result)
     );
@@ -1306,7 +1315,7 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
         ),
         (
             "the e2e job call and its selection condition",
-            "    if: ${{ !cancelled() && needs.vscode-select.result == 'success' && needs.vscode-select.outputs.selected == 'true' }}\n    uses: ./.github/workflows/vscode-e2e.yml\n",
+            "    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (!cancelled() && needs.vscode-select.result == 'success' && needs.vscode-select.outputs.selected == 'true')\n    uses: ./.github/workflows/vscode-e2e.yml\n",
             "    if: ${{ !cancelled() }}\n    uses: ./.github/workflows/noop.yml\n",
             "run the extension e2e only when selected",
         ),
@@ -1359,6 +1368,12 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
         .replace(
             "github.event_name != 'pull_request' || github.event.label.name == 'merge-ready')\n",
             "true)\n",
+        )
+        // Inside the ripr-swarm repository guard the admission condition
+        // closes two parentheses.
+        .replace(
+            "github.event_name != 'pull_request' || github.event.label.name == 'merge-ready'))\n",
+            "true))\n",
         );
         assert_ne!(
             unguarded, workflow,
@@ -1371,6 +1386,38 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
             "job {job} must be guarded against nonrequest labels: {violations:?}"
         );
     }
+    // #19868: dropping the refusal hygiene, or widening it beyond an admission
+    // failure, must fail the contract so a refused request keeps its label
+    // only by an explicit contract change.
+    let hygiene_dropped =
+        workflow.replace("admission-refusal-hygiene:", "admission-refusal-removed:");
+    assert_ne!(
+        hygiene_dropped, workflow,
+        "fixture must rename the hygiene job"
+    );
+    assert!(
+        routed_rust_ready_event_contract_violations(&hygiene_dropped)
+            .iter()
+            .any(|violation| violation.contains("admission-refusal-hygiene job must")),
+        "removing refusal hygiene must fail the contract: {:?}",
+        routed_rust_ready_event_contract_violations(&hygiene_dropped)
+    );
+    let hygiene_widened = workflow.replacen(
+        "needs.admission.result == 'failure'",
+        "needs.admission.result == 'success'",
+        1,
+    );
+    assert_ne!(
+        hygiene_widened, workflow,
+        "fixture must widen the hygiene guard"
+    );
+    assert!(
+        routed_rust_ready_event_contract_violations(&hygiene_widened)
+            .iter()
+            .any(|violation| violation.contains("only on an admission failure")),
+        "running hygiene on admission success must fail the contract: {:?}",
+        routed_rust_ready_event_contract_violations(&hygiene_widened)
+    );
 }
 
 #[test]
@@ -2431,4 +2478,37 @@ printf '%s' "$FAKE_DESCRIPTOR"
         }
         Ok(())
     }
+}
+
+#[test]
+fn goldens_rebless_refuses_a_judged_fixture_missing_at_the_head() -> Result<(), String> {
+    // #17204: the bless patch is diffed against the merge ref but applied to
+    // the preflight head, so both jobs must name a judged fixture the head
+    // lacks instead of dying on a bare git apply error.
+    let root = crate::test_support::workspace_root()?;
+    let text = fs::read_to_string(root.join(".github/workflows/goldens-rebless.yml"))
+        .map_err(|error| error.to_string())?;
+    assert!(text.contains("name: Require judged fixtures to exist at the preflight head"));
+    assert!(text.contains("git ls-tree 'HEAD^2' -- \"fixtures/$f\""));
+    assert!(text.contains(
+        "judged fixture(s) missing at the preflight head:$missing; the bless patch is diffed against the merge ref and cannot apply to a head that lacks them; rebase the PR onto current main and re-dispatch"
+    ));
+    assert!(text.contains(
+        "bless patch does not apply to the preflight head: judged fixture(s) missing at the head:$missing"
+    ));
+    // The preserved validations stay: judged-only paths and mode refusals.
+    assert!(text.contains("patch touches unjudged fixture $fixture"));
+    assert!(text.contains("patch contains renames, copies, symlinks or mode changes"));
+    Ok(())
+}
+
+#[test]
+fn mcp_pair_receipt_uses_the_subject_build_compiler() -> Result<(), String> {
+    let root = crate::test_support::workspace_root()?;
+    let text = fs::read_to_string(root.join(".github/workflows/python-wheel-qualification.yml"))
+        .map_err(|error| error.to_string())?;
+    assert!(text.contains("(cd pair-source/baseline && rustc -vV) > pair/rustc-version.txt"));
+    assert!(text.contains("(cd pair-source/baseline && cargo -vV) > pair/cargo-version.txt"));
+    assert!(!text.contains("          rustc -vV > pair/rustc-version.txt"));
+    Ok(())
 }

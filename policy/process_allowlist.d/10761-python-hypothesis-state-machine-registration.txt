@@ -1,0 +1,1 @@
+crates/ripr/tests/python_hypothesis_state_machine_registration.rs|Command::new|1|10761-python-hypothesis-state-machine-registration|Spawns only the built ripr binary (CARGO_BIN_EXE_ripr) against an isolated temp fixture repo (check --format json); git runs through the shared fixture_git helper; fixed argv, no shell or network.

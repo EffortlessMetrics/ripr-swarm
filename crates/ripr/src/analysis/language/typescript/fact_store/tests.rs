@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
 use super::*;
 
 #[test]
@@ -14,11 +15,18 @@ fn schema_version_pins_ast_probe_shape_facts() -> Result<(), String> {
     // module-private class methods (#15928): an envelope written without
     // them would keep withholding that reach. "16" adds CommonJS export
     // writes as module entries and their `commonjs_whole` flag (#16369).
-    assert_eq!(TYPESCRIPT_FILE_FACT_SCHEMA_VERSION, "16");
-    // A stale-schema envelope: the exact bytes the pre-#11250 ("3")
-    // binary wrote — same identity, valid integrity digest, older
-    // schema version — sitting at the entry path the current key
-    // computes, so only the version gate can refuse it.
+    // "18" retains the selected assertion argument offset for repair binding.
+    // "19" records the default object's property names for each owner.
+    // "20" records whether the test file rebinds `require`.
+    // "21" records body-level NestJS testing-module receivers.
+    // "22" adds module entries through exported class members and their
+    // `exported_class` field (#17560).
+    // "23" adds mock call sites on test-file mock registrations (#17574).
+    // "24" adds rebound export slot names on owners (#19408).
+    // "25" adds object property entries (#18333).
+    assert_eq!(TYPESCRIPT_FILE_FACT_SCHEMA_VERSION, "25");
+    // Use the previous generation's field layout with a valid digest, the
+    // current build identity and the current entry path to isolate the version gate.
     let root = super::super::tests::ts_unique_tempdir("ts-fact-schema-stale")?;
     let store = TypeScriptFileFactStore::at(&root);
     let relative = Path::new("src/a.ts");
@@ -31,9 +39,15 @@ fn schema_version_pins_ast_probe_shape_facts() -> Result<(), String> {
         phase_two: super::super::owners::PhaseTwoFacts::default(),
     };
     let mut stale = TypeScriptFileFactEnvelope::new(&key, facts.clone(), None, None);
-    stale.typescript_file_fact_schema_version = "3".to_string();
+    stale.typescript_file_fact_schema_version = "16".to_string();
     let digest = stale.expected_digest()?;
     let bytes = seam_cache::encode_integrity_body(&stale, digest)?;
+    let wire: serde_json::Value = serde_json::from_slice(&bytes).map_err(|err| err.to_string())?;
+    let exports = wire
+        .pointer("/file_facts/export_facts")
+        .ok_or("missing export facts")?;
+    assert!(exports.get("commonjs_names_complete").is_none());
+    assert!(exports.get("plain_require_local").is_none());
     std::fs::create_dir_all(store.dir_path()).map_err(|err| {
         format!(
             "create stale-schema entry dir {}: {err}",
@@ -63,6 +77,78 @@ fn schema_version_pins_ast_probe_shape_facts() -> Result<(), String> {
         "a current-schema envelope at the same path must be a hit"
     );
     Ok(())
+}
+
+// #20594: a fact field can change without a schema bump only because an
+// entry another build wrote is never served. The envelope repeats the build
+// identity, so an entry with this schema version, this path, this content and
+// a valid digest still misses when another build wrote it. The positive
+// control writes the same envelope under this build and is served.
+#[test]
+fn an_entry_from_another_build_is_never_served() -> Result<(), String> {
+    let root = super::super::tests::ts_unique_tempdir("ts-fact-other-build")?;
+    let store = TypeScriptFileFactStore::at(&root);
+    let relative = Path::new("src/a.ts");
+    let source = "export const a = 1;\n";
+    let key = TypeScriptFileFactKey::with_alias_digest(relative, source, &root, (0, 0));
+    let facts = FileFacts {
+        parse_error: None,
+        owners: Vec::new(),
+        export_facts: super::super::related_tests::ModuleExportFacts::default(),
+        phase_two: super::super::owners::PhaseTwoFacts::default(),
+    };
+    let mut other_build = key.clone();
+    other_build.analyzer_version = format!("{}+another-build", key.analyzer_version);
+    assert_eq!(
+        other_build.schema_version,
+        TYPESCRIPT_FILE_FACT_SCHEMA_VERSION
+    );
+    let planted = TypeScriptFileFactEnvelope::new(&other_build, facts.clone(), None, None);
+    let digest = planted.expected_digest()?;
+    let bytes = seam_cache::encode_integrity_body(&planted, digest)?;
+    std::fs::create_dir_all(store.dir_path()).map_err(|err| err.to_string())?;
+    let entry = store.entry_path(relative, source);
+    std::fs::write(&entry, &bytes).map_err(|err| err.to_string())?;
+    let own_identity_load = store.load(&other_build);
+    let other_build_load = store.load(&key);
+    let current = TypeScriptFileFactEnvelope::new(&key, facts, None, None);
+    let digest = current.expected_digest()?;
+    let bytes = seam_cache::encode_integrity_body(&current, digest)?;
+    std::fs::write(&entry, &bytes).map_err(|err| err.to_string())?;
+    let current_load = store.load(&key);
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(
+        matches!(own_identity_load, CacheLoad::Hit(_)),
+        "the planted entry is well formed: its own build identity reads it"
+    );
+    assert!(
+        matches!(other_build_load, CacheLoad::Miss),
+        "this build must not be served another build's entry"
+    );
+    assert!(
+        matches!(current_load, CacheLoad::Hit(_)),
+        "the same envelope written by this build is served"
+    );
+    Ok(())
+}
+
+// #20594: the entry file name binds the build identity too.
+#[test]
+fn the_entry_file_name_binds_the_build_identity() {
+    let parts = [
+        TYPESCRIPT_FILE_FACT_SCHEMA_VERSION,
+        crate::build_identity::cache_identity(),
+        "src/a.ts",
+        "hash",
+    ];
+    assert_eq!(
+        TypeScriptFileFactKey::filename_for("src/a.ts", "hash"),
+        format!(
+            "{:016x}.json",
+            seam_cache::fnv1a_64(parts.join("\0").as_bytes())
+        ),
+        "the file name is the digest of schema, build identity, path and content"
+    );
 }
 
 #[test]
@@ -216,5 +302,54 @@ fn tampered_envelope_fails_integrity() -> Result<(), String> {
         refused_by_key_or_digest > 0,
         "no flip reached the key or digest check"
     );
+    Ok(())
+}
+
+#[test]
+fn current_schema_round_trips_the_selected_argument_offset() -> Result<(), String> {
+    // A warm run must read the same repair-binding offset a cold run
+    // extracted; a serializer that dropped it would withhold a packet only
+    // when the cache is warm.
+    let root = super::super::tests::ts_unique_tempdir("ts-fact-observed-start")?;
+    let store = TypeScriptFileFactStore::at(&root);
+    let relative = Path::new("test/a.test.ts");
+    let source = "import { it, expect } from 'vitest';\nimport { discount as d } from '../src/price';\nit('checks', () => { expect(d(200)).toBe(180); });\n";
+    let extraction = super::super::tests_extract::extract_tests_with_expansion(relative, source);
+    let start = extraction
+        .0
+        .first()
+        .and_then(|test| test.assertions.first())
+        .and_then(|assertion| assertion.observed_start)
+        .ok_or("extraction recorded no selected argument offset")?;
+    assert_eq!(
+        source.get(start as usize..start as usize + 6),
+        Some("d(200)")
+    );
+    let key = TypeScriptFileFactKey::with_alias_digest(relative, source, &root, (0, 0));
+    let facts = FileFacts {
+        parse_error: None,
+        owners: Vec::new(),
+        export_facts: super::super::related_tests::ModuleExportFacts::default(),
+        phase_two: super::super::owners::PhaseTwoFacts::default(),
+    };
+    // The production writer, so a writer that dropped the extraction fails here.
+    let stored = store.store(&key, &facts, Some(&extraction), None);
+    let loaded = store.load(&key);
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(
+        stored,
+        Ok(true),
+        "the production writer must persist the entry"
+    );
+    let CacheLoad::Hit(persisted) = loaded else {
+        return Err("a current-schema envelope must be a hit".to_string());
+    };
+    let reloaded = persisted
+        .test_extraction
+        .as_ref()
+        .and_then(|extraction| extraction.0.first())
+        .and_then(|test| test.assertions.first())
+        .and_then(|assertion| assertion.observed_start);
+    assert_eq!(reloaded, Some(start));
     Ok(())
 }

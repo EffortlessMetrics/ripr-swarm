@@ -942,7 +942,6 @@ fn render_markdown(receipt: &Receipt) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
     fn abbreviated_inputs_are_rejected() -> Result<(), String> {
@@ -1569,11 +1568,8 @@ mod tests {
     }
 
     fn temp_root(label: &str) -> Result<PathBuf, String> {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|error| error.to_string())?
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!("ripr-{label}-{nonce}"));
+        let suffix = crate::tests::unique_temp_suffix();
+        let root = std::env::temp_dir().join(format!("ripr-{label}-{suffix}"));
         fs::create_dir_all(&root).map_err(|error| error.to_string())?;
         Ok(root)
     }

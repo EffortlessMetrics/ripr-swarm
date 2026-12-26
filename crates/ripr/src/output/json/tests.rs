@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "output"))]
 use super::{context_packet::render_context_packet, render, report::finding_json};
 use crate::analysis_outcome::{
     AnalysisIdentity, AnalysisLimitation, AnalysisLimitationKind, AnalysisOutcome,
@@ -401,6 +402,12 @@ fn render_emits_analysis_scope_block_for_partial_scope_run() -> Result<(), Strin
             &scope["run_status"],
             serde_json::json!("limited_partial_scope"),
             "run_status",
+        ),
+        // #17796: the partial-selection budget is language-neutral.
+        (
+            &scope["basis"],
+            serde_json::json!("partial_diff_budget"),
+            "basis",
         ),
         (
             &scope["downstream_consumable"],
@@ -1164,6 +1171,7 @@ fn render_adds_presentation_text_finding_alignment_when_supported() -> Result<()
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -1300,6 +1308,7 @@ fn render_projects_presentation_text_visibility_and_observer_states() -> Result<
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -1482,6 +1491,7 @@ fn render_projects_config_policy_alignment_states() -> Result<(), String> {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -2191,12 +2201,27 @@ fn finding_json_states_typescript_preview_canonical_gap_id() -> Result<(), Strin
         serde_json::from_str(&out).map_err(|err| format!("finding JSON parse failed: {err}"))?;
     assert!(value.get("canonical_gap_id").is_none());
 
-    // JavaScript shares the preview card and probe family but has no
-    // TypeScript gap identity (#10709 review).
+    // JavaScript shares the preview card and probe family, and its repair
+    // route already uses the same `gap:typescript:` id, so the finding
+    // states it too; without it `ripr continue` cannot match the gap (#17343).
     let mut js = finding.clone();
     js.language = Some(LanguageId::JavaScript);
+    js.id = "probe:src_lib.mjs:typescript_preview:1a2b3c4d".to_string();
     let mut out = String::new();
     finding_json(&mut out, &js, 0);
+    let value: serde_json::Value =
+        serde_json::from_str(&out).map_err(|err| format!("finding JSON parse failed: {err}"))?;
+    assert_eq!(
+        value["canonical_gap_id"],
+        "gap:typescript:typescript_preview:1a2b3c4d"
+    );
+
+    // Negative: a JavaScript finding whose id is not a preview probe id
+    // states none.
+    let mut js_other_id = js.clone();
+    js_other_id.id = "probe:src_lib.mjs:other:1a2b3c4d".to_string();
+    let mut out = String::new();
+    finding_json(&mut out, &js_other_id, 0);
     let value: serde_json::Value =
         serde_json::from_str(&out).map_err(|err| format!("finding JSON parse failed: {err}"))?;
     assert!(value.get("canonical_gap_id").is_none());
@@ -2214,11 +2239,11 @@ fn finding_json_projects_perl_preview_card_public_preview_scope() -> Result<(), 
         serde_json::from_str(&out).map_err(|err| format!("finding JSON parse failed: {err}"))?;
 
     let card = &value["perl_preview_card"];
-    let shared = crate::output::perl_preview_card::perl_preview_card_json(&finding)
-        .ok_or_else(|| "expected shared perl_preview_card_json projection".to_string())?;
+    let shared = crate::output::perl_gap_record_projection::perl_preview_projection_json(&finding)
+        .ok_or_else(|| "expected shared Perl preview projection".to_string())?;
     assert_eq!(
         card, &shared,
-        "check JSON must embed the shared perl_preview_card_json projection (#3225)"
+        "check JSON must embed the shared Perl preview projection (#3225)"
     );
     assert_eq!(card["card_version"], "perl_preview_card.v1");
     assert_eq!(card["language"], "perl");
@@ -2234,7 +2259,9 @@ fn finding_json_projects_perl_preview_card_public_preview_scope() -> Result<(), 
     assert_eq!(card["agent_packet_ready"], false);
     assert_eq!(card["gate_candidate"], false);
     assert_eq!(card["badge_candidate"], false);
+    assert_eq!(card["baseline_candidate"], false);
     assert_eq!(card["ripr_zero_candidate"], false);
+    assert_eq!(card["ripr_plus_candidate"], false);
     assert_eq!(card["verify"]["command"], "prove t/app.t");
     assert_eq!(card["verify"]["status"], "preview_fact_only_not_delegated");
     assert!(card["receipt"]["command"].is_null());
@@ -2246,6 +2273,20 @@ fn finding_json_projects_perl_preview_card_public_preview_scope() -> Result<(), 
     assert!(card.get("allowed_edit_boundaries").is_none());
     assert!(card.get("forbidden_edit_boundaries").is_none());
     assert!(card["receipt"].get("argv").is_none());
+    let record = &card["gap_record"];
+    assert_eq!(record["language"], "perl");
+    assert_eq!(record["authority_boundary"], "preview_advisory_only");
+    assert_eq!(
+        record["projection_eligibility"]["markdown_advisory"]["eligible"],
+        true
+    );
+    assert_eq!(
+        record["projection_eligibility"]["agent_packet"]["eligible"],
+        false
+    );
+    assert!(record.get("receipt_command").is_none());
+    assert!(record.get("command_specs").is_none());
+    assert!(record.get("safe_gate_predicate").is_none());
     assert!(!out.contains("perl_internal_agent_packet"));
     assert!(!out.contains("perl_repair_card"));
     Ok(())
@@ -2398,6 +2439,7 @@ fn unknown_finding() -> Finding {
         observed_sink: None,
         oracle_alignment: None,
         alignment_reason: None,
+        superseded_alignment_reason: None,
         source_currentness: crate::domain::SourceCurrentness::CandidateCurrent,
         base_line: None,
     }
@@ -2425,6 +2467,7 @@ fn sample_output(base: Option<String>) -> CheckOutput {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -2568,6 +2611,7 @@ fn json_size_budget_for_many_shared_line_text_value_facts() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -2688,6 +2732,7 @@ fn single_finding_output(finding: Finding) -> CheckOutput {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -2721,6 +2766,7 @@ fn json_render_emits_scope_disclosures_when_no_scope_provided() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -2790,6 +2836,7 @@ fn json_render_omits_scope_disclosures_when_scope_provided() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,
@@ -2835,6 +2882,7 @@ fn json_guidance_recommends_pilot_not_mode_fast() {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         analysis_outcome: None,

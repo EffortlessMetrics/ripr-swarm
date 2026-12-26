@@ -403,10 +403,13 @@ Create `xtask/src/reports/` directory; move report generation.
 
 ## Standard PR Acceptance Gate
 
+On native Windows, run `cargo xtask precommit` from the repository root. It
+checks formatting in bounded rustfmt batches before running other gates. On
+Unix, `cargo fmt --check` runs the formatting check alone.
+
 Every PR must pass:
 
 ```bash
-cargo fmt --check
 cargo test --workspace
 cargo xtask check-architecture
 cargo xtask check-public-api
@@ -445,7 +448,7 @@ Architecture:
 - [ ] New helpers are private or pub(crate), not public
 
 Evidence:
-- [ ] cargo fmt --check
+- [ ] Workspace formatting passed (Windows: formatting step of cargo xtask precommit, Unix: cargo fmt --check).
 - [ ] cargo test --workspace
 - [ ] cargo xtask check-architecture
 - [ ] cargo xtask check-public-api

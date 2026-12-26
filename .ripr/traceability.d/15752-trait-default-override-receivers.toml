@@ -1,0 +1,16 @@
+# A changed trait default gets no direct owner credit from a call that may run
+# an override: a local named like the method no longer disables the check, and
+# indexed or field trait-object receivers may hold the overriding type (#15752).
+[[extend]]
+id = "RIPR-SPEC-0001"
+tests = [
+  "crates/ripr/tests/rust_trait_default_override_receivers.rs::a_local_named_like_the_method_keeps_the_override_check",
+  "crates/ripr/tests/rust_trait_default_override_receivers.rs::an_indexed_trait_object_element_may_run_the_override",
+  "crates/ripr/tests/rust_trait_default_override_receivers.rs::a_trait_object_field_may_run_the_override",
+  "crates/ripr/tests/rust_trait_default_override_receivers.rs::a_call_on_a_type_that_keeps_the_default_keeps_direct_credit",
+  "crates/ripr/tests/rust_trait_default_override_receivers.rs::a_range_over_a_boxed_local_is_not_a_field_receiver",
+]
+code = [
+  "crates/ripr/src/analysis/classify/related_tests/dispatch_target.rs",
+  "crates/ripr/src/analysis/classify/owner_pin/dyn_box.rs",
+]

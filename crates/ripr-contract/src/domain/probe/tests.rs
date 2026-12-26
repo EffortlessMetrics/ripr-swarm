@@ -62,6 +62,15 @@ fn a_changed_constant_offers_a_stub_route_but_other_static_unknown_probes_do_not
     assert!(probe_over(ProbeFamily::Predicate, "a > b").offers_stub_route());
 }
 
+#[test]
+fn compile_time_invariant_gloss_is_conditional() {
+    let gloss = StopReason::CompileTimeInvariant.describe();
+    assert!(
+        gloss.contains("can prevent builds that evaluate it"),
+        "{gloss}"
+    );
+}
+
 /// #4323: every stop-reason gloss is one clean clause (no whitespace runs
 /// from broken literal continuations) and differs from its token.
 #[test]

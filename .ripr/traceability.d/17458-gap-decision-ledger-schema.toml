@@ -1,0 +1,10 @@
+# Published gap decision ledger schema: producer bytes against the schema (#17458).
+[[extend]]
+id = "RIPR-SPEC-0005"
+tests = [
+  "crates/ripr/tests/gap_decision_ledger_json_schema.rs::the_checker_covers_every_keyword_the_gap_ledger_schema_uses",
+  "crates/ripr/tests/gap_decision_ledger_json_schema.rs::command_spec_def_matches_the_repo_exposure_schema",
+  "crates/ripr/tests/gap_decision_ledger_json_schema.rs::gap_decision_ledger_json_conforms_to_the_published_schema",
+  "crates/ripr/tests/gap_decision_ledger_json_schema.rs::published_gap_ledger_schema_rejects_documents_it_forbids",
+]
+code = ["crates/ripr/tests/common/published_schema.rs"]

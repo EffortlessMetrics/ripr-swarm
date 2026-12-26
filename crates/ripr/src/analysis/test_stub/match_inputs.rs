@@ -391,7 +391,7 @@ fn distinct(a: &Value, b: &Value) -> bool {
 /// item of the name, a rename to it, an import of it other than through
 /// `super::` or `self::`, a glob import other than `super::*` / `self::*`,
 /// or an item-position macro call or macro definition that mentions it.
-pub(super) fn unit_variants(file: &SourceFile, name: &str) -> Option<Vec<String>> {
+pub(in crate::analysis) fn unit_variants(file: &SourceFile, name: &str) -> Option<Vec<String>> {
     let mut found = None;
     for node in file.syntax().descendants() {
         let kind = node.kind();
@@ -567,7 +567,7 @@ pub(super) fn unstable_before_offset(owner: &ast::Fn, name: &str, start: TextSiz
         .any(|node| binds_or_assigns(&node, name))
 }
 
-fn binds_or_assigns(node: &SyntaxNode, name: &str) -> bool {
+pub(super) fn binds_or_assigns(node: &SyntaxNode, name: &str) -> bool {
     if let Some(ident) = ast::IdentPat::cast(node.clone()) {
         return ident.name().is_some_and(|n| unraw(n.text()) == unraw(name));
     }

@@ -349,3 +349,22 @@ fn commonjs_exports_reads_only_a_known_export_shape() {
         [named("a", "a"), named("c", "b")]
     );
 }
+
+#[test]
+fn named_export_uses_its_module_binding_when_the_whole_export_has_the_same_name()
+-> Result<(), String> {
+    let test = test_file(
+        "const { stream } = require('../src/cart');",
+        "    stream(50);",
+    );
+    let exports =
+        "module.exports = function run(n) { return total(n); };\nmodule.exports.stream = run;\n";
+    let plain = format!("{TOTAL}function run(n) {{ return total(n); }}\n{exports}");
+    let generator = format!("{TOTAL}function* run(n) {{ yield 1; }}\n{exports}");
+
+    let positive = finding("plain-collision", "ts", &plain, &test)?;
+    assert!(positive.related_tests.iter().any(|test| {
+        test.relation_reason == Some(crate::domain::RelationReason::HelperOwnerCall)
+    }));
+    assert_unreached("generator-collision", "ts", &generator, &test)
+}

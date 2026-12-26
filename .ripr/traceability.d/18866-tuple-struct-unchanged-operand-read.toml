@@ -1,0 +1,15 @@
+# A positional read of an unchanged tuple-struct operand confirms nothing (#18866).
+[[extend]]
+id = "RIPR-SPEC-0225"
+tests = [
+  "crates/ripr/src/analysis/classify/reveal/tuple_operand_read/tests.rs::names_only_the_changed_operand_position",
+  "crates/ripr/src/analysis/classify/reveal/tuple_operand_read/tests.rs::respacing_is_not_a_change_but_a_string_spacing_is",
+  "crates/ripr/src/analysis/classify/reveal/tuple_operand_read/tests.rs::other_shapes_name_nothing",
+  "crates/ripr/src/analysis/classify/reveal/tuple_operand_read/tests.rs::a_read_of_only_unchanged_operands_is_recognized",
+  "crates/ripr/src/analysis/classify/reveal/tuple_operand_read/tests.rs::any_other_use_of_the_owner_result_keeps_the_reading",
+]
+fixtures = [
+  "fixtures/rust_tuple_struct_unchanged_operand_read",
+  "fixtures/rust_tuple_struct_changed_operand_read_exposed",
+]
+code = ["crates/ripr/src/analysis/classify/reveal/tuple_operand_read.rs"]

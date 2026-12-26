@@ -1,0 +1,4 @@
+[[extend]]
+id = "RIPR-SPEC-0094"
+fixtures = ["fixtures/collection_argument_plain_rebound"]
+tests = ["crates/ripr/src/analysis/classify/reveal/tests.rs::direct_collection_read_tracks_replacements_in_source_order"]

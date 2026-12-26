@@ -87,6 +87,8 @@ fn check_output(layout: Layout) -> Result<Value, String> {
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
     };
@@ -126,6 +128,7 @@ fn check_output(layout: Layout) -> Result<Value, String> {
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         partial_scope: None,
@@ -538,7 +541,7 @@ const EXPECTED_RECORD: &str = r#"{
       "reason": "pr_local_not_repo_scoped"
     }
   },
-  "receipt_command": "ripr receipt write --gap 'gap:python:src/pricing.py:calculate_discount:predicate_boundary:predicate:amount>=threshold' --verify-command 'python -m unittest tests.test_plain.CheckoutTests.test_same' --status not_run --out target/ripr/receipts/gap-python-src-pricing.py-calculate_discount-predicate_boundary-predicate-amount-threshold.json",
+  "receipt_command": "ripr receipt write --gap 'gap:python:src/pricing.py:calculate_discount:predicate_boundary:predicate:amount>=threshold' --verify-command 'python -m unittest tests.test_plain.CheckoutTests.test_same' --status not_run --out 'target/ripr/receipts/gap%3Apython%3Asrc%2Fpricing.py%3Acalculate_discount%3Apredicate_boundary%3Apredicate%3Aamount%3E=threshold.json'",
   "regeneration_commands": [
     "ripr check --root . --json > target/ripr/reports/after-check.json"
   ],
@@ -634,7 +637,7 @@ const EXPECTED_MIXED_RECORD: &str = r#"{
       "reason": "pr_local_not_repo_scoped"
     }
   },
-  "receipt_command": "ripr receipt write --gap 'gap:python:src/pricing.py:calculate_discount:predicate_boundary:predicate:amount>=threshold' --verify-command 'python -m pytest tests/test_mixed.v2.py::TestGood::test_same' --status not_run --out target/ripr/receipts/gap-python-src-pricing.py-calculate_discount-predicate_boundary-predicate-amount-threshold.json",
+  "receipt_command": "ripr receipt write --gap 'gap:python:src/pricing.py:calculate_discount:predicate_boundary:predicate:amount>=threshold' --verify-command 'python -m pytest tests/test_mixed.v2.py::TestGood::test_same' --status not_run --out 'target/ripr/receipts/gap%3Apython%3Asrc%2Fpricing.py%3Acalculate_discount%3Apredicate_boundary%3Apredicate%3Aamount%3E=threshold.json'",
   "regeneration_commands": [
     "ripr check --root . --json > target/ripr/reports/after-check.json"
   ],

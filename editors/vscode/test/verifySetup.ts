@@ -1,6 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { downloadVSCodeWithRetry, requireEditorDisplay, resetEditorSetupEvidence, verifyHostPrerequisites } from './hostPrerequisites';
+import { downloadVSCodeWithRetry, editorDownloadFailure, requireEditorDisplay, resetEditorSetupEvidence, verifyHostPrerequisites } from './hostPrerequisites';
 import { redactHostDiagnosticsPrefix } from './hostDiagnostics';
 
 export interface EditorSetupRuntime {
@@ -46,7 +46,9 @@ export async function verifyEditorSetup(runtime: EditorSetupRuntime = defaultEdi
     }
     runtime.report({ kind: 'ripr.developer-setup', schema_version: 1,
       mode: 'explicit_editor_verification', phases,
-      error: redactHostDiagnosticsPrefix(String(error), 2048).toString('utf8') }, true);
+      error: phases.acquisition === 'fail'
+        ? editorDownloadFailure(error, process.env)
+        : redactHostDiagnosticsPrefix(String(error), 2048).toString('utf8') }, true);
     throw error;
   }
 }

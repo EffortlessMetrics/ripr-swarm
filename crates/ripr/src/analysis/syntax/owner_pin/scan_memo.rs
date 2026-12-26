@@ -32,6 +32,10 @@ struct ModuleAnswers {
     /// Per node, its child attributes whose test-build availability is not
     /// established as on, in child order.
     unsettled_attributes: HashMap<SyntaxNode, Vec<ast::Attr>>,
+    /// Whether the scanned file's test target is built for the host by a
+    /// plain `cargo test` (#17829). The builtin-name answers above depend
+    /// on it, so a nested scan that disagrees turns it off and drops them.
+    native_host_build: bool,
 }
 
 thread_local! {
@@ -51,12 +55,25 @@ pub(super) struct ModuleScan {
 }
 
 impl ModuleScan {
-    pub(super) fn enter() -> Self {
+    /// `native_host_build`: whether a plain `cargo test` builds the scanned
+    /// file's test target for the host
+    /// (`native_host_items::is_native_host_test_build`).
+    pub(super) fn enter(native_host_build: bool) -> Self {
         MODULE_ANSWERS.with(|answers| {
             let mut answers = answers.borrow_mut();
             let outermost = answers.is_none();
-            if outermost {
-                *answers = Some(ModuleAnswers::default());
+            match answers.as_mut() {
+                None => {
+                    *answers = Some(ModuleAnswers {
+                        native_host_build,
+                        ..ModuleAnswers::default()
+                    });
+                }
+                Some(live) if live.native_host_build != native_host_build => {
+                    live.native_host_build = false;
+                    live.builtin_names.clear();
+                }
+                Some(_) => {}
             }
             Self { outermost }
         })
@@ -79,6 +96,17 @@ pub(super) fn module_memo_is_live() -> bool {
 #[cfg(test)]
 fn count_walk() {
     MODULE_WALKS.with(|walks| walks.set(walks.get() + 1));
+}
+
+/// Whether the live scan reads a file whose test target a plain `cargo test`
+/// builds for the host (#17829). False outside a scan.
+pub(super) fn native_host_build() -> bool {
+    MODULE_ANSWERS.with(|answers| {
+        answers
+            .borrow()
+            .as_ref()
+            .is_some_and(|answers| answers.native_host_build)
+    })
 }
 
 /// [`super::builtin_name_holds_uncached`], memoized within a scan.

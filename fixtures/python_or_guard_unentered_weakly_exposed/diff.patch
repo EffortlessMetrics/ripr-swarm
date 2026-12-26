@@ -1,0 +1,9 @@
+diff --git a/src/lib.py b/src/lib.py
+--- a/src/lib.py
++++ b/src/lib.py
+@@ -1,4 +1,4 @@
+ def size(x):
+     if x == "a" or x == "b":
+-        return 10
++        return 11
+     return len(x)

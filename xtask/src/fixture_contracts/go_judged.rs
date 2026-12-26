@@ -23,7 +23,7 @@ fn names(dir: &Path) -> Result<BTreeSet<String>, String> {
             entry
                 .file_name()
                 .into_string()
-                .map_err(|_| "non-UTF8 fixture name")?,
+                .map_err(|name| format!("non-UTF8 fixture name {}", name.to_string_lossy()))?,
         );
     }
     Ok(names)
@@ -312,21 +312,23 @@ mod tests {
     fn upstream_replay_requires_the_selected_patch_bytes() -> Result<(), String> {
         let root =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/go-judged-corpus/upstream");
-        let copy = crate::tests::temp_dir("go-upstream-patch-pin");
-        crate::tests::copy_dir_recursive(&root, &copy)?;
-        assert!(check_upstream(&copy)? > 0);
+        let guard = TempCopy(crate::tests::temp_dir("go-upstream-patch-pin"));
+        let copy = guard.0.as_path();
+        crate::tests::copy_dir_recursive(&root, copy)?;
+        assert!(check_upstream(copy)? > 0);
         fs::write(copy.join("masterminds-semver-less-equal/change.patch"), b"")
             .map_err(|e| e.to_string())?;
-        assert!(check_upstream(&copy).is_err_and(|e| e.contains("digest mismatch: change.patch")));
-        fs::remove_dir_all(copy).map_err(|e| e.to_string())
+        assert!(check_upstream(copy).is_err_and(|e| e.contains("digest mismatch: change.patch")));
+        Ok(())
     }
 
     #[test]
     fn upstream_selection_rejects_repinned_broken_provenance() -> Result<(), String> {
         let root =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/go-judged-corpus/upstream");
-        let copy = crate::tests::temp_dir("go-upstream-provenance");
-        crate::tests::copy_dir_recursive(&root, &copy)?;
+        let guard = TempCopy(crate::tests::temp_dir("go-upstream-provenance"));
+        let copy = guard.0.as_path();
+        crate::tests::copy_dir_recursive(&root, copy)?;
         let source = super::super::retained_files::read_json(&root.join("selection.json"))?;
         for (field, value, error) in [
             ("head", Value::Null, "missing string head"),
@@ -356,19 +358,28 @@ mod tests {
             )
             .map_err(|e| e.to_string())?;
             assert!(
-                check_upstream(&copy).is_err_and(|e| e.contains(error)),
+                check_upstream(copy).is_err_and(|e| e.contains(error)),
                 "{field}"
             );
         }
-        fs::remove_dir_all(copy).map_err(|e| e.to_string())
+        Ok(())
+    }
+
+    struct TempCopy(std::path::PathBuf);
+
+    impl Drop for TempCopy {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
     }
 
     #[test]
     fn removing_a_hard_row_still_fails_after_repinning() -> Result<(), String> {
         let retained = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures/go-judged-corpus");
-        let copy = crate::tests::temp_dir("go-seed-row-removal");
-        crate::tests::copy_dir_recursive(&retained, &copy)?;
-        check(&copy)?;
+        let guard = TempCopy(crate::tests::temp_dir("go-seed-row-removal"));
+        let copy = guard.0.as_path();
+        crate::tests::copy_dir_recursive(&retained, copy)?;
+        check(copy)?;
         let mut manifest = super::super::retained_files::read_json(&copy.join("manifest.json"))?;
         manifest["cases"]
             .as_array_mut()
@@ -381,8 +392,7 @@ mod tests {
             format!("{}  manifest.json\n", digest(&bytes)),
         )
         .map_err(|e| e.to_string())?;
-        let result = check(&copy);
-        fs::remove_dir_all(copy).map_err(|e| e.to_string())?;
+        let result = check(copy);
         assert!(result.is_err_and(|e| e.contains("unselected source/diff")));
         Ok(())
     }

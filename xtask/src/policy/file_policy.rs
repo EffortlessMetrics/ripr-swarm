@@ -1,3 +1,7 @@
+#[path = "file_policy_native_receipt.rs"]
+mod native_receipt;
+pub(crate) use native_receipt::{native_compiler_probe, run_native_policy};
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::Duration;
@@ -113,8 +117,11 @@ fn capture_past_lock_wait(
 /// their other policy/report consumers can move in a later slice.
 /// Whether `check-file-policy` builds test binaries to enumerate the
 /// test-valued `covered_by` selectors.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CoverageEnumeration {
+    /// Only the explicit hosted join. The ordinary CI and standalone paths
+    /// continue to enumerate all applicable selectors in this process.
+    HostedGate(native_receipt::PendingReceipt),
     /// Build and list every applicable selector. Hosted `ci-policy` and the
     /// standalone `cargo xtask check-file-policy` always use this.
     Enumerate,
@@ -124,27 +131,61 @@ pub(crate) enum CoverageEnumeration {
     /// test target; its row says it was not listed. A selector that does not
     /// resolve is built and listed as usual (#13705).
     EnumerateResolvingLibrarySelectorsInSource,
+    /// Local `precommit` for a change set that cannot reach some workspace
+    /// packages (RIPR-SPEC-0280 Rule 9, #14201). As
+    /// `EnumerateResolvingLibrarySelectorsInSource`, except that a selector
+    /// `cargo test -p <package> ...` naming one of `unreached` is not built or
+    /// listed: no changed path lies in that package or in a file it compiles
+    /// from elsewhere, so its listing equals the merge base's. Its row says it
+    /// was not enumerated, and the run retains no coverage subject.
+    EnumerateReachedPackages { unreached: Vec<String> },
     /// The local `precommit` change set touches no Rust source, manifest,
-    /// workspace-wide Rust control file or `policy/` path, so no selector's
+    /// workspace-wide Rust control file or `policy/` path and deletes or
+    /// renames no path, so no selector's
     /// listing can differ from the merge base. The selectors are still parsed;
     /// no Cargo build runs and no coverage is claimed (#13705).
     SkipUnaffectedChangeSet,
 }
 
+impl CoverageEnumeration {
+    /// Whether a library unit-test selector that resolves in source is
+    /// accepted without a build (Rule 7).
+    fn resolves_library_selectors_in_source(&self) -> bool {
+        matches!(
+            self,
+            Self::EnumerateResolvingLibrarySelectorsInSource
+                | Self::EnumerateReachedPackages { .. }
+        )
+    }
+
+    /// Packages whose selectors this run leaves unenumerated (Rule 9).
+    fn unreached_packages(&self) -> &[String] {
+        match self {
+            Self::EnumerateReachedPackages { unreached } => unreached,
+            _ => &[],
+        }
+    }
+}
+
 /// Disclosure row published in place of coverage observations when the
 /// enumeration is skipped. It must never read as an enumerated selector.
-const COVERAGE_NOT_ENUMERATED_DISCLOSURE: &str = "not_enumerated; the local change set touches no Rust source, manifest, workspace-wide Rust control file or `policy/` path, so no test-valued selector was built or listed in this run. Hosted qualification and `cargo xtask check-file-policy` enumerate every applicable selector after source validation succeeds.";
+const COVERAGE_NOT_ENUMERATED_DISCLOSURE: &str = "not_enumerated; the unaffected change set contains only readable UTF-8 text, touches no Rust source, manifest, workspace-wide Rust control file or `policy/` path, and deletes or renames no path. This run built and listed no test-valued selector and supplies no fresh listing.";
 
 pub(crate) fn check_file_policy() -> Result<(), String> {
     check_file_policy_with(CoverageEnumeration::Enumerate)
 }
 
 pub(crate) fn check_file_policy_with(enumeration: CoverageEnumeration) -> Result<(), String> {
+    let report_file = if matches!(enumeration, CoverageEnumeration::HostedGate(_)) {
+        "file-policy-native-gate.md"
+    } else {
+        "file-policy.md"
+    };
     let policy_path = "policy/non-rust-allowlist.toml";
     let mut diagnostics = Vec::new();
     let report_input_error = |phase: &str, error: &str| {
         file_policy_failure_report(phase, error, &[], |body| {
-            crate::write_report("file-policy.md", body)
+            crate::write_report(report_file, body)
         })
     };
     let allowlist = match read_file_policy_allowlist(policy_path) {
@@ -157,16 +198,29 @@ pub(crate) fn check_file_policy_with(enumeration: CoverageEnumeration) -> Result
     };
     let commands = read_file_policy_test_commands(policy_path);
     let enumerated = if violations.is_empty() {
-        coverage_for(enumeration, commands, |commands| {
+        coverage_for(&enumeration, commands, |commands| {
             let in_source =
                 |command: &str| super::library_selector::resolve_in_source(Path::new("."), command);
-            validate_test_covered_by_recorded(
-                policy_path,
+            let (to_validate, unreached) = partition_unreached_packages(
                 commands,
+                FilePolicyHost::current()?,
+                enumeration.unreached_packages(),
+            );
+            let mut observations = validate_test_covered_by_recorded(
+                policy_path,
+                &to_validate,
                 &mut diagnostics,
-                (enumeration == CoverageEnumeration::EnumerateResolvingLibrarySelectorsInSource)
+                enumeration
+                    .resolves_library_selectors_in_source()
                     .then_some(&in_source),
-            )
+                match &enumeration {
+                    CoverageEnumeration::HostedGate(gate) => Some(&gate.deadline),
+                    _ => None,
+                },
+            )?;
+            observations.extend(unreached);
+            observations.sort_by_key(|row| row.selector.line);
+            Ok(observations)
         })
     } else {
         commands.map(|_| None)
@@ -178,19 +232,20 @@ pub(crate) fn check_file_policy_with(enumeration: CoverageEnumeration) -> Result
                 "coverage enumeration",
                 &error,
                 &diagnostics,
-                |body| crate::write_report("file-policy.md", body),
+                |body| crate::write_report(report_file, body),
             );
         }
     };
     let result = finish_policy_report_with_disclosures(
         PolicyReportSpec {
-            report_file: "file-policy.md",
+            report_file,
             check: "check-file-policy",
             why_it_matters: "Rust and xtask are the default implementation surface so repo automation stays typed, tested, and reviewable.",
             fix_kind: FixKind::PolicyExceptionRequired,
             recommended_fixes: &[
                 "Move implementation or automation logic into Rust/xtask.",
                 "If the file belongs to an approved surface, add an allowlist entry with owner and reason.",
+                "Shorten a repository path that exceeds the Windows checkout length bound; it has no allowlist.",
             ],
             rerun_command: "cargo xtask check-file-policy",
             exception_template: Some(
@@ -202,7 +257,11 @@ pub(crate) fn check_file_policy_with(enumeration: CoverageEnumeration) -> Result
             heading: "Test-valued coverage applicability".to_string(),
             intro: "Applicable selectors must enumerate nonzero tests. Enumeration is not test execution. Host-inapplicable selectors are not enumerated and confer no coverage on this host.".to_string(),
             items: if violations.is_empty() {
-                coverage_disclosure_items(coverage.as_deref())
+                let mut items = coverage_disclosure_items(coverage.as_deref());
+                if matches!(enumeration, CoverageEnumeration::HostedGate(_)) {
+                    items.insert(0, "full_proof_pending; packed RIPR selectors require the companion native inventory on this checkout and attempt.".to_string());
+                }
+                items
             } else {
                 vec!["not_enumerated; source paths violate file policy. No covered_by build or listing ran.".to_string()]
             },
@@ -212,7 +271,9 @@ pub(crate) fn check_file_policy_with(enumeration: CoverageEnumeration) -> Result
             items: diagnostics.iter().map(CommandDiagnostic::render).collect(),
         }],
     );
-    if retains_coverage_subject(result.is_ok(), coverage.as_deref()) {
+    if !matches!(enumeration, CoverageEnumeration::HostedGate(_))
+        && retains_coverage_subject(result.is_ok(), coverage.as_deref())
+    {
         // The sidecar only serves the Windows advisory admission step, which
         // refuses a report without it. A passing policy run must not become a
         // failure where git HEAD is unavailable (source export, no commits), so
@@ -252,6 +313,7 @@ fn file_policy_path_violations(allowlist: &[crate::GlobAllow]) -> Result<Vec<Str
             ));
         }
     }
+    violations.extend(super::path_length::repo_path_length_violations()?);
     Ok(violations)
 }
 
@@ -286,8 +348,13 @@ struct TestCoverageObservation {
     host: FilePolicyHost,
     // None is explicitly inapplicable, never a successful empty enumeration.
     selected: Option<Vec<String>>,
+    // Retain the original libtest output for the controller to parse independently.
+    listing: Option<String>,
     // The tests were read from source, not listed from a built test target.
     resolved_in_source: bool,
+    // Not built or listed: the local change set cannot reach the selector's
+    // package (Rule 9). `selected` is then `None`.
+    package_unreached: bool,
 }
 
 const PACKET_COMMON_COMMAND: &str =
@@ -309,14 +376,16 @@ const PACKET_NATIVE_SUBJECTS: [&str; 2] = [
 /// `enumerate` is the only place a Cargo build can start, and it is not called
 /// when the enumeration is skipped.
 fn coverage_for(
-    enumeration: CoverageEnumeration,
+    enumeration: &CoverageEnumeration,
     commands: Result<Vec<FilePolicyTestCommand>, String>,
     enumerate: impl FnOnce(&[FilePolicyTestCommand]) -> Result<Vec<TestCoverageObservation>, String>,
 ) -> Result<Option<Vec<TestCoverageObservation>>, String> {
     let commands = commands?;
     match enumeration {
+        CoverageEnumeration::HostedGate(gate) => gate.enumerate(&commands, enumerate).map(Some),
         CoverageEnumeration::Enumerate
-        | CoverageEnumeration::EnumerateResolvingLibrarySelectorsInSource => {
+        | CoverageEnumeration::EnumerateResolvingLibrarySelectorsInSource
+        | CoverageEnumeration::EnumerateReachedPackages { .. } => {
             accept_file_policy_coverage(|| enumerate(&commands)).map(Some)
         }
         CoverageEnumeration::SkipUnaffectedChangeSet => Ok(None),
@@ -326,9 +395,14 @@ fn coverage_for(
 /// Whether a finished run keeps its retained coverage subject. A failed run
 /// never does. Neither does a run that skipped enumeration: the sidecar would
 /// otherwise vouch for coverage this run did not observe. The same holds for
-/// a run with a selector resolved in source instead of listed.
+/// a run with a selector resolved in source instead of listed, or left
+/// unenumerated because the change set cannot reach its package.
 fn retains_coverage_subject(passed: bool, coverage: Option<&[TestCoverageObservation]>) -> bool {
-    passed && coverage.is_some_and(|rows| rows.iter().all(|row| !row.resolved_in_source))
+    passed
+        && coverage.is_some_and(|rows| {
+            rows.iter()
+                .all(|row| !row.resolved_in_source && !row.package_unreached)
+        })
 }
 
 /// Report rows for the coverage disclosure: one per observation, or the
@@ -388,6 +462,11 @@ fn validate_packet_subjects(
     row: &TestCoverageObservation,
     required: &[&str],
 ) -> Result<(), String> {
+    // Rule 9: the listing equals the merge base's, which hosted qualification
+    // enumerated; this run claims nothing for it and retains no subject.
+    if row.package_unreached {
+        return Ok(());
+    }
     let selected = row.selected.as_ref().ok_or_else(|| {
         format!(
             "applicable packet coverage was not enumerated: {}",
@@ -426,6 +505,10 @@ impl TestCoverageObservation {
                 tests.len(),
                 tests.join(", ")
             ),
+            None if self.package_unreached => {
+                "applicable; not_enumerated; package_unreached_by_local_change; not_listed"
+                    .to_string()
+            }
             None => "not_applicable; selected=not_enumerated".to_string(),
         };
         format!(
@@ -442,7 +525,7 @@ fn validate_test_covered_by(
     path: &str,
     commands: &[FilePolicyTestCommand],
 ) -> Result<Vec<TestCoverageObservation>, String> {
-    validate_test_covered_by_recorded(path, commands, &mut Vec::new(), None)
+    validate_test_covered_by_recorded(path, commands, &mut Vec::new(), None, None)
 }
 
 /// Announce a Cargo child on stderr before and after it runs. A caller that
@@ -476,6 +559,72 @@ fn cargo_child_label(description: &str, args: &[String]) -> String {
     format!("{description}: cargo {}", args.join(" "))
 }
 
+/// The single `-p`/`--package` value of a selector, or `None` for any other
+/// shape (no package, several packages, `--manifest-path`, `--workspace`,
+/// `--all`). Only a selector with exactly one named package can be left out
+/// under Rule 9.
+fn selector_package(command: &str) -> Option<&str> {
+    let mut words = command.split_whitespace();
+    if words.next() != Some("cargo") || words.next() != Some("test") {
+        return None;
+    }
+    let mut package = None;
+    while let Some(word) = words.next() {
+        match word {
+            "--" => break,
+            "-p" | "--package" => {
+                if package.is_some() {
+                    return None;
+                }
+                package = Some(words.next()?);
+            }
+            "--manifest-path" | "--workspace" | "--all" => return None,
+            word if word.starts_with("--package=")
+                || word.starts_with("--manifest-path")
+                || word.starts_with("-p") && word.len() > 2 =>
+            {
+                return None;
+            }
+            _ => {}
+        }
+    }
+    package
+}
+
+/// Splits the selectors into those to validate as usual and observations for
+/// the applicable ones whose package is in `unreached` (Rule 9). A selector
+/// for another host stays with the usual path, which reports it as
+/// inapplicable without building.
+fn partition_unreached_packages(
+    commands: &[FilePolicyTestCommand],
+    host: FilePolicyHost,
+    unreached: &[String],
+) -> (Vec<FilePolicyTestCommand>, Vec<TestCoverageObservation>) {
+    let mut to_validate = Vec::new();
+    let mut left_out = Vec::new();
+    for selector in commands {
+        let applicable = selector
+            .host
+            .is_none_or(|declared| declared.applies_to(host));
+        let skipped = applicable
+            && selector_package(&selector.command)
+                .is_some_and(|package| unreached.iter().any(|name| name == package));
+        if skipped {
+            left_out.push(TestCoverageObservation {
+                selector: selector.clone(),
+                host,
+                selected: None,
+                listing: None,
+                resolved_in_source: false,
+                package_unreached: true,
+            });
+        } else {
+            to_validate.push(selector.clone());
+        }
+    }
+    (to_validate, left_out)
+}
+
 /// Resolves one selector command to test names without a build, or `None`
 /// when the selector must be built and listed.
 type SourceResolver<'a> = &'a dyn Fn(&str) -> Option<Vec<String>>;
@@ -505,7 +654,9 @@ fn partition_resolved_in_source(
                 selector: selector.clone(),
                 host,
                 selected: Some(tests),
+                listing: None,
                 resolved_in_source: true,
+                package_unreached: false,
             }),
             None => to_list.push(selector.clone()),
         }
@@ -513,73 +664,207 @@ fn partition_resolved_in_source(
     (to_list, resolved)
 }
 
+const LIB_TEST_AREAS_ENV: &str = "RIPR_LIB_TEST_AREAS";
+
+/// The override that makes a covered_by child build the ordinary `ripr` lib
+/// tests. A partial lib-test build (#17707) would list only some areas'
+/// tests, so a caller's non-empty selection is replaced by the empty value,
+/// which is the ordinary build.
+///
+/// A caller that selected nothing gets no override. `crates/ripr/build.rs`
+/// declares `rerun-if-env-changed` for the variable, and Cargo tells an unset
+/// variable from an empty one. Setting the empty value in a child of a caller
+/// that left it unset recompiled `ripr` in the child, and again in the next
+/// Cargo command that ran without it: about seven minutes of each hosted
+/// gates job.
+fn ordinary_lib_test_build_env(
+    exported: Option<&std::ffi::OsStr>,
+) -> Option<(&'static str, &'static str)> {
+    exported
+        .is_some_and(|value| !value.is_empty())
+        .then_some((LIB_TEST_AREAS_ENV, ""))
+}
+
 fn validate_test_covered_by_recorded(
     path: &str,
     commands: &[FilePolicyTestCommand],
     diagnostics: &mut Vec<CommandDiagnostic>,
     in_source: Option<SourceResolver<'_>>,
+    deadline: Option<&native_receipt::NativeDeadline>,
 ) -> Result<Vec<TestCoverageObservation>, String> {
     let host = FilePolicyHost::current()?;
-    let (commands, resolved) = partition_resolved_in_source(commands, host, in_source);
-    let commands = commands.as_slice();
-    // Only local `precommit` passes a resolver; it also caps build jobs on a
-    // memory-constrained host. Hosted and standalone runs are left alone.
-    let envs = match in_source {
+    // Only local precommit supplies a resolver and a bounded build-job cap.
+    let cap: &[(&str, &str)] = match in_source {
         Some(_) => crate::cargo_job_cap::local_precommit_envs(),
         None => &[],
     };
-    // Cargo serializes builds on the target-dir lock, so the per-selector
-    // preparations below compile one package at a time. One combined build
-    // per package set lets Cargo schedule each set's targets together; it
-    // only pre-fills the cache.
-    for args in combined_preparation_builds(commands, host) {
-        let captured = announce_cargo_child(
-            &cargo_child_label("test-valued covered_by combined build", &args),
-            || {
-                capture_output_with_timeout(
-                    "cargo",
-                    &args,
-                    envs,
-                    TEST_COVERED_BY_BUILD_TIMEOUT,
-                    "test-valued covered_by combined build",
+    let mut envs = cap.to_vec();
+    envs.extend(ordinary_lib_test_build_env(
+        std::env::var_os(LIB_TEST_AREAS_ENV).as_deref(),
+    ));
+    let envs = envs.as_slice();
+    // Main's opportunistic combined preparation may fall back after a
+    // failed status. A receipt capture/cleanup error must stop all spawns.
+    let mut fatal: Option<String> = None;
+    validate_test_covered_by_resolved_with(
+        path,
+        commands,
+        host,
+        diagnostics,
+        in_source,
+        |spawn| {
+            let capture = |timeout| {
+                announce_cargo_child(&cargo_child_label(spawn.description, &spawn.args), || {
+                    if deadline.is_some() {
+                        return crate::run::capture_output_with_timeout_typed(
+                            "cargo",
+                            &spawn.args,
+                            envs,
+                            timeout,
+                            spawn.description,
+                        )
+                        .map_err(crate::run::TimedCaptureError::into_message);
+                    }
+                    capture_output_with_timeout(
+                        "cargo",
+                        &spawn.args,
+                        envs,
+                        timeout,
+                        spawn.description,
+                    )
+                })
+            };
+            let Some(deadline) = deadline else {
+                return capture(spawn.timeout);
+            };
+            if let Some(error) = &fatal {
+                return Err(error.clone());
+            }
+            let result = deadline.capture(spawn.timeout, capture);
+            if let Err(error) = &result {
+                fatal = Some(error.clone());
+            }
+            result
+        },
+        |args| {
+            let mut key = preparation_key(args)?;
+            // Bind reuse to the effective child environment, including overrides.
+            key.environment.extend(envs.iter().map(|(name, value)| {
+                (
+                    std::ffi::OsString::from(name),
+                    std::ffi::OsString::from(value),
                 )
-            },
-        );
-        diagnostics.push(CommandDiagnostic::captured("cargo", &args, &captured));
-    }
+            }));
+            Some(key)
+        },
+    )
+}
+
+fn validate_test_covered_by_resolved_with(
+    path: &str,
+    commands: &[FilePolicyTestCommand],
+    host: FilePolicyHost,
+    diagnostics: &mut Vec<CommandDiagnostic>,
+    in_source: Option<SourceResolver<'_>>,
+    capture: impl FnMut(&CoveredBySpawn) -> Result<TimedOutput, String>,
+    key_for: impl FnMut(&[String]) -> Option<PreparationKey>,
+) -> Result<Vec<TestCoverageObservation>, String> {
+    let (native, resolved) = partition_resolved_in_source(commands, host, in_source);
     let mut observations =
-        validate_test_covered_by_recorded_with(path, commands, host, diagnostics, |spawn| {
-            announce_cargo_child(&cargo_child_label(spawn.description, &spawn.args), || {
-                capture_output_with_timeout(
-                    "cargo",
-                    &spawn.args,
-                    envs,
-                    spawn.timeout,
-                    spawn.description,
-                )
-            })
-        })?;
+        validate_test_covered_by_combined_with(path, &native, host, diagnostics, capture, key_for)?;
     observations.extend(resolved);
-    // Keep declaration order, as when every selector is listed.
     observations.sort_by_key(|row| row.selector.line);
     Ok(observations)
 }
 
-fn validate_test_covered_by_recorded_with(
+fn validate_test_covered_by_combined_with(
     path: &str,
     commands: &[FilePolicyTestCommand],
     host: FilePolicyHost,
     diagnostics: &mut Vec<CommandDiagnostic>,
     mut capture: impl FnMut(&CoveredBySpawn) -> Result<TimedOutput, String>,
+    mut key_for: impl FnMut(&[String]) -> Option<PreparationKey>,
 ) -> Result<Vec<TestCoverageObservation>, String> {
     let mut warmed = BTreeSet::new();
+    for plan in combined_preparation_plans(commands, host) {
+        let spawn = CoveredBySpawn {
+            args: plan.args,
+            timeout: TEST_COVERED_BY_BUILD_TIMEOUT,
+            description: "test-valued covered_by combined build",
+        };
+        // Bind preparation to the context that actually launched it. A cwd
+        // or environment change during capture must not seed another context.
+        let member_keys: Vec<_> = plan
+            .members
+            .into_iter()
+            .filter_map(|member| {
+                let args: Vec<_> = commands[member]
+                    .command
+                    .split_whitespace()
+                    .skip(1)
+                    .map(str::to_owned)
+                    .collect();
+                build_args_before_list(&args).and_then(|args| key_for(&args))
+            })
+            .collect();
+        let captured = capture(&spawn);
+        diagnostics.push(CommandDiagnostic::captured("cargo", &spawn.args, &captured));
+        if captured.as_ref().is_ok_and(|output| {
+            !output.timed_out && output.status.is_some_and(|status| status.success())
+        }) {
+            for key in member_keys {
+                if key_for(&key.args).as_ref() == Some(&key) {
+                    warmed.insert(key);
+                }
+            }
+        }
+    }
+    validate_test_covered_by_warmed_with(
+        path,
+        commands,
+        host,
+        diagnostics,
+        warmed,
+        capture,
+        key_for,
+    )
+}
+
+#[cfg(test)]
+fn validate_test_covered_by_recorded_with(
+    path: &str,
+    commands: &[FilePolicyTestCommand],
+    host: FilePolicyHost,
+    diagnostics: &mut Vec<CommandDiagnostic>,
+    capture: impl FnMut(&CoveredBySpawn) -> Result<TimedOutput, String>,
+) -> Result<Vec<TestCoverageObservation>, String> {
+    validate_test_covered_by_warmed_with(
+        path,
+        commands,
+        host,
+        diagnostics,
+        BTreeSet::new(),
+        capture,
+        preparation_key,
+    )
+}
+
+fn validate_test_covered_by_warmed_with(
+    path: &str,
+    commands: &[FilePolicyTestCommand],
+    host: FilePolicyHost,
+    diagnostics: &mut Vec<CommandDiagnostic>,
+    mut warmed: BTreeSet<PreparationKey>,
+    mut capture: impl FnMut(&CoveredBySpawn) -> Result<TimedOutput, String>,
+    mut key_for: impl FnMut(&[String]) -> Option<PreparationKey>,
+) -> Result<Vec<TestCoverageObservation>, String> {
     validate_test_covered_by_with(path, commands, host, |args| {
         let spawns = enumeration_spawns(args);
         let warmup = spawns.len() == 2;
         let mut listed = None;
         for (index, spawn) in spawns.into_iter().enumerate() {
             let key = (index == 0 && warmup)
-                .then(|| preparation_key(&spawn.args))
+                .then(|| key_for(&spawn.args))
                 .flatten();
             if key.as_ref().is_some_and(|key| warmed.contains(key)) {
                 continue;
@@ -610,11 +895,12 @@ fn validate_test_covered_by_recorded_with(
 }
 
 /// One `cargo test --no-run` per package set, each covering every applicable
-/// selector of that set whose build is only `-p`, `--bin`, `--test` and lock
+/// selector of that set whose build is only `-p`, `--lib`, `--bin`, `--test` and lock
 /// flags. Selectors with any other shape are left to their own preparation. A
 /// set with a single selector is also left to its own preparation. This is a
-/// cache fill, not evidence: a failure here is ignored and each selector still
-/// builds, lists and fails under its own spawn.
+/// cache fill, not evidence: successful explicit-target members reuse its
+/// preparation within this invocation. Every native listing still runs and
+/// owns acceptance. Failure falls back to each selector's own preparation.
 ///
 /// The sets are built separately on purpose. `-p ripr` in test mode adds
 /// ripr's dev-dependencies, which changes the features of crates `xtask`
@@ -627,19 +913,20 @@ fn validate_test_covered_by_recorded_with(
 /// A `--lib` selector joins its package's set: the lib unit-test target shares
 /// the package's feature set, so `-p ripr --lib` and `-p ripr --test …` build
 /// in one Cargo invocation instead of two serial ones (#13705).
-fn combined_preparation_builds(
+fn combined_preparation_plans(
     commands: &[FilePolicyTestCommand],
     host: FilePolicyHost,
-) -> Vec<Vec<String>> {
+) -> Vec<CombinedPreparation> {
     #[derive(Default)]
     struct Group {
         bins: BTreeSet<String>,
         tests: BTreeSet<String>,
         lib: bool,
+        members: Vec<usize>,
         merged: usize,
     }
     let mut groups = BTreeMap::<BTreeSet<String>, Group>::new();
-    for selector in commands {
+    for (index, selector) in commands.iter().enumerate() {
         if selector
             .host
             .is_some_and(|declared| !declared.applies_to(host))
@@ -681,10 +968,15 @@ fn combined_preparation_builds(
         }
         if mergeable && !command_packages.is_empty() {
             let group = groups.entry(command_packages).or_default();
+            group.merged += 1;
+            // Only explicit targets are covered by the union. A targetless
+            // selector may name Cargo's broader default target set.
+            if command_lib || !command_bins.is_empty() || !command_tests.is_empty() {
+                group.members.push(index);
+            }
             group.bins.extend(command_bins);
             group.tests.extend(command_tests);
             group.lib |= command_lib;
-            group.merged += 1;
         }
     }
     groups
@@ -705,8 +997,27 @@ fn combined_preparation_builds(
                     args.push(value);
                 }
             }
-            args
+            CombinedPreparation {
+                args,
+                members: group.members,
+            }
         })
+        .collect()
+}
+
+struct CombinedPreparation {
+    args: Vec<String>,
+    members: Vec<usize>,
+}
+
+#[cfg(test)]
+fn combined_preparation_builds(
+    commands: &[FilePolicyTestCommand],
+    host: FilePolicyHost,
+) -> Vec<Vec<String>> {
+    combined_preparation_plans(commands, host)
+        .into_iter()
+        .map(|plan| plan.args)
         .collect()
 }
 
@@ -909,6 +1220,65 @@ fn enumeration_result(output: TimedOutput, timeout: Duration) -> (bool, String, 
     )
 }
 
+fn covered_by_listing_args(
+    path: &str,
+    selector: &FilePolicyTestCommand,
+) -> Result<Vec<String>, String> {
+    let command = &selector.command;
+    if !is_cargo_test_command(command) {
+        return Err(format!(
+            "{path}:{} unsupported test-valued `covered_by`: {command}",
+            selector.line
+        ));
+    }
+    let words: Vec<_> = command.split_whitespace().skip(2).collect();
+    let mut args = vec!["test".to_string()];
+    args.extend(words.into_iter().map(ToString::to_string));
+    args.extend([
+        "--".to_string(),
+        "--list".to_string(),
+        "--format".to_string(),
+        "terse".to_string(),
+    ]);
+    Ok(args)
+}
+
+fn validate_source_selector(path: &str, selector: &FilePolicyTestCommand) -> Result<(), String> {
+    let command = &selector.command;
+    covered_by_listing_args(path, selector)?;
+    let words: Vec<_> = command.split_whitespace().skip(2).collect();
+    let takes_value = |flag: &str| {
+        matches!(
+            flag,
+            "--package"
+                | "--bin"
+                | "--test"
+                | "--example"
+                | "--features"
+                | "--target"
+                | "--profile"
+                | "--manifest-path"
+        )
+    };
+    for (index, word) in words.iter().enumerate() {
+        if *word == "--" {
+            break;
+        }
+        if word.strip_suffix('=').is_some_and(takes_value)
+            || ((*word == "-p" || takes_value(word))
+                && words
+                    .get(index + 1)
+                    .is_none_or(|value| value.starts_with('-')))
+        {
+            return Err(format!(
+                "{path}:{} missing operand for `{word}` in test-valued `covered_by`: {command}",
+                selector.line
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn validate_test_covered_by_with(
     path: &str,
     commands: &[FilePolicyTestCommand],
@@ -921,11 +1291,7 @@ fn validate_test_covered_by_with(
     let mut enumerated = BTreeMap::<Vec<String>, (bool, String, String)>::new();
     for selector in commands {
         let FilePolicyTestCommand { line, command, .. } = selector;
-        if !is_cargo_test_command(command) {
-            return Err(format!(
-                "{path}:{line} unsupported test-valued `covered_by`: {command}"
-            ));
-        }
+        let args = covered_by_listing_args(path, selector)?;
         if selector
             .host
             .is_some_and(|declared| !declared.applies_to(host))
@@ -934,19 +1300,12 @@ fn validate_test_covered_by_with(
                 selector: selector.clone(),
                 host,
                 selected: None,
+                listing: None,
                 resolved_in_source: false,
+                package_unreached: false,
             });
             continue;
         }
-        let words = command.split_whitespace().skip(2);
-        let mut args = vec!["test".to_string()];
-        args.extend(words.map(ToString::to_string));
-        args.extend([
-            "--".to_string(),
-            "--list".to_string(),
-            "--format".to_string(),
-            "terse".to_string(),
-        ]);
         let (success, stdout, stderr) = match enumerated.get(&args) {
             Some(output) => output.clone(),
             None => enumerate(&args)
@@ -973,12 +1332,14 @@ fn validate_test_covered_by_with(
                 "{path}:{line} test-valued `covered_by` selects zero tests: `{command}`"
             ));
         }
-        enumerated.entry(args).or_insert((success, stdout, stderr));
+        let raw = enumerated.entry(args).or_insert((success, stdout, stderr));
         observations.push(TestCoverageObservation {
             selector: selector.clone(),
             host,
             selected: Some(selected),
+            listing: Some(raw.1.clone()),
             resolved_in_source: false,
+            package_unreached: false,
         });
     }
     Ok(observations)
@@ -986,6 +1347,28 @@ fn validate_test_covered_by_with(
 
 #[cfg(test)]
 mod tests {
+    /// An unset or empty selection reaches the covered_by child unchanged, so
+    /// the child and the Cargo commands around it agree on the variable that
+    /// `crates/ripr/build.rs` tracks and none of them recompiles `ripr`. Only
+    /// a caller's partial selection is replaced, by the ordinary empty value.
+    #[test]
+    fn covered_by_child_overrides_only_a_partial_lib_test_selection() {
+        use std::ffi::OsStr;
+        assert_eq!(super::ordinary_lib_test_build_env(None), None);
+        assert_eq!(
+            super::ordinary_lib_test_build_env(Some(OsStr::new(""))),
+            None
+        );
+        assert_eq!(
+            super::ordinary_lib_test_build_env(Some(OsStr::new("lsp"))),
+            Some(("RIPR_LIB_TEST_AREAS", ""))
+        );
+        // The override exists only because the build script tracks this name.
+        let build_script = include_str!("../../../crates/ripr/build.rs");
+        assert!(build_script.contains("const LIB_TEST_AREAS_ENV: &str = \"RIPR_LIB_TEST_AREAS\";"));
+        assert!(build_script.contains("cargo:rerun-if-env-changed={LIB_TEST_AREAS_ENV}"));
+    }
+
     /// #13705: a skipped enumeration publishes one row that cannot be read as
     /// an enumerated selector, and an enumerated run publishes none of it.
     #[test]
@@ -1007,21 +1390,24 @@ mod tests {
         use super::CoverageEnumeration::{Enumerate, SkipUnaffectedChangeSet};
         let commands = || Ok(packet_commands().to_vec());
 
-        let mut calls = 0;
-        let skipped = super::coverage_for(SkipUnaffectedChangeSet, commands(), |_| {
-            calls += 1;
-            Err("the enumerator must not run".to_string())
-        })?;
-        if skipped.is_some() || calls != 0 {
-            return Err(format!("skip enumerated: {skipped:?}, calls={calls}"));
-        }
-        if super::retains_coverage_subject(true, skipped.as_deref()) {
-            return Err("a skipped run retained a coverage subject".to_string());
+        {
+            let mode = SkipUnaffectedChangeSet;
+            let mut calls = 0;
+            let skipped = super::coverage_for(&mode, commands(), |_| {
+                calls += 1;
+                Err("the enumerator must not run".to_string())
+            })?;
+            if skipped.is_some() || calls != 0 {
+                return Err(format!("{mode:?} enumerated: {skipped:?}, calls={calls}"));
+            }
+            if super::retains_coverage_subject(true, skipped.as_deref()) {
+                return Err(format!("a {mode:?} run retained a coverage subject"));
+            }
         }
 
         for mode in [Enumerate, SkipUnaffectedChangeSet] {
             let malformed =
-                super::coverage_for(mode, Err("malformed selector".to_string()), |_| {
+                super::coverage_for(&mode, Err("malformed selector".to_string()), |_| {
                     Err("the enumerator must not run".to_string())
                 });
             if malformed.as_ref().err().map(String::as_str) != Some("malformed selector") {
@@ -1030,7 +1416,7 @@ mod tests {
         }
 
         let mut calls = 0;
-        let enumerated = super::coverage_for(Enumerate, commands(), |_| {
+        let enumerated = super::coverage_for(&Enumerate, commands(), |_| {
             calls += 1;
             packet_observations(super::FilePolicyHost::current()?)
         })?;
@@ -1045,12 +1431,109 @@ mod tests {
         }
         // The acceptance boundary still applies: an enumeration that lost the
         // packet selectors is refused, not accepted as coverage.
-        let refused = super::coverage_for(Enumerate, commands(), |_| Ok(Vec::new()));
+        let refused = super::coverage_for(&Enumerate, commands(), |_| Ok(Vec::new()));
         if !refused
             .as_ref()
             .is_err_and(|error| error.contains("packet coverage selector absent"))
         {
             return Err(format!("empty enumeration was accepted: {refused:?}"));
+        }
+        Ok(())
+    }
+
+    /// RIPR-SPEC-0280 Rule 9 (#14201): a selector naming exactly one
+    /// unreached package is left out of the build, its row cannot be read as a
+    /// listing, the packet check does not demand its subjects, and the run
+    /// retains no coverage subject. Every other shape, a reached package and a
+    /// selector for another host still go to the usual path.
+    #[test]
+    fn selectors_of_unreached_packages_are_not_built_and_never_read_as_listed() -> Result<(), String>
+    {
+        let selector = |line: usize, command: &str, host: Option<crate::FilePolicyHost>| {
+            crate::FilePolicyTestCommand {
+                line,
+                command: command.to_string(),
+                host,
+            }
+        };
+        let commands = [
+            selector(1, "cargo test -p xtask --bin xtask portable_consumer", None),
+            selector(2, "cargo test --package xtask --test policy_all", None),
+            selector(3, "cargo test -p ripr --test mcp_stdio", None),
+            selector(
+                4,
+                "cargo test --manifest-path evals/Cargo.toml --locked",
+                None,
+            ),
+            selector(5, "cargo test -p xtask -p ripr", None),
+            selector(6, "cargo test -pxtask milestone_parity", None),
+            selector(7, "cargo test --package=xtask milestone_parity", None),
+            selector(
+                8,
+                "cargo test -p xtask native_only",
+                Some(crate::FilePolicyHost::Windows),
+            ),
+            selector(9, "cargo test --workspace -p xtask", None),
+        ];
+        let unreached = ["xtask".to_string(), "repo-policy".to_string()];
+        let (to_validate, left_out) = super::partition_unreached_packages(
+            &commands,
+            crate::FilePolicyHost::Linux,
+            &unreached,
+        );
+        let left_lines = left_out
+            .iter()
+            .map(|row| row.selector.line)
+            .collect::<Vec<_>>();
+        if left_lines != [1, 2] {
+            return Err(format!("left out {left_lines:?}, expected lines 1 and 2"));
+        }
+        let validated = to_validate
+            .iter()
+            .map(|selector| selector.line)
+            .collect::<Vec<_>>();
+        if validated != [3, 4, 5, 6, 7, 8, 9] {
+            return Err(format!("validated {validated:?}"));
+        }
+        let (all, none) =
+            super::partition_unreached_packages(&commands, crate::FilePolicyHost::Linux, &[]);
+        if all.len() != commands.len() || !none.is_empty() {
+            return Err("an empty unreached set must leave every selector".to_string());
+        }
+        for row in &left_out {
+            let rendered = row.render();
+            if !rendered.contains("applicable; not_enumerated; package_unreached_by_local_change")
+                || rendered.contains("selected=")
+                || rendered.contains("resolved_in_source=")
+            {
+                return Err(format!("unreached row reads as a listing: {rendered}"));
+            }
+        }
+
+        // The packet's common selector is in an unreached package; the native
+        // one is listed. The packet check accepts that and still checks the
+        // native subjects; the run retains no subject.
+        let host = crate::FilePolicyHost::Linux;
+        let packet = packet_commands();
+        let (native, mut rows) = super::partition_unreached_packages(&packet, host, &unreached);
+        rows.extend(super::validate_test_covered_by_with(
+            "policy.toml",
+            &native,
+            host,
+            |_| Ok((true, packet_listing(true), String::new())),
+        )?);
+        rows.sort_by_key(|row| row.selector.line);
+        super::validate_packet_coverage(&rows)?;
+        if super::retains_coverage_subject(true, Some(&rows)) {
+            return Err("a run with an unreached selector retained a coverage subject".to_string());
+        }
+        // The same rows without the Rule 9 mark must fail the packet check:
+        // the mark, not the missing listing, is what is accepted.
+        for row in &mut rows {
+            row.package_unreached = false;
+        }
+        if super::validate_packet_coverage(&rows).is_ok() {
+            return Err("an unlisted packet selector passed without the Rule 9 mark".to_string());
         }
         Ok(())
     }
@@ -1343,6 +1826,323 @@ mod tests {
         let result =
             super::accept_file_policy_coverage(|| Err("native inventory failed".to_string()));
         assert!(matches!(result, Err(error) if error == "native inventory failed"));
+    }
+
+    #[test]
+    fn source_resolution_precedes_native_preparation_reuse() -> Result<(), String> {
+        let commands = [
+            common(1, "cargo test -p xtask --test one alpha"),
+            common(2, "cargo test -p ripr --lib source_only"),
+            common(3, "cargo test -p xtask --test two beta"),
+        ];
+        let resolver = |command: &str| {
+            command
+                .contains("source_only")
+                .then(|| vec!["source_only::test".to_string()])
+        };
+        let mut calls = Vec::new();
+        let observations = super::validate_test_covered_by_resolved_with(
+            "policy.toml",
+            &commands,
+            FilePolicyHost::Unix,
+            &mut Vec::new(),
+            Some(&resolver),
+            |spawn| {
+                calls.push(spawn.args.clone());
+                let output = if spawn.args.iter().any(|a| a == "alpha") {
+                    "alpha: test\n"
+                } else {
+                    "beta: test\n"
+                };
+                Ok(timed_output(Some(status(0)), output, "", false))
+            },
+            super::preparation_key,
+        )?;
+        assert_eq!(
+            calls.len(),
+            3,
+            "one combined build plus two native listings"
+        );
+        assert!(
+            calls
+                .iter()
+                .all(|args| !args.iter().any(|arg| arg == "ripr" || arg == "source_only"))
+        );
+        assert_eq!(
+            observations
+                .iter()
+                .map(|row| row.selector.line)
+                .collect::<Vec<_>>(),
+            [1, 2, 3]
+        );
+        assert_eq!(
+            observations
+                .iter()
+                .map(|row| row.resolved_in_source)
+                .collect::<Vec<_>>(),
+            [false, true, false]
+        );
+        assert!(observations[1].render().contains("not_listed;"));
+        assert!(!observations[1].render().contains("selected="));
+        assert_eq!(
+            observations[0].selected.as_deref(),
+            Some(["alpha".to_string()].as_slice())
+        );
+        assert_eq!(
+            observations[2].selected.as_deref(),
+            Some(["beta".to_string()].as_slice())
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn successful_combined_preparation_replaces_only_member_builds() -> Result<(), String> {
+        let commands = [
+            common(1, "cargo test -p xtask --test one alpha"),
+            common(2, "cargo test -p xtask --test two beta"),
+        ];
+        for failure in ["none", "exit", "timeout", "status", "capture"] {
+            let mut calls = Vec::new();
+            let observations = super::validate_test_covered_by_combined_with(
+                "policy.toml",
+                &commands,
+                FilePolicyHost::Unix,
+                &mut Vec::new(),
+                |spawn| {
+                    calls.push(spawn.args.clone());
+                    if spawn.description == "test-valued covered_by combined build" {
+                        match failure {
+                            "exit" => {
+                                return Ok(timed_output(
+                                    Some(status(7)),
+                                    "",
+                                    "seeded build failure",
+                                    false,
+                                ));
+                            }
+                            "timeout" => {
+                                return Ok(timed_output(Some(status(0)), "", "partial", true));
+                            }
+                            "status" => return Ok(timed_output(None, "", "partial", false)),
+                            "capture" => return Err("capture failure".to_string()),
+                            _ => {}
+                        }
+                    }
+                    let output = if spawn.args.iter().any(|a| a == "alpha") {
+                        "alpha: test\n"
+                    } else {
+                        "beta: test\n"
+                    };
+                    Ok(timed_output(Some(status(0)), output, "", false))
+                },
+                super::preparation_key,
+            )?;
+            assert_eq!(observations.len(), 2);
+            assert_eq!(
+                calls
+                    .iter()
+                    .filter(|args| args.iter().any(|a| a == "--no-run"))
+                    .count(),
+                if failure == "none" { 1 } else { 3 }
+            );
+            assert_eq!(
+                calls
+                    .iter()
+                    .filter(|args| args.iter().any(|a| a == "--list"))
+                    .count(),
+                2
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn successful_combined_preparation_reuses_lib_and_keeps_uncovered_builds() -> Result<(), String>
+    {
+        let commands = [
+            common(1, "cargo test -p sample --lib alpha"),
+            common(2, "cargo test -p sample --bin sample-tool beta"),
+            common(3, "cargo test -p sample --test integration gamma"),
+            common(4, "cargo test -p sample targetless"),
+            common(5, "cargo test -p sample --lib --all-features feature"),
+            FilePolicyTestCommand {
+                line: 6,
+                command: "cargo test -p sample --lib foreign".to_string(),
+                host: Some(FilePolicyHost::Windows),
+            },
+        ];
+        for failure in ["none", "exit", "timeout", "status", "capture"] {
+            let mut calls = Vec::new();
+            let observations = super::validate_test_covered_by_combined_with(
+                "policy.toml",
+                &commands,
+                FilePolicyHost::Unix,
+                &mut Vec::new(),
+                |spawn| {
+                    calls.push(spawn.args.clone());
+                    if spawn.description == "test-valued covered_by combined build" {
+                        return match failure {
+                            "exit" => Ok(timed_output(Some(status(7)), "", "build failed", false)),
+                            "timeout" => Ok(timed_output(Some(status(0)), "", "partial", true)),
+                            "status" => Ok(timed_output(None, "", "partial", false)),
+                            "capture" => Err("capture failure".to_string()),
+                            _ => Ok(timed_output(Some(status(0)), "", "", false)),
+                        };
+                    }
+                    let name = ["alpha", "beta", "gamma", "targetless", "feature"]
+                        .into_iter()
+                        .find(|name| spawn.args.iter().any(|arg| arg == name))
+                        .ok_or_else(|| format!("unexpected selector: {:?}", spawn.args))?;
+                    Ok(timed_output(
+                        Some(status(0)),
+                        &format!("{name}: test\n"),
+                        "",
+                        false,
+                    ))
+                },
+                super::preparation_key,
+            )?;
+            assert_eq!(observations.len(), commands.len(), "{failure}");
+            assert!(observations[5].selected.is_none(), "{failure}");
+            let builds: Vec<_> = calls
+                .iter()
+                .filter(|args| args.iter().any(|arg| arg == "--no-run"))
+                .cloned()
+                .collect();
+            assert_eq!(
+                builds.len(),
+                if failure == "none" { 3 } else { 6 },
+                "preparation count for {failure}"
+            );
+            assert_eq!(
+                builds[0],
+                argv("test --no-run -p sample --lib --bin sample-tool --test integration")
+            );
+            if failure == "none" {
+                assert_eq!(builds[1], argv("test -p sample targetless --no-run"));
+                assert_eq!(
+                    builds[2],
+                    argv("test -p sample --lib --all-features feature --no-run")
+                );
+            }
+            assert_eq!(
+                calls
+                    .iter()
+                    .filter(|args| args.iter().any(|arg| arg == "--list"))
+                    .cloned()
+                    .collect::<Vec<_>>(),
+                vec![
+                    argv("test -p sample --lib alpha -- --list --format terse"),
+                    argv("test -p sample --bin sample-tool beta -- --list --format terse"),
+                    argv("test -p sample --test integration gamma -- --list --format terse"),
+                    argv("test -p sample targetless -- --list --format terse"),
+                    argv("test -p sample --lib --all-features feature -- --list --format terse"),
+                ],
+                "native listings for {failure}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn successful_combined_preparation_requires_unchanged_launch_context() -> Result<(), String> {
+        let commands = [
+            common(1, "cargo test -p xtask --test one alpha"),
+            common(2, "cargo test -p xtask --test two beta"),
+        ];
+        // Change only the injected snapshot. Process-global cwd/environment
+        // mutation would race other tests and is unnecessary for this boundary.
+        for change in [
+            "stable",
+            "cwd",
+            "cwd_before_reuse",
+            "environment",
+            "missing_before",
+            "missing_after",
+        ] {
+            let launched = std::cell::Cell::new(false);
+            let first_listed = std::cell::Cell::new(false);
+            let mut calls = Vec::new();
+            let observations = super::validate_test_covered_by_combined_with(
+                "policy.toml",
+                &commands,
+                FilePolicyHost::Unix,
+                &mut Vec::new(),
+                |spawn| {
+                    calls.push(spawn.args.clone());
+                    if spawn.description == "test-valued covered_by combined build" {
+                        launched.set(true);
+                    }
+                    if spawn.args.iter().any(|arg| arg == "--list")
+                        && spawn.args.iter().any(|arg| arg == "alpha")
+                    {
+                        first_listed.set(true);
+                    }
+                    let output = if spawn.args.iter().any(|arg| arg == "alpha") {
+                        "alpha: test\n"
+                    } else {
+                        "beta: test\n"
+                    };
+                    Ok(timed_output(Some(status(0)), output, "", false))
+                },
+                |args| {
+                    let after = if change == "cwd_before_reuse" {
+                        first_listed.get()
+                    } else {
+                        launched.get()
+                    };
+                    if (change == "missing_before" && !after)
+                        || (change == "missing_after" && after)
+                    {
+                        return None;
+                    }
+                    Some(super::PreparationKey {
+                        args: super::preparation_args_identity(args),
+                        cwd: std::path::PathBuf::from(
+                            if matches!(change, "cwd" | "cwd_before_reuse") && after {
+                                "after"
+                            } else {
+                                "before"
+                            },
+                        ),
+                        environment: std::collections::BTreeMap::from([(
+                            std::ffi::OsString::from("RIPR_TEST_CONTEXT"),
+                            std::ffi::OsString::from(if change == "environment" && after {
+                                "after"
+                            } else {
+                                "before"
+                            }),
+                        )]),
+                    })
+                },
+            )?;
+            assert_eq!(observations.len(), 2, "{change}");
+            assert_eq!(
+                calls
+                    .iter()
+                    .filter(|args| args.iter().any(|arg| arg == "--no-run"))
+                    .count(),
+                match change {
+                    "stable" => 1,
+                    "cwd_before_reuse" => 2,
+                    _ => 3,
+                },
+                "preparation count for {change}"
+            );
+            assert_eq!(
+                calls
+                    .iter()
+                    .filter(|args| args.iter().any(|arg| arg == "--list"))
+                    .cloned()
+                    .collect::<Vec<_>>(),
+                vec![
+                    argv("test -p xtask --test one alpha -- --list --format terse"),
+                    argv("test -p xtask --test two beta -- --list --format terse"),
+                ],
+                "native listings for {change}"
+            );
+        }
+        Ok(())
     }
 
     #[test]
@@ -1995,10 +2795,11 @@ mod tests {
                 FilePolicyHost::Unix,
                 |_| {
                     calls += 1;
-                    Ok((true, format!("{subject}: test\n"), String::new()))
+                    Ok((true, format!("log\n{subject}: test\n"), String::new()))
                 },
             )?;
             for observation in observations {
+                assert_eq!(observation.listing, Some(format!("log\n{subject}: test\n")));
                 assert_eq!(observation.selected, Some(vec![subject.to_string()]));
             }
         }
@@ -2281,7 +3082,42 @@ mod tests {
     }
 
     #[test]
-    fn test_covered_by_contabo_ledger_is_linux_only() -> Result<(), String> {
+    fn committed_xtask_test_selectors_name_one_target() -> Result<(), String> {
+        // A bare `cargo test -p xtask <filter>` makes file policy prepare and
+        // launch every xtask harness to list one filter (#16894, #17136).
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../policy/non-rust-allowlist.toml");
+        let commands = crate::read_file_policy_test_commands(&path.to_string_lossy())?;
+        let xtask = commands
+            .iter()
+            .filter(|row| row.command.starts_with("cargo test -p xtask "))
+            .collect::<Vec<_>>();
+        assert!(
+            xtask.iter().any(|row| row.command.contains(
+                "output_properties::committed_sarif_goldens_validate_against_oasis_schema"
+            )) && xtask
+                .iter()
+                .any(|row| row.command.contains("python_judged_panel_replay")),
+            "the SARIF schema and Python replay selectors must remain declared"
+        );
+        let package_wide = xtask
+            .iter()
+            .filter(|row| {
+                !row.command
+                    .split_whitespace()
+                    .any(|arg| matches!(arg, "--bin" | "--test" | "--example" | "--lib"))
+            })
+            .map(|row| row.command.as_str())
+            .collect::<Vec<_>>();
+        assert!(
+            package_wide.is_empty(),
+            "xtask selectors without a target open every harness: {package_wide:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_covered_by_contabo_ledger_splits_linux_shell_and_all_host_rows() -> Result<(), String> {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../policy/non-rust-allowlist.toml");
         let all_commands = crate::read_file_policy_test_commands(&path.to_string_lossy())?;
@@ -2290,16 +3126,42 @@ mod tests {
             .filter(|row| row.command.contains("contabo_product_proof"))
             .cloned()
             .collect::<Vec<_>>();
+        // Two Linux-only shell rows (shim and result script, whole example)
+        // plus two all-host selectors for the platform-neutral contract
+        // controls (#18021).
         assert_eq!(
             commands.len(),
-            3,
-            "both shims and contract selector must remain present"
+            4,
+            "both shell rows and both contract selectors must remain present"
         );
+        let linux = commands
+            .iter()
+            .filter(|row| row.host == Some(FilePolicyHost::Linux))
+            .collect::<Vec<_>>();
+        let all_host = commands
+            .iter()
+            .filter(|row| row.host.is_none())
+            .collect::<Vec<_>>();
+        assert_eq!(linux.len(), 2, "shell rows must stay Linux-only");
         assert!(
-            commands
+            linux
                 .iter()
-                .all(|row| row.host == Some(FilePolicyHost::Linux))
+                .all(|row| row.command == "cargo test -p xtask --example contabo_product_proof")
         );
+        assert_eq!(
+            all_host.len(),
+            2,
+            "contract selectors must apply on every host"
+        );
+        for needle in [
+            "product_members_are_bound_to_actual_producer_paths",
+            "wrong_member_path_or_producer_identity_refuses",
+        ] {
+            assert!(
+                all_host.iter().any(|row| row.command.ends_with(needle)),
+                "missing all-host selector {needle}"
+            );
+        }
         let result_policy = all_commands
             .iter()
             .find(|row| row.command.contains("contabo_result_policy"))
@@ -2311,17 +3173,21 @@ mod tests {
             FilePolicyHost::Windows,
         ] {
             let mut calls = 0;
-            let result = validate_test_covered_by_with("policy.toml", &commands, host, |_| {
+            let rows = validate_test_covered_by_with("policy.toml", &commands, host, |_| {
                 calls += 1;
-                Ok((true, String::new(), String::new()))
-            });
-            if host == FilePolicyHost::Linux {
-                assert_eq!(calls, 1);
-                assert!(result.is_err_and(|error| error.contains("selects zero tests")));
+                Ok((true, "selected_case: test\n".to_string(), String::new()))
+            })?;
+            // The two Linux shell rows share one command, enumerated once.
+            let (expected_calls, expected_rows) = if host == FilePolicyHost::Linux {
+                (3, 4)
             } else {
-                assert_eq!(calls, 0);
-                for row in result? {
-                    assert!(row.selected.is_none());
+                (2, 2)
+            };
+            assert_eq!(calls, expected_calls, "{host:?}");
+            let selected = rows.iter().filter(|row| row.selected.is_some()).count();
+            assert_eq!(selected, expected_rows, "{host:?}");
+            if host != FilePolicyHost::Linux {
+                for row in rows.iter().filter(|row| row.selected.is_none()) {
                     assert!(
                         row.render()
                             .contains("declared=linux; not_applicable; selected=not_enumerated;")

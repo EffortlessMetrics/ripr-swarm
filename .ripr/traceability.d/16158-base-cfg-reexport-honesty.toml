@@ -1,0 +1,8 @@
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = ["fixtures/rust_base_cfg_reexport_twin"]
+
+[[extend]]
+id = "RIPR-SPEC-0197"
+fixtures = ["fixtures/rust_base_cfg_reexport_twin"]
+tests = ["crates/ripr/tests/base_owner_cfg_gates.rs::a_removed_enclosing_gate_of_an_unchanged_reexport_refuses"]

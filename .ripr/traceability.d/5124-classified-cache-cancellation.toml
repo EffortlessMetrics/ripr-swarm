@@ -1,0 +1,9 @@
+# Classified-cache loads and fingerprint publication observe cancellation (#5124).
+[[extend]]
+id = "RIPR-SPEC-0123"
+tests = [
+  "crates/ripr/src/analysis/seam_cache/tests.rs::classified_cache_cancellation_discards_verified_prefixes",
+  "crates/ripr/src/analysis/seam_cache/tests.rs::classified_cache_cancellation_precedes_bad_digest",
+  "crates/ripr/src/analysis/seam_cache/tests.rs::classified_cache_cancellation_stops_before_the_next_load_phase",
+  "crates/ripr/src/analysis/seam_inventory/tests.rs::cancelled_fingerprint_cannot_publish_or_reuse_a_key",
+]

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::seam_cache"))]
 use super::super::{
     CLASSIFIED_SEAM_CACHE_ENCODED_SHARD_CEILING_BYTES, CLASSIFIED_SEAM_CACHE_STORE_IO_BUFFER_BYTES,
     CacheEnvelope, CacheLoad, SHARDED_ENVELOPE_DIGEST_DOMAIN, WorkspaceState,
@@ -14,6 +15,7 @@ use crate::analysis::seams::{
 };
 use crate::analysis::test_grip_evidence::TestGripEvidence;
 use crate::domain::{Confidence, StageEvidence, StageState};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 fn empty_key() -> RepoSeamCacheKey {
@@ -86,6 +88,7 @@ fn classified_with_pad(pad: &str) -> ClassifiedSeam {
         missing_discriminators: Vec::new(),
         statically_contradicted_related_tests: 0,
         new_test_target: None,
+        repair_target_spelled_function_names: BTreeMap::new(),
     };
     ClassifiedSeam {
         seam,
@@ -99,7 +102,7 @@ fn round_trip(
     key: &RepoSeamCacheKey,
     seams: &[ClassifiedSeam],
 ) -> Result<(), String> {
-    match cache.load_classified_seams(key) {
+    match cache.load_classified_seams(key)? {
         CacheLoad::Hit((loaded, _)) => {
             if loaded.len() != seams.len() {
                 return Err(format!(
@@ -918,7 +921,7 @@ fn oversized_record_skips_without_claiming_a_populated_cache() -> Result<(), Str
         !cache.sharded_manifest_path(&key).exists(),
         "skipped oversized store must not publish a shard generation"
     );
-    match cache.load_classified_seams(&key) {
+    match cache.load_classified_seams(&key)? {
         CacheLoad::Miss => {}
         other => return Err(format!("skipped store must remain a miss, got {other:?}")),
     }

@@ -179,11 +179,14 @@ The transaction reuses this repository's standing operator contracts. They are
 restated here only as pointers; their semantics stay with their owners:
 
 - Any repair PR created during the transaction, and every queued PR
-  dispositioned in section 1, converges through the ordinary PR qualification
-  route: exactly one required context, earned by a fresh `merge-ready` label
-  event on the exact head, never by an in-place rerun; resolve conflicts
-  before re-firing the label. See
-  [the PR convergence runbook](agent-context/convergence-runbook.md).
+  dispositioned in section 1, follows its repository's protected route. On
+  swarm, a fresh `merge-ready` label requests the PR Result for the reviewed
+  head. With native head admission active, product qualification runs on the
+  actual merge group after final review and native enqueue. Inspect both
+  Results before recording the protected landing. Follow the
+  [swarm merge flow](MERGE_FLOW.md#native-h-admission-and-g-qualification)
+  for the bootstrap exception and the [convergence runbook](agent-context/convergence-runbook.md)
+  for recovery.
 - Several autonomous actors may converge on the same transaction PR. Record
   one `Converging this PR: <actor id>` claim comment and respect an existing
   actor's claim ([PR automation](PR_AUTOMATION.md#multi-actor-ownership-signaling));
@@ -222,8 +225,6 @@ git -C "$SWARM_ROOT" fetch origin --prune --tags
 git -C "$SOURCE_ROOT" fetch origin --prune --tags
 git -C "$SWARM_ROOT" status --short --branch
 git -C "$SOURCE_ROOT" status --short --branch
-gh pr list --repo EffortlessMetrics/ripr-swarm --state open --limit 100
-gh pr list --repo EffortlessMetrics/ripr --state open --limit 100
 SOURCE_ORIGIN="$(git -C "$SOURCE_ROOT" remote get-url origin)"
 SWARM_ORIGIN="$(git -C "$SWARM_ROOT" remote get-url origin)"
 case "$SOURCE_ORIGIN" in
@@ -234,6 +235,44 @@ case "$SWARM_ORIGIN" in
   git@github.com:EffortlessMetrics/ripr-swarm.git|https://github.com/EffortlessMetrics/ripr-swarm|https://github.com/EffortlessMetrics/ripr-swarm.git) ;;
   *) echo "unexpected swarm origin: $SWARM_ORIGIN" >&2; exit 1 ;;
 esac
+```
+
+At observation `O`, capture every open PR in both repositories. Each page
+reports the current main SHA and total number of open PRs. Keep the two
+inventories with the observed heads in #2766's evidence. Pagination is a
+live read. Reconcile opens, closes and changed heads with the owners before
+accepting any disposition. Preserve each observation under its recorded SHAs.
+
+```bash
+set -euo pipefail
+# [LOCAL-MUTATING] repo=packet; read both repositories and retain complete rosters
+capture_open_prs() {
+  local repo="$1" main_sha="$2" out="$3"
+  gh api graphql --paginate -f repo="$repo" -f query='
+    query($repo: String!, $endCursor: String) {
+      repository(owner: "EffortlessMetrics", name: $repo) {
+        ref(qualifiedName: "refs/heads/main") { target { oid } }
+        pullRequests(states: OPEN, first: 100, after: $endCursor,
+                    orderBy: {field: CREATED_AT, direction: ASC}) {
+          totalCount
+          nodes { number title headRefName headRefOid baseRefName isDraft updatedAt }
+          pageInfo { hasNextPage endCursor }
+        }
+      }
+    }' | jq -se --arg sha "$main_sha" '
+      map(.data.repository) as $pages |
+      [$pages[].pullRequests.nodes[]] as $rows |
+      if ($pages | length) > 0 and
+         all($pages[]; .ref.target.oid == $sha and .pullRequests.totalCount == ($rows | length)) and
+         $pages[-1].pullRequests.pageInfo.hasNextPage == false and
+         ($rows | unique_by(.number) | length) == ($rows | length)
+      then $rows else error("incomplete or changed open-PR census") end
+    ' > "$out.tmp" && mv "$out.tmp" "$out"
+}
+OBSERVED_SWARM_MAIN="$(git -C "$SWARM_ROOT" rev-parse refs/remotes/origin/main)"
+OBSERVED_SOURCE_MAIN="$(git -C "$SOURCE_ROOT" rev-parse refs/remotes/origin/main)"
+capture_open_prs ripr-swarm "$OBSERVED_SWARM_MAIN" "$PACKET_ROOT/swarm-open-prs-at-$OBSERVED_SWARM_MAIN.json"
+capture_open_prs ripr "$OBSERVED_SOURCE_MAIN" "$PACKET_ROOT/source-open-prs-at-$OBSERVED_SOURCE_MAIN.json"
 ```
 
 Admit only bounded final swarm cleanup: a release-blocking candidate failure,
@@ -253,11 +292,14 @@ capture or replace the product identity with the control tip.
 
 ```bash
 set -euo pipefail
-# [LOCAL-MUTATING] repo=packet; capture exact heads and pin files
+# [LOCAL-MUTATING] repo=both checkouts and packet; refresh and verify the selected product head
+git -C "$SWARM_ROOT" fetch origin main
+git -C "$SOURCE_ROOT" fetch origin main
 test -z "$(git -C "$SOURCE_ROOT" status --short)"
 test -z "$(git -C "$SWARM_ROOT" status --short)"
 SOURCE_OBSERVED_HEAD="$(git -C "$SOURCE_ROOT" rev-parse refs/remotes/origin/main)"
 SWARM_PARENT="$(git -C "$SWARM_ROOT" rev-parse refs/remotes/origin/main)"
+test "$SWARM_PARENT" = "${SELECTED_M:?full landed selection-only commit from #2766}"
 test "$(git -C "$SOURCE_ROOT" rev-parse "$SOURCE_OBSERVED_HEAD^{commit}")" = "$SOURCE_OBSERVED_HEAD"
 test "$(git -C "$SWARM_ROOT" rev-parse "$SWARM_PARENT^{commit}")" = "$SWARM_PARENT"
 printf '%s\n' "$SOURCE_OBSERVED_HEAD" > "$PACKET_ROOT/source-observed-head"
@@ -273,9 +315,9 @@ SWARM_PARENT="$(tr -d '\r\n' < "$PACKET_ROOT/SWARM_PARENT")"
 test "$(git -C "$SWARM_ROOT" rev-parse refs/remotes/origin/main)" = "$SWARM_PARENT"
 ```
 
-The queue snapshot is produced by the two `gh pr list` calls above and bound
-to the exact observed heads. Source observation is not a held SOURCE_PARENT.
-Keep the producer output, not a hand-edited table:
+Keep the O inventories for selection. The separate observation below records
+the open PRs at landed M and the observed source head. Reconcile differences
+against #2766. The source observation does not establish a held SOURCE_PARENT.
 
 ```bash
 set -euo pipefail
@@ -291,8 +333,8 @@ jq -e --arg path "$LIVE_HEAD_TEMPLATE" --arg sha "$TEMPLATE_SHA256" '[.artifacts
 ```bash
 set -euo pipefail
 # [LOCAL-MUTATING] repo=packet; retain observations, not candidate admission
-gh pr list --repo EffortlessMetrics/ripr-swarm --state open --limit 100 --json number,title,headRefName,headRefOid,baseRefName,isDraft,updatedAt > "$PACKET_ROOT/swarm-open-prs.json"
-gh pr list --repo EffortlessMetrics/ripr --state open --limit 100 --json number,title,headRefName,headRefOid,baseRefName,isDraft,updatedAt > "$PACKET_ROOT/source-open-prs.json"
+capture_open_prs ripr-swarm "$SWARM_PARENT" "$PACKET_ROOT/swarm-open-prs.json"
+capture_open_prs ripr "$SOURCE_OBSERVED_HEAD" "$PACKET_ROOT/source-open-prs.json"
 jq -n --arg observed_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg source_observed_head "$SOURCE_OBSERVED_HEAD" --arg swarm_parent "$SWARM_PARENT" --slurpfile swarm "$PACKET_ROOT/swarm-open-prs.json" --slurpfile source "$PACKET_ROOT/source-open-prs.json" '{schema_version: 1, kind: "precut_queue_observation", observed_at_utc: $observed_at, source_observed_head: $source_observed_head, swarm_parent: $swarm_parent, queues: {swarm: $swarm[0], source: $source[0]}, claim: "observation only; not a candidate manifest or source hold"}' > "$PACKET_ROOT/precut-queue-observation.json"
 ```
 
@@ -572,6 +614,88 @@ and separately reviewed `JOIN_TREE`; record a resolution manifest. A clean
 textual merge is not semantic approval. Parent, ref, identity, ancestry,
 digest, conflict, or tree changes invalidate the receipt.
 
+### Planned ecosystem specs at the source boundary
+
+For [#16601](https://github.com/EffortlessMetrics/ripr-swarm/issues/16601),
+attach the following comparison to the existing resolution manifest. Before
+return, swarm owns development generations. Compare the selected swarm commit
+and the held public parent in `inventory` mode. Use a reviewed swarm checkout containing the comparator. A family may still
+live only in swarm. Once both sides carry it, a partial or divergent mechanical copy
+requires a named resolution. For a proposed complete mechanical migration,
+compare the same swarm commit with the reviewed integration commit in
+`integrated` mode. Repeat against the actual public result before citing it
+as source authority. Use the exact commits for that phase from the transaction;
+a planning comparison of main heads cannot select a release candidate.
+
+```bash
+# [READ-ONLY] From the reviewed swarm checkout. Both objects may be in one clone.
+cargo xtask source-promotion compare-planned-specs inventory \
+  "$SWARM_ROOT" "$SWARM_PARENT" "$SOURCE_ROOT" "$SOURCE_PARENT"
+# Integrated phase only, once the reviewed integration commit exists.
+INTEGRATED_COMMIT="${INTEGRATED_COMMIT:?set to the reviewed integration commit SHA from the resolution manifest}"
+cargo xtask source-promotion compare-planned-specs integrated \
+  "$SWARM_ROOT" "$SWARM_PARENT" "$SOURCE_ROOT" "$INTEGRATED_COMMIT"
+```
+
+The comparison prints one row per ID
+and exits nonzero on a difference. Keep both repository identities, commit
+SHAs, output and exit status with the manifest. To exercise a negative control
+without editing either checkout, compare two commits carrying different active
+generations of one spec. The changed ID and artifact must appear in the refusal.
+Two distinct commits with the same 16 families must pass, even when unrelated
+files or other traceability rows differ.
+
+| RIPR-SPEC | Family | Swarm spec issue / ecosystem controller | Behavior registration |
+| --- | --- | --- | --- |
+| 0391 | Ruby | #5606 / #5583 | 5606-ruby-preview-static-facts.toml |
+| 0392 | PHP | #5620 / #5584 | 5620-php-preview-contract.toml |
+| 0393 | .NET | #5632 / #5585 | RIPR-SPEC-0393.toml |
+| 0394 | JVM | #5646 / #5586 | shared ledger |
+| 0395 | Apple | #5682 / #5590 | 5682-apple-evidence-contract.toml |
+| 0396 | Dart | #5839 / #5591 | 5839-dart-preview-spec-0396.toml |
+| 0397 | BEAM | #5875 / #5594 | beam-spec-0397.toml |
+| 0398 | Lua | #5899 / #5597 | 5899-lua-preview-contract.toml |
+| 0399 | Native | #5696 / #5599 | 5696-native-family-evidence-contract.toml |
+| 0400 | Shell | #5723 / #5601 | shell-preview-evidence-0400.toml |
+| 0401 | R | #5850 / #5592 | shared ledger |
+| 0402 | Haskell | #5887 / #5596 | 5887-haskell-preview-boundaries.toml |
+| 0403 | PowerShell | #5710 / #5600 | shared ledger |
+| 0404 | PostgreSQL | #5736 / #5602 | 5736-postgresql-pgtap-evidence-contracts.toml |
+| 0405 | Julia | #5862 / #5593 | 5862-julia-preview-package-dispatch-test-boundaries.toml |
+| 0406 | Terraform | #5969 / #5603 | shared ledger |
+
+For every row carry the authored `docs/specs/RIPR-SPEC-…` document, its
+`docs/spec-index.d` row and `policy/doc-artifacts.d` registration as a unit.
+Preserve the complete behavior and extensions from `.ripr/traceability.toml`
+(the shared ledger) and `.ripr/traceability.d/`. Carry the spec's acceptance
+examples, test and fixture plans, exclusions, format-only tests and unproven
+intent with their original IDs and statuses. The .NET contract includes the
+authored `fixtures/dotnet-evidence-contract-corpus/`. The Rust, Python,
+TypeScript and Perl verdict corpora carry scope rows for 0393–0406. Preserve
+their exclusions. A fixture named as future work stays planned. Regenerate
+derived reports from the accepted inputs with the destination's native checks
+(`check-spec-numbering`, `check-doc-artifacts`, `check-traceability` and the
+affected corpus checks). The copy comparison covers the named authored
+families; those checks and the resolution review still own their validity.
+
+Keep swarm issue references repository-qualified in the source handoff. Use
+the [#16593 lineage owner](https://github.com/EffortlessMetrics/ripr-swarm/issues/16593)
+and its [#16899 ledger](https://github.com/EffortlessMetrics/ripr-swarm/pull/16899)
+for the five overlapping ADR decisions. Record the exact accepted generation
+if selected. Keep pending decisions, competing evidence and support ceilings
+as they stand. The wider programme stays with [#5582](https://github.com/EffortlessMetrics/ripr-swarm/issues/5582).
+
+A deliberate rewrite needs its own manifest row with both generations,
+old/new IDs or anchors, retained acceptance intent and the controller's
+reason. If a family is rejected or superseded, withdraw its active
+registrations together, retain its history and replacement link, and rerun the
+destination checks. A difference remains visible in the mechanical comparison.
+The transaction owner reviews the explicit exception before accepting the tree.
+After public return, the observed public commit owns that generation; swarm
+may retain the same copy and plan changes in a separately identified generation.
+Back-sync follows the existing transaction. Migration preserves the original
+implementation and support claims.
+
 ## 4. Guarded public return (`ripr#1771` → `ripr#1772`/`#1773`)
 
 Use the source repository's current
@@ -634,6 +758,19 @@ git -C "$SOURCE_ROOT" merge-base --is-ancestor "$SWARM_PARENT" "$SOURCE_JOIN_HEA
 test "$(git -C "$SOURCE_ROOT" rev-parse "$SOURCE_JOIN_HEAD^{tree}")" = "$JOIN_TREE"
 ```
 
+### Offline rehearsal stage integrity (not a publication gate)
+
+With an already-built xtask, run `target/debug/xtask publish-stage-verify`
+from the rehearsal workspace. This local check requires the successful rehearsal
+receipt and the retained checkout. It verifies the clean source commit or the
+exact recorded strip using local Git. It does not invoke Cargo, contact a
+registry, repackage archives, or check archive digests.
+
+The publication transaction below is unchanged: its marker gate still applies,
+and a marker-free rehearsal does not satisfy it. Do not create a marker to pass
+that gate. The registry-mode `publish-precheck` remains after companion
+readback and is not replaced by this offline check.
+
 ## 5. Metadata and source artifact qualification
 
 Observed and accepted `A` carries the promoted graph. Version/changelog
@@ -651,7 +788,7 @@ set -euo pipefail
 # [LOCAL-MUTATING] repo=source release-prep checkout at source join result; metadata only
 git -C "$SOURCE_ROOT" switch -c "release/${VERSION}" "$SOURCE_JOIN_HEAD"
 (cd "$SOURCE_ROOT" && cargo xtask bump-version "$VERSION")
-git -C "$SOURCE_ROOT" add Cargo.toml Cargo.lock crates docs
+git -C "$SOURCE_ROOT" add Cargo.toml Cargo.lock crates docs editors/vscode/package.json editors/vscode/package-lock.json packaging/npm/launcher/package.json
 git -C "$SOURCE_ROOT" commit -m "chore(release): bump ${VERSION} metadata"
 git -C "$SOURCE_ROOT" push origin "release/${VERSION}"
 SOURCE_METADATA_PR="$(gh pr create --repo EffortlessMetrics/ripr --head "release/${VERSION}" --base main --title "chore(release): bump ${VERSION} metadata" --body "Release metadata only; expected source join ${SOURCE_JOIN_HEAD}")"

@@ -15,6 +15,10 @@
     "infection_unknown",
     "weakly_exposed"
   ],
+  "stop_reasons": [
+    "infection_evidence_unknown",
+    "transitive_reach_unresolved"
+  ],
   "outcome": "abstained",
   "contradictions": [],
   "findings_scored": 2,

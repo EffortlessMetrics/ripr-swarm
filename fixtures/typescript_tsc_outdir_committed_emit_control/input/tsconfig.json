@@ -1,0 +1,1 @@
+{ "include": ["src"], "compilerOptions": { "module": "esnext", "target": "es2020", "rootDir": "./src", "outDir": "./lib", "moduleResolution": "bundler", "strict": true } }

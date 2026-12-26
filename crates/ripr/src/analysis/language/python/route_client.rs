@@ -6,6 +6,7 @@
 //! statement in the body binds it.
 
 use super::related_tests::is_python_identifier_char;
+use super::{PythonFixtureDef, PythonTest};
 
 /// `text` with string contents blanked (quotes kept, newlines kept inside
 /// triple-quoted strings) and `#` comments removed, so brackets, `as`, `:=` and
@@ -65,6 +66,50 @@ fn blank_strings_and_comments(text: &str) -> String {
         }
     }
     out
+}
+
+/// Whether `text` spells `word` as a whole identifier outside strings and
+/// comments.
+pub(super) fn mentions_word(text: &str, word: &str) -> bool {
+    word_count(text, word) > 0
+}
+
+/// How many times `text` spells `word` as a whole identifier outside strings
+/// and comments.
+fn word_count(text: &str, word: &str) -> usize {
+    word_spellings(text, word, false)
+}
+
+/// How many times `text` spells `word` as an attribute (`x.word`, `x . word`)
+/// outside strings and comments. A definition (`def word(...)`) is not one.
+pub(super) fn attribute_word_count(text: &str, word: &str) -> usize {
+    word_spellings(text, word, true)
+}
+
+fn word_spellings(text: &str, word: &str, attribute: bool) -> usize {
+    if !text.contains(word) {
+        return 0;
+    }
+    let cleaned = blank_strings_and_comments(text);
+    cleaned
+        .match_indices(word)
+        .filter(|(at, _)| {
+            let before = cleaned.get(..*at).unwrap_or_default();
+            let before_ok = if attribute {
+                before.trim_end().ends_with('.')
+            } else {
+                before
+                    .chars()
+                    .next_back()
+                    .is_none_or(|ch| !is_python_identifier_char(ch))
+            };
+            let after_ok = cleaned
+                .get(at + word.len()..)
+                .and_then(|rest| rest.chars().next())
+                .is_none_or(|ch| !is_python_identifier_char(ch));
+            before_ok && after_ok
+        })
+        .count()
 }
 
 /// Statements of `text`: continued physical lines (inside brackets or after a
@@ -626,16 +671,43 @@ fn application_argument(arguments: &str) -> Option<&str> {
         .filter(|part| keyword_argument(part).is_none())
 }
 
+/// Resolve injected receivers from the fixture definitions attached to this test.
+pub(super) fn test_client_receivers(test: &PythonTest) -> Vec<String> {
+    // Class-level fixture overrides are not recorded by the module fixture lookup.
+    let defs = if test.qualified_name == test.name && !test.constant_rebinding.opaque {
+        test.fixture_defs.as_slice()
+    } else {
+        &[]
+    };
+    client_receivers(&test.body_text, defs)
+}
+
 /// A request client's receiver names in a test body: the conventional
 /// `client` plus each name bound exactly once, from that client, from another
 /// receiver, or from a client construction.
-pub(super) fn client_receivers(body_text: &str) -> Vec<String> {
+fn client_receivers(body_text: &str, defs: &[PythonFixtureDef]) -> Vec<String> {
     let lines = logical_lines(body_text);
     let bindings: Vec<(&str, &str)> = lines
         .iter()
         .filter_map(|line| simple_binding(line))
         .collect();
     let mut receivers = vec!["client".to_string()];
+    // A comprehension or lambda can shadow a parameter inside the request
+    // expression without rebinding it in the enclosing function.
+    let nested_expression = !defs.is_empty()
+        && lines.iter().any(|line| {
+            line.split(|ch| !is_python_identifier_char(ch))
+                .any(|word| matches!(word, "for" | "lambda"))
+        });
+    for def in defs.iter().filter(|_| !nested_expression) {
+        if def.isolated
+            && def.name != "client"
+            && is_unrebound_parameter(body_text, &def.name)
+            && simple_client_fixture(&def.body_text)
+        {
+            receivers.push(def.name.clone());
+        }
+    }
     // Repeat so a long alias chain resolves whatever order its links appear in.
     for _ in 0..=bindings.len() {
         let before = receivers.len();
@@ -654,6 +726,44 @@ pub(super) fn client_receivers(body_text: &str) -> Vec<String> {
         }
     }
     receivers
+}
+
+/// A fixture with one unconditional return or yield of a client built directly
+/// over a named application. A nested, conditional or factory-produced value
+/// does not establish a new receiver.
+pub(super) fn simple_client_fixture(body: &str) -> bool {
+    if !body.contains("TestClient") && !body.contains("AsyncClient") {
+        return false;
+    }
+    let lines = logical_lines(body);
+    let (header, exit) = match lines.as_slice() {
+        [line] => match header_colon(line) {
+            Some(at) => (&line[..=at], line[at + 1..].trim_start()),
+            None => return false,
+        },
+        [header, exit] => (header.as_str(), exit.as_str()),
+        _ => return false,
+    };
+    let no_parameters = header
+        .strip_prefix("def ")
+        .and_then(|signature| signature.split_once('('))
+        .is_some_and(|(_, rest)| rest.trim_start().starts_with(')'));
+    if !no_parameters || !header.ends_with(':') {
+        return false;
+    }
+    let Some(value) = exit
+        .strip_prefix("return ")
+        .or_else(|| exit.strip_prefix("yield "))
+    else {
+        return false;
+    };
+    let Some((callee, _)) = value.split_once('(') else {
+        return false;
+    };
+    callee.trim().split('.').all(is_plain_name)
+        && client_construction(value)
+            .and_then(application_argument)
+            .is_some_and(is_plain_name)
 }
 
 /// `(name, value)` of each statement binding a plain name, bound exactly once
@@ -744,11 +854,46 @@ pub(super) fn client_root(body_text: &str, receiver: &str) -> String {
     target.to_string()
 }
 
-/// The application name a receiver's client construction passes, following
+/// The application a client construction passes: a plain name, or a call of
+/// a plain name with no arguments (`TestClient(build_app())`), which a
+/// workspace fact may tie to the module-level application the factory
+/// returns (#14144). Anything else (a dotted or subscripted application, a
+/// call with arguments, a chained call) is not read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum ClientApplication {
+    /// `TestClient(app)`.
+    Name(String),
+    /// `TestClient(build_app())`: the factory's name.
+    FactoryCall(String),
+}
+
+impl ClientApplication {
+    /// The name the test or fixture spells: the application or the factory.
+    pub(super) fn spelled_name(&self) -> &str {
+        match self {
+            Self::Name(name) | Self::FactoryCall(name) => name,
+        }
+    }
+}
+
+fn client_application(application: &str) -> Option<ClientApplication> {
+    let application = application.trim();
+    if is_plain_name(application) {
+        return Some(ClientApplication::Name(application.to_string()));
+    }
+    let factory = application
+        .strip_suffix(')')?
+        .trim_end()
+        .strip_suffix('(')?
+        .trim_end();
+    is_plain_name(factory).then(|| ClientApplication::FactoryCall(factory.to_string()))
+}
+
+/// The application a receiver's client construction passes, following
 /// aliases of the client back to the construction. `None` when the chain does
-/// not end in a construction over a plain name (a fixture, a dotted or called
-/// application, a name bound more than once).
-pub(super) fn client_app_name(body_text: &str, receiver: &str) -> Option<String> {
+/// not end in a construction over a plain name or a no-argument factory call
+/// (a fixture, a dotted application, a name bound more than once).
+pub(super) fn client_app_name(body_text: &str, receiver: &str) -> Option<ClientApplication> {
     let lines = logical_lines(body_text);
     let mut target = receiver;
     for _ in 0..=lines.len() {
@@ -761,8 +906,7 @@ pub(super) fn client_app_name(body_text: &str, receiver: &str) -> Option<String>
             .find(|(name, _)| *name == target)
             .map(|(_, value)| value)?;
         if let Some(arguments) = client_construction(value) {
-            let application = application_argument(arguments)?;
-            return is_plain_name(application).then(|| application.to_string());
+            return client_application(application_argument(arguments)?);
         }
         target = value;
     }
@@ -795,14 +939,15 @@ fn exit_value(line: &str) -> Option<Option<&str>> {
     None
 }
 
-/// The application name a client fixture builds its client over: every
+/// The application a client fixture builds its client over: every
 /// `return` / `yield` of the fixture body is a client construction over the
-/// same plain name, directly or through one bound name (`with TestClient(app)
-/// as c: yield c`). `None` when any exit is not, so a fixture whose client the
-/// adapter cannot read leaves the application unidentified.
-pub(super) fn fixture_client_app_name(fixture_body: &str) -> Option<String> {
+/// same plain name or no-argument factory call, directly or through one bound
+/// name (`with TestClient(app) as c: yield c`). `None` when any exit is not,
+/// so a fixture whose client the adapter cannot read leaves the application
+/// unidentified.
+pub(super) fn fixture_client_app_name(fixture_body: &str) -> Option<ClientApplication> {
     let lines = logical_lines(fixture_body);
-    let mut found: Option<String> = None;
+    let mut found: Option<ClientApplication> = None;
     for line in lines.iter().flat_map(|line| line.split(';')) {
         let line = exit_statement(line.trim());
         let Some(value) = exit_value(line) else {
@@ -812,9 +957,7 @@ pub(super) fn fixture_client_app_name(fixture_body: &str) -> Option<String> {
         let value = value?;
         let value = value.trim();
         let app = if let Some(arguments) = client_construction(value) {
-            application_argument(arguments)
-                .filter(|application| is_plain_name(application))
-                .map(str::to_string)
+            application_argument(arguments).and_then(client_application)
         } else if is_plain_name(value) {
             client_app_name(fixture_body, value)
         } else {

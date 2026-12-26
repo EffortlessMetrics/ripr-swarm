@@ -1,6 +1,9 @@
 use std::path::Path;
 
-use super::public_api_surface;
+use super::{
+    ClassifiedEntry, Stability, parse_public_api_allowlist, public_api_surface,
+    public_api_violations,
+};
 use crate::tests::{temp_dir, write};
 
 #[test]
@@ -373,6 +376,100 @@ fn records_the_real_crate_surface_outside_the_root_file() -> Result<(), String> 
         .any(|entry| entry.starts_with("pub mod ripr::agent"))
     {
         return Err("pub(crate) mod agent recorded as public".to_string());
+    }
+    Ok(())
+}
+
+#[test]
+fn allowlist_accepts_stable_and_unstable_tags() -> Result<(), String> {
+    let text = "# comment\n\npub fn ripr::a # stable\npub mod ripr::b # unstable\n";
+    let entries = parse_public_api_allowlist(text).map_err(|errors| errors.join("\n"))?;
+    let expected = vec![
+        ClassifiedEntry {
+            surface: "pub fn ripr::a".to_string(),
+            stability: Stability::Stable,
+        },
+        ClassifiedEntry {
+            surface: "pub mod ripr::b".to_string(),
+            stability: Stability::Unstable,
+        },
+    ];
+    if entries != expected {
+        return Err(format!("expected {expected:?}, got {entries:?}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn allowlist_rejects_an_untagged_line_by_name() -> Result<(), String> {
+    let errors = parse_public_api_allowlist("pub fn ripr::a # stable\npub fn ripr::b\n")
+        .err()
+        .ok_or_else(|| "an untagged line must fail".to_string())?;
+    let joined = errors.join("\n");
+    if errors.len() != 1
+        || !joined.contains("has no stability classification: pub fn ripr::b")
+        || joined.contains("ripr::a")
+    {
+        return Err(format!("unexpected errors: {joined}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn allowlist_rejects_an_unknown_tag_by_name() -> Result<(), String> {
+    let errors = parse_public_api_allowlist("pub fn ripr::a # endorsed\n")
+        .err()
+        .ok_or_else(|| "an unknown tag must fail".to_string())?;
+    let joined = errors.join("\n");
+    if !joined.contains("unknown stability tag `endorsed`") || !joined.contains("pub fn ripr::a") {
+        return Err(format!("unexpected errors: {joined}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn new_public_item_fails_with_a_classification_message_and_removal_still_fails()
+-> Result<(), String> {
+    let allowed = parse_public_api_allowlist(
+        "pub fn ripr::kept # unstable\npub fn ripr::gone_stable # stable\npub fn ripr::gone_unstable # unstable\n",
+    )
+    .map_err(|errors| errors.join("\n"))?;
+    let actual = vec![
+        "pub fn ripr::kept".to_string(),
+        "pub fn ripr::fresh".to_string(),
+    ];
+    let violations = public_api_violations(&allowed, &actual);
+    let joined = violations.join("\n");
+    for needle in [
+        "has no stability classification in policy/public_api.txt: pub fn ripr::fresh",
+        "endorsed-stable public API entry is no longer reachable",
+        "pub fn ripr::gone_stable",
+        "public API allowlist entry is no longer reachable from the ripr crate root: pub fn ripr::gone_unstable",
+    ] {
+        if !joined.contains(needle) {
+            return Err(format!("missing `{needle}` in:\n{joined}"));
+        }
+    }
+    if violations.len() != 3 {
+        return Err(format!("expected 3 violations, got:\n{joined}"));
+    }
+    Ok(())
+}
+
+#[test]
+fn recorded_public_api_policy_classifies_every_entry() -> Result<(), String> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../policy/public_api.txt");
+    let text = std::fs::read_to_string(&path)
+        .map_err(|error| format!("read {}: {error}", path.display()))?;
+    let entries = parse_public_api_allowlist(&text).map_err(|errors| errors.join("\n"))?;
+    if !entries
+        .iter()
+        .any(|entry| entry.stability == Stability::Stable)
+        || !entries
+            .iter()
+            .any(|entry| entry.stability == Stability::Unstable)
+    {
+        return Err("the recorded policy must carry both classifications".to_string());
     }
     Ok(())
 }

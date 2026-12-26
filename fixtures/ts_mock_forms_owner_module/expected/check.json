@@ -19,9 +19,9 @@
       "confidence_basis": [
         {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (TypeScript)"},
         {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
-        {"code": "no_related_test", "summary": "no related test reaches the changed owner"}
+        {"code": "heuristic_related_test_only", "summary": "the related-test link is heuristic only"}
       ],
-      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; no related test reaches the changed owner. Preview score, not on the same scale as Rust confidence.",
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; the related-test link is heuristic only. Preview score, not on the same scale as Rust confidence.",
       "probe": {
         "id": "probe:src_pricing.ts:typescript_preview:bd772dc8",
         "family": "predicate",
@@ -39,7 +39,7 @@
         "discriminate": {"state":"weak","confidence":"low","summary":"TypeScript preview adapter found no strong discriminator; use `toBe` / `toEqual` / `toStrictEqual` to escalate. TypeScript `toThrow` forms remain broad error evidence until payload inspection lands."}
        },
       "evidence_stages": [
-        {"stage":"reach","state":"weak","confidence":"low","basis":[{"code":"no_related_test","summary":"no related test reaches the changed owner"}]},
+        {"stage":"reach","state":"weak","confidence":"low","basis":[{"code":"heuristic_related_test_only","summary":"the related-test link is heuristic only"}]},
         {"stage":"infect","state":"unknown","confidence":"low"},
         {"stage":"propagate","state":"unknown","confidence":"low"},
         {"stage":"observe","state":"weak","confidence":"low"},
@@ -48,7 +48,7 @@
       "evidence_path": ["reach weak: 1 related test(s) found for owner `applyDiscount`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation weak: Strongest extracted oracle kind: `unknown` (rank 0)", "discriminator weak: TypeScript preview adapter found no strong discriminator; use `toBe` / `toEqual` / `toStrictEqual` to escalate. TypeScript `toThrow` forms remain broad error evidence until payload inspection lands.", "related test tests/pricing.test.ts:7 pricing applies the discount at the boundary uses no oracle"],
       "flow_sinks": [
       ],
-      "evidence": ["owner: applyDiscount", "static_limit mocked_module: `../src/pricing`", "typescript_limitation: typescript_mock_only_observer", "typescript_limitation_sample: typescript_mock_only_observer at src/pricing.ts:2", "typescript_limitation_why: typescript_mock_only_observer — the related test file uses jest.mock/vi.mock; the adapter cannot resolve what the mock substitutes so the observed behavior is opaque", "typescript_limitation_repair_route: typescript_mock_only_observer → analysis/typescript-mock-shape-resolution", "gap_state: static_limitation", "actionability_category: mocked_module", "why_not_actionable: static limit `mocked_module` prevents bounded TypeScript repair guidance", "repair_route: add mock-shape support or validate the real substitution under test before issuing a repair packet", "evidence_needed_to_promote: resolve the named static limit and re-run TypeScript preview evidence extraction", "raw_evidence_ref: file=src/pricing.ts;line=2;kind=typescript_preview_probe;source_id=probe:src_pricing.ts:typescript_preview:bd772dc8;owner=applyDiscount", "related_test_relation: same_file_proximity (pricing applies the discount at the boundary)", "related_test_uncertain: same_file_proximity (pricing applies the discount at the boundary)", "typescript_package_confidence: none", "typescript_package_limitation: typescript_package_root_unresolved", "typescript_package_limitation: typescript_test_runner_unresolved"],
+      "evidence": ["owner: applyDiscount", "static_limit mocked_module: `../src/pricing`", "typescript_limitation: typescript_mock_only_observer", "typescript_limitation_sample: typescript_mock_only_observer at tests/pricing.test.ts:4", "typescript_limitation_why: typescript_mock_only_observer — the related test file uses jest.mock/vi.mock; the adapter cannot resolve what the mock substitutes so the observed behavior is opaque", "typescript_limitation_repair_route: typescript_mock_only_observer → analysis/typescript-mock-shape-resolution", "gap_state: static_limitation", "actionability_category: mocked_module", "why_not_actionable: static limit `mocked_module` prevents bounded TypeScript repair guidance", "repair_route: add mock-shape support or validate the real substitution under test before issuing a repair packet", "evidence_needed_to_promote: resolve the named static limit and re-run TypeScript preview evidence extraction", "raw_evidence_ref: file=src/pricing.ts;line=2;kind=typescript_preview_probe;source_id=probe:src_pricing.ts:typescript_preview:bd772dc8;owner=applyDiscount", "related_test_relation: same_file_proximity (pricing applies the discount at the boundary)", "related_test_uncertain: same_file_proximity (pricing applies the discount at the boundary)", "typescript_package_confidence: none", "typescript_package_limitation: typescript_package_root_unresolved", "typescript_package_limitation: typescript_test_runner_unresolved"],
       "missing": ["Only heuristic TypeScript test links were found for `applyDiscount`; verify the suggested test location or add a direct Jest/Vitest owner call with an exact-value assertion.", "Static limit `mocked_module`: related test file mocks `../src/pricing` via `vi.mock(...)` / `jest.mock(...)`. The TypeScript preview adapter does not resolve mocked module semantics, so the substitution under test is opaque to static evidence. Repair route: add mock-shape support or validate the real substitution under test before issuing a repair packet.", "TypeScript preview actionability `static_limitation` / `mocked_module`: static limit `mocked_module` prevents bounded TypeScript repair guidance. Repair route: add mock-shape support or validate the real substitution under test before issuing a repair packet"],
       "assertion_texts": {
       },
@@ -134,9 +134,9 @@
       },
       "stop_reasons": [],
       "oracle_kind": "unknown",
-      "oracle_strength": "unknown",
-      "recommended_next_step": "TypeScript preview advisory: static limit `mocked_module`; Repair route: add mock-shape support or validate the real substitution under test before issuing a repair packet.; no actionable repair packet is emitted.",
-      "suggested_next_action": "TypeScript preview advisory: static limit `mocked_module`; Repair route: add mock-shape support or validate the real substitution under test before issuing a repair packet.; no actionable repair packet is emitted.",
+      "oracle_strength": "none",
+      "recommended_next_step": "TypeScript preview advisory: static limit `mocked_module`; Add a test that runs the real implementation, with no mock replacing the changed module, and assert on its result; no actionable repair packet is emitted.",
+      "suggested_next_action": "TypeScript preview advisory: static limit `mocked_module`; Add a test that runs the real implementation, with no mock replacing the changed module, and assert on its result; no actionable repair packet is emitted.",
       "language": "typescript",
       "language_status": "preview",
       "owner_kind": "function",

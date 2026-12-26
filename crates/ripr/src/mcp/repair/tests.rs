@@ -275,10 +275,10 @@ use std::sync::Arc;
 
 #[test]
 fn unknown_attempt_remedy_leads_with_refresh_not_the_conditional_mention() {
-    let value = unknown_attempt("repair-attempt-x", true).value();
+    let value = unknown_attempt_identity("repair-attempt-x", true).value();
     assert_eq!(value["remedy"]["tool"], "ripr_refresh", "{value}");
     // The no-root variant states a real command and a retry.
-    let rootless = unknown_attempt("repair-attempt-x", false).value();
+    let rootless = unknown_attempt_identity("repair-attempt-x", false).value();
     assert_eq!(rootless["remedy"]["kind"], "command", "{rootless}");
     assert_eq!(rootless["remedy"]["retry_stated"], true, "{rootless}");
 }
@@ -317,6 +317,7 @@ fn output(
         untracked_working_tree_source_paths: Vec::new(),
         ignored_working_tree_source_paths: Vec::new(),
         unlinked_python_tests: None,
+        outside_root_changes: None,
         owner_opt_outs: Vec::new(),
         suppression: None,
         partial_scope: None,
@@ -337,6 +338,7 @@ pub(in crate::mcp) fn session_with(
         in_flight: false,
         last_good: Some(Arc::new(snapshot)),
         last_failure: None,
+        last_failure_base: None,
         workspace_failure: None,
         repairs: std::collections::BTreeMap::new(),
         superseded_attempts: std::collections::BTreeMap::new(),
@@ -344,6 +346,7 @@ pub(in crate::mcp) fn session_with(
         desired_source: Default::default(),
         desired_source_defaulted: false,
         superseded_order: std::collections::VecDeque::new(),
+        previous_good: None,
     })
 }
 
@@ -614,6 +617,7 @@ fn superseded_tombstones_stay_capped_for_long_sessions() -> Result<(), String> {
         in_flight: false,
         last_good: None,
         last_failure: None,
+        last_failure_base: None,
         workspace_failure: None,
         repairs: std::collections::BTreeMap::new(),
         superseded_attempts: std::collections::BTreeMap::new(),
@@ -621,6 +625,7 @@ fn superseded_tombstones_stay_capped_for_long_sessions() -> Result<(), String> {
         desired_source: Default::default(),
         desired_source_defaulted: false,
         superseded_order: std::collections::VecDeque::new(),
+        previous_good: None,
     };
     for index in 0..MAX_SUPERSEDED_TOMBSTONES + 10 {
         session.insert_superseded_tombstone(
@@ -648,6 +653,7 @@ fn tombstone_eviction_drops_oldest_first_and_reads_fail_closed() -> Result<(), S
         in_flight: false,
         last_good: None,
         last_failure: None,
+        last_failure_base: None,
         workspace_failure: None,
         repairs: std::collections::BTreeMap::new(),
         superseded_attempts: std::collections::BTreeMap::new(),
@@ -655,16 +661,16 @@ fn tombstone_eviction_drops_oldest_first_and_reads_fail_closed() -> Result<(), S
         desired_source: Default::default(),
         desired_source_defaulted: false,
         superseded_order: std::collections::VecDeque::new(),
+        previous_good: None,
     };
+    let tombstone_wire = |n: usize| format!("repair-attempt-{n:024x}");
     let total = MAX_SUPERSEDED_TOMBSTONES + 10;
     for index in 0..total {
-        session.insert_superseded_tombstone(
-            format!("repair-attempt-{:04}", total - index),
-            "snapshot-old".to_string(),
-        );
+        session
+            .insert_superseded_tombstone(tombstone_wire(total - index), "snapshot-old".to_string());
     }
-    let oldest_evicted = format!("repair-attempt-{total:04}");
-    let newest_kept = "repair-attempt-0001".to_string();
+    let oldest_evicted = tombstone_wire(total);
+    let newest_kept = tombstone_wire(1);
     if session.superseded_attempts.contains_key(&oldest_evicted) {
         return Err("the oldest tombstone must be evicted first".to_string());
     }
@@ -683,7 +689,8 @@ fn tombstone_eviction_drops_oldest_first_and_reads_fail_closed() -> Result<(), S
             return Err(format!("evicted attempt must not read a document: {value}"));
         }
     }
-    match session.receipt_status_document(&oldest_evicted, None, None) {
+    let oldest_receipt = super::receipt_id_for_test_wire(&oldest_evicted)?;
+    match session.receipt_status_document(&oldest_receipt, None, None) {
         Err(failure) if failure.code == CODE_ATTEMPT_NOT_FOUND => {}
         Err(failure) => {
             return Err(format!(
@@ -709,7 +716,8 @@ fn tombstone_eviction_drops_oldest_first_and_reads_fail_closed() -> Result<(), S
             ));
         }
     }
-    match session.receipt_status_document(&newest_kept, None, None) {
+    let newest_receipt = super::receipt_id_for_test_wire(&newest_kept)?;
+    match session.receipt_status_document(&newest_receipt, None, None) {
         Err(failure) if failure.code == "superseded" => {}
         Err(failure) => {
             return Err(format!(
@@ -727,11 +735,8 @@ fn tombstone_eviction_drops_oldest_first_and_reads_fail_closed() -> Result<(), S
 }
 
 fn unique_test_dir(name: &str) -> Result<PathBuf, String> {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|error| format!("clock: {error}"))?
-        .as_nanos();
-    Ok(std::env::temp_dir().join(format!("ripr-mcp-repair-{name}-{nanos}")))
+    let suffix = crate::testing::unique_temp_suffix();
+    Ok(std::env::temp_dir().join(format!("ripr-mcp-repair-{name}-{suffix}")))
 }
 
 #[test]
@@ -817,6 +822,7 @@ fn checked_prepare_binds_the_durable_answer_to_its_admitted_snapshot() -> Result
         snapshot_id: snapshot_id.to_string(),
         reading,
         custody_notes: Vec::new(),
+        cli_gap_route: None,
     };
     let root = Some("root:sha256:a");
     // A snapshot replaced during the store read refuses stale.
@@ -966,7 +972,10 @@ fn weak_repair_target_prepares_a_packet_naming_the_weak_test() -> Result<(), Str
         || !packet
             .pointer("/fix_site/established_by")
             .and_then(Value::as_str)
-            .is_some_and(|text| text.contains("without pinning the named missing discriminator"))
+            .is_some_and(|text| {
+                text.contains("without pinning the named missing discriminator")
+                    && !text.contains("extend")
+            })
     {
         return Err(format!("weak repair target packet is wrong: {packet}"));
     }
@@ -1560,8 +1569,9 @@ fn superseded_attempt_fails_closed_after_refresh() -> Result<(), String> {
         Err(failure) if failure.code == "superseded" => {
             // #11622: the failure names the item and the route to a fresh
             // transaction, for the attempt read and the receipt read alike.
+            let receipt_id = super::receipt_id_for_test_wire(&attempt_id)?;
             let receipt = session
-                .receipt_status_document(&attempt_id, None, Some("root:sha256:a"))
+                .receipt_status_document(&receipt_id, None, Some("root:sha256:a"))
                 .err()
                 .ok_or("superseded receipt read must fail closed")?;
             for data in [&failure.data, &receipt.data] {
@@ -1629,8 +1639,9 @@ fn unchanged_evidence_refresh_keeps_the_session_attempt_readable() -> Result<(),
     session
         .repair_attempt_document(&attempt_id, None, Some("root:sha256:a"))
         .map_err(|failure| format!("unchanged refresh must not supersede: {failure:?}"))?;
+    let receipt_id = super::receipt_id_for_test_wire(attempt_id)?;
     session
-        .receipt_status_document(&attempt_id, None, Some("root:sha256:a"))
+        .receipt_status_document(&receipt_id, None, Some("root:sha256:a"))
         .map_err(|failure| format!("unchanged refresh must keep the receipt read: {failure:?}"))?;
     Ok(())
 }
@@ -1645,8 +1656,9 @@ fn receipt_status_for_session_attempt_awaits_the_external_edit() -> Result<(), S
         .pointer("/attempt/attempt_id")
         .and_then(Value::as_str)
         .ok_or_else(|| "missing attempt id".to_string())?;
+    let receipt_id = super::receipt_id_for_test_wire(attempt_id)?;
     let status = session
-        .receipt_status_document(attempt_id, None, Some("root:sha256:a"))
+        .receipt_status_document(&receipt_id, None, Some("root:sha256:a"))
         .map_err(|failure| failure.detail)?;
     if status.pointer("/status").and_then(Value::as_str) != Some("awaiting_edit") {
         return Err(format!("session receipt status drifted: {status}"));
@@ -2243,8 +2255,9 @@ fn assert_retained_receipt_case(root: &Path, case: &ReceiptCase) -> Result<(), S
     );
 
     let session = WorkspaceSession::default();
+    let receipt_id = super::receipt_id_for_test_wire(retained.repair_attempt_id.as_str())?;
     let document = session
-        .receipt_status_document(retained.repair_attempt_id.as_str(), Some(root), None)
+        .receipt_status_document(&receipt_id, Some(root), None)
         .map_err(|failure| format!("receipt fixture projection: {}", failure.detail))?;
     assert_eq!(document["receipt"]["status"], "issued", "{}", case.label);
     // The on-disk receipt keeps host-absolute paths; the MCP projection
@@ -2393,8 +2406,9 @@ fn assert_retained_receipt_case(root: &Path, case: &ReceiptCase) -> Result<(), S
         "{} MCP/CLI parity",
         case.label
     );
+    let repeated_receipt = super::receipt_id_for_test_wire(retained.repair_attempt_id.as_str())?;
     let repeated = session
-        .receipt_status_document(retained.repair_attempt_id.as_str(), Some(root), None)
+        .receipt_status_document(&repeated_receipt, Some(root), None)
         .map_err(|failure| failure.detail)?;
     assert_eq!(document, repeated, "{} repeated read", case.label);
 
@@ -2405,8 +2419,9 @@ fn assert_retained_receipt_case(root: &Path, case: &ReceiptCase) -> Result<(), S
         AttemptTerminalReceipt::Unavailable { .. } => {}
         other => return Err(format!("tampered fixture remained readable: {other:?}")),
     }
+    let tampered_receipt = super::receipt_id_for_test_wire(retained.repair_attempt_id.as_str())?;
     let tampered = session
-        .receipt_status_document(retained.repair_attempt_id.as_str(), Some(root), None)
+        .receipt_status_document(&tampered_receipt, Some(root), None)
         .map_err(|failure| failure.detail)?;
     assert_eq!(
         tampered["status"], "invalid",
@@ -2628,8 +2643,9 @@ fn forgery_cli_disposition(root: &Path, attempt_id: &str) -> Result<String, Stri
 }
 
 fn forgery_mcp_status(root: &Path, attempt_id: &str) -> Result<String, String> {
+    let receipt_id = super::receipt_id_for_test_wire(attempt_id)?;
     let document = WorkspaceSession::default()
-        .receipt_status_document(attempt_id, Some(root), None)
+        .receipt_status_document(&receipt_id, Some(root), None)
         .map_err(|failure| failure.detail)?;
     document["status"]
         .as_str()
@@ -2857,7 +2873,8 @@ fn repair_reads_fail_closed_while_refresh_is_in_flight() -> Result<(), String> {
         Err(failure) if failure.code == crate::mcp::workspace::CODE_ANALYSIS_IN_FLIGHT => Ok(()),
         Err(failure) => Err(format!("unexpected failure code: {}", failure.code)),
     }?;
-    match session.receipt_status_document(&attempt_id, None, Some("root:sha256:a")) {
+    let receipt_id = super::receipt_id_for_test_wire(&attempt_id)?;
+    match session.receipt_status_document(&receipt_id, None, Some("root:sha256:a")) {
         Ok(value) => Err(format!("in-flight receipt read must fail closed: {value}")),
         Err(failure) if failure.code == crate::mcp::workspace::CODE_ANALYSIS_IN_FLIGHT => Ok(()),
         Err(failure) => Err(format!("unexpected failure code: {}", failure.code)),
@@ -2903,7 +2920,8 @@ fn evicted_transactions_keep_the_superseded_typed_code() -> Result<(), String> {
         Err(failure) if failure.code == "superseded" => Ok(()),
         Err(failure) => Err(format!("unexpected failure code: {}", failure.code)),
     }?;
-    match session.receipt_status_document(&first_id, None, Some("root:sha256:a")) {
+    let first_receipt = super::receipt_id_for_test_wire(&first_id)?;
+    match session.receipt_status_document(&first_receipt, None, Some("root:sha256:a")) {
         Ok(value) => Err(format!("evicted receipt must stay superseded: {value}")),
         Err(failure) if failure.code == "superseded" => Ok(()),
         Err(failure) => Err(format!("unexpected failure code: {}", failure.code)),
@@ -3032,9 +3050,10 @@ fn resource_uri_parsing_is_strict() {
         repair_attempt_resource_id("ripr://repair-attempt/repair-attempt-abc"),
         Some("repair-attempt-abc")
     );
+    let receipt_wire = "repair-attempt-0123456789abcdef01234567";
     assert_eq!(
-        receipt_resource_id("ripr://receipt/repair-attempt-abc"),
-        Some("repair-attempt-abc")
+        receipt_resource_wire(&format!("ripr://receipt/{receipt_wire}")),
+        Some(receipt_wire)
     );
     for other in [
         "ripr://workspace/status",
@@ -3044,7 +3063,7 @@ fn resource_uri_parsing_is_strict() {
         "https://example.com/receipt/x",
     ] {
         assert_eq!(repair_attempt_resource_id(other), None, "{other}");
-        assert_eq!(receipt_resource_id(other), None, "{other}");
+        assert_eq!(receipt_resource_wire(other), None, "{other}");
     }
 }
 
@@ -3062,15 +3081,18 @@ fn resource_id_routes_tolerate_one_trailing_slash() {
     ] {
         assert_eq!(repair_attempt_resource_id(uri), expected, "{uri}");
     }
-    for (uri, expected) in [
-        (
-            "ripr://receipt/repair-attempt-abc/",
-            Some("repair-attempt-abc"),
-        ),
-        ("ripr://receipt/repair-attempt-abc//", None),
-        ("ripr://receipt//", None),
+    let receipt_wire = "repair-attempt-0123456789abcdef01234567";
+    for (uri, expect_some) in [
+        (format!("ripr://receipt/{receipt_wire}/"), true),
+        (format!("ripr://receipt/{receipt_wire}//"), false),
+        ("ripr://receipt//".to_string(), false),
     ] {
-        assert_eq!(receipt_resource_id(uri), expected, "{uri}");
+        let parsed = receipt_resource_wire(&uri);
+        if expect_some {
+            assert_eq!(parsed, Some(receipt_wire), "{uri}");
+        } else {
+            assert_eq!(parsed, None, "{uri}");
+        }
     }
 }
 
@@ -3148,4 +3170,89 @@ fn must_not_change_swaps_the_production_statement_for_the_inline_module_cage() {
     assert!(inline[0].contains("src/lib.rs"));
     assert!(inline[0].contains("mod tests"));
     assert!(!inline.contains(&EDIT_CAGE_PRODUCTION_STATEMENT.to_string()));
+}
+
+/// #16979: every Rust repair target the edit cage admits is a pure insertion
+/// of new test functions (inline module or external test file), so no
+/// existing-test fix site may tell the agent to extend the named test; each
+/// says to leave it unchanged and add a new test function, agreeing with
+/// `must_not_change`.
+#[test]
+fn existing_fix_site_established_by_never_contradicts_the_pure_insertion_cage() {
+    for (strength, inline) in [
+        ("weak", Some("t")),
+        ("weak", None),
+        ("strong", Some("t")),
+        ("strong", None),
+    ] {
+        let mut site = fix_site(inline, None);
+        site.oracle_strength = strength;
+        let text = existing_fix_site_established_by(&site);
+        assert!(!text.contains("extend"), "{strength}/{inline:?}: {text}");
+        assert!(
+            text.contains("leave it unchanged") && text.contains("add a new test function"),
+            "{strength}/{inline:?}: {text}"
+        );
+    }
+}
+
+/// #18296 review: the stale marker is added before the prepare bound is
+/// checked and before a new transaction is committed. A ready packet that fits
+/// unmarked but not with the marker returns `result_too_large` and creates no
+/// transaction; the same packet on a fresh session (no failure) is served.
+#[test]
+fn stale_marker_at_the_response_cap_refuses_before_committing_a_transaction() -> Result<(), String>
+{
+    use super::super::workspace::{AttemptFailure, CODE_ANALYSIS_FAILED, CODE_RESULT_TOO_LARGE};
+    let session_padded = |pad: usize| -> Result<WorkspaceSession, String> {
+        let mut finding = super::super::gaps::test_finding()?;
+        finding.probe.expression = format!("total >= 10000 /*{}*/", "x".repeat(pad));
+        session_with(&[finding], "root:sha256:a")
+    };
+    let unmarked_size = |pad: usize| -> Result<usize, String> {
+        let mut session = session_padded(pad)?;
+        let packet = session
+            .prepare_repair("gap:test:1", None, Some("root:sha256:a"), None)
+            .map_err(|failure| format!("pad {pad}: {}: {}", failure.code, failure.detail))?;
+        if packet["repair_packet_ready"] != json!(true) {
+            return Err(format!("pad {pad}: the fixture must stay ready: {packet}"));
+        }
+        serde_json::to_vec(&packet)
+            .map(|bytes| bytes.len())
+            .map_err(|error| error.to_string())
+    };
+    let cap = crate::mcp::MAX_RESPONSE_BYTES;
+    // Grow the packet until it sits within the marker's length of the cap.
+    let base = unmarked_size(0)?;
+    let per_byte = unmarked_size(1_000)?.saturating_sub(base).max(1_000) / 1_000;
+    let mut pad = (cap - 60 - base) / per_byte;
+    let mut size = unmarked_size(pad)?;
+    while size > cap - 20 {
+        pad -= 1;
+        size = unmarked_size(pad)?;
+    }
+    while size < cap - 60 {
+        pad += 1;
+        size = unmarked_size(pad)?;
+    }
+    if size > cap {
+        return Err(format!("the unmarked packet must fit: {size} > {cap}"));
+    }
+
+    let mut session = session_padded(pad)?;
+    session.last_failure = Some(AttemptFailure::new(CODE_ANALYSIS_FAILED, "hiccup", "retry"));
+    match session.prepare_repair("gap:test:1", None, Some("root:sha256:a"), None) {
+        Err(failure) if failure.code == CODE_RESULT_TOO_LARGE => {}
+        Err(failure) => return Err(format!("unexpected refusal: {failure:?}")),
+        Ok(document) => {
+            return Err(format!(
+                "a marked packet over the cap must not be served ({} bytes)",
+                serde_json::to_vec(&document).map_or(0, |bytes| bytes.len())
+            ));
+        }
+    }
+    if !session.repairs.is_empty() {
+        return Err("an over-cap stale prepare must create no transaction".to_string());
+    }
+    Ok(())
 }

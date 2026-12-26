@@ -5,6 +5,7 @@ import * as path from 'path';
 import {
   FixtureProducerError, producerTimeoutMs, runFixtureProducer, stageGenuineActionableQueue
 } from '../actionableQueueFixture';
+import { sigkillIfPresent } from '../ownedProcessCleanup';
 
 function running(pid: number): boolean {
   try { process.kill(pid, 0); }
@@ -124,7 +125,7 @@ suite('Genuine fixture producer process boundary', function () {
       if (fs.existsSync(file)) { ownedPids.add(Number(fs.readFileSync(file, 'utf8'))); }
     }
     for (const pid of ownedPids) {
-      if (running(pid)) { process.kill(pid, 'SIGKILL'); }
+      if (running(pid)) { sigkillIfPresent(pid); }
       await waitFor(() => !running(pid), `owned process ${pid} remained active after cleanup`);
     }
     ownedPids.clear();

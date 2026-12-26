@@ -125,7 +125,7 @@ fn push_seam_json(out: &mut String, seam: &RepoSeam) {
     out.push_str(&format!("      \"kind\": \"{}\",\n", seam.kind().as_str()));
     out.push_str(&format!(
         "      \"file\": \"{}\",\n",
-        json_escape(&seam.file().to_string_lossy())
+        json_escape(&crate::output::path::display_source_path(seam.file()))
     ));
     out.push_str(&format!(
         "      \"line\": {},\n",
@@ -211,7 +211,7 @@ pub(crate) fn render_repo_seams_md_with_owner_opt_outs(
         out.push_str(&format!(
             "| {} | {} | {} | {} | {} | {} | {} |\n",
             table_code_span(seam.id().as_str()),
-            table_code_span(&seam.file().to_string_lossy()),
+            table_code_span(&crate::output::path::display_source_path(seam.file())),
             seam.display_line(),
             table_code_span(seam.owner()),
             seam.kind().as_str(),

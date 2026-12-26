@@ -17,7 +17,10 @@
 //! caller already fails closed on that path (lexical fallback for file
 //! facts, typed limitations or no evidence elsewhere).
 
-use ra_ap_syntax::{Edition, Parse, SourceFile};
+use ra_ap_syntax::{AstNode, Edition, Parse, SourceFile, ast};
+
+#[cfg(all(test, feature = "lang-python"))]
+mod preview_diff_tests;
 
 /// Maximum estimated bracket depth plus prefix-operator run. Real Rust
 /// rarely nests past a few dozen levels; the budget sits well below the
@@ -52,6 +55,26 @@ pub(crate) fn parse_clean_source_file(text: &str) -> Option<Parse<SourceFile>> {
     let (parse, error_count) = parse_source_file_checked(text);
     mark_within_nesting_budget(text);
     (error_count == 0).then_some(parse)
+}
+
+/// Parse `text` as one whole Rust expression when it is within the nesting
+/// budget and parses without errors; `None` otherwise.
+///
+/// `ast::Expr::parse(..).ok()` is not that check. The expression entry point
+/// wraps anything left after the first expression in an `ERROR` root and
+/// reports no syntax error for it, and `Parse::ok` then unwraps a failed
+/// cast: `out.push(4); out.len()` (two statements on one line) panicked, and
+/// a line nested past the budget overflowed the worker stack and aborted
+/// the process (#20299). Both read as "not one expression" here.
+pub(crate) fn parse_clean_expression(text: &str) -> Option<ast::Expr> {
+    if rust_nesting_refusal(text).is_some() {
+        return None;
+    }
+    let parse = ast::Expr::parse(text, Edition::CURRENT);
+    if !parse.errors().is_empty() {
+        return None;
+    }
+    ast::Expr::cast(parse.syntax_node())
 }
 
 /// Whether the per-thread parse memo holds `text` and an earlier
@@ -149,7 +172,7 @@ thread_local! {
 /// The memo is thread-local, bounded and holds only texts this process read, so
 /// DoS resistance buys nothing; a collision only costs an equality comparison.
 #[derive(Default)]
-struct WordHasher(u64);
+pub(crate) struct WordHasher(u64);
 
 impl std::hash::Hasher for WordHasher {
     fn finish(&self) -> u64 {
@@ -159,14 +182,11 @@ impl std::hash::Hasher for WordHasher {
     fn write(&mut self, bytes: &[u8]) {
         const K: u64 = 0x517c_c1b7_2722_0a95;
         let mix = |hash: u64, word: u64| (hash.rotate_left(5) ^ word).wrapping_mul(K);
-        let mut chunks = bytes.chunks_exact(8);
-        for chunk in &mut chunks {
-            let mut word = [0u8; 8];
-            word.copy_from_slice(chunk);
-            self.0 = mix(self.0, u64::from_le_bytes(word));
+        let (chunks, rest) = bytes.as_chunks::<8>();
+        for chunk in chunks {
+            self.0 = mix(self.0, u64::from_le_bytes(*chunk));
         }
         let mut tail = [0u8; 8];
-        let rest = chunks.remainder();
         tail[..rest.len()].copy_from_slice(rest);
         self.0 = mix(self.0, u64::from_le_bytes(tail));
     }
@@ -262,7 +282,11 @@ thread_local! {
 
 /// The parse for `text` and the error count of that parse.
 fn parse_source_file_uncached(text: &str) -> (Parse<SourceFile>, usize) {
+    #[cfg(all(test, feature = "lang-python"))]
+    preview_diff_tests::record_parse(text);
+    crate::analysis::work_counts::record_rust_file_parse();
     let validated = |parse: &Parse<SourceFile>| {
+        crate::analysis::work_counts::record_rust_syntax_parse();
         #[cfg(test)]
         VALIDATION_PASSES.with(|passes| passes.set(passes.get() + 1));
         parse.errors().len()

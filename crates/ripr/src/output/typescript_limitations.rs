@@ -53,7 +53,8 @@ struct TypeScriptLimitationEntry {
     samples: Vec<TypeScriptLimitationSample>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+/// Field order is the total sample key; tied IDs retain their language and location.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 struct TypeScriptLimitationSample {
     finding_id: String,
     language: String,
@@ -299,8 +300,13 @@ fn collect_limitations_from_check_output(
             let aggregate = aggregates.entry(kind).or_default();
             aggregate.count += 1;
             aggregate.sources.extend(sources);
-            if aggregate.samples.len() < MAX_SAMPLES_PER_LIMITATION {
-                aggregate.samples.push(sample.clone());
+            let samples = &mut aggregate.samples;
+            let position = samples.partition_point(|kept| kept <= &sample);
+            if position < MAX_SAMPLES_PER_LIMITATION {
+                if samples.len() == MAX_SAMPLES_PER_LIMITATION {
+                    samples.pop();
+                }
+                samples.insert(position, sample.clone());
             }
         }
     }

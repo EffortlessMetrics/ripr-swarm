@@ -74,7 +74,7 @@ pub(in crate::analysis::classify) fn sources_closed(
     syntax.receiver_dispatch_closed(|| compute_sources_closed(index))
 }
 
-fn compute_sources_closed(index: &RustIndex) -> bool {
+pub(in crate::analysis::classify) fn compute_sources_closed(index: &RustIndex) -> bool {
     every_member_indexed(index)
         && !any_member_is_proc_macro(index)
         // Dependency closure, every package file indexed, `use` roots inside

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "cli"))]
 use super::super::tests::{
     args, repo_root, unique_command_test_dir, unique_repo_relative_test_dir,
 };
@@ -187,7 +188,7 @@ fn reports_ts_false_actionable_writes_json_and_markdown_reports() -> Result<(), 
         .map_err(|err| format!("parse TypeScript false-actionable JSON: {err}"))?;
     assert_eq!(value["kind"], "typescript_false_actionable_audit");
     assert_eq!(value["status"], "advisory");
-    assert_eq!(value["summary"]["cases_total"], 15);
+    assert_eq!(value["summary"]["cases_total"], 29);
     assert_eq!(value["summary"]["false_actionable_total"], 0);
     assert_eq!(value["summary"]["false_actionable_rate"], 0.0);
     assert_eq!(value["summary"]["preview_boundary_violation_total"], 0);
@@ -196,7 +197,7 @@ fn reports_ts_false_actionable_writes_json_and_markdown_reports() -> Result<(), 
     let markdown = std::fs::read_to_string(&out_md)
         .map_err(|err| format!("read TypeScript false-actionable Markdown: {err}"))?;
     assert!(markdown.contains("# RIPR TypeScript False-Actionable Audit"));
-    assert!(markdown.contains("False actionable: `0` / `15` (`0.000`)"));
+    assert!(markdown.contains("False actionable: `0` / `29` (`0.000`)"));
     assert!(markdown.contains("Gate-decision and badge artifacts keep their existing authority"));
 
     std::fs::remove_dir_all(&dir)
@@ -453,6 +454,11 @@ fn gap_ledger_from(
     input: &Path,
     out: &Path,
 ) -> Result<serde_json::Value, String> {
+    // A relative `--out` resolves under `--root` (#18181); pass the output
+    // absolute so it names the file this helper reads back from the cwd.
+    let out = &std::env::current_dir()
+        .map_err(|err| format!("cwd: {err}"))?
+        .join(out);
     let out_md = out.with_extension("md");
     super::reports(&args(&[
         "gap-ledger",

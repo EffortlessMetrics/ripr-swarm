@@ -1,0 +1,16 @@
+# Registers the method-result-local shadowed-builtin and alias checks (#18706) under RIPR-SPEC-0238.
+[[extend]]
+id = "RIPR-SPEC-0238"
+fixtures = [
+  "fixtures/python_method_result_local_shadowed_len_weak",
+  "fixtures/python_method_result_local_alias_weak",
+  "fixtures/python_method_result_local_builtin_len_exposed",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_method_result_local_shadowed_len_weak",
+  "fixtures/python_method_result_local_alias_weak",
+  "fixtures/python_method_result_local_builtin_len_exposed",
+]

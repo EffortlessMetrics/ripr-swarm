@@ -1,0 +1,2 @@
+<!-- section: Changed -->
+- TypeScript and JavaScript: when a change edits one string member of a module-level lookup `Set` or array whose file checks it with `.has(` or `.includes(`, and no indexed source spells that member outside the collection, the finding now names it as the input to add ("No indexed source spells the changed member `throw` as a string literal outside this collection, so no test appears to pass it; unless one builds it another way, add a case that passes it to a caller of `reservedNames` (`genSafeVariableName`)"). The class does not change (#18940).

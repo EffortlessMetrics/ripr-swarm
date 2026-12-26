@@ -1,0 +1,422 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.effortlessmetrics.dev/ripr/gap-decision-ledger.schema.json",
+  "title": "ripr gap decision ledger",
+  "description": "The advisory gap decision ledger written by `ripr reports gap-ledger` (`--records`, `--repo-exposure` or `--check-output`; default `target/ripr/reports/gap-decision-ledger.json`) and by `ripr first-pr` (its `--gap-ledger` file). It includes the `blocked` ledger the command writes before it refuses an unreadable or refusing source. Record string fields are not closed vocabularies here: `--records` re-renders whatever GapRecord values it is given, so the derived routes' values are a subset. Fields marked as copied from the source document are echoed as given. A conforming ledger says nothing about whether a gap decision is right; gate-decision artifacts remain the pass/fail authority.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "tool",
+    "kind",
+    "status",
+    "root",
+    "generated_at",
+    "inputs",
+    "summary",
+    "records",
+    "warnings",
+    "limits"
+  ],
+  "properties": {
+    "schema_version": {"const": "0.1"},
+    "tool": {"const": "ripr"},
+    "kind": {"const": "gap_decision_ledger"},
+    "status": {
+      "description": "`blocked` when the source could not be read as the selected kind or is a producer refusal (the command then exits non-zero); `no_records` for a readable source with no records; otherwise `advisory`, or `advisory_with_warnings` when records come with warnings.",
+      "enum": ["advisory", "advisory_with_warnings", "no_records", "blocked"]
+    },
+    "root": {
+      "type": "string",
+      "description": "The workspace root label the command was given (or the current directory)."
+    },
+    "generated_at": {
+      "description": "`unix_ms:<n>` from `ripr reports gap-ledger`; `ripr first-pr` writes the fixed label `first-pr-check-output`.",
+      "type": "string",
+      "minLength": 1
+    },
+    "inputs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source_kind", "records"],
+      "properties": {
+        "source_kind": {"enum": ["records", "repo_exposure", "check_output"]},
+        "records": {"type": "string", "description": "The source path as given."}
+      }
+    },
+    "input_root": {
+      "type": "string",
+      "description": "The check producer's own `root`, present when `check_output_provenance` names a string root."
+    },
+    "check_output_provenance": {
+      "description": "Origin of check-output records: present for `--check-output`, and carried across `--records` re-rendering of a check-output ledger, which copies the earlier object as given.",
+      "type": "object",
+      "properties": {
+        "root": {"description": "The ledger input's root label, or null when the source named none."},
+        "source_root_raw": {"description": "Copied verbatim from the source document, so any JSON value."},
+        "source_subject": {"description": "Copied verbatim from the source document, so any JSON value."},
+        "source_subject_unavailable": {
+          "description": "Why the ledger has no `source_subject`, or null.",
+          "type": ["string", "null"]
+        },
+        "base": {"description": "Copied verbatim from the source document, so any JSON value."},
+        "base_commit": {"description": "Copied verbatim from the source document, so any JSON value."},
+        "head": {"description": "Copied verbatim from the source document, so any JSON value."},
+        "mode": {"description": "Copied verbatim from the source document, so any JSON value."}
+      }
+    },
+    "summary": {
+      "description": "Counts over `records`. The five bucket totals (`repairable_total`, `static_limitation_total`, `no_action_total`, `missing_artifact_total`, `unknown_total`) partition `records_total`.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "records_total",
+        "repairable_total",
+        "static_limitation_total",
+        "no_action_total",
+        "missing_artifact_total",
+        "unknown_total",
+        "projection_pr_comment_eligible",
+        "projection_gate_candidate",
+        "projection_agent_packet_eligible",
+        "ripr_zero_target_count",
+        "ripr_plus_target_count",
+        "preview_ineligible_total",
+        "receipt_improved_total",
+        "receipt_unchanged_after_attempt_total",
+        "missing_output_contract_total"
+      ],
+      "properties": {
+        "records_total": {"type": "integer", "minimum": 0},
+        "repairable_total": {"type": "integer", "minimum": 0},
+        "static_limitation_total": {"type": "integer", "minimum": 0},
+        "no_action_total": {"type": "integer", "minimum": 0},
+        "missing_artifact_total": {"type": "integer", "minimum": 0},
+        "unknown_total": {"type": "integer", "minimum": 0},
+        "projection_pr_comment_eligible": {"type": "integer", "minimum": 0},
+        "projection_gate_candidate": {"type": "integer", "minimum": 0},
+        "projection_agent_packet_eligible": {"type": "integer", "minimum": 0},
+        "ripr_zero_target_count": {"type": "integer", "minimum": 0},
+        "ripr_plus_target_count": {"type": "integer", "minimum": 0},
+        "preview_ineligible_total": {"type": "integer", "minimum": 0},
+        "receipt_improved_total": {"type": "integer", "minimum": 0},
+        "receipt_unchanged_after_attempt_total": {"type": "integer", "minimum": 0},
+        "missing_output_contract_total": {"type": "integer", "minimum": 0}
+      }
+    },
+    "analysis_outcome": {
+      "description": "The source's `analysis_outcome`. Copied verbatim from the source document, so any JSON value."
+    },
+    "run_limitations": {
+      "description": "The source's `run_limitations`, so a ledger from a bounded or refused run never reads as complete. Copied verbatim from the source document, so any JSON value. A blocked ledger from a refusing source carries at least `[{\"downstream_consumable\": false}]`."
+    },
+    "source_subject": {"$ref": "#/$defs/source_subject"},
+    "source_subject_unavailable": {
+      "description": "Why no `source_subject` could be derived from the input's stamp.",
+      "type": "string",
+      "minLength": 1
+    },
+    "analysis_coverage": {"$ref": "#/$defs/analysis_coverage"},
+    "owner_opt_outs": {
+      "description": "The source's `owner_opt_outs` disclosure (#14898). Copied verbatim from the source document, so any JSON value."
+    },
+    "records": {"type": "array", "items": {"$ref": "#/$defs/record"}},
+    "warnings": {"type": "array", "items": {"type": "string", "minLength": 1}},
+    "limits": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1}
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"status": {"enum": ["no_records", "blocked"]}}},
+      "then": {"properties": {"records": {"maxItems": 0}}},
+      "else": {"properties": {"records": {"minItems": 1}}}
+    },
+    {"if": {"properties": {"status": {"const": "advisory"}}}, "then": {"properties": {"warnings": {"maxItems": 0}}}},
+    {
+      "if": {"properties": {"status": {"const": "advisory_with_warnings"}}},
+      "then": {"properties": {"warnings": {"minItems": 1}}}
+    },
+    {"if": {"properties": {"status": {"const": "blocked"}}}, "then": {"properties": {"warnings": {"minItems": 1}}}}
+  ],
+  "$defs": {
+    "source_subject": {
+      "description": "Content digests the analysis saw for the files the records name, copied from the input stamp (#4544).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["digest_algorithm", "files"],
+      "properties": {
+        "digest_algorithm": {"const": "sha256"},
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "digest"],
+            "properties": {
+              "path": {"type": "string", "minLength": 1},
+              "digest": {
+                "description": "Null when the named file was absent.",
+                "type": ["string", "null"],
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              }
+            }
+          }
+        },
+        "corpus": {
+          "description": "Captured corpus authority from the input stamp. Copied verbatim from the source document, so any JSON value."
+        }
+      }
+    },
+    "analysis_coverage": {
+      "description": "Disclosure that a complete repo-exposure run analyzed the whole Rust workspace (#9599). Present only for a complete repo-exposure source.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scope", "basis", "run_status", "corpus", "records_total", "records_digest"],
+      "properties": {
+        "scope": {"const": "rust_workspace"},
+        "basis": {"const": "repo_exposure_complete_run"},
+        "run_status": {"const": "complete"},
+        "corpus": {"description": "The repo-exposure source's corpus identity.", "type": "object"},
+        "records_total": {"type": "integer", "minimum": 0},
+        "records_digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+      }
+    },
+    "record": {
+      "description": "One gap decision. Optional members are omitted rather than null.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "gap_id",
+        "canonical_gap_id",
+        "kind",
+        "language",
+        "language_status",
+        "scope",
+        "evidence_class",
+        "gap_state",
+        "policy_state",
+        "repairability",
+        "evidence_ids",
+        "projection_eligibility",
+        "verification_commands",
+        "authority_boundary"
+      ],
+      "properties": {
+        "gap_id": {"type": "string"},
+        "canonical_gap_id": {"type": "string"},
+        "seam_id": {"type": "string"},
+        "kind": {"type": "string"},
+        "language": {"type": "string"},
+        "language_status": {"type": "string"},
+        "scope": {"type": "string"},
+        "evidence_class": {"type": "string"},
+        "gap_state": {"type": "string"},
+        "policy_state": {"type": "string"},
+        "repairability": {"type": "string"},
+        "repair_route": {"$ref": "#/$defs/repair_route"},
+        "static_limit_kind": {"type": "string"},
+        "static_limit_detail": {"type": "string"},
+        "static_limits": {"type": "array", "minItems": 1},
+        "anchor": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "file": {"type": "string"},
+            "line": {"type": "integer", "minimum": 0},
+            "owner": {"type": "string"},
+            "dedupe_fingerprint": {"type": "string"}
+          }
+        },
+        "evidence_ids": {"type": "array", "items": {"type": "string"}},
+        "projection_eligibility": {
+          "description": "Derived routes write the eight surfaces `agent_packet`, `ci_summary`, `gate_candidate`, `lsp_diagnostic`, `pr_comment`, `report_packet`, `ripr_plus_count` and `ripr_zero_count`; `--records` keeps the names it is given.",
+          "type": "object",
+          "additionalProperties": {"$ref": "#/$defs/eligibility"}
+        },
+        "source_currentness": {"type": "string"},
+        "verification_commands": {"type": "array", "items": {"type": "string"}},
+        "command_specs": {"$ref": "#/$defs/command_specs"},
+        "receipt_command": {"type": "string"},
+        "regeneration_commands": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+        "receipt": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {"state": {"type": "string"}, "movement": {"type": "string"}, "path": {"type": "string"}}
+        },
+        "safe_gate_predicate": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "policy_target_enabled",
+            "suppressed",
+            "waived",
+            "acknowledged_only",
+            "baseline_known",
+            "preview_language",
+            "static_unknown_only"
+          ],
+          "properties": {
+            "policy_target_enabled": {"type": "boolean"},
+            "suppressed": {"type": "boolean"},
+            "waived": {"type": "boolean"},
+            "acknowledged_only": {"type": "boolean"},
+            "baseline_known": {"type": "boolean"},
+            "preview_language": {"type": "boolean"},
+            "static_unknown_only": {"type": "boolean"}
+          }
+        },
+        "authority_boundary": {"type": "string"},
+        "typescript_package_root": {"type": "string"},
+        "verify_cwd": {"type": "string"},
+        "project_verify": {
+          "description": "An independent Windows pytest route (#15302).",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["cwd", "program", "args"],
+          "properties": {
+            "cwd": {"type": "string"},
+            "program": {"type": "string"},
+            "args": {"type": "array", "items": {"type": "string"}, "minItems": 3, "maxItems": 3}
+          }
+        }
+      }
+    },
+    "repair_route": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["route_kind"],
+      "properties": {
+        "route_kind": {"type": "string"},
+        "target_file": {"type": "string"},
+        "target_line": {"type": "integer", "minimum": 0},
+        "related_test": {"type": "string"},
+        "assertion_shape": {"type": "string"},
+        "missing_discriminator": {"type": "string"},
+        "changed_behavior": {"type": "string"},
+        "inspection_command": {"type": "string"},
+        "proposed_target": {
+          "description": "A new-test proposal, kept apart from `related_test` so it never reads as an observed test.",
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["proposal_kind", "file", "owner"],
+          "properties": {
+            "proposal_kind": {"type": "string"},
+            "file": {"type": "string"},
+            "owner": {"type": "string"},
+            "provenance": {"type": "string"}
+          }
+        },
+        "stop_conditions": {"type": "array", "items": {"type": "string"}, "minItems": 1}
+      }
+    },
+    "eligibility": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["eligible", "reason"],
+      "properties": {"eligible": {"type": "boolean"}, "reason": {"type": "string"}}
+    },
+    "command_specs": {
+      "description": "Producer-owned typed routes; each collection holds only its own role.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "verify": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/command_spec", "properties": {"role": {"const": "verify"}}},
+          "minItems": 1
+        },
+        "receipt": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/command_spec", "properties": {"role": {"const": "receipt"}}},
+          "minItems": 1
+        },
+        "regeneration": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/command_spec", "properties": {"role": {"const": "regeneration"}}},
+          "minItems": 1
+        }
+      }
+    },
+    "command_spec": {
+      "description": "A typed command route, the shape `repair-assurance.schema.json` publishes as `command_spec`.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "command_id",
+        "role",
+        "execution_mode",
+        "program",
+        "args",
+        "working_directory",
+        "env_set",
+        "env_passthrough",
+        "timeout_ms",
+        "stdin",
+        "cancellation",
+        "network",
+        "environment",
+        "expected_result_parser",
+        "expected_exit_codes",
+        "expected_writes",
+        "cost_class",
+        "platforms",
+        "authority_boundary",
+        "human_display"
+      ],
+      "properties": {
+        "schema_version": {"const": "1"},
+        "command_id": {"type": "string", "minLength": 1},
+        "role": {"enum": ["verify", "receipt", "regeneration", "inspection", "targeted_rerun"]},
+        "execution_mode": {"enum": ["direct", "shell_required", "manual"]},
+        "program": {"type": "string", "minLength": 1},
+        "args": {"type": "array", "items": {"type": "string"}},
+        "working_directory": {
+          "description": "Relative to the workspace root: no drive or scheme prefix, no leading separator and no `..` segment (the same constraint as `repair-assurance.schema.json`).",
+          "type": "string",
+          "pattern": "^(?![^\\\\/]+:)(?![\\\\/])(?!.*(?:^|[\\\\/])\\.\\.(?:[\\\\/]|$)).+$"
+        },
+        "env_set": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "value"],
+            "properties": {"name": {"type": "string", "minLength": 1}, "value": {"type": "string"}}
+          }
+        },
+        "env_passthrough": {"type": "array", "items": {"type": "string"}},
+        "timeout_ms": {"type": "integer", "minimum": 1, "maximum": 3600000},
+        "stdin": {"enum": ["null", "declared"]},
+        "cancellation": {"enum": ["allowed", "not_allowed"]},
+        "network": {"enum": ["forbidden", "not_required", "declared", "unrestricted"]},
+        "environment": {"enum": ["clean", "declared", "inherited"]},
+        "expected_result_parser": {"enum": ["exit_code", "declared_json", "declared_text"]},
+        "expected_exit_codes": {"type": "array", "items": {"type": "integer"}, "minItems": 1},
+        "expected_writes": {"type": "array", "items": {"type": "string"}},
+        "cost_class": {
+          "enum": [
+            "unknown",
+            "pilot",
+            "check",
+            "projection_only",
+            "bounded_static_analysis",
+            "full_repo_analysis",
+            "compile_or_test",
+            "runtime_mutation_or_import"
+          ]
+        },
+        "platforms": {"type": "array", "items": {"enum": ["linux", "macos", "windows"]}, "minItems": 1},
+        "authority_boundary": {
+          "enum": [
+            "verification_route_only",
+            "receipt_route_only",
+            "regeneration_route_only",
+            "inspection_route_only",
+            "targeted_rerun_route_only"
+          ]
+        },
+        "human_display": {"type": "string", "minLength": 1, "maxLength": 512}
+      }
+    }
+  }
+}

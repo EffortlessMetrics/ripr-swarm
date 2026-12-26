@@ -54,35 +54,22 @@ interface CommandMenusManifest {
 const RIPR_MENU_WHEN =
   'editorTextFocus && resourceLangId =~ /^(rust|typescript|typescriptreact|javascript|javascriptreact|python)$/';
 
-// #7678: the editor context menu contributed eight contiguous ripr entries,
-// three of them near-identical clipboard commands, filling a large share of
-// the most contested menu surface. The top-packet copy/inspect cockpit now
-// lives in the ripr.editorContext submenu; only the highest-frequency action
-// (Copy Repair Packet at Cursor, already keybound) stays at the top level.
+// Editor context menu keeps a single ripr submenu at the top level so the
+// contested right-click surface stays uncluttered; the submenu holds only the
+// three highest-signal actions.
 const EXPECTED_EDITOR_CONTEXT: Array<{ submenu: string; group: string }> = [
-  { submenu: 'ripr.editorContext', group: 'ripr@2' }
-];
-
-const EXPECTED_TOP_LEVEL_COMMANDS: Array<{ command: string; group: string }> = [
-  { command: 'ripr.copyRepairPacketAtCursor', group: 'ripr@1' }
+  { submenu: 'ripr.editorContext', group: 'ripr@1' }
 ];
 
 const EXPECTED_EDITOR_CONTEXT_SUBMENU: Array<{ command: string; group: string }> = [
-  { command: 'ripr.copyTopRepairPacket', group: 'ripr@1' },
-  { command: 'ripr.copyTopVerifyCommand', group: 'ripr@2' },
-  { command: 'ripr.copyTopReceiptCommand', group: 'ripr@3' },
-  { command: 'ripr.showTopLimitation', group: 'ripr@4' },
-  { command: 'ripr.showStatus', group: 'ripr@5' },
-  { command: 'ripr.showReceiptStatus', group: 'ripr@6' },
-  { command: 'ripr.showRouteQuality', group: 'ripr@7' }
+  { command: 'ripr.copyRepairPacketAtCursor', group: 'ripr@1' },
+  { command: 'ripr.showStatus', group: 'ripr@2' },
+  { command: 'ripr.showTopLimitation', group: 'ripr@3' }
 ];
 
 // Payload-bound commands that must stay code-action-only: the targeted-test
 // group and the agent-loop group (#2083) both need the diagnostic payload a
 // code action carries, which an editor/context menu click cannot supply.
-// ripr.copyContext is intentionally omitted: without a payload it still copies
-// context for the active editor (and can fall back to CLI), so it stays in the
-// palette (#8586).
 const CODE_ACTION_ONLY_COMMANDS = [
   'ripr.copySuggestedAssertion',
   'ripr.copyTargetedTestBrief',
@@ -95,6 +82,44 @@ const CODE_ACTION_ONLY_COMMANDS = [
   'ripr.copyAgentReceiptCommand'
 ];
 
+// Duplicate and specialized commands hidden from the Command Palette while
+// remaining registered for keybindings, menus, code actions, and tests.
+const PALETTE_HIDDEN_SPECIALIZED_COMMANDS = [
+  'ripr.startCurrentRepair',
+  'ripr.copyCurrentRepairPacket',
+  'ripr.copyRepoGapMap',
+  'ripr.openFirstPrPacket',
+  'ripr.copyFirstPrSummary',
+  'ripr.copyFirstPrRepairPacket',
+  'ripr.copyFirstPrVerifyCommand',
+  'ripr.copyFirstPrReceiptCommand',
+  'ripr.copyFirstPrRegenerationGuidance',
+  'ripr.copyContext',
+  'ripr.copyTopRepairPacket',
+  'ripr.copyTopVerifyCommand',
+  'ripr.copyTopReceiptCommand',
+  'ripr.openReport',
+  'ripr.showReceiptStatus',
+  'ripr.showAttemptStatus',
+  'ripr.copyReceiptCommand',
+  'ripr.openAttemptLedger',
+  'ripr.showRouteQuality'
+];
+
+// Primary commands that remain visible in the Command Palette.
+const EXPECTED_PALETTE_VISIBLE_COMMANDS = [
+  'ripr.restartServer',
+  'ripr.refreshDiagnostics',
+  'ripr.selectWorkspaceRoot',
+  'ripr.showOutput',
+  'ripr.showStatus',
+  'ripr.diagnoseSetup',
+  'ripr.startOrContinueRepair',
+  'ripr.copyRepairPacketAtCursor',
+  'ripr.openSettings',
+  'ripr.showTopLimitation'
+];
+
 const EXPECTED_KEYBINDINGS: Array<{ command: string; key: string; mac: string }> = [
   { command: 'ripr.copyRepairPacketAtCursor', key: 'ctrl+alt+shift+p', mac: 'cmd+alt+shift+p' },
   { command: 'ripr.showStatus', key: 'ctrl+alt+r', mac: 'cmd+alt+r' },
@@ -104,6 +129,56 @@ const EXPECTED_KEYBINDINGS: Array<{ command: string; key: string; mac: string }>
 async function readManifest(): Promise<CommandMenusManifest> {
   const manifestPath = path.resolve(__dirname, '../../../package.json');
   return JSON.parse(await fs.readFile(manifestPath, 'utf8')) as CommandMenusManifest;
+}
+
+interface PaletteCommandTitle {
+  title: string;
+  hidden: boolean;
+}
+
+interface CommandTitleMention {
+  title: string;
+  hidden: boolean;
+  line: number;
+}
+
+/**
+ * Palette-hidden command titles that extension text may still name, each with
+ * the reason the mention is not a dead end for the reader. Empty today.
+ */
+const HIDDEN_TITLE_MENTIONS_ALLOWED: Record<string, string> = {};
+
+function paletteCommandTitles(manifest: CommandMenusManifest): PaletteCommandTitle[] {
+  const hidden = new Set(
+    (manifest.contributes?.menus?.commandPalette ?? [])
+      .filter((entry) => entry.when === 'false')
+      .map((entry) => entry.command)
+  );
+  return (manifest.contributes?.commands ?? []).map((entry) => ({
+    title: String(entry.title),
+    hidden: hidden.has(entry.command as string)
+  }));
+}
+
+/**
+ * Every place `text` spells a contributed command title. Where two titles
+ * start at the same position, the longer one is the command named.
+ */
+function commandTitleMentions(text: string, commands: PaletteCommandTitle[]): CommandTitleMention[] {
+  const byLength = [...commands].sort((a, b) => b.title.length - a.title.length);
+  const mentions: CommandTitleMention[] = [];
+  text.split('\n').forEach((lineText, index) => {
+    let at = lineText.indexOf('ripr: ');
+    while (at >= 0) {
+      const rest = lineText.slice(at);
+      const named = byLength.find((entry) => rest.startsWith(entry.title));
+      if (named) {
+        mentions.push({ title: named.title, hidden: named.hidden, line: index + 1 });
+      }
+      at = lineText.indexOf('ripr: ', at + 1);
+    }
+  });
+  return mentions;
 }
 
 suite('Command Menus Manifest', () => {
@@ -144,7 +219,7 @@ suite('Command Menus Manifest', () => {
     }
   });
 
-  test('editor/context keeps one top-level action and routes the cockpit through the ripr submenu', async () => {
+  test('editor/context has no top-level commands and routes through the ripr submenu', async () => {
     const manifest = await readManifest();
     const entries = manifest.contributes?.menus?.['editor/context'] ?? [];
     const topLevelCommands = entries
@@ -155,13 +230,13 @@ suite('Command Menus Manifest', () => {
       .map((entry) => ({ submenu: entry.submenu as string, group: entry.group as string }));
     assert.deepStrictEqual(
       topLevelCommands,
-      EXPECTED_TOP_LEVEL_COMMANDS,
-      'editor/context must keep only the highest-frequency copy action at the top level (#7678)'
+      [],
+      'editor/context must not contribute top-level ripr commands'
     );
     assert.deepStrictEqual(
       submenus,
       EXPECTED_EDITOR_CONTEXT,
-      'editor/context must route the remaining repair-loop commands through the ripr submenu'
+      'editor/context must route ripr actions through the ripr submenu'
     );
     const contributedSubmenus = new Set(
       (manifest.contributes?.submenus ?? []).map((entry) => entry.id)
@@ -178,13 +253,13 @@ suite('Command Menus Manifest', () => {
     }
   });
 
-  test('ripr submenu carries the top-packet cockpit commands in stable order', async () => {
+  test('ripr submenu carries the 3 focused context actions in stable order', async () => {
     const manifest = await readManifest();
     const entries = manifest.contributes?.menus?.['ripr.editorContext'] ?? [];
     assert.deepStrictEqual(
       entries.map((entry) => ({ command: entry.command, group: entry.group })),
       EXPECTED_EDITOR_CONTEXT_SUBMENU,
-      'ripr submenu must hold the top-packet copy and inspection commands (#7678)'
+      'ripr submenu must hold the 3 focused context actions'
     );
     for (const entry of entries) {
       assert.strictEqual(
@@ -209,10 +284,11 @@ suite('Command Menus Manifest', () => {
     }
   });
 
-  test('payload-bound commands are hidden from the command palette (#8586)', async () => {
+  test('payload-bound and specialized commands are hidden from the command palette, leaving only primary commands visible', async () => {
     const manifest = await readManifest();
     const paletteEntries = manifest.contributes?.menus?.commandPalette ?? [];
-    for (const command of CODE_ACTION_ONLY_COMMANDS) {
+    const expectedHidden = [...CODE_ACTION_ONLY_COMMANDS, ...PALETTE_HIDDEN_SPECIALIZED_COMMANDS];
+    for (const command of expectedHidden) {
       const matches = paletteEntries.filter((entry) => entry.command === command);
       assert.strictEqual(
         matches.length,
@@ -225,36 +301,95 @@ suite('Command Menus Manifest', () => {
         `${command} must be hidden from the palette`
       );
     }
+    const hiddenSet = new Set(
+      paletteEntries.filter((entry) => entry.when === 'false').map((entry) => entry.command)
+    );
+    const visible = (manifest.contributes?.commands ?? [])
+      .map((entry) => entry.command as string)
+      .filter((command) => !hiddenSet.has(command));
+    assert.deepStrictEqual(
+      visible,
+      EXPECTED_PALETTE_VISIBLE_COMMANDS,
+      'Command Palette must expose only the primary commands'
+    );
   });
 
-  test('onCommand activation events are not hidden from the command palette (#2081/#2083)', async () => {
+  test('README repair section matches ripr repair accepting both seam IDs and probe: IDs', async () => {
+    const readme = await fs.readFile(path.resolve(__dirname, '../../../README.md'), 'utf8');
+    assert.ok(
+      !readme.includes('Do not substitute a probe ID'),
+      'README must not carry the stale warning forbidding probe: IDs in ripr repair'
+    );
+    assert.ok(
+      readme.includes('`ripr repair` accepts both repository-scoped seam IDs and `probe:` finding IDs'),
+      'README must document that ripr repair accepts both seam IDs and probe: IDs'
+    );
+  });
+
+  test('extension text names only Command Palette commands (#17414, #18812)', async () => {
+    // A next step such as "Run ripr: Show Main Analysis Limit" is a dead end
+    // when that command is hidden from the palette (#17161). Every
+    // `ripr: <title>` mention in the extension source is checked, whatever
+    // verb or conjunction comes before it.
     const manifest = await readManifest();
-    const activationCommands = new Set(
-      (manifest.activationEvents ?? [])
-        .filter((event) => event.startsWith('onCommand:'))
-        .map((event) => event.slice('onCommand:'.length))
-    );
-    const hiddenFromPalette = new Set(
-      (manifest.contributes?.menus?.commandPalette ?? [])
-        .filter((entry) => entry.when === 'false')
-        .map((entry) => entry.command)
-    );
-    for (const command of activationCommands) {
+    const commands = paletteCommandTitles(manifest);
+    const srcDir = path.resolve(__dirname, '../../../src');
+    const offenders: string[] = [];
+    let visibleMentions = 0;
+    for (const file of (await fs.readdir(srcDir)).sort()) {
+      if (!file.endsWith('.ts')) {
+        continue;
+      }
+      const text = await fs.readFile(path.join(srcDir, file), 'utf8');
+      for (const mention of commandTitleMentions(text, commands)) {
+        if (!mention.hidden) {
+          visibleMentions += 1;
+        } else if (!(mention.title in HIDDEN_TITLE_MENTIONS_ALLOWED)) {
+          offenders.push(`${file}:${mention.line}: ${mention.title}`);
+        }
+      }
+    }
+    assert.deepStrictEqual(offenders, [], 'extension text names a command the palette hides');
+    // The scan must be reading real text: status and messages name several
+    // palette commands today (Restart Server, Select Workspace Root, ...).
+    assert.ok(visibleMentions >= 10, `scan saw only ${visibleMentions} palette command mentions`);
+    for (const title of Object.keys(HIDDEN_TITLE_MENTIONS_ALLOWED)) {
       assert.ok(
-        !hiddenFromPalette.has(command),
-        `${command} is an onCommand activation event and must stay palette-visible`
+        commands.some((entry) => entry.hidden && entry.title === title),
+        `allowed mention "${title}" is not a palette-hidden command title`
       );
     }
   });
 
-  test('ripr.copyContext stays palette-visible without an onCommand activation event (#8586)', async () => {
-    const manifest = await readManifest();
-    const hiddenFromPalette = (manifest.contributes?.menus?.commandPalette ?? [])
-      .filter((entry) => entry.when === 'false')
-      .map((entry) => entry.command);
-    assert.ok(
-      !hiddenFromPalette.includes('ripr.copyContext'),
-      'copyContext must not be hidden from the palette; it works from the active editor without a code-action payload'
+  test('the command mention scan catches hidden titles after any verb or conjunction (#18812)', () => {
+    const commands = [
+      { title: 'ripr: Start or Continue Repair', hidden: false },
+      { title: 'ripr: Copy Repair Packet at Cursor', hidden: false },
+      { title: 'ripr: Copy Repair Packet', hidden: true },
+      { title: 'ripr: Copy Current Repair Packet', hidden: true },
+      { title: 'ripr: Open Report', hidden: true }
+    ];
+    const text = [
+      "lines.push('Next: run ripr: Start or Continue Repair, or ripr: Copy Current Repair Packet.');",
+      "lines.push('- Use ripr: Copy Current Repair Packet only for a validated gap.');",
+      "show('Open a workspace before using ripr: Open Report.');",
+      "show('Try ripr: Copy Repair Packet at Cursor.');",
+      "bar.text = 'ripr: ready';"
+    ].join('\n');
+    const mentions = commandTitleMentions(text, commands);
+    assert.deepStrictEqual(
+      mentions.filter((mention) => mention.hidden).map((mention) => `${mention.line}: ${mention.title}`),
+      [
+        '1: ripr: Copy Current Repair Packet',
+        '2: ripr: Copy Current Repair Packet',
+        '3: ripr: Open Report'
+      ]
+    );
+    // The longest title wins, so a visible command whose title extends a
+    // hidden one is not reported, and plain status text matches nothing.
+    assert.deepStrictEqual(
+      mentions.filter((mention) => !mention.hidden).map((mention) => `${mention.line}: ${mention.title}`),
+      ['1: ripr: Start or Continue Repair', '4: ripr: Copy Repair Packet at Cursor']
     );
   });
 

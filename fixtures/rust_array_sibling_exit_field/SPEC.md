@@ -14,7 +14,7 @@ Constructing the first element exits the process before the test can reach its a
 
 ## Then
 
-The field-construction finding must not read `exposed`. It reads `weakly_exposed`.
+The field-construction finding must not read `exposed`. It reads `reachable_unrevealed`: the owner always exits inside an array element, so the same-file owner is an exiting function the test calls and the pin never runs (RIPR-SPEC-0197 example 11, #19595).
 
 ## Must Not
 

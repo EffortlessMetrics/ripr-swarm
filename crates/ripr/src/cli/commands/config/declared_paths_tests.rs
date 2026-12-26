@@ -1,10 +1,10 @@
+#![cfg(not(ripr_lib_test_skip = "cli"))]
 //! #15495: `config validate` fails when an exact-path key names no file.
 
 use super::validate_config;
 use crate::config::CONFIG_FILE_NAME;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 const ALL_KEYS: &str = "[analysis]\nproduction_like_targets = [\"tests/support.rs\"]\n\n[[analysis.test_harnesses]]\nregistration_id = \"h1\"\ntarget = \"tests/harness.rs\"\nkind = \"custom_harness\"\nadapter = \"libtest_mimic_v1\"\nmarker = \"libtest_mimic\"\n\n[languages.rust]\nhandwritten_files = [\"src/gen/handwritten.rs\"]\n";
 
@@ -15,11 +15,8 @@ const DECLARED: [&str; 3] = [
 ];
 
 fn workspace(label: &str) -> Result<PathBuf, String> {
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0);
-    let root = std::env::temp_dir().join(format!("ripr-config-paths-{label}-{nonce}"));
+    let suffix = crate::testing::unique_temp_suffix();
+    let root = std::env::temp_dir().join(format!("ripr-config-paths-{label}-{suffix}"));
     fs::create_dir_all(&root).map_err(|error| error.to_string())?;
     Ok(root)
 }
@@ -181,6 +178,71 @@ fn linked_leaf_and_linked_parent_count_as_missing() -> Result<(), String> {
     }
     if error.contains("`tests/harness.rs`") {
         return Err(format!("the regular harness file must pass: {error}"));
+    }
+    Ok(())
+}
+
+/// Whether the temp filesystem resolves a differently cased name.
+fn host_is_case_insensitive() -> Result<bool, String> {
+    let root = workspace("case-probe")?;
+    let result = write(&root, "x", "").map(|()| root.join("X").exists());
+    let _ = fs::remove_dir_all(&root);
+    result
+}
+
+/// #16396: a wrong-case entry is refused on every host. A case-sensitive host
+/// keeps it missing and names the real spelling; a case-insensitive host
+/// resolves it and asks for the on-disk spelling.
+#[test]
+fn wrong_case_entries_are_refused_with_the_real_spelling() -> Result<(), String> {
+    let insensitive = host_is_case_insensitive()?;
+    let root = workspace("wrong-case")?;
+    let config =
+        "[analysis]\nproduction_like_targets = [\"tests/Support.rs\", \"Tests/support.rs\"]\n";
+    write(&root, CONFIG_FILE_NAME, config)?;
+    write(&root, "tests/support.rs", "")?;
+    let result = validate_config(&root);
+    let _ = fs::remove_dir_all(&root);
+    let error = result.err().ok_or("wrong-case entries must fail")?;
+    let expected: &[&str] = if insensitive {
+        &[
+            "- analysis.production_like_targets: `tests/Support.rs` is spelled `tests/support.rs` on disk",
+            "- analysis.production_like_targets: `Tests/support.rs` is spelled `tests/support.rs` on disk",
+            "Copy the on-disk spelling into ripr.toml.",
+        ]
+    } else {
+        &[
+            "`tests/Support.rs` (a differently cased entry exists: `tests/support.rs`; copy that spelling)",
+            "`Tests/support.rs` (a differently cased entry exists: `tests/support.rs`; copy that spelling)",
+        ]
+    };
+    for want in expected {
+        if !error.contains(want) {
+            return Err(format!("missing `{want}` in: {error}"));
+        }
+    }
+    Ok(())
+}
+
+/// #16396: a differently cased directory would be refused too, so the refusal
+/// must not tell the user to copy its spelling.
+#[test]
+fn a_differently_cased_directory_is_not_offered_as_the_spelling() -> Result<(), String> {
+    let root = workspace("wrong-case-dir")?;
+    write(
+        &root,
+        CONFIG_FILE_NAME,
+        "[analysis]\nproduction_like_targets = [\"tests/Support.rs\"]\n",
+    )?;
+    fs::create_dir_all(root.join("tests/support.rs")).map_err(|error| error.to_string())?;
+    let result = validate_config(&root);
+    let _ = fs::remove_dir_all(&root);
+    let error = result.err().ok_or("a directory spelling must fail")?;
+    if !error.contains("`tests/Support.rs`") {
+        return Err(format!("entry not named in: {error}"));
+    }
+    if error.contains("copy that spelling") || error.contains("on-disk spelling") {
+        return Err(format!("a directory must not be offered: {error}"));
     }
     Ok(())
 }

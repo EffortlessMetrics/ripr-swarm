@@ -1,0 +1,16 @@
+schema_version = "1"
+producer = "xtask specs close"
+spec_id = "RIPR-SPEC-0025"
+spec_path = "docs/specs/RIPR-SPEC-0025-pr-inline-comment-publisher.md"
+content_digest = "sha256:516b5d8e211b82233e01308b2842b278760dedfb7eee12796dd3482cd9cd075a"
+status_observed = "proposed"
+observed_at = "2026-12-11"
+reviewed_by = "OpenAI Codex review for #2708 (verified by landing PR review)"
+disposition = "retain_proposed_named_evidence_gap"
+disposition_detail = "The plan matches the fixture corpus and blocks missing placement and deduplication data. The corpus guard detects drift. The actual token, permission, upsert and stale-comment behavior of a live publisher still needs a separate exercise."
+reasons_inspected = []
+evidence_refs = []
+limitations = []
+receipt_id = "sha256:1b110a246d61761c03e3624e929a6b8241b9e700f345500dbcae0609c2297425"
+claim_boundary = "An asserted, content-bound record that this exact spec content was observed by the named reviewer and reached the labeled advisory maintenance disposition; the PR review that lands the receipt is the verification act."
+non_claims = ["specification correctness or completeness", "normative document status, requirement lifecycle, implementation, evidence, or support state", "acceptance, deprecation, supersession, migration, merge eligibility, or branch protection"]

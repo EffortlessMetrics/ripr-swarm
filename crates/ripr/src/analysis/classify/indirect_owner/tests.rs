@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::classify::indirect_owner"))]
 #[test]
 fn item_syntax_is_shared_per_run_while_each_caller_resolves_imports() {
     let source = "fn t() {\n    use other::inc;\n    let y = inc(1);\n    {\n        fn inc() {}\n        inc();\n    }\n}\n";
@@ -346,6 +347,58 @@ fn call_end_matches_nested_delimiters() {
     assert_eq!(call_end("add(1", 3), None);
 }
 
+fn row(name: &str, reason: Option<RelationReason>) -> RelatedTest {
+    RelatedTest {
+        name: name.to_string(),
+        file: std::path::PathBuf::from("tests/lib.rs"),
+        line: 1,
+        oracle: None,
+        oracle_kind: OracleKind::Unknown,
+        oracle_strength: OracleStrength::Unknown,
+        relation_reason: reason,
+        relation_confidence: reason.map(RelationReason::confidence),
+        miss: None,
+        miss_support: None,
+        role: crate::domain::RelatedTestRole::Contributing,
+    }
+}
+
+/// #17523 review: a diff-touched row linked only by a name token can lead
+/// the related list, but the generated-owner withholding must not name it
+/// as reaching the macro-generated owner while a non-name row exists.
+#[test]
+fn generated_owner_row_skips_a_leading_name_only_row() {
+    let rows = [
+        row("test_foo_parse", Some(RelationReason::OwnerNamedTest)),
+        row("token_hit", Some(RelationReason::WeakTokenSubstring)),
+        row("same_file_doctest", Some(RelationReason::SameTestFile)),
+    ];
+    assert_eq!(
+        generated_owner_row(&rows).map(|row| row.name.as_str()),
+        Some("same_file_doctest")
+    );
+    // A direct owner call still wins wherever it sits.
+    let with_call = [
+        row("test_foo_parse", Some(RelationReason::OwnerNamedTest)),
+        row("same_file_doctest", Some(RelationReason::SameTestFile)),
+        row("calls_owner", Some(RelationReason::DirectOwnerCall)),
+    ];
+    assert_eq!(
+        generated_owner_row(&with_call).map(|row| row.name.as_str()),
+        Some("calls_owner")
+    );
+    // Control: when every row is name-only the first row stays the fallback.
+    let only_names = [
+        row("test_foo_parse", Some(RelationReason::OwnerNamedTest)),
+        row("token_hit", Some(RelationReason::WeakTokenSubstring)),
+    ];
+    assert_eq!(
+        generated_owner_row(&only_names).map(|row| row.name.as_str()),
+        Some("test_foo_parse")
+    );
+    assert!(generated_owner_row(&[]).is_none());
+}
+
 #[test]
 fn item_macros_need_a_path_and_a_delimiter() {
     assert!(is_path("def_add"));
@@ -383,4 +436,41 @@ fn a_qualifier_ending_in_a_multibyte_non_identifier_char_is_not_read() {
         "inc",
         &["Owner".to_string()]
     ));
+}
+
+#[test]
+fn the_tests_spelling_an_owner_are_read_once_per_index() {
+    let source = "fn total(x: u32) -> u32 { x + 1 }
+#[test]
+fn calls() { assert_eq!(total(1), 2); }
+#[test]
+#[ignore]
+fn ignored() { assert_eq!(total(1), 2); }
+#[test]
+fn asserts_nothing() { let _ = total(1); }
+#[test]
+fn names_another() { assert_eq!(other(1), 2); }
+#[test]
+fn passes_it() { assert_eq!([1].map(total), [2]); }
+";
+    let path = std::path::PathBuf::from("src/lib.rs");
+    let facts = crate::analysis::rust_index::summarize_file(path.clone(), source.to_string());
+    let mut index = RustIndex::default();
+    index.extend_functions(facts.functions.iter().cloned());
+    index.extend_tests(facts.tests.iter().cloned());
+    index.insert_file_only(path, facts);
+    assert_eq!(index.tests().len(), 5, "premise: every test is indexed");
+
+    let read = asserting_tests_spelling("total", &index);
+    let names: Vec<_> = read
+        .iter()
+        .filter_map(|position| index.tests().get(*position))
+        .map(|test| test.name.clone())
+        .collect();
+    assert_eq!(names, ["calls", "passes_it"]);
+    assert!(std::sync::Arc::ptr_eq(
+        &read,
+        &asserting_tests_spelling("total", &index)
+    ));
+    assert_eq!(*asserting_tests_spelling("other", &index), [3]);
 }

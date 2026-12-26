@@ -180,7 +180,7 @@ fn agent_brief_states_workflow_commands_once() -> TestResult {
 fn agent_brief_json_states_the_value_basis_as_one_string_or_leaves_it_out() -> TestResult {
     // The wording that tells the two notes apart, as `docs/OUTPUT_SCHEMA.md`
     // states them.
-    const CHANGED_CODE: &str = "changed code, so assert what it does now";
+    const CHANGED_CODE: &str = "changed code: assert what the change is meant to do (if the code does otherwise, report it)";
     const CURRENT_SOURCE: &str = "current source behavior";
     let (project, _cleanup) = workspace("agent-value-basis")?;
     let ranged = ["agent", "brief", "--diff", "change.diff", "--json"];
@@ -232,7 +232,7 @@ fn agent_brief_json_states_the_value_basis_as_one_string_or_leaves_it_out() -> T
         );
         // Both notes say what to assert and what the candidates are.
         for phrase in [
-            "assert what it does now",
+            "assert what",
             "`candidate_values`: inputs or values to assert",
             "not all of one kind",
         ] {
@@ -358,7 +358,7 @@ fn agent_repair_start_prints_one_next_command_inside_a_line_budget() -> TestResu
     );
     for field in [
         "Repair prepared for seam ",
-        "edit one test file: tests/pricing.rs",
+        "to tests/pricing.rs; leave production code and existing tests unchanged",
         "fails the repair attempt terminally",
         "assertion shape: ",
     ] {
@@ -422,7 +422,7 @@ fn ripr_repair_start_does_not_repeat_the_summary_in_the_card() -> TestResult {
         "Repair brief for this gap",
         "  Ready to repair. The repair has started and is waiting for your test.",
         "  Files you may change: ",
-        "  Done when: ",
+        "  Done when: the new test passes and `ripr check` reports no test gap for it.",
     ] {
         assert!(stdout.contains(kept), "stdout lost `{kept}`:\n{stdout}");
     }

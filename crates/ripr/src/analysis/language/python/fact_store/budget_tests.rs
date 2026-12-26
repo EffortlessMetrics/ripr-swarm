@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Reservation controls for #10993; all calls use the production store path.
 
 use super::super::extract_source_facts;

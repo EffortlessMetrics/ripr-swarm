@@ -1,0 +1,12 @@
+diff --git a/pkg/parser.py b/pkg/parser.py
+index 1111111..2222222 100644
+--- a/pkg/parser.py
++++ b/pkg/parser.py
+@@ -1,6 +1,6 @@
+ def parse_escape(src, pos):
+     if src[pos] == "n":
+-        return pos + 1, "\n"
++        return pos + 2, "\n"
+     return pos + 1, src[pos]
+ 
+ 

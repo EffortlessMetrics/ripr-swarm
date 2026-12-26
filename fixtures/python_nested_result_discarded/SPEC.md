@@ -24,4 +24,4 @@ The changed return is `weakly_exposed`: the test reaches `inner` through
 
 Credit `tally() == 2` as discriminating the changed nested return, or apply
 this to a nested def that is also returned, registered or bound, or whose
-return expression calls something.
+return expression may cause an observable side effect.

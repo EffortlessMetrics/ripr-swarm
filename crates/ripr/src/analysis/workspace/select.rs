@@ -112,7 +112,28 @@ pub(crate) fn select_rust_files_for_mode_with_dependent_packages(
     });
     with_module_context_files(
         all_files,
-        sorted_unique(package_files.cloned().chain(changed_existing)),
+        union_with_changed_spelling(package_files.cloned(), changed_existing, |path| {
+            crate::analysis::diff::diff_path_identity_key(path)
+        }),
+    )
+}
+
+/// Package files plus the changed files, one entry per file identity
+/// (#8419). On macOS a git NFC path and the walked NFD name are one file;
+/// keeping both indexed it twice under two spellings. The changed file keeps
+/// git's spelling, as Instant does, so findings stay on the diff identity.
+/// Linux and Windows keys keep byte-distinct names distinct.
+fn union_with_changed_spelling(
+    package_files: impl IntoIterator<Item = PathBuf>,
+    changed_existing: Vec<PathBuf>,
+    key: impl Fn(&Path) -> String,
+) -> Vec<PathBuf> {
+    let changed_keys: BTreeSet<String> = changed_existing.iter().map(|path| key(path)).collect();
+    sorted_unique(
+        package_files
+            .into_iter()
+            .filter(|file| !changed_keys.contains(&key(file)))
+            .chain(changed_existing),
     )
 }
 

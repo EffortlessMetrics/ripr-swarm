@@ -34,3 +34,72 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — typescript_plain_class_entry_reach (4)
+
+Reason:
+RIPR-SPEC-0311: check names the preview packet state instead of claiming the finding has no gap ID (#16326)
+
+Command:
+`cargo xtask goldens bless typescript_plain_class_entry_reach --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — typescript_plain_class_entry_reach (5)
+
+Reason:
+RIPR-SPEC-0114 RIPR-SPEC-0246 (#17084): name the traced test edge instead of no related test; static_unknown cannot show an assertion is unneeded
+
+Command:
+`cargo xtask goldens bless typescript_plain_class_entry_reach --reason "..."`
+
+Updated:
+- `expected/check.json`
+
+## Pending — typescript_plain_class_entry_reach (6)
+
+Reason:
+RIPR-SPEC-0243: hosted formatting-only re-bless (renderer prose drift; PR #17185 merge 775a7772cd68208d06e36ba827c2d16b89e3dcd1; run https://github.com/EffortlessMetrics/ripr-swarm/actions/runs/47878954238); note: Evidence legend prints once after the top finding (DX default-output layout); re-bless after main merge 775a7772
+
+Command:
+`cargo xtask goldens bless typescript_plain_class_entry_reach --reason "..."`
+
+Updated:
+- `expected/human.txt`
+
+## Pending — typescript_plain_class_entry_reach (7)
+
+Reason:
+RIPR-SPEC-0099/#16971: unresolved name-matched alias gap reads static_unknown for off-path describe owner
+
+Command:
+`cargo xtask goldens bless typescript_plain_class_entry_reach --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+
+## Pending — typescript_plain_class_entry_reach (8)
+
+Reason:
+RIPR-SPEC-0099/#16971: exclude test-framework imports from alias-gap name match
+
+Command:
+`cargo xtask goldens bless typescript_plain_class_entry_reach --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+
+## Pending — typescript_plain_class_entry_reach (9)
+
+Reason:
+RIPR-SPEC-0088: runner-neutral no-related-test reason; projects on mocha/node:test are not told Jest/Vitest (#18348)
+
+Command:
+`cargo xtask goldens bless typescript_plain_class_entry_reach --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

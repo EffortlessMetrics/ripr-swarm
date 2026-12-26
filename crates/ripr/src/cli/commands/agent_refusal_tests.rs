@@ -1,9 +1,11 @@
+#![cfg(not(ripr_lib_test_skip = "cli"))]
 //! Regression pins for the `ripr agent` adapter's refusal classification,
 //! recovery narration and argument-validation errors. These helper-boundary
 //! pins supplement the real adapter process tests in `tests/cli_smoke.rs`.
 
 use super::super::tests::{args, unique_command_test_dir};
 use super::*;
+use crate::agent::artifact::{ComparablePairError, GapClosureError};
 use crate::app::repair_attempt::{
     REPAIR_ATTEMPT_AFTER_REFUSAL_BUDGET, RepairAttemptId, ResolvedRepairAttempt,
 };
@@ -50,7 +52,7 @@ fn require_contains(haystack: &str, fragments: &[&str]) -> Result<(), String> {
 #[test]
 fn verify_typed_refusal_classifier_matches_only_whole_or_leading_clauses() {
     assert!(matches!(
-        classify_incomparable_pair_error("analysis input identities differ".to_string()),
+        classify_incomparable_pair_error(ComparablePairError::InputDrift),
         AgentVerifyError::Refusal {
             kind: AgentVerifyRefusalKind::InputDrift,
             ..
@@ -68,17 +70,19 @@ fn verify_typed_refusal_classifier_matches_only_whole_or_leading_clauses() {
         }
     ));
     assert!(matches!(
-        classify_gap_binding_error(format!(
+        classify_gap_binding_error(GapClosureError::Binding(format!(
             "{}: gap `g` is still open",
             crate::agent::artifact::GAP_BINDING_REFUSAL_PREFIX
-        )),
+        ))),
         AgentVerifyError::Refusal {
             kind: AgentVerifyRefusalKind::GapBinding,
             ..
         }
     ));
     assert!(matches!(
-        classify_incomparable_pair_error("repository heads differ".to_string()),
+        classify_incomparable_pair_error(ComparablePairError::Other(
+            "repository heads differ".to_string()
+        )),
         AgentVerifyError::Operational(_)
     ));
     // #14021: the movement classifier is producer-typed — the producer
@@ -100,6 +104,51 @@ fn verify_exit_class_follows_refusal_kind_not_reworded_message() {
         message: "custom prose that omits the historical prefix entirely".to_string(),
     };
     assert_eq!(reworded.into_command_error().exit_code(), 3);
+}
+
+#[test]
+fn verify_refusal_class_follows_producer_type_not_message_text() {
+    // Typed drift classifies as a refusal whatever the producer text says.
+    let drift = classify_incomparable_pair_error(ComparablePairError::InputDrift);
+    assert!(matches!(
+        &drift,
+        AgentVerifyError::Refusal {
+            kind: AgentVerifyRefusalKind::InputDrift,
+            ..
+        }
+    ));
+    assert_eq!(
+        drift.message(),
+        "agent verify artifacts are incomparable: analysis input identities differ"
+    );
+    // An operational incomparability whose text equals the old drift prose is
+    // still operational: only the typed variant is a refusal.
+    let lookalike = classify_incomparable_pair_error(ComparablePairError::Other(
+        "analysis input identities differ".to_string(),
+    ));
+    assert!(matches!(lookalike, AgentVerifyError::Operational(_)));
+    assert_eq!(lookalike.into_command_error().exit_code(), 2);
+
+    // Typed gap binding is a refusal even when its text omits the prefix.
+    let binding =
+        classify_gap_binding_error(GapClosureError::Binding("reworded gap prose".to_string()));
+    assert!(matches!(
+        &binding,
+        AgentVerifyError::Refusal {
+            kind: AgentVerifyRefusalKind::GapBinding,
+            ..
+        }
+    ));
+    assert_eq!(binding.message(), "reworded gap prose");
+    assert_eq!(binding.into_command_error().exit_code(), 3);
+    // An operational gap error that starts with the refusal prefix is not
+    // promoted to a refusal.
+    let lookalike = classify_gap_binding_error(GapClosureError::Operational(format!(
+        "{}: but operational",
+        crate::agent::artifact::GAP_BINDING_REFUSAL_PREFIX
+    )));
+    assert!(matches!(lookalike, AgentVerifyError::Operational(_)));
+    assert_eq!(lookalike.into_command_error().exit_code(), 2);
 }
 
 #[test]
@@ -193,13 +242,86 @@ fn repair_after_retry_budget_lines_name_the_spent_budget_and_new_attempt_route()
     Ok(())
 }
 
+/// #15266 item 2: an after phase run before any edit still counts toward the
+/// budget, but its narration must not speak of edits that are not in place.
+#[test]
+fn no_movement_lines_without_an_edit_do_not_blame_edits_or_the_discriminator() -> Result<(), String>
+{
+    let attempt = sample_attempt()?;
+    let policy = sample_policy(false)?;
+    let root = Path::new("some-checkout");
+    let lines_at = |prior: u32, edit: RefusedEdit| {
+        repair_after_no_movement_lines(root, None, &attempt, &policy, prior, edit)
+    };
+
+    for prior in [1, REPAIR_ATTEMPT_AFTER_REFUSAL_BUDGET - 1] {
+        let lines = lines_at(prior, RefusedEdit::NoneMade);
+        if lines.iter().any(|line| {
+            line.contains("discriminator may be wrong")
+                || line.contains("earlier edits")
+                || line.contains("failed edits")
+        }) {
+            return Err(format!(
+                "no edit is in place, so none can be blamed: {lines:?}"
+            ));
+        }
+        // An edit refused earlier in this attempt may have been reverted. The
+        // check reads the present state only, so the text must not claim that
+        // nothing was ever edited.
+        if lines.iter().any(|line| {
+            line.contains("nothing was edited") || line.contains("nothing has been edited")
+        }) {
+            return Err(format!("the text claims an edit history: {lines:?}"));
+        }
+        // The same refusal after a judged edit keeps its wording.
+        let judged = lines_at(prior, RefusedEdit::Judged);
+        if !judged
+            .iter()
+            .any(|line| line.contains("earlier edits") || line.contains("failed edits"))
+        {
+            return Err(format!("a judged edit keeps its wording: {judged:?}"));
+        }
+        assert_eq!(lines.len(), judged.len(), "{lines:?}");
+    }
+
+    let repeated = lines_at(1, RefusedEdit::NoneMade);
+    require_contains(
+        &repeated[1],
+        &[
+            "after-phase refusal 2 of the 5-refusal retry budget",
+            "the repository is as the before phase left it",
+            "Make the edit first",
+        ],
+    )?;
+    let spent = lines_at(
+        REPAIR_ATTEMPT_AFTER_REFUSAL_BUDGET - 1,
+        RefusedEdit::NoneMade,
+    );
+    require_contains(
+        &spent[1],
+        &[
+            "the repository is as the before phase left it",
+            "--seam-id",
+            "--phase before",
+            "make the test edit before running its after phase",
+        ],
+    )?;
+    // The first refusal is the same either way: no budget talk yet.
+    assert_eq!(
+        lines_at(0, RefusedEdit::NoneMade),
+        lines_at(0, RefusedEdit::Judged)
+    );
+    Ok(())
+}
+
 #[test]
 fn repair_after_no_movement_lines_advise_retry_until_the_budget_is_spent() -> Result<(), String> {
     let attempt = sample_attempt()?;
     let policy = sample_policy(false)?;
     let root = Path::new("some-checkout");
 
-    let first = repair_after_no_movement_lines(root, None, &attempt, &policy, 0);
+    let first =
+        repair_after_no_movement_lines(root, None, &attempt, &policy, 0, RefusedEdit::Judged);
     assert_eq!(first.len(), 3, "{first:?}");
     require_contains(&first[0], &["remains `awaiting_edit`"])?;
     require_contains(
@@ -217,7 +339,8 @@ fn repair_after_no_movement_lines_advise_retry_until_the_budget_is_spent() -> Re
         ));
     }
 
-    let repeated = repair_after_no_movement_lines(root, None, &attempt, &policy, 1);
+    let repeated =
+        repair_after_no_movement_lines(root, None, &attempt, &policy, 1, RefusedEdit::Judged);
     assert_eq!(repeated.len(), 4, "{repeated:?}");
     require_contains(
         &repeated[1],
@@ -227,7 +350,14 @@ fn repair_after_no_movement_lines_advise_retry_until_the_budget_is_spent() -> Re
         ],
     )?;
 
-    let inline = repair_after_no_movement_lines(root, None, &attempt, &sample_policy(true)?, 0);
+    let inline = repair_after_no_movement_lines(
+        root,
+        None,
+        &attempt,
+        &sample_policy(true)?,
+        0,
+        RefusedEdit::Judged,
+    );
     require_contains(
         &inline[1],
         &[
@@ -242,6 +372,7 @@ fn repair_after_no_movement_lines_advise_retry_until_the_budget_is_spent() -> Re
         &attempt,
         &policy,
         REPAIR_ATTEMPT_AFTER_REFUSAL_BUDGET - 1,
+        RefusedEdit::Judged,
     );
     assert_eq!(spent.len(), 3, "{spent:?}");
     require_contains(
@@ -258,7 +389,14 @@ fn repair_after_no_movement_lines_advise_retry_until_the_budget_is_spent() -> Re
         ));
     }
     // A saturated counter still reads as spent instead of overflowing.
-    let saturated = repair_after_no_movement_lines(root, None, &attempt, &policy, u32::MAX);
+    let saturated = repair_after_no_movement_lines(
+        root,
+        None,
+        &attempt,
+        &policy,
+        u32::MAX,
+        RefusedEdit::Judged,
+    );
     require_contains(&saturated[0], &["spent the 5-refusal retry budget"])?;
     Ok(())
 }
@@ -438,12 +576,14 @@ fn before_phase_refuses_dirty_production_premise_before_the_seam_inventory() -> 
     result
 }
 
-/// #11458: the gap-bound before phase refuses the same dirty premise
-/// before resolving the base or snapshotting the gap. On the pre-fix
-/// driver the snapshot/lookup path answers first (a stale-gap error here,
-/// never the premise text), so this fails there.
+/// #16958: the gap-bound before phase answers the gap lookup before the
+/// #11458 dirty-premise hold, so an id that can never start (here a stale
+/// gap) gets its own refusal on a dirty tree instead of a "commit your
+/// source changes" hold that a commit cannot satisfy. The hold for a gap
+/// that would start is pinned by
+/// `tests/python_unread_owner_result_field_repair_start.rs`.
 #[test]
-fn gap_before_phase_refuses_dirty_production_premise_before_the_snapshot() -> Result<(), String> {
+fn gap_before_phase_answers_a_stale_gap_before_the_dirty_premise_hold() -> Result<(), String> {
     let root = dirty_production_fixture("gap-before-preflight-dirty-premise")?;
     let result = gap_premise_exercise(&root);
     let _ = std::fs::remove_dir_all(&root);
@@ -465,10 +605,14 @@ fn gap_premise_exercise(root: &Path) -> Result<(), String> {
         &mut refusal,
         &identity,
     ) {
-        Err(error) => {
-            require_contains(&error, &["Uncommitted: src/lib.rs", "Nothing was started."])
-        }
-        Ok(()) => Err("a dirty production premise must refuse the gap start".to_string()),
+        Err(error) if error.contains("Uncommitted: src/lib.rs") => Err(format!(
+            "a stale gap must not be held for a commit that cannot start it: {error}"
+        )),
+        Err(error) => require_contains(
+            &error,
+            &["names no current", "No repair attempt was started."],
+        ),
+        Ok(()) => Err("a stale gap id must refuse the gap start".to_string()),
     }
 }
 
@@ -555,7 +699,8 @@ fn agent_verify_refuses_a_missing_root_before_reading_snapshots() {
         matches!(
             &result,
             Err(CommandError::Failure(message))
-                if message.contains("canonicalize agent verify root")
+                if message.contains("agent verify root")
+                    && message.contains("cannot be resolved (not found)")
                     && message.contains("target/ripr/missing-agent-refusal-root")
         ),
         "{result:?}"

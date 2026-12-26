@@ -1,0 +1,7 @@
+[[extend]]
+id = "RIPR-SPEC-0147"
+tests = [
+  "crates/ripr/src/output/human/agent_tests.rs::agent_incomplete_run_names_the_triage_selected_explain_route",
+]
+code = ["crates/ripr/src/output/human/agent.rs"]
+outputs = ["docs/specs/RIPR-SPEC-0147-analysis-outcome-projection.md"]

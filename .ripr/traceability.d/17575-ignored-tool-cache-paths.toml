@@ -1,0 +1,6 @@
+# Registers the build-tool cache path test (#17575) under RIPR-SPEC-0116.
+[[extend]]
+id = "RIPR-SPEC-0116"
+tests = [
+  "crates/ripr/src/analysis/committed_source/tests.rs::build_tool_cache_paths_are_not_user_sources",
+]

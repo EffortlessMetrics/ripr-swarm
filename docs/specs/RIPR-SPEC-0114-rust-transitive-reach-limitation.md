@@ -8,6 +8,7 @@ Created: 2026-06-15
 
 Linked issues:
 
+- [#19011](https://github.com/EffortlessMetrics/ripr-swarm/issues/19011) - a `static_unknown` const change with no related test names its transitive test path.
 - [#11719](https://github.com/EffortlessMetrics/ripr-swarm/issues/11719) - trait-dispatch ambiguity limit for a helper called from `impl Trait for X { fn fmt }` (semver `display::pad`).
 - dtolnay/semver dogfood: `pub(crate) matches_greater` reached only via `VersionReq::matches`
   (pub → pub(crate) helper chain) — ripr returned bare `no_static_path` with empty stop_reasons,
@@ -107,6 +108,15 @@ Push the honest limitation message to `Finding.evidence`.
 
 The classification **stays `no_static_path`**. This is a named limitation, not a reach promotion.
 
+Human output must not contradict the limitation (#17157; 2026-12-05 replay: 14 of 19
+false gaps on nine mid-size crates were such findings). A `no_static_path`
+finding carrying `transitive_reach_unresolved` or `macro_reach_unresolved`
+reads `Why no path: a test may reach this change through a call path ripr does
+not trace; this does not show that the tests miss it`, and the Summary's
+no-test-path count names how many such findings it holds
+(`N no test path (M through a call path ripr could not trace)`). JSON and the
+class are unchanged.
+
 RIPR-SPEC-0118 refines the wire kind for witnesses that start in integration
 test paths: those use `rust_integration_public_api_path_unresolved` while
 non-integration helper chains keep `rust_transitive_reach_unresolved`. The stop
@@ -120,6 +130,24 @@ all proximity-only; RIPR-SPEC-0117 states the rule. The class stays
 #10127 extends it to `reachable_unrevealed` findings, but only when a witness test lives in a different workspace package than the owner (a cross-crate wrapper). A witness counts only when its package (attributed through the discovered manifests, so a declared `[lib] path` root is not misread as foreign) directly declares the owner's package as a dependency, the path-dependency graph is complete, and that package defines no other function of the owner's name. Same-package, unrelated, transitive-dependent, unattributable and shadowing witnesses keep the existing reading. The class stays `reachable_unrevealed`; the finding gains the named limit. One exception (#14968, RIPR-SPEC-0094): a finding that reads `reachable_unrevealed` only because every related test asserts nothing but dropped literal-only assertions keeps the `weakly_exposed` admission it had with that credit.
 
 #11481 extends it to `infection_unknown` findings with `weak` reach whose related tests are all proximity-only or related only by an owner-named test (`owner_named_test`, which never has to call the owner). A private helper reached only through a public entry (the `numeric_identifier` -> `Version::from_str` -> `Version::parse` shape) now names the same limit. The class stays `infection_unknown`; reach stays `weak`; the witness is a candidate path, not a related test. No witness leaves the finding unchanged. RIPR-SPEC-0117 ("`infection_unknown` with an owner-named test") states the admission rule. `weakly_exposed` with only `owner_named_test` is deliberately not limited (decided under #11481: its credited weak assertion is a real gap the repo-wide witness cannot replace), and a mixed set holding a non-proximity relation stays unlimited. Known limit: the witness walk is name-only, so a same-named function in another module can name the limit (advisory only).
+
+#19011 extends it to `static_unknown` findings with no related test and no
+limit yet: a change the probe layer cannot map to a change type, such as a
+changed `const` whose reader is a branch condition
+(`const MAX_COMPARATORS: usize = 32;` in dtolnay/semver's `version_req`).
+Such a finding used to read a bare unknown that named no test. The bounded
+walk (and past it the deep walk) from the owner now names the witness test,
+its entry and the owner, so the user has a path to inspect. The class stays
+`static_unknown`, nothing is related and no credit is added; the finding no
+longer carries a canonical gap, as for every other witnessed limit. Fixture:
+`fixtures/rust_const_branch_reader_transitive_limit/`.
+A finding that is `static_unknown` because a helper name is not unique
+(stop reason `helper_identity_unresolved`, RIPR-SPEC-0159) is not admitted
+(#18829): it already names its reason and its definition sites, and the
+name-only walk cannot tell the same-named functions apart, so it keeps its
+own next step.
+
+For a weak-reach `infection_unknown` finding, the human digest labels the transitive witness's limitation description **Analyzer limit**. Direct-call and unwitnessed findings keep their existing guidance.
 
 #11719 adds a witness-less trait-dispatch ambiguity limit for `no_static_path` findings (dtolnay/semver `display::pad`: a private helper called from `impl Display for Version { fn fmt }` while the crate has many `fmt` impls). A test reaches such an impl through `format!`, `==` or `to_string`, which leave no call fact, and the by-name walk cannot tell which of several same-named trait-impl methods a test reaches. It is the last reach witness tried, after the facade witness, so no traced or structural witness is displaced:
 
@@ -195,6 +223,21 @@ which ripr does not follow.
 | `stop_reasons` | includes `"transitive_reach_unresolved"` | unchanged |
 | `evidence` | includes the limitation message | unchanged |
 
+#### A reaching test in the owner's own file (#18998)
+
+When the witness test (not a derive witness) is indexed in the same file as
+the changed owner, the evidence also carries
+``limitation_direct_test_route: `owner` is declared in <file>, where the test `name` already lives``.
+A test in that file can call the owner directly whatever its visibility, and
+ripr reads a direct call, so the next step no longer says tests cannot close
+the limitation. Every surface (human, human-full, explain, agent `stop=`,
+MCP) instead names the untraced edge, says a test there that calls the owner
+directly and asserts its result is one ripr can read, and keeps the
+non-claim: the limitation does not establish a missing test. Class,
+`static_limit_kind`, stop reasons and actionability are unchanged. A witness
+in another file, and the integration public-API limit, keep the earlier
+wording.
+
 ## Non-Goals
 
 - Promoting `no_static_path` to `weakly_exposed` or higher — that is the next P3 slice.
@@ -260,33 +303,33 @@ transitive helper witnesses keep `rust_transitive_reach_unresolved`.
 
 ## Test Mapping
 
-- `crates/ripr/src/analysis/classify/transitive_reach.rs::tests::given_test_calls_outer_which_calls_owner_then_witness_is_captured`
+- `crates/ripr/src/analysis/classify/transitive_reach/tests.rs::given_test_calls_outer_which_calls_owner_then_witness_is_captured`
   — positive path found
-- `crates/ripr/src/analysis/classify/transitive_reach.rs::tests::given_no_path_to_owner_then_witness_is_none`
+- `crates/ripr/src/analysis/classify/transitive_reach/tests.rs::given_no_path_to_owner_then_witness_is_none`
   — no path, limitation does not fire
-- `crates/ripr/src/analysis/classify/transitive_reach.rs::tests::given_witnesses_at_different_depths_then_the_closest_entry_is_named`
+- `crates/ripr/src/analysis/classify/transitive_reach/tests.rs::given_witnesses_at_different_depths_then_the_closest_entry_is_named`
   — the entry closest to the owner is named before file order; ties keep file order (#14970)
-- `crates/ripr/src/analysis/classify/transitive_reach.rs::tests::given_method_syntax_call_to_a_free_entry_then_it_does_not_win_on_depth`
+- `crates/ripr/src/analysis/classify/transitive_reach/tests.rs::given_method_syntax_call_to_a_free_entry_then_it_does_not_win_on_depth`
   — a `.name(..)` call to a free-function entry does not outrank a farther free call (#14970)
-- `crates/ripr/src/analysis/classify/transitive_reach.rs::tests::method_syntax_detection_reads_whole_names_outside_strings`
+- `crates/ripr/src/analysis/classify/transitive_reach/tests.rs::method_syntax_detection_reads_whole_names_outside_strings`
   — method-syntax detection reads whole names outside strings and comments (#14970)
-- `crates/ripr/src/analysis/classify/transitive_reach.rs::tests::given_an_admission_rule_then_a_refused_nearer_witness_does_not_hide_an_admitted_one`
+- `crates/ripr/src/analysis/classify/transitive_reach/tests.rs::given_an_admission_rule_then_a_refused_nearer_witness_does_not_hide_an_admitted_one`
   — with an admission rule, only admitted witnesses are ranked, within and past the bound (#14970)
-- `crates/ripr/src/analysis/classify/transitive_reach.rs::tests::a_file_applying_two_derives_offers_the_one_closest_to_the_owner`
+- `crates/ripr/src/analysis/classify/transitive_reach/tests.rs::a_file_applying_two_derives_offers_the_one_closest_to_the_owner`
   — a file applying several reaching derives offers its closest admitted one (#14970)
 - `crates/ripr/tests/cross_package_wrapper_reach.rs::a_nearer_unrelated_namesake_does_not_hide_the_dependent_wrapper`
   — a nearer refused namesake chain does not drop the cross-package limit (#14970)
-- `crates/ripr/src/analysis/classify/transitive_reach.rs::tests::given_path_at_depth_5_then_witness_is_captured`
+- `crates/ripr/src/analysis/classify/transitive_reach/tests.rs::given_path_at_depth_5_then_witness_is_captured`
   — depth 5 boundary: still finds
-- `crates/ripr/src/analysis/classify/transitive_reach.rs::tests::given_path_depth_6_then_the_walk_past_the_bound_names_a_witness`
+- `crates/ripr/src/analysis/classify/transitive_reach/tests.rs::given_path_depth_6_then_the_walk_past_the_bound_names_a_witness`
   — depth 6: the walk past the bound names the entering test; a test that enters no
   chain name still finds nothing (#8047)
-- `crates/ripr/src/analysis/classify/transitive_reach.rs::tests::a_witness_within_the_bound_wins_over_a_deeper_one`
+- `crates/ripr/src/analysis/classify/transitive_reach/tests.rs::a_witness_within_the_bound_wins_over_a_deeper_one`
   — a witness within 5 hops is named before the deeper walk runs (#8047)
-- `crates/ripr/src/analysis/classify/transitive_reach.rs::tests::the_walk_past_the_bound_skips_levels_no_test_enters`
+- `crates/ripr/src/analysis/classify/transitive_reach/tests.rs::the_walk_past_the_bound_skips_levels_no_test_enters`
   — an 8-hop chain entered only at the top is found; a back-edge cycle neither loops nor
   invents a witness (#8047)
-- `crates/ripr/src/analysis/classify/transitive_reach.rs::tests::a_test_declaration_on_a_deep_level_does_not_end_the_walk`
+- `crates/ripr/src/analysis/classify/transitive_reach/tests.rs::a_test_declaration_on_a_deep_level_does_not_end_the_walk`
   — a test named like a deep chain function does not stop the walk short of a real
   caller (#8047)
 - `crates/ripr/src/analysis/test_grip_evidence/tests.rs::seam_behind_a_helper_chain_past_five_hops_is_opaque_not_ungripped`
@@ -302,20 +345,20 @@ transitive helper witnesses keep `rust_transitive_reach_unresolved`.
   — macro invocations skipped
 - `crates/ripr/src/analysis/classify/transitive_reach.rs::tests::given_callee_not_in_crate_then_walk_stops_fail_closed`
   — external callees stop walk
-- `crates/ripr/src/analysis/classify/transitive_reach.rs::tests::wire_message_contains_honest_may_language_and_no_coverage_claim`
+- `crates/ripr/src/analysis/classify/transitive_reach/tests.rs::wire_message_contains_honest_may_language_and_no_coverage_claim`
   — message uses "may", no coverage claim
-- `crates/ripr/src/analysis/classify/transitive_reach.rs::tests::transitive_reach_limitation_detail_names_edges_route_and_non_claim`
+- `crates/ripr/src/analysis/classify/transitive_reach/tests.rs::transitive_reach_limitation_detail_names_edges_route_and_non_claim`
   — JSON evidence names the last established edge, first unresolved edge, analyzer route, and non-claim
-- `crates/ripr/src/output/human.rs::tests::human_output_surfaces_static_limitation_detail`
+- `crates/ripr/src/output/human/tests.rs::human_output_surfaces_static_limitation_detail`
   — human output projects limitation detail under `Limitation detail`
 
-- `crates/ripr/src/analysis/classifier.rs::tests::given_uncalled_owner_in_manifest_proc_macro_crate_without_markers_when_classified_then_static_unknown`
+- `crates/ripr/src/analysis/classifier/tests.rs::given_uncalled_owner_in_manifest_proc_macro_crate_without_markers_when_classified_then_static_unknown`
   — proc-macro obligation: manifest authority, stages and evidence made consistent
-- `crates/ripr/src/analysis/classifier.rs::tests::given_non_library_target_of_proc_macro_package_when_classified_then_still_no_static_path`
+- `crates/ripr/src/analysis/classifier/tests.rs::given_non_library_target_of_proc_macro_package_when_classified_then_still_no_static_path`
   — build script, bin and integration test keep `no_static_path`
-- `crates/ripr/src/analysis/classifier.rs::tests::given_proc_macro_marker_only_in_comment_or_string_of_ordinary_crate_when_classified_then_still_no_static_path`
+- `crates/ripr/src/analysis/classifier/tests.rs::given_proc_macro_marker_only_in_comment_or_string_of_ordinary_crate_when_classified_then_still_no_static_path`
   — no source-text fallback
-- `crates/ripr/src/analysis/facts/member_crates.rs::tests::a_dirty_manifest_does_not_flip_the_committed_answer`
+- `crates/ripr/src/analysis/facts/member_crates/tests.rs::a_dirty_manifest_does_not_flip_the_committed_answer`
   — committed-overlay manifest read, both directions, fail closed when absent at HEAD
 - `crates/ripr/tests/proc_macro_no_static_path.rs::proc_macro_library_reads_static_unknown_in_findings_json_and_human`
   — JSON and human output

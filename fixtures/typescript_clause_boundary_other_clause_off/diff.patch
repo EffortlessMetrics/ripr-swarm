@@ -1,0 +1,10 @@
+diff --git a/src/pick.ts b/src/pick.ts
+index 1111111..2222222 100644
+--- a/src/pick.ts
++++ b/src/pick.ts
+@@ -1,4 +1,4 @@
+ export function pick(x: number, enabled: boolean): string {
+-  if (x > 5 && enabled) return "a";
++  if (x >= 5 && enabled) return "a";
+   return "b";
+ }

@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 //! Tests for old-line pairing inside a replacement block (#7556): every
 //! removed line of a block shares the new-side line where the added run
 //! starts, so a later added line must take its old line from
@@ -59,6 +60,8 @@ fn analyze(
         git_candidate: None,
         production_like_targets: Default::default(),
         test_harnesses: Vec::new(),
+        scip_index_path: None,
+        scip_manifest_path: None,
         resolved_subject_identity: None,
         open_rust_index_paths: Default::default(),
     };

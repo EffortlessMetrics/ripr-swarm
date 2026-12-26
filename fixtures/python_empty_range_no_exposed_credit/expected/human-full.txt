@@ -39,14 +39,14 @@ Static exposure
 
 Evidence
   - reach yes: 1 related Python test(s) found for owner `sum_to`
-  - infection unknown: Static limit `unsupported_syntax` prevents a safe Python infection claim
-  - propagation unknown: Static limit `unsupported_syntax` prevents a safe Python propagation claim
+  - infection unknown: Analysis limit (syntax ripr does not model) prevents a safe Python infection claim
+  - propagation unknown: Analysis limit (syntax ripr does not model) prevents a safe Python propagation claim
   - observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)
-  - discriminator unknown: Static limit `unsupported_syntax` prevents a safe Python discriminator claim
+  - discriminator unknown: Analysis limit (syntax ripr does not model) prevents a safe Python discriminator claim
   - related test tests/test_lib.py:4 test_sum uses strong exact value oracle: assert sum_to(0) == 0
 
 Weakness
-  - Static limit `unsupported_syntax`: no strong related Python call establishes different old and new returned range sums. Both ranges may be empty or sum to the same value for the pinned input; other loop bodies, unreadable bounds, rebound names and unavailable source remain unresolved. Check an input that changes the iterations with a runtime test
+  - Analysis limit (syntax ripr does not model): no strong related Python call establishes different old and new returned range sums. Both ranges may be empty or sum to the same value for the pinned input; other loop bodies, unreadable bounds, rebound names and unavailable source remain unresolved. Check an input that changes the iterations with a runtime test
 
 Stop reasons:
   - ripr could not model this change well enough to classify it (static_probe_unknown)

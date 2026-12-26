@@ -33,6 +33,8 @@ enum WorkspaceShape {
     /// Twelve `docs/*.txt` files: the #11767 producer that still trips the
     /// 5× total-entry backstop under a tiny cap.
     DocsTree,
+    /// The changed expression also calls an opaque external import.
+    DocsWithExternalCall,
     /// Twenty `tests/baselines/reference/*.js` files: #11984 item 2. Without
     /// the path-shaped prune these candidate sources would consume a tiny
     /// cap; with it the walk finishes.
@@ -42,6 +44,11 @@ enum WorkspaceShape {
 /// Runs `ripr check --format json` on a workspace that has the changed source
 /// and many unrelated entries but no test, with the walk cap set to `cap`.
 fn check_json(cap: Option<&str>, shape: WorkspaceShape) -> Result<serde_json::Value, String> {
+    serde_json::from_slice(&check_output(cap, shape, "json")?)
+        .map_err(|error| format!("parse json: {error}"))
+}
+
+fn check_output(cap: Option<&str>, shape: WorkspaceShape, format: &str) -> Result<Vec<u8>, String> {
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
     let root: PathBuf = std::env::temp_dir().join(format!(
         "ripr-ts-truncated-discovery-{}-{}",
@@ -59,9 +66,16 @@ fn check_json(cap: Option<&str>, shape: WorkspaceShape) -> Result<serde_json::Va
         "ripr.toml",
         "[languages]\nenabled = [\"rust\", \"typescript\"]\n",
     )?;
-    write("src/discount.ts", SOURCE)?;
+    let (source, diff) = match shape {
+        WorkspaceShape::DocsWithExternalCall => (
+            "import { adjust } from 'external';\nexport function calc(n: number) {\n  return adjust(n + 2);\n}\n",
+            "diff --git a/src/discount.ts b/src/discount.ts\n--- a/src/discount.ts\n+++ b/src/discount.ts\n@@ -1,4 +1,4 @@\n import { adjust } from 'external';\n export function calc(n: number) {\n-  return adjust(n + 1);\n+  return adjust(n + 2);\n }\n",
+        ),
+        WorkspaceShape::DocsTree | WorkspaceShape::BaselinesReference => (SOURCE, DIFF),
+    };
+    write("src/discount.ts", source)?;
     match shape {
-        WorkspaceShape::DocsTree => {
+        WorkspaceShape::DocsTree | WorkspaceShape::DocsWithExternalCall => {
             for index in 0..12 {
                 write(&format!("docs/page{index}.txt"), "unrelated\n")?;
             }
@@ -75,14 +89,14 @@ fn check_json(cap: Option<&str>, shape: WorkspaceShape) -> Result<serde_json::Va
             }
         }
     }
-    write("diff.patch", DIFF)?;
+    write("diff.patch", diff)?;
     let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"));
     command
         .args(["check", "--root"])
         .arg(&root)
         .arg("--diff")
         .arg(root.join("diff.patch"))
-        .args(["--mode", "fast", "--format", "json"]);
+        .args(["--mode", "fast", "--format", format]);
     if let Some(cap) = cap {
         command.env("RIPR_TS_MAX_WORKSPACE_FILES", cap);
     }
@@ -97,7 +111,7 @@ fn check_json(cap: Option<&str>, shape: WorkspaceShape) -> Result<serde_json::Va
             String::from_utf8_lossy(&output.stderr)
         ));
     }
-    serde_json::from_slice(&output.stdout).map_err(|error| format!("parse json: {error}"))
+    Ok(output.stdout)
 }
 
 fn only_finding(report: &serde_json::Value) -> Result<&serde_json::Value, String> {
@@ -142,7 +156,72 @@ fn a_truncated_walk_withholds_no_static_path() -> Result<(), String> {
         "{text}"
     );
     assert!(text.contains("15 directory entries"), "{text}");
+    for stage in ["reach", "observe", "discriminate"] {
+        assert_eq!(finding["ripr"][stage]["state"], "unknown", "{stage}");
+    }
+    let evidence = finding["evidence_path"]
+        .as_array()
+        .ok_or("missing evidence path")?;
+    assert!(evidence.iter().any(|entry| {
+        entry
+            .as_str()
+            .is_some_and(|s| s.starts_with("observation unknown:") && s.contains("scan limit"))
+    }));
+    assert!(evidence.iter().any(|entry| {
+        entry
+            .as_str()
+            .is_some_and(|s| s.starts_with("discriminator unknown:") && s.contains("scan limit"))
+    }));
+    assert!(
+        !text.contains("no related test reaches the changed owner"),
+        "{text}"
+    );
+    let human = String::from_utf8(check_output(Some("3"), WorkspaceShape::DocsTree, "human")?)
+        .map_err(|e| e.to_string())?;
+    assert!(
+        human.lines().any(|line| line
+            .contains("Why unknown: TypeScript workspace discovery stopped")
+            && line.contains("3 source files or 15 directory entries")),
+        "{human}"
+    );
+    assert!(
+        human.contains("TypeScript workspace discovery reached its scan limit"),
+        "{human}"
+    );
+    assert!(
+        !human.contains("the diff is larger than the configured limit"),
+        "{human}"
+    );
     assert_eq!(report["analysis_outcome"]["analysis_complete"], false);
+    Ok(())
+}
+
+#[test]
+fn an_opaque_callee_does_not_establish_absent_reach_on_a_truncated_walk() -> Result<(), String> {
+    let complete = check_json(None, WorkspaceShape::DocsWithExternalCall)?;
+    let finding = only_finding(&complete)?;
+    assert_eq!(finding["classification"], "no_static_path");
+    assert_eq!(finding["static_limit_kind"], "missing_import_graph");
+
+    let truncated = check_json(Some("3"), WorkspaceShape::DocsWithExternalCall)?;
+    let finding = only_finding(&truncated)?;
+    assert_eq!(finding["classification"], "static_unknown");
+    assert_eq!(
+        finding["static_limit_kind"],
+        "typescript_workspace_discovery_truncated"
+    );
+    for stage in ["reach", "observe", "discriminate"] {
+        assert_eq!(finding["ripr"][stage]["state"], "unknown", "{stage}");
+    }
+    assert!(
+        finding["evidence"]
+            .as_array()
+            .ok_or("missing evidence")?
+            .iter()
+            .any(|entry| entry
+                .as_str()
+                .is_some_and(|s| s.contains("missing_import_graph") && s.contains("adjust")))
+    );
     Ok(())
 }
 

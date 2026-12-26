@@ -26,7 +26,8 @@ crates/ripr/src/output/**|check_workspace|output must not orchestrate analysis u
 crates/ripr/src/output/**|collect_context|output must not orchestrate context use cases
 crates/ripr/src/output/**|explain_finding|output must not orchestrate explain use cases
 crates/ripr/src/**|fn gap_record_from_perl_preview_finding|#3225: only one historical Perl preview gap-ledger adapter; extend perl_gap_record_projection instead of duplicating
-!crates/ripr/src/output/gap_decision_ledger.rs|fn gap_record_from_perl_preview_finding|#3225: bespoke markdown adapter pending shared-authority decommission tracked in #3225
+crates/ripr/src/**|crate::output::perl_preview_card|#3225: Perl preview renderers consume the shared Finding/GapRecord projection authority instead of the retired bespoke card module
+crates/ripr/src/**|mod perl_preview_card|#3225: the retired bespoke Perl preview card module must not be reintroduced; extend perl_gap_record_projection instead
 crates/ripr/src/app/**|crate::cli|application code must not import CLI adapters
 !crates/ripr/src/app/impacted_evidence/tests.rs|crate::cli|#5193: cfg(test) module drives the CLI option parser end to end (impacted-evidence); production application code takes parsed options and never imports cli
 !crates/ripr/src/app/pr_summary/tests.rs|crate::cli|#5193: cfg(test) module drives the CLI option parser end to end (pr-summary); production application code takes parsed options and never imports cli

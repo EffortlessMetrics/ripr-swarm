@@ -1,0 +1,1584 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://schemas.effortlessmetrics.dev/ripr/pr-evidence-ledger.schema.json",
+  "title": "ripr PR evidence ledger JSON",
+  "description": "The record `ripr pr-ledger record` writes to --out (default target/ripr/reports/pr-evidence-ledger.json); each --out-jsonl line is the same object in compact form. It is read-only advisory history over existing RIPR artifacts; the gate decision remains the pass/fail authority.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "tool",
+    "kind",
+    "status",
+    "root",
+    "generated_at",
+    "pr",
+    "inputs",
+    "movement",
+    "gate",
+    "waivers",
+    "suppressions",
+    "repair_receipts",
+    "coverage_grip_frontier",
+    "top_repair_route",
+    "history",
+    "warnings",
+    "limits_note"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "0.1"
+    },
+    "tool": {
+      "const": "ripr"
+    },
+    "kind": {
+      "const": "pr_evidence_ledger"
+    },
+    "status": {
+      "description": "`advisory` when at least one of the gate, baseline delta, RIPR Zero status, PR guidance or gap ledger inputs parsed; `incomplete` otherwise.",
+      "enum": [
+        "advisory",
+        "incomplete"
+      ]
+    },
+    "root": {
+      "description": "`ripr pr-ledger record` always records `.`.",
+      "const": "."
+    },
+    "generated_at": {
+      "description": "Render time as unix_ms:<millis>, or the RIPR_GENERATED_AT pin.",
+      "type": "string",
+      "pattern": "^unix_ms:[0-9]+$"
+    },
+    "pr": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "number",
+        "base",
+        "head",
+        "labels"
+      ],
+      "properties": {
+        "number": {
+          "description": "--pr-number as an integer when it parses as an unsigned 64-bit integer (so `+5` is 5), else the string as given.",
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 0
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "base": {
+          "type": "string",
+          "minLength": 1,
+          "description": "--base as given."
+        },
+        "head": {
+          "type": "string",
+          "minLength": 1,
+          "description": "--head as given."
+        },
+        "labels": {
+          "description": "--label values plus the gate's input labels, sorted and de-duplicated.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "inputs": {
+      "description": "The input paths as supplied, or null for an input not supplied. `gap_decision_ledger` is present only when --gap-ledger was passed.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "gate_decision",
+        "baseline_debt_delta",
+        "ripr_zero_status",
+        "pr_guidance",
+        "recommendation_calibration",
+        "agent_receipt",
+        "coverage",
+        "history"
+      ],
+      "properties": {
+        "gate_decision": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "baseline_debt_delta": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "ripr_zero_status": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "pr_guidance": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "recommendation_calibration": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "agent_receipt": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "coverage": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "history": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "gap_decision_ledger": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "movement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "new_policy_eligible",
+        "baseline_still_present",
+        "baseline_resolved",
+        "acknowledged",
+        "suppressed",
+        "blocking_candidates",
+        "visible_unresolved",
+        "ripr_zero_state",
+        "count_source"
+      ],
+      "properties": {
+        "new_policy_eligible": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "baseline_still_present": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "baseline_resolved": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "acknowledged": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "suppressed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "blocking_candidates": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "visible_unresolved": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ripr_zero_state": {
+          "description": "The RIPR Zero status state, or `unknown` without one.",
+          "type": "string"
+        },
+        "count_source": {
+          "description": "Which artifact the gap counts were read from; `not_measured` means the counts were never measured.",
+          "enum": [
+            "baseline_delta",
+            "ripr_zero_status",
+            "not_measured"
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "count_source": {
+                "const": "not_measured"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "new_policy_eligible": {
+                "const": 0
+              },
+              "baseline_still_present": {
+                "const": 0
+              },
+              "baseline_resolved": {
+                "const": 0
+              },
+              "ripr_zero_state": {
+                "const": "unknown"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "gate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "mode",
+        "decision",
+        "pass_fail_authority",
+        "acknowledgement_label"
+      ],
+      "properties": {
+        "mode": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "decision": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "pass_fail_authority": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "const": "ripr gate evaluate"
+            }
+          ]
+        },
+        "acknowledgement_label": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        }
+      }
+    },
+    "waivers": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/waiver"
+      }
+    },
+    "suppressions": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/suppression"
+      }
+    },
+    "repair_receipts": {
+      "type": "array",
+      "maxItems": 4,
+      "items": {
+        "$ref": "#/$defs/repair_receipt"
+      }
+    },
+    "coverage_grip_frontier": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "coverage_delta_percent",
+        "ripr_visible_unresolved_delta",
+        "interpretation",
+        "quadrants"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "not_available",
+            "available",
+            "unsupported"
+          ]
+        },
+        "coverage_delta_percent": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "description": "Copied from the coverage input as text."
+        },
+        "ripr_visible_unresolved_delta": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "integer"
+            }
+          ]
+        },
+        "interpretation": {
+          "type": "string",
+          "minLength": 1
+        },
+        "quadrants": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "covered_with_ripr_gap",
+            "covered_without_ripr_gap",
+            "uncovered_with_ripr_gap",
+            "uncovered_without_ripr_gap"
+          ],
+          "properties": {
+            "covered_with_ripr_gap": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "covered_without_ripr_gap": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "uncovered_with_ripr_gap": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "uncovered_without_ripr_gap": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "not_available"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "coverage_delta_percent": {
+                "type": "null"
+              },
+              "ripr_visible_unresolved_delta": {
+                "type": "null"
+              },
+              "interpretation": {
+                "const": "coverage input not supplied; coverage and behavioral grip remain separate axes"
+              },
+              "quadrants": {
+                "properties": {
+                  "covered_with_ripr_gap": {
+                    "const": 0
+                  },
+                  "covered_without_ripr_gap": {
+                    "const": 0
+                  },
+                  "uncovered_with_ripr_gap": {
+                    "const": 0
+                  },
+                  "uncovered_without_ripr_gap": {
+                    "const": 0
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "unsupported"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "coverage_delta_percent": {
+                "type": "null"
+              },
+              "ripr_visible_unresolved_delta": {
+                "type": "null"
+              },
+              "quadrants": {
+                "properties": {
+                  "covered_with_ripr_gap": {
+                    "const": 0
+                  },
+                  "covered_without_ripr_gap": {
+                    "const": 0
+                  },
+                  "uncovered_with_ripr_gap": {
+                    "const": 0
+                  },
+                  "uncovered_without_ripr_gap": {
+                    "const": 0
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "top_repair_route": {
+      "description": "Null when no input names a repair route.",
+      "if": {
+        "type": "object"
+      },
+      "then": {
+        "$ref": "#/$defs/repair_route"
+      },
+      "else": {
+        "type": "null"
+      }
+    },
+    "history": {
+      "description": "Null without a --history input, or when it could not be read.",
+      "if": {
+        "type": "object"
+      },
+      "else": {
+        "type": "null"
+      },
+      "then": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "source",
+          "records",
+          "waiver_age_max_days",
+          "baseline_resolved_total",
+          "new_policy_eligible_total",
+          "trend"
+        ],
+        "properties": {
+          "source": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The --history path."
+          },
+          "records": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Parsed JSONL records."
+          },
+          "waiver_age_max_days": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "baseline_resolved_total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "new_policy_eligible_total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "trend": {
+            "enum": [
+              "improving",
+              "regressing",
+              "stable",
+              "unknown"
+            ]
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "records": {
+                  "minimum": 1
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "trend": {
+                  "enum": [
+                    "improving",
+                    "regressing",
+                    "stable"
+                  ]
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "records": {
+                  "const": 0
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "trend": {
+                  "const": "unknown"
+                },
+                "waiver_age_max_days": {
+                  "const": 0
+                },
+                "baseline_resolved_total": {
+                  "const": 0
+                },
+                "new_policy_eligible_total": {
+                  "const": 0
+                }
+              }
+            }
+          }
+        ]
+      }
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "limits_note": {
+      "const": "Read-only advisory PR evidence ledger over existing static RIPR artifacts; gate-decision remains the pass/fail authority."
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "incomplete"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "top_repair_route": {
+            "type": "null"
+          },
+          "movement": {
+            "properties": {
+              "count_source": {
+                "const": "not_measured"
+              }
+            }
+          },
+          "gate": {
+            "properties": {
+              "pass_fail_authority": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "movement": {
+            "properties": {
+              "count_source": {
+                "const": "baseline_delta"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "inputs": {
+            "properties": {
+              "baseline_debt_delta": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "movement": {
+            "properties": {
+              "count_source": {
+                "const": "ripr_zero_status"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "inputs": {
+            "properties": {
+              "ripr_zero_status": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "gate": {
+            "properties": {
+              "pass_fail_authority": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "waivers": {
+            "maxItems": 0
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "top_repair_route": {
+            "type": "object",
+            "properties": {
+              "source": {
+                "const": "gap_decision_ledger"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "inputs": {
+            "required": [
+              "gap_decision_ledger"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "top_repair_route": {
+            "type": "object",
+            "properties": {
+              "source": {
+                "const": "ripr_zero_status"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "inputs": {
+            "properties": {
+              "ripr_zero_status": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "top_repair_route": {
+            "type": "object",
+            "properties": {
+              "source": {
+                "const": "pr_guidance"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "inputs": {
+            "properties": {
+              "pr_guidance": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "top_repair_route": {
+            "type": "object",
+            "properties": {
+              "source": {
+                "const": "gate_decision"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "inputs": {
+            "properties": {
+              "gate_decision": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "top_repair_route": {
+            "type": "object",
+            "properties": {
+              "source": {
+                "const": "baseline_debt_delta"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "inputs": {
+            "properties": {
+              "baseline_debt_delta": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "inputs": {
+            "properties": {
+              "gate_decision": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "gate": {
+            "properties": {
+              "mode": {
+                "type": "null"
+              },
+              "decision": {
+                "type": "null"
+              },
+              "pass_fail_authority": {
+                "type": "null"
+              },
+              "acknowledgement_label": {
+                "type": "null"
+              }
+            }
+          },
+          "waivers": {
+            "maxItems": 0
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "inputs": {
+            "properties": {
+              "coverage": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "coverage_grip_frontier": {
+            "properties": {
+              "status": {
+                "const": "not_available"
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "inputs": {
+            "properties": {
+              "history": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "history": {
+            "type": "null"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "inputs": {
+            "properties": {
+              "agent_receipt": {
+                "type": "null"
+              },
+              "recommendation_calibration": {
+                "type": "null"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "repair_receipts": {
+            "maxItems": 0
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "waiver": {
+      "description": "An `acknowledged` gate decision, visible for this PR.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "label",
+        "decision_id",
+        "canonical_gap_id",
+        "seam_id",
+        "age_prs",
+        "age_days",
+        "reason",
+        "still_visible"
+      ],
+      "properties": {
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The decision's acknowledgement label, else the gate's first, else `ripr-waive`."
+        },
+        "decision_id": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "canonical_gap_id": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "seam_id": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "age_prs": {
+          "description": "PRs this seam has been waived in, counting this one.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "age_days": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "The oldest age this seam's waiver reached in the history input; 0 without one."
+        },
+        "reason": {
+          "type": "string"
+        },
+        "still_visible": {
+          "const": true
+        }
+      }
+    },
+    "suppression": {
+      "description": "A suppressed or configured-off gate decision, or a suppressed baseline-delta item when the gate has none.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "decision_id",
+        "canonical_gap_id",
+        "seam_id",
+        "source",
+        "owner",
+        "reason",
+        "still_visible"
+      ],
+      "properties": {
+        "decision_id": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "canonical_gap_id": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "seam_id": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The decision's suppression source, else `gate_decision`; `baseline_debt_delta` for a baseline item."
+        },
+        "owner": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "reason": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "still_visible": {
+          "const": true
+        }
+      }
+    },
+    "repair_receipt": {
+      "description": "A repair receipt read from the agent receipt input, or one of up to three recommendation-calibration rows with movement.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "canonical_gap_id",
+        "seam_id",
+        "receipt_state",
+        "static_movement",
+        "focused_test",
+        "receipt"
+      ],
+      "properties": {
+        "source": {
+          "enum": [
+            "agent_receipt",
+            "recommendation_calibration"
+          ]
+        },
+        "canonical_gap_id": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "seam_id": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "receipt_state": {
+          "description": "The receipt lifecycle state. A calibration row maps its movement to one of the canonical states; an agent-receipt row carries the receipt's own recorded state normalized, which can be any token (#18303).",
+          "type": "string"
+        },
+        "static_movement": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "state",
+            "source",
+            "artifact"
+          ],
+          "properties": {
+            "state": {
+              "type": "string",
+              "minLength": 1,
+              "description": "The movement the source recorded, or `unknown`."
+            },
+            "source": {
+              "type": "string",
+              "minLength": 1
+            },
+            "artifact": {
+              "type": "string",
+              "minLength": 1,
+              "description": "The input path the receipt was read from."
+            }
+          }
+        },
+        "focused_test": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "receipt": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The input path the receipt was read from."
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "source": {
+                "const": "agent_receipt"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "static_movement": {
+                "properties": {
+                  "source": {
+                    "const": "agent_receipt"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "source": {
+                "const": "recommendation_calibration"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "receipt_state": {
+                "enum": [
+                  "receipt_missing",
+                  "receipt_found",
+                  "receipt_stale",
+                  "receipt_gap_mismatch",
+                  "receipt_movement_improved",
+                  "receipt_movement_unchanged",
+                  "receipt_not_applicable"
+                ]
+              },
+              "static_movement": {
+                "properties": {
+                  "state": {
+                    "enum": [
+                      "improved",
+                      "unchanged",
+                      "regressed",
+                      "resolved"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "source": {
+                "const": "recommendation_calibration"
+              },
+              "static_movement": {
+                "properties": {
+                  "state": {
+                    "const": "improved"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "receipt_state": {
+                "const": "receipt_movement_improved"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "source": {
+                "const": "recommendation_calibration"
+              },
+              "static_movement": {
+                "properties": {
+                  "state": {
+                    "const": "unchanged"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "receipt_state": {
+                "const": "receipt_movement_unchanged"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "source": {
+                "const": "recommendation_calibration"
+              },
+              "static_movement": {
+                "properties": {
+                  "state": {
+                    "const": "regressed"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "receipt_state": {
+                "const": "receipt_missing"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "source": {
+                "const": "recommendation_calibration"
+              },
+              "static_movement": {
+                "properties": {
+                  "state": {
+                    "const": "resolved"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "receipt_state": {
+                "const": "receipt_missing"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "repair_route": {
+      "description": "The first repair route found, in order: gap ledger (a stable Rust record), RIPR Zero status, PR guidance, gate decision, baseline delta. Fields are carried from that artifact, never derived.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "canonical_gap_id",
+        "language",
+        "language_status",
+        "seam_id",
+        "path",
+        "repair_route",
+        "missing_discriminator",
+        "suggested_test",
+        "related_test",
+        "verify_command",
+        "receipt_command",
+        "receipt_state",
+        "static_limit_kind",
+        "static_limit_detail",
+        "agent_command",
+        "line"
+      ],
+      "properties": {
+        "source": {
+          "enum": [
+            "gap_decision_ledger",
+            "ripr_zero_status",
+            "pr_guidance",
+            "gate_decision",
+            "baseline_debt_delta"
+          ]
+        },
+        "canonical_gap_id": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "language": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "language_status": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "seam_id": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "path": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "repair_route": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "missing_discriminator": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "suggested_test": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "related_test": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "verify_command": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "receipt_command": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "receipt_state": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "static_limit_kind": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "static_limit_detail": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "agent_command": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "minLength": 1
+            }
+          ]
+        },
+        "line": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "integer",
+              "minimum": 0
+            }
+          ]
+        },
+        "gap_id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Present only when the source artifact names one."
+        },
+        "repair_command": {
+          "type": "string",
+          "minLength": 1,
+          "description": "The repair start the upstream artifact carried; present only when it carried one."
+        },
+        "analysis_outcome_command": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Present only when the upstream artifact carried one."
+        }
+      }
+    }
+  }
+}

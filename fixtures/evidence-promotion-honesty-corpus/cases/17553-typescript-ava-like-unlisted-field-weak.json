@@ -1,0 +1,25 @@
+{
+  "id": "typescript_ava_like_unlisted_field_weak",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_ava_like_unlisted_field_weak",
+  "vector": "an_ava_like_selector_that_omits_the_changed_field_does_not_observe_it",
+  "control": "must_stay_weakly_exposed",
+  "probe_family": "field_construction",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    }
+  ]
+}

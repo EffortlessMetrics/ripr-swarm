@@ -27,6 +27,10 @@ use std::path::Path;
 /// the scoreboard enough scored recommendations on small crates.
 pub(super) const PILOT_MAX_SEAMS: usize = 10;
 
+/// Change this ID when the pilot scoring semantics change. Wording edits to
+/// CLAIM_BOUNDARY preserve the identity used by scoreboard comparisons.
+pub(crate) const SCORING_RULE_ID: &str = "pilot-ranking-2026-11-21";
+
 pub(crate) const CLAIM_BOUNDARY: &str = "A pilot recommendation is confirmed when a viable operator mutant of its predicate or return expression was missed (with none, a viable mutant on its line — restricted to mutants starting inside its expression when that expression occurs once on the line; with none there either, a whole-body mutant of its innermost function), refuted when every such mutant was caught, and unscored otherwise. A line whose mutants only timed out is unscored, never judged by the whole-body tier; a whole-body mutant cannot refute an error_variant recommendation or one whose innermost function also has a missed mutant. Precision is confirmed over confirmed plus refuted, for the recorded revisions and cargo-mutants versions only.";
 
 /// The 1-based column range `[start, end)` of `expression` on `line`, in

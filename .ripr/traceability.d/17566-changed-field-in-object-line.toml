@@ -1,0 +1,15 @@
+# Registers the changed-field missing-check test and fixture (#17566) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests.rs::missing_check_names_the_changed_field_of_a_one_line_object",
+]
+fixtures = [
+  "fixtures/typescript_changed_field_in_object_line",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/typescript_changed_field_in_object_line",
+]

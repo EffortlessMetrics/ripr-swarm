@@ -1,0 +1,21 @@
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_literal_inputs_agree.rs",
+  "fixtures/typescript_and_to_or_agreeing_rows",
+  "fixtures/typescript_and_to_or_split_row",
+  "fixtures/typescript_case_call_dropped_fixed_point",
+  "fixtures/typescript_case_call_dropped_changed_input",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/literal_eval/string_methods.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+tests = [
+  "fixtures/typescript_and_to_or_agreeing_rows",
+  "fixtures/typescript_and_to_or_split_row",
+  "fixtures/typescript_case_call_dropped_fixed_point",
+  "fixtures/typescript_case_call_dropped_changed_input",
+]

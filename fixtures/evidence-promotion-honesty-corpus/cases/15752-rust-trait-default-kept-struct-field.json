@@ -1,0 +1,27 @@
+{
+  "id": "rust_trait_default_kept_struct_field",
+  "language": "rust",
+  "tier": "pure",
+  "source_fixture": "fixtures/rust_trait_default_kept_struct_field",
+  "vector": "a_changed_trait_default_keeps_its_direct_owner_call_from_a_default_keeping_receiver_through_struct_field",
+  "control": "must_keep_direct_owner_call",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_related_test",
+      "name": "shape_area",
+      "file": "tests/area.rs",
+      "line": 4,
+      "kind": "exact_value",
+      "strength": "strong",
+      "relation_reason": "direct_owner_call"
+    }
+  ]
+}

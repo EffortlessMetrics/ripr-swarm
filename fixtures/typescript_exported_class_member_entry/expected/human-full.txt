@@ -1,0 +1,172 @@
+ripr static RIPR exposure analysis
+mode: fast
+root: fixtures/typescript_exported_class_member_entry/input
+config: <cwd>/fixtures/typescript_exported_class_member_entry/input/ripr.toml
+
+Summary: 2 changed behavior(s) checked: 0 exposed, 0 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 2 static_unknown; 2 of 2 finding(s) unsuppressed
+Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
+  only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
+  (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
+  = no test path found; infection_unknown, propagation_unknown, static_unknown = ripr could not tell
+  from the code (analysis limited, not a verdict); finding = one reported gap; unsuppressed = not
+  hidden by your suppression policy
+
+Changed file(s) by language: typescript = 2
+
+Analysis outcome: findings below (analysis complete; complete_with_findings)
+  Counts: 2 changed file(s), 4 changed line(s), 2 candidate line(s), 2 changed behavior(s) checked, 2 finding(s)
+
+NOTE src/parse.ts:7
+  id: probe:src_parse.ts:typescript_preview:2a7482a0
+
+Changed
+  after:      const [username, password] = input.split(';');
+
+Change type
+  a condition or comparison changed
+  family: predicate
+  delta:  control (changes which code path runs)
+  owner:  typescript:src/parse.ts::parseAuth
+
+Language
+  language: typescript
+  status: preview
+  owner kind: function
+
+Preview actionability
+  authority: preview_advisory_only
+  gap state: unknown
+  category: missing_target_shape
+  repair packet ready: false
+  why not actionable: TypeScript preview found related test evidence but cannot name a safe target check or observer shape
+  repair route: add probe-specific discriminator extraction for this expression before repair packet projection
+  missing fields: repair_kind, target_test_shape, verify_command, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs
+  evidence needed: safe probe discriminator, repair kind, target shape, verify command, receipt command, and edit boundaries
+  raw evidence: src/parse.ts:7 (typescript_preview_probe) source=probe:src_parse.ts:typescript_preview:2a7482a0 owner=parseAuth
+
+Static exposure
+  static_unknown (note, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; whether a test checks this behavior is not established. Preview score, not on the same scale as Rust confidence.
+
+Evidence
+  - reach yes: 1 related test(s) found for owner `parseAuth`
+  - infection unknown: TypeScript preview adapter does not yet model infection
+  - propagation unknown: TypeScript preview adapter does not yet model propagation
+  - observation unknown: Strongest extracted oracle kind: `exact_value` (rank 5)
+  - discriminator unknown: TypeScript preview adapter: the related tests reach the changed owner only through an exported function of another module that imports and calls it; discriminate unknown (RIPR-SPEC-0243)
+  - related test tests/url.test.ts:5 Url reads the user name uses strong exact value oracle: expect(...).toBe(...)
+
+Weakness
+  - Related tests reach `parseAuth` only through cross-module callers (`Url.username`); static evidence cannot confirm whether the changed behavior reaches their assertions, so whether a test checks the changed behavior is not established either way
+
+Stop reasons:
+  - ripr could not tell whether the changed value flows to something a test observes (propagation_evidence_unknown)
+    Next: Assert on the value the change flows into (the return value or an observable field), not only on success.
+
+TypeScript preview card (advisory)
+  card version: typescript_preview_card.v1
+  authority: preview_advisory_only (typescript/preview)
+  owner: parseAuth
+  owner kind: function
+  changed behavior: predicate changed at src/parse.ts:7: `const [username, password] = input.split(';');`
+  related test: tests/url.test.ts:5 Url reads the user name
+  oracle: exact_value (strong)
+  suggested assertion shape: Exact-value evidence is present; verify it targets the changed discriminator.
+  repair packet ready: false
+  why not actionable: TypeScript preview found related test evidence but cannot name a safe target check or observer shape
+  repair route: add probe-specific discriminator extraction for this expression before repair packet projection
+  limits:
+    - Syntax-first TypeScript/JavaScript preview evidence only.
+    - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
+    - This card is advisory and is not a repair packet.
+
+TypeScript repair packet (advisory)
+  status: not actionable
+  limitation: TypeScript preview found related test evidence but cannot name a safe target check or observer shape
+  next capability needed: safe probe discriminator, repair kind, target shape, verify command, receipt command, and edit boundaries
+
+Next step
+  TypeScript preview advisory: the related test reaches the changed owner only through an exported function of another module that imports and calls it, so that evidence cannot show whether a new assertion is needed; check that path by hand. No repair packet is emitted
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/typescript_exported_class_member_entry/input --diff <cwd>/fixtures/typescript_exported_class_member_entry/diff.patch --mode fast probe:src_parse.ts:typescript_preview:2a7482a0
+  ripr context --root <cwd>/fixtures/typescript_exported_class_member_entry/input --diff <cwd>/fixtures/typescript_exported_class_member_entry/diff.patch --mode fast --at probe:src_parse.ts:typescript_preview:2a7482a0
+
+NOTE src/queue.ts:3
+  id: probe:src_queue.ts:typescript_preview:48dbae9e
+
+Changed
+  after:          throw new TypeError('strict requires a nonzero interval');
+
+Change type
+  error handling changed
+  family: error_path
+  delta:  control (changes which code path runs)
+  owner:  typescript:src/queue.ts::validate
+
+Language
+  language: typescript
+  status: preview
+  owner kind: arrow_function
+
+Preview actionability
+  authority: preview_advisory_only
+  gap state: unknown
+  category: missing_target_shape
+  repair packet ready: false
+  why not actionable: TypeScript preview found related test evidence but cannot name a safe target check or observer shape
+  repair route: add probe-specific discriminator extraction for this expression before repair packet projection
+  missing fields: repair_kind, target_test_shape, verify_command, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs
+  evidence needed: safe probe discriminator, repair kind, target shape, verify command, receipt command, and edit boundaries
+  raw evidence: src/queue.ts:3 (typescript_preview_probe) source=probe:src_queue.ts:typescript_preview:48dbae9e owner=validate
+
+Static exposure
+  static_unknown (note, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (TypeScript); syntax-first, no type or import resolution; whether a test checks this behavior is not established. Preview score, not on the same scale as Rust confidence.
+
+Evidence
+  - reach yes: 1 related test(s) found for owner `validate`
+  - infection unknown: TypeScript preview adapter does not yet model infection
+  - propagation unknown: TypeScript preview adapter does not yet model propagation
+  - observation unknown: Strongest extracted oracle kind: `exact_error_variant` (rank 5)
+  - discriminator unknown: TypeScript preview adapter: the related tests reach the changed owner only through a same-module caller; discriminate unknown (RIPR-SPEC-0027)
+  - local flow reaches error variant: throw new TypeError('strict requires a nonzero interval'); (line 3)
+  - related test tests/queue.test.ts:5 Queue refuses a zero interval in strict mode uses strong exact error variant oracle: expect(...).toThrow('strict requires a non-zero interval')
+
+Weakness
+  - Related tests reach `validate` only through same-module callers (`Queue.constructor`); static evidence cannot confirm whether the changed behavior reaches their assertions, so whether a test checks the changed behavior is not established either way
+
+Stop reasons:
+  - ripr could not tell whether the changed value flows to something a test observes (propagation_evidence_unknown)
+    Next: Assert on the value the change flows into (the return value or an observable field), not only on success.
+
+TypeScript preview card (advisory)
+  card version: typescript_preview_card.v1
+  authority: preview_advisory_only (typescript/preview)
+  owner: validate
+  owner kind: arrow_function
+  changed behavior: error_path changed at src/queue.ts:3: `throw new TypeError('strict requires a nonzero interval');`
+  related test: tests/queue.test.ts:5 Queue refuses a zero interval in strict mode
+  oracle: exact_error_variant (strong)
+  suggested assertion shape: Exact error payload evidence is present; no repair packet is emitted without strict fields.
+  repair packet ready: false
+  why not actionable: TypeScript preview found related test evidence but cannot name a safe target check or observer shape
+  repair route: add probe-specific discriminator extraction for this expression before repair packet projection
+  limits:
+    - Syntax-first TypeScript/JavaScript preview evidence only.
+    - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
+    - This card is advisory and is not a repair packet.
+
+TypeScript repair packet (advisory)
+  status: not actionable
+  limitation: TypeScript preview found related test evidence but cannot name a safe target check or observer shape
+  next capability needed: safe probe discriminator, repair kind, target shape, verify command, receipt command, and edit boundaries
+
+Next step
+  TypeScript preview advisory: the related test reaches the changed owner only through a same-module caller, so that evidence cannot show whether a new assertion is needed; check that path by hand. No repair packet is emitted
+Drill in:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/typescript_exported_class_member_entry/input --diff <cwd>/fixtures/typescript_exported_class_member_entry/diff.patch --mode fast probe:src_queue.ts:typescript_preview:48dbae9e
+  ripr context --root <cwd>/fixtures/typescript_exported_class_member_entry/input --diff <cwd>/fixtures/typescript_exported_class_member_entry/diff.patch --mode fast --at probe:src_queue.ts:typescript_preview:48dbae9e
+
+Note: 2 TypeScript files analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

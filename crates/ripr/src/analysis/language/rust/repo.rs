@@ -11,7 +11,7 @@ use super::super::super::{
 use super::super::LanguageRepoResult;
 use super::{
     GeneratedRustSources, LanguageId, RustAdapter, apply_repo_classified_finding, oracles,
-    positive_limit_from_env, probe_shape, push_retained_finding,
+    positive_limit_from_env, probe_shape,
 };
 use crate::analysis::diagnostic_origin::{
     OriginBuildContext, origin_sources, origins_for_rust_findings,
@@ -77,6 +77,7 @@ impl RustAdapter {
                 &options.root,
                 analyzable_rust_files.iter().map(|path| path.as_path()),
             );
+            context.resolve_manifest_side_modules(&options.root, rust_config);
             context.production_like_targets = options.production_like_targets.clone();
             context.harness_targets = rust_index::validated_file_wide_harness_targets(
                 &options.root,
@@ -138,13 +139,37 @@ impl RustAdapter {
             ),
         );
         let unindexed_manifests = BTreeSet::new();
+        let scip_bindings = match (&options.scip_index_path, &options.scip_manifest_path) {
+            (Some(index_path), Some(manifest_path)) => Some(std::sync::Arc::new(
+                crate::analysis::scip::ScipReferenceBindings::from_admitted_index(
+                    &options.root,
+                    index_path,
+                    manifest_path,
+                    &rust_consumed_sources,
+                    index
+                        .files()
+                        .iter()
+                        .map(|(path, facts)| (path.as_path(), facts.data().source.as_ref())),
+                )
+                .map_err(|error| format!("scip reference bindings: {}", error.reason()))?,
+            )),
+            (None, None) => None,
+            _ => {
+                return Err(
+                    "scip index and manifest must be supplied together for semantic references; pass both paths or neither"
+                        .into(),
+                );
+            }
+        };
         let dependency_edges = classify::DependencyEdgeContext {
             test_host_manifests: Default::default(),
+            functions_by_name: Default::default(),
             adjacency: &dependency_adjacency,
             manifest_dir_prefixes: &manifest_dir_prefixes,
             index: &index,
             unindexed_manifests: &unindexed_manifests,
             root: &options.root,
+            scip_bindings: scip_bindings.as_deref(),
         };
 
         for path in &production_files {
@@ -170,6 +195,9 @@ impl RustAdapter {
                         &transitive_reach,
                         None,
                         Some(&value_origins),
+                        scip_bindings.as_deref(),
+                        &options.root,
+                        None,
                         None,
                     );
                 finding.language = Some(LanguageId::Rust);
@@ -193,10 +221,11 @@ impl RustAdapter {
                     );
                 }
                 dependency_edges.disclose_dependent_test_host(&mut finding, path);
-                push_retained_finding(&mut findings, finding);
+                findings.push(finding);
             }
         }
 
+        crate::analysis::witness::retain_finding_projections(&findings);
         let rust_diagnostic_origins = origins_for_rust_findings(
             &findings,
             &OriginBuildContext {

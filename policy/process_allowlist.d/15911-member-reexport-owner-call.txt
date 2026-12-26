@@ -1,0 +1,1 @@
+crates/ripr/tests/member_reexport_owner_call.rs|Command::new|2|15911-member-reexport-owner-call|Fixture setup runs local git (init/commit) in a temp repository and the built ripr binary (check) against it; no shell or network.

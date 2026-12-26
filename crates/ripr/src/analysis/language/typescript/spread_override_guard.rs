@@ -198,7 +198,7 @@ pub(crate) fn ts_test_local_object(body: &str, name: &str, callees: &[&str]) -> 
 
 /// The text after a `: Type` annotation (up to the top-level `=` that is no
 /// `=>`, `==` or `>=`), or `text` itself when no annotation opens it.
-fn skip_type_annotation(text: &str) -> Option<&str> {
+pub(super) fn skip_type_annotation(text: &str) -> Option<&str> {
     let Some(annotation) = text.strip_prefix(':') else {
         return Some(text);
     };
