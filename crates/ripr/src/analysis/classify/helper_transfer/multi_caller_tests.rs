@@ -76,22 +76,19 @@ fn the_reached_caller_is_chosen_whichever_is_declared_first() -> Result<(), Stri
 }
 
 #[test]
-fn a_test_reaching_a_second_caller_declines_the_chain() -> Result<(), String> {
+fn tests_reaching_two_callers_carry_reach_only() -> Result<(), String> {
     for body in [
         // One test calls both entries.
         "        check(\"215 B\", ByteSize(215), true);\n        render(&ByteSize(1));",
         // The second caller is reached by a test of its own.
         "        check(\"215 B\", ByteSize(215), true);\n    }\n    #[test]\n    fn u() {\n        render(&ByteSize(1));",
     ] {
+        // #21668: the first caller stands for reach, without its arguments.
         let chain = chain_of(&crate_with(OTHER_CALLER, body))?;
-        assert!(chain.hops.is_empty(), "{chain:?}");
-        assert!(
-            chain
-                .stop_above
-                .as_deref()
-                .is_some_and(|edge| edge.contains("more than one of them")),
-            "{chain:?}"
-        );
+        assert_eq!(callers(&chain), vec!["to_string_as", "check"], "{chain:?}");
+        let hop = &chain.hops[0];
+        assert!(hop.reach_only() && hop.arguments.is_empty(), "{chain:?}");
+        assert!(!chain_forwards_owner_result("fmt_size", &chain));
     }
     Ok(())
 }
@@ -127,11 +124,11 @@ fn no_reached_caller_declines_with_the_multi_caller_edge() -> Result<(), String>
 
 #[test]
 fn a_reached_caller_whose_call_does_not_bind_carries_its_own_stop() -> Result<(), String> {
-    // `to_string_as` spells the owner call with a turbofish: no hop shape
-    // splits it, so the reached caller carries its own stop.
+    // `to_string_as` names a block as a type argument: no hop shape splits
+    // it, so the reached caller carries its own stop.
     let source = crate_with(OTHER_CALLER, CALLS).replace(
         "fmt_size(self.0, si_unit)\n",
-        "fmt_size::<>(self.0, si_unit)\n",
+        "fmt_size::<{ 2 }>(self.0, si_unit)\n",
     );
     let chain = chain_of(&source)?;
     assert!(chain.hops.is_empty(), "{chain:?}");
@@ -157,6 +154,29 @@ fn a_reached_caller_with_a_wrapped_call_binds_its_arguments() -> Result<(), Stri
     let hop = chain.hops.first().ok_or_else(|| format!("{chain:?}"))?;
     assert_eq!(hop.caller.name, "to_string_as", "{chain:?}");
     assert_eq!(hop.arguments, ["self.0", "si_unit"], "{chain:?}");
+    Ok(())
+}
+
+#[test]
+fn a_call_that_names_its_types_binds_like_the_plain_call() -> Result<(), String> {
+    for (spelled, bound) in [
+        ("fmt_size::<u8>(self.0, si_unit)", true),
+        ("fmt_size::<Vec<u8>, [u8; 2]>(self.0, si_unit)", true),
+        // A block may hold a `>` of its own.
+        ("fmt_size::<{ 2 > 1 }>(self.0, si_unit)", false),
+        // Another function's name ends like this one.
+        ("my_fmt_size::<u8>(self.0, si_unit)", false),
+    ] {
+        let source = crate_with("", CALLS).replace("fmt_size(self.0, si_unit)", spelled);
+        let chain = chain_of(&source)?;
+        let hop = chain.hops.first();
+        assert_eq!(
+            hop.map(|hop| hop.arguments.join(" ")),
+            bound.then(|| "self.0 si_unit".to_string()),
+            "{spelled}: {chain:?}"
+        );
+        assert!(hop.is_none_or(|hop| !hop.reach_only()), "{chain:?}");
+    }
     Ok(())
 }
 
@@ -217,13 +237,15 @@ fn reach_only_chains_through_several_display_callers_keep_the_first() -> Result<
 }
 
 #[test]
-fn a_binding_chain_among_several_reached_callers_keeps_the_decline() -> Result<(), String> {
-    // `render` calls `fmt_size` directly and binds its arguments, so which
-    // caller a test enters through still decides a value.
-    let chain = chain_of(&crate_with(
-        OTHER_CALLER,
-        "        check(\"215 B\", ByteSize(215), true);\n        render(&ByteSize(1));",
-    ))?;
+fn a_reached_test_helper_among_the_callers_keeps_the_decline() -> Result<(), String> {
+    // A test helper that calls the owner relates its tests directly.
+    let source = crate_with("", CALLS)
+        .replace(
+            "    #[test]\n",
+            "    fn shown(n: u64) -> String {\n        fmt_size(n, true)\n    }\n    #[test]\n",
+        )
+        .replace(CALLS, &format!("{CALLS}\n        let _ = shown(1);"));
+    let chain = chain_of(&source)?;
     assert!(chain.hops.is_empty(), "{chain:?}");
     Ok(())
 }

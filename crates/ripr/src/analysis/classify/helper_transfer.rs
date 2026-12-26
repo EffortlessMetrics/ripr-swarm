@@ -1590,9 +1590,9 @@ const MAX_MULTI_CALLER_BINDINGS: usize = 8;
 /// `to_string_as` neither binds nor blocks.
 ///
 /// Fail closed: the chain declines, with the multi-caller edge named, when
-/// no caller is reached, when two callers are both reached (the tests'
-/// call path to the callee is ambiguous), or when the callee has more than
-/// [`MAX_MULTI_CALLER_BINDINGS`] callers. A reached caller whose hop does
+/// no caller is reached, or when the callee has more than
+/// [`MAX_MULTI_CALLER_BINDINGS`] callers. Two callers that are both reached
+/// carry reach only (#21668): which one a test enters through decides a value. A reached caller whose hop does
 /// not bind carries its own stop edge instead of a chain.
 fn resolve_multi_caller(
     callee_name: &str,
@@ -1688,6 +1688,34 @@ fn resolve_multi_caller(
             if let Some(first) = non_test.first() {
                 return (*first).clone();
             }
+        }
+    }
+    // #21668 (glob-match): tests enter one private function through two public
+    // ones. A test that runs either caller runs the callee, whatever each call
+    // passes, so the first production caller stands with its hop reach only.
+    // Higher up such a hop would unbind the single calls below it (#14918),
+    // and a test that calls the callee itself has a relation of its own.
+    if visited.is_empty()
+        && reached.len() > 1
+        && reached.iter().all(|(chain, is_test)| {
+            let caller = chain.hops.first().map(|hop| &hop.caller.source_role);
+            !is_test && caller == Some(&crate::analysis::facts::FunctionSourceRole::Production)
+        })
+    {
+        let place = |chain: &HelperChain| {
+            let hop = chain.hops.first();
+            hop.map(|hop| (hop.caller.file.clone(), hop.caller.start_line))
+        };
+        let mut chains: Vec<&HelperChain> = reached.iter().map(|(chain, _)| chain).collect();
+        chains.sort_by_key(|chain| place(chain));
+        if let Some(first) = chains.first() {
+            let mut chain = (*first).clone();
+            if let Some(hop) = chain.hops.first_mut() {
+                hop.multi_site = true;
+                hop.arguments = Vec::new();
+                hop.receiver = None;
+            }
+            return chain;
         }
     }
     let mut reached: Vec<HelperChain> = reached.into_iter().map(|(chain, _)| chain).collect();
@@ -1828,6 +1856,8 @@ fn chain_through_caller(
         hops: Vec::new(),
         stop_above: Some(edge),
     };
+    let as_plain_calls = without_turbofish(caller, callee_name);
+    let caller = as_plain_calls.as_ref().unwrap_or(caller);
     // #19010: a callee whose name other types' methods share binds only
     // through a receiver declared as exactly its own type. The free-call,
     // qualified and `self.` routes below read the callee by name alone, so a
@@ -1937,6 +1967,71 @@ fn chain_through_caller(
         diverging_handlers: diverging_handlers(caller, callee_name, index),
     };
     extend_chain(hop, callee_name, index, workspace_complete, visited)
+}
+
+/// `caller` with `callee::<u8>(x)` read as `callee(x)` (#21668), or `None`
+/// where it holds no such call. The types that a call names choose no other
+/// function, so the hop is the one that the plain call makes.
+fn without_turbofish(caller: &FunctionSummary, callee_name: &str) -> Option<FunctionSummary> {
+    let body = plain_calls(&caller.body, callee_name)?;
+    let mut plain = caller.clone();
+    plain.body = crate::analysis::facts::SourceText::owned(body);
+    for call in &mut plain.calls {
+        if call.name == callee_name
+            && let Some(text) = plain_calls(&call.text, callee_name)
+        {
+            call.text = text.as_str().into();
+        }
+    }
+    Some(plain)
+}
+
+/// `text` without the type arguments, on one line, of each call of `name`.
+fn plain_calls(text: &str, name: &str) -> Option<String> {
+    let needle = format!("{name}::<");
+    if !text.contains(&needle) {
+        return None;
+    }
+    let masked = crate::analysis::language::mask_rust_comments_and_strings(text);
+    let is_word = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let mut plain = String::new();
+    let mut kept = 0usize;
+    for (at, _) in masked.match_indices(&needle) {
+        let open = at + needle.len() - 1;
+        if at < kept || masked[..at].chars().next_back().is_some_and(is_word) {
+            continue;
+        }
+        let Some(close) = closing_angle(&masked, open) else {
+            continue;
+        };
+        if !masked[close + 1..].starts_with('(') {
+            continue;
+        }
+        plain.push_str(text.get(kept..at + name.len())?);
+        kept = close + 1;
+    }
+    plain.push_str(text.get(kept..)?);
+    (kept > 0).then_some(plain)
+}
+
+/// Where the `<` at `open` closes, on its own line. A block, which may compare
+/// with `>`, and the arrow of a function type give no answer.
+fn closing_angle(masked: &str, open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for (at, character) in masked.char_indices().skip_while(|(at, _)| *at < open) {
+        match character {
+            '<' => depth += 1,
+            '>' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(at);
+                }
+            }
+            '{' | '-' | '\n' => return None,
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Whether `caller` and the one function named `callee_name` are items of two

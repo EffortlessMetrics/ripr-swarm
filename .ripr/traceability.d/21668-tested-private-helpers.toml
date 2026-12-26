@@ -1,0 +1,10 @@
+# Tests that enter a private function through two callers or a turbofish call (#21668).
+[[extend]]
+id = "RIPR-SPEC-0159"
+tests = [
+  "crates/ripr/src/analysis/classify/helper_transfer/multi_caller_tests.rs::tests_reaching_two_callers_carry_reach_only",
+  "crates/ripr/src/analysis/classify/helper_transfer/multi_caller_tests.rs::a_call_that_names_its_types_binds_like_the_plain_call",
+  "crates/ripr/tests/tested_private_helper_reach_21668.rs::a_test_of_a_second_entry_does_not_take_reach_away",
+  "crates/ripr/tests/tested_private_helper_reach_21668.rs::reach_through_two_entries_binds_no_value",
+  "crates/ripr/tests/tested_private_helper_reach_21668.rs::a_call_that_names_its_types_reaches_like_the_plain_call",
+]
