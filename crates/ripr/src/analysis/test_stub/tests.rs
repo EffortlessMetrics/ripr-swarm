@@ -5300,7 +5300,7 @@ fn boundary_stub_copies_method_inputs_from_an_existing_test() -> Result<(), Stri
         "{owner}use std::fmt::Display;\nimpl Display for Till {{\n    fn fmt(&self, _f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {{\n        Ok(())\n    }}\n}}\n"
     );
     // An attribute macro on the impl may rewrite the owner.
-    let attributed = owner.replace("impl Till {", "#[instrumented]\nimpl Till {");
+    let attributed = owner.replace("impl Till", "#[instrumented]\nimpl Till");
     let cases: Vec<(&str, &str, &str, Option<&str>)> = vec![
         (
             &nested_glob,

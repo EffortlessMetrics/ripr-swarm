@@ -846,9 +846,10 @@ the expected value stays a `todo!()`. The values are copied only when:
   that name nor imports the name, or a glob at any depth of a `use` group,
   from outside `std`/`core`; only a `super::*` or `self::*` glob inside an
   inline module is exempt. A `use std::.. as Name` rename counts as importing
-  `Name`. In a file that itself binds the name `std` or `core` (a module, an
-  import of an item so named, or a `use` or `extern crate` rename) no trait
-  name counts as standard. One case
+  `Name`. In a file that may itself bind the name `std` or `core` (a module, a
+  `use` or `extern crate` rename, or a `use` outside `std`/`core` that names
+  `std` or `core` anywhere in its path, such as `use crate::core::Engine;`)
+  no trait name counts as standard. One case
   stays unverified: a by-value trait method of the same name whose impl sits
   in another file or comes from a macro or derive. It needs a name clash with
   the inherent method, and the stub's own call resolves the same way the
