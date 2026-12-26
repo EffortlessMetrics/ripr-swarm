@@ -630,6 +630,16 @@ fn other_imports_and_unsupported_hook_arguments_keep_the_limit() -> Result<(), S
     );
     for (imports, statement, symbol) in [
         (
+            "import { useRef } from 'react'; import { Box } from './api';",
+            "const open = useRef(new Box<boolean>(true));",
+            "Box",
+        ),
+        (
+            "import { useRef } from 'react'; import { Box as Crate } from './api';",
+            "const open = useRef(new Crate (true));",
+            "Crate",
+        ),
+        (
             "import { useCallback } from 'react'; import { save as write } from './api';",
             "const open = useCallback(() => write(true), []);",
             "write",

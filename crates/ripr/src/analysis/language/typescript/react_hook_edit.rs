@@ -71,6 +71,7 @@ pub(super) fn read(
             bindings: Vec::new(),
             inner: None,
             calls: Vec::new(),
+            constructors: Vec::new(),
         };
         scan.visit_program(&parsed.program);
         for call in &scan.calls {
@@ -168,14 +169,16 @@ fn remaining_import(
     let mut without_wrapper = scan.line.source_text(source).to_owned();
     without_wrapper.replace_range(span.start as usize - start..span.end as usize - start, " ");
     // The usual text scan misses type arguments and whitespace
-    // before the opening parenthesis (e.g. save<T>(value)).
+    // before the opening parenthesis for both calls and constructors.
     imported_symbol_call(&without_wrapper, imports)
         .or_else(|| {
             scan.calls
                 .iter()
                 .filter(|other| other.span != call.span)
-                .find_map(|other| {
-                    let mut callee = other.callee.get_inner_expression();
+                .map(|other| &other.callee)
+                .chain(scan.constructors.iter().copied())
+                .find_map(|expr| {
+                    let mut callee = expr.get_inner_expression();
                     while let Expression::StaticMemberExpression(member) = callee {
                         callee = member.object.get_inner_expression();
                     }
@@ -194,6 +197,7 @@ struct Scan<'a> {
     bindings: Vec<&'a str>,
     inner: Option<Span>,
     calls: Vec<&'a CallExpression<'a>>,
+    constructors: Vec<&'a Expression<'a>>,
 }
 
 impl<'a> Visit<'a> for Scan<'a> {
@@ -202,6 +206,9 @@ impl<'a> Visit<'a> for Scan<'a> {
             AstKind::BindingIdentifier(id) => self.bindings.push(id.name.as_str()),
             AstKind::CallExpression(call) if self.line.contains_inclusive(call.callee.span()) => {
                 self.calls.push(call)
+            }
+            AstKind::NewExpression(new) if self.line.contains_inclusive(new.callee.span()) => {
+                self.constructors.push(&new.callee)
             }
             AstKind::Function(_) | AstKind::ArrowFunctionExpression(_)
                 if node.span().contains_inclusive(self.change) =>
