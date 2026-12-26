@@ -1108,8 +1108,6 @@ fn uncompiled_module_recovery_names_the_edit_not_a_failure() -> Result<(), Strin
     Ok(())
 }
 
-/// Run the ordinary gate → baseline delta → RIPR Zero route against an
-/// empty reviewed baseline and return the Zero report.
 /// One owner whose only test stays far from the changed boundary.
 const WEAK_TEST_SOURCE: &str = r#"pub fn surcharge(amount: u64) -> u64 {
     if amount > 100 { amount + 7 } else { amount }
@@ -1125,11 +1123,12 @@ mod surcharge_tests {
 }
 "#;
 
-/// #21215: with `--gap-ledger` the gate judges the ledger's records, so a
-/// guidance finding the ledger has no record for gets no decision. That used
-/// to read `pass` with no warning. It is now a warning in every mode (the
-/// status is not `pass`) and a block in calibrated-gate. The control proves
-/// the same guidance blocks on its own.
+/// #21215: with `--gap-ledger` the gate takes its candidates from the ledger,
+/// and a guidance finding the ledger has no record for used to get no
+/// decision: `pass`, exit 0, no warning. Such a finding is now judged from
+/// the guidance, so in every mode the run with an empty ledger exits and
+/// decides as the run on the guidance alone does, and it warns. The first
+/// mode is the control: the guidance alone blocks there.
 #[test]
 fn guidance_findings_missing_from_the_gap_ledger_never_read_pass() -> Result<(), String> {
     let fixture = build_repo_from_source(
@@ -1140,10 +1139,6 @@ fn guidance_findings_missing_from_the_gap_ledger_never_read_pass() -> Result<(),
     )?;
     let root = &fixture.0;
     review_comments(root)?;
-    let (control, _) = evaluate_gate(root)?;
-    if control.status.code() != Some(3) {
-        return Err(diagnose("control: guidance alone", &control));
-    }
 
     const LEDGER: &str = "target/ripr/empty-ledger.json";
     std::fs::write(root.join(LEDGER), r#"{"gap_records":[]}"#).map_err(|e| e.to_string())?;
@@ -1153,35 +1148,36 @@ fn guidance_findings_missing_from_the_gap_ledger_never_read_pass() -> Result<(),
         r#"{"schema_version":"0.1","tool":"ripr","kind":"gate_baseline","reviewed":true,"entries":[]}"#,
     )
     .map_err(|e| e.to_string())?;
-    for (mode, exit, status) in [
-        ("acknowledgeable", 0, "advisory"),
-        ("baseline-check", 0, "advisory"),
-        ("calibrated-gate", 3, "blocked"),
-    ] {
-        let output = run_ripr(
-            root,
-            &[
-                "gate",
-                "evaluate",
-                "--root",
-                ".",
-                "--pr-guidance",
-                COMMENTS_JSON,
-                "--gap-ledger",
-                LEDGER,
-                "--baseline",
-                BASELINE,
-                "--mode",
-                mode,
-                "--out",
-                GATE_JSON,
-            ],
-        )?;
-        if output.status.code() != Some(exit) {
-            return Err(diagnose(&format!("{mode} with an empty ledger"), &output));
+    let gate = |mode: &str, ledger: bool| -> Result<(Option<i32>, Value), String> {
+        let mut args = vec![
+            "gate",
+            "evaluate",
+            "--root",
+            ".",
+            "--pr-guidance",
+            COMMENTS_JSON,
+            "--baseline",
+            BASELINE,
+            "--mode",
+            mode,
+            "--out",
+            GATE_JSON,
+        ];
+        if ledger {
+            args.extend(["--gap-ledger", LEDGER]);
         }
-        let gate = read_json(&root.join(GATE_JSON))?;
-        let warned = gate["warnings"].as_array().is_some_and(|warnings| {
+        let output = run_ripr(root, &args)?;
+        let gate = read_json(&root.join(GATE_JSON))
+            .map_err(|error| format!("{error}\n{}", diagnose(mode, &output)))?;
+        Ok((output.status.code(), gate))
+    };
+    for mode in ["acknowledgeable", "baseline-check", "calibrated-gate"] {
+        let (alone_exit, alone) = gate(mode, false)?;
+        if mode == "acknowledgeable" && (alone_exit != Some(3) || alone["status"] != "blocked") {
+            return Err(format!("control: the guidance alone must block: {alone:#}"));
+        }
+        let (exit, with_ledger) = gate(mode, true)?;
+        let warned = with_ledger["warnings"].as_array().is_some_and(|warnings| {
             warnings.iter().any(|warning| {
                 warning.as_str().is_some_and(|text| {
                     text.contains("pr_guidance holds 1 finding(s) (first: src/lib.rs:2)")
@@ -1189,15 +1185,24 @@ fn guidance_findings_missing_from_the_gap_ledger_never_read_pass() -> Result<(),
                 })
             })
         });
-        if gate["status"] != status || !warned {
+        if exit != alone_exit
+            || with_ledger["status"] == "pass"
+            || with_ledger["summary"]["evaluated"] != alone["summary"]["evaluated"]
+            || with_ledger["summary"]["blocking"] != alone["summary"]["blocking"]
+            || with_ledger["new_unsuppressed"]["count"] != alone["new_unsuppressed"]["count"]
+            || !warned
+        {
             return Err(format!(
-                "{mode}: expected status {status} and the unjudged-finding warning: {gate:#}"
+                "{mode}: with an empty ledger the gate must warn and decide as the guidance \
+                 alone does (exit {alone_exit:?}); got exit {exit:?}: {with_ledger:#}\nalone: {alone:#}"
             ));
         }
     }
     Ok(())
 }
 
+/// Run the ordinary gate → baseline delta → RIPR Zero route against an
+/// empty reviewed baseline and return the Zero report.
 fn ripr_zero_after_gate(root: &Path, base: &str, ledger: Option<&str>) -> Result<Value, String> {
     const BASELINE: &str = "target/ripr/zero-fixture/baseline.json";
     const DECISION: &str = "target/ripr/zero-fixture/decision.json";

@@ -196,11 +196,11 @@ A policy-eligible candidate must satisfy all of these conditions:
 1. Current PR guidance or a gap ledger supplies the candidate. Repo exposure
    provides advisory context only. A baseline supplies comparison data.
    When both are supplied, the ledger's records are the candidates and the
-   guidance supplies only its scope disclosures. A guidance comment or
-   summary finding whose seam and gap identity match no ledger record gets
-   no decision; the gate then warns with the count and the first location,
-   so the status is never `pass`, and `calibrated-gate` blocks, as it does
-   for a changed file nothing was judged for (#21215).
+   guidance supplies its scope disclosures. A guidance finding whose seam,
+   canonical gap identity and gap id name no ledger record is not left
+   undecided: it becomes a candidate from the guidance and gets the decision
+   it gets without a ledger, in every mode. The gate then warns with the
+   count and the first location, so the status is never `pass` (#21215).
 2. The candidate is visible under configured severity and suppression policy.
 3. The candidate is tied to a changed seam, changed owner function, or accepted
    PR-guidance changed-line fallback.
