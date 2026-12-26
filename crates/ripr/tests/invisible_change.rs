@@ -484,6 +484,10 @@ fn only_a_call_of_the_owner_that_runs_separates_the_versions() -> Result<(), Str
             "assert_eq!(f(1, 4), 2);\n    assert_eq!(X::f(1, 5), 1);",
             false,
         ),
+        (
+            "assert_eq!(f(1, 4), 2);\n    assert_eq!(other::f(f(1, 5), 1), 2);",
+            false,
+        ),
     ] {
         let lib = "pub fn f(a: i32, n: i32) -> i32 {\n    if a > 0 && n * 2 > 10 {\n        1\n    } else {\n        2\n    }\n}\n";
         let test =

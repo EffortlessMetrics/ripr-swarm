@@ -353,14 +353,25 @@ pub(in crate::analysis) fn call_that_separates_the_edit(
         .iter()
         .filter(|test| !owner_name_rebinds_in_test(test, owner, index))
         .find_map(|test| {
-            owner_calls(test.body.as_str(), &owner.name)?
-                .into_iter()
+            let calls = owner_calls(test.body.as_str(), &owner.name)?;
+            // `other::f(f(1, 50), 1)`: what the test checks is the answer of
+            // another function of the name.
+            let inside_a_namesake = |call: &OwnerCall| {
+                calls.iter().any(|outer| {
+                    outer.start < call.start
+                        && call.start < outer.end
+                        && !names_the_owner(outer, owner, test, index)
+                })
+            };
+            calls
+                .iter()
                 .find(|call| {
                     condition_edit_separates_at(owner, edit, test, &call.arguments, constant)
                         && names_the_owner(call, owner, test, index)
+                        && !inside_a_namesake(call)
                         && runs_in_the_test(test.body.as_str(), call.start) == Some(true)
                 })
-                .map(|call| call.text)
+                .map(|call| call.text.clone())
         })
 }
 
@@ -736,6 +747,8 @@ struct OwnerCall {
     arguments: Vec<String>,
     /// Where the name stands in the body.
     start: usize,
+    /// Where its closing parenthesis stands.
+    end: usize,
     /// The names of the path before it: `["other"]` for `other::f(1)`.
     path: Vec<String>,
     /// Whether it is `x.f(1)`.
@@ -774,6 +787,7 @@ fn owner_calls(body: &str, name: &str) -> Option<Vec<OwnerCall>> {
             text: format!("{name}({})", inside.trim()),
             arguments: split_arguments(read.as_deref().unwrap_or(inside)),
             start,
+            end: end + 1 + length,
             on_a_receiver: path.is_empty() && before.ends_with('.') && !before.ends_with(".."),
             path,
         });
