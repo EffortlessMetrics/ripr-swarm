@@ -175,11 +175,12 @@ fn an_input_that_tells_the_versions_apart_stays_exposed() -> Result<(), String> 
 /// is not compiled, and lose a test that tells the versions apart.
 #[test]
 fn an_owner_the_fold_cannot_run_keeps_its_verdict() -> Result<(), String> {
-    // The argument and the result have two integer types.
+    // The argument and the result have two integer types. Both versions give
+    // 6 at 3.
     const TWO_TYPES: Owner<'static> = Owner {
         before: "pub fn cut(n: u8) -> u32 {\n    if n <= 1 {\n        return 1;\n    }\n",
-        old: "    2 * cut(n - 1)",
-        new: "    3 * cut(n - 1)",
+        old: "    n as u32 * cut(n - 1)",
+        new: "    n as u32 + cut(n - 1)",
         after: "}\n",
     };
     // A compiled-out exit is not an exit.
@@ -198,7 +199,7 @@ fn an_owner_the_fold_cannot_run_keeps_its_verdict() -> Result<(), String> {
     };
     expect_class(
         &[
-            (&TWO_TYPES, "assert_eq!(cut(1), 1);"),
+            (&TWO_TYPES, "assert_eq!(cut(3), 6);"),
             (&GATED_EXIT, "assert_eq!(cut(4), 24);"),
             (&NO_EXIT, "assert_eq!(cut(3), 1);"),
         ],
@@ -207,8 +208,8 @@ fn an_owner_the_fold_cannot_run_keeps_its_verdict() -> Result<(), String> {
 }
 
 /// With another line of the owner changed, the owner with one line put back
-/// is not its old version: here it returns 2 at 1 as the new one does, and
-/// the real old version returns 1, so the assertion tells them apart.
+/// is not its old version: here it returns 4 at 2 as the new one does, and
+/// the real old version returns 2, so the assertion tells them apart.
 #[test]
 fn an_owner_with_two_changed_lines_keeps_its_verdict() -> Result<(), String> {
     let owner = Owner {
@@ -217,7 +218,7 @@ fn an_owner_with_two_changed_lines_keeps_its_verdict() -> Result<(), String> {
         new: "        return 2;\n    }\n    n + cut(n - 1)",
         after: "}\n",
     };
-    expect_class(&[(&owner, "assert_eq!(cut(1), 2);")], "exposed")
+    expect_class(&[(&owner, "assert_eq!(cut(2), 4);")], "exposed")
 }
 
 /// A helper the owner calls may change in the same diff, so an owner that
@@ -230,7 +231,7 @@ fn an_owner_that_also_calls_a_helper_keeps_its_verdict() -> Result<(), String> {
         new: "    n + cut(n - 1)",
         after: "}\n",
     };
-    expect_class(&[(&owner, "assert_eq!(cut(1), 2);")], "exposed")
+    expect_class(&[(&owner, "assert_eq!(cut(2), 4);")], "exposed")
 }
 
 /// Even inputs reach the exit at 0 on both versions, one call per two. The
@@ -261,7 +262,7 @@ fn an_owner_call_past_the_call_limit_keeps_its_verdict() -> Result<(), String> {
 }
 
 /// Each size limit alone: the largest body it lets through is read, and one
-/// step more is not.
+/// step more is not. At 3 the changed line runs and gives 6 on both versions.
 #[test]
 fn each_size_limit_stops_the_reading() -> Result<(), String> {
     let exits = |count: usize| {
@@ -293,7 +294,7 @@ fn each_size_limit_stops_the_reading() -> Result<(), String> {
             new: &format!("    n + {call}"),
             after: "}\n",
         };
-        expect_class(&[(&owner, "assert_eq!(cut(1), 1);")], expected)?;
+        expect_class(&[(&owner, "assert_eq!(cut(3), 6);")], expected)?;
     }
     for (expected, exit) in [("weakly_exposed", "!(n > 1)"), ("exposed", "!!(n <= 1)")] {
         let owner = Owner {
@@ -302,7 +303,7 @@ fn each_size_limit_stops_the_reading() -> Result<(), String> {
             ),
             ..EARLY_RETURN
         };
-        expect_class(&[(&owner, "assert_eq!(cut(1), 1);")], expected)?;
+        expect_class(&[(&owner, "assert_eq!(cut(3), 6);")], expected)?;
     }
     Ok(())
 }
@@ -335,7 +336,8 @@ fn an_associated_function_keeps_its_verdict() -> Result<(), String> {
     expect_class(&[(&owner, "assert_eq!(app::S::cut(3), 300);")], "exposed")
 }
 
-/// Bodies far past the size limits do not exhaust the stack.
+/// Bodies far past the size limits do not exhaust the stack. The tests get
+/// past every exit.
 #[test]
 fn a_large_owner_keeps_its_verdict() -> Result<(), String> {
     let exits: String = (0..80)
@@ -355,7 +357,7 @@ fn a_large_owner_keeps_its_verdict() -> Result<(), String> {
                     new: "    cut(n - 1) + 1",
                     after: "}\n",
                 },
-                "assert_eq!(cut(5), 5);",
+                "assert_eq!(cut(80), 80);",
             ),
             (
                 &Owner {
@@ -364,7 +366,7 @@ fn a_large_owner_keeps_its_verdict() -> Result<(), String> {
                     new: &nested_new,
                     after: "}\n",
                 },
-                "assert_eq!(cut(0), 0);",
+                "assert_eq!(cut(1), 10);",
             ),
         ],
         "exposed",
