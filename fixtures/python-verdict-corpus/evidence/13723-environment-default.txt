@@ -1,0 +1,61 @@
+#13723  |  Python 3.12.14, pytest 9.2.0, Hypothesis 6.170.36, x86_64-linux
+Command: python -B -m pytest -q -p no:cacheprovider
+Each case starts with CACHE_DIR=ambient-value. Its diff replaces /tmp/cache with /var/cache.
+
+python_env_default_supplied (original)
+.                                                                        [100%]
+1 passed in 0.76s
+
+python_env_default_supplied (changed)
+.                                                                        [100%]
+1 passed in 1.63s
+
+python_env_default_absent (original)
+.                                                                        [100%]
+1 passed in 0.85s
+
+python_env_default_absent (changed)
+F                                                                        [100%]
+=================================== FAILURES ===================================
+________________________________ test_cache_dir ________________________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f3cd0faed80>
+
+    def test_cache_dir(monkeypatch):
+        monkeypatch.delenv("CACHE_DIR", raising=False)
+>       assert cache_dir() == "/tmp/cache"
+E       AssertionError: assert '/var/cache' == '/tmp/cache'
+E
+E         - /tmp/cache
+E         + /var/cache
+
+tests/test_env_fallback.py:6: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_env_fallback.py::test_cache_dir - AssertionError: assert '/...
+1 failed in 1.65s
+
+authored-py-pytest-idioms (complete subject, original)
+..........sx.........                                                    [100%]
+19 passed, 1 skipped, 1 xfailed in 5.05s
+
+authored-py-pytest-idioms (complete subject, changed)
+.....F....sx.........                                                    [100%]
+=================================== FAILURES ===================================
+________________________________ test_cache_dir ________________________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f43ca3e8c80>
+
+    def test_cache_dir(monkeypatch):
+        monkeypatch.delenv("CACHE_DIR", raising=False)
+>       assert cache_dir() == "/tmp/cache"
+E       AssertionError: assert '/var/cache' == '/tmp/cache'
+E
+E         - /tmp/cache
+E         + /var/cache
+
+tests/test_env_fallback.py:6: AssertionError
+=========================== short test summary info ============================
+FAILED tests/test_env_fallback.py::test_cache_dir - AssertionError: assert '/...
+1 failed, 18 passed, 1 skipped, 1 xfailed in 0.97s
+
+Static labeling on 69f0e3f106b67db6d29049acaf5e279915179a9b: the complete and hash-verified retained subjects each produced one static_unknown finding at idioms/env_fallback.py:5.
