@@ -137,6 +137,48 @@ fn a_module_table_or_loader_write_withholds_the_relation() -> Result<(), String>
     Ok(())
 }
 
+/// #21706: a table key that cannot name `lib/calc` leaves the real `price`
+/// running.
+#[test]
+fn a_table_write_under_an_unrelated_key_stays_exposed() -> Result<(), String> {
+    let inside = |body: &str| {
+        format!(
+            "{REQUIRE}test('price', () => {{\n  {body}\n  assert.strictEqual(calc.price(2), 6);\n}});\n"
+        )
+    };
+    for body in [
+        "require.cache['unrelated-fake-key'] = { exports: 1 };",
+        "require.cache[\"./calculator.js\"] = { exports: 1 };",
+        "require.cache[`node_modules/other`] = { exports: 1 };",
+        "const fakeName = 'fake-plugin';\n  require.cache[fakeName] = { exports: 1 };\n  assert.ok(fakeName);",
+    ] {
+        let rest = inside(body);
+        assert_eq!(read(&rest)?, exposed(), "{rest}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_table_key_that_may_name_the_owner_module_withholds_the_relation() -> Result<(), String> {
+    for swap in [
+        "require.cache['../lib/calc'] = { exports: {} };\n",
+        "require.cache['lib/Calc.js'] = { exports: {} };\n",
+        "require.cache['/srv/app/index.js'] = { exports: {} };\n",
+        "require.cache[__dirname + '/../lib/calc.js'] = { exports: {} };\n",
+        "require.cache[require('node:path').join(__dirname, '../lib/calc.js')] = { exports: {} };\n",
+        "require.cache[`${__dirname}/../lib/calc.js`] = { exports: {} };\n",
+        "let key = 'fake';\nrequire.cache[key] = { exports: {} };\n",
+        "const key = '../lib/calc';\nrequire.cache[key] = { exports: {} };\n",
+        "const key = 'fake';\nfor (const key of [require.resolve('../lib/calc')]) {\n  require.cache[key] = { exports: {} };\n}\n",
+        "require.cache[process.env.TARGET] = { exports: {} };\n",
+        "const Module = require('node:module');\nModule._resolveFilename = () => 'fake';\nrequire.cache['fake'] = { exports: {} };\n",
+    ] {
+        let rest = format!("{swap}{REQUIRE}{TEST}");
+        assert_eq!(read(&rest)?, withheld(), "{rest}");
+    }
+    Ok(())
+}
+
 #[test]
 fn other_members_targets_and_table_deletes_stay_exposed() -> Result<(), String> {
     // Controls: the real `price` still runs in each of these.

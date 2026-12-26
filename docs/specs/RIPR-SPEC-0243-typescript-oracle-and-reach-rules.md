@@ -2243,11 +2243,23 @@ another member and a replacement on a line that is a comment still relate.
 source that is not an object literal, or that holds a spread or a computed
 key, may write every member of `x`. The target must be rooted at an
 identifier, so `Object.assign({}, defaults, options)` records nothing. A
-write to the CommonJS module table (`require.cache[key] = ...`) or to the
-loader (`Module.prototype.require = ...`) anywhere in the file can hand a
-later `require` a substitute module, so it replaces every member of every
-object; `delete require.cache[key]` only forces a fresh load and still
-relates. Not read: a
+write to the loader (`Module.prototype.require = ...`) anywhere in the file
+can hand a later `require` a substitute module, so it replaces every member
+of every object. A write to the CommonJS module table
+(`require.cache[key] = ...`) does so for an owner whose module `key` may name
+(#21706). The table is keyed by absolute resolved file names, so a key is
+ruled out only when it is read as a relative or bare string whose last
+segment, without its script extension and ignoring case, differs from the
+owner's file stem (and from the directory name for an `index` module). The
+string is read from a plain literal, or from a `const` whose name the file
+binds exactly once, initialised with a literal or a template without
+substitutions. Every other key may name the owner's module: `require.resolve`,
+`__dirname`, `path.join`, an interpolated template, any other expression or
+name, an absolute path (it could name a module that re-exports the owner),
+and any key in a file that mentions `_resolveFilename`, `_findPath` or
+`registerHooks`. The limitation then says that the file writes the module
+cache, not that it replaces the owner. `delete require.cache[key]` only
+forces a fresh load and still relates. Not read: a
 replacement made by a helper in another file, and a restore before a sibling
 test's call (that sibling loses its relation). The fact is text-level and can
 only withhold.

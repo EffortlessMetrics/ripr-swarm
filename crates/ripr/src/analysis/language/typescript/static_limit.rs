@@ -818,27 +818,49 @@ pub(crate) fn named_limitations_for_spy_fabrication_from_candidates(
         // #15939: the same limitation for a replacement the
         // spy guard does not read (a stub, a member assignment, a spy
         // fabricated in a hook).
-        if !matches!(
+        if matches!(
             owner.owner_kind,
             OwnerKind::Method | OwnerKind::ClassMethod | OwnerKind::ModuleFunction
-        ) && super::function_replacement::owner_function_replaced_in_file(
-            test,
-            owner,
-            reexport_index,
         ) {
+            continue;
+        }
+        if let Some(replacement) =
+            super::function_replacement::owner_replacement_in_file(test, owner, reexport_index)
+        {
             limitations.push(TypeScriptNamedLimitation {
                 name: "typescript_spy_fabricated_observer",
                 sample_source: format!("{}:{}", normalized_path(&test.file), test.line),
-                why_not_actionable: format!(
-                    "the file of test `{}` replaces `{}` on its module object (a stub, a member assignment or a spy fabricated outside the test body); the observed value does not flow from the changed sink",
-                    test.name, owner.name
-                ),
+                why_not_actionable: replaced_owner_reason(replacement, &test.name, &owner.name),
                 repair_route: "analysis/typescript-spy-oracle-resolution",
             });
             break;
         }
     }
     limitations
+}
+
+/// Why a file-level replacement withholds the owner. Only a replacement
+/// that names the owner says the owner is replaced (#21706).
+fn replaced_owner_reason(
+    replacement: super::function_replacement::OwnerReplacement,
+    test: &str,
+    owner: &str,
+) -> String {
+    use super::function_replacement::OwnerReplacement;
+    let what = match replacement {
+        OwnerReplacement::Named => format!(
+            "replaces `{owner}` on its module object (a stub, a member assignment or a spy fabricated outside the test body)"
+        ),
+        OwnerReplacement::Unnamed => format!(
+            "replaces the module loader or stubs an object that cannot be identified, which may replace `{owner}`"
+        ),
+        OwnerReplacement::ModuleTable => {
+            format!("writes the module cache with a key that may name the module of `{owner}`")
+        }
+    };
+    format!(
+        "the file of test `{test}` {what}; the observed value does not flow from the changed sink"
+    )
 }
 
 /// Test-only convenience: enumerate the relation-index candidates itself.
