@@ -1,0 +1,13 @@
+[[extend]]
+id = "RIPR-SPEC-0238"
+fixtures = [
+  "fixtures/python_local_test_decorator_stub",
+  "fixtures/python_local_test_decorator_forward",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_local_test_decorator_stub",
+  "fixtures/python_local_test_decorator_forward",
+]

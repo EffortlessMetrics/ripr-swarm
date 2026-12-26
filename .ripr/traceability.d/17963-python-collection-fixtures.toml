@@ -1,0 +1,10 @@
+[[extend]]
+id = "RIPR-SPEC-0238"
+fixtures = [
+  "fixtures/python_param_named_skip",
+  "fixtures/python_param_named_skip_control",
+  "fixtures/python_imported_skip_mark",
+  "fixtures/python_imported_skip_mark_control",
+  "fixtures/python_optional_import_skip",
+  "fixtures/python_optional_import_skip_control",
+]
