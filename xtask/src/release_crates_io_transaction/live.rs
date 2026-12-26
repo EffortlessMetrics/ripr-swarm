@@ -4,9 +4,10 @@
 //! read. The transport keeps a durable per-package attempt record keyed by
 //! authorization and transaction request, records each attempt before its
 //! upload starts, and uploads only the exact captured payload. A failed
-//! upload ends the run and is never retried. The only entry takes the
-//! release authority's started-execution capability; a deserialized
-//! authorization cannot reach an upload.
+//! upload ends the run and is never retried. A rerun whose runner no longer
+//! holds the attempt record can only verify a finished set, never upload. The
+//! only entry takes the release authority's started-execution capability; a
+//! deserialized authorization cannot reach an upload.
 
 mod journal;
 mod upload;
@@ -51,7 +52,9 @@ struct UploadRecord {
 struct LiveTransport<'a> {
     reader: &'a mut dyn RegistryRead,
     uploader: &'a mut dyn Upload,
-    journal: AttemptJournal,
+    /// `None` on a rerun without its attempt record: every package then counts
+    /// as attempted, so the decision core can verify but never propose one.
+    journal: Option<AttemptJournal>,
     captured: &'a CapturedPackages,
     settle: Settle,
     uploads: Vec<UploadRecord>,
@@ -60,7 +63,14 @@ struct LiveTransport<'a> {
 impl Transport for LiveTransport<'_> {
     fn observe(&mut self, request: &CratesIoTransactionRequest) -> RegistryInventory {
         let mut inventory = observe::observe(self.reader, request);
-        inventory.attempted = self.journal.attempted().clone();
+        inventory.attempted = match &self.journal {
+            Some(journal) => journal.attempted().clone(),
+            None => request
+                .packages
+                .iter()
+                .map(|package| package.name.clone())
+                .collect(),
+        };
         inventory
     }
 
@@ -73,11 +83,15 @@ impl Transport for LiveTransport<'_> {
             .ok_or("the package is outside the request")?;
         let payload_sha256 = package.custody.payload_sha256.clone();
         // Nothing is sent unless the attempt is durably recorded first.
-        self.journal
+        let journal = self
+            .journal
+            .as_mut()
+            .ok_or("this run holds no attempt record; nothing was uploaded")?;
+        journal
             .record_intent(name, &payload_sha256)
             .map_err(|error| format!("{error}; nothing was uploaded"))?;
         let reported = self.uploader.put(package.payload());
-        let retained = self.journal.record_report(name, reported.is_ok());
+        let retained = journal.record_report(name, reported.is_ok());
         self.uploads.push(UploadRecord {
             package: name.to_string(),
             payload_sha256,
@@ -130,7 +144,10 @@ pub(crate) fn execute(
         &request_id,
         execution.run_attempt() == 1,
     )?;
-    let journal_path = journal.path().display().to_string();
+    let verify_only = journal.is_none();
+    let journal_path = journal
+        .as_ref()
+        .map(|journal| journal.path().display().to_string());
     let mut transport = LiveTransport {
         reader,
         uploader,
@@ -141,6 +158,12 @@ pub(crate) fn execute(
     };
     let receipt = driver::run(request, authorization, &mut transport);
     let outcome = receipt.outcome;
+    if verify_only && outcome != Outcome::Complete {
+        return Err(format!(
+            "a rerun has no attempt record for this authorization, so earlier uploads cannot be established and none may start; the registry does not show the complete exact package set: {}",
+            receipt.detail
+        ));
+    }
     let value = serde_json::json!({
         "schema": LIVE_RECEIPT_SCHEMA,
         "authorization_id": authorization.authorization_id,

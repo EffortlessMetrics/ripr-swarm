@@ -818,6 +818,10 @@ pub(super) struct PythonTestRebinding {
     /// test may assert on a stand-in rather than the changed code. Filled by
     /// the workspace pass.
     pub(super) fixture_substitution: bool,
+    /// The test requests monkeypatch and its inspected fixture scope leaves the builtin in place.
+    // Always recomputed from the workspace after loading per-file facts.
+    #[serde(skip)]
+    pub(super) builtin_monkeypatch: bool,
     /// The test module's own scalar-literal constants: bound once at module
     /// scope, never `global`-rebound or attribute-assigned (#10707). Shared by
     /// every test of the module.
@@ -959,6 +963,7 @@ pub(super) fn python_test_rebinding(
         header_reach: false,
         plain_test_module: false,
         fixture_substitution: false,
+        builtin_monkeypatch: false,
         module_constants: Arc::default(),
         module_approx_bands: Arc::default(),
         foreign_attributes: Arc::default(),
@@ -1391,7 +1396,13 @@ fn imported_module_path(import: &PythonImport) -> String {
 }
 
 pub(super) fn visit_exprs_in_statements(statements: &[Stmt], visit: &mut impl FnMut(&Expr)) {
-    visit_statements(statements, &mut |stmt| match stmt {
+    visit_statements(statements, &mut |stmt| visit_statement_exprs(stmt, visit));
+}
+
+/// Visit the expressions `stmt` itself holds: a compound statement's header,
+/// not the statements of its nested blocks.
+pub(super) fn visit_statement_exprs(stmt: &Stmt, visit: &mut impl FnMut(&Expr)) {
+    match stmt {
         Stmt::FunctionDef(function) => {
             for decorator in &function.decorator_list {
                 walk_expr(decorator, visit);
@@ -1491,7 +1502,7 @@ pub(super) fn visit_exprs_in_statements(statements: &[Stmt], visit: &mut impl Fn
         }
         Stmt::Match(stmt) => walk_expr(&stmt.subject, visit),
         _ => {}
-    });
+    }
 }
 
 pub(super) fn walk_arguments(args: &ast::Arguments, visit: &mut impl FnMut(&Expr)) {
@@ -2517,7 +2528,7 @@ fn collect_target_names(target: &Expr, out: &mut ScopeBindings) {
 }
 
 /// Every name any function or class body in the module declares global.
-fn collect_global_declarations(statements: &[Stmt], out: &mut Vec<String>) {
+pub(super) fn collect_global_declarations(statements: &[Stmt], out: &mut Vec<String>) {
     visit_statements(statements, &mut |stmt| {
         if let Stmt::Global(global) = stmt {
             out.extend(global.names.iter().map(ToString::to_string));
