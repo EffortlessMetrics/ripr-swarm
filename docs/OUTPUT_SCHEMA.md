@@ -13303,7 +13303,14 @@ Field contract:
   that affected the candidate.
 - `decisions[].policy.baseline_identity` - identity used for baseline
   comparison. Matching prefers `canonical_gap_id` before legacy seam, source,
-  ID, dedupe-key, and path/line/static-class fallback identities.
+  ID, dedupe-key, and path/line/static-class fallback identities. Two different
+  canonical gap ids never join through a later identity, and one baseline entry
+  covers one gap (RIPR-SPEC-0014 § Baseline Comparison).
+- `decisions[].check_gap_id` - optional and additive. The readable
+  `gap:rust:...` id that `ripr check` prints for the same Rust gap, derived from
+  the guidance card's seam. It joins a baseline written by
+  `ripr baseline create --from-check`. Omitted when the source card does not
+  carry the seam's file, owner, kind and expression, and for other languages.
 - `decisions[].baseline_match_kind` - optional disclosure recorded when the
   baseline match happened only through the legacy path/line/static-class
   fallback identity. The sole allowed value is `"legacy_path_line_class"`.
@@ -20537,7 +20544,8 @@ Field contract:
 - `actionable_seams_total_is_lower_bound` — complete summaries only. `true`
   when a seam limit cut the classified seams before ranking, so
   `actionable_seams_total` counts only the kept seams and seams past the cut
-  may hold more, when `declined_rust_files` is present (#9308), or when
+  may hold more, when `declined_rust_files` (#9308) or `unparsed_rust_files`
+  (#20773) is present, or when
   `analysis_status` is `incomplete` because package attribution is limited
   (#16556); `false` when no such limitation applies and the total is exact.
   Markdown and nonzero terminal totals say "at least N" in the same cases.
@@ -20684,6 +20692,9 @@ Field contract:
   carries `{file_count, files[] of {path, reason}, files_omitted, guidance}`.
   `status` stays `"complete"` (the run finished and ranked); the matching
   `repo-exposure.json` reports `run_status: "limited_declined_files"`.
+  `unparsed_rust_files` sits beside it, additive and present only when
+  production Rust files do not parse (#20773): `{file_count, files[],
+  files_omitted, guidance}`, where `files[]` holds paths.
 - `next` — advisory follow-up commands. Complete summaries include the public
   `ripr outcome` before/after receipt command, and `repair_command`: the
   `ripr agent repair --seam-id <id> --phase before` command for the top seam

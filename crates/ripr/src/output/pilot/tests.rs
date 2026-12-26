@@ -7467,6 +7467,7 @@ fn pilot_route_needs_names_only_plain_evidence() {
     assert_eq!(
         needs(&[
             "incomplete evidence stage: opaque",
+            "unconfirmed evidence stage: activation",
             "producer-owned missing discriminator fact: return_value",
         ])
         .as_deref(),

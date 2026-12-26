@@ -312,7 +312,11 @@ Test discovery:
   `ripr doctor` checks PATH `python -m pytest` instead when there is no
   project venv; with a venv, doctor reads the same static venv facts
   (RIPR-SPEC-0007). The
-  unittest route keeps PATH `python`. JSON (`evidence`, `repair_placement`,
+  unittest route names the same venv interpreter (#20823): the test imports
+  the project's dependencies there, and in a uv workspace PATH `python` has
+  none of them. `unittest` ships with every interpreter, so this changes no
+  confidence and adds no fact. `python manage.py test` keeps PATH `python`.
+  JSON (`evidence`, `repair_placement`,
   `python_repair_card`), SARIF, GitHub, human, pilot and MCP gap evidence all
   carry this one decision; renderers never read the filesystem, and the
   native pytest route accepts only `python`, `.venv/bin/python` or
@@ -1402,7 +1406,8 @@ builds the class from literals, leaves the field unset and reads it through an
 undecorated one-`return` method or an attribute is the oracle when it holds with
 the old default and fails with the new one. For this read the evaluator adds floats
 (`+`, `-`, `*`, `/`, comparisons and unary signs, declining integers beyond 2^53)
-and the unshadowed one-argument builtin `round`.
+and the unshadowed builtin `round` in its one-argument form or with a
+non-negative integer digit count of at most 20.
 An explicit value for the field, a field default that is `field(...)` or
 computed, a method outside the evaluator, a rebound class or field, or a test
 that shadows, writes or may skip the construction keeps `decorator_indirection`.
@@ -3104,6 +3109,18 @@ Tests: `default_equal_keyword_tests.rs::a_restated_default_reads_weakly_exposed`
 `default_equal_keyword_tests.rs::a_different_value_keeps_its_reading`,
 `default_equal_keyword_tests.rs::only_a_restated_default_of_every_definition_matches`,
 `default_equal_keyword_tests.rs::review_controls_keep_their_reading`.
+
+An edit of `x[0]` to `x[-1]`, or the reverse, reads the same element when `x`
+is a list of length one (#20916). A strong assertion that would credit it reads
+`weakly_exposed`, and the finding asks for no input. The edit must be the only
+change of the line. Its statement is the first one under an `if` whose
+condition is `len(x) == 1`, alone or joined to others by `and`, and spells `x`
+once. A condition after the length test only reads names and constants, and the
+statement holds no call beside the read, since either could change the list
+under another name. The file mentions `len` only to call it. The function binds `x` once, to a list display or a list comprehension,
+is not given it as a parameter, and holds no inner function, class or lambda
+that spells it. Any other length, guard or container keeps its verdict: a
+one-entry dict has no key `-1`.
 
 A one-line `def` header edit whose only runtime difference is the position of
 the positional-only `/` marker (#16011) changes behavior only for a call that

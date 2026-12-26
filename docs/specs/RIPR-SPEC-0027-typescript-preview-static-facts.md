@@ -539,7 +539,10 @@ assertion's observed expression (`expect(<expr>)`) calls the owner at the
 changed boundary: an argument carries the literal operand (`total >= 50` needs
 a call such as `shippingFee(50)`), or, when neither operand is a literal, the
 call passes two identical arguments or an object-literal argument binds both
-operands to the same value. Predicates without a comparable boundary (such as
+operands to the same value. An object field counts only when its member is the
+last one that can set it: a later spread, computed key, accessor, shorthand or
+duplicate replaces the value the function receives (#20808).
+Predicates without a comparable boundary (such as
 `Number.isNaN(n)`) and boundaries reached only through locals or computed
 values stay `weakly_exposed`; the literal or operand-pair boundary becomes the
 missing discriminator when one is known.
@@ -700,6 +703,34 @@ boundary without changing the guards (#4104 E):
   result. A write to a different object's same-named property leaves
   the binding intact. Comments inside a call do not change the input
   that the assertion observes (#19354).
+- **Grouped local calls** (#19354). Parentheses can enclose an entire
+  direct call or the bare name being called, as in `const r = (pick(2))`
+  or `const r = (pick)(2)`. The parser must identify the same bare
+  callee and the entire argument list. A comma expression, optional
+  call or expression that transforms the result gets no credit from
+  this rule. The same scope, write and input checks apply.
+- **Wrapped generic calls in local initializers** (#19354). An assertion
+  on a single, unchanged local may establish a direct TypeScript call
+  relation when the first input resolves to an integer. In
+  `const r = pick<number>(2)`, the value arguments may wrap across lines.
+  The name, type arguments and opening parenthesis normally share a
+  line. One observed local may use an LF or CRLF break among these
+  tokens when the type argument is exactly `number`. The text between
+  the bare name and `(` must fit in 512 bytes and contain only
+  `<number>` and ordinary whitespace. The call must have one safe
+  decimal integer literal, optionally asserted as `number` below.
+  The general generic call scan retains its single-line restriction.
+  Parentheses may group the whole generic call, as in
+  `const r = (pick<number>(2))`. The bounded scan and the parser must
+  agree on where the value arguments start. The parser must confirm
+  that the whole initializer calls the owner. Existing import, shadow
+  and boundary checks still apply.
+- **Numeric input to an observed local call** (#19354). Both `pick(2 as
+  number)` and `pick<number>(2 as number)` supply the same boundary
+  input as `pick(2)`. The parser must confirm the whole initializer is a
+  direct call with one argument. The assertion must wrap a decimal
+  integer within JavaScript's safe range.
+  This rule does not evaluate expressions or convert strings to numbers.
 - **Operand shapes the comparison parser previously rejected**: `?.`
   normalizes to member access and `??` reads as the nullish boundary
   comparison (quote-aware, so literal contents never normalize â€” and a
@@ -769,9 +800,13 @@ boundary without changing the guards (#4104 E):
   equal arguments at those two positions witness the equality boundary. An
   empty array passed to the receiver parameter witnesses a length of zero.
   For a stable receiver, a plain quoted string in that position witnesses
-  its length in UTF-16 code units (#11137). Escapes, interpolation, and
-  computed strings leave the boundary unconfirmed. The string rule also
-  abstains on parameter defaults or Unicode escapes in the owner.
+  its length in UTF-16 code units (#11137). So does a string built only from
+  literals: `'1'.repeat(100)` with a plain integer count, a template whose
+  interpolations are such strings, a `+` of them, or a name the test's own
+  callback binds once with `const` to one (#20342). A name read any other
+  way, another method and a tagged template leave the boundary unconfirmed.
+  The string rule also abstains on parameter defaults or Unicode escapes in
+  the owner.
 - **Boundary parameters evidence** (#4759): when both sides of that
   discriminator are distinct plain positional parameters of the owner
   (`amount == threshold`), the adapter instead emits

@@ -192,3 +192,88 @@ pub(super) fn without_redundant_parentheses(argument: String) -> String {
         .get(span.start as usize..span.end as usize)
         .map_or(argument.clone(), |text| text.trim().to_string())
 }
+
+/// A TypeScript assertion erases at runtime. Only the literal supplies
+/// the value. A type assertion cannot turn a string or a call into a number.
+fn asserted_integer(argument: &Argument<'_>, source: &str) -> Option<i64> {
+    let Expression::TSAsExpression(assertion) = argument.as_expression()?.without_parentheses()
+    else {
+        return None;
+    };
+    if !matches!(
+        assertion.type_annotation,
+        oxc_ast::ast::TSType::TSNumberKeyword(_)
+    ) {
+        return None;
+    }
+    decimal_integer(&assertion.expression, source)
+}
+
+fn decimal_integer(expression: &Expression<'_>, source: &str) -> Option<i64> {
+    let Expression::NumericLiteral(number) = expression.without_parentheses() else {
+        return None;
+    };
+    super::boundary_input::integer_literal(number.span.source_text(source))
+        .filter(|value| super::boundary_input::is_safe_number_integer(*value))
+}
+
+/// Read through grouping or a call's single numeric input.
+/// A comma expression can run the owner and return a different value.
+/// A continuation can transform it. Parse the entire initializer first.
+pub(super) fn normalized_call(test: &TypeScriptTest, value: &str) -> Option<String> {
+    let value = value.trim();
+    let grouped = value.starts_with('(');
+    let numeric_input = value.contains("number")
+        && (value.contains("as") || (value.contains('<') && value.contains('\n')));
+    if !value.ends_with(')') || !(grouped || numeric_input) {
+        return None;
+    }
+    parse_on_worker(&test.file, value, move |file, source, allocator| {
+        let expression = Parser::new(allocator, source, source_type_for(file))
+            .parse_expression()
+            .ok()?;
+        if expression.span().end as usize != source.len() {
+            return None;
+        }
+        let Expression::CallExpression(call) = expression.without_parentheses() else {
+            return None;
+        };
+        if call.optional {
+            return None;
+        }
+        let Expression::Identifier(name) = call.callee.without_parentheses() else {
+            return None;
+        };
+        let name = name.span.source_text(source);
+        let suffix = if let Some(types) = &call.type_arguments {
+            // Erase only the types of a direct call. The bounded scan and
+            // the parser must agree on where its value arguments start.
+            let text = call.span.source_text(source);
+            let args = source
+                .get(types.span.end as usize..call.span.end as usize)?
+                .trim_start();
+            if super::related_tests::split_number_prefix(text, name, args) {
+                let [argument] = call.arguments.as_slice() else {
+                    return None;
+                };
+                let value = decimal_integer(argument.as_expression()?, source)
+                    .or_else(|| asserted_integer(argument, source))?;
+                return Some(format!("{name}({value})"));
+            }
+            let list = super::related_tests::same_line_generic_arguments(text, name)?;
+            if list.len() != args.len() {
+                return None;
+            }
+            args
+        } else {
+            source.get(call.callee.span().end as usize..call.span.end as usize)?
+        };
+        if let [argument] = call.arguments.as_slice()
+            && let Some(value) = asserted_integer(argument, source)
+        {
+            return Some(format!("{name}({value})"));
+        }
+        grouped.then(|| format!("{name}{suffix}"))
+    })
+    .ok()?
+}

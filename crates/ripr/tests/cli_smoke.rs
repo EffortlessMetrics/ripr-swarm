@@ -64,6 +64,9 @@ mod check_work_budget;
 mod cli_value_contracts;
 #[path = "cli_smoke/closed_stderr.rs"]
 mod closed_stderr;
+#[cfg(feature = "lang-typescript")]
+#[path = "cli_smoke/committed_head_listing_budget.rs"]
+mod committed_head_listing_budget;
 #[path = "common/mod.rs"]
 mod common;
 #[cfg(all(target_os = "linux", feature = "lang-python", feature = "lang-rust"))]
@@ -2014,8 +2017,85 @@ fn expected_version_line() -> String {
     let Some(status) = git_stdout(&inputs) else {
         return format!("ripr {version}\n");
     };
-    let suffix = if status.is_empty() { "" } else { "-dirty" };
-    format!("ripr {version} ({head}{suffix})\n")
+    // Whether the working tree's inputs, and the toolchain pin, equal those
+    // of `built`. With `to`, compares two commits instead.
+    let same_inputs = |built: &str, to: Option<&str>| {
+        let mut diff = vec!["diff", "--quiet", built];
+        diff.extend(to);
+        diff.extend(&inputs[4..]);
+        diff.push(":(top)rust-toolchain.toml");
+        run_command("git", Some(crate_dir), &diff).is_ok_and(|output| output.status.success())
+    };
+    let stamped = String::from_utf8_lossy(&run_ripr(&["--version"]).stdout).to_string();
+    if !status.is_empty() {
+        // A ref moved without touching the files (`git reset --soft`, an
+        // amend) leaves a clean build of an earlier commit in a tree Git now
+        // calls modified. The binary is right to keep naming that commit when
+        // the tracked inputs on disk still equal it and nothing is untracked.
+        let untracked = status.lines().any(|line| line.starts_with("??"));
+        let commit = built_at_commit(&stamped, &head, cfg!(debug_assertions), |built| {
+            !untracked && same_inputs(built, None)
+        });
+        return if commit == head {
+            format!("ripr {version} ({head}-dirty)\n")
+        } else {
+            format!("ripr {version} ({commit})\n")
+        };
+    }
+    // A clean dev or test build keeps the commit it was built at until an
+    // input changes (#19433), so an earlier commit is right exactly when Git
+    // itself says the inputs there and at HEAD are the same. A release build
+    // follows HEAD and must name it.
+    let commit = built_at_commit(&stamped, &head, cfg!(debug_assertions), |built| {
+        same_inputs(built, Some(head.as_str()))
+    });
+    format!("ripr {version} ({commit})\n")
+}
+
+/// The commit a clean build may name: `head`, or, for a build that does not
+/// follow HEAD, the commit in `stamped` when it is a full commit id and
+/// `same_inputs` confirms its inputs equal HEAD's.
+fn built_at_commit(
+    stamped: &str,
+    head: &str,
+    keeps_build_commit: bool,
+    same_inputs: impl Fn(&str) -> bool,
+) -> String {
+    let built = stamped
+        .trim_end()
+        .rsplit_once(" (")
+        .and_then(|(_, rest)| rest.strip_suffix(')'));
+    match built {
+        Some(built)
+            if keeps_build_commit
+                && built != head
+                && built.len() == head.len()
+                && built.bytes().all(|byte| byte.is_ascii_hexdigit())
+                && same_inputs(built) =>
+        {
+            built.to_string()
+        }
+        _ => head.to_string(),
+    }
+}
+
+#[test]
+fn a_clean_build_may_name_an_earlier_commit_only_with_identical_inputs() {
+    let head = "b".repeat(40);
+    let earlier = "a".repeat(40);
+    let line = format!("ripr 0.0.0 ({earlier})\n");
+    // Same inputs: the earlier commit is the truthful origin of the bytes.
+    assert_eq!(built_at_commit(&line, &head, true, |_| true), earlier);
+    // Inputs differ, a release build, a dirty or malformed stamp: HEAD only.
+    assert_eq!(built_at_commit(&line, &head, true, |_| false), head);
+    assert_eq!(built_at_commit(&line, &head, false, |_| true), head);
+    let dirty = format!("ripr 0.0.0 ({earlier}-dirty)\n");
+    assert_eq!(built_at_commit(&dirty, &head, true, |_| true), head);
+    assert_eq!(built_at_commit("ripr 0.0.0\n", &head, true, |_| true), head);
+    assert_eq!(
+        built_at_commit("ripr 0.0.0 (HEAD)\n", &head, true, |_| true),
+        head
+    );
 }
 
 #[test]
@@ -40378,8 +40458,8 @@ fn init_warns_when_the_root_has_no_source_ripr_reads() -> Result<(), String> {
 /// #15195: in a monorepo whose Rust and TypeScript projects sit below the
 /// root, the shallow doctor marker scan finds nothing at the root. With the
 /// `ripr.toml` that `init` writes there, doctor names the languages the config
-/// enables instead of "none detected"; without a config the ordinary line
-/// stays. `init` only enables TypeScript when its adapter is compiled in.
+/// enables instead of "none detected". Without a config it lists the Rust it
+/// credits on the same screen (#21034). `init` only enables TypeScript when its adapter is compiled in.
 #[cfg(feature = "lang-typescript")]
 #[test]
 fn doctor_names_config_enabled_languages_when_the_root_scan_finds_none() -> Result<(), String> {
@@ -40410,10 +40490,30 @@ fn doctor_names_config_enabled_languages_when_the_root_scan_finds_none() -> Resu
             .ok_or_else(|| format!("doctor must print a detected-languages line: {stdout}"))
     };
 
-    // Fixture check: without a config the shallow scan finds no marker.
+    // Without a config: the crate below the root is credited, so the line and
+    // the JSON name Rust. TypeScript needs the config `init` writes.
     let bare = run_ripr(&["doctor", "--root", &repo_arg]);
     let bare_line = detected_line(&bare)?;
-    assert_eq!(bare_line, "- Detected languages: none detected", "{bare:?}");
+    assert_eq!(bare_line, "- Detected languages: rust (stable)", "{bare:?}");
+    let json = run_ripr(&["doctor", "--json", "--root", &repo_arg]);
+    let report: serde_json::Value =
+        serde_json::from_slice(&json.stdout).map_err(|e| format!("doctor JSON: {e}"))?;
+    assert_eq!(
+        report["detected_languages"][0]["language"], "rust",
+        "{report}"
+    );
+    // Control: with no crate to credit, nothing is detected.
+    let empty = unique_temp_workspace("doctor-no-languages");
+    std::fs::create_dir_all(&empty).map_err(|e| e.to_string())?;
+    // Its own Git root, so the enclosing checkout's config is not read.
+    init_git_fixture_repo(&empty).map_err(|e| e.to_string())?;
+    let none = run_ripr(&["doctor", "--root", &empty.display().to_string()]);
+    let _ = std::fs::remove_dir_all(&empty);
+    assert_eq!(
+        detected_line(&none)?,
+        "- Detected languages: none detected",
+        "{none:?}"
+    );
 
     let init = run_ripr(&["init", "--root", &repo_arg]);
     assert_success(&init);
@@ -41146,6 +41246,79 @@ fn declined_rust_file_is_a_limitation_in_check_and_pilot_json() -> Result<(), St
         assert_eq!(packets["limitations"][0]["category"], "rust_files_declined");
     }
     ignore_remove_dir_all(&root);
+    Ok(())
+}
+
+/// #20773: production source that does not parse, or was skipped only for its
+/// file name, was never checked, so pilot names it instead of closing with the
+/// all-clear, on a cold and a warm run. A file that parses keeps the all-clear.
+#[test]
+fn pilot_names_rust_source_it_did_not_check() -> Result<(), String> {
+    const ALL_CLEAR: &str = "No gap was found, so there is no test to add";
+    const HAND_WRITTEN: &str = "pub fn over(x: u32) -> bool { x > 3 }\n";
+    let cases: [(&str, &str, Option<&str>, Option<&str>); 3] = [
+        ("clean", "pub mod empty;\n", None, None),
+        ("unparsed", "pub fn a( {{{\n", None, Some("src/lib.rs")),
+        (
+            "skipped",
+            "pub mod generated;\n",
+            Some(HAND_WRITTEN),
+            Some("src/generated/mod.rs"),
+        ),
+    ];
+    for (name, lib, generated, named) in cases {
+        let root = unique_temp_workspace(&format!("pilot-unchecked-{name}"));
+        std::fs::create_dir_all(root.join("src/generated"))
+            .map_err(|err| format!("create src: {err}"))?;
+        for (path, contents) in [
+            (
+                "Cargo.toml",
+                "[package]\nname = \"unchecked\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+            ),
+            ("src/lib.rs", lib),
+            ("src/empty.rs", ""),
+        ]
+        .into_iter()
+        .chain(generated.map(|source| ("src/generated/mod.rs", source)))
+        {
+            std::fs::write(root.join(path), contents)
+                .map_err(|err| format!("write {path}: {err}"))?;
+        }
+        let root_str = root.to_string_lossy().into_owned();
+        for run in ["cold", "warm"] {
+            let output = run_ripr(&["pilot", "--root", &root_str]);
+            let screen = String::from_utf8_lossy(&output.stdout).into_owned();
+            let markdown = std::fs::read_to_string(root.join("target/ripr/pilot/pilot-summary.md"))
+                .map_err(|err| format!("{name} {run}: read summary: {err}"))?;
+            for text in [&screen, &markdown] {
+                assert_eq!(
+                    text.contains(ALL_CLEAR),
+                    named.is_none(),
+                    "{name} {run}: {text}"
+                );
+                if let Some(path) = named {
+                    assert!(text.contains(path), "{name} {run}: {text}");
+                    assert!(text.contains("rerun `ripr pilot`"), "{name} {run}: {text}");
+                }
+            }
+            let summary: serde_json::Value = serde_json::from_str(
+                &std::fs::read_to_string(root.join("target/ripr/pilot/pilot-summary.json"))
+                    .map_err(|err| format!("{name} {run}: read JSON: {err}"))?,
+            )
+            .map_err(|err| format!("{name} {run}: parse JSON: {err}"))?;
+            let unparsed = name == "unparsed";
+            assert_eq!(
+                summary["unparsed_rust_files"]["files"][0] == "src/lib.rs",
+                unparsed,
+                "{name} {run}: {summary}"
+            );
+            assert_eq!(
+                summary["actionable_seams_total_is_lower_bound"], unparsed,
+                "{name} {run}: {summary}"
+            );
+        }
+        ignore_remove_dir_all(&root);
+    }
     Ok(())
 }
 

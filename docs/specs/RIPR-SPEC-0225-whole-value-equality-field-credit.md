@@ -292,8 +292,10 @@ rejected alternative. Any can be reversed later without touching the rest.
    executable test bodies and enum declarations, so the pattern cannot
    observe a value a helper (test-module helpers included), a `From` impl,
    a `const` or `static`, a `macro_rules!` body or a same-named variant of
-   another enum built. A production match
-   arm or `if let` spelling the head also counts and refuses (fail-closed);
+   another enum built. A whole match-arm pattern (`Name { .. } =>`, or
+   `Err(Name { .. }) =>`) builds nothing and does not count (#20616); an
+   `if let`, a guarded arm or an alternative spelling the head still counts
+   and refuses (fail-closed);
    so does each rename of the variant name in the indexed source
    (`use E::Name as Other;`, #17873), because `Other { .. }` then builds
    the variant with no `Name {` head and a test that never reaches the
@@ -548,7 +550,12 @@ rejected alternative. Any can be reversed later without touching the rest.
       `assert_eq!`/`assert_ne!` operands and pattern assertions, and the
       owner's literal is the only production `Name {` head (decision 8's
       count, which now skips `struct Name {` declarations as it skips enum
-      bodies).
+      bodies). The owner may return the variant from other places too
+      (#20616, rust-hex `val`): each such literal must itself be a returned
+      literal that spells `f`, and its `f` must evaluate at the call's literal
+      arguments to a value other than the pinned one, so the compared value
+      can only come from the changed literal. One that gives the pinned value,
+      or whose value is not settled, keeps the gap.
     `assert_ne!`, `assert!(a == b)`, an expected value from the owner or a
     helper, `..` without `f`, a different variant or a same-named variant of
     another enum, a mismatched wrapper and a hand-written `PartialEq` give no
