@@ -444,8 +444,12 @@ the Rust related tests of an item are not looked at here. A file has nothing to
 compare with when a committed refresh found it different on disk from the
 `HEAD` content it analyzed (or it changed during that refresh), and for a Rust
 item when the snapshot bound no Rust custody (for example a committed refresh
-with any uncommitted or untracked Rust source or test file). The other files of
-the item are still compared and can still refuse. `ripr_prepare_repair` names
+with any uncommitted or untracked Rust source or test file, related to the item
+or not; no file of a Rust item is compared then). For a Python, TypeScript or
+JavaScript item the other files are still compared and can still refuse.
+`not_checked` is an MCP read-time value: it only ever replaces
+`candidate_current`, so these documents carry `candidate_current`,
+`not_checked`, `base_deleted`, `moved_or_renamed` or `unresolved_subject`. `ripr_prepare_repair` names
 the first such file in `limitations`: commit your edits and run `ripr_refresh`,
 or refresh with `source: "worktree"`, to compare it.
 
