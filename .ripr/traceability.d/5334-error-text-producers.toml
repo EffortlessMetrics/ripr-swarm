@@ -1,0 +1,26 @@
+# Registers the functions a pinned error text may come from (#5334) under RIPR-SPEC-0297.
+[[extend]]
+id = "RIPR-SPEC-0297"
+tests = [
+  "crates/ripr/tests/display_error_text_producers.rs::an_error_text_is_pinned_through_any_function_that_returns_the_error",
+  "crates/ripr/tests/display_error_text_producers.rs::a_unit_test_beside_the_function_and_a_foreign_macro_in_a_benchmark_keep_the_credit",
+  "crates/ripr/tests/display_error_text_producers.rs::another_type_that_prints_the_text_is_not_the_changed_one",
+  "crates/ripr/tests/display_error_text_producers.rs::a_second_type_of_the_same_name_keeps_the_text_open",
+  "crates/ripr/tests/display_error_text_producers.rs::a_gated_function_beside_the_text_lends_its_twin_nothing",
+  "crates/ripr/tests/display_error_text_producers.rs::a_removed_to_string_answered_the_old_pin",
+  "crates/ripr/tests/display_error_text_producers.rs::a_glob_settles_a_name_only_when_nothing_else_can",
+  "crates/ripr/tests/display_error_text_producers.rs::a_gate_inside_the_body_and_an_edition_2015_import_are_read",
+  "crates/ripr/tests/display_error_text_producers.rs::a_name_that_the_test_or_the_signature_binds_itself_is_another_type",
+  "crates/ripr/tests/display_error_text_producers.rs::a_text_that_may_not_be_built_is_not_exposed",
+  "crates/ripr/tests/display_error_text_producers.rs::another_member_may_declare_the_error",
+  "crates/ripr/tests/display_error_text_producers.rs::a_twin_of_the_changed_fmt_may_print_the_pinned_text",
+  "crates/ripr/tests/display_error_text_producers.rs::a_twin_of_the_error_type_may_be_the_one_built",
+  "crates/ripr/tests/display_error_text_producers.rs::a_to_string_on_the_type_wins_when_the_impl_uses_another_name",
+  "crates/ripr/tests/display_error_text_producers.rs::an_optional_serde_derive_keeps_the_credit",
+  "crates/ripr/tests/display_error_text_producers.rs::an_associated_type_is_no_other_name_of_the_error",
+  "crates/ripr/tests/display_error_text_producers.rs::a_test_that_its_body_gates_away_pins_nothing",
+]
+code = [
+  "crates/ripr/src/analysis/classify/display_text_flow/raised.rs",
+  "crates/ripr/src/analysis/classify/display_text_flow/names.rs",
+]
