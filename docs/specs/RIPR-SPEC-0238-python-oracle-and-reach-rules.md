@@ -1607,7 +1607,9 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    itself, with that call as the whole value: a binding under `if`, a loop,
    `with`, `try` or `match`, any other value or binding form of `v`, a
    parameter `v`, a body that binds `Cls`, a body with the letters
-   `nonlocal` or `global`, a `;` or a `\` line continuation anywhere, or
+   `nonlocal` or `global`, a `;`, a line ending in `\`, or a control
+   character or blank other than a space, a tab and a line feed (with its
+   carriage return) anywhere, strings and comments included, or
    a construction that does not start its own line as `v = ...` leaves it
    unbound; such a rebuilt `v` fixes the
    class a `v.m(` call runs on, not one instance, so a read of state or an

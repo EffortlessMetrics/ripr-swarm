@@ -110,12 +110,6 @@ fn a_local_rebound_to_anything_else_is_not_a_receiver() -> Result<(), String> {
         "    v \\\n        = Version(6)\n    d = dict(\n    v=1)\n",
         "    (\n        v\n    ) = Version(6)\n    d = dict(\n    v=1)\n",
         "    (\n    v) = Version(6)\n    d = dict(\n    v=1)\n",
-        "\x0c    (v) = Version(6)\n    d = dict(\n    v=1)\n",
-        "    (v\x0c) = Version(6)\n    d = dict(\n    v=1)\n",
-        "    x = 1\r    v = Version(6)\n    d = dict(\n    v=1)\n",
-        "    x = 1\r    v = Version(6)\n",
-        "    v\x0c= Version(6)\n",
-        "    v\u{a0}= Version(6)\n",
         "    d = dict(\n    v=1)\n    v = Version(6)\n",
         "    v = Version(6)\n    w = 1; x = 2\n",
         "    v = MagicMock()\n",
@@ -243,4 +237,24 @@ fn a_rebound_class_name_binds_no_receiver() -> Result<(), String> {
         );
     }
     Ok(())
+}
+
+#[test]
+fn a_line_break_or_blank_the_line_scans_do_not_read_is_found() {
+    for body in [
+        "x = 1\rv = Version()\n",
+        "\x0cv = Version()\n",
+        "v\x0c= Version()\n",
+        "v\u{a0}= Version()\n",
+        "s = '\u{2028}'\n",
+        "s = '\x1b'\n",
+    ] {
+        assert!(super::has_unread_line_break_or_blank(body), "{body:?}");
+    }
+    for body in [
+        "v = Version()\r\n\tw = 'caf\u{e9}'\n",
+        "v = Version()  # \u{1f600}\n",
+    ] {
+        assert!(!super::has_unread_line_break_or_blank(body), "{body:?}");
+    }
 }

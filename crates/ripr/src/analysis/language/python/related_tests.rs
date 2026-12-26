@@ -3850,9 +3850,13 @@ pub(super) fn binding_target_for_construction(
 /// a factory, a conditional expression), a binding under `if`, `for`, `while`,
 /// `with`, `try` or `match`, any other binding form of `var`, `var` as a
 /// parameter, a body that binds the class spelling itself, a body that spells
-/// the letters `nonlocal` or `global` anywhere, a body with a `;` or a `\`
-/// line continuation anywhere, and a construction that does not start its
-/// own line as `var = ...`.
+/// the letters `nonlocal` or `global` anywhere, a body with a `;`, a line
+/// ending in `\`, or a control character or blank other than a space, a tab
+/// and a line feed (with its carriage return) anywhere, strings and comments
+/// included, and a construction that does not start its own line as
+/// `var = ...`. A binding spelled with a compatibility form of `var` that
+/// Python normalises to it (a full-width `v`) is not read, here or by the
+/// single-binding rule.
 fn rebuilt_only_by(body: &str, var: &str, class_local: &str) -> bool {
     let root = class_local.split('.').next().unwrap_or(class_local);
     // A nested scope reaches this one only through `nonlocal` or `global`,
