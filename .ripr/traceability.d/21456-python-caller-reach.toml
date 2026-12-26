@@ -1,0 +1,7 @@
+# Registers the tests for Python functions that tested code leads to (#21456) under RIPR-SPEC-0201.
+[[extend]]
+id = "RIPR-SPEC-0201"
+tests = [
+  "crates/ripr/tests/python_caller_reach.rs::a_function_that_tested_code_leads_to_names_the_test",
+  "crates/ripr/tests/python_caller_reach.rs::a_function_no_tested_code_names_keeps_no_test_path",
+]
