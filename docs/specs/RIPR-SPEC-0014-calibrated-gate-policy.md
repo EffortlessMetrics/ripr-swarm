@@ -214,8 +214,9 @@ A policy-eligible candidate must satisfy all of these conditions:
    ledger therefore never leaves a guidance finding less judged than the
    guidance alone does, except by a suppression it records (#21652). A
    record in policy state `waived`, `acknowledged`, `baseline_known` or
-   `resolved` is not such a decision: the guidance finding it names is
-   judged with the acknowledgement and baseline inputs given to the gate.
+   `resolved` is not such a decision unless it is also suppressed: the
+   guidance finding it names is judged with the acknowledgement and
+   baseline inputs given to the gate.
 2. The candidate is visible under configured severity and suppression policy.
 3. The candidate is tied to a changed seam, changed owner function, or accepted
    PR-guidance changed-line fallback.
@@ -478,9 +479,10 @@ The gate decision JSON uses schema version `0.1`:
   preserved in the gate report.
 - `summary.not_applicable` - count of parsed records that are outside the
   configured policy scope, including gap-ledger records that are not
-  gate-candidate eligible, such as an already-observed gap. Such a record is
-  not counted when supplied PR guidance names its gap; the finding is then
-  counted by its guidance decision.
+  gate-candidate eligible, such as an already-observed gap. A record the gate
+  does not judge is not counted when it names a supplied PR-guidance finding
+  that no ledger record decides; that finding is counted by its guidance
+  decision.
 - `summary.unknown_confidence` - count of candidates that could not satisfy
   high-confidence requirements.
 - `decisions[].source` - source artifact family such as `pr_guidance`,
