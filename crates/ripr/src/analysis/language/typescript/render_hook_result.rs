@@ -278,7 +278,11 @@ fn reading(body: &str) -> Option<Reading<'_>> {
     // The callback and the bound name are read from the test's own text.
     // The masked text can differ from it in length, so the call is located
     // again there, and only when the name occurs once in both.
-    let raw_at = if masked.len() == body.len() && body[call_at..].starts_with("renderHook") {
+    let raw_at = if masked.len() == body.len()
+        && body
+            .get(call_at..)
+            .is_some_and(|rest| rest.starts_with("renderHook"))
+    {
         // The mask kept every byte in place (a title or a comment may name
         // `renderHook` too).
         call_at
@@ -354,13 +358,22 @@ fn top_level_argument_end(inner: &str) -> Option<usize> {
 /// `text` with every asserted `<local>.current` read replaced by the hook
 /// call, and the callback's own copy of the call dropped.
 fn rewrite(text: &str, reading: &Reading<'_>) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut copied = 0;
-    for at in bare_occurrences(text, reading.local) {
-        if at < copied || !asserted(&text[..at]) {
+    // Offsets are read from the masked text when it keeps every byte in
+    // place, so a comment, a string or a title that repeats the test's own
+    // words is left alone.
+    let masked = ts_mask_literals_and_comments(text);
+    let code: &str = if masked.len() == text.len() {
+        &masked
+    } else {
+        text
+    };
+    // Each edit is a byte range of `text` and what replaces it.
+    let mut edits: Vec<(usize, usize, &str)> = Vec::new();
+    for at in bare_occurrences(code, reading.local) {
+        if !asserted(&code[..at]) {
             continue;
         }
-        let rest = &text[at + reading.local.len()..];
+        let rest = &code[at + reading.local.len()..];
         let Some(after_read) = reading
             .read_path
             .iter()
@@ -368,28 +381,37 @@ fn rewrite(text: &str, reading: &Reading<'_>) -> String {
         else {
             continue;
         };
-        out.push_str(&text[copied..at]);
-        out.push_str(reading.hook_call);
-        copied = text.len() - after_read.len();
+        edits.push((at, code.len() - after_read.len(), reading.hook_call));
     }
-    out.push_str(&text[copied..]);
     // The assertions now hold the hook call, so the callback's copy is
     // dropped: the rules that count a test's owner calls must see the calls
     // a direct test would make, not one more.
-    // The render precedes every asserted read, so its offset in `text` is
-    // its offset in `out`.
-    let masked = ts_mask_literals_and_comments(text);
-    let render_at = if masked.len() == text.len() {
-        bare_occurrences(&masked, "renderHook").first().copied()
-    } else {
-        text.find("renderHook")
-    };
+    let render_at = bare_occurrences(code, "renderHook").first().copied();
     if let Some(render_at) = render_at
-        && let Some(call_at) = out[render_at..].find(reading.hook_call)
+        && let Some(call_at) = text
+            .get(render_at..)
+            .and_then(|rest| rest.find(reading.hook_call))
     {
         let at = render_at + call_at;
-        out.replace_range(at..at + reading.hook_call.len(), "undefined");
+        edits.push((at, at + reading.hook_call.len(), "undefined"));
     }
+    edits.sort_unstable_by_key(|(start, _, _)| *start);
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0;
+    for (start, end, replacement) in edits {
+        // Ranges come from two scans; skip one that overlaps an earlier
+        // edit or does not sit on character boundaries.
+        let Some(kept) = text.get(copied..start) else {
+            continue;
+        };
+        if start < copied || !text.is_char_boundary(end) {
+            continue;
+        }
+        out.push_str(kept);
+        out.push_str(replacement);
+        copied = end;
+    }
+    out.push_str(text.get(copied..).unwrap_or_default());
     out
 }
 

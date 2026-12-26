@@ -570,6 +570,13 @@ fn a_title_or_a_similar_name_does_not_cost_the_reading() -> Result<(), String> {
         titled.class_of(MEMBER, "renderHook returns the label")?,
         "exposed"
     );
+    // A comment or a string before the render that repeats the asserted
+    // text, many times over, is left alone and costs nothing.
+    let repeated = "expect(result.current) ".repeat(30);
+    let body = format!(
+        "  // {repeated}\n  const note = '{repeated} h\u{e9}llo';\n  const {{ result }} = renderHook(() => useLabel());\n  expect(result.current.label).toBe('yes');"
+    );
+    assert_eq!(class_for(MEMBER, &body)?, "exposed", "a repeated comment");
     let body = "  const resultCount = 1;\n  const expectedCount = resultCount;\n  const { result } = renderHook(() => useLabel());\n  expect(result.current.label).toBe('yes');\n  expect(resultCount).toBe(expectedCount);";
     assert_eq!(class_for(MEMBER, body)?, "exposed", "{body}");
     Ok(())
