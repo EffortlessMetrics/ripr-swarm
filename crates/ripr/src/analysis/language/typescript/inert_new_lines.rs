@@ -21,11 +21,13 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 /// The 1-based lines of `new_lines` that hold no behavior of their own.
-/// `new_lines` are the added lines that replaced nothing.
+/// `new_lines` are the added lines that replaced nothing, and `moved_lines` the
+/// added lines whose text the diff also removes.
 pub(crate) fn inert_new_lines(
     file: &Path,
     source: &str,
     new_lines: BTreeSet<usize>,
+    moved_lines: BTreeSet<usize>,
     file_has_decorators: bool,
 ) -> BTreeSet<usize> {
     if new_lines.is_empty() {
@@ -41,6 +43,7 @@ pub(crate) fn inert_new_lines(
                 .chain(source.match_indices('\n').map(|(at, _)| at + 1))
                 .collect(),
             new_lines: &new_lines,
+            moved_lines: &moved_lines,
             // Decorator metadata makes a type a runtime value.
             erases_types: !file_has_decorators,
             root_line: None,
@@ -58,6 +61,7 @@ pub(crate) fn inert_new_lines(
 struct InertSpans<'n> {
     line_starts: Vec<usize>,
     new_lines: &'n BTreeSet<usize>,
+    moved_lines: &'n BTreeSet<usize>,
     erases_types: bool,
     /// First line of the new element whose static parts are being read.
     root_line: Option<usize>,
@@ -143,7 +147,9 @@ impl InertSpans<'_> {
                 .enumerate()
                 .skip(index + 1)
                 .find(|(_, rest)| !is_brackets(rest))
-                .is_some_and(|(next, _)| self.new_lines.contains(&(next + 1)))
+                .is_some_and(|(next, _)| {
+                    self.new_lines.contains(&(next + 1)) && !self.moved_lines.contains(&(next + 1))
+                })
         };
         lines
             .iter()

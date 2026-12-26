@@ -1908,10 +1908,24 @@ impl TypeScriptAdapter {
                         })
                         .map(|added| added.line)
                         .collect();
+                    // A line that was only indented is old code: the line that
+                    // opens a block around it is the change (#21326).
+                    let removed_text: std::collections::BTreeSet<&str> = changed
+                        .removed_lines
+                        .iter()
+                        .map(|removed| removed.text.trim())
+                        .collect();
+                    let moved_lines = changed
+                        .added_lines
+                        .iter()
+                        .filter(|added| removed_text.contains(added.text.trim()))
+                        .map(|added| added.line)
+                        .collect();
                     inert_new_lines::inert_new_lines(
                         &changed.path,
                         source,
                         new_lines,
+                        moved_lines,
                         file_has_decorators,
                     )
                 })

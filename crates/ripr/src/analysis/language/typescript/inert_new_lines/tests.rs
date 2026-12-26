@@ -1,19 +1,24 @@
 use super::*;
 
-/// Lines that start with `+` are new; returns the inert ones, trimmed.
+/// Lines that start with `+` are new, and lines that start with `~` are new
+/// lines whose text the diff also removes; returns the inert ones, trimmed.
 fn inert(file: &str, marked: &str) -> Vec<String> {
     let mut source = String::new();
     let mut new_lines = BTreeSet::new();
+    let mut moved_lines = BTreeSet::new();
     for (index, line) in marked.lines().enumerate() {
-        let text = line.strip_prefix('+').unwrap_or(line);
+        let text = line.strip_prefix(['+', '~']).unwrap_or(line);
         if text.len() != line.len() {
             new_lines.insert(index + 1);
+        }
+        if line.starts_with('~') {
+            moved_lines.insert(index + 1);
         }
         source.push_str(text);
         source.push('\n');
     }
     let lines: Vec<&str> = source.lines().collect();
-    inert_new_lines(Path::new(file), &source, new_lines, false)
+    inert_new_lines(Path::new(file), &source, new_lines, moved_lines, false)
         .into_iter()
         .filter_map(|line| lines.get(line - 1))
         .map(|line| line.trim().to_string())
@@ -154,8 +159,26 @@ fn an_opening_line_before_old_code_keeps_its_finding() {
 fn decorators_and_unreadable_files_keep_every_finding() {
     let source = "@A()\nclass B {\n  m(\n    a: string,\n  ) {}\n}\n";
     let lines = BTreeSet::from([4]);
-    assert!(inert_new_lines(Path::new("a.ts"), source, lines.clone(), true).is_empty());
-    assert!(inert_new_lines(Path::new("a.ts"), "function (", lines, false).is_empty());
+    assert!(
+        inert_new_lines(
+            Path::new("a.ts"),
+            source,
+            lines.clone(),
+            BTreeSet::new(),
+            true
+        )
+        .is_empty()
+    );
+    assert!(
+        inert_new_lines(
+            Path::new("a.ts"),
+            "function (",
+            lines,
+            BTreeSet::new(),
+            false
+        )
+        .is_empty()
+    );
 }
 
 /// #21378 review: the opening line is the only sign that old code moved.
@@ -238,4 +261,24 @@ fn a_wrapped_default_value_keeps_the_closing_line_of_the_signature() {
     let one_line =
         "+export function f(\n+  a: number,\n+  b = 1,\n+): number {\n+  return a + b;\n+}\n";
     assert_eq!(inert("a.ts", one_line), ["): number {", "}"]);
+}
+
+/// #21326: git reports a line that was only indented as added, so its text
+/// shows that the block around it is the change.
+#[test]
+fn an_opening_line_around_an_indented_line_keeps_its_finding() {
+    let marked = r#"export function run(a) {
+  if (a) {
+    first();
++  } else {
+~    second();
++  }
+}
+"#;
+    assert_eq!(inert("a.ts", marked), ["}"]);
+    assert_eq!(
+        inert("a.ts", &marked.replace('~', "+")),
+        ["} else {", "}"],
+        "control, a new body answers for itself"
+    );
 }
