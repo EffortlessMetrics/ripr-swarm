@@ -1,0 +1,9 @@
+# RIPR-SPEC-0028: an import from a module named like a test file (#20405).
+[[extend]]
+id = "RIPR-SPEC-0028"
+tests = [
+  "crates/ripr/src/analysis/language/python/repo_module_identity_tests.rs::given_import_from_module_named_like_a_test_when_repo_mode_then_no_relation_elsewhere",
+]
+fixtures = [
+  "fixtures/python_import_from_module_named_like_test",
+]

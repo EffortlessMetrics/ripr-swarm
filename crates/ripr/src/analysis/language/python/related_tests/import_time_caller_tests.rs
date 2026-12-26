@@ -170,7 +170,7 @@ fn given_a_test_that_calls_a_same_named_function_of_another_module_then_no_relat
     let rival = "def pluralize(word):\n    return word + 'z'\n";
     let mut owners = extract_owners(Path::new("src/mini.py"), &source);
     owners.extend(extract_owners(Path::new("src/other.py"), rival));
-    super::apply_rival_definition_modules(&mut owners);
+    super::apply_rival_definition_modules(&mut owners, &[]);
     let classify = |tests_source: &str| {
         let tests = extract_tests(Path::new("tests/test_mini.py"), tests_source);
         assert_eq!(tests.len(), 1, "fixture must parse exactly one test");

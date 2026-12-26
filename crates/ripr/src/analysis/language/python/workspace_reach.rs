@@ -684,6 +684,14 @@ fn import_statements(source: &str) -> impl Iterator<Item = String> + '_ {
         .map(|statement| normalize_import(&statement))
 }
 
+/// Whether an import statement anywhere in `source`, a function body included,
+/// spells `name` or star-imports.
+pub(super) fn an_import_may_bring(source: &str, name: &str) -> bool {
+    import_statements(source).any(|statement| {
+        statement.ends_with('*') || identifier_words(&statement).any(|word| word == name)
+    })
+}
+
 /// Keywords whose header ends at a top-level `:` and may carry a one-line
 /// body (`try: import x`, `if TYPE_CHECKING: from y import z`).
 const COMPOUND_HEADERS: [&str; 14] = [

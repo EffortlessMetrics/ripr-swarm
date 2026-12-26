@@ -5952,7 +5952,7 @@ fn same_named_function_in_unimported_module_is_not_related() -> Result<(), Strin
                     .filter(|owner| owner.name == "quote"),
             );
         }
-        super::related_tests::apply_rival_definition_modules(&mut owners);
+        super::related_tests::apply_rival_definition_modules(&mut owners, &[]);
         Ok(owners)
     };
     let related = |owner: &PythonOwner, source: &str| -> Result<usize, String> {
@@ -6215,7 +6215,7 @@ fn same_name_import_gate_keeps_independent_route_relation() -> Result<(), String
         .chain(extract_owners(Path::new("pkg/a.py"), rival))
         .filter(|owner| owner.name == "quote")
         .collect();
-    super::related_tests::apply_rival_definition_modules(&mut owners);
+    super::related_tests::apply_rival_definition_modules(&mut owners, &[]);
     let owner = owners
         .iter()
         .find(|owner| owner.file == Path::new("app/checkout.py"))
@@ -6241,7 +6241,7 @@ fn same_name_import_gate_leaves_class_owners_alone() -> Result<(), String> {
         .chain(extract_owners(Path::new("pkg/a.py"), source))
         .filter(|owner| owner.name == "Base")
         .collect();
-    super::related_tests::apply_rival_definition_modules(&mut owners);
+    super::related_tests::apply_rival_definition_modules(&mut owners, &[]);
     let owner = owners
         .iter()
         .find(|owner| owner.file == Path::new("pkg/b.py"))
