@@ -1056,9 +1056,8 @@ fn conflict_recovery(
         RefreshSource::Worktree => "",
     };
     Some(format!(
-        "{detail} Find the marker lines with `{find}`{place}, remove them{commit}, then retry ripr_refresh with {retry}. If none is left, the markers read are in lines the diff removes: commit the removal, then call ripr_refresh with {} for the edits made since; when the removal was already committed, pass a `base` at or after that commit instead, for example {}",
-        refresh_retry_arguments(Some("HEAD"), RefreshSource::Worktree),
-        refresh_retry_arguments(Some("<commit>"), source)
+        "{detail} Find the marker lines with `{find}`{place}, remove them{commit}, then retry ripr_refresh with {retry}. If none is left, the markers read are in lines the diff removes: commit the removal, then call ripr_refresh with {}; when the removal is already committed, retry with `base` set to that commit or a later one instead",
+        refresh_retry_arguments(Some("HEAD"), RefreshSource::Worktree)
     ))
 }
 
