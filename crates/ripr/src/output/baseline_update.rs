@@ -86,6 +86,8 @@ impl Identity {
 #[derive(Clone, Debug)]
 struct CurrentRecord {
     identity: Identity,
+    check_gap_id: Option<String>,
+    already_observed: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -180,6 +182,13 @@ pub(crate) fn build_baseline_update_remove_resolved(
     let baseline_analyzer_version = string_field(baseline.pointer("/subject/analyzer_version"));
     let current_analyzer_version = string_field(current.pointer("/subject/analyzer_version"));
     let indexes = build_current_indexes(&current_records);
+    let entry_gap_ids = baseline_entries
+        .iter()
+        .map(|entry| baseline_identity_from_value(entry).canonical_gap_id)
+        .collect::<Vec<_>>();
+    let entries_per_gap = super::baseline_delta::entries_per_canonical_gap(
+        entry_gap_ids.iter().map(Option::as_deref),
+    );
     let mut matched_current = BTreeSet::new();
     let mut kept_entries = Vec::new();
     let mut removed_resolved = 0usize;
@@ -200,7 +209,27 @@ pub(crate) fn build_baseline_update_remove_resolved(
             continue;
         }
 
-        match match_current_decision(&identity, &indexes) {
+        let covered = identity.canonical_gap_id.as_deref().and_then(|id| {
+            super::baseline_delta::covered_shared_gap(
+                id,
+                identity
+                    .seam_id
+                    .as_ref()
+                    .and_then(|seam| indexes.seam_id.get(seam))
+                    .map(Vec::as_slice),
+                &indexes.canonical_gap_id,
+                &entries_per_gap,
+                &matched_current,
+            )
+        });
+        let matched = match covered {
+            Some(index) => MatchResult::Match {
+                index,
+                matched_by: "canonical_gap_id".to_string(),
+            },
+            None => match_current_decision(&identity, &indexes),
+        };
+        match matched {
             MatchResult::Match { index, matched_by } if matched_current.contains(&index) => {
                 preserved_stale += 1;
                 warnings.push(format!(
@@ -223,6 +252,22 @@ pub(crate) fn build_baseline_update_remove_resolved(
                     preserved_stale += 1;
                     warnings.push(format!(
                         "preserved baseline entry {} unchanged: {stale_reason}",
+                        identity.sort_key()
+                    ));
+                    kept_entries.push(entry.clone());
+                    continue;
+                }
+                if matched_by != "canonical_gap_id"
+                    && let Some(divergence) = current_records.get(index).and_then(|record| {
+                        super::baseline_delta::canonical_identity_divergence(
+                            identity.canonical_gap_id.as_deref(),
+                            record.identity.canonical_gap_id.as_deref(),
+                        )
+                    })
+                {
+                    preserved_stale += 1;
+                    warnings.push(format!(
+                        "preserved baseline entry {} unchanged: it matched by {matched_by} but canonical identity diverged ({divergence}); refresh the baseline identity instead of treating the current gap as historical",
                         identity.sort_key()
                     ));
                     kept_entries.push(entry.clone());
@@ -293,8 +338,12 @@ pub(crate) fn build_baseline_update_remove_resolved(
                 {
                     preserved_stale += 1;
                     warnings.push(format!(
-                        "preserved baseline entry {} because it is absent from current evidence but the producing analyzer build changed (baseline `{}` -> current `{}`); treated as stale identity discontinuity, not resolved debt",
+                        "preserved baseline entry {} because it is absent from current evidence but {} (baseline `{}` -> current `{}`); treated as stale identity discontinuity, not resolved debt",
                         identity.sort_key(),
+                        super::baseline_delta::build_comparison_clause(
+                            baseline_analyzer_version.as_deref(),
+                            current_analyzer_version.as_deref(),
+                        ),
                         disclosed_analyzer_version(baseline_analyzer_version.as_deref()),
                         disclosed_analyzer_version(current_analyzer_version.as_deref()),
                     ));
@@ -573,7 +622,11 @@ fn current_record_from_value(value: &Value) -> Option<CurrentRecord> {
     if !identity.has_stable_value() {
         return None;
     }
-    Some(CurrentRecord { identity })
+    Some(CurrentRecord {
+        identity,
+        check_gap_id: super::baseline_delta::check_gap_id_from_value(value),
+        already_observed: super::baseline_delta::is_already_observed(value),
+    })
 }
 
 fn baseline_identity_from_value(value: &Value) -> Identity {
@@ -617,11 +670,21 @@ fn build_current_indexes(records: &[CurrentRecord]) -> CurrentIndexes {
         fallback: BTreeMap::new(),
     };
     for (index, record) in records.iter().enumerate() {
+        if record.already_observed {
+            continue;
+        }
         push_index(
             &mut indexes.canonical_gap_id,
             record.identity.canonical_gap_id.as_ref(),
             index,
         );
+        if record.check_gap_id != record.identity.canonical_gap_id {
+            push_index(
+                &mut indexes.canonical_gap_id,
+                record.check_gap_id.as_ref(),
+                index,
+            );
+        }
         push_index(
             &mut indexes.seam_id,
             record.identity.seam_id.as_ref(),

@@ -22,3 +22,29 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — python_added_conjunct_off_boundary (3)
+
+Reason:
+RIPR-SPEC-0028: name the added operand and the input that reaches it for #18855
+
+Command:
+`cargo xtask goldens bless python_added_conjunct_off_boundary --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
+
+## Pending — python_added_conjunct_off_boundary (4)
+
+Reason:
+RIPR-SPEC-0028: name the whole input that separates the versions, for #18855
+
+Command:
+`cargo xtask goldens bless python_added_conjunct_off_boundary --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

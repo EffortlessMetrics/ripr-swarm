@@ -1,0 +1,2 @@
+crates/ripr/tests/sarif_results_cut_disclosure.rs|Command::new|1|sarif-results-cut-disclosure|#20332: runs the built ripr binary (`check`, `reports ci-packet`, `reports ci-summary`) over an isolated temporary git repository to check that a byte-bounded SARIF run is disclosed; no shell, network, or user-repository mutation.
+crates/ripr/tests/sarif_results_cut_disclosure.rs|use std::process::Command|1|sarif-results-cut-disclosure|#20332: imports Command only for the bounded binary invocation described above.
