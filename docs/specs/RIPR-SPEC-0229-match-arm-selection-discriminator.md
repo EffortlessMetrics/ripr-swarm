@@ -409,8 +409,10 @@ rejected alternative. Any can be reversed later without touching the rest.
    name reads as its initializer when the test introduces it once, by a
    `let` of that block with no `mut`, `ref`, attribute or `else`, before the
    assertion. An input's initializer is made of literals, paths, calls,
-   borrows and tuples; a result's is exactly the owner call, and code
-   outside an assertion or a printing macro must not use that result again.
+   borrows and tuples; a result's is exactly the owner call, and its only
+   other uses are whole operands of a known macro (`dbg!(got)`) or `len`,
+   `is_empty`, `is_some`, `is_none`, `is_ok` and `is_err` in one. Any other
+   local in an input selects no arm.
    The assertion confirms nothing when both sides come from the owner, also
    through other locals, a format capture, another function, or a constant
    or static, when the expected side calls a macro other than the standard
@@ -418,6 +420,9 @@ rejected alternative. Any can be reversed later without touching the rest.
    mutable local, when a `return` or a process exit stands before it, or
    when the test is a `should_panic` test. The owner's name must stand only
    as the callee of calls, under the same owner defeats as the direct path.
+   Limits: a macro of the test that returns (`skip!();`), and an expected
+   value that runs the owner through an operator, `into`, `parse` or an
+   iterator of the test's own type, read as they do in the inline form.
    Rejected: keep every test that binds a result weak, which left the
    commonest way to write an exact test without credit.
 

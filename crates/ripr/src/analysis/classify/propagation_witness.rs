@@ -1009,6 +1009,8 @@ pub(in crate::analysis) fn error_payload_witness(
     })?;
     if payload == ErrorPayload::Format
         && may_rebind_format(owner_source?, probe.location.line, crates, verified_root)
+        // A `fn Err` of the owner's file may drop the payload.
+        || crate::analysis::syntax::source_declares_value_name(owner_source?, "Err")
     {
         return None;
     }

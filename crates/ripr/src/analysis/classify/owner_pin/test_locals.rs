@@ -57,6 +57,12 @@ const READING_MACROS: &[&str] = &[
     "vec",
 ];
 
+/// Stands for a local whose value is not read. No variant is spelled so.
+const UNREAD_LOCAL: &str = "unread_local";
+
+/// Methods of the std types that change nothing.
+const READING_METHODS: &[&str] = &["is_empty", "is_err", "is_none", "is_ok", "is_some", "len"];
+
 impl OwnerPinSyntax {
     /// The owner call that `assertion` compares with a value of its own.
     pub(in crate::analysis::classify) fn compared_owner_call(
@@ -212,6 +218,8 @@ struct Locals<'a> {
     results: BTreeMap<String, (usize, String)>,
     /// Names whose value may come from the owner or may change.
     moving: BTreeSet<String>,
+    /// Every name a pattern of the test binds, or a macro may bind.
+    bound: BTreeSet<String>,
     /// Where the first `return` or process exit stands.
     first_exit: Option<usize>,
 }
@@ -226,9 +234,10 @@ impl<'a> Locals<'a> {
             values: BTreeMap::new(),
             results: BTreeMap::new(),
             moving: BTreeSet::new(),
+            bound: BTreeSet::new(),
             first_exit: first_exit(block.syntax()),
         };
-        let introduced = introduced_names(function.syntax());
+        let introduced = introduced_names(function.syntax(), &mut locals.bound);
         for statement in block.syntax().descendants() {
             let (pattern, initializer) = if let Some(held) = ast::LetStmt::cast(statement.clone()) {
                 (held.pat(), held.initializer())
@@ -271,7 +280,7 @@ impl<'a> Locals<'a> {
             }
             let end = usize::from(held.syntax().text_range().end());
             if let Some(call) = locals.written_out_call(&value, end) {
-                if !is_used_outside_macros(block.syntax(), &name) {
+                if !may_change(block.syntax(), &name) {
                     locals.results.insert(name, (end, call));
                 }
             } else if !from_owner && is_plain_value(&value) {
@@ -313,23 +322,29 @@ impl<'a> Locals<'a> {
 
     /// The source of `value`, each plain local that stands as a whole
     /// argument, element or borrowed operand replaced by its own value.
+    /// Any other local loses its name, which may be spelled like a variant
+    /// (`let mut Alpha = Kind::Beta;`).
     fn written_out(&self, value: &ast::Expr, before: usize) -> String {
         let root = value.syntax();
         let from = root.text_range().start();
         let mut text = root.text().to_string();
-        let mut named = root
-            .descendants()
-            .filter_map(ast::PathExpr::cast)
-            .filter(|path| self.is_whole_value(path))
-            .filter_map(|path| {
-                let name = path.syntax().text().to_string();
-                let (end, held) = self.values.get(&name)?;
-                (*end <= before).then(|| (path.syntax().text_range() - from, held.clone()))
-            })
-            .collect::<Vec<_>>();
+        let mut named = Vec::new();
+        for path in root.descendants().filter_map(ast::PathExpr::cast) {
+            let name = path.syntax().text().to_string();
+            if !self.bound.contains(&name) {
+                continue;
+            }
+            let held = self
+                .values
+                .get(&name)
+                .filter(|(end, _)| *end <= before)
+                .filter(|_| path.syntax() == root || self.is_whole_value(&path))
+                .map_or(UNREAD_LOCAL, |(_, held)| held.as_str());
+            named.push((path.syntax().text_range() - from, held));
+        }
         named.reverse();
         for (range, held) in named {
-            text.replace_range(std::ops::Range::<usize>::from(range), &held);
+            text.replace_range(std::ops::Range::<usize>::from(range), held);
         }
         text
     }
@@ -385,12 +400,19 @@ fn is_plain_value(value: &ast::Expr) -> bool {
 }
 
 /// How often the test introduces each name: patterns, items and imports, and
-/// any name a macro that may bind it is handed.
-fn introduced_names(root: &SyntaxNode) -> BTreeMap<String, usize> {
+/// any name a macro that may bind it is handed. The names of patterns and
+/// macros also go into `bound`.
+fn introduced_names(root: &SyntaxNode, bound: &mut BTreeSet<String>) -> BTreeMap<String, usize> {
     let mut names = BTreeMap::new();
     let mut add = |name: String| *names.entry(name).or_insert(0) += 1;
     for node in root.descendants() {
         if let Some(name) = ast::Name::cast(node.clone()) {
+            if node
+                .parent()
+                .is_some_and(|parent| ast::IdentPat::can_cast(parent.kind()))
+            {
+                bound.insert(name.text().to_string());
+            }
             add(name.text().to_string());
         } else if let Some(import) = ast::UseTree::cast(node.clone()) {
             if import.rename().is_none()
@@ -408,20 +430,47 @@ fn introduced_names(root: &SyntaxNode) -> BTreeMap<String, usize> {
                     .descendants_with_tokens()
                     .filter_map(|element| element.into_token())
                     .filter(|token| token.kind() == SyntaxKind::IDENT)
-                    .for_each(|token| add(token.text().to_string()));
+                    .for_each(|token| {
+                        bound.insert(token.text().to_string());
+                        add(token.text().to_string());
+                    });
             }
         }
     }
     names
 }
 
-/// A use of `name` that is not an operand of a macro (`got.set(2)`) may
-/// change what it holds.
-fn is_used_outside_macros(block: &SyntaxNode, name: &str) -> bool {
-    block
+/// Whether a use of `name` may change what it holds: `got.set(2)`, also
+/// among a macro's operands. A use as a whole operand (`dbg!(got)`), or
+/// under one of the [`READING_METHODS`], only reads it.
+fn may_change(block: &SyntaxNode, name: &str) -> bool {
+    let outside_macros = block
         .descendants()
         .filter_map(ast::NameRef::cast)
-        .any(|used| used.text() == name)
+        .any(|used| used.text() == name);
+    outside_macros
+        || block
+            .descendants()
+            .filter_map(ast::MacroCall::cast)
+            .filter_map(|call| call.token_tree())
+            .any(|operands| {
+                operands
+                    .syntax()
+                    .descendants_with_tokens()
+                    .filter_map(|element| element.into_token())
+                    .filter(|token| token.kind() == SyntaxKind::IDENT && token.text() == name)
+                    .any(|token| {
+                        let mut after =
+                            std::iter::successors(token.next_token(), |token| token.next_token())
+                                .filter(|token| !token.kind().is_trivia());
+                        if after.next().is_some_and(|dot| dot.text() == ".") {
+                            return after
+                                .next()
+                                .is_none_or(|method| !READING_METHODS.contains(&method.text()));
+                        }
+                        token.parent().as_ref() != Some(operands.syntax())
+                    })
+            })
 }
 
 /// The start of the first thing that may leave the test early.

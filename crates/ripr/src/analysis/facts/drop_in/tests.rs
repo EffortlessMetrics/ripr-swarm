@@ -480,6 +480,7 @@ fn standard_roots_require_closed_manifest_and_fresh_index() -> Result<(), String
 fn a_crate_links_std_unless_a_possible_root_says_otherwise() -> Result<(), String> {
     let package = "[package]\nname = \"a\"\nversion = \"0.0.0\"\n";
     let custom = format!("{package}[lib]\npath = \"lib/root.rs\"\n");
+    let script = format!("{package}build = \"scripts/b.rs\"\n");
     let bare = "#![no_std]\n";
     for (manifest, files, asked, expected) in [
         (package, vec![("src/lib.rs", "")], "src/x/y.rs", true),
@@ -515,6 +516,31 @@ fn a_crate_links_std_unless_a_possible_root_says_otherwise() -> Result<(), Strin
             false,
         ),
         (&custom, vec![("lib/root.rs", "")], "lib/x.rs", true),
+        (
+            &script,
+            vec![("src/lib.rs", ""), ("scripts/b.rs", bare)],
+            "scripts/x.rs",
+            false,
+        ),
+        (
+            &script,
+            vec![("src/lib.rs", ""), ("scripts/b.rs", "")],
+            "scripts/x.rs",
+            true,
+        ),
+        // A program of `src/bin` may mount `src/shared.rs` by its path.
+        (
+            package,
+            vec![("src/lib.rs", ""), ("src/bin/tool.rs", bare)],
+            "src/shared.rs",
+            false,
+        ),
+        (
+            package,
+            vec![("src/lib.rs", ""), ("src/bin/tool.rs", "")],
+            "src/shared.rs",
+            true,
+        ),
         // No root is found, or no package owns the file.
         (package, vec![], "src/x.rs", false),
         ("[workspace]\n", vec![("src/lib.rs", "")], "src/x.rs", false),

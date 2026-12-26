@@ -2914,7 +2914,10 @@ and `.as_str()` give the same text back and are read through.
 These keep the reading they had: `"a".into()` (a conversion may drop or reword
 the text), a `format!` whose changed part is an argument or a placeholder, a
 file that may bind another `format!`, an `Err(..)` in a branch of the tail, a
-second `Err(..)` or a `?`, and `bail!`.
+second `Err(..)` or a `?`, a file that defines its own `Err`, and `bail!`.
+
+Limit: a trait of the test module may give `String` another `to_string`, which
+the reader still takes for the std one.
 
 ### Early error-variant pins (#7063)
 

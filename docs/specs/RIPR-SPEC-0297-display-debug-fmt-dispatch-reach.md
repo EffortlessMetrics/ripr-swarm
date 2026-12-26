@@ -113,7 +113,8 @@ all are required:
   Either form may first sit in one plain `let` whose only other use is the
   assertion. A width or precision, a text changed after the macro
   (`.to_lowercase()`), a second macro in its arguments, and a `mut` or typed
-  binding are not read.
+  binding are not read. Limit: another argument that is cut to fit the printed
+  value (`&"xxx"[W(1).to_string().len()..]`) can hide the change.
 
 - Stimulus (#9836). The original lexical literal-edit boundary stays the
   withholding ceiling for placeholder, argument and cancelling-fragment edits;

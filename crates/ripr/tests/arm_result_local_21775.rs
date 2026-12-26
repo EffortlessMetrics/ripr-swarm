@@ -108,6 +108,14 @@ fn a_plain_local_reads_as_the_value_it_holds() -> Result<(), String> {
         (LEVEL, "let got = level(\"low\");\nassert_eq!(got, \"2\");"),
         (SIZE, "let got = Kind::Small.size();\nassert_eq!(got, 2);"),
         (SIZE, "let kind = Kind::Small;\nassert_eq!(kind.size(), 2);"),
+        (
+            RATE,
+            "let first = Kind::A;\nlet kind = first;\nlet got = rate(kind);\nassert_eq!(got, 2);",
+        ),
+        (
+            RATE,
+            "let got = rate(Kind::A);\ndbg!(got);\nprintln!(\"{}\", got);\nassert_eq!(got, 2);",
+        ),
     ] {
         assert!(exposed(source, body)?, "{body}");
     }
@@ -255,5 +263,47 @@ fn an_expected_value_without_the_function_keeps_the_credit() -> Result<(), Strin
     ] {
         assert!(exposed_beside(RATE, items, body)?, "{items} {body}");
     }
+    Ok(())
+}
+
+/// A local that is not read as its value may be spelled like the variant.
+#[test]
+fn a_local_spelled_like_the_variant_does_not_select_its_arm() -> Result<(), String> {
+    const TONE: &str = "#[derive(Clone, Copy)]\npub enum Tone {\n    Alpha,\n    Beta,\n}\n\npub fn rate(tone: Tone) -> u32 {\n    match tone {\n        Tone::Alpha => @,\n        Tone::Beta => 7,\n    }\n}\n";
+    for body in [
+        "let mut Alpha = Tone::Beta;\nassert_eq!(rate(Alpha), 7);",
+        "let mut Alpha = Tone::Beta;\nassert!(rate(Alpha) == 7);",
+        "let mut Alpha = Tone::Beta;\nlet got = rate(Alpha);\nassert_eq!(got, 7);",
+        "let mut Alpha = Tone::Beta;\nlet tone = Alpha;\nassert_eq!(rate(tone), 7);",
+    ] {
+        assert!(!exposed(TONE, body)?, "{body}");
+    }
+    assert!(exposed(
+        TONE,
+        "let got = rate(Tone::Alpha);\nassert_eq!(got, 2);"
+    )?);
+    Ok(())
+}
+
+/// A macro's operand may change a result that has inner mutability.
+#[test]
+fn a_result_that_a_macro_operand_may_change_earns_nothing() -> Result<(), String> {
+    const CELL: &str = "use std::cell::Cell;\n\npub fn rate(kind: Option<u8>) -> Cell<u32> {\n    match kind {\n        None => Cell::new(@),\n        Some(_) => Cell::new(7),\n    }\n}\n";
+    const SET: &str = "fn set(cell: &std::cell::Cell<u32>) { cell.set(2); }";
+    for change in [
+        "dbg!(got.set(2));",
+        "let _ = vec![got.set(2)];",
+        "dbg!(set(&got));",
+        "assert_ne!(got.replace(2), 9);",
+    ] {
+        let body =
+            format!("let got = rate(None);\n{change}\nassert_eq!(got, std::cell::Cell::new(2));");
+        assert!(!exposed_beside(CELL, SET, &body)?, "{body}");
+    }
+    assert!(exposed_beside(
+        CELL,
+        SET,
+        "let got = rate(None);\nassert_eq!(got, std::cell::Cell::new(2));"
+    )?);
     Ok(())
 }

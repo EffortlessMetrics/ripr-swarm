@@ -8995,7 +8995,13 @@ fn expected_operand_holding_an_owner_value_is_weak_and_unconfirmed() {
     ));
     // #21775: a held call of a function that runs the owner moves with it.
     let runs_tax = |_: Option<&str>, name: &str| name == "invoice";
-    for (value, moves) in [("invoice(RATE)", true), ("list_price(RATE)", false)] {
+    for (value, moves) in [
+        ("invoice(RATE)", true),
+        ("Bill::invoice(RATE)", true),
+        ("list_price(RATE)", false),
+        // Another type's method may only share the name.
+        ("cart.invoice(RATE)", false),
+    ] {
         assert_eq!(
             expected_operand_bound_to_owner(
                 "assert_eq!(tax(RATE), EXPECTED);",

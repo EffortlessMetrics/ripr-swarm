@@ -212,3 +212,17 @@ fn a_converted_error_may_drop_the_text() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// An `Err` of the file's own may return one error for every payload.
+#[test]
+fn an_err_function_of_the_file_may_drop_the_payload() -> Result<(), String> {
+    let owner = "#[allow(non_snake_case)]\nfn Err(_: u8) -> Result<u32, u8> { Result::Err(7) }\npub fn pick(n: u32) -> Result<u32, u8> {\n    if n > 9 {\n        return Err({payload});\n    }\n    Ok(n)\n}\n";
+    for body in [
+        "assert_eq!(pick(10), Result::Err(7));",
+        "assert_eq!(pick(10).unwrap_err(), 7);",
+        "assert_eq!(pick(10).unwrap_err(), 2);",
+    ] {
+        assert!(!exposed(owner, ["1", "2"], body)?, "{body}");
+    }
+    Ok(())
+}

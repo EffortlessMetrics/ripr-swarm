@@ -7288,6 +7288,11 @@ fn last_called_path_segment(path: &str) -> &str {
 /// `Money::new(8)`), and `None` for a bare call, a method call, a module
 /// path or `Self::`, whose callee the text alone does not tie to a type.
 pub(super) fn called_paths(text: &str) -> Vec<(Option<String>, String)> {
+    called_paths_by(text, true)
+}
+
+/// [`called_paths`], without the method calls (`.name(..)`) unless `methods`.
+fn called_paths_by(text: &str, methods: bool) -> Vec<(Option<String>, String)> {
     let masked = crate::analysis::extract::mask_comments_and_strings(text);
     let bytes = masked.as_bytes();
     let mut names = Vec::new();
@@ -7303,7 +7308,12 @@ pub(super) fn called_paths(text: &str) -> Vec<(Option<String>, String)> {
         }
         let preceded_by_ident = start > 0 && is_called_path_ident_byte(bytes[start - 1]);
         let rest = masked[index..].trim_start();
-        if !preceded_by_ident && (rest.starts_with('(') || rest.starts_with("::<")) {
+        let before = masked[..start].trim_end();
+        let is_method = before.ends_with('.') && !before.ends_with("..");
+        if !preceded_by_ident
+            && (methods || !is_method)
+            && (rest.starts_with('(') || rest.starts_with("::<"))
+        {
             let qualifier = masked[..start]
                 .trim_end()
                 .strip_suffix("::")
@@ -7453,7 +7463,7 @@ pub(in crate::analysis::classify) fn equality_operands(text: &str) -> Option<[St
 /// [`expected_computed_through_owner`] applies when both sides call the
 /// owner: a value that differs outside its owner calls (`let want =
 /// v.len();` against `my_vec.len()`) still pins the owner. A value that calls
-/// a function which `reaches_owner` moves with it, as written in place.
+/// a function or `Type::name` which `reaches_owner` moves with it.
 fn expected_operand_bound_to_owner(
     text: &str,
     owner: &str,
@@ -7472,24 +7482,17 @@ fn expected_operand_bound_to_owner(
     };
     operand_value(&expected).is_some_and(|value| {
         if !calls(&value) {
-            return calls_through_to_owner(&value, owner, reaches_owner);
+            // The type a method is called on is unknown here, and a common
+            // name (`len`, `iter`) may reach the owner on some other type.
+            return called_paths_by(&value, false)
+                .iter()
+                .any(|(ty, called)| called != owner && reaches_owner(ty.as_deref(), called));
         }
         terms_outside_owner_calls(&actual, owner) == terms_outside_owner_calls(&value, owner)
             // #17876: a branch that yields the owner's result is the owner's
             // value on that path, whatever chooses it.
             || owner_selected_expected::selects_owner_value_on_a_branch(&value, owner, free_owner)
     })
-}
-
-/// Whether `text` calls another function that runs `owner`.
-fn calls_through_to_owner(
-    text: &str,
-    owner: &str,
-    reaches_owner: &dyn Fn(Option<&str>, &str) -> bool,
-) -> bool {
-    called_paths(text)
-        .iter()
-        .any(|(ty, called)| called != owner && reaches_owner(ty.as_deref(), called))
 }
 
 /// #17876: an equality whose one side calls the owner and whose other side
@@ -7538,7 +7541,11 @@ fn expected_computed_through_owner(
         return false;
     };
     let (left, right) = (left.as_str(), right.as_str());
-    let reaches = |operand: &str| calls_through_to_owner(operand, owner, reaches_owner);
+    let reaches = |operand: &str| {
+        called_paths(operand)
+            .iter()
+            .any(|(ty, called)| called != owner && reaches_owner(ty.as_deref(), called))
+    };
     match (
         calls_owner(left, owner, free_owner),
         calls_owner(right, owner, free_owner),

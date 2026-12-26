@@ -46,10 +46,20 @@ fn crate_roots(root: &Path, directory: &Path) -> Option<Vec<PathBuf>> {
             roots.push(package.join(path.as_str()?));
         }
     }
+    // A build script of its own path; Cargo also takes a list of them.
+    match manifest.get("package")?.get("build") {
+        None | Some(toml::Value::Boolean(_)) => {}
+        Some(toml::Value::String(path)) => roots.push(package.join(path)),
+        Some(_) => return None,
+    }
     let usual = ["src/lib.rs", "src/main.rs", "build.rs"];
     roots.extend(usual.iter().map(|path| package.join(path)));
     for targets in TARGET_DIRECTORIES.iter().map(|path| package.join(path)) {
-        if directory.starts_with(&targets) {
+        // A program of `src/bin` may mount any file of `src` by its path.
+        let mounts = targets.ends_with("src/bin")
+            && targets.is_dir()
+            && directory.starts_with(package.join("src"));
+        if mounts || directory.starts_with(&targets) {
             for entry in std::fs::read_dir(&targets).ok()? {
                 let path = entry.ok()?.path();
                 if path.is_dir() {
