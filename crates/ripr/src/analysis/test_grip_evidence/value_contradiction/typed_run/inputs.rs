@@ -190,6 +190,9 @@ impl Examples<'_, '_> {
                 _ => None,
             });
         }
+        // Two thirds in every place: `floor`, `ceil`, `trunc` and `round` differ
+        // however far the version scales the value first.
+        decimals.extend([20.0 / 3.0, -20.0 / 3.0]);
         decimals.extend([3.0, 0.0, 10.0, 0.25, 100.0, -1.0]);
         let mut examples: Vec<Data> = Vec::new();
         for decimal in decimals {
