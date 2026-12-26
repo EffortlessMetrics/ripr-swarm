@@ -18,6 +18,7 @@ import {
   probeProcessExitCode,
   probeProcessStartFailure,
   probeStandardLspCompatibility,
+  captureProbeStderr,
   probeWrapperReportedExitCode,
   spawnProbeProcess,
   terminateProbeProcessTree,
@@ -35,7 +36,7 @@ const START_TIMEOUT_MS = process.platform === 'win32' ? 30_000 : 10_000;
  * setting is already present but its target does not resolve (#5891).
  */
 const CONFIGURED_PATH_REMEDY =
-  'Fix or clear ripr.server.path so it points at an existing ripr server executable.';
+  'Fix or clear ripr.server.path so it points at a working ripr server executable.';
 
 /**
  * Why a non-empty `ripr.server.downloadBaseUrl` cannot serve a download, or
@@ -181,6 +182,15 @@ export type ResolveFailureKind =
   | 'manifest'
   | 'other';
 
+/** Why a server file that was found could not serve the editor. */
+export type ServerStartProblem =
+  | 'not_executable'
+  | 'could_not_start'
+  | 'exited'
+  | 'timed_out'
+  | 'not_ripr'
+  | 'incompatible';
+
 export interface ResolveFailure {
   readonly message: string;
   readonly detail: string;
@@ -191,6 +201,12 @@ export interface ResolveFailure {
    * present but its target failed resolution (#5891).
    */
   readonly remedy?: string;
+  /** Set only when a server was found and probed; absent means there was none. */
+  readonly startProblem?: ServerStartProblem;
+  /** The `--version` line, when that check passed and the LSP check did not. */
+  readonly binaryVersion?: string;
+  /** Bounded stderr of the failed probe, for the output channel. */
+  readonly serverStderr?: string;
 }
 
 export interface ServerResolverRuntime {
@@ -326,7 +342,13 @@ export async function resolveServer(
       }
       return expected ? withStaleVersionWarning(resolved, expected, output) : resolved;
     }
-    return { ...configuredResult, remedy: CONFIGURED_PATH_REMEDY };
+    let expected: string | undefined;
+    try {
+      expected = requestedServerVersion(context, config);
+    } catch {
+      expected = undefined;
+    }
+    return { ...withExpectedVersion(configuredResult, expected), remedy: CONFIGURED_PATH_REMEDY };
   }
 
   const platform = currentRiprPlatform();
@@ -449,8 +471,17 @@ export async function resolveServer(
     : downloadFailure
       ? classifyDownloadFailureKind(downloadFailure)
       : pathResult.kind;
+  // A PATH server that was found but cannot serve is the headline unless a
+  // download failure is what the user has to fix.
+  const unusable = !downloadRemedy && !downloadFailure && pathResult.startProblem
+    ? withExpectedVersion(pathResult, version)
+    : undefined;
   return {
-    message: 'ripr server is not available.',
+    ...(unusable
+      ? { startProblem: unusable.startProblem, binaryVersion: unusable.binaryVersion }
+      : {}),
+    ...(pathResult.serverStderr ? { serverStderr: pathResult.serverStderr } : {}),
+    message: unusable ? unusable.message : 'ripr server is not available.',
     detail: [
       downloadFailure,
       pathResult.detail,
@@ -460,6 +491,26 @@ export async function resolveServer(
       .join('\n'),
     kind,
     ...(downloadRemedy ? { remedy: downloadRemedy } : {})
+  };
+}
+
+/**
+ * Name both versions on a failed server that passed `--version` with a
+ * different release than the extension expects.
+ */
+function withExpectedVersion(failure: ResolveFailure, expectedVersion: string | undefined): ResolveFailure {
+  const reported = failure.binaryVersion;
+  if (!reported || !expectedVersion || !/^ripr\b/.test(reported)) {
+    return failure;
+  }
+  const order = compareReportedVersions(reported, expectedVersion);
+  if (order === undefined || order === 0) {
+    return failure;
+  }
+  const version = reported.replace(/\s*\(.*\)$/, '');
+  return {
+    ...failure,
+    message: `${failure.message} It reports ${version}, but this extension expects ripr ${expectedVersion}.`
   };
 }
 
@@ -698,7 +749,7 @@ function probeCandidate(
     }
     const compatibility = await probeStandardLspCompatibility(command, useShell, START_TIMEOUT_MS, undefined, serverArgs);
     if (compatibility.status === 'incompatible') {
-      return compatibilityFailure(detail, compatibility);
+      return compatibilityFailure(detail, compatibility, versionResult.binaryVersion);
     }
     return {
       command,
@@ -723,6 +774,7 @@ export function probeServerVersion(
     const child = spawnProbeProcess(command, ['--version'], useShell);
     const stdoutChunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];
+    const stderrText = captureProbeStderr(child);
     let settled = false;
     const finish = (result: { readonly binaryVersion?: string } | ResolveFailure): void => {
       if (settled) {
@@ -731,13 +783,15 @@ export function probeServerVersion(
       settled = true;
       clearTimeout(timer);
       terminateProbeProcessTree(child);
-      resolve(result);
+      const serverStderr = 'message' in result ? stderrText() : undefined;
+      resolve(serverStderr ? { ...result, serverStderr } : result);
     };
     const timer = setTimeout(() => {
       finish({
         message: `${detail} did not respond.`,
         detail: `Timed out after ${timeoutMs}ms while running ${command} --version.`,
-        kind: 'other'
+        kind: 'other',
+        startProblem: 'timed_out'
       });
     }, timeoutMs);
 
@@ -745,11 +799,7 @@ export function probeServerVersion(
     child.stderr?.on('data', (chunk: Buffer) => stderrChunks.push(chunk));
 
     child.once('error', (error) => {
-      finish({
-        message: `${detail} could not start.`,
-        detail: error.message,
-        kind: spawnErrorKind(error)
-      });
+      finish(startFailureResult(command, detail, error.message, spawnErrorKind(error)));
     });
 
     // Classify on 'close', not 'exit': the win32 wrapper reports the exit
@@ -763,11 +813,12 @@ export function probeServerVersion(
       // typed marker; name the real cause instead of a bogus exit code (#5891).
       const startFailure = probeProcessStartFailure(child);
       if (startFailure) {
-        finish({
-          message: `${detail} could not start.`,
-          detail: startFailure,
-          kind: missingExecutableMessage(startFailure) ? 'missing_binary' : 'other'
-        });
+        finish(startFailureResult(
+          command,
+          detail,
+          startFailure,
+          missingExecutableMessage(startFailure) ? 'missing_binary' : 'other'
+        ));
         return;
       }
       if (code === 0) {
@@ -778,7 +829,8 @@ export function probeServerVersion(
           finish({
             message: `${detail} could not start.`,
             detail: `The ${command} --version check exited with code 0 but never reported a result, so it did not finish running.`,
-            kind: 'other'
+            kind: 'other',
+            startProblem: 'could_not_start'
           });
           return;
         }
@@ -789,18 +841,74 @@ export function probeServerVersion(
         finish({
           message: `${detail} failed version check.`,
           detail: `${command} --version exited with code ${code}.`,
-          kind: 'other'
+          kind: 'other',
+          startProblem: 'exited'
         });
       }
     });
   });
 }
 
-function compatibilityFailure(detail: string, failure: LspCompatibilityFailure): ResolveFailure {
+/**
+ * A start error for `command`. ENOENT also comes from a script whose
+ * interpreter is missing, so a file that exists is never a missing binary.
+ */
+function startFailureResult(
+  command: string,
+  detail: string,
+  cause: string,
+  kind: ResolveFailureKind
+): ResolveFailure {
+  if (kind === 'missing_binary' && !(/[\\/]/.test(command) && fs.existsSync(command))) {
+    return { message: `${detail} could not start.`, detail: cause, kind };
+  }
+  const notExecutable = /\b(EACCES|EPERM)\b/.test(cause);
   return {
-    message: `${detail} is not LSP compatible.`,
+    message: `${detail} ${notExecutable ? 'is not executable' : 'could not start'}.`,
+    detail: cause,
+    kind: 'other',
+    startProblem: notExecutable ? 'not_executable' : 'could_not_start'
+  };
+}
+
+const START_PROBLEM_SENTENCES: Readonly<Record<ServerStartProblem, string>> = {
+  not_executable: 'is not executable',
+  could_not_start: 'could not start',
+  exited: 'exited before it could serve the editor',
+  timed_out: 'did not respond to the language server check',
+  not_ripr: 'is not a ripr language server',
+  incompatible: 'is not LSP compatible'
+};
+
+function compatibilityProblem(
+  failure: LspCompatibilityFailure,
+  binaryVersion: string | undefined
+): ServerStartProblem {
+  if (failure.kind === 'spawn_failure') {
+    return 'could_not_start';
+  }
+  if (failure.kind === 'server_identity_mismatch' || !/^ripr\b/.test(binaryVersion ?? '')) {
+    return 'not_ripr';
+  }
+  if (failure.kind === 'initialize_timeout') {
+    return 'timed_out';
+  }
+  return failure.kind === 'process_failure' ? 'exited' : 'incompatible';
+}
+
+function compatibilityFailure(
+  detail: string,
+  failure: LspCompatibilityFailure,
+  binaryVersion: string | undefined
+): ResolveFailure {
+  const startProblem = compatibilityProblem(failure, binaryVersion);
+  return {
+    message: `${detail} ${START_PROBLEM_SENTENCES[startProblem]}.`,
     detail: `[${failure.kind}] ${failure.detail}`,
-    kind: 'other'
+    kind: 'other',
+    startProblem,
+    ...(binaryVersion ? { binaryVersion } : {}),
+    ...(failure.stderr ? { serverStderr: failure.stderr } : {})
   };
 }
 
