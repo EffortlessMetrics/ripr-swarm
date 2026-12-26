@@ -227,8 +227,9 @@ separate supply-chain boundary.
   `["lsp", "--stdio"]`.
 - `ripr.server.autoDownload`: automatically download a matching server when
   needed. Defaults to `true`.
-- `ripr.server.version`: pinned server version. Empty means match the extension
-  version.
+- `ripr.server.version`: pinned server version, in full, such as `0.11.0`. Empty
+  means match the extension version. Any other value (`latest`, `0.11`) starts no
+  managed server; ripr names the setting and says how to fix it.
 - `ripr.server.downloadBaseUrl`: the `https://` address of the folder that
   holds the ripr release files, for an internal mirror. Give the folder, not
   the manifest file. Empty uses GitHub Releases. A value that is not a plain

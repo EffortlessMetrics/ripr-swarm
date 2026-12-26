@@ -34,7 +34,8 @@ export function getConfig(resource?: vscode.Uri): RiprConfig {
     serverPath: config.get<string>('server.path', ''),
     serverArgs: config.get<string[]>('server.args', ['lsp', '--stdio']),
     autoDownload: config.get<boolean>('server.autoDownload', true),
-    serverVersion: config.get<string>('server.version', ''),
+    // settings.json accepts an unquoted 0.11 and VS Code hands it over as a number.
+    serverVersion: String(config.get<unknown>('server.version', '') ?? ''),
     downloadBaseUrl: config.get<string>('server.downloadBaseUrl', ''),
     baseRef: config.get<string>('baseRef', ''),
     checkMode: explicitSetting<CheckMode>(config, 'check.mode'),
