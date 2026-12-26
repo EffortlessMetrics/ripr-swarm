@@ -46,24 +46,36 @@ impl Drop for Scratch {
     }
 }
 
-/// The `run:` body of the production `Resolve queued PR` step, de-indented.
+/// Run the production clock first and pass its output to the real resolver.
 fn resolve_shell(source: &str) -> Result<String, String> {
+    let clock = step_shell(source, "Start native admission clock")?;
+    let resolver = step_shell(source, "Resolve queued PR")?;
+    Ok(format!(
+        r#"clock=$(GITHUB_OUTPUT=/dev/stdout
+{clock}
+)
+export QUEUE_RESOLUTION_DEADLINE="${{clock#deadline=}}"
+{resolver}"#
+    ))
+}
+
+fn step_shell(source: &str, name: &str) -> Result<String, String> {
     let (_, rest) = source
-        .split_once("      - name: Resolve queued PR\n")
-        .ok_or("missing actual Resolve queued PR step")?;
+        .split_once(&format!("      - name: {name}\n"))
+        .ok_or_else(|| format!("missing {name} step"))?;
     let (step, _) = rest
-        .split_once("\n      - name:")
-        .ok_or("missing step after Resolve queued PR")?;
+        .split_once("\n      - ")
+        .ok_or_else(|| format!("missing step after {name}"))?;
     let (_, body) = step
         .split_once("        run: |\n")
-        .ok_or("missing Resolve queued PR shell")?;
+        .ok_or_else(|| format!("missing {name} shell"))?;
     body.lines()
         .map(|line| {
             if line.is_empty() {
                 Ok("")
             } else {
                 line.strip_prefix("          ")
-                    .ok_or("unexpected Resolve queued PR shell nesting")
+                    .ok_or("unexpected queue admission shell nesting")
             }
         })
         .collect::<Result<Vec<_>, _>>()
@@ -444,6 +456,28 @@ fn queued_squash_of_a_different_head_is_refused_even_when_it_predates_the_queue_
         outcome.log
     );
     assert_eq!(outcome.outputs.get("head"), Some(&world.other_head));
+    Ok(())
+}
+
+#[test]
+fn a_successful_fetch_cannot_admit_a_still_shallow_checkout() -> Result<(), String> {
+    let world = World::new()?;
+    let run = honest(&world, &world.head, &world.base)?;
+    let shell = resolve_shell(&workflow()?)?;
+    // Let the real transfer and ancestry checks succeed. Git still reports a
+    // shallow checkout, so a zero exit alone must never authorize admission.
+    let stub = r#"
+git() {
+  if [[ "$*" == "rev-parse --is-shallow-repository" ]]; then
+    echo true
+    return 0
+  fi
+  command git "$@"
+}
+export -f git
+"#;
+    let outcome = run_resolve(&world, &format!("{stub}\n{shell}"), &run)?;
+    assert_refused(&outcome, "queue history remains shallow");
     Ok(())
 }
 
