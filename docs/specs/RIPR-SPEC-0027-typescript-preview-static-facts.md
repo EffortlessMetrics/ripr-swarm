@@ -297,6 +297,11 @@ Test discovery:
   participates, so the modern ESM/CJS suffixes `.mts`, `.cts`, `.mjs`, and
   `.cjs` are test files by the same `.test`/`.spec` convention rather than
   an unrouted gap.
+- a `*.test-d.*` or `*.spec-d.*` type test (`tsd`, Vitest `--typecheck`) is a
+  test file, so an edit inside one gives no finding (#8536). It is compiled and
+  never run, so it is not a related test of a runtime change (#21818): with a
+  running test beside it only that test is named, and with type tests alone the
+  finding is `no_static_path`.
 
 Assertions / oracles the adapter must recognise:
 
