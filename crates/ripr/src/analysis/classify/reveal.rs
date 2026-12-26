@@ -8271,8 +8271,9 @@ fn literal_value_tokens(expression: &str) -> Vec<String> {
 /// names none that way.
 ///
 /// An input may still name a behavior the changed line has, so these stay:
-/// the owner's parameters and locals (#5830), an operand literal (#18046),
-/// and every name when the changed text compares, where an input names the
+/// the owner's parameters and locals (#5830), a number or constant that is
+/// not the whole changed value (`tax(RATE)` beside `subtotal * RATE`), and
+/// every name when the changed text compares, where an input names the
 /// boundary (`over(LIMIT)` beside `x > LIMIT`).
 fn tokens_outside_owner_inputs(
     context: &RevealMatchContext,
@@ -8297,16 +8298,19 @@ fn tokens_outside_owner_inputs(
     if outside == assertion_text {
         return None;
     }
-    // A number stays unless it is the whole changed value.
     let value = expression.trim();
     let value = ["Some(", "Ok("]
         .iter()
         .find_map(|wrapper| value.strip_prefix(wrapper)?.strip_suffix(')'))
         .unwrap_or(value);
     let folded_value = literal_value_tokens(value);
+    let whole_value =
+        |token: &String| value.rsplit("::").next() == Some(token) || folded_value.contains(token);
     let input_only = |token: &String| {
-        let stays = if token.starts_with(|ch: char| ch.is_ascii_digit()) {
-            token != value && !folded_value.contains(token)
+        let operand = token.starts_with(|ch: char| ch.is_ascii_digit())
+            || owner_call_inputs::names_a_constant(expression, token);
+        let stays = if operand {
+            !whole_value(token)
         } else {
             context.owner_scoped_tokens.contains(token)
         };

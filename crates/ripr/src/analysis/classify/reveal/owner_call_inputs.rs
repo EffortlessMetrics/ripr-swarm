@@ -43,6 +43,18 @@ pub(super) fn without_owner_call_inputs(text: &str, owner: Callee<'_>) -> String
     kept
 }
 
+/// Whether `name` in the changed text is a constant read as a value
+/// (`subtotal * RATE`), not a type or path it is built through (`URL::new`,
+/// `URL { .. }`) or a call.
+pub(super) fn names_a_constant(expression: &str, name: &str) -> bool {
+    super::super::argument_fold::is_const_like(name)
+        && !expression.match_indices(name).any(|(at, _)| {
+            expression[at + name.len()..]
+                .trim_start()
+                .starts_with(['(', ':', '{'])
+        })
+}
+
 /// The byte ranges of what comes before the owner's name at `at` (its
 /// receiver or path) and of its argument list. `None` when the word there is
 /// not a call that can run the owner.
@@ -82,7 +94,7 @@ fn input_ranges(masked: &str, at: usize, owner: Callee<'_>) -> Option<[(usize, u
         if owner.free {
             return None;
         }
-        (operand_start(masked, before.len()), before.len())
+        (operand_start(masked, before.len()), before.len() - 1)
     } else {
         (at, at)
     };
@@ -209,7 +221,23 @@ fn pair_of(bracket: u8) -> Option<(u8, u8)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Callee, without_owner_call_inputs};
+    use super::{Callee, names_a_constant, without_owner_call_inputs};
+
+    #[test]
+    fn a_type_in_capitals_is_not_a_constant() -> Result<(), String> {
+        for (text, name, expected) in [
+            ("subtotal * RATE", "RATE", true),
+            ("Some(limits::RATE)", "RATE", true),
+            ("Some(URL::new(a))", "URL", false),
+            ("Some(URL { a })", "URL", false),
+            ("Some(Url::new(a))", "Url", false),
+        ] {
+            if names_a_constant(text, name) != expected {
+                return Err(format!("{text}: {name} expected {expected}"));
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn only_the_inputs_of_an_owner_call_are_blanked() -> Result<(), String> {
