@@ -10,9 +10,6 @@ use rustpython_parser::ast::{self, Expr, Ranged, Stmt};
 use super::related_tests::is_python_identifier_char;
 use super::{PythonFixtureDef, PythonTest};
 
-/// `text` with string contents blanked (quotes kept, newlines kept inside
-/// triple-quoted strings) and `#` comments removed, so brackets, `as`, `:=` and
-/// `#` inside a string or docstring cannot be read as code.
 /// Push the names the replacement fields of an f-string at `expr` hold. A
 /// lambda's defaults are read as well: the shared walk enters only its body.
 fn field_names(expr: &Expr, out: &mut Vec<String>) {
@@ -35,6 +32,9 @@ fn field_names(expr: &Expr, out: &mut Vec<String>) {
     }
 }
 
+/// `text` with string contents blanked (quotes kept, newlines kept inside
+/// triple-quoted strings) and `#` comments removed, so brackets, `as`, `:=` and
+/// `#` inside a string or docstring cannot be read as code.
 fn blank_strings_and_comments(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
