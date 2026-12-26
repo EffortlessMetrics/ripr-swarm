@@ -357,22 +357,198 @@ fn unrelated_siblings_and_modules_stay_unrevealed() -> Result<(), String> {
     Ok(())
 }
 
-/// Known limit: a namespace re-export consumed by name is not followed.
+/// A module that loads the owner's module at all may call it, whatever it
+/// binds and however its specifier is spelled.
 #[test]
-fn a_namespace_reexport_consumer_is_not_seen() -> Result<(), String> {
+fn another_module_that_loads_the_owner_module_keeps_exposed() -> Result<(), String> {
+    let call = "(Promise.resolve(1), () => '')";
+    let one = |text: String| vec![("src/n.ts", text)];
+    for (label, others) in [
+        (
+            "namespace import",
+            one(format!(
+                "import * as m from './m';\nexport const ok = () => m.run{call};\n"
+            )),
+        ),
+        (
+            "require member",
+            one(format!(
+                "export const ok = () => require('./m').run{call};\n"
+            )),
+        ),
+        (
+            "awaited import",
+            one(format!(
+                "export const ok = async () => (await import('./m')).run{call};\n"
+            )),
+        ),
+        (
+            "computed import",
+            one("export const load = (name: string) => import(name);\n".to_string()),
+        ),
+        (
+            "aliased require",
+            one(format!(
+                "const load = require;\nexport const ok = () => load(name).run{call};\n"
+            )),
+        ),
+        (
+            "import equals",
+            one(format!(
+                "import m = require('./m');\nexport const ok = () => m.run{call};\n"
+            )),
+        ),
+        (
+            "actual module",
+            one("export const ok = () => vi.importActual('./m');\n".to_string()),
+        ),
+        (
+            "namespace re-export",
+            vec![
+                ("src/index.ts", "export * as ns from './m';\n".to_string()),
+                (
+                    "src/n.ts",
+                    format!(
+                        "import {{ ns }} from './index';\nexport const ok = () => ns.run{call};\n"
+                    ),
+                ),
+            ],
+        ),
+        (
+            "star barrel",
+            vec![("src/index.ts", "export * from './m.js';\n".to_string())],
+        ),
+    ] {
+        let finding = finding_beside(
+            &format!("then-loads-{label}"),
+            &chained(NEW),
+            OLD,
+            NEW,
+            &test_file("", &assertion("Promise.reject('no')")),
+            &others,
+        )?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {:?}",
+            finding.missing
+        );
+    }
+    Ok(())
+}
+
+/// An alias the adapter cannot read may name the owner's module.
+#[test]
+fn an_unresolved_specifier_keeps_exposed() -> Result<(), String> {
+    let config = "{ \"extends\": \"@tsconfig/node20/tsconfig.json\" }\n";
+    for (label, import) in [
+        ("named", "import { run } from '@/m';"),
+        ("namespace", "import * as run from '@core';"),
+        ("subpath", "import run from '#anything';"),
+        ("bare", "import run from 'src/m';"),
+        ("local dependency", "import run from 'linked';"),
+    ] {
+        let finding = finding_beside(
+            &format!("then-alias-{label}"),
+            &chained(NEW),
+            OLD,
+            NEW,
+            &test_file("", &assertion("Promise.reject('no')")),
+            &[
+                ("tsconfig.json", config.to_string()),
+                (
+                    "package.json",
+                    "{ \"dependencies\": { \"linked\": \"workspace:*\" } }\n".to_string(),
+                ),
+                ("src/n.ts", format!("{import}\nexport const ok = run;\n")),
+            ],
+        )?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {:?}",
+            finding.missing
+        );
+    }
+    Ok(())
+}
+
+/// Builtins, registry dependencies, other files and type imports leave the
+/// owner's module unloaded.
+#[test]
+fn a_module_that_cannot_load_the_owner_module_stays_unrevealed() -> Result<(), String> {
+    let other = "import type { run } from './m';\nimport { readFile } from 'node:fs';\nimport path from 'path';\nimport { test } from 'vitest';\nimport x from '@scope/lib/sub';\nimport { run as other } from './o';\nexport const run2 = () => other();\n";
     let finding = finding_beside(
-        "then-namespace-reexport",
+        "then-external",
         &chained(NEW),
         OLD,
         NEW,
         &test_file("", &assertion("Promise.reject('no')")),
         &[
-            ("src/index.ts", "export * as ns from './m';\n".to_string()),
             (
-                "src/n.ts",
-                "import { ns } from './index';\nexport const ok = () => ns.run(Promise.resolve(1), () => '');\n".to_string(),
+                "package.json",
+                "{ \"devDependencies\": { \"vitest\": \"^1.0.0\", \"@scope/lib\": \"1.0.0\" } }\n"
+                    .to_string(),
             ),
+            ("src/o.ts", "export const run = () => 1;\n".to_string()),
+            ("src/n.ts", other.to_string()),
         ],
+    )?;
+    assert_eq!(
+        finding.class,
+        ExposureClass::ReachableUnrevealed,
+        "{:?}",
+        finding.missing
+    );
+    Ok(())
+}
+
+/// A method can be reached through an instance under any name, so only free
+/// functions are read; a spread moves the arguments after it.
+#[test]
+fn a_method_owner_or_a_spread_argument_keeps_exposed() -> Result<(), String> {
+    let method = "export class Client {\n  run(p: Promise<number>, onErr: (e: unknown) => string) {\n    return p\n    .then(() => undefined)\n      .catch((e) => onErr(e));\n  }\n}\nexport const client = new Client();\n";
+    let method_test = "import { test, expect } from 'vitest';\nimport { Client } from '../src/m';\ntest('err', async () => {\n  await expect(new Client().run(Promise.reject('no'), (e) => 'Oops ' + e)).resolves.toEqual('Oops no');\n});\n";
+    let second = "export function run(a: number, p: Promise<number>) {\n  return p\n    .then(() => undefined)\n    .catch(() => a);\n}\n";
+    let spread = test_file(
+        "",
+        "  const pair = [1, Promise.resolve(1)] as const;\n  await expect(run(...pair, Promise.reject('no'))).resolves.toBe(1);",
+    );
+    let keyed = format!(
+        "{}export const go = () => module.exports['run'](Promise.resolve(1));\n",
+        chained(NEW)
+    );
+    let rejected = test_file("", &assertion("Promise.reject('no')"));
+    for (label, source, test) in [
+        ("method", method.to_string(), method_test.to_string()),
+        ("spread", second.to_string(), spread),
+        ("own module by key", keyed, rejected),
+    ] {
+        let finding = finding(&format!("then-{label}"), &source, OLD, NEW, &test)?;
+        assert_eq!(
+            finding.class,
+            ExposureClass::Exposed,
+            "{label}: {:?}",
+            finding.missing
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_promise_type_in_the_test_file_is_not_a_use_of_promise() -> Result<(), String> {
+    let finding = finding(
+        "then-rejected-typed",
+        &chained(NEW),
+        OLD,
+        NEW,
+        &test_file(
+            "",
+            &format!(
+                "  const bad: Promise<number> = Promise.reject('no');\n{}",
+                assertion("bad")
+            ),
+        ),
     )?;
     assert_eq!(
         finding.class,

@@ -1329,7 +1329,7 @@ const RUNNER_MODULES: &[&str] = &[
 /// Node built-ins whose members compute values or perform I/O. `assert`,
 /// `test`, `process` and the subprocess module (whose sync calls throw on a failing
 /// command) are deliberately absent.
-const NODE_BUILTINS: &[&str] = &[
+pub(super) const NODE_BUILTINS: &[&str] = &[
     "buffer",
     "crypto",
     "events",

@@ -4582,25 +4582,34 @@ every related test call passes `p` a rejected promise: it reads
 `weakly_exposed`. The rule needs all of the following, and otherwise keeps the
 earlier reading. `p` is a plain owner parameter the owner mentions only as that
 receiver, so no `catch`, `finally`, earlier `then`, `await` or reassignment
-sits before the call. `handler` is an inline function in the first argument,
-and the changed line lies inside it, or the one-line replacement changed
-nothing outside it. Every enumerated call passes `Promise.reject(..)`, written
-in place or bound once to a `const` in the test body. The test file binds no
-`Promise` of its own, does not patch it and holds no `'Promise'` string. The
-finding speaks only of the calls read; it states no runtime outcome.
+sits before the call. The owner is a top-level `function` or `const` binding,
+never a class or object method. `handler` is an inline function in the first
+argument, and the changed line lies inside it, or the one-line replacement
+changed nothing outside it. Every enumerated call passes `Promise.reject(..)`,
+written in place or bound once to a `const` in the test body, with no spread
+argument at or before it. The test file binds no `Promise` value of its own,
+does not patch it and holds no `'Promise'` string. The finding speaks only of
+the calls read; it states no runtime outcome.
 
 "Every call" reaches past the related tests. Every test body of a related test
 file may name the owner only as a plain call: `.call`, `.apply`, an alias, a
 callback hand-off (`xs.map(run)`), a computed member or a dynamic import keeps
-the earlier reading, and so does a sibling call that may fulfil. No other
-module of the workspace may import the owner, directly or through a barrel,
-and the workspace must have been read completely. The owner's own module may
-name it only in its declaration and exports.
+the earlier reading, and so does a sibling call that may fulfil. The owner's
+own module may name it only to declare and export it. No other module of the
+workspace may have a specifier (import, re-export, `require`, `import()`,
+`importActual`) that resolves to, or may resolve to, the owner's module,
+whatever it binds, and the workspace must have been read completely. A
+computed `import()` or `require()`, a module glob, `createRequire`, `require`
+passed as a value and an unparsable module count as ones that may. A specifier
+that resolves to no workspace file may be the owner's module unless it names a
+Node builtin or a registry dependency of a `package.json` at or above the
+importer and no `paths` key claims it.
 
-Limits: a module that consumes the owner through a namespace re-export
-(`export * as ns from`, then `import { ns }`), a file the adapter does not
-analyze, and a `Promise` patch outside the related test files are not seen. A
-`.catch` handler that only fulfilling inputs reach is not read.
+Limits: not seen are a file the adapter does not analyze; a `Promise` patch
+outside the related test files; an alias the adapter cannot read (bundler
+configuration, an unread `paths`) spelled like a declared dependency or a
+builtin; and a loader reached under another name with a non-relative
+specifier. A `.catch` handler that only fulfilling inputs reach is not read.
 
 ## Required Evidence
 
@@ -4618,7 +4627,8 @@ analyze, and a `Promise` patch outside the related test files are not seen. A
   or an inline literal table row (rule 11).
 - Rule 8 is the only path to a TypeScript `static_unknown`, and an
   `exposed` finding never carries `typescript_mock_only_observer`.
-- No TypeScript finding has class `reachable_unrevealed`.
+- No TypeScript finding has class `reachable_unrevealed`, except the
+  unrun `.then` handler below (#21650).
 - The value-family guard keeps the one-hop local credit
   (`const r = price(150); expect(r).toBe(130)` stays `exposed`).
 

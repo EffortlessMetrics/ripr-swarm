@@ -13,38 +13,47 @@
 //! to exactly that), any unreadable call, and a test file that rebinds,
 //! patches or spells `'Promise'` keep the earlier verdict.
 //!
-//! "Every call" is checked beyond the related tests: every test body of a
-//! related test file may name the owner only as a plain call, and no other
-//! module of the workspace may import it (an incompletely read workspace
-//! counts as one that does). The owner's own module may name it only to
-//! export it.
+//! Only a free function is read: a top-level `function` or `const` binding of
+//! the owner's module, never a class or object method. "Every call" is checked
+//! beyond the related tests: every test body of a related test file may name
+//! the owner only as a plain call, and the owner's own module may name it only
+//! to declare and export it. Every other module of the workspace must have no
+//! specifier (import, re-export, `require`, `import()`, `importActual`) that
+//! resolves to, or may resolve to, the owner's module, whatever it binds; a
+//! computed load there counts as one that may. A specifier that resolves to no
+//! workspace file may be the owner's module unless it names a Node builtin or
+//! a registry dependency of a `package.json` above the importer.
 //!
-//! Limit: a module that reaches the owner through a namespace re-export
-//! (`export * as ns from`) under a name that is not a namespace import, or
-//! from a file the adapter does not analyze, is not seen. Nor is a
-//! `Promise` patch made outside the related test files.
+//! Limits: not seen are a file the adapter does not analyze, a `Promise` patch
+//! made outside the related test files, an alias (bundler, `paths` the adapter
+//! cannot read) spelled like a declared dependency or a builtin, and a loader
+//! reached under a name other than `require`, `createRequire`, `import` or the
+//! runners' `importActual` / `requireActual` with a non-relative specifier.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use oxc_ast::ast::{
     Argument, ArrowFunctionExpression, AssignmentTarget, BindingIdentifier, BindingPattern,
-    CallExpression, ComputedMemberExpression, ExportDefaultDeclaration, ExportNamedDeclaration,
-    Expression, FormalParameters, Function, IdentifierReference, ImportExpression, NewExpression,
-    StaticMemberExpression, StringLiteral, TemplateElement, VariableDeclarationKind,
-    VariableDeclarator,
+    BindingProperty, CallExpression, ComputedMemberExpression, ExportAllDeclaration,
+    ExportDefaultDeclaration, ExportNamedDeclaration, Expression, FormalParameters, Function,
+    IdentifierReference, ImportDeclaration, ImportExpression, ImportOrExportKind, NewExpression,
+    Statement, StaticMemberExpression, StringLiteral, TSExternalModuleReference, TSTypeName,
+    TemplateElement, VariableDeclarationKind, VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::GetSpan;
 use oxc_syntax::scope::ScopeFlags;
 
-use super::computed_module_loads::{import_target, module_imports};
+use super::admission::NODE_BUILTINS;
+use super::computed_module_loads::import_target;
 use super::parse::parse_on_worker;
+use super::related_tests::{
+    ImportSourceResolution, ImporterAliasMap, import_source_resolution, importer_alias_map,
+    unavailable_config_claims,
+};
 use super::rounding_mode_guard::enumerated_call_arguments;
 use super::*;
-
-/// Owner text is a declaration, a class member or an object-literal member.
-const WRAPPERS: [(&str, &str); 3] = [("", ""), ("class __ripr_owner__ { ", " }"), ("({ ", " })")];
 
 /// What answers who else can call the owner. `sources` is `None` unless
 /// every workspace source was read.
@@ -94,7 +103,7 @@ pub(super) fn parameter_rejected_on_every_call(
     )?;
 
     let root = workspace_root?;
-    if owner.commonjs_whole_function {
+    if owner.commonjs_whole_function || owner.class_name.is_some() {
         return None;
     }
     let mut related_files = BTreeSet::new();
@@ -122,7 +131,7 @@ pub(super) fn parameter_rejected_on_every_call(
         called |= file_calls_are_all_rejected(owner, position, path, all_tests, reach)?;
     }
     if !called
-        || !owner_module_only_exports_owner(owner, root)
+        || !owner_is_a_free_function_only_exported(owner, root)
         || another_module_may_call(owner, &related_files, reach)
     {
         return None;
@@ -141,17 +150,13 @@ fn file_calls_are_all_rejected(
     reach: WorkspaceReach<'_>,
 ) -> Option<bool> {
     let target = import_target(owner);
-    let method = owner.class_name.is_some();
     let mut called = false;
     for test in all_tests.iter().filter(|test| test.file == path) {
         let mut names = OwnerNames {
             member: owner.name.clone(),
-            functions: BTreeSet::new(),
+            functions: BTreeSet::from([owner.name.clone()]),
             namespaces: BTreeSet::new(),
         };
-        if !method {
-            names.functions.insert(owner.name.clone());
-        }
         for import in test.imports_in_file.iter() {
             if import.namespace
                 && import_source_matches_owner(
@@ -163,15 +168,13 @@ fn file_calls_are_all_rejected(
                 )
             {
                 names.namespaces.insert(import.local.clone());
-            } else if !method
-                && reach.reexport_index.import_binds_owner(
-                    &test.file,
-                    import,
-                    &target,
-                    reach.alias_map,
-                    reach.workspace_root,
-                )
-            {
+            } else if reach.reexport_index.import_binds_owner(
+                &test.file,
+                import,
+                &target,
+                reach.alias_map,
+                reach.workspace_root,
+            ) {
                 names.functions.insert(import.local.clone());
             }
         }
@@ -251,9 +254,17 @@ impl<'a> Visit<'a> for OwnerUses<'_, '_> {
             walk::walk_call_expression(self, call);
             return;
         }
+        // A spread at or before the position shifts what lands there.
         match call
             .arguments
             .get(self.position)
+            .filter(|_| {
+                !call
+                    .arguments
+                    .iter()
+                    .take(self.position)
+                    .any(Argument::is_spread)
+            })
             .and_then(Argument::as_expression)
             .and_then(|argument| {
                 let span = argument.span();
@@ -296,16 +307,24 @@ impl<'a> Visit<'a> for OwnerUses<'_, '_> {
     }
 }
 
-/// The owner's module names it nowhere but in its declaration and exports, so
-/// nothing there hands it on (`xs.map(run)`, `const g = run`).
-fn owner_module_only_exports_owner(owner: &TypeScriptOwner, root: &Path) -> bool {
+/// The owner is a top-level `function` or `const` binding of its module, and
+/// the module names it nowhere but there and in its exports, so nothing there
+/// hands it on (`xs.map(run)`, `const g = run`, `exports['run']`).
+fn owner_is_a_free_function_only_exported(owner: &TypeScriptOwner, root: &Path) -> bool {
     let Some(source) = super::read_source_text(&root.join(&owner.file)) else {
         return false;
     };
     let name = owner.name.clone();
     parse_on_worker(&owner.file, &source, move |file, text, allocator| {
         let parsed = oxc_parser::Parser::new(allocator, text, source_type_for(file)).parse();
-        if parsed.panicked || !parsed.errors.is_empty() {
+        if parsed.panicked
+            || !parsed.errors.is_empty()
+            || !parsed
+                .program
+                .body
+                .iter()
+                .any(|statement| declares_at_top_level(statement, &name))
+        {
             return false;
         }
         let mut uses = ModuleUses {
@@ -316,6 +335,31 @@ fn owner_module_only_exports_owner(owner: &TypeScriptOwner, root: &Path) -> bool
         !uses.handed_on
     })
     .unwrap_or(false)
+}
+
+fn declares_at_top_level(statement: &Statement<'_>, name: &str) -> bool {
+    use oxc_ast::ast::{Declaration, ExportDefaultDeclarationKind};
+    let function = |function: &Function<'_>| function.id.as_ref().is_some_and(|id| id.name == name);
+    let constant = |declaration: &oxc_ast::ast::VariableDeclaration<'_>| {
+        declaration.kind == VariableDeclarationKind::Const
+            && declaration.declarations.iter().any(
+                |one| matches!(&one.id, BindingPattern::BindingIdentifier(id) if id.name == name),
+            )
+    };
+    match statement {
+        Statement::FunctionDeclaration(declaration) => function(declaration),
+        Statement::VariableDeclaration(declaration) => constant(declaration),
+        Statement::ExportNamedDeclaration(export) => match &export.declaration {
+            Some(Declaration::FunctionDeclaration(declaration)) => function(declaration),
+            Some(Declaration::VariableDeclaration(declaration)) => constant(declaration),
+            _ => false,
+        },
+        Statement::ExportDefaultDeclaration(export) => matches!(
+            &export.declaration,
+            ExportDefaultDeclarationKind::FunctionDeclaration(declaration) if function(declaration)
+        ),
+        _ => false,
+    }
 }
 
 struct ModuleUses<'n> {
@@ -333,8 +377,25 @@ impl<'a> Visit<'a> for ModuleUses<'_> {
         walk::walk_static_member_expression(self, member);
     }
 
+    fn visit_computed_member_expression(&mut self, member: &ComputedMemberExpression<'a>) {
+        self.handed_on |= matches!(
+            &member.expression,
+            Expression::StringLiteral(key) if key.value == self.name
+        );
+        walk::walk_computed_member_expression(self, member);
+    }
+
+    // `const { run: go } = module.exports`.
+    fn visit_binding_property(&mut self, property: &BindingProperty<'a>) {
+        self.handed_on |= property
+            .key
+            .static_name()
+            .is_some_and(|key| key == self.name);
+        walk::walk_binding_property(self, property);
+    }
+
     // `export { run as go }` and `export default run` reach other modules
-    // only through an import, which `another_module_may_call` reads.
+    // only through a specifier, which `another_module_may_call` reads.
     fn visit_export_named_declaration(&mut self, export: &ExportNamedDeclaration<'a>) {
         if let Some(declaration) = &export.declaration {
             self.visit_declaration(declaration);
@@ -351,8 +412,9 @@ impl<'a> Visit<'a> for ModuleUses<'_> {
     }
 }
 
-/// Whether a module other than the owner's and `read` imports the owner, or
-/// loads modules in a way the import reader does not follow while naming it.
+/// Whether a module other than the owner's and `read` loads, or may load, the
+/// owner's module. Every way in from outside passes such a module, a barrel
+/// included, so the names it binds are not followed.
 fn another_module_may_call(
     owner: &TypeScriptOwner,
     read: &BTreeSet<PathBuf>,
@@ -361,7 +423,6 @@ fn another_module_may_call(
     let Some(sources) = reach.sources else {
         return true;
     };
-    let target = import_target(owner);
     sources.iter().any(|(file, source)| {
         if *file == owner.file
             || read.contains(file)
@@ -369,24 +430,220 @@ fn another_module_may_call(
                 file.extension().and_then(|extension| extension.to_str()),
                 Some("ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs")
             )
-            || !(source.contains("import") || source.contains("require"))
+            || !["import", "require", "from"]
+                .iter()
+                .any(|word| source.contains(word))
         {
             return false;
         }
-        let mentions = !identifier_offsets(source, &target.name).is_empty();
-        let Some(imports) = module_imports(file, source) else {
-            return mentions;
+        let Some(loads) = module_loads(file, source) else {
+            return true;
         };
-        (mentions && (source.contains("import(") || source.contains("require(")))
-            || imports.iter().any(|import| {
-                (mentions && import.namespace)
-                    || reach.reexport_index.import_binds_owner(
-                        file,
-                        import,
-                        &target,
-                        reach.alias_map,
-                        reach.workspace_root,
-                    )
+        loads.opaque
+            || loads
+                .specifiers
+                .iter()
+                .any(|specifier| may_be_owner_module(file, specifier, owner, reach))
+    })
+}
+
+/// The specifiers a module loads by, and whether it also loads in a way no
+/// specifier states.
+#[derive(Default)]
+struct ModuleLoads {
+    specifiers: BTreeSet<String>,
+    opaque: bool,
+}
+
+fn module_loads(file: &Path, source: &str) -> Option<ModuleLoads> {
+    let glob = source.contains("import.meta.glob") || source.contains("require.context");
+    parse_on_worker(file, source, move |file, text, allocator| {
+        let parsed = oxc_parser::Parser::new(allocator, text, source_type_for(file)).parse();
+        if parsed.panicked || !parsed.errors.is_empty() {
+            return None;
+        }
+        let mut loads = ModuleLoads {
+            opaque: glob,
+            ..ModuleLoads::default()
+        };
+        loads.visit_program(&parsed.program);
+        Some(loads)
+    })
+    .ok()
+    .flatten()
+}
+
+impl ModuleLoads {
+    /// The first argument of a load: a specifier, or a computed one.
+    fn load(&mut self, argument: Option<&Expression<'_>>) {
+        match argument.map(Expression::without_parentheses) {
+            Some(Expression::StringLiteral(literal)) => {
+                self.specifiers.insert(literal.value.to_string());
+            }
+            Some(Expression::TemplateLiteral(template))
+                if template.expressions.is_empty() && template.quasis.len() == 1 =>
+            {
+                self.specifiers
+                    .extend(template.quasis.iter().map(|q| q.value.raw.to_string()));
+            }
+            _ => self.opaque = true,
+        }
+    }
+}
+
+impl<'a> Visit<'a> for ModuleLoads {
+    fn visit_import_declaration(&mut self, import: &ImportDeclaration<'a>) {
+        if import.import_kind != ImportOrExportKind::Type {
+            self.specifiers.insert(import.source.value.to_string());
+        }
+    }
+
+    fn visit_export_named_declaration(&mut self, export: &ExportNamedDeclaration<'a>) {
+        if export.export_kind != ImportOrExportKind::Type
+            && let Some(source) = &export.source
+        {
+            self.specifiers.insert(source.value.to_string());
+        }
+        walk::walk_export_named_declaration(self, export);
+    }
+
+    fn visit_export_all_declaration(&mut self, export: &ExportAllDeclaration<'a>) {
+        if export.export_kind != ImportOrExportKind::Type {
+            self.specifiers.insert(export.source.value.to_string());
+        }
+    }
+
+    fn visit_ts_external_module_reference(&mut self, reference: &TSExternalModuleReference<'a>) {
+        self.specifiers
+            .insert(reference.expression.value.to_string());
+    }
+
+    fn visit_import_expression(&mut self, expression: &ImportExpression<'a>) {
+        self.load(Some(&expression.source));
+        walk::walk_import_expression(self, expression);
+    }
+
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        let first = || call.arguments.first().and_then(Argument::as_expression);
+        match &call.callee {
+            Expression::Identifier(id) if id.name == "require" => {
+                self.load(first());
+                for argument in &call.arguments {
+                    self.visit_argument(argument);
+                }
+                return;
+            }
+            Expression::Identifier(id) if id.name == "createRequire" => self.opaque = true,
+            Expression::StaticMemberExpression(member)
+                if matches!(
+                    member.property.name.as_str(),
+                    "importActual" | "requireActual" | "importMock" | "requireMock"
+                ) =>
+            {
+                self.load(first());
+            }
+            _ => {}
+        }
+        walk::walk_call_expression(self, call);
+    }
+
+    // `require.resolve`, `require.cache`: the object is not a hand-off.
+    fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
+        if !matches!(&member.object, Expression::Identifier(id) if id.name == "require") {
+            walk::walk_static_member_expression(self, member);
+        }
+    }
+
+    // `const load = require`.
+    fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
+        self.opaque |= id.name == "require";
+    }
+
+    // A relative path written anywhere else (`require.resolve`, an aliased
+    // loader) is read as one too.
+    fn visit_string_literal(&mut self, literal: &StringLiteral<'a>) {
+        if literal.value.starts_with("./") || literal.value.starts_with("../") {
+            self.specifiers.insert(literal.value.to_string());
+        }
+    }
+}
+
+/// Whether `specifier`, written in `importer`, resolves or may resolve to the
+/// owner's module.
+fn may_be_owner_module(
+    importer: &Path,
+    specifier: &str,
+    owner: &TypeScriptOwner,
+    reach: WorkspaceReach<'_>,
+) -> bool {
+    let relative = super::paths::is_relative_specifier(specifier);
+    // `./m?raw` names the same file.
+    let path = match specifier.split_once('?') {
+        Some((path, _)) if relative => path,
+        _ => specifier,
+    };
+    match import_source_resolution(importer, path, owner, reach.alias_map, reach.workspace_root) {
+        ImportSourceResolution::OwnerModule => true,
+        ImportSourceResolution::OtherModule => false,
+        ImportSourceResolution::Unresolved => {
+            relative || !is_external_package(importer, specifier, reach)
+        }
+    }
+}
+
+/// A Node builtin, or a dependency a `package.json` at or above `importer`
+/// takes from a registry, that no `paths` key claims.
+fn is_external_package(importer: &Path, specifier: &str, reach: WorkspaceReach<'_>) -> bool {
+    let Some(root) = reach.workspace_root else {
+        return false;
+    };
+    if let Some(map) = reach.alias_map {
+        let claimed = match importer_alias_map(map, root, importer) {
+            ImporterAliasMap::Root => map.paths_key_matches(specifier),
+            ImporterAliasMap::Nested(nested) => nested.paths_key_matches(specifier),
+            ImporterAliasMap::NestedUnavailable(dir) => {
+                unavailable_config_claims(map, &dir, specifier)
+            }
+        };
+        if claimed {
+            return false;
+        }
+    }
+    let mut segments = specifier.split('/');
+    let Some(mut name) = segments.next().map(str::to_string) else {
+        return false;
+    };
+    if specifier.starts_with("node:")
+        || NODE_BUILTINS.contains(&specifier)
+        || matches!(
+            specifier,
+            "assert" | "assert/strict" | "child_process" | "http" | "https" | "net" | "process"
+        )
+    {
+        return true;
+    }
+    if name.starts_with('@')
+        && let Some(second) = segments.next()
+    {
+        name = format!("{name}/{second}");
+    }
+    importer.ancestors().skip(1).any(|directory| {
+        super::read_source_text(&root.join(directory).join("package.json"))
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .is_some_and(|manifest| {
+                [
+                    "dependencies",
+                    "devDependencies",
+                    "peerDependencies",
+                    "optionalDependencies",
+                ]
+                .iter()
+                .filter_map(|field| manifest.get(field)?.get(&name)?.as_str())
+                .any(|version| {
+                    !["workspace:", "file:", "link:", "portal:"]
+                        .iter()
+                        .any(|local| version.starts_with(local))
+                })
             })
     })
 }
@@ -429,26 +686,17 @@ fn handler_parameter(
 
 /// Parse the owner's text; handler spans are byte offsets into `source`.
 fn read_owner(file: &Path, source: &str) -> Option<OwnerReader> {
-    for (prefix, suffix) in WRAPPERS {
-        let wrapped = format!("{prefix}{source}{suffix}");
-        let found = parse_on_worker(file, &wrapped, |file, text, allocator| {
-            let parsed = oxc_parser::Parser::new(allocator, text, source_type_for(file)).parse();
-            if parsed.panicked || !parsed.errors.is_empty() {
-                return None;
-            }
-            let mut reader = OwnerReader::default();
-            reader.visit_program(&parsed.program);
-            Some(reader)
-        });
-        if let Ok(Some(mut reader)) = found {
-            for (_, (start, end)) in &mut reader.handlers {
-                *start = start.checked_sub(prefix.len())?;
-                *end = end.checked_sub(prefix.len())?;
-            }
-            return Some(reader);
+    parse_on_worker(file, source, |file, text, allocator| {
+        let parsed = oxc_parser::Parser::new(allocator, text, source_type_for(file)).parse();
+        if parsed.panicked || !parsed.errors.is_empty() {
+            return None;
         }
-    }
-    None
+        let mut reader = OwnerReader::default();
+        reader.visit_program(&parsed.program);
+        Some(reader)
+    })
+    .ok()
+    .flatten()
 }
 
 #[derive(Default)]
@@ -647,6 +895,9 @@ fn is_promise(expression: &Expression<'_>) -> bool {
 }
 
 impl<'a> Visit<'a> for PromiseUses {
+    // `Promise<number>` as a type is not a use of the value.
+    fn visit_ts_type_name(&mut self, _: &TSTypeName<'a>) {}
+
     fn visit_string_literal(&mut self, literal: &StringLiteral<'a>) {
         self.spelled |= literal.value == "Promise";
     }
