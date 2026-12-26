@@ -471,7 +471,26 @@ fn rust_test_stub_for_target(
     } else {
         PathScope::ChildModule
     };
-    let body = stub_body(seam, &signature, &scope_import, source, path_scope, &scope)?;
+    let body_with = |copy_inputs| {
+        stub_body(
+            seam,
+            &signature,
+            &scope_import,
+            source,
+            path_scope,
+            &scope,
+            copy_inputs,
+        )
+    };
+    // #17454: inputs copied from an existing test may be the ones under
+    // which both operators return the same value (`threshold = 100` for a
+    // boundary at `amount = 0`). That says nothing about other inputs, so
+    // the stub is written without the copy and the parameter stays a
+    // fill-in; only a result that holds without copied values refuses.
+    let body = match body_with(true) {
+        Err(TestStubRefusal::SameBoundaryOutput) => body_with(false)?,
+        other => other?,
+    };
     // #8891: a second run for the same seam recomputes byte-identical text.
     // When the name collision is that earlier stub, the CLI reports "already
     // written" instead of suffixing a `_2` duplicate; a different test that
@@ -882,6 +901,7 @@ fn stub_body(
     source: &str,
     path_scope: PathScope<'_>,
     scope: &StubScope<'_>,
+    copy_inputs: bool,
 ) -> Result<StubBody, TestStubRefusal> {
     // `Self` is substituted with the impl type as the owner spells it, and
     // each completed type is respelled for the test once; respelling the
@@ -1026,9 +1046,10 @@ fn stub_body(
     // below reads exactly what this one call pushed.
     let pushed = pushed_buffer_parameter(seam, signature, source);
 
-    // #8361: a boundary stub on a free function copies the parameters the
-    // comparison does not read from an existing test's literal call, so the
-    // stub runs on one concrete case.
+    // #8361: a boundary stub on a free function or an inherent method or
+    // associated function copies the parameters the comparison does not read
+    // from an existing test's literal call, so the stub runs on one concrete
+    // case.
     let bindings: Vec<String> = signature
         .params
         .iter()
@@ -1040,31 +1061,28 @@ fn stub_body(
                 .unwrap_or_else(|| format!("arg{}", index + 1))
         })
         .collect();
-    let reused = (seam.kind() == SeamKind::PredicateBoundary
-        && !boundary.is_empty()
-        && signature.receiver.is_none()
-        && self_type.is_none()
-        && qualified_self.is_none()
-        && matches!(path_scope, PathScope::ChildModule))
-    .then(|| {
-        let open: Vec<String> = bindings
-            .iter()
-            .filter(|binding| {
-                !boundary.iter().any(|(name, _)| name == *binding)
-                    && pushed.as_ref().is_none_or(|(name, _)| name != *binding)
+    let reused =
+        (copy_inputs && seam.kind() == SeamKind::PredicateBoundary && !boundary.is_empty())
+            .then(|| {
+                let open: Vec<String> = bindings
+                    .iter()
+                    .filter(|binding| {
+                        !boundary.iter().any(|(name, _)| name == *binding)
+                            && pushed.as_ref().is_none_or(|(name, _)| name != *binding)
+                    })
+                    .cloned()
+                    .collect();
+                let owner = reused_inputs::OwnerSite {
+                    source,
+                    seam_offset: seam.byte_offset(),
+                    integration_crate: match path_scope {
+                        PathScope::ChildModule => None,
+                        PathScope::Integration(crate_name) => Some(crate_name),
+                    },
+                };
+                reused_inputs::reused_inputs(signature, &bindings, &open, &boundary, &owner, scope)
             })
-            .cloned()
-            .collect();
-        reused_inputs::reused_inputs(
-            signature,
-            &bindings,
-            &open,
-            &boundary,
-            seam.byte_offset(),
-            scope,
-        )
-    })
-    .flatten();
+            .flatten();
     let input_setup = reused.as_ref().map(|reused| {
         let values = reused
             .values
