@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_entry_differential.rs|Command::new|1|typescript-preview|#20723: integration test runs the worktree-built ripr binary against isolated temporary TypeScript workspaces to check which changed helper lines the differential reading credits; no shell, network, or user-repository mutation.
