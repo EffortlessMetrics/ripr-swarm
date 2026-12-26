@@ -17,7 +17,7 @@
 //! caller already fails closed on that path (lexical fallback for file
 //! facts, typed limitations or no evidence elsewhere).
 
-use ra_ap_syntax::{Edition, Parse, SourceFile};
+use ra_ap_syntax::{AstNode, Edition, Parse, SourceFile, ast};
 
 #[cfg(all(test, feature = "lang-python"))]
 mod preview_diff_tests;
@@ -55,6 +55,26 @@ pub(crate) fn parse_clean_source_file(text: &str) -> Option<Parse<SourceFile>> {
     let (parse, error_count) = parse_source_file_checked(text);
     mark_within_nesting_budget(text);
     (error_count == 0).then_some(parse)
+}
+
+/// Parse `text` as one whole Rust expression when it is within the nesting
+/// budget and parses without errors; `None` otherwise.
+///
+/// `ast::Expr::parse(..).ok()` is not that check. The expression entry point
+/// wraps anything left after the first expression in an `ERROR` root and
+/// reports no syntax error for it, and `Parse::ok` then unwraps a failed
+/// cast: `out.push(4); out.len()` (two statements on one line) panicked, and
+/// a line nested past the budget overflowed the worker stack and aborted
+/// the process (#20299). Both read as "not one expression" here.
+pub(crate) fn parse_clean_expression(text: &str) -> Option<ast::Expr> {
+    if rust_nesting_refusal(text).is_some() {
+        return None;
+    }
+    let parse = ast::Expr::parse(text, Edition::CURRENT);
+    if !parse.errors().is_empty() {
+        return None;
+    }
+    ast::Expr::cast(parse.syntax_node())
 }
 
 /// Whether the per-thread parse memo holds `text` and an earlier

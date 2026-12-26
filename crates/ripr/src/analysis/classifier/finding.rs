@@ -23,6 +23,44 @@ const PROXIMITY_ONLY_INSPECTION_NEXT_STEP: &str = "The indexed related tests do 
 const PROXIMITY_ONLY_BOUNDARY_INSPECTION_NEXT_STEP: &str = "The indexed related tests do not establish a call to the changed owner, and no test input that exercises the changed condition was detected. Inspect existing tests, doctests and examples for a call whose input makes that condition both true and false before changing assertions; add a test only if that inspection finds none.";
 const NO_BOUNDARY_INPUT_MISSING: &str = "No detected boundary input for the changed predicate";
 
+/// #10671: whether one related test both supplied an observed boundary value
+/// and holds a listed weak oracle row. The value's producer-side file and line
+/// name its test. A value with no file or outside every related test, or a
+/// line shared by several tests (a macro expansion) where any of them lacks a
+/// weak row, does not count.
+fn weak_oracle_test_supplies_boundary_input(
+    context: &ProbeContext<'_>,
+    evidence: &ClassifiedProbeEvidence,
+    rows: &[RelatedTest],
+) -> bool {
+    let holds_weak_row = |test: &TestSummary| {
+        rows.iter().any(|row| {
+            row.oracle_strength == OracleStrength::Weak
+                && row.line == test.start_line
+                && row.file == test.file
+                && row.name == test.name
+        })
+    };
+    evidence
+        .activation
+        .observed_values
+        .iter()
+        // The same `left == right` reading infection `yes` rests on.
+        .filter(|fact| fact.value.contains(" == "))
+        .any(|fact| {
+            let mut supplied_by = context
+                .related_tests
+                .iter()
+                .map(|(test, _)| *test)
+                .filter(|test| {
+                    fact.file.as_ref() == Some(&test.file)
+                        && (test.start_line..=test.end_line).contains(&fact.line)
+                })
+                .peekable();
+            supplied_by.peek().is_some() && supplied_by.all(holds_weak_row)
+        })
+}
+
 /// #15537 review: whether the asserted call of the owner's name in `row`'s
 /// oracle, spelled with `qualifier`, is the owner itself. A row's relation
 /// reason is test-level reach, so a test that calls the owner and asserts a
@@ -374,7 +412,9 @@ pub(in crate::analysis) fn build_finding_with_origins(
             context.owner_assertion_shaped,
             &stop_reasons,
             // #10622: infection `yes` means a related test already supplies
-            // the changed boundary input; only the oracle is weak.
+            // the changed boundary input; only the oracle is weak. #10671:
+            // the weak oracle must be that test's own, or the step would name
+            // another test's assertion.
             boundary_input_observed_with_weak_oracle(
                 &class,
                 &context.probe.family,
@@ -382,7 +422,7 @@ pub(in crate::analysis) fn build_finding_with_origins(
                 &evidence.discriminate,
                 &related_tests,
                 &stop_reasons,
-            ),
+            ) && weak_oracle_test_supplies_boundary_input(context, &evidence, &related_tests),
             collection_contents_check_side_effect,
         )
     };

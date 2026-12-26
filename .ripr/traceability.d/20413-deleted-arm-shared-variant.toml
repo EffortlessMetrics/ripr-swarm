@@ -1,0 +1,20 @@
+# A result-side variant another site of the owner still yields does not
+# confirm a match arm through the token rule (#20413).
+[[extend]]
+id = "RIPR-SPEC-0229"
+tests = [
+  "crates/ripr/tests/deleted_arm_shared_variant.rs::a_removed_arm_is_not_confirmed_through_another_arms_variant",
+  "crates/ripr/tests/deleted_arm_shared_variant.rs::a_removed_arm_is_not_confirmed_through_another_return_site",
+  "crates/ripr/tests/deleted_arm_shared_variant.rs::a_removed_arm_with_a_variant_of_its_own_keeps_credit",
+  "crates/ripr/tests/deleted_arm_shared_variant.rs::a_removed_string_arm_selected_by_the_call_literal_keeps_credit",
+]
+code = [
+  "crates/ripr/src/analysis/classify/arm_selection/shared_result.rs",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/rust_deleted_arm_shared_variant_not_confirmed",
+  "fixtures/rust_deleted_arm_own_variant_exposed",
+]
