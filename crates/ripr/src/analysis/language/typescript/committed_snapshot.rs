@@ -16,7 +16,7 @@ use super::*;
 mod config_admission;
 
 /// Text after skipping whitespace, `/* */` comments and `//` line comments.
-fn skip_trivia(mut text: &str) -> &str {
+pub(super) fn skip_trivia(mut text: &str) -> &str {
     loop {
         text = text.trim_start();
         if let Some(inner) = text.strip_prefix("//") {

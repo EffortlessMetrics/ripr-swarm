@@ -279,6 +279,36 @@ fn builder_pattern_matches_exactly_the_former_string_predicate() {
     assert_eq!(super::BuilderPattern::of("amount(100)"), None);
 }
 
+/// #20534: `builder` and `with_` count only as whole names, so a longer
+/// identifier that merely contains one is not read as a builder line.
+#[test]
+fn builder_pattern_matches_whole_names() {
+    for (line, expected) in [
+        (
+            "order_builder.total(5)",
+            Some(super::BuilderPattern::BuilderCall),
+        ),
+        (
+            "let b = builders::order().build();",
+            Some(super::BuilderPattern::BuilderCall),
+        ),
+        (
+            "Config::default().with_retries(3)",
+            Some(super::BuilderPattern::WithSetter),
+        ),
+        ("rebuilder.run(1)", None),
+        ("x.forthwith_send(1)", None),
+        ("report.starts_with_prefix(2)", None),
+        // Still read as a setter: one line cannot say whose method it is.
+        (
+            "ledger.amount(100)",
+            Some(super::BuilderPattern::NamedSetter),
+        ),
+    ] {
+        assert_eq!(super::BuilderPattern::of(line), expected, "{line}");
+    }
+}
+
 #[test]
 fn a_constant_the_file_imports_is_not_read_from_a_same_named_declaration() {
     let source = "mod a { pub const KB: u64 = 1000; }\nmod b {\n    use external::KB;\n}\n";
@@ -6929,5 +6959,16 @@ fn split_top_level_args_keeps_char_literals_whole_and_leaves_lifetimes() {
         ("first::<'a,'b>, ','", vec!["first::<'a", "'b>", "','"]),
     ] {
         assert_eq!(split_top_level_args(text), expected, "{text}");
+    }
+}
+
+#[test]
+fn a_tuple_field_index_is_not_a_visible_operand() {
+    // #20424
+    for projection in ["p.1", "self.0", "pair().1", "rows[0].1", "p.0.1", "(p).0"] {
+        assert!(visible_operand(projection, None).is_none(), "{projection}");
+    }
+    for literal in ["10", "1.0", "-1.5"] {
+        assert!(visible_operand(literal, None).is_some(), "{literal}");
     }
 }

@@ -829,6 +829,27 @@ impl SourceText {
         }
     }
 
+    /// The exact parser-owned range in this retained file allocation. Equal
+    /// text from another allocation or an owned/lexical reconstruction carries
+    /// no source-span authority.
+    pub(crate) fn range_in(&self, source: &Arc<str>) -> Option<std::ops::Range<usize>> {
+        let SourceTextInner::Shared {
+            source: home,
+            start,
+            len,
+        } = &self.inner
+        else {
+            return None;
+        };
+        if !Arc::ptr_eq(home, source) {
+            return None;
+        }
+        let start = *start as usize;
+        let end = start.checked_add(*len as usize)?;
+        source.get(start..end)?;
+        Some(start..end)
+    }
+
     /// The shared allocation, for mechanism pins that prove children reuse
     /// the file's `source` instead of copying it. `None` for `Owned` text.
     #[cfg(test)]
@@ -1228,8 +1249,9 @@ pub struct LetBindingFact {
     /// `value` for `let Config { score: value } = ..`).
     pub name: String,
     /// Byte offset in the stored function body immediately after this `let`
-    /// statement's closing `;`. Zero means a legacy fact: callers fall back to
-    /// `line`-only shadow rules.
+    /// statement's closing `;`. Zero means a legacy fact, or a renaming `use`
+    /// inside a macro argument, which holds from its block's first line
+    /// (#20180): callers fall back to `line`-only shadow rules.
     #[serde(default)]
     pub shadow_after_offset: u32,
 }

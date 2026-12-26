@@ -215,9 +215,7 @@ pub(in crate::analysis) fn pushed_payload_lacks_separating_input(
 fn push_payload(line: &str, receiver: &str) -> Option<ast::Expr> {
     let masked = crate::analysis::extract::mask_comments_and_strings(line);
     let text = masked.trim().trim_end_matches(';').trim();
-    let expr = ast::Expr::parse(text, ra_ap_syntax::Edition::CURRENT)
-        .ok()
-        .ok()?;
+    let expr = crate::analysis::syntax::parse_clean_expression(text)?;
     let ast::Expr::MethodCallExpr(push) = expr else {
         return None;
     };

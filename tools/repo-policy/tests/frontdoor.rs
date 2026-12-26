@@ -10,6 +10,9 @@ use std::process::{Command, Output};
 #[path = "common/git_environment.rs"]
 mod git_environment;
 
+#[path = "frontdoor/qualification_plan.rs"]
+mod qualification_plan;
+
 fn copy(from: &Path, to: &Path) -> Result<(), String> {
     if from.is_dir() {
         std::fs::create_dir_all(to).map_err(|e| e.to_string())?;
