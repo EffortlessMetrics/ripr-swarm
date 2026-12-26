@@ -1,0 +1,9 @@
+# A repeated gate input flag with a different value is refused, not last-wins (#21621).
+[[extend]]
+id = "RIPR-SPEC-0014"
+tests = [
+  "crates/ripr/tests/gate_repeated_input_flags.rs::gate_evaluate_refuses_a_conflicting_repeat_of_each_input_flag",
+  "crates/ripr/tests/gate_repeated_input_flags.rs::gate_check_refuses_a_conflicting_repeat_of_each_input_flag",
+  "crates/ripr/tests/gate_repeated_input_flags.rs::a_second_exception_policy_does_not_replace_a_final_ledger",
+  "crates/ripr/tests/gate_repeated_input_flags.rs::a_repeated_mode_keeps_the_last_value",
+]

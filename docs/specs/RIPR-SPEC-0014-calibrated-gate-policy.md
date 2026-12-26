@@ -195,6 +195,11 @@ A policy-eligible candidate must satisfy all of these conditions:
 
 1. Current PR guidance or a gap ledger supplies the candidate. Repo exposure
    provides advisory context only. A baseline supplies comparison data.
+   Each of these inputs, and every other single-file gate input or output
+   flag, is named once: a repeat with a different path is refused as a usage
+   error naming both values, in `gate evaluate` and `gate check`, and an
+   identical repeat is absorbed. A later file never silently replaces an
+   earlier one (#21621).
 2. The candidate is visible under configured severity and suppression policy.
 3. The candidate is tied to a changed seam, changed owner function, or accepted
    PR-guidance changed-line fallback.
