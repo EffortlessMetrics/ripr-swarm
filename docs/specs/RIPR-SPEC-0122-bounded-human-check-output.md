@@ -213,9 +213,9 @@ remainder that does not exist:
   base-side or entirely unresolved currentness says so (`All N omitted
   finding(s) are base-side evidence, not candidate edit targets.`). Pure
   lower-priority omitted sets keep the single count clause.
-- Byte-identical hidden rows (same location, class, kind, reason and any
-  stub sub-block) collapse into one bullet ending ` (xN)`, where `N` is the
-  number of findings it stands for (#8389), and same-owner rows group as
+- Byte-identical hidden rows (same location, class, kind, reason,
+  test note and any stub sub-block) collapse into one bullet ending ` (xN)`,
+  where `N` is the number of findings it stands for (#8389), and same-owner rows group as
   described below (#14299). The count line and the `… and N more`
   continuation keep counting findings, not bullets, so no finding disappears
   from the totals; the twenty-row listing cap counts rows.
@@ -232,6 +232,39 @@ after that blank line, so exactly one blank line separates them; a report
 with no trailing note keeps its final blank line (#14318).
 `--format human-full` follows the same rule: its last finding block ends
 with one blank line, and a trailing `Note:` opens directly after it.
+
+A `Hidden:` row prints its reason whole, on one line, with whitespace
+collapsed (#20248). One exception keeps the report bounded: a reason longer
+than 900 characters, which only a very long quoted source expression produces,
+prints its first and last 400 characters around
+`… (<N> characters left out) …`, so the claim and the hedge at its end still
+print. The reason is the one the row
+already named (the static limitation, else the first missing entry, else the
+class's stage summary); the row writes no reason of its own.
+
+A gap row may add one note after the reason. A gap row is a `weak`,
+`unrevealed` or `no path` finding that is current on the candidate side, has no
+static limitation, has no untraced reach witness and whose digest would not
+call its missing entry an `Analyzer limit`. No other row takes a note. A note
+follows the reason without the reason's final period:
+
+```text
+- src/lib.rs:10 (weak); kind: predicate; reason: <reason>; test file: tests/label.rs
+- src/lib.rs:21 (no path); kind: predicate; reason: <reason>; test file: tests/label.rs (no call path found)
+```
+
+The test file is the producer's suggested test file, else the related test the
+digest would name. It is noted only when the selected finding names it neither
+as its related test nor as its suggested test file. A `no path` row reads
+`test file: <file> (no call path found)`; a `weak` or `unrevealed` row
+whose reach is not established reads
+`test file: <file> (test reach not confirmed)`.
+
+A gap row with no test ripr can name takes no note.
+
+Rows group (#14299) on the whole text after `kind:`, so rows whose reasons or
+notes differ stay apart. `same as above` stands for the reason alone; the row
+keeps its own note.
 
 Hidden finding locations use the same shared location renderer as selected
 and full findings: paths under the analysis root carry `./` and a
@@ -282,8 +315,8 @@ take the first 20 omitted findings in report order and keep the ones that offer
 a stub route, so a routed stub row can fall outside the displayed `Hidden:`
 window and a row inside that window can have no stub route (#14687).
 
-Omitted findings that share file, owner, class, currentness label and reason
-(findings with no resolved owner never group)
+Omitted findings that share file, owner, class, currentness label, reason
+and test note (findings with no resolved owner never group)
 print as one row that names the members' lines, the count, the owner and the
 kinds. The lines print as their consecutive runs (`3, 5` or `10-12, 15`)
 when there are at most three runs, so such a row never names a line that no

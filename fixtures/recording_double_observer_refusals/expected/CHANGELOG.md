@@ -296,3 +296,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — recording_double_observer_refusals (25)
+
+Reason:
+RIPR-SPEC-0122: Hidden rows print their reason whole, and a gap row may name its test file (#20248)
+
+Command:
+`cargo xtask goldens bless recording_double_observer_refusals --reason "..."`
+
+Updated:
+- `expected/human.txt`

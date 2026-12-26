@@ -237,3 +237,14 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_call_chain_literal_input (20)
+
+Reason:
+RIPR-SPEC-0122: Hidden rows print their reason whole, and a gap row may name its test file (#20248)
+
+Command:
+`cargo xtask goldens bless rust_call_chain_literal_input --reason "..."`
+
+Updated:
+- `expected/human.txt`

@@ -311,3 +311,14 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — typescript_call_removal_multiple_calls (26)
+
+Reason:
+RIPR-SPEC-0122: Hidden rows print their reason whole, and a gap row may name its test file (#20248)
+
+Command:
+`cargo xtask goldens bless typescript_call_removal_multiple_calls --reason "..."`
+
+Updated:
+- `expected/human.txt`

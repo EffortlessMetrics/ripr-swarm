@@ -53,7 +53,7 @@ Next: drill into the top finding:
 
 Hidden:
   1 lower-priority finding(s) omitted from default human output (TypeScript preview: 1).
-    - src/limiter.ts:3 (weak); kind: predicate; reason: Related tests reach `parseLimit` with a strong oracle, but the changed line has no statically comparable predicate boundary; static evidence cannot tie an assertion to the changed…
+    - src/limiter.ts:3 (weak); kind: predicate; reason: Related tests reach `parseLimit` with a strong oracle, but the changed line has no statically comparable predicate boundary; static evidence cannot tie an assertion to the changed branch.
   Hidden classes:
     weak = linked to a test, with only weak evidence of a check
   Full evidence: rerun with --format human-full

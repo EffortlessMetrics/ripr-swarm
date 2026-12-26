@@ -214,3 +214,14 @@ Command:
 
 Updated:
 - `expected/check.json`
+
+## Pending — manual_let_else_pairing (20)
+
+Reason:
+RIPR-SPEC-0122: Hidden rows print their reason whole, and a gap row may name its test file (#20248)
+
+Command:
+`cargo xtask goldens bless manual_let_else_pairing --reason "..."`
+
+Updated:
+- `expected/human.txt`

@@ -307,3 +307,14 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — inherent_receiver_foreign_helper (26)
+
+Reason:
+RIPR-SPEC-0122: Hidden rows print their reason whole, and a gap row may name its test file (#20248)
+
+Command:
+`cargo xtask goldens bless inherent_receiver_foreign_helper --reason "..."`
+
+Updated:
+- `expected/human.txt`

@@ -53,7 +53,7 @@ Next: drill into the top finding:
 
 Hidden:
   All 1 omitted finding(s) are base-side evidence, not candidate edit targets (TypeScript preview: 1).
-    - src/index.ts (old line 7) (weak); kind: predicate; reason: Related tests reach `record` with a strong oracle, but the changed line has no statically comparable predicate boundary; static evidence cannot tie an assertion to the changed…
+    - src/index.ts (old line 7) (weak); kind: predicate; reason: Related tests reach `record` with a strong oracle, but the changed line has no statically comparable predicate boundary; static evidence cannot tie an assertion to the changed branch.
   Hidden classes:
     weak = linked to a test, with only weak evidence of a check
   Full evidence: rerun with --format human-full

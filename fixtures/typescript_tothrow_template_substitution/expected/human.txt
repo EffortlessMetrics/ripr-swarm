@@ -18,7 +18,7 @@ Start here:
 
 Hidden:
   All 1 finding(s) are base-side evidence, not candidate edit targets — rerun with --format human-full for the full evidence (TypeScript preview: 1).
-    - src/trimEnd.ts (old line 3) (weak); kind: error_path; reason: Related test reaches `trimEnd` with broad error evidence; keep it weak until TypeScript preview can establish the thrown or rejected payload and emit a bounded error-path repair…
+    - src/trimEnd.ts (old line 3) (weak); kind: error_path; reason: Related test reaches `trimEnd` with broad error evidence; keep it weak until TypeScript preview can establish the thrown or rejected payload and emit a bounded error-path repair packet.
   Hidden classes:
     weak = linked to a test, with only weak evidence of a check
   Full evidence: rerun with --format human-full

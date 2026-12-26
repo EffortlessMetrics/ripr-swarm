@@ -55,8 +55,8 @@ Next: drill into the top finding:
 
 Hidden:
   2 lower-priority finding(s) omitted from default human output (Python preview: 2).
-    - swallow/fees.py:6 (weak); kind: return_value; reason: Related Python test reaches `raises_fee`, but its assertions observe a different behavior (strongest: `broad_error`) and none observes the changed return value; add or strengthen…
-    - swallow/fees.py:10 (weak); kind: return_value; reason: Related Python test reaches `dead_fee`, but its assertions observe a different behavior (strongest: `broad_error`) and none observes the changed return value; add or strengthen a…
+    - swallow/fees.py:6 (weak); kind: return_value; reason: Related Python test reaches `raises_fee`, but its assertions observe a different behavior (strongest: `broad_error`) and none observes the changed return value; add or strengthen a focused assertion for the returned value.
+    - swallow/fees.py:10 (weak); kind: return_value; reason: Related Python test reaches `dead_fee`, but its assertions observe a different behavior (strongest: `broad_error`) and none observes the changed return value; add or strengthen a focused assertion for the returned value.
   Hidden classes:
     weak = linked to a test, with only weak evidence of a check
   Full evidence: rerun with --format human-full

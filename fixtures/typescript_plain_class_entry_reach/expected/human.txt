@@ -52,10 +52,10 @@ Next: drill into the top finding:
 
 Hidden:
   4 lower-priority finding(s) omitted from default human output (TypeScript preview: 4).
-    - src/serialize.ts:9 (unknown: static analysis limited); kind: predicate; reason: Related tests reach `compareKeys` only through same-module callers (`serialize`); static evidence cannot confirm whether the changed behavior reaches their assertions, so whether…
-    - src/serialize.ts:15 (unknown: static analysis limited); kind: return_value; reason: Related tests reach `write` only through same-class callers (`serialize`); static evidence cannot confirm whether the changed behavior reaches their assertions, so whether a test…
-    - src/serialize.ts:19 (unknown: static analysis limited); kind: return_value; reason: Related tests reach `order` only through same-class callers (`serialize`); static evidence cannot confirm whether the changed behavior reaches their assertions, so whether a test…
-    - src/serialize.ts:33 (no path); kind: return_value; reason: No trusted TypeScript method receiver relation for `total`. Direct `new ClassName(...)` receiver calls are supported, but factories, dependency injection, mocked modules,…
+    - src/serialize.ts:9 (unknown: static analysis limited); kind: predicate; reason: Related tests reach `compareKeys` only through same-module callers (`serialize`); static evidence cannot confirm whether the changed behavior reaches their assertions, so whether a test checks the changed behavior is not established either way.
+    - src/serialize.ts:15 (unknown: static analysis limited); kind: return_value; reason: Related tests reach `write` only through same-class callers (`serialize`); static evidence cannot confirm whether the changed behavior reaches their assertions, so whether a test checks the changed behavior is not established either way.
+    - src/serialize.ts:19 (unknown: static analysis limited); kind: return_value; reason: Related tests reach `order` only through same-class callers (`serialize`); static evidence cannot confirm whether the changed behavior reaches their assertions, so whether a test checks the changed behavior is not established either way.
+    - src/serialize.ts:33 (no path); kind: return_value; reason: No trusted TypeScript method receiver relation for `total`. Direct `new ClassName(...)` receiver calls are supported, but factories, dependency injection, mocked modules, prototype aliases, and dynamic property access stay ambiguous in preview.
   Hidden classes:
     no path = no test path was found
     unknown: static analysis limited = reading the code was not enough for ripr to judge (analysis limited, not a verdict)

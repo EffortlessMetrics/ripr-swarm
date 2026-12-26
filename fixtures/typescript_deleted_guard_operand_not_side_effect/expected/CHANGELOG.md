@@ -23,3 +23,14 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — typescript_deleted_guard_operand_not_side_effect (3)
+
+Reason:
+RIPR-SPEC-0122: Hidden rows print their reason whole, and a gap row may name its test file (#20248)
+
+Command:
+`cargo xtask goldens bless typescript_deleted_guard_operand_not_side_effect --reason "..."`
+
+Updated:
+- `expected/human.txt`

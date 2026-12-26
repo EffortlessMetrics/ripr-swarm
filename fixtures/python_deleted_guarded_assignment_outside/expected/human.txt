@@ -18,7 +18,7 @@ Start here:
 
 Hidden:
   All 1 finding(s) are base-side evidence, not candidate edit targets — rerun with --format human-full for the full evidence (Python preview: 1).
-    - src/cart.py (old line 4) (weak); kind: predicate; reason: A strong Python oracle reaches `apply_discount`, but static evidence does not place a related test input inside the guarding arm `total > 1000`; every observed input leaves the…
+    - src/cart.py (old line 4) (weak); kind: predicate; reason: A strong Python oracle reaches `apply_discount`, but static evidence does not place a related test input inside the guarding arm `total > 1000`; every observed input leaves the changed line unexecuted (observation_unverified). Add a test input that satisfies the guarding condition.
   Hidden classes:
     weak = linked to a test, with only weak evidence of a check
   Full evidence: rerun with --format human-full

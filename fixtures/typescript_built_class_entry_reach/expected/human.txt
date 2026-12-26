@@ -53,8 +53,8 @@ Next: drill into the top finding:
 
 Hidden:
   2 lower-priority finding(s) omitted from default human output (TypeScript preview: 2).
-    - src/serialize.ts:19 (unknown: static analysis limited); kind: return_value; reason: Related tests reach `Serializer` only through same-module callers (`serialize`); static evidence cannot confirm whether the changed behavior reaches their assertions, so whether a…
-    - src/serialize.ts:27 (unknown: static analysis limited); kind: return_value; reason: Related tests reach `compareLengths` only through callback or value-passing callers (`later`); static evidence cannot confirm whether the changed behavior reaches their…
+    - src/serialize.ts:19 (unknown: static analysis limited); kind: return_value; reason: Related tests reach `Serializer` only through same-module callers (`serialize`); static evidence cannot confirm whether the changed behavior reaches their assertions, so whether a test checks the changed behavior is not established either way.
+    - src/serialize.ts:27 (unknown: static analysis limited); kind: return_value; reason: Related tests reach `compareLengths` only through callback or value-passing callers (`later`); static evidence cannot confirm whether the changed behavior reaches their assertions, so whether a test checks the changed behavior is not established either way.
   Hidden classes:
     unknown: static analysis limited = reading the code was not enough for ripr to judge (analysis limited, not a verdict)
   Full evidence: rerun with --format human-full

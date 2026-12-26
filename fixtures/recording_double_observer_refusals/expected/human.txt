@@ -52,7 +52,7 @@ Next: drill into the top finding:
 
 Hidden:
   15 lower-priority finding(s) omitted from default human output.
-    - ./src/assertion_message.rs:13 (unknown: static analysis limited); kind: side_effect; reason: A related Rust test checks this code through a test-framework idiom that ripr does not evaluate (an environment variable the test sets or removes, a mockall closure that reads the…
+    - ./src/assertion_message.rs:13 (unknown: static analysis limited); kind: side_effect; reason: A related Rust test checks this code through a test-framework idiom that ripr does not evaluate (an environment variable the test sets or removes, a mockall closure that reads the call's arguments, an expect-test debug literal, an insta snapshot kept outside the source, a helper-built receiver under a changed closure, a hand-written recording double, or an async owner driven by an executor helper in the test's file), so ripr cannot say whether the check notices the change. ripr does not claim a gap; this is a named limitation, not a coverage claim.
     - ./src/dyn_inherent.rs:13 (unknown: static analysis limited); 2 changed behaviors in `report_dyn_inherent`; kinds: call_deletion, side_effect; reason: same as above
     - ./src/let_else.rs:13 (unknown: static analysis limited); 2 changed behaviors in `report_let_else`; kinds: call_deletion, side_effect; reason: same as above
     - ./src/owned_clone.rs:13 (unknown: static analysis limited); 2 changed behaviors in `report_owned_clone`; kinds: call_deletion, side_effect; reason: same as above

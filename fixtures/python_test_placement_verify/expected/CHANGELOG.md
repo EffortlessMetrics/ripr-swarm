@@ -822,3 +822,14 @@ Scoped mechanical transformation of only the retired verify-confidence line; unr
 
 Updated:
 - `expected/human.txt`
+
+## Pending — python_test_placement_verify (44)
+
+Reason:
+RIPR-SPEC-0122: Hidden rows print their reason whole, and a gap row may name its test file (#20248)
+
+Command:
+`cargo xtask goldens bless python_test_placement_verify --reason "..."`
+
+Updated:
+- `expected/human.txt`
