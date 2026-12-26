@@ -514,7 +514,21 @@ impl DoctorFirstCommand {
         root: &Path,
     ) -> Vec<String> {
         match (self, report.no_default_base.as_ref()) {
-            (Self::NoDefaultBase, Some(step)) => self.no_default_base_lines(step, root),
+            (Self::NoDefaultBase, Some(step)) => {
+                let mut lines = self.no_default_base_lines(step, root);
+                // The line explains the root a command names; these steps
+                // print no command.
+                let names_command = !matches!(
+                    step,
+                    NoDefaultBaseStep::ShallowClone
+                        | NoDefaultBaseStep::ConfiguredBase
+                        | NoDefaultBaseStep::Unknown
+                );
+                if names_command && root != Path::new(".") {
+                    lines.extend(enclosed_root_line(root));
+                }
+                lines
+            }
             _ => self.recommendation_lines_for(root),
         }
     }
@@ -539,6 +553,12 @@ impl DoctorFirstCommand {
         if line.is_empty() || root == Path::new(".") {
             return Ok(line.to_string());
         }
+        // #20825: a subdirectory of a Cargo package analyzes nothing, so the
+        // command names the directory that does.
+        let enclosing = crate::analysis::rust_subdirectory_of_cargo_package(root);
+        let root = enclosing
+            .as_ref()
+            .map_or(root, |found| found.analysis_root.as_path());
         let flags = line.strip_prefix("ripr check").unwrap_or_default();
         let bound = match root.canonicalize() {
             Ok(resolved) => doctor_command_root_display(root, &resolved)?,
@@ -626,6 +646,11 @@ impl DoctorFirstCommand {
             }
             Self::UnbornHead => {
                 use crate::agent::loop_commands::shell_arg;
+                let analysis_root_line = enclosed_root_line(root);
+                let enclosing = crate::analysis::rust_subdirectory_of_cargo_package(root);
+                let root = enclosing
+                    .as_ref()
+                    .map_or(root, |found| found.analysis_root.as_path());
                 // #5259: the diff has no base until the first commit exists,
                 // so the line names the commit-first path (the same repair
                 // the check-time default-base error states) and keeps
@@ -668,6 +693,7 @@ impl DoctorFirstCommand {
                                  Git history, explore the repository: `{powershell}`"
                             ));
                         }
+                        lines.extend(analysis_root_line);
                         lines
                     }
                     Err(error) => Self::recommendation_lines(Err(error)),
@@ -676,7 +702,11 @@ impl DoctorFirstCommand {
             // Without a recorded step no base is established.
             Self::NoDefaultBase => self.no_default_base_lines(&NoDefaultBaseStep::Unknown, root),
             Self::SavedDiff | Self::Worktree | Self::DefaultCheck => {
-                Self::recommendation_lines(self.command_line_for_root(root))
+                let mut lines = Self::recommendation_lines(self.command_line_for_root(root));
+                if root != Path::new(".") {
+                    lines.extend(enclosed_root_line(root));
+                }
+                lines
             }
         }
     }
@@ -2229,6 +2259,27 @@ const NESTED_CARGO_TOML_MAX_DEPTH: usize = 8;
 /// Cap on directories visited during the nested walk so doctor cannot stall
 /// from `$HOME` or a large tree that has no Cargo.toml.
 const NESTED_CARGO_TOML_MAX_DIRS: usize = 512;
+
+/// Why the recommended command names another root than the selected one
+/// (#20825), and which `ripr.toml` that command leaves behind.
+fn enclosed_root_line(root: &Path) -> Option<String> {
+    let found = crate::analysis::rust_subdirectory_of_cargo_package(root)?;
+    let mut line = format!(
+        "- Analysis root: the selected root is inside the {} at {}, so the command names \
+         the root that analyzes it",
+        found.noun(),
+        human_path(&found.package_root)
+    );
+    let selected = std::fs::canonicalize(root).ok()?.join(CONFIG_FILE_NAME);
+    if selected.is_file() {
+        line.push_str(&format!(
+            "; that command does not load {}, so move its settings to {}",
+            human_path(&selected),
+            human_path(&found.analysis_root.join(CONFIG_FILE_NAME))
+        ));
+    }
+    Some(line)
+}
 
 /// Where doctor found a Cargo.toml for the `cargo_toml` check (#7466).
 enum CargoTomlFound {
