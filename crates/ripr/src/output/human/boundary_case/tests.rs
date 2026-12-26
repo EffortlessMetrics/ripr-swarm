@@ -118,8 +118,8 @@ fn the_changed_comparison_is_named_and_no_other() {
             "at == len",
         ),
         (
-            "if (n > limit) return 1 // was n >= limit",
             "if (n >= limit) return 1 // was n >= limit",
+            "if (n > limit) return 1 // was n >= limit",
             "n == limit",
         ),
     ] {
