@@ -1,0 +1,15 @@
+# MCP prepare names the TypeScript-family gap-bound CLI start.
+[[extend]]
+id = "RIPR-SPEC-0214"
+tests = [
+  "crates/ripr/tests/mcp_cli_repair_parity.rs::prepare_names_the_runnable_typescript_gap_route",
+  "crates/ripr/tests/mcp_cli_repair_parity.rs::prepare_names_the_runnable_python_gap_route",
+  "crates/ripr/tests/mcp_cli_repair_parity.rs::prepare_keeps_the_manual_route_for_an_unbound_rust_gap",
+]
+code = [
+  "crates/ripr/src/mcp/repair.rs",
+  "crates/ripr/src/mcp/workspace.rs",
+]
+outputs = [
+  "docs/interop/mcp.md",
+]
