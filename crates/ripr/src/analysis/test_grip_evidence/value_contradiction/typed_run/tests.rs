@@ -423,3 +423,27 @@ fn a_list_method_gives_what_the_standard_library_gives() {
         assert!(found.same(&expected), "{body}: {found:?}");
     }
 }
+
+/// What a function leaves in a `&mut` parameter, and the shapes in which a
+/// name could stand for something the run does not write.
+#[test]
+fn a_mutable_parameter_keeps_what_was_written() {
+    let number = |value: i128| Data::Int(value, None);
+    for (body, left) in [
+        ("*a += 1; *a *= 2;", Some(8)),
+        ("if *a > 2 { *a = 0; return; } *a = 9;", Some(0)),
+        ("let a = 5; *a = a;", None),
+        ("let b = &mut *a; *b = 1;", None),
+        ("let b = a; *b = 1;", None),
+        ("a = a;", None),
+    ] {
+        let owner = format!("fn f(a: &mut i32) {{ {body} }}");
+        let found = Program::read(&owner, &Context::alone(), &[])
+            .and_then(|program| Machine::owner_at(&program, vec![number(3)]));
+        let same = match (&found, left) {
+            (Some(found), Some(left)) => found.same(&Data::Tuple(vec![Data::Unit, number(left)])),
+            (found, left) => found.is_none() && left.is_none(),
+        };
+        assert!(same, "{body}: {found:?}");
+    }
+}
