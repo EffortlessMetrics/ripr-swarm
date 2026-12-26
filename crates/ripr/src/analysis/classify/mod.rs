@@ -144,6 +144,7 @@ pub(in crate::analysis) use builder_override::{
     setter_plainly_writes,
 };
 pub(in crate::analysis) use call_identity::path_qualified_call_types;
+pub(in crate::analysis) use call_identity::root_library_member_module_path;
 pub(in crate::analysis) use call_identity::{
     CallIdentityMemos, CallTarget, OwnerCallIdentity, SpelledPathIdentities, TestFileRootBinding,
     bare_owner_call_settles_on_owner, bound_free_owner_calls, calls_only_a_module_function,

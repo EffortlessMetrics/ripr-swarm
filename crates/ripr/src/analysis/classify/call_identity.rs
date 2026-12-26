@@ -2704,7 +2704,7 @@ fn module_path_from(
 /// [`root_library_item_module_path`] for a function that may be an impl
 /// member: the module that holds its `impl` block (#8999). The same
 /// declared-exactly-once and no-`#[path]`-remap refusals apply.
-pub(super) fn root_library_member_module_path(
+pub(in crate::analysis) fn root_library_member_module_path(
     index: &RustIndex,
     function: &FunctionSummary,
 ) -> Option<Vec<String>> {
