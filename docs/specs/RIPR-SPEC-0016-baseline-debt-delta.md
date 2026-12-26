@@ -697,7 +697,7 @@ no lower rule joins. Otherwise, first match wins:
 | Reports the id only as `exposed`, once or more per entry | `resolved`, whatever builds are recorded |
 | Reports the id with a class it could not decide | not evaluated |
 | Reports nothing in the entry's file, which is not shown to be gone | not evaluated |
-| Reports an open gap with no baseline entry (for gaps printed without an id: more of them than `summary.skipped.fallback_only`), or an unclassified finding in the entry's file | not evaluated, naming that finding |
+| Reports an open gap with no baseline entry (for gaps printed without an id: more of them than `summary.skipped.fallback_only`), or, in the entry's file, any unclassified finding or gap without an id | not evaluated, naming that finding |
 | Reports nothing in the entry's file, and the file is gone | `resolved` |
 | Does not print the id, and both sides record the same build | `resolved` |
 | Does not print the id, and the builds differ or one is unrecorded | not evaluated, naming both builds |

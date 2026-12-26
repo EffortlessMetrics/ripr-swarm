@@ -278,6 +278,14 @@ fn a_missing_id_stays_while_an_unlisted_finding_may_be_the_same_gap() -> Result<
         assert_eq!(shrink(&counted.to_string(), &current)?.kept.len(), kept);
     }
 
+    // In the entry's own file it holds the entry back even so: a rewrite there
+    // is the likeliest way for a gap to lose its id.
+    let mut same_file = finding("no_static_path", "", FILE, 4);
+    same_file["canonical_gap_id"] = Value::Null;
+    counted["summary"] = json!({"skipped": {"fallback_only": 1}});
+    let current = check(Some("b1"), vec![same_file]);
+    assert_eq!(shrink(&counted.to_string(), &current)?.kept, ["gap:old"]);
+
     // With every other gap listed, and the unclassified one elsewhere, it is gone.
     let current = check(
         Some("b1"),
