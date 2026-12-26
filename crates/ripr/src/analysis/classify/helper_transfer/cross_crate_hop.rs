@@ -116,7 +116,7 @@ pub(super) fn cross_crate_free_hop(
     if super::caller_invokes_opaque_macro(&caller.body, true) {
         return None;
     }
-    if super::qualified_hop::namespace_may_rebind(&source, &crate_name)
+    if super::qualified_hop::namespace_may_rebind(&source, &crate_name, caller.start_line)
         || package_declares_name(index, caller, &crate_name)
     {
         return None;
