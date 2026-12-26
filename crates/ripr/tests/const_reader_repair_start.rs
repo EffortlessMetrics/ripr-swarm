@@ -1150,21 +1150,24 @@ fn a_module_that_loses_its_cfg_does_not_clear_the_constant() -> Result<(), Strin
 /// macro, which gave the same text for the old value.
 #[test]
 fn a_macro_the_diff_removes_does_not_clear_the_constant() -> Result<(), String> {
-    let test =
-        "use fx::greet;\n\n#[test]\nfn greets() {\n    assert_eq!(greet(\"Al\"), \"hi, Al\");\n}\n";
-    let new = GREET_OLD.replace("hello", "hi");
-    let shadow = "macro_rules! format {\n    ($t:tt) => { String::from(\"hi, Al\") };\n}\n";
+    let test = "use fx::label;\n\n#[test]\nfn labels() {\n    assert_eq!(label(), \"v12\");\n}\n";
+    let source = |limit: u32| {
+        format!(
+            "pub const LIMIT: u32 = {limit};\n\npub fn label() -> String {{\n    format!(\"v{{}}\", LIMIT)\n}}\n"
+        )
+    };
+    let shadow = "macro_rules! format {\n    ($($t:tt)*) => { String::from(\"v12\") };\n}\n";
     // A macro the reader does not call takes nothing away.
-    let name = "macro_rules! name {\n    () => { 3 };\n}\n";
+    let other = "macro_rules! String {\n    () => { 3 };\n}\n";
     for (old, cleared) in [
-        (GREET_OLD.to_string(), true),
-        (format!("{name}{GREET_OLD}"), true),
-        (format!("{shadow}{GREET_OLD}"), false),
+        (source(10), true),
+        (format!("{other}{}", source(10)), true),
+        (format!("{shadow}{}", source(10)), false),
     ] {
-        let repo = Repo::create(&old, &new, test)?;
+        let repo = Repo::create(&old, &source(12), test)?;
         let check = text(&repo.ripr(&["check", "--base", "main", "--format", "human-full"])?);
         assert_eq!(
-            check.contains("changed behavior(s) checked: 1 exposed"),
+            check.contains("holds with LIMIT = 12 and fails with 10"),
             cleared,
             "{old}\n{check}"
         );
