@@ -172,6 +172,9 @@ const RECURSIVE_VALUE: &str =
 const IMPL_CALLS_FREE_NAMESAKE: &str = "    fn halt() {}\n    struct H;\n    impl H {\n        fn halt() {\n            halt()\n        }\n    }\n";
 const SHADOWED_RECURSION: &str = "    fn halt(n: u32) {\n        fn halt(_: u32) {}\n        if n == 0 {\n            std::process::exit(0)\n        } else {\n            halt(n)\n        }\n    }\n";
 
+/// #20274: a value imported in a block, under the name a loop binds.
+const IMPORTED_X: &str = "    mod k {\n        pub const x: u32 = 6;\n    }\n";
+
 fn result_shape(body: &str) -> (&'static str, &'static str) {
     if body.contains("?;") {
         (" -> Result<(), &'static str>", "\n        Ok(())")
@@ -1850,6 +1853,18 @@ fn refusals() -> Vec<Case> {
     let other = "    mod other {\n        pub fn over(q: u32) -> bool {\n            q > 10\n        }\n    }\n";
     let shadow_const = "    mod shadow {\n        pub fn over(q: u32) -> bool {\n            q > 10\n        }\n    }\n";
     vec![
+        case(
+            "loop row read beside an unused import of its name",
+            &SUM_TO_PRODUCT,
+            IMPORTED_X,
+            "        for x in [2] {\n            assert_eq!(dbl(x), 4);\n        }\n        {\n            use k::x;\n            let _unused = x;\n        }",
+        ),
+        case(
+            "loop row read in an inner block beside an imported name",
+            &SUM_TO_PRODUCT,
+            IMPORTED_X,
+            "        for x in [2] {\n            {\n                assert_eq!(dbl(x), 4);\n            }\n        }",
+        ),
         // (a) an item in the row body rebinds the owner name.
         case(
             "a: use in for body",
@@ -2135,6 +2150,20 @@ fn controls() -> Vec<Case> {
     const BOTH: &[&str] = &["predicate", "return_value"];
     const RETURN_VALUE: &[&str] = &["return_value"];
     vec![
+        control(
+            "imported value named like a later loop binding",
+            &SUM_TO_PRODUCT,
+            RETURN_VALUE,
+            IMPORTED_X,
+            "        {\n            use k::x;\n            assert_eq!(dbl(x), 12);\n        }\n        for x in [2] {}",
+        ),
+        control(
+            "imported value named like an earlier loop binding",
+            &SUM_TO_PRODUCT,
+            RETURN_VALUE,
+            IMPORTED_X,
+            "        for x in [2] {}\n        {\n            use k::x;\n            {\n                assert_eq!(dbl(x), 12);\n            }\n        }",
+        ),
         control(
             "for table",
             &OVER,
