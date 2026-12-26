@@ -2152,7 +2152,9 @@ How to read the numbers:
   another base during the same stay in the queue. The guard also stops a group
   when one ahead of it has already failed. Any other cancelled group is
   **cause unknown**. At most 100 failed or cancelled runs are inspected, the
-  cancelled ones first; if some are left, these four counts are null.
+  cancelled ones first; if some are left, these counts and **Failed** are null.
+  When the queue events are missing and a cancelled group needs them to be
+  sorted, only **superseded** and **cause unknown** are null.
 - **Rebuilt groups** counts the extra bases each pull request was tested on
   during one stay, starting from the first group in the window. Leaving and
   re-entering the queue starts a new stay. Repeated attempts of one run are

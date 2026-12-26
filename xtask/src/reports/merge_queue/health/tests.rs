@@ -585,3 +585,145 @@ fn options_refuse_bad_hours_and_unknown_flags() -> Result<(), String> {
     }
     Ok(())
 }
+
+#[test]
+fn missing_events_leave_only_the_superseded_split_null() -> Result<(), String> {
+    let cancelled = run_row(1, 9, BASE_A, "2026-12-26T09:00:00Z", Some("cancelled"));
+    let runs = [
+        cancelled.clone(),
+        run_row(2, 9, BASE_B, "2026-12-26T10:00:00Z", Some("success")),
+        run_row(3, 8, BASE_A, "2026-12-26T09:00:00Z", Some("failure")),
+        run_row(4, 7, BASE_A, "2026-12-26T09:00:00Z", Some("cancelled")),
+    ];
+    let guard = [("Check native queue group before Clippy", "failure")];
+    let jobs = [
+        (1, vec![job("Rust gates", "cancelled", &[])]),
+        (
+            3,
+            vec![job("Rust gates", "failure", &[("Run gates", "failure")])],
+        ),
+        (4, vec![job("Rust gates", "failure", &guard)]),
+    ];
+    let mut refused = with_runs(capture(), &runs, &jobs);
+    refused
+        .failures
+        .insert("events".to_string(), "HTTP 502".to_string());
+    let mut capped = with_runs(capture(), &runs, &jobs);
+    capped.event_pages = vec![events_page(true, &[pull(1, None, &[])])];
+    for (capture, unreadable) in [(refused, 1), (capped, 0)] {
+        let health = summary::summarize(&capture)?;
+        for pointer in ["/groups/superseded", "/groups/cancelled_unknown"] {
+            expect_gap(&health, pointer, "1 cancelled runs need the missing queue")?;
+        }
+        check(&health.json, "/completeness/run_outcomes", json!(false))?;
+        // The events do not decide which groups failed.
+        check(&health.json, "/groups/failure", json!(1))?;
+        check(&health.json, "/groups/failed_then_cancelled", json!(0))?;
+        check(&health.json, "/run_time_seconds/failed/n", json!(1))?;
+        if health.unreadable.len() != unreadable {
+            return Err(format!("unexpected refusals {:?}", health.unreadable));
+        }
+    }
+
+    // Without a later group on another base there is nothing left to decide.
+    let mut alone = with_runs(capture(), &[cancelled], &jobs[..1]);
+    alone
+        .failures
+        .insert("events".to_string(), "HTTP 502".to_string());
+    let health = summary::summarize(&alone)?;
+    check(&health.json, "/groups/superseded", json!(0))?;
+    check(&health.json, "/groups/cancelled_unknown", json!(1))?;
+    check(&health.json, "/completeness/run_outcomes", json!(true))
+}
+
+#[test]
+fn job_reads_stop_at_the_limit_and_take_cancelled_runs_first() -> Result<(), String> {
+    let now = parse_rfc3339_epoch_seconds(NOW)?;
+    // GitHub lists runs newest first, so the cancelled run is on the last page.
+    let mut runs: Vec<Value> = (1000..1101)
+        .map(|id| run_row(id, id, BASE_A, "2026-12-26T11:00:00Z", Some("failure")))
+        .collect();
+    runs.push(run_row(
+        1,
+        1,
+        BASE_A,
+        "2026-12-26T09:00:00Z",
+        Some("cancelled"),
+    ));
+    let mut inspected = Vec::new();
+    let captured = collect(now, 24, &mut |args| {
+        let text = args.join(" ");
+        Ok(if text.contains("mergeQueue(branch") {
+            queue_page(0, false, &[])
+        } else if args[1] == "graphql" {
+            events_page(false, &[])
+        } else if text.contains("/jobs?") {
+            inspected.push(text);
+            json!({"total_count": 1, "jobs": [job("Rust gates", "cancelled", &[])]})
+        } else if text.ends_with("&page=1") {
+            json!({"total_count": runs.len(), "workflow_runs": runs[..100]})
+        } else {
+            json!({"total_count": runs.len(), "workflow_runs": runs[100..]})
+        })
+    });
+    if inspected.len() != 100 || !inspected[0].contains("/runs/1/jobs?") {
+        return Err(format!(
+            "{} job reads, the first {:?}",
+            inspected.len(),
+            inspected.first()
+        ));
+    }
+    let health = summary::summarize(&captured)?;
+    check(&health.json, "/groups/runs", json!(102))?;
+    check(&health.json, "/groups/inspected", json!(100))?;
+    check(&health.json, "/groups/not_inspected", json!(2))?;
+    expect_gap(&health, "/groups/superseded", "(limit 100)")
+}
+
+#[test]
+fn the_workflows_still_use_the_names_the_classifier_reads() -> Result<(), String> {
+    let routed = include_str!("../../../../../.github/workflows/routed-rust.yml");
+    let gates = include_str!("../../../../../.github/workflows/rust-gates.yml");
+    let shards = include_str!("../../../../../.github/workflows/rust-test-shards.yml");
+    for (file, workflow) in [("routed", routed), ("gates", gates), ("shards", shards)] {
+        let mut step = "";
+        let mut guards = 0;
+        for line in workflow.lines() {
+            if let Some(start) = line.strip_prefix("      - ") {
+                step = start;
+            }
+            if line.contains("uses: ") && line.ends_with("/.github/actions/queue-group-current") {
+                guards += 1;
+                if !step.starts_with(&format!("name: {}", summary::GUARD_STEP)) {
+                    return Err(format!("{file}: a queue guard step is `{step}`"));
+                }
+            }
+        }
+        if guards == 0 {
+            return Err(format!("{file}: no queue guard step was found"));
+        }
+    }
+    let has_job = |workflow: &str, name: &str| {
+        workflow
+            .lines()
+            .any(|line| line == format!("    name: {name}"))
+    };
+    for (workflow, name) in [
+        (routed, summary::SWEEP_JOB.to_string()),
+        (routed, format!("{}gate failure", summary::STOP_JOB)),
+        (routed, format!("{}test failure", summary::STOP_JOB)),
+        (shards, summary::VERIFY_JOB.to_string()),
+    ] {
+        if !has_job(workflow, &name) {
+            return Err(format!("no workflow job is named `{name}`"));
+        }
+    }
+    let result = format!("'{}'", summary::RESULT_JOB);
+    if !routed
+        .lines()
+        .any(|line| line.starts_with("    name: ") && line.contains(&result))
+    {
+        return Err(format!("no workflow job is named {result}"));
+    }
+    Ok(())
+}

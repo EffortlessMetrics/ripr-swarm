@@ -14,11 +14,11 @@ const QUEUE_BOT: &str = "github-merge-queue";
 /// Step names every queue guard in the routed workflows starts with. The guard
 /// fails its job when the group is obsolete, or when a group ahead of it has
 /// already failed, so its failure is not a failure of the group's own checks.
-const GUARD_STEP: &str = "Check native queue group";
-const RESULT_JOB: &str = "Ripr Rust Small Result";
-const VERIFY_JOB: &str = "Rust test shards verify";
-const SWEEP_JOB: &str = "Cancel superseded merge-group runs";
-const STOP_JOB: &str = "Stop the merge group after a hosted ";
+pub(super) const GUARD_STEP: &str = "Check native queue group";
+pub(super) const RESULT_JOB: &str = "Ripr Rust Small Result";
+pub(super) const VERIFY_JOB: &str = "Rust test shards verify";
+pub(super) const SWEEP_JOB: &str = "Cancel superseded merge-group runs";
+pub(super) const STOP_JOB: &str = "Stop the merge group after a hosted ";
 
 pub(super) struct Health {
     pub(super) json: Value,
@@ -108,6 +108,8 @@ enum Class {
     FailedThenCancelled,
     Superseded,
     CancelledUnknown,
+    /// Superseded or cause unknown: only the missing queue events can say.
+    NeedsEvents,
 }
 
 struct Run {
@@ -147,6 +149,12 @@ pub(super) fn summarize(capture: &Capture) -> Result<Health, String> {
         (Ok(_), Some(reason)) => Err(Gap::from(reason.clone())),
         (Ok(runs), None) => read_outcomes(capture, runs, events.as_ref().ok()),
     };
+    let undecided = outcomes.as_ref().map_or(0, |classes| {
+        classes
+            .values()
+            .filter(|class| **class == Class::NeedsEvents)
+            .count()
+    });
     let restarts = match (&events, &runs) {
         (Ok(events), Ok(runs)) => Ok(restarts_json(events, runs)),
         (Err(gap), _) | (_, Err(gap)) => Err(gap),
@@ -172,6 +180,11 @@ pub(super) fn summarize(capture: &Capture) -> Result<Health, String> {
             reasons.push(line);
         }
     }
+    if undecided > 0 {
+        reasons.push(format!(
+            "run_outcomes: {undecided} cancelled runs need the missing queue events to tell superseded from cause unknown"
+        ));
+    }
 
     let mut report = json!({
         "schema_version": SCHEMA_VERSION,
@@ -187,7 +200,7 @@ pub(super) fn summarize(capture: &Capture) -> Result<Health, String> {
             "queue": queue.is_ok(),
             "events": events.is_ok(),
             "runs": runs.is_ok(),
-            "run_outcomes": outcomes.is_ok(),
+            "run_outcomes": outcomes.is_ok() && undecided == 0,
             "reasons": reasons,
         },
         "queue": queue.unwrap_or_default(),
@@ -557,21 +570,25 @@ fn classify(
         (false, _) if guard_stopped => Class::Superseded,
         // Only the Result job failed: that is the group's own verdict.
         (false, false) => Class::Failed,
-        (false, true) if rebuilt_later(run, runs, events) => Class::Superseded,
-        (false, true) => Class::CancelledUnknown,
+        (false, true) => match rebuilt_later(run, runs, events) {
+            Some(true) => Class::Superseded,
+            Some(false) => Class::CancelledUnknown,
+            None => Class::NeedsEvents,
+        },
     })
 }
 
 /// Whether the same stay in the queue has a later group on another base.
-fn rebuilt_later(run: &Run, runs: &[Run], events: Option<&Events>) -> bool {
-    events.is_some_and(|events| {
-        runs.iter().any(|other| {
-            other.pr == run.pr
-                && other.base != run.base
-                && other.created > run.created
-                && stay(events, other) == stay(events, run)
-        })
-    })
+/// `None` when there is such a group but no events to compare the stays with.
+fn rebuilt_later(run: &Run, runs: &[Run], events: Option<&Events>) -> Option<bool> {
+    let mut later = runs
+        .iter()
+        .filter(|other| other.pr == run.pr && other.base != run.base && other.created > run.created)
+        .peekable();
+    if later.peek().is_none() {
+        return Some(false);
+    }
+    events.map(|events| later.any(|other| stay(events, other) == stay(events, run)))
 }
 
 /// Which stay in the queue a run belongs to: the number of additions before it.
@@ -712,6 +729,8 @@ fn groups_json(
             .ok()
             .map(|classes| classes.values().filter(|found| **found == class).count())
     };
+    // One undecided run makes both of its possible counts incomplete.
+    let split = |class: Class| count(class).filter(|_| count(Class::NeedsEvents) == Some(0));
     let inspected = |run: &&Run| capture.jobs.contains_key(&run.id.to_string());
     json!({
         "runs": runs.len(),
@@ -720,8 +739,8 @@ fn groups_json(
         "by_conclusion": by_conclusion,
         "failure": count(Class::Failed),
         "failed_then_cancelled": count(Class::FailedThenCancelled),
-        "superseded": count(Class::Superseded),
-        "cancelled_unknown": count(Class::CancelledUnknown),
+        "superseded": split(Class::Superseded),
+        "cancelled_unknown": split(Class::CancelledUnknown),
         "inspected": runs.iter().filter(|run| run.needs_jobs()).filter(inspected).count(),
         "not_inspected": runs.iter().filter(|run| run.needs_jobs()).filter(|run| !inspected(run)).count(),
         "with_more_than_one_attempt": runs.iter().filter(|run| run.attempt > 1).count(),
