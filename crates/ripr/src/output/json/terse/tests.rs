@@ -1089,7 +1089,7 @@ fn terse_codes_flow_sink_text_and_repair_card_guidance_without_coding_routes() -
     let mut document = terse.clone();
     restore_terse_document(&mut document)?;
     assert_eq!(document, full);
-    let mut dangling = terse;
+    let mut dangling = terse.clone();
     dangling[LEGEND_KEY]
         .as_object_mut()
         .ok_or("legend")?
