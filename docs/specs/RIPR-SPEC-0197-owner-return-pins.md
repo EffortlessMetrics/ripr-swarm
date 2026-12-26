@@ -174,8 +174,11 @@ such an attribute: the test runs, and the family rules above read it. Not
 covered, and kept at their earlier reading: a never-built gate the scan
 reaches only after another refusal (an unreadable macro in the test body, a
 `#[should_panic]` on the test), a never-built gate on an out-of-line `mod`
-declaration (`#[cfg(not(test))] mod tests;`), an unknown `cfg` atom, and the
-repository-exposure report.
+declaration (`#[cfg(not(test))] mod tests;`), an unknown `cfg` atom (also as
+a `cfg_attr` predicate, `#[cfg_attr(not(miri), ignore)]`), the raw spelling
+`#[r#ignore]`, and the repository-exposure report. An attribute that only
+spells the word (`#[doc = "ignore"]`) is neither the refusal nor the attribute
+its note names.
 
 Return/error `assert!(matches!(..))` oracles also take the shared execution
 and macro-context admission before token or variant matching can credit them.
