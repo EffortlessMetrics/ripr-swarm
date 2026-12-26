@@ -220,3 +220,73 @@ pub mod a {
     assert!(!calls_owner(&found), "{found:?}");
     Ok(())
 }
+
+/// `items` sit in `mod a` beside the test module, away from the owner's root.
+fn nested(items: &str) -> String {
+    format!(
+        "{OWNER}{RIVAL}pub mod a {{\n{items}    #[cfg(test)]\n    mod tests {{\n        #[test]\n        fn t() {{\n            use super::*;\n            let subject: Set = Set::empty();\n            assert_eq!(subject.is_empty(), true);\n        }}\n    }}\n}}\n"
+    )
+}
+
+#[test]
+fn a_parent_that_does_not_declare_the_type_itself_stays_unestablished() -> Result<(), String> {
+    for items in [
+        // `super` in the parent is the grandparent, which imports the rival.
+        "    pub use crate::other::Set as Kept;\n    pub mod b {\n        pub use super::Kept as Set;\n    }\n    use b::Set;\n",
+        // A value, a function or a gated type of the name leaves the type to
+        // the parent's glob.
+        "    use crate::other::*;\n    #[allow(non_upper_case_globals)]\n    static Set: u8 = 0;\n",
+        "    use crate::other::*;\n    #[allow(non_snake_case)]\n    fn Set() {}\n",
+        "    use crate::other::*;\n    #[cfg(any())]\n    pub struct Set;\n",
+        // An import written without a space after `use`.
+        "    use{crate::other::Set};\n",
+        // A macro call may import the name.
+        "    macro_rules! bring {\n        () => {\n            use crate::other::Set;\n        };\n    }\n    bring!();\n",
+    ] {
+        let found = findings(&nested(items))?;
+        assert!(!calls_owner(&found), "{items}{found:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_parent_import_through_super_stays_unestablished() -> Result<(), String> {
+    let file = format!(
+        "{OWNER}{RIVAL}pub mod a {{\n    pub use crate::other::Set;\n    pub mod b {{\n        use super::Set;\n        #[cfg(test)]\n        mod tests {{\n            #[test]\n            fn t() {{\n                use super::*;\n                let subject: Set = Set::empty();\n                assert_eq!(subject.is_empty(), true);\n            }}\n        }}\n    }}\n}}\n"
+    );
+    let found = findings(&file)?;
+    assert!(!calls_owner(&found), "{found:?}");
+    Ok(())
+}
+
+#[test]
+fn a_body_item_or_macro_that_may_respell_the_owner_stays_unestablished() -> Result<(), String> {
+    let mock = "        struct Set;\n        impl Set {\n            fn empty() -> Set {\n                Set\n            }\n            fn is_empty(&self) -> bool {\n                true\n            }\n        }\n";
+    let alias_macro = "    macro_rules! alias {\n        () => {\n            type Set = crate::other::Set;\n        };\n    }\n";
+    for (before, module, body) in [
+        // A mock declared in the body, before or after the call.
+        ("", "", format!("{GLOB}{mock}{TYPED}{CALL}")),
+        ("", "", format!("{GLOB}{TYPED}{CALL}{mock}")),
+        // An import written without a space after `use`.
+        (
+            RIVAL,
+            "",
+            format!("{GLOB}        use{{crate::other::Set}};\n{TYPED}{CALL}"),
+        ),
+        // A macro call in the body or the test module may declare the name.
+        (
+            RIVAL,
+            alias_macro,
+            format!("{GLOB}        alias!();\n{TYPED}{CALL}"),
+        ),
+        (
+            RIVAL,
+            "    macro_rules! alias {\n        () => {\n            type Set = crate::other::Set;\n        };\n    }\n    alias!();\n",
+            format!("{GLOB}{TYPED}{CALL}"),
+        ),
+    ] {
+        let found = findings(&lib(before, module, &body))?;
+        assert!(!calls_owner(&found), "{module}{body}{found:?}");
+    }
+    Ok(())
+}

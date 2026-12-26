@@ -10800,9 +10800,11 @@ fn is_plain_parent_glob(item: &ast::Use) -> bool {
 /// shadows the module's own items and imports, so it does only when neither
 /// the module nor any other `use` in the body binds `name` as something else
 /// than the parent's (`use super::Name;`), and the parent is in view: the test
-/// sits in an inline module whose parent declares `name` itself, or imports
-/// neither `name` nor any glob. Another glob in either module, a test module
-/// that is its own file, or an unplaced test function keeps the answer no.
+/// sits in an inline module whose parent declares the type `name` itself under
+/// no `cfg`. Another glob in the test module, an item of the name or an
+/// unread macro call in the body, a parent that only imports the name, a test
+/// module that is its own file, or an unplaced test function keeps the answer
+/// no.
 fn body_parent_glob_adds_nothing(index: &RustIndex, test: &TestSummary, name: &str) -> bool {
     let Ok(Some(function)) = parent_tuple_import::test_function_node(index, test) else {
         return false;
@@ -10823,10 +10825,22 @@ fn body_parent_glob_adds_nothing(index: &RustIndex, test: &TestSummary, name: &s
             .find_map(ast::Name::cast)
             .is_some_and(|bound| bound.text().trim_start_matches("r#") == name)
     };
+    // The one declaration the parent glob can hand over as the owner's type:
+    // a struct, enum or union under no `cfg`. A function, const, static or
+    // macro of the name lives in another namespace and leaves the type to
+    // the parent's own imports.
+    let declares_type = |child: &SyntaxNode| {
+        (ast::Struct::can_cast(child.kind())
+            || ast::Enum::can_cast(child.kind())
+            || ast::Union::can_cast(child.kind()))
+            && !has_cfg_attribute(child)
+            && declares(child)
+    };
     let binds_otherwise = |item: &ast::Use| {
-        super::reveal::flattened_use_paths(&item.syntax().text().to_string())
-            .iter()
-            .any(|import| {
+        let imports = super::reveal::flattened_use_paths(&item.syntax().text().to_string());
+        // An import the reader cannot split (`use{a::Name};`) may bind anything.
+        imports.is_empty()
+            || imports.iter().any(|import| {
                 let mut segments: Vec<&str> = import
                     .path
                     .split("::")
@@ -10848,28 +10862,61 @@ fn body_parent_glob_adds_nothing(index: &RustIndex, test: &TestSummary, name: &s
                 alias.unwrap_or(last) == name && (alias.is_some() || segments != ["super", name])
             })
     };
+    // A macro call or an `extern crate` in item position may declare or
+    // import the name unseen.
     let module_is_quiet = home.children().all(|child| {
         if let Some(item) = ast::Use::cast(child.clone()) {
             is_plain_parent_glob(&item) || !binds_otherwise(&item)
         } else {
             !declares(&child)
+                && !ast::MacroCall::can_cast(child.kind())
+                && !ast::ExternCrate::can_cast(child.kind())
         }
     });
-    // A declaration wins over the parent's globs; without one, a glob or an
-    // import there may supply another item of the name.
-    let parent_is_quiet = parent.children().any(|child| declares(&child))
-        || parent
-            .children()
-            .filter_map(ast::Use::cast)
-            .all(|item| !binds_otherwise(&item));
-    module_is_quiet
-        && parent_is_quiet
-        && function
-            .syntax()
-            .descendants()
-            .filter_map(ast::Use::cast)
-            .all(|item| is_plain_parent_glob(&item) || !binds_otherwise(&item))
+    // The parent must declare the type itself: its declaration wins over its
+    // globs and cannot stand beside an import of the name. A parent that only
+    // imports the name (`use super::Name;` there reaches the grandparent), or
+    // leaves it to the prelude, is not read.
+    let parent_declares_type = parent.children().any(|child| declares_type(&child));
+    // In the body, any item of the name (a mock `struct Name`), any other
+    // import that may bind it, and any macro call that is not a plain std
+    // assertion or printing macro (it may expand to either) shadow the glob.
+    let body_is_quiet = function.syntax().descendants().all(|node| {
+        if let Some(item) = ast::Use::cast(node.clone()) {
+            is_plain_parent_glob(&item) || !binds_otherwise(&item)
+        } else if let Some(call) = ast::MacroCall::cast(node.clone()) {
+            call.path().is_some_and(|path| {
+                BODY_PLAIN_MACROS.contains(&path.syntax().text().to_string().as_str())
+            })
+        } else if ast::Item::can_cast(node.kind()) {
+            !declares(&node)
+        } else {
+            true
+        }
+    });
+    module_is_quiet && parent_declares_type && body_is_quiet
 }
+
+/// Std macros that expand to no item and no import, so a test body may use
+/// them beside a `use super::*;` that [`body_parent_glob_adds_nothing`] reads.
+const BODY_PLAIN_MACROS: [&str; 16] = [
+    "assert",
+    "assert_eq",
+    "assert_ne",
+    "debug_assert",
+    "debug_assert_eq",
+    "debug_assert_ne",
+    "matches",
+    "println",
+    "eprintln",
+    "print",
+    "eprint",
+    "dbg",
+    "format",
+    "vec",
+    "panic",
+    "unreachable",
+];
 
 /// Like [`use_item_binds`], but ignores `use self::*` / `use super::*` that
 /// only reach the immediate parent module (#8917 free-fixture rebind), and a
