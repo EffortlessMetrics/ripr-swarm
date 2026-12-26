@@ -871,7 +871,9 @@ wrong credits.
      item of the owner's name: a constant, static, tuple struct or unit
      struct declared there, or a re-export or glob that leads to one in
      this workspace (an explicit re-export shadows a glob; a function
-     counts only under another name). A module that holds no such item
+     counts only under another name). For a longer path
+     (`use fx::math::scale;`) the module it ends in is the one asked,
+     and a path this reading cannot follow keeps the library. A module that holds no such item
      keeps the library, so a module that forwards the real function
      keeps its pin. Only what the importing module can see counts, by
      the item's visibility (`pub(crate)`, `pub(super)`, `pub(in ..)`,
@@ -881,7 +883,9 @@ wrong credits.
      counts only when written in the body's own block, and any `use`
      or `extern crate` there that binds the name, read or not and under
      whatever attribute, shadows the module scope's binding unless it
-     is shown to lead to such an item. A module that a glob brings to
+     is shown to lead to such an item (also a function of the name,
+     which leaves the module's binding in force for the compiler: a
+     look-alike beside it stays credited). A module that a glob brings to
      the scope (`use super::*;`) is read like an imported one, unless
      the scope writes `extern crate` of the library or an import of the
      name under a `cfg`. An import of a

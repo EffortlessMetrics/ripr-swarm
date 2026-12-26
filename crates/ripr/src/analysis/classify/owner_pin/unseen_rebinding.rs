@@ -8,6 +8,8 @@
 //! compiler reads as an inner `cfg` while the parser reads a shebang.
 //! Whatever the reading cannot follow is left as it was read before.
 
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use ra_ap_syntax::AstNode;
@@ -35,7 +37,7 @@ pub(super) enum Rebound {
 
 /// The files `mod` declarations mount, per (parent file, module name),
 /// each with the declaration's line.
-pub(super) type Mounts = std::collections::BTreeMap<(PathBuf, String), Vec<(PathBuf, usize)>>;
+pub(super) type Mounts = BTreeMap<(PathBuf, String), Vec<(PathBuf, usize)>>;
 
 fn mounts<'s>(index: &RustIndex, syntax: &'s OwnerPinSyntax) -> &'s Mounts {
     syntax.mounts.get_or_init(|| {
@@ -60,14 +62,25 @@ fn mounts<'s>(index: &RustIndex, syntax: &'s OwnerPinSyntax) -> &'s Mounts {
     })
 }
 
-/// What each scope makes of a library name.
-pub(super) type ReboundMemo = std::collections::BTreeMap<(PathBuf, Vec<String>, String), Rebound>;
+/// What each scope makes of a library name, per file of the owner.
+pub(super) type ReboundMemo = BTreeMap<(PathBuf, Vec<String>, String, PathBuf), Rebound>;
 
 /// The (parent, child) pairs of the `mod` declarations above a file.
 pub(super) type Ancestry = std::sync::Arc<Vec<(PathBuf, PathBuf)>>;
 
 /// The module a path is read from.
 type Place<'p> = (&'p Path, &'p [String]);
+
+/// A [`Place`] that outlives the reading that found it.
+type OwnedPlace = (PathBuf, Vec<String>);
+
+/// One question of a walk: a name in a module, as a viewer sees it.
+type Question = (OwnedPlace, String, Option<OwnedPlace>);
+
+fn question(target: Place<'_>, name: &str, viewer: Option<Place<'_>>) -> Question {
+    let owned = |place: Place<'_>| (place.0.to_path_buf(), place.1.to_vec());
+    (owned(target), name.to_string(), viewer.map(owned))
+}
 
 /// [`first_line_hides_attribute`] for `file` and every file that mounts
 /// it: a `cfg` on a parent's first line drops the subtree.
@@ -221,10 +234,10 @@ fn pattern_white_space(character: char) -> bool {
 /// the crate root puts the name in every module's extern prelude; an
 /// import of another crate's item through `self` or under a raw alias;
 /// or a module of this workspace, declared in the scope or imported,
-/// that holds a constant, static or struct named `owner` or re-exports
-/// one.
+/// where the module that `middle`, the rest of the path, names there
+/// holds a constant, static or struct named `owner` or re-exports one.
 pub(super) fn crate_name_rebound(
-    first: &str,
+    (first, middle): (&str, &[&str]),
     owner: &str,
     scope: ScopeContext<'_>,
     owner_file: &Path,
@@ -236,6 +249,7 @@ pub(super) fn crate_name_rebound(
         scope.file.to_path_buf(),
         scope.stack.to_vec(),
         first.to_string(),
+        owner_file.to_path_buf(),
     );
     let known = syntax.rebound_memo.borrow().get(&key).cloned();
     let rebound = known.unwrap_or_else(|| {
@@ -250,7 +264,7 @@ pub(super) fn crate_name_rebound(
         Rebound::No => false,
         Rebound::Foreign => true,
         Rebound::Module(file, stack) => Walk::new(first, owner, owner_file, index, syntax)
-            .holds_twin((&file, &stack), owner, (scope.file, scope.stack)),
+            .leads_to_twin((&file, &stack), middle, (scope.file, scope.stack)),
     }
 }
 
@@ -322,7 +336,7 @@ pub(super) enum BodyHead {
 /// body's `use`.
 pub(super) fn body_head(
     body: &str,
-    first: &str,
+    (first, middle): (&str, &[&str]),
     owner: &str,
     scope: ScopeContext<'_>,
     owner_file: &Path,
@@ -344,7 +358,7 @@ pub(super) fn body_head(
         Rebound::No => BodyHead::Free,
         Rebound::Foreign => BodyHead::Twin,
         Rebound::Module(file, stack) => {
-            if walk.holds_twin((&file, &stack), owner, here) {
+            if walk.leads_to_twin((&file, &stack), middle, here) {
                 BodyHead::Twin
             } else {
                 BodyHead::Bound
@@ -476,7 +490,14 @@ struct Walk<'a> {
     owner_file: &'a Path,
     index: &'a RustIndex,
     syntax: &'a OwnerPinSyntax,
-    steps: std::cell::Cell<usize>,
+    steps: Cell<usize>,
+    /// [`Walk::module_named`] answers; `None` too while one is being
+    /// worked out, so that a glob whose own path starts at the name
+    /// looked for (`use std::fmt::*;` asked for `std`) does not ask again.
+    modules: RefCell<BTreeMap<Question, Option<OwnedPlace>>>,
+    /// The modules [`Walk::holds_twin`] entered. A found look-alike ends
+    /// the walk, so one entered before holds none.
+    entered: RefCell<BTreeSet<Question>>,
 }
 
 /// Whether an attribute of `node` names `cfg` or `cfg_attr`, under any
@@ -529,7 +550,9 @@ impl<'a> Walk<'a> {
             owner_file,
             index,
             syntax,
-            steps: std::cell::Cell::new(0),
+            steps: Cell::new(0),
+            modules: RefCell::default(),
+            entered: RefCell::default(),
         }
     }
 
@@ -692,15 +715,35 @@ impl<'a> Walk<'a> {
         }
     }
 
+    /// [`Walk::holds_twin`] for the owner's name in the module that
+    /// `middle` names from `target`: `use fx::math::scale;` reads
+    /// `fx::math`. A path this reading cannot follow holds none.
+    fn leads_to_twin(&self, target: Place<'_>, middle: &[&str], viewer: Place<'_>) -> bool {
+        let mut at = (target.0.to_path_buf(), target.1.to_vec());
+        for segment in middle {
+            let seen = self.seen_from((&at.0, &at.1), viewer);
+            let Some(next) = self.module_named(&at.0, &at.1, strip_raw(segment), seen) else {
+                return false;
+            };
+            at = next;
+        }
+        self.holds_twin((&at.0, &at.1), self.owner, viewer)
+    }
+
     /// Whether module `target`, as `viewer` sees it, hands out an item
     /// named `name` that is not the owner function: a constant, static or
     /// struct of the name, or a re-export or glob that leads to one in
     /// this workspace. Under another name a function counts too.
     fn holds_twin(&self, target: Place<'_>, name: &str, viewer: Place<'_>) -> bool {
-        if !self.step() {
+        let seen = self.seen_from(target, viewer);
+        if !self
+            .entered
+            .borrow_mut()
+            .insert(question(target, name, seen))
+            || !self.step()
+        {
             return false;
         }
-        let seen = self.seen_from(target, viewer);
         let named =
             |found: Option<ast::Name>| found.is_some_and(|found| strip_raw(found.text()) == name);
         let test_on = self.test_on(target, seen);
@@ -943,7 +986,7 @@ impl<'a> Walk<'a> {
         file: &Path,
         stack: &[String],
     ) -> Option<(PathBuf, Vec<String>)> {
-        if !self.step() {
+        if self.steps.get() > MAX_STEPS {
             return None;
         }
         let (head, rest) = prefix.split_first()?;
@@ -981,9 +1024,26 @@ impl<'a> Walk<'a> {
         name: &str,
         viewer: Option<Place<'_>>,
     ) -> Option<(PathBuf, Vec<String>)> {
+        let key = question((file, stack), name, viewer);
+        if let Some(known) = self.modules.borrow().get(&key) {
+            return known.clone();
+        }
         if !self.step() {
             return None;
         }
+        self.modules.borrow_mut().insert(key.clone(), None);
+        let found = self.module_named_uncached(file, stack, name, viewer);
+        self.modules.borrow_mut().insert(key, found.clone());
+        found
+    }
+
+    fn module_named_uncached(
+        &self,
+        file: &Path,
+        stack: &[String],
+        name: &str,
+        viewer: Option<Place<'_>>,
+    ) -> Option<(PathBuf, Vec<String>)> {
         if self.declares_module_seen(file, stack, name, viewer) {
             return self.child_module(file, stack, name);
         }

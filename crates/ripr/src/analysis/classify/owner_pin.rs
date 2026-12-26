@@ -10500,10 +10500,10 @@ impl FreeOwnerBinding<'_> {
             // a module (`use common::fx; use fx::scale;`).
             let head = split_binding_use(body_bindings[0], self.name).map_or(
                 unseen_rebinding::BodyHead::Free,
-                |(first, _)| {
+                |(first, middle)| {
                     unseen_rebinding::body_head(
                         &test.body,
-                        first,
+                        (first, &middle),
                         self.name,
                         context,
                         self.owner_file,
@@ -10820,7 +10820,7 @@ impl FreeOwnerBinding<'_> {
                 // out another item of the owner's name.
                 if !self.body_binds_head
                     && unseen_rebinding::crate_name_rebound(
-                        first,
+                        (first, segments),
                         self.name,
                         scope,
                         self.owner_file,

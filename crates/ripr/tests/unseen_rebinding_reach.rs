@@ -451,6 +451,62 @@ fn a_library_name_bound_to_something_else_is_not_the_library() -> Result<(), Str
         false,
         reading(&[("src/lib.rs", &by_glob)], "src/lib.rs")?,
     )?;
+    // A glob through another crate, listed first, does not hide the module.
+    let glob_first = format!(
+        "pub fn scale(n: u32) -> u32 {{ n * 3 }}\nmod fx {{ {TWIN}}}\n#[cfg(test)]\nmod tests {{\n    use std::fmt::Write as _;\n    use std::sync::atomic::*;\n    use core::cmp::*;\n\n    use super::*;\n    use fx::scale;\n    #[test]\n    fn scales() {{ assert_eq!(scale(2), 10); }}\n}}\n"
+    );
+    confirm(
+        "module of the name brought by a glob after globs of other crates",
+        false,
+        reading(&[("src/lib.rs", &glob_first)], "src/lib.rs")?,
+    )?;
+    let glob_in_module = format!(
+        "mod sys {{ {TWIN}}}\npub mod fx {{ pub use std::cmp::*; pub use super::sys::*; }}\n"
+    );
+    confirm(
+        "module of the name with a glob of another crate before the look-alike's",
+        false,
+        reading(
+            &[
+                ("tests/t.rs", &shared),
+                ("tests/common/mod.rs", &glob_in_module),
+            ],
+            "src/lib.rs",
+        )?,
+    )?;
+    // The whole path decides, not the module at its head.
+    let nested_lib = "pub mod math { pub fn scale(n: u32) -> u32 { n * 3 } }\n";
+    let nested_use = with_test("mod common;\nuse common::fx;\nuse fx::math::scale;\n");
+    let nested_body = "mod common;\n#[test]\nfn scales() {\n    use common::fx;\n    use fx::math::scale;\n    assert_eq!(scale(2), 10);\n}\n".to_string();
+    let beside_forward = format!("pub mod fx {{ pub use fx::math; {TWIN}}}\n");
+    let nested_twin = format!("pub mod fx {{ pub mod math {{ {TWIN}}} }}\n");
+    for test in [&nested_use, &nested_body] {
+        for (case, wanted, module) in [
+            (
+                "look-alike beside the module the path enters",
+                true,
+                &beside_forward,
+            ),
+            (
+                "look-alike in the module the path enters",
+                false,
+                &nested_twin,
+            ),
+        ] {
+            confirm(
+                case,
+                wanted,
+                reading(
+                    &[
+                        ("src/lib.rs", nested_lib),
+                        ("tests/t.rs", test),
+                        ("tests/common/mod.rs", module),
+                    ],
+                    "src/lib.rs",
+                )?,
+            )?;
+        }
+    }
     let bare_rename =
         "pub mod fx { pub fn other(n: u32) -> u32 { n * 5 } pub use other as scale; }\n";
     confirm(
