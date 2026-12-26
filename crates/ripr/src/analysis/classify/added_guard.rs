@@ -9,8 +9,10 @@
 //! Withholding only, and only on proof, for one closed shape: the guard takes
 //! one literal that certainly fails to parse, and the rest of the owner maps
 //! that failed parse to the same `Err(X)`. The two versions are then the same
-//! function, whatever the tests assert. Anything else keeps the reading it
-//! had.
+//! function, and a test that runs it only on that literal sees the same
+//! result under any change to the guard's condition. A related test on
+//! another input can catch a wrong guard, so it keeps the reading, as does
+//! anything else unproven.
 
 use ra_ap_syntax::ast::{
     self, HasArgList, HasGenericArgs, HasGenericParams, HasModuleItem, HasName,
@@ -18,7 +20,7 @@ use ra_ap_syntax::ast::{
 use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode};
 
 use crate::analysis::diff::ChangedFile;
-use crate::analysis::facts::FunctionSummary;
+use crate::analysis::facts::{FunctionSummary, TestSummary};
 use crate::analysis::rust_index::RustIndex;
 use crate::analysis::syntax::parse_clean_source_file;
 use crate::domain::{Probe, ProbeFamily};
@@ -34,9 +36,85 @@ pub(in crate::analysis) const ADDED_GUARD_AGREEMENT: &str = "added_guard_same_va
 pub(in crate::analysis) struct AddedGuardAgreement {
     /// Source text of the value the added guard returns.
     returned: String,
+    /// The owner's name and the one input the guard takes.
+    owner: String,
+    literal: String,
 }
 
+/// Methods a test may call on the owner's result: none can run the owner.
+const RESULT_METHODS: [&str; 8] = [
+    "unwrap",
+    "unwrap_err",
+    "expect",
+    "expect_err",
+    "is_ok",
+    "is_err",
+    "ok",
+    "err",
+];
+
 impl AddedGuardAgreement {
+    /// Whether every one of `tests` runs the owner only on the guard's
+    /// literal: each names the owner, only as `owner("lit")`, and calls no
+    /// other function that could run it on another input. A test on another
+    /// input can tell a wrong guard apart (it would catch the guard's
+    /// condition negated), so its credit stays.
+    pub(in crate::analysis) fn every_test_sits_on_the_literal<'a>(
+        &self,
+        tests: impl Iterator<Item = &'a TestSummary>,
+    ) -> bool {
+        let mut tests = tests.peekable();
+        tests.peek().is_some() && tests.all(|test| self.sits_on_the_literal(test.body.as_str()))
+    }
+
+    fn sits_on_the_literal(&self, body: &str) -> bool {
+        let Some(file) = parse_clean_source_file(body).map(|parsed| parsed.tree()) else {
+            return false;
+        };
+        let tokens: Vec<(SyntaxKind, String)> = file
+            .syntax()
+            .descendants_with_tokens()
+            .filter_map(|element| element.into_token())
+            .filter(|token| !token.kind().is_trivia())
+            .map(|token| (token.kind(), token.text().to_string()))
+            .collect();
+        let wanted = format!("\"{}\"", self.literal);
+        let mut owner_calls = 0usize;
+        for (at, (kind, text)) in tokens.iter().enumerate() {
+            if *kind != SyntaxKind::IDENT {
+                continue;
+            }
+            let kind_at = |offset: usize| tokens.get(at + offset).map(|(kind, _)| *kind);
+            let before = at
+                .checked_sub(1)
+                .and_then(|i| tokens.get(i))
+                .map(|(k, _)| *k);
+            if *text == self.owner {
+                let on_literal = kind_at(1) == Some(SyntaxKind::L_PAREN)
+                    && tokens
+                        .get(at + 2)
+                        .is_some_and(|(kind, text)| *kind == SyntaxKind::STRING && *text == wanted)
+                    && kind_at(3) == Some(SyntaxKind::R_PAREN)
+                    && before != Some(SyntaxKind::DOT)
+                    && before != Some(SyntaxKind::FN_KW);
+                if !on_literal {
+                    return false;
+                }
+                owner_calls += 1;
+            } else if kind_at(1) == Some(SyntaxKind::L_PAREN) && before != Some(SyntaxKind::FN_KW) {
+                // Another call: a variant or tuple struct constructor, or a
+                // method of the result, cannot run the owner.
+                let constructor = text.starts_with(|c: char| c.is_uppercase());
+                let result_method =
+                    before == Some(SyntaxKind::DOT) && RESULT_METHODS.contains(&text.as_str());
+                if !constructor && !result_method {
+                    return false;
+                }
+            }
+        }
+        owner_calls > 0
+    }
+
     pub(in crate::analysis) fn summary(&self) -> String {
         format!(
             "Discriminator unconfirmed: without the added guard the input it takes already returns `{}`, so no assertion can tell the two versions apart ({ADDED_GUARD_AGREEMENT})",
@@ -63,8 +141,11 @@ pub(in crate::analysis) fn added_guard_agreement(
     index: &RustIndex,
 ) -> Option<AddedGuardAgreement> {
     let guard = added_guard(probe, owner, changed)?;
-    parse_already_gives(&guard, owner, changed, index).then(|| AddedGuardAgreement {
+    let literal = parse_already_gives(&guard, owner, changed, index)?;
+    Some(AddedGuardAgreement {
         returned: guard.returned.syntax().text().to_string(),
+        owner: owner.name.clone(),
+        literal,
     })
 }
 
@@ -143,13 +224,9 @@ fn parse_already_gives(
     owner: &FunctionSummary,
     changed: &ChangedFile,
     index: &RustIndex,
-) -> bool {
-    let Some(file) = index.files().get(&owner.file) else {
-        return false;
-    };
-    let Some(error) = error_of(&guard.returned, owner, index) else {
-        return false;
-    };
+) -> Option<String> {
+    let file = index.files().get(&owner.file)?;
+    let error = error_of(&guard.returned, owner, index)?;
     // An attribute may compile a line out; a rebound integer name changes
     // what parses.
     if guard
@@ -160,20 +237,17 @@ fn parse_already_gives(
         || !scope_is_plain(owner, &file.source)
         || !guard_is_the_only_change(guard, changed, &file.source)
     {
-        return false;
+        return None;
     }
-    let Some(input) = taken_literal(&guard.condition, &guard.owner) else {
-        return false;
-    };
-    parse_target(&guard.owner, Some(guard.position), &error, owner, index)
-        .is_some_and(|target| certainly_fails(&input, &target))
-        // An `include!` in an indexed file may place the owner's file inside
-        // a module that rebinds a relied-on name; which file it names is
-        // not read.
-        && !index
-            .files()
-            .values()
-            .any(|file| file.source.contains("include!"))
+    let input = taken_literal(&guard.condition, &guard.owner)?;
+    let target = parse_target(&guard.owner, Some(guard.position), &error, owner, index)?;
+    // An `include!` in an indexed file may place the owner's file inside a
+    // module that rebinds a relied-on name; which file it names is not read.
+    let included = index
+        .files()
+        .values()
+        .any(|file| file.source.contains("include!"));
+    (certainly_fails(&input, &target) && !included).then_some(input)
 }
 
 fn has_attribute(node: &SyntaxNode) -> bool {
@@ -213,7 +287,7 @@ fn scope_is_plain(owner: &FunctionSummary, source: &str) -> bool {
     });
     let taken = file.syntax().descendants().any(|node| {
         if let Some(name) = ast::Name::cast(node.clone()) {
-            relied_on(&name.text())
+            relied_on(name.text())
         } else if let Some(import) = ast::UseTree::cast(node) {
             import
                 .path()

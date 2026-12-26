@@ -3205,6 +3205,8 @@ impl ClassifiedProbeEvidence {
         };
         let discriminate = if discriminate.state == StageState::Yes
             && let Some(agreement) = context.added_guard_agreement.as_ref()
+            && agreement
+                .every_test_sits_on_the_literal(context.related_tests.iter().map(|(test, _)| *test))
         {
             StageEvidence::new(StageState::Weak, Confidence::Medium, agreement.summary())
         } else {

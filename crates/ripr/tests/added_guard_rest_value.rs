@@ -142,6 +142,21 @@ fn a_guard_beside_something_unread_keeps_its_reading() -> Result<(), String> {
     Ok(())
 }
 
+/// A test on another input catches a wrong guard (its condition negated
+/// fails that test), so the reading stays.
+#[test]
+fn a_guard_another_input_can_catch_keeps_its_reading() -> Result<(), String> {
+    for case in OTHER_INPUT {
+        let classes = predicate_classes(case)?;
+        assert!(
+            classes.iter().all(|class| *class == ExposureClass::Exposed),
+            "{}: {classes:?}",
+            case.name
+        );
+    }
+    Ok(())
+}
+
 const MULTIBYTE_CONDITION: &[Case] = &[
     Case {
         name: "unrelated_if_over_a_non_ascii_name",
@@ -511,7 +526,7 @@ fn t1() {
     },
     Case {
         name: "test_added_in_an_inline_module",
-        hunk: r#"@@ -1,12 +1,17 @@
+        hunk: r#"@@ -1,14 +1,21 @@
  #[derive(Debug, PartialEq, Clone)]
  pub enum E { Invalid(usize), Other }
 
@@ -525,9 +540,13 @@ fn t1() {
  #[cfg(test)]
  mod tests {
      #[test]
-     fn old() {}
+     fn old() {
+         assert_eq!(super::parse("-1"), Err(super::E::Invalid(0)));
+     }
 +    #[test]
-+    fn new() {}
++    fn new() {
++        assert!(super::parse("-1").is_err());
++    }
  }
 "#,
         test: r#"use added_guard::*;
@@ -1777,6 +1796,60 @@ fn t0() {
 #[test]
 fn t0() {
     assert_eq!(parse("-1"), Err(E::Invalid(0)));
+}
+"#,
+    },
+];
+
+/// Some related test does not run the owner only as `parse("-1")`.
+const OTHER_INPUT: &[Case] = &[
+    Case {
+        name: "second_test_on_a_parsing_input",
+        hunk: r#"@@ -1,6 +1,9 @@
+ #[derive(Debug, PartialEq, Clone)]
+ pub enum E { Invalid(usize), Other }
+
+ pub fn parse(s: &str) -> Result<u32, E> {
++    if s == "-1" {
++        return Err(E::Invalid(0));
++    }
+     s.parse().map_err(|_| E::Invalid(0))
+ }
+"#,
+        test: r#"use added_guard::*;
+
+#[test]
+fn t0() {
+    assert_eq!(parse("-1"), Err(E::Invalid(0)));
+}
+#[test]
+fn t1() {
+    assert_eq!(parse("5"), Ok(5));
+}
+"#,
+    },
+    Case {
+        name: "same_test_also_runs_a_wrapper",
+        hunk: r#"@@ -1,9 +1,12 @@
+ #[derive(Debug, PartialEq, Clone)]
+ pub enum E { Invalid(usize), Other }
+
+ pub fn parse(s: &str) -> Result<u32, E> {
++    if s == "-1" {
++        return Err(E::Invalid(0));
++    }
+     s.parse().map_err(|_| E::Invalid(0))
+ }
+ pub fn twice(s: &str) -> Result<u32, E> {
+     parse(s).map(|n| n * 2)
+ }
+"#,
+        test: r#"use added_guard::*;
+
+#[test]
+fn t0() {
+    assert_eq!(parse("-1"), Err(E::Invalid(0)));
+    assert_eq!(twice("5"), Ok(10));
 }
 "#,
     },

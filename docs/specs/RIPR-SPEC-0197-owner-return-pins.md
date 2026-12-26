@@ -6330,8 +6330,9 @@ Adding `if s == "-1" { return Err(E::Invalid(0)); }` above
 the same function, although a test that pins `parse("-1")` sits on the guard's
 literal. A `predicate` probe on a wholly added guard reads its discriminate
 stage `weak` (`added_guard_same_value`) only when all of the following hold;
-every unmet condition keeps the earlier reading, `exposed` included. Tests are
-not read: the proof is about the owner alone.
+every unmet condition keeps the earlier reading, `exposed` included.
+Conditions 1 to 8 are about the owner alone; condition 9 is about the related
+tests.
 
 1. The guard is a direct statement of the body, has no `else`, holds only
    `return Err(X);`, and is the file's only change outside the braces of a
@@ -6377,6 +6378,17 @@ not read: the proof is about the owner alone.
    type open). The literal certainly fails to parse as it:
    empty, `-` for an unsigned type, or a character that is no digit or sign. A
    literal with whitespace or `+`, or an overflowing number, is not judged.
+
+9. Every related test runs the owner only on the guard's literal: its body
+   names the owner at least once, each time as `owner("lit")`, and calls
+   nothing else except a capitalised constructor (`Err(..)`, `E::Invalid(..)`)
+   or a method of the result (`unwrap`, `unwrap_err`, `expect`, `expect_err`,
+   `is_ok`, `is_err`, `ok`, `err`). A test on another input, or one that may
+   reach the owner through another call or a binding, keeps the reading: it
+   can catch a wrong guard. With `assert_eq!(parse("5"), Ok(5))` beside the
+   pin, the guard's condition negated fails that test, so `exposed` is what
+   a mutation run would agree with (#17309). With only `parse("-1")` pinned,
+   no change to the condition changes any result the tests see.
 
 A guard the rest answers the same way through any other shape (arithmetic,
 `?`, `Option`, a second guard) still reads `exposed`. The tests are
