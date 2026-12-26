@@ -175,14 +175,24 @@ pub(crate) struct PackageRoot {
 }
 
 pub(super) fn run() -> Result<(), String> {
-    run_composition(false)
+    run_composition(false, None)
 }
 
 pub(super) fn run_policy() -> Result<(), String> {
-    run_composition(true)
+    run_composition(true, None)
 }
 
-fn run_composition(ci_policy: bool) -> Result<(), String> {
+pub(super) fn run_native_gate(coverage: CoverageEnumeration) -> Result<(), String> {
+    if !matches!(coverage, CoverageEnumeration::HostedGate(_)) {
+        return Err("packed policy requires a pending native inventory".to_string());
+    }
+    run_composition(true, Some(coverage))
+}
+
+fn run_composition(
+    ci_policy: bool,
+    native_gate: Option<CoverageEnumeration>,
+) -> Result<(), String> {
     let root = repository_root().map_err(|error| error.message)?;
     // Hosted `ci-policy` runs no Clippy, so it never stages one.
     let staged = if ci_policy {
@@ -193,6 +203,7 @@ fn run_composition(ci_policy: bool) -> Result<(), String> {
     run_composition_with(
         root,
         ci_policy,
+        native_gate,
         staged.as_ref(),
         &mut |ci_policy, coverage| {
             if ci_policy {
@@ -222,10 +233,11 @@ type StatusRunner<'a> =
 fn run_composition_in(
     root: PathBuf,
     ci_policy: bool,
+    native_gate: Option<CoverageEnumeration>,
     policy: &mut dyn FnMut(bool, CoverageEnumeration) -> Result<(), String>,
     status: &mut StatusRunner<'_>,
 ) -> Result<(), String> {
-    run_composition_with(root, ci_policy, None, policy, status)
+    run_composition_with(root, ci_policy, native_gate, None, policy, status)
 }
 
 /// [`run_composition_in`] with the host's staged `ripr` Clippy plan, if any
@@ -233,13 +245,16 @@ fn run_composition_in(
 fn run_composition_with(
     root: PathBuf,
     ci_policy: bool,
+    native_gate: Option<CoverageEnumeration>,
     staged: Option<&crate::staged_clippy::Plan>,
     policy: &mut dyn FnMut(bool, CoverageEnumeration) -> Result<(), String>,
     status: &mut StatusRunner<'_>,
 ) -> Result<(), String> {
     let mut report = PrecommitReport {
         schema_version: "0.2",
-        composition: if ci_policy {
+        composition: if native_gate.is_some() {
+            "ci_policy_native_gate"
+        } else if ci_policy {
             "ci_policy"
         } else {
             "local_precommit"
@@ -384,24 +399,15 @@ fn run_composition_with(
     };
     report.impact_plan = build_impact_plan(&report.change_set, &package_roots);
 
-    let mut coverage = admission_coverage_override(
-        ci_policy,
-        std::env::var(CI_POLICY_COVERAGE_ENV).ok().as_deref(),
-        keep_skip_only_for_utf8_text(
-            coverage_enumeration(ci_policy, &report.change_set, &report.impact_plan),
-            &report.change_set,
-            |path| std::fs::read(root.join(path)).ok(),
-        ),
+    let mut coverage = keep_skip_only_for_utf8_text(
+        coverage_enumeration(ci_policy, &report.change_set, &report.impact_plan),
+        &report.change_set,
+        |path| std::fs::read(root.join(path)).ok(),
     );
     if coverage == CoverageEnumeration::SkipUnaffectedChangeSet {
         report
             .skipped
             .push(COVERAGE_ENUMERATION_SKIPPED.to_string());
-    }
-    if coverage == CoverageEnumeration::DeferredToMergeQueue {
-        report
-            .skipped
-            .push(COVERAGE_ENUMERATION_DEFERRED.to_string());
     }
     if coverage == CoverageEnumeration::EnumerateResolvingLibrarySelectorsInSource {
         let unreached = unreached_coverage_packages(
@@ -417,6 +423,19 @@ fn run_composition_with(
                 .push(coverage_packages_unreached_disclosure(&unreached));
             coverage = CoverageEnumeration::EnumerateReachedPackages { unreached };
         }
+    }
+    if let Some(gate) = native_gate {
+        if !ci_policy
+            || coverage != CoverageEnumeration::Enumerate
+            || !matches!(gate, CoverageEnumeration::HostedGate(_))
+        {
+            return Err("packed policy requires full hosted qualification".to_string());
+        }
+        report.skipped.push(
+            "full_proof_pending; the packed producer must provide the remaining RIPR declarations."
+                .to_string(),
+        );
+        coverage = gate;
     }
     let policy_result = policy(ci_policy, coverage);
     // #8793: a file-policy instrument failure (cargo lock wait or timeout)
@@ -528,7 +547,11 @@ fn run_composition_with(
             )),
         };
     }
-    report.status = "pass".to_string();
+    report.status = if report.composition == "ci_policy_native_gate" {
+        "full_proof_pending".to_string()
+    } else {
+        "pass".to_string()
+    };
     write_report(&root, &report)
 }
 
@@ -1220,32 +1243,6 @@ pub(crate) fn impact_plan_disclosure(plan: &ImpactPlan) -> String {
 /// Skipped-row text for a local run that built no `covered_by` test binary.
 const COVERAGE_ENUMERATION_SKIPPED: &str = "check-file-policy did not build or list test-valued covered_by selectors: only readable UTF-8 text changed, no Rust source, manifest, workspace-wide Rust control file or policy/ path changed, and no path was deleted or renamed. This run supplies no fresh listing.";
 
-/// Environment switch for the hosted H admission policy preflight (#17438).
-const CI_POLICY_COVERAGE_ENV: &str = "RIPR_CI_POLICY_COVERAGE";
-
-/// The only value that changes anything: H admission defers the selector
-/// build and listing to the merge-queue run, which always enumerates.
-const CI_POLICY_COVERAGE_DEFERRED: &str = "deferred-to-merge-queue";
-
-/// Skipped-row text for an H admission run that deferred the enumeration.
-const COVERAGE_ENUMERATION_DEFERRED: &str = "check-file-policy did not build or list test-valued covered_by selectors: H admission defers them to the merge-queue ci-policy run (#17438).";
-
-/// H admission may defer the `covered_by` build; nothing else may. Only
-/// `ci-policy` honours the switch, only for its one exact value; any other
-/// value, or a local run, keeps the decision already made, which never builds
-/// less than the deferral would (#17438).
-fn admission_coverage_override(
-    ci_policy: bool,
-    requested: Option<&str>,
-    decided: CoverageEnumeration,
-) -> CoverageEnumeration {
-    if ci_policy && requested == Some(CI_POLICY_COVERAGE_DEFERRED) {
-        CoverageEnumeration::DeferredToMergeQueue
-    } else {
-        decided
-    }
-}
-
 /// Whether this run must build test binaries to enumerate the test-valued
 /// `covered_by` selectors (#13705).
 ///
@@ -1720,7 +1717,12 @@ fn write_report(root: &Path, report: &PrecommitReport) -> Result<(), String> {
         .map_err(|error| format!("serialize precommit JSON: {error}"))?
         + "\n";
     let markdown = report_markdown(&canonical);
-    let (json_path, markdown_path) = if report.composition == "ci_policy" {
+    let (json_path, markdown_path) = if report.composition == "ci_policy_native_gate" {
+        (
+            "target/ripr/reports/ci-policy-native-gate.json",
+            "target/ripr/reports/ci-policy-native-gate.md",
+        )
+    } else if report.composition == "ci_policy" {
         (
             "target/ripr/reports/ci-policy.json",
             "target/ripr/reports/ci-policy.md",
@@ -2694,45 +2696,59 @@ mod tests {
         )
     }
 
-    /// #17438: only `ci-policy` with the exact switch value defers; a local
-    /// run, a missing value or any other value keeps the decided enumeration.
+    /// A stale #17438 H environment must never suppress G's native listing.
     #[test]
-    fn only_the_exact_admission_switch_defers_and_only_for_ci_policy() {
-        use CoverageEnumeration::{
-            DeferredToMergeQueue, Enumerate, EnumerateResolvingLibrarySelectorsInSource,
-            SkipUnaffectedChangeSet,
-        };
-        assert_eq!(
-            admission_coverage_override(true, Some("deferred-to-merge-queue"), Enumerate),
-            DeferredToMergeQueue
+    fn ci_policy_ignores_the_retired_h_listing_switch() -> Result<(), String> {
+        const CHILD: &str = "RIPR_TEST_RETIRED_H_LISTING_SWITCH";
+        const OBSERVED: &str = "ci-policy requested a complete native inventory";
+        if std::env::var_os(CHILD).is_some() {
+            assert_eq!(
+                std::env::var("RIPR_CI_POLICY_COVERAGE").as_deref(),
+                Ok("deferred-to-merge-queue")
+            );
+            let fixture = composition_fixture()?;
+            let root = fs::canonicalize(&fixture.path).map_err(|error| error.to_string())?;
+            let mut observed = Vec::new();
+            run_composition_in(
+                root,
+                true,
+                None,
+                &mut |_, coverage| {
+                    observed.push(coverage);
+                    Ok(())
+                },
+                &mut run_status,
+            )?;
+            assert_eq!(observed, [CoverageEnumeration::Enumerate]);
+            println!("{OBSERVED}");
+            return Ok(());
+        }
+        let executable = std::env::current_exe().map_err(|error| error.to_string())?;
+        let output = crate::run::capture_bytes_in_dir_with_timeout(
+            &executable,
+            &[
+                "ci_policy_ignores_the_retired_h_listing_switch",
+                "--nocapture",
+            ]
+            .map(str::to_string),
+            std::path::Path::new("."),
+            &[
+                (CHILD, "1"),
+                ("RIPR_CI_POLICY_COVERAGE", "deferred-to-merge-queue"),
+            ],
+            &[repo_policy::qualification_scope::FILE_ENV],
+            std::time::Duration::from_secs(60),
+            "precommit coverage override control",
+        )?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            !output.timed_out && output.status.is_some_and(|s| s.success()),
+            "{}\n{}",
+            stdout,
+            String::from_utf8_lossy(&output.stderr)
         );
-        for value in [
-            None,
-            Some(""),
-            Some("deferred"),
-            Some("Deferred-To-Merge-Queue"),
-            Some("deferred-to-merge-queue "),
-            Some("skip"),
-        ] {
-            assert_eq!(
-                admission_coverage_override(true, value, Enumerate),
-                Enumerate,
-                "{value:?}"
-            );
-        }
-        for decided in [
-            EnumerateResolvingLibrarySelectorsInSource,
-            SkipUnaffectedChangeSet,
-        ] {
-            assert_eq!(
-                admission_coverage_override(
-                    false,
-                    Some("deferred-to-merge-queue"),
-                    decided.clone()
-                ),
-                decided
-            );
-        }
+        assert!(stdout.contains(OBSERVED), "{stdout}");
+        Ok(())
     }
 
     /// The composition hands the decision to the policy leg and discloses a
@@ -2771,6 +2787,7 @@ mod tests {
             run_composition_in(
                 root,
                 false,
+                None,
                 &mut |_, coverage| {
                     observed.push(coverage);
                     Ok(())
@@ -2836,14 +2853,20 @@ mod tests {
             let root = fs::canonicalize(&fixture.path).map_err(|error| error.to_string())?;
             let rust_only = rust_only_ripr_lib_clippy_args(&root);
             let mut clippy_calls = Vec::new();
-            run_composition_in(root, false, &mut |_, _| Ok(()), &mut |program, args| {
-                if program == "cargo" && args.first().map(String::as_str) == Some("clippy") {
-                    clippy_calls.push(args.to_vec());
-                    // Stand in for Clippy without compiling the fixture.
-                    return run_status("git", &["--version".to_string()]);
-                }
-                run_status(program, args)
-            })?;
+            run_composition_in(
+                root,
+                false,
+                None,
+                &mut |_, _| Ok(()),
+                &mut |program, args| {
+                    if program == "cargo" && args.first().map(String::as_str) == Some("clippy") {
+                        clippy_calls.push(args.to_vec());
+                        // Stand in for Clippy without compiling the fixture.
+                        return run_status("git", &["--version".to_string()]);
+                    }
+                    run_status(program, args)
+                },
+            )?;
             require(
                 clippy_calls.contains(&rust_only) == expect_rust_only,
                 format!("{changed}: Clippy calls {clippy_calls:?}"),
@@ -2888,6 +2911,7 @@ mod tests {
             let result = run_composition_in(
                 root.clone(),
                 ci_policy,
+                None,
                 &mut |_, _| Ok(()),
                 &mut |program, args| {
                     if program == "cargo" && args.first().map(String::as_str) == Some("clippy") {
@@ -2931,7 +2955,7 @@ mod tests {
         Ok(())
     }
 
-    /// RIPR-SPEC-0280 Rule 10 (#14201): with a staged plan the `ripr` lint is
+    /// RIPR-SPEC-0280 Rule 11 (#14201): with a staged plan the `ripr` lint is
     /// the two other-target calls plus one lib-test pass per group. A usage
     /// finding only one pass reports is dropped, one every compiling pass
     /// reports fails the run, and a pass that cannot be judged fails it.
@@ -3062,9 +3086,15 @@ mod tests {
             let result = run_composition_with(
                 root.clone(),
                 false,
+                None,
                 Some(&plan),
                 &mut |_, _| Ok(()),
                 &mut |program, args| {
+                    // The contract-test step (#19956) would run Cargo inside
+                    // this small fixture repository; answer it as passing.
+                    if program == "cargo" && args.first().map(String::as_str) == Some("test") {
+                        return run_status("git", &["--version".to_string()]);
+                    }
                     if program != "cargo" || args.first().map(String::as_str) != Some("clippy") {
                         return run_status(program, args);
                     }
@@ -3321,6 +3351,7 @@ mod tests {
             run_composition_in(
                 root,
                 false,
+                None,
                 &mut |_, coverage| {
                     observed.push(coverage);
                     Ok(())
@@ -3763,6 +3794,7 @@ mod tests {
         let result = run_composition_in(
             root,
             ci_policy,
+            None,
             &mut |observed_mode, _coverage| {
                 require(observed_mode == ci_policy, "policy received the wrong mode")?;
                 policy_result.clone()

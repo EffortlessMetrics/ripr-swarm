@@ -1,4 +1,4 @@
-# RIPR-SPEC-0280 Rule 10: staged `ripr` Clippy on a memory-constrained host.
+# RIPR-SPEC-0280 Rule 11: staged `ripr` Clippy on a memory-constrained host.
 [[extend]]
 id = "RIPR-SPEC-0280"
 tests = [
