@@ -4,8 +4,9 @@ use super::{CANONICAL_PRECISE, Record, RepoRun, rate, synthetic_diff::AMBIGUOUS_
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-/// Diagnostic precedence only. Any exposed finding must be visible, and a
-/// weaker or unknown reading takes precedence over a confident gap.
+/// Use the class order from the #20289 sweep table for this diagnostic.
+/// Any exposed finding must be visible. Weak or unknown readings come
+/// before confident gaps.
 pub(super) const ORDER: &[&str] = &[
     "exposed",
     "weakly_exposed",
@@ -108,19 +109,19 @@ pub(super) fn markdown(best: &Value) -> String {
         ));
     }
     let metric = &best["exposed_on_missed"];
-    let missed = &metric["missed_with_exposed"];
-    if let Some(rate) = metric["share_of_exposed"].as_f64() {
-        out.push_str(&format!(
-            "\nThe mutation tool missed {missed} of {} mutants with any `exposed` finding ({:.1}%). ",
-            metric["mutants_with_exposed"], rate * 100.0
-        ));
-    } else {
-        out.push_str(
-            "\nThe missed share among mutants with any `exposed` finding is n/a (none observed). ",
-        );
-    }
+    let share = metric["share_of_exposed"].as_f64().map_or_else(
+        || "n/a (none observed)".to_string(),
+        |rate| {
+            format!(
+                "{} of {} ({:.1}%)",
+                metric["missed_with_exposed"],
+                metric["mutants_with_exposed"],
+                rate * 100.0
+            )
+        },
+    );
     out.push_str(&format!(
-        "Across all {} recorded misses, including those without a class, {missed} had an observed `exposed` finding.\n",
+        "\nThe missed share among mutants with any `exposed` finding is {share}.\n\n**All recorded misses** {} (including those without a class).\n",
         metric["missed_total"]
     ));
     out

@@ -3,7 +3,9 @@
 //! Only the analyzer response is supplied here. In particular, we never build
 //! a Record with the class that the report is supposed to select.
 use super::*;
-use synthetic_diff::{LanguageProfile, MutationSource, PYTHON, RUST, TYPESCRIPT, score_mutants};
+use synthetic_diff::{
+    DEFAULT_MAX_MUTANTS, LanguageProfile, MutationSource, PYTHON, RUST, TYPESCRIPT, score_mutants,
+};
 
 fn check(path: &str, line: u64, tokens: &[&str]) -> Value {
     json!({
@@ -17,6 +19,7 @@ fn check(path: &str, line: u64, tokens: &[&str]) -> Value {
 fn run(
     profile: LanguageProfile,
     (sources, tool): (Vec<MutationSource>, Value),
+    max_mutants: usize,
     checks: Vec<Value>,
 ) -> Result<RepoRun, String> {
     let read = |file: &str| {
@@ -36,7 +39,7 @@ fn run(
                 .next()
                 .ok_or_else(|| synthetic_diff::CheckError::Fatal("unexpected check".into()))
         },
-        100,
+        max_mutants,
     )?;
     assert!(checks.next().is_none(), "missing check");
     let mut repo = repo_run(scored.records);
@@ -68,6 +71,7 @@ fn rust_missed_mixed_mutant_stays_ambiguous_but_shows_the_false_credit() -> Resu
     let diff = run(
         RUST,
         (sources, json!({"name":"cargo-mutants"})),
+        DEFAULT_MAX_MUTANTS,
         vec![document],
     )?;
     let span = repo_run(vec![span_join_record("strongly_gripped", "missed")]);
@@ -158,9 +162,26 @@ fn stryker_counts_mutants_once_and_keeps_both_denominators() -> Result<(), Strin
     let parsed = stryker::parse_stryker_report(&json!({
         "files": {"a.ts": {"source": "const a = 0;\n", "mutants": mutants}}
     }))?;
+    // The cap selects only the first mutant. Other misses remain in the
+    // runtime population, with no class to add to the exposed denominator.
+    let sampled = run(TYPESCRIPT, parsed.clone(), 1, vec![cases[0].1.clone()])?;
+    let capped = build_report(&[sampled], 1, "ripr test");
+    let limited = &capped["synthetic_diff_verdict"]["best_class"];
+    assert_eq!(
+        limited["excluded"],
+        json!({"over_mutant_cap":11, "unscoreable_outcome":1})
+    );
+    assert_eq!(
+        limited["exposed_on_missed"],
+        json!({
+            "missed_with_exposed":1, "mutants_with_exposed":1, "missed_total":6, "share_of_exposed":1.0
+        })
+    );
+
     let ts = run(
         TYPESCRIPT,
         parsed,
+        DEFAULT_MAX_MUTANTS,
         cases.into_iter().map(|(_, doc)| doc).collect(),
     )?;
     let report = build_report(&[ts], 1, "ripr test");
@@ -210,7 +231,8 @@ fn stryker_counts_mutants_once_and_keeps_both_denominators() -> Result<(), Strin
     );
     let md = spot_check_markdown(&report);
     assert!(md.contains("### Best class"));
-    assert!(md.contains("2 of 5 mutants with any `exposed` finding"));
+    assert!(md.contains("with any `exposed` finding is 2 of 5 (40.0%)."));
+    assert!(md.contains("**All recorded misses** 6 (including those without a class)."));
     assert!(md.contains(concat!(
         "| Static class | Caught | Missed |\n| --- | --- | --- |\n",
         "| `exposed` | 3 | 2 |\n",
@@ -241,7 +263,7 @@ fn mutmut_keeps_missing_diffs_outside_both_views() -> Result<(), String> {
         .join("\n");
     let parsed = mutmut::parse_mutmut_dump(&dump, &|_| Some(PY_SOURCE.into()), None)?;
     let doc = check("m.py", 2, &["no_static_path", "exposed"]);
-    let repo = run(PYTHON, parsed, vec![doc])?;
+    let repo = run(PYTHON, parsed, DEFAULT_MAX_MUTANTS, vec![doc])?;
     let report = build_report(&[repo], 1, "ripr test");
     assert_eq!(
         report["repos"][0]["mutation_tool"]["records_without_diff"][PY_MISSED],
@@ -270,7 +292,7 @@ fn cosmic_ray_preserves_unknowns_and_limits_without_an_exposed_denominator() -> 
     let mut limited = check("m.py", 2, &["no_static_path"]);
     limited["findings"][0]["stop_reasons"] = json!(["transitive_reach_unresolved"]);
     let mixed = check("m.py", 2, &["static_unknown", "propagation_unknown"]);
-    let repo = run(PYTHON, parsed, vec![limited, mixed])?;
+    let repo = run(PYTHON, parsed, DEFAULT_MAX_MUTANTS, vec![limited, mixed])?;
     let report = build_report(&[repo], 1, "ripr test");
     let section = &report["synthetic_diff_verdict"];
     assert_eq!(section["excluded"]["python_transitive_reach_unresolved"], 1);
