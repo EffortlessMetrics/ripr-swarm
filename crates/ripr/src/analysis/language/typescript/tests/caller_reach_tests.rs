@@ -273,6 +273,178 @@ fn a_function_no_tested_code_leads_to_keeps_no_test_found() -> Result<(), String
     Ok(())
 }
 
+/// A test that never runs, or that only looks at the caller, runs none of its
+/// code: the function keeps its gap (#21293).
+#[test]
+fn a_test_that_never_calls_the_caller_keeps_the_gap() -> Result<(), String> {
+    let caller = "import { width } from \"./width\";\nexport const persist = (n: number) => [n].map(width)[0];\nexport const plain = (n: number) => n;\n";
+    let other = "it(\"is plain\", () => {\n  expect(plain(1)).toBe(1);\n});\n";
+    let unknown = ExposureClass::StaticUnknown;
+    let gap = ExposureClass::NoStaticPath;
+    for (label, statement, expected) in [
+        (
+            "looks-called",
+            "it(\"a\", () => { expect(persist(1)).toBe(2); });",
+            &unknown,
+        ),
+        (
+            "looks-handed-on",
+            "it(\"a\", () => { expect([1].map(persist)).toEqual([2]); });",
+            &unknown,
+        ),
+        (
+            "looks-throws",
+            "it(\"a\", () => { expect(persist).not.toThrow(); });",
+            &unknown,
+        ),
+        (
+            "looks-skip-if",
+            "it.skipIf(process.env.CI)(\"a\", () => { expect(persist(1)).toBe(2); });",
+            &unknown,
+        ),
+        (
+            "looks-skip",
+            "it.skip(\"a\", () => { expect(persist(1)).toBe(2); });",
+            &gap,
+        ),
+        (
+            "looks-skip-each",
+            "it.skip.each([1])(\"a\", (n) => { expect(persist(n)).toBe(2); });",
+            &gap,
+        ),
+        (
+            "looks-skip-suite",
+            "describe.skip(\"s\", () => { it(\"a\", () => { expect(persist(1)).toBe(2); }); });",
+            &gap,
+        ),
+        (
+            "looks-defined",
+            "it(\"a\", () => { expect(persist).toBeDefined(); });",
+            &gap,
+        ),
+        (
+            "looks-not-undefined",
+            "it(\"a\", () => { expect(persist).not.toBeUndefined(); });",
+            &gap,
+        ),
+        (
+            "looks-type",
+            "it(\"a\", () => { expect(persist).toBeTypeOf(\"function\"); });",
+            &gap,
+        ),
+        // Only the other test of the file asserts.
+        (
+            "looks-asserts-nothing",
+            "it(\"a\", () => { persist(1); });",
+            &gap,
+        ),
+        (
+            "looks-own-helper",
+            "const run = (n: number) => { expect(persist(n)).toBe(2); };\nit(\"a\", () => { run(1); });",
+            &unknown,
+        ),
+        (
+            "looks-suite-helper",
+            "describe(\"s\", () => { const same = (n: number, m: number) => { expect(n).toBe(m); };\n it(\"a\", () => { same(persist(1), 2); }); });",
+            &unknown,
+        ),
+        (
+            "looks-context",
+            "it(\"a\", (t) => { t.is(persist(1), 2); });",
+            &unknown,
+        ),
+        (
+            "looks-length",
+            "it(\"a\", () => { expect(persist.length).toBe(1); });",
+            &gap,
+        ),
+        (
+            "looks-static-type",
+            "it(\"a\", () => { expectTypeOf(persist(1)).toBeNumber(); });",
+            &gap,
+        ),
+    ] {
+        let test = format!(
+            "import {{ describe, expect, expectTypeOf, it }} from \"vitest\";\nimport {{ persist, plain }} from \"../src/persist\";\n{statement}\n{other}"
+        );
+        let finding = finding(
+            label,
+            "src/width.ts",
+            &[
+                ("src/width.ts", CHANGED),
+                ("src/persist.ts", caller),
+                ("test/persist.test.ts", &test),
+            ],
+        )?;
+        assert_eq!(&finding.class, expected, "{label}");
+    }
+    // A value is computed by the function, so a look at it says something.
+    reached(
+        "looks-value",
+        "src/width.ts",
+        &[
+            ("src/width.ts", CHANGED),
+            (
+                "src/table.ts",
+                "import { width } from \"./width\";\nexport const table = [1].map(width);\n",
+            ),
+            (
+                "test/table.test.ts",
+                "import { expect, it } from \"vitest\";\nimport { table } from \"../src/table\";\nit(\"a\", () => {\n  expect(table).toEqual([2]);\n});\n",
+            ),
+        ],
+        "`test/table.test.ts` uses `table`",
+    )
+}
+
+/// `const { persist } = require(..)` takes a member of the object that
+/// `module.exports` is set to; a named import of an ES module does not take
+/// one of its default export.
+#[test]
+fn a_member_of_module_exports_is_read_by_name() -> Result<(), String> {
+    let test = "const { persist } = require(\"../src/persist\");\nit(\"persists\", () => {\n  expect(persist(1)).toBe(2);\n});\n";
+    let width = "function width(n) {\n  return n + 1;\n}\nmodule.exports = { width };\n";
+    let persist = "const { width } = require(\"./width\");\nconst persist = (n) => [n].map(width)[0];\nmodule.exports = { persist };\n";
+    reached(
+        "cjs-destructured",
+        "src/width.js",
+        &[
+            ("src/width.js", width),
+            ("src/persist.js", persist),
+            ("test/persist.test.js", test),
+        ],
+        "`test/persist.test.js` uses `persist`",
+    )?;
+    let other = "const { width } = require(\"./width\");\nconst persist = (n) => [n].map(width)[0];\nconst plain = (n) => n;\nmodule.exports = { persist: plain, wide: persist };\n";
+    let module = "import { width } from \"./width\";\nconst wide = (n: number) => [n].map(width)[0];\nexport const persist = (n: number) => n + 1;\nexport default { persist: wide };\n";
+    for (label, changed, file, source, test_file, test) in [
+        (
+            "cjs-other-member",
+            ("src/width.js", width),
+            "src/persist.js",
+            other,
+            "test/persist.test.js",
+            test,
+        ),
+        (
+            "esm-default-object",
+            ("src/width.ts", CHANGED),
+            "src/persist.ts",
+            module,
+            "test/persist.test.ts",
+            TEST_PERSIST,
+        ),
+    ] {
+        let finding = finding(
+            label,
+            changed.0,
+            &[changed, (file, source), (test_file, test)],
+        )?;
+        assert_eq!(finding.class, ExposureClass::NoStaticPath, "{label}");
+    }
+    Ok(())
+}
+
 /// The suite named after the changed module is the one worth opening.
 #[test]
 fn the_test_named_after_the_module_is_preferred() -> Result<(), String> {

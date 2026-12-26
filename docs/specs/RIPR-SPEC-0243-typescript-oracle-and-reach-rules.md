@@ -717,6 +717,15 @@ helper deep inside. The entry is a script file named `index`, `main` or `mod`,
 or one that only tests import; a re-export is no further module. A test
 file does not count when it mocks a module on the way or spies on a name on
 the way, and a module that writes `module.exports` twice exports nothing here.
+A test that cannot run or judge the function does not count either: one under
+`skip` or `todo`; one that asserts nothing in its own body, unless it uses a
+helper that may assert (one of its file, of a package or of other test code)
+or takes a parameter; and one that only looks at a function on the way, as in
+`expect(persist).toBeDefined()`, `persist.length` or
+`expectTypeOf(persist(1))`. `expect(persist).toThrow()` calls it and counts.
+`const { a } = require("./m")` takes the member `a` of the object the module
+assigns to `module.exports`; a named import of an ES module takes no member of
+its default export.
 The walk ignores conditions and argument values, so it says only that the code
 leads there. The rule
 relates no test, credits no oracle and offers no repair. A method, a function

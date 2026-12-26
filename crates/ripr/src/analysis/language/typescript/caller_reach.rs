@@ -63,6 +63,9 @@ struct ModuleNames {
     forwards: Vec<(String, Option<String>, String)>,
     /// `export * from "source"`.
     stars: Vec<String>,
+    /// It assigns `module.exports`, so its default export is the object
+    /// `require` returns and `{ a }` takes a member of it.
+    commonjs: bool,
     /// The imports and re-exports above by the module they come from.
     from: HashMap<String, Vec<Link>>,
 }
@@ -100,6 +103,8 @@ struct Declared {
     members: Vec<(String, Uses)>,
     /// The class it extends, whose members it has too.
     extends: Option<String>,
+    /// A function, so its code runs only where something calls it.
+    function: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -107,6 +112,9 @@ struct Uses {
     names: BTreeSet<String>,
     /// Those of them used other than as `name.member`.
     whole: BTreeSet<String>,
+    /// Those of them used other than in a check that never calls a function:
+    /// `expect(name).toBeDefined()`, `name.length`.
+    run: BTreeSet<String>,
     /// Property names read or called on anything.
     properties: BTreeSet<String>,
     /// Names the function or block being read binds, which hide the ones
@@ -114,6 +122,8 @@ struct Uses {
     bound: BTreeSet<String>,
     /// Members read on `this`.
     this: BTreeSet<String>,
+    /// What each test uses that asserts nothing in its own body.
+    silent: Vec<Uses>,
 }
 
 #[derive(Clone, Debug)]
@@ -134,6 +144,8 @@ struct Place {
     member: Option<String>,
     /// Still the changed function itself, under an exported name.
     owner: bool,
+    /// A function under this name, which a use has to call or hand on.
+    function: bool,
 }
 
 /// The default export of a module, as `import x from` names it.
@@ -231,9 +243,56 @@ impl<'a> CallerReachIndex<'a> {
             }
         }
         names.from = from;
+        // `const cases = () => { it(..) }`: which test it is part of is not
+        // read, so all of them count.
+        for declared in &mut names.declarations {
+            let members = declared.members.iter_mut().map(|(_, uses)| uses);
+            for uses in members.chain([&mut declared.uses]) {
+                for test in std::mem::take(&mut uses.silent) {
+                    uses.add(test);
+                }
+            }
+        }
+        for test in std::mem::take(&mut names.loose.silent) {
+            if self.may_assert(file, &names, &test) {
+                names.loose.add(test);
+            }
+        }
         let names = Rc::new(names);
         self.modules.borrow_mut().insert(key, Rc::clone(&names));
         Some(names)
+    }
+
+    /// Whether a test without an assertion in its own body may still assert
+    /// through a helper: one of its file, of a package or of other test code.
+    fn may_assert(&self, file: &Path, module: &ModuleNames, test: &Uses) -> bool {
+        let declared = |name: &String| module.declarations.iter().any(|it| it.name == *name);
+        if test.names.iter().any(declared) {
+            return true;
+        }
+        let asserts = |helper: &PathBuf| {
+            is_test_file(helper)
+                || helper
+                    .components()
+                    .any(|part| part.as_os_str().to_string_lossy().contains("test"))
+                || self
+                    .graph
+                    .sources
+                    .get(&normalized_path(helper))
+                    .is_none_or(|source| source.contains("expect(") || source.contains("assert"))
+        };
+        module
+            .imports
+            .iter()
+            .filter(|import| test.names.contains(&import.local))
+            .filter(|import| !matches!(import.local.as_str(), "vi" | "jest"))
+            .any(|import| match self.graph.resolve(file, &import.source) {
+                Edge::Module(helper) => {
+                    let helper = self.graph.files.get(&helper);
+                    helper.is_none_or(|helper| asserts(helper))
+                }
+                _ => true,
+            })
     }
 
     /// Every link to `module`, read once.
@@ -288,6 +347,7 @@ impl<'a> CallerReachIndex<'a> {
             name: owner.name.clone(),
             member: None,
             owner: true,
+            function: true,
         };
         // Each place with the one it was reached from.
         let mut seen: HashMap<Place, Option<Place>> = HashMap::from([(start.clone(), None)]);
@@ -456,6 +516,7 @@ impl<'a> CallerReachIndex<'a> {
             &place.module,
             std::slice::from_ref(&place.name),
             place.member.as_deref(),
+            place.function,
         ));
         Some(users)
     }
@@ -466,6 +527,17 @@ impl<'a> CallerReachIndex<'a> {
         let mut users = Vec::new();
         for importer in named {
             self.link_users(place, importer, place.member.clone(), &mut users);
+        }
+        // `const { a } = require("./m")` of `module.exports = { a }`. The
+        // default export of an ES module gives its members to nobody that way.
+        if place.name == DEFAULT
+            && let Some(member) = &place.member
+            && let Some(file) = self.graph.files.get(&place.module)
+            && self.module(file)?.commonjs
+        {
+            for importer in links.named.get(member).into_iter().flatten() {
+                self.link_users(place, importer, None, &mut users);
+            }
         }
         for importer in &links.whole {
             let default_import = match importer.link {
@@ -516,6 +588,7 @@ impl<'a> CallerReachIndex<'a> {
                 name: name.to_string(),
                 member: member.clone(),
                 owner: place.owner,
+                function: place.function,
             })
         };
         let import = match *link {
@@ -534,14 +607,22 @@ impl<'a> CallerReachIndex<'a> {
             },
         };
         let locals = std::slice::from_ref(&import.local);
-        let found = declarations_using(module, path, locals, member.as_deref());
+        let found = declarations_using(module, path, locals, member.as_deref(), place.function);
         if is_test_file(file) && self.asserting.contains_key(&normalized_path(file)) {
             // `lib.parse(..)` runs one member of a default export, and which
             // one leads to the owner is not known here.
-            if place.name == DEFAULT && member.is_none() && !module.uses_whole(&import.local) {
+            let whole = import
+                .imported
+                .as_deref()
+                .is_none_or(|name| name == DEFAULT);
+            if whole
+                && place.name == DEFAULT
+                && member.is_none()
+                && !module.uses_whole(&import.local)
+            {
                 return;
             }
-            if module.loose.has(locals, member.as_deref()) {
+            if module.loose.has(locals, member.as_deref(), place.function) {
                 users.push(User::Test(file.clone(), None));
             } else if let Some(through) = used_by_a_test(module, path, found) {
                 users.push(User::Test(file.clone(), Some(through)));
@@ -586,7 +667,10 @@ fn used_by_a_test(module: &ModuleNames, path: &str, found: Vec<User>) -> Option<
             continue;
         }
         let names = std::slice::from_ref(&place.name);
-        if module.loose.has(names, place.member.as_deref()) {
+        if module
+            .loose
+            .has(names, place.member.as_deref(), place.function)
+        {
             return Some(shown(&place));
         }
         open.extend(declarations_using(
@@ -594,6 +678,7 @@ fn used_by_a_test(module: &ModuleNames, path: &str, found: Vec<User>) -> Option<
             path,
             names,
             place.member.as_deref(),
+            place.function,
         ));
     }
     None
@@ -610,14 +695,15 @@ fn shown(place: &Place) -> String {
 }
 
 /// The declarations of `module` that use one of `locals`, and `member` of it
-/// when that is set.
+/// when that is set. A `function` has to be called or handed on.
 fn declarations_using(
     module: &ModuleNames,
     path: &str,
     locals: &[String],
     member: Option<&str>,
+    function: bool,
 ) -> Vec<User> {
-    let uses = |uses: &Uses| uses.has(locals, member);
+    let uses = |uses: &Uses| uses.has(locals, member, function);
     let mut users = Vec::new();
     for declared in &module.declarations {
         if locals.contains(&declared.name) {
@@ -635,6 +721,7 @@ fn declarations_using(
                                 name: declared.name.clone(),
                                 member: Some(key.clone()),
                                 owner: false,
+                                function: false,
                             })
                         }),
                 );
@@ -646,6 +733,7 @@ fn declarations_using(
                 module: path.to_string(),
                 exported: false,
                 name: declared.name.clone(),
+                function: declared.function && member.is_none(),
                 member,
                 owner: false,
             })
@@ -782,6 +870,7 @@ impl ModuleNames {
                         _ => Declared {
                             name,
                             uses: uses_of(|uses| uses.visit_export_default_declaration(export)),
+                            function: true,
                             ..Declared::default()
                         },
                     },
@@ -823,6 +912,7 @@ impl ModuleNames {
                         uses: uses_of(|uses| {
                             uses.visit_function(function, ScopeFlags::empty());
                         }),
+                        function: true,
                         ..Declared::default()
                     });
                 }
@@ -870,6 +960,7 @@ impl ModuleNames {
         let Some(target) = assignment.left.as_member_expression() else {
             return false;
         };
+        self.commonjs |= target.is_specific_member_access("module", "exports");
         let value = &assignment.right;
         let property = target.static_property_name().unwrap_or_default();
         let root = match target.object() {
@@ -951,7 +1042,7 @@ fn declared_value(name: String, value: &Expression<'_>) -> Declared {
             name,
             uses: rest,
             members: members.into_iter().collect(),
-            extends: None,
+            ..Declared::default()
         };
     }
     if let Expression::ClassExpression(class) = value {
@@ -960,6 +1051,10 @@ fn declared_value(name: String, value: &Expression<'_>) -> Declared {
     Declared {
         name,
         uses: uses_of(|uses| uses.visit_expression(value)),
+        function: matches!(
+            value,
+            Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)
+        ),
         ..Declared::default()
     }
 }
@@ -1035,6 +1130,7 @@ fn declared_class(name: String, class: &Class<'_>) -> Declared {
         uses: rest,
         members: members.into_iter().collect(),
         extends,
+        function: false,
     }
 }
 
@@ -1048,27 +1144,131 @@ impl Uses {
     fn add(&mut self, other: Self) {
         self.names.extend(other.names);
         self.whole.extend(other.whole);
+        self.run.extend(other.run);
         self.properties.extend(other.properties);
         self.this.extend(other.this);
+        self.silent.extend(other.silent);
     }
 
     /// Reads a function or block with names of its own.
     fn inside(&mut self, read: impl FnOnce(&mut Self)) {
         let outer = std::mem::take(&mut self.bound);
-        let names = std::mem::take(&mut self.names);
-        let whole = std::mem::take(&mut self.whole);
+        let before = [&mut self.names, &mut self.whole, &mut self.run].map(std::mem::take);
         read(self);
         let own = std::mem::replace(&mut self.bound, outer);
-        self.names.retain(|name| !own.contains(name));
-        self.names.extend(names);
-        self.whole.retain(|name| !own.contains(name));
-        self.whole.extend(whole);
+        let after = [&mut self.names, &mut self.whole, &mut self.run];
+        for (names, before) in after.into_iter().zip(before) {
+            names.retain(|name| !own.contains(name));
+            names.extend(before);
+        }
+        // A name bound around a test may be a helper that asserts.
+        for mut test in std::mem::take(&mut self.silent) {
+            if test.names.iter().any(|name| own.contains(name)) {
+                for names in [&mut test.names, &mut test.whole, &mut test.run] {
+                    names.retain(|name| !own.contains(name));
+                }
+                self.add(test);
+            } else {
+                self.silent.push(test);
+            }
+        }
+    }
+
+    /// Reads a test's body, apart when nothing in it asserts.
+    fn test_body(&mut self, body: &Argument<'_>) {
+        let uses = uses_of(|uses| uses.visit_argument(body));
+        let asserts = uses.names.iter().chain(&uses.properties).any(|name| {
+            let name = name.to_ascii_lowercase();
+            ASSERTS.iter().any(|word| name.contains(word))
+        });
+        if asserts {
+            self.add(uses);
+        } else {
+            self.silent.push(uses);
+        }
     }
 
     /// Whether one of `locals` is used, and `member` of something.
-    fn has(&self, locals: &[String], member: Option<&str>) -> bool {
-        locals.iter().any(|local| self.names.contains(local))
+    /// A `function` has to be called or handed on.
+    fn has(&self, locals: &[String], member: Option<&str>, function: bool) -> bool {
+        let names = if function { &self.run } else { &self.names };
+        locals.iter().any(|local| names.contains(local))
             && member.is_none_or(|member| self.properties.contains(member))
+    }
+}
+
+/// The names of `a.b(..).c`, from the last to the first, and the arguments of
+/// the first call: `it.skip.each(rows)(..)`, `expect(f).not.toBe(..)`.
+fn callee_chain<'e, 'a>(
+    callee: &'e Expression<'a>,
+) -> Option<(Vec<&'e str>, Option<&'e [Argument<'a>]>)> {
+    let mut names = Vec::new();
+    let mut arguments = None;
+    let mut at = callee.get_inner_expression();
+    loop {
+        match at {
+            Expression::Identifier(name) => {
+                names.push(name.name.as_str());
+                return Some((names, arguments));
+            }
+            Expression::CallExpression(call) => {
+                arguments = Some(call.arguments.as_slice());
+                at = call.callee.get_inner_expression();
+            }
+            at_member => {
+                let member = at_member.as_member_expression()?;
+                names.push(member.static_property_name()?);
+                at = member.object().get_inner_expression();
+            }
+        }
+    }
+}
+
+/// Matchers that look at a function without calling it. `toThrow` and one a
+/// project adds may call it.
+const LOOKS: [&str; 12] = [
+    "toBe",
+    "toBeDefined",
+    "toBeFunction",
+    "toBeInstanceOf",
+    "toBeNull",
+    "toBeTruthy",
+    "toBeTypeOf",
+    "toBeUndefined",
+    "toEqual",
+    "toHaveLength",
+    "toHaveProperty",
+    "toStrictEqual",
+];
+
+/// Parts of the names that assertions and helpers around them go by.
+const ASSERTS: [&str; 6] = ["expect", "assert", "should", "check", "verify", "fail"];
+
+/// Whether `names` is `it` or `test`, and `body` the function it runs without
+/// handing it anything it could assert with.
+fn is_plain_test_body(names: &[&str], body: &Argument<'_>) -> bool {
+    let params = match body {
+        Argument::ArrowFunctionExpression(arrow) => &arrow.params,
+        Argument::FunctionExpression(function) => &function.params,
+        _ => return false,
+    };
+    matches!(
+        names,
+        ["it" | "test"] | ["only" | "concurrent" | "sequential", "it" | "test"]
+    ) && params.items.is_empty()
+        && params.rest.is_none()
+}
+
+/// A test or suite that never runs: `it.skip(..)`, `xdescribe(..)`.
+/// `it.skipIf(..)` may run.
+fn never_runs(names: &[&str]) -> bool {
+    match names {
+        ["xit" | "xtest" | "xdescribe"] => true,
+        [
+            chain @ ..,
+            "it" | "test" | "describe" | "suite" | "specify" | "context",
+        ] => chain.iter().any(|name| matches!(*name, "skip" | "todo")),
+        _ => false,
     }
 }
 
@@ -1077,6 +1277,58 @@ impl<'a> Visit<'a> for Uses {
     fn visit_identifier_reference(&mut self, name: &IdentifierReference<'a>) {
         self.names.insert(name.name.to_string());
         self.whole.insert(name.name.to_string());
+        self.run.insert(name.name.to_string());
+    }
+
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        let Some((names, arguments)) = callee_chain(&call.callee) else {
+            walk::walk_call_expression(self, call);
+            return;
+        };
+        if never_runs(&names) || matches!(names.last(), Some(&"expectTypeOf" | &"assertType")) {
+            return;
+        }
+        if call
+            .arguments
+            .iter()
+            .any(|argument| is_plain_test_body(&names, argument))
+        {
+            for argument in &call.arguments {
+                if is_plain_test_body(&names, argument) {
+                    self.test_body(argument);
+                } else {
+                    self.visit_argument(argument);
+                }
+            }
+            return;
+        }
+        match (names.as_slice(), arguments) {
+            (
+                [matcher, "expect"] | [matcher, "not", "expect"],
+                Some([Argument::Identifier(name)]),
+            ) if LOOKS.contains(matcher) => {
+                self.names.insert(name.name.to_string());
+                // `toEqual([2])` reads a value, `toBeDefined()` hardly.
+                if matches!(
+                    *matcher,
+                    "toBe" | "toEqual" | "toStrictEqual" | "toHaveLength"
+                ) || *matcher == "toHaveProperty" && call.arguments.len() > 1
+                {
+                    self.whole.insert(name.name.to_string());
+                }
+                self.visit_arguments(&call.arguments);
+            }
+            (["keys" | "getOwnPropertyNames", "Object"], None) => {
+                let whole = self.whole.clone();
+                walk::walk_call_expression(self, call);
+                if let [Argument::Identifier(name)] = call.arguments.as_slice()
+                    && !whole.contains(name.name.as_str())
+                {
+                    self.whole.remove(name.name.as_str());
+                }
+            }
+            _ => walk::walk_call_expression(self, call),
+        }
     }
 
     /// `typeof check` looks at a function without running it.
@@ -1117,10 +1369,17 @@ impl<'a> Visit<'a> for Uses {
         match (member.object(), member) {
             (Expression::Identifier(object), MemberExpression::ComputedMemberExpression(at)) => {
                 self.names.insert(object.name.to_string());
+                self.run.insert(object.name.to_string());
                 self.visit_expression(&at.expression);
             }
             (Expression::Identifier(object), _) => {
                 self.names.insert(object.name.to_string());
+                if !matches!(
+                    member.static_property_name().as_deref(),
+                    Some("length" | "name")
+                ) {
+                    self.run.insert(object.name.to_string());
+                }
             }
             _ => walk::walk_member_expression(self, member),
         }
