@@ -1,2 +1,2 @@
-<!-- section: Added -->
-- Select bounded Go package operands with an explicit module and workspace. Diff checks now report incomplete package scope when Go project inputs change (#6403).
+<!-- section: Changed -->
+- A diff that changes `go.mod`, `go.sum`, `go.work` or `go.work.sum` is now reported as partial analysis with a `language_scope_unsupported` limitation, because `ripr` does not recompute the Go package scope (#6403).

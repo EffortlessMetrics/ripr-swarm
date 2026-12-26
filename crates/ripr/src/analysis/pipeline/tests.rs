@@ -8031,3 +8031,115 @@ fn a_scope_that_misses_only_by_letter_case_names_the_file_it_meant() -> Result<(
     );
     Ok(())
 }
+
+fn go_project_limitations(outcome: &AnalysisOutcome) -> Vec<&AnalysisLimitation> {
+    outcome
+        .limitations
+        .iter()
+        .filter(|limitation| {
+            limitation.kind == AnalysisLimitationKind::LanguageScopeUnsupported
+                && limitation
+                    .bounded_detail
+                    .as_deref()
+                    .is_some_and(|detail| detail.contains("Go project graph"))
+        })
+        .collect()
+}
+
+#[test]
+fn go_project_input_movement_is_partial_including_removed_names_but_not_a_lookalike()
+-> Result<(), String> {
+    let edit = |path: &str| {
+        format!(
+            "diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-before\n+after\n"
+        )
+    };
+    for (diff, inputs) in [
+        (edit("go.mod"), 1),
+        (edit("go.sum"), 1),
+        (edit("go.work"), 1),
+        (edit("go.work.sum"), 1),
+        (
+            "diff --git a/lib/go.mod b/lib/readme\nsimilarity index 100%\nrename from lib/go.mod\nrename to lib/readme\n"
+                .to_owned(),
+            1,
+        ),
+        (
+            "diff --git a/lib/go.mod b/lib/go.mod\ndeleted file mode 100644\n--- a/lib/go.mod\n+++ /dev/null\n@@ -1 +0,0 @@\n-module old\n"
+                .to_owned(),
+            1,
+        ),
+        (edit("go.work.txt"), 0),
+    ] {
+        let root = temp_root("go-project-inputs")?;
+        let result = run_pipeline_for_diff_text(
+            &sample_rust_diff_options(root),
+            &OraclePolicy::default(),
+            &[LanguageId::Rust],
+            &crate::config::RustLanguageConfig::default(),
+            &diff,
+        )?;
+        let outcome = result
+            .analysis_outcome
+            .ok_or_else(|| "outcome must be projected".to_string())?;
+        assert_eq!(outcome.kind.is_complete(), inputs == 0, "{diff} {outcome:?}");
+        let rows = go_project_limitations(&outcome);
+        assert_eq!(rows.len(), usize::from(inputs > 0), "{diff} {outcome:?}");
+        assert!(
+            rows.iter().all(|row| row.affected_items == Some(inputs)),
+            "{diff} {outcome:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn go_files_beside_a_rust_change_do_not_disclose_project_movement() -> Result<(), String> {
+    // Only a diff that touches a Go project input changes the answer: merely
+    // holding go.mod and .go files in the worktree does not.
+    let root = temp_root("go-project-untouched")?;
+    write(&root.join("go.mod"), "module example.test/a\n\ngo 1.22\n")?;
+    write(&root.join("main.go"), "package main\n")?;
+    write(
+        &root.join("Cargo.toml"),
+        "[package]\nname = \"a\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    )?;
+    write(
+        &root.join("src/lib.rs"),
+        "pub fn f(x: i32) -> bool { x >= 1 }\n",
+    )?;
+    let rust = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-pub fn f(x: i32) -> bool { x > 1 }\n+pub fn f(x: i32) -> bool { x >= 1 }\n";
+    let run = |diff: &str| {
+        run_pipeline_for_diff_text(
+            &sample_rust_diff_options(root.clone()),
+            &OraclePolicy::default(),
+            &[LanguageId::Rust],
+            &crate::config::RustLanguageConfig::default(),
+            diff,
+        )
+    };
+    let alone = run(rust)?;
+    let moved = run(&format!(
+        "{rust}diff --git a/go.mod b/go.mod\n--- a/go.mod\n+++ b/go.mod\n@@ -3 +3 @@\n-go 1.21\n+go 1.22\n"
+    ))?;
+    assert!(!alone.findings.is_empty(), "fixture must yield a finding");
+    let ids = |result: &AnalysisResult| {
+        result
+            .findings
+            .iter()
+            .map(|finding| format!("{}:{:?}", finding.id, finding.class))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(&moved), ids(&alone));
+    let alone = alone
+        .analysis_outcome
+        .ok_or_else(|| "outcome must be projected".to_string())?;
+    let moved = moved
+        .analysis_outcome
+        .ok_or_else(|| "outcome must be projected".to_string())?;
+    assert!(go_project_limitations(&alone).is_empty(), "{alone:?}");
+    assert!(alone.kind.is_complete(), "{alone:?}");
+    assert_eq!(go_project_limitations(&moved).len(), 1, "{moved:?}");
+    assert!(!moved.kind.is_complete(), "{moved:?}");
+    Ok(())
+}

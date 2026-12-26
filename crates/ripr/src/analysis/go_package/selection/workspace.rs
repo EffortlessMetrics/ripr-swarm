@@ -1,8 +1,9 @@
 use super::{PackageFacts, SelectionError, manifest, usable_module};
 use std::collections::BTreeMap;
 
-// Only root-relative literal members. Unsupported directives (including replace)
-// or malformed siblings withhold this workspace route. Standalone mode is independent.
+// Only root-relative literal members. Unsupported directives (including replace),
+// malformed siblings, or a member that requires a newer `go` (1.21 or later) than
+// the workspace declares withhold this workspace route. Standalone mode is independent.
 pub(super) fn members(
     bytes: Option<&[u8]>,
     selected: &str,
@@ -14,7 +15,8 @@ pub(super) fn members(
         .ok_or(SelectionError::Workspace)?;
     let mut members = BTreeMap::new();
     let mut block = false;
-    let mut version = false;
+    let mut version = None;
+    let mut newest_member = None;
     let mut found = false;
     for line in text.lines() {
         let code = match line.split_once("//") {
@@ -29,8 +31,8 @@ pub(super) fn members(
             return Err(err);
         }
         let member = match (block, first, second) {
-            (false, "go", Some(v)) if !version && manifest::release_version(v) => {
-                version = true;
+            (false, "go", Some(v)) if version.is_none() && manifest::release_version(v) => {
+                version = Some(release(v));
                 continue;
             }
             (false, "use", Some("(")) => {
@@ -55,13 +57,29 @@ pub(super) fn members(
         };
         let module = usable_module(facts, &path).ok_or(SelectionError::Workspace)?;
         found |= path == selected;
+        newest_member = newest_member.max(go_version(facts, &path).map(release));
         if members.insert(module.to_owned(), path).is_some() {
             return Err(err);
         }
     }
-    if found && version && !block {
+    // Go refuses a member newer than go.work only from 1.21 on; older members and
+    // members without a `go` line impose no requirement.
+    let too_new = newest_member > version && newest_member >= Some(release("1.21"));
+    if found && version.is_some() && !too_new && !block {
         Ok(members)
     } else {
         Err(err)
     }
+}
+
+fn go_version<'a>(facts: &PackageFacts<'a>, manifest_path: &str) -> Option<&'a str> {
+    facts.modules.get(manifest_path)?.as_ref().ok()?.go_version
+}
+
+/// Go's ordering over the release shapes `release_version` admits, as used from
+/// 1.21: a missing patch sorts below `.0`. Components have no leading zero, so
+/// length then text orders them without integer overflow.
+fn release(version: &str) -> [Option<(usize, &str)>; 3] {
+    let mut parts = version.split('.').map(|part| (part.len(), part));
+    [parts.next(), parts.next(), parts.next()]
 }

@@ -1,5 +1,6 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::go_package"))]
 //! #6403. The input selector runs on local bytes with no Go binary or environment lookup.
-use ripr::analysis::go_package::selection::{
+use super::{
     Limits, Selection, SelectionError, SourceAdmission, SourcePolicy, Workspace, select_snapshot,
 };
 use std::{collections::BTreeMap, path::Path};
@@ -216,7 +217,7 @@ fn literal_operands_preserve_siblings_and_account_for_caps() -> Result<(), Strin
 #[cfg(unix)]
 #[test]
 fn live_worktree_matches_snapshot_and_refuses_linked_inputs() -> Result<(), String> {
-    use ripr::analysis::go_package::selection::select_worktree;
+    use super::select_worktree;
     use std::{fs, os::unix::fs::symlink};
     let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
     let files = layout();
@@ -261,56 +262,51 @@ fn live_worktree_matches_snapshot_and_refuses_linked_inputs() -> Result<(), Stri
 }
 
 #[test]
-fn check_reports_manifest_movement_including_removed_names_but_not_a_lookalike()
--> Result<(), String> {
-    use ripr::{CheckInput, Mode, OutputFormat, check_workspace};
+fn workspace_go_version_must_cover_every_member() -> Result<(), String> {
     let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
-    let patch = tmp.path().join("input.diff");
-    for (diff, changed) in [
-        (
-            "diff --git a/go.work b/go.work\n--- a/go.work\n+++ b/go.work\n@@ -1 +1 @@\n-use ./m\n+use ./n\n",
-            true,
-        ),
-        (
-            "diff --git a/lib/go.mod b/lib/readme\nsimilarity index 100%\nrename from lib/go.mod\nrename to lib/readme\n",
-            true,
-        ),
-        (
-            "diff --git a/lib/go.mod b/lib/go.mod\ndeleted file mode 100644\n--- a/lib/go.mod\n+++ /dev/null\n@@ -1 +0,0 @@\n-module old\n",
-            true,
-        ),
-        (
-            "diff --git a/go.work.txt b/go.work.txt\n--- a/go.work.txt\n+++ b/go.work.txt\n@@ -1 +1 @@\n-before\n+after\n",
-            false,
-        ),
+    // Outcomes match `go list` under go1.27.5 with the same two `go` lines.
+    for (work, member, admitted) in [
+        ("1.22", "1.23", false),
+        ("1.23", "1.23", true),
+        ("1.24", "1.23", true),
+        // Go enforces the rule only for members at 1.21 or later.
+        ("1.18", "1.20", true),
+        ("1.9", "1.10", true),
+        ("1.20", "1.21", false),
+        ("1.21", "1.22", false),
+        ("1.22", "1.22.0", false),
+        ("1.22.0", "1.22", true),
+        ("1.22", "1.22.1", false),
+        ("1.21", "1.21.0", false),
+        ("1.20", "1.20.0", true),
+        ("1.20.0", "1.20", true),
     ] {
-        std::fs::write(&patch, diff).map_err(|e| e.to_string())?;
-        let result = check_workspace(CheckInput {
-            root: tmp.path().to_owned(),
-            diff_file: Some(patch.clone()),
-            mode: Mode::Draft,
-            format: OutputFormat::Json,
-            ..CheckInput::default()
-        })?;
-        let json: serde_json::Value =
-            serde_json::from_str(&ripr::app::render_check(&result, &OutputFormat::Json)?)
-                .map_err(|e| e.to_string())?;
-        let outcome = &json["analysis_outcome"];
-        assert_eq!(outcome["analysis_complete"], !changed, "{diff} {outcome}");
-        let rows = outcome["outcome"]["limitations"]
-            .as_array()
-            .ok_or("missing limitations")?;
-        assert_eq!(
-            rows.iter()
-                .filter(|row| row["kind"] == "language_scope_unsupported"
-                    && row["affected_items"] == 1
-                    && row["bounded_detail"]
-                        .as_str()
-                        .is_some_and(|d| d.contains("Go project graph")))
-                .count(),
-            usize::from(changed),
-            "{outcome}"
-        );
+        // The newest requirement comes from a sibling of the selected module,
+        // and `go` may follow `use`.
+        for (path, work_text) in [
+            (
+                "other/go.mod",
+                format!("go {work}\nuse (\n ./m\n ./other\n)\n"),
+            ),
+            ("m/go.mod", format!("use ./other\nuse ./m\ngo {work}\n")),
+        ] {
+            let mut files = layout();
+            files.insert("m/go.mod".into(), b"module example.test/m\n".to_vec());
+            files.insert("go.work".into(), work_text.into_bytes());
+            let module = if path == "m/go.mod" { "m" } else { "other" };
+            files.insert(
+                path.into(),
+                format!("module example.test/{module}\ngo {member}\n").into_bytes(),
+            );
+            let picked = select(tmp.path(), &files, Workspace::RootFile, LIMITS);
+            assert_eq!(
+                picked.as_ref().err(),
+                (!admitted).then_some(&SelectionError::Workspace),
+                "go.work {work}, {path} {member}: {picked:?}"
+            );
+            // Standalone selection does not consult go.work.
+            assert!(select(tmp.path(), &files, Workspace::Off, LIMITS).is_ok());
+        }
     }
     Ok(())
 }
