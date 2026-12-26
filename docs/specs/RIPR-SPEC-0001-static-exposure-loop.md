@@ -1162,25 +1162,48 @@ below. Then:
   plain decimal number; the edit moved only the operator between the strict
   and the inclusive form of one direction; and every mention of the owner's
   name in the workspace is its one definition, a plain `use`, or a call that
-  spells each guard as `true` or `false` and the compared argument as a
+  gives each guard as `true` or `false` and the compared argument as a
   plain decimal number, with nothing in the argument list but names,
   numbers and commas, and the compared literal fitting the parameter's
-  integer type. The rule runs only on a complete workspace index, and an
+  integer type. A call gives a value by spelling it, or by a plain name that
+  one immutable `let` in the function holding the call binds to that literal
+  (directly or through plain `let` copies). Apart from those copies the
+  function may use the name only as arguments of that one call. Neither its
+  body nor the owner's may spell `fn`, `mod`, `impl`, `trait`, `const`,
+  `static` or `use`, because an item or an import there may shadow the name.
+  The rule runs only on a complete workspace index, and an
   indexed file that spells `include`, carries a `path` attribute, declares
   a `mod` whose file is not indexed beside it, or defines a macro beside a
   mention of the owner also stops it, because a call may sit where the
   index does not reach. Any other shape, a single call it cannot read, or a
   call that does hold every guard on the boundary leaves the reading as it
   was, so the rule never adds credit and never touches a call it has not
-  read. Like every reading, it sees only indexed files: a test target in a
+  read. The whole-repo seam reading that `ripr repair` and the repo
+  views use applies the same rule to the comparison's own seam (#20231): a
+  seam has no old operator, so either direction of the boundary is read,
+  and a boundary row that another operand decides no longer counts as a
+  test that notices the boundary there either. It acts only when a related
+  test call passes the boundary value; a suite with no such call keeps its
+  missing boundary value. Like every reading, it sees only indexed files: a test target in a
   file the workspace walk leaves out (a generated file, a configured
   exclusion, an ignored directory such as `tests/fixtures/`, a symlink, a
   path outside the packages) is not seen, nor is a macro defined in another
-  file that rewrites the arguments of a call spelled inside its invocation,
-  and a second hunk that changes the same function is judged by its own
-  finding;
-- other compound shapes, such as `&&` mixed with `||` and two comparisons,
-  retain their existing reading.
+  file that rewrites the arguments of a call spelled inside its invocation
+  or declares an item shadowing a `let` or a parameter, and a second hunk that
+  changes the same function is judged by its own finding;
+- an edit that changes a guard beside the comparison (`!flag && price > 100`
+  to `flag && price >= 100`, #20206) is read by the same rule for operands
+  all joined by `||` or all joined by `&&`. The whole old and the whole new
+  condition are evaluated for every call. When the related tests carry the
+  boundary value and both conditions give every call the same result, the
+  boundary is unresolved (`infection unknown`) with both conditions named.
+  The joiner and the compared operands must be the same on both versions, and
+  the line must be the owner's only change, because another edit may have
+  moved what the guard means. The owner's body may spell none of the item
+  or import keywords listed above. A call that gets a different result, or
+  that the rule cannot read, leaves the reading as it was;
+- other compound shapes, such as `&&` mixed with `||`, two comparisons, and
+  an edit that swaps `&&` for `||`, retain their existing reading.
 
 Fixture `fixtures/rust_guarded_boundary_guard_missing` and honesty-corpus
 case `rust_guarded_boundary_guard_missing_not_promoted` pin the guard-missing

@@ -7,16 +7,29 @@
 //! #20188: the same holds when the name is passed more than once
 //! (`price(a, a)`) or copied to another local first (`let b = a;`).
 //!
-//! Invisibility only: the resolved literal feeds the one reading that can
-//! withhold credit. A name is resolved under a deliberately narrow rule, so
+//! Invisibility only: the resolved literal feeds readings that can only
+//! withhold credit, this one and the joined-condition boundary (#20206), which
+//! also resolves `true` and `false`. A name is resolved under a deliberately narrow rule, so
 //! every other spelling keeps the unread fold and today's verdict.
 
 use super::{is_ident_byte, whole_integer_literal};
 
 /// `arguments` with each plain name replaced by the integer literal its one
-/// immutable `let` binds in `body`. A name [`bound_integer_literal`] does not
+/// immutable `let` binds in `body`. A name [`bound_literal`] does not
 /// read is kept as it is.
 pub(super) fn with_let_bound_literals(body: &str, arguments: Vec<String>) -> Vec<String> {
+    with_let_bound_values(body, arguments, &|text| {
+        whole_integer_literal(text).is_some()
+    })
+}
+
+/// [`with_let_bound_literals`] for any literal `is_literal` accepts, so a
+/// bound `true` or `false` is read under the same rule (#20206).
+pub(in crate::analysis) fn with_let_bound_values(
+    body: &str,
+    arguments: Vec<String>,
+    is_literal: &dyn Fn(&str) -> bool,
+) -> Vec<String> {
     let mut masked = None;
     let names: Vec<String> = arguments
         .iter()
@@ -26,12 +39,12 @@ pub(super) fn with_let_bound_literals(body: &str, arguments: Vec<String>) -> Vec
         .into_iter()
         .map(|argument| {
             let name = argument.trim();
-            if !is_plain_name(name) {
+            if !is_plain_name(name) || is_literal(name) {
                 return argument;
             }
             let masked = masked
                 .get_or_insert_with(|| crate::analysis::extract::mask_comments_and_strings(body));
-            bound_integer_literal(body, masked, name, &names, COPY_DEPTH).unwrap_or(argument)
+            bound_literal(body, masked, name, &names, COPY_DEPTH, is_literal).unwrap_or(argument)
         })
         .collect()
 }
@@ -46,18 +59,18 @@ fn is_plain_name(text: &str) -> bool {
         && text.bytes().all(is_ident_byte)
 }
 
-/// The integer literal `name` holds at the call whose arguments are
+/// The literal `name` holds at the call whose arguments are
 /// `arguments`.
 ///
 /// The code of the body (`masked`: comments and strings erased, offsets kept)
 /// must hold the name first as the binder of
-/// `let name[: type] = <integer literal>;` and after that only as
+/// `let name[: type] = <literal>;` (one `is_literal` accepts) and after that only as
 ///
 /// - a whole argument of the one call (`price(a, a)`, #20188): as many
 ///   occurrences as `arguments` holds the name, written in one flat argument
 ///   list, so a second call, a pattern or an operand is not among them; and
 /// - the whole initializer of another `let` (`let b = a;`, #20188), which
-///   copies the integer and leaves the name as it was.
+///   copies the value and leaves the name as it was.
 ///
 /// That leaves no room for a `let mut`, a reassignment, a borrow, a shadowing
 /// `let`, a loop variable, a closure parameter or a match binding, since each
@@ -65,12 +78,13 @@ fn is_plain_name(text: &str) -> bool {
 /// still be open at every such occurrence, so each is in the binding's scope.
 /// An initializer that is itself a plain name is read through that name's own
 /// binding under the same rule, up to `depth` copies.
-fn bound_integer_literal(
+fn bound_literal(
     body: &str,
     masked: &str,
     name: &str,
     arguments: &[String],
     depth: usize,
+    is_literal: &dyn Fn(&str) -> bool,
 ) -> Option<String> {
     let mut occurrences = name_offsets(masked, name);
     let binder = occurrences.next()?;
@@ -146,7 +160,7 @@ fn bound_integer_literal(
     let literal = body
         .get(statement_end - initializer.len()..statement_end)?
         .trim();
-    if whole_integer_literal(literal).is_some() {
+    if is_literal(literal) {
         return Some(literal.to_string());
     }
     let source = masked
@@ -155,7 +169,7 @@ fn bound_integer_literal(
     if depth == 0 || source == name || !is_plain_name(source) {
         return None;
     }
-    bound_integer_literal(body, masked, source, arguments, depth - 1)
+    bound_literal(body, masked, source, arguments, depth - 1, is_literal)
 }
 
 /// The delimiter depth after `text`, entered at `depth`, or `None` once a
