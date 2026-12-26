@@ -204,6 +204,50 @@ case fixtures/dotnet-evidence-contract-corpus/corpus.json#reject_synthetic_dotne
 case fixtures/dotnet-evidence-contract-corpus/corpus.json#reject_unresolved_target_universal_claim
 case fixtures/dotnet-evidence-contract-corpus/corpus.json#theory_registration_without_activation
 case fixtures/dotnet-evidence-contract-corpus/corpus.json#visualbasic_late_binding
+case fixtures/effect-corpus/corpus.json#aliased-effect-registration
+case fixtures/effect-corpus/corpus.json#as-value-erasure
+case fixtures/effect-corpus/corpus.json#bounded-nontermination
+case fixtures/effect-corpus/corpus.json#caught-assertion
+case fixtures/effect-corpus/corpus.json#deferred-unrun
+case fixtures/effect-corpus/corpus.json#eager-argument
+case fixtures/effect-corpus/corpus.json#effect-each-registration
+case fixtures/effect-corpus/corpus.json#effect-fails-registration
+case fixtures/effect-corpus/corpus.json#effect-property-registration
+case fixtures/effect-corpus/corpus.json#effect-skipped-registration
+case fixtures/effect-corpus/corpus.json#empty-layer-registration
+case fixtures/effect-corpus/corpus.json#error-vs-defect
+case fixtures/effect-corpus/corpus.json#exit-materialized-unobserved
+case fixtures/effect-corpus/corpus.json#exit-nested-value
+case fixtures/effect-corpus/corpus.json#exit-reexecuted
+case fixtures/effect-corpus/corpus.json#fiber-joined-value
+case fixtures/effect-corpus/corpus.json#fiber-result-discarded
+case fixtures/effect-corpus/corpus.json#flatmap-executed
+case fixtures/effect-corpus/corpus.json#gen-returned
+case fixtures/effect-corpus/corpus.json#gen-unyielded
+case fixtures/effect-corpus/corpus.json#layer-registration
+case fixtures/effect-corpus/corpus.json#map-nested
+case fixtures/effect-corpus/corpus.json#raw-returned-effect
+case fixtures/effect-corpus/corpus.json#result-materialized-unobserved
+case fixtures/effect-corpus/corpus.json#retry-count
+case fixtures/effect-corpus/corpus.json#runpromise-awaited
+case fixtures/effect-corpus/corpus.json#runsync-value
+case fixtures/effect-corpus/corpus.json#schema-boundary
+case fixtures/effect-corpus/corpus.json#scope-before-close
+case fixtures/effect-corpus/corpus.json#scope-finalizer-observed
+case fixtures/effect-corpus/corpus.json#service-live-provider
+case fixtures/effect-corpus/corpus.json#service-replacement
+case fixtures/effect-corpus/corpus.json#stream-cardinality
+case fixtures/effect-corpus/corpus.json#stream-values
+case fixtures/effect-corpus/corpus.json#suspend-executed
+case fixtures/effect-corpus/corpus.json#sync-nested-effect
+case fixtures/effect-corpus/corpus.json#typed-error-observed
+case fixtures/effect-corpus/corpus.json#typed-error-recovered
+case fixtures/effect-corpus/corpus.json#v3-scope-registration
+case fixtures/effect-corpus/corpus.json#v4-eager-generator
+case fixtures/effect-corpus/corpus.json#v4-eager-map
+case fixtures/effect-corpus/corpus.json#v4-scope-registration
+case fixtures/effect-corpus/corpus.json#virtual-time-boundary
+case fixtures/effect-corpus/corpus.json#yielded-sync-value
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#javascript_awaited_forged_require_discards_callback
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#javascript_awaited_local_registration_discards_callback
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#javascript_awaited_rebound_runner_discards_callback
@@ -352,6 +396,9 @@ case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_module_test_r
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_moved_bound_new_constant_input
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_moved_bound_separating_input
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_nested_result_discarded
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_operand_and_added_false
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_operand_and_added_true
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_operand_or_never_evaluated
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_owner_attribute_stand_in
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_owner_name_foreign_attribute
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#python_owner_name_in_string_key
@@ -655,6 +702,7 @@ case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_owner_pin_cfg_f
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_owner_pin_cfg_false_module
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_owner_pin_deferred_closure_binding
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_owner_pin_direct
+case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_owner_pin_display_field_unprinted
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_owner_pin_err_return_guard
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_owner_pin_err_return_guard_not_equality
 case fixtures/evidence-promotion-honesty-corpus/corpus.json#rust_owner_pin_err_return_guard_shadowed_err
@@ -1438,6 +1486,7 @@ golden fixtures/currentness_matrix_typescript_deleted_statement/expected human.t
 golden fixtures/currentness_matrix_whole_delete/expected human.txt
 golden fixtures/decimal_field_observer_non_member_access/expected human.txt
 golden fixtures/declared_target_glob_public_call/expected human.txt
+golden fixtures/display_field_unprinted_control/expected human-full.txt human.txt
 golden fixtures/editor_lsp_workflow/expected human.txt
 golden fixtures/effect_assertion_after_return/expected human-full.txt human.txt
 golden fixtures/effect_assertion_in_false_block/expected human-full.txt human.txt
@@ -1906,6 +1955,9 @@ golden fixtures/python_noop_trailing_comment/expected human.txt
 golden fixtures/python_noop_trailing_whitespace/expected human.txt
 golden fixtures/python_one_line_def_body_fixture/expected human-full.txt human.txt
 golden fixtures/python_opaque_custom_helper_limit/expected human.txt
+golden fixtures/python_operand_and_added_false/expected human-full.txt human.txt
+golden fixtures/python_operand_and_added_true/expected human-full.txt human.txt
+golden fixtures/python_operand_or_never_evaluated/expected human-full.txt human.txt
 golden fixtures/python_owner_attribute_stand_in/expected human-full.txt human.txt
 golden fixtures/python_owner_file_match/expected human.txt
 golden fixtures/python_owner_name_foreign_attribute/expected human-full.txt human.txt

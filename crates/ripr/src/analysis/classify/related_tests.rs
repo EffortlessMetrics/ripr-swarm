@@ -65,7 +65,8 @@ pub(in crate::analysis::classify) use operator_dispatch::stringified_ranges;
 
 pub(in crate::analysis) use equality_dispatch::is_partial_eq_method;
 pub(in crate::analysis) use fmt_dispatch::{
-    assertion_pins_display_string, changes_only_string_literals, is_display_fmt_owner,
+    assertion_pins_display_string, changes_only_string_literals, display_dispatch_is_unambiguous,
+    is_display_fmt_owner,
 };
 
 /// #18342: the one production function that formats the self type of a
@@ -273,6 +274,9 @@ pub(in crate::analysis) struct RelatedTestCandidateIndex {
     /// Tests the diff adds or changes (#8387). Ranking only; see
     /// [`super::DiffTouchedTests`].
     diff_touched: super::DiffTouchedTests,
+    /// #18826: every changed file's added and removed line counts; `None`
+    /// (not computed) credits no rendering.
+    changed_line_counts: Option<super::ChangedLineCounts>,
     /// Changed single-line constants with their old and new declarations
     /// (RIPR-SPEC-0048), for the value-flow check.
     changed_consts: super::ChangedConsts,
@@ -457,6 +461,20 @@ impl RelatedTestCandidateIndex {
 
     pub(in crate::analysis) fn diff_touched(&self) -> &super::DiffTouchedTests {
         &self.diff_touched
+    }
+
+    /// Record every changed file's line counts (#18826); `None` when the diff
+    /// the adapter saw is not the whole diff.
+    pub(in crate::analysis) fn with_changed_line_counts(
+        mut self,
+        counts: Option<super::ChangedLineCounts>,
+    ) -> Self {
+        self.changed_line_counts = counts;
+        self
+    }
+
+    pub(in crate::analysis) fn changed_line_counts(&self) -> Option<&super::ChangedLineCounts> {
+        self.changed_line_counts.as_ref()
     }
 
     /// Record the diff's changed constants for the value-flow check.
@@ -12359,6 +12377,23 @@ pub(in crate::analysis) fn test_calls_free_function(test: &TestSummary, name: &s
 /// of `name`, with comments and strings masked first.
 pub(in crate::analysis) fn call_text_may_call_free_function(text: &str, name: &str) -> bool {
     free_function_call_start_in(&mask_comments_and_strings(text), name).is_some()
+}
+
+/// #6929: whether an assertion's text calls `name` only through spellings
+/// that cannot reach a free function of that name (`Other::parse(..)`,
+/// `value.parse(..)`). Such an assertion is about a namesake, so its refusal
+/// says nothing about the changed free function: it must neither supply the
+/// refused-context reason nor the "Not credited" note. Text that calls no
+/// `name` at all is not a namesake call and keeps its refusal.
+pub(in crate::analysis) fn assertion_calls_only_a_free_function_namesake(
+    text: &str,
+    name: &str,
+    owner_is_free_function: bool,
+) -> bool {
+    owner_is_free_function
+        && !name.is_empty()
+        && body_contains_owner_call(text, name)
+        && !call_text_may_call_free_function(text, name)
 }
 
 /// The suffix of a captured call's raw source text that starts at its first

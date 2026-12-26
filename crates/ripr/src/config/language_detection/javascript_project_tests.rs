@@ -123,6 +123,8 @@ fn init_enables_manifestless_javascript_source() -> Result<(), String> {
         ("node-test", &["src/price.js", "test/price.test.js"][..]),
         ("root-file", &["index.cjs"][..]),
         ("lib-dir", &["lib/price.mjs"][..]),
+        // Below the child-directory rules, read by the source census (#20301).
+        ("two-deep", &["web/app/x.js"][..]),
     ] {
         let root = scratch(name, files)?;
         let enabled = init_enabled(&root);
@@ -135,13 +137,12 @@ fn init_enables_manifestless_javascript_source() -> Result<(), String> {
 #[cfg(feature = "lang-typescript")]
 #[test]
 fn init_keeps_typescript_off_for_stray_or_tooling_javascript() -> Result<(), String> {
-    let cases: [(&str, &[&str]); 6] = [
+    let cases: [(&str, &[&str]); 5] = [
         ("beside-cargo", &["Cargo.toml", "scripts/release.js"]),
         ("beside-python", &["pyproject.toml", "static/app.js"]),
         ("tooling-config", &["eslint.config.js"]),
         ("docs-site", &["docs/site.js"]),
         ("node-modules", &["node_modules/dep/index.js"]),
-        ("two-deep", &["web/app/x.js"]),
     ];
     for (name, files) in cases {
         let root = scratch(name, files)?;

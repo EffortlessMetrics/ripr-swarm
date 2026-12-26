@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust: an added early `return Err(E::Minus);` no longer reads `exposed` from an assertion that names `E::Minus` when another exit of the function may return the same error, such as a tail `s.parse().map_err(|_| E::Minus)`, `.or_else(|_| Err(E::Minus))` or a helper call. The test passes with and without the guard. The credit now needs RIPR-SPEC-0197's early `Err` gate, under which every other exit builds `Ok(..)` or a different variant and the body has no `?`. A changed early return (`E::A` to `E::B`) keeps its reading (#20273).

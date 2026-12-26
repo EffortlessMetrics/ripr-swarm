@@ -1,4 +1,5 @@
-//! Record the start on the packet's authorization issue before a channel is used.
+//! Record the start on the packet's authorization issue before a channel is used,
+//! and the completed result afterwards (`completion`).
 //! The readback is a checkpoint. It does not authorize a channel operation.
 
 use std::io::{Read, Seek, Write};
@@ -13,7 +14,12 @@ use crate::release_authority::github_reader::CommentObservation;
 use crate::release_authority::release_authorization_consumption::render_consumption;
 use crate::release_authority::release_authorization_packet::CONSUMPTION_RECEIPT_SCHEMA;
 
+mod completion;
 mod control;
+
+#[cfg(test)]
+pub(super) use completion::{Execution, record_with as record_completion_with};
+pub(super) use completion::{RECEIPT as COMPLETION_RECEIPT, record as record_completion};
 
 pub(super) fn record(
     admitted: &mut VerifiedWorkflowEvent,
@@ -21,17 +27,41 @@ pub(super) fn record(
     ship: &crate::release_authority::publication_inputs::VerifiedShipInputs,
     git: &super::Git,
 ) -> Result<Value, String> {
+    let token = control_token(route)?;
+    let control = control::ControlApi::new(&token);
+    let (id, login) = control.account()?;
+    let (created, marker) = send_site(admitted, "start")?;
+    let inputs = admitted.inputs.clone();
+    let remote = admitted.remote.clone();
+    record_with(
+        admitted,
+        (id, &login),
+        &created,
+        &marker,
+        || {
+            let fresh = VerifiedWorkflowEvent::observe(inputs.clone(), remote.clone())?;
+            ship.revalidate(&fresh, git)?;
+            Ok(fresh)
+        },
+        |repository, issue, body| control.post_record(repository, issue, body),
+    )
+}
+
+/// The control token of the statically named environment job. It writes
+/// journal comments only and is never a publication credential.
+fn control_token(route: PublicationRoute) -> Result<String, String> {
     let environment = std::env::var("RIPR_RELEASE_ENVIRONMENT")
         .map_err(|_error| "the publication job did not name its environment")?;
     route.check_environment(&environment)?;
-    let control = std::env::var("GH_TOKEN")
+    std::env::var("GH_TOKEN")
         .ok()
         .filter(|value| !value.is_empty())
-        .ok_or("the workflow did not supply its control token")?;
-    let control = control::ControlApi::new(&control);
-    let (id, login) = control.account()?;
-    let inputs = admitted.inputs.clone();
-    let remote = admitted.remote.clone();
+        .ok_or_else(|| "the workflow did not supply its control token".into())
+}
+
+/// The record's timestamp and the runner-local send fence for one `kind` of
+/// journal record.
+fn send_site(admitted: &VerifiedWorkflowEvent, kind: &str) -> Result<(String, PathBuf), String> {
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_error| "the journal clock precedes the epoch")?
@@ -47,21 +77,58 @@ pub(super) fn record(
     }
     let key = super::route::concurrency_key(admitted.packet()?)?;
     let marker = temp.join(format!(
-        "ripr-publication-start-{}-{key}.intent",
+        "ripr-publication-{kind}-{}-{key}.intent",
         admitted.runner.run_id
     ));
-    record_with(
-        admitted,
-        (id, &login),
-        &created,
-        &marker,
-        || {
-            let fresh = VerifiedWorkflowEvent::observe(inputs.clone(), remote.clone())?;
-            ship.revalidate(&fresh, git)?;
-            Ok(fresh)
+    Ok((created, marker))
+}
+
+/// What a journal record of this run states beyond the identities that every
+/// one of its records shares.
+struct Statement<'a> {
+    state: &'a str,
+    channel_result: &'a str,
+    aggregate: &'a str,
+    credentials_requested: bool,
+    credentials_used: bool,
+    publication_performed: bool,
+}
+
+/// The canonical record of this admitted run: its consumption ID and body.
+fn render(
+    admitted: &VerifiedWorkflowEvent,
+    (id, login): (u64, &str),
+    created_at: &str,
+    statement: &Statement<'_>,
+) -> Result<(String, String), String> {
+    let packet = admitted.packet()?;
+    let mut channels = packet.authorized_channels();
+    channels.sort_by_key(|channel| channel.as_str());
+    let channels = channels
+        .into_iter()
+        .map(|channel| json!({"channel": channel.as_str(), "result": statement.channel_result}))
+        .collect::<Vec<_>>();
+    let draft = json!({
+        "schema": CONSUMPTION_RECEIPT_SCHEMA,
+        "repository": {"id": packet.repository_id, "name": packet.repository_name},
+        "record": {"issue": packet.record_issue, "purpose": "release_authorization_consumption"},
+        "issuer": {"user_id": id, "login": login},
+        "authorization_id": packet.authorization_id,
+        "event_envelope_id": admitted.durable.envelope.as_ref().ok_or("missing event envelope")?.id,
+        "tag_object": admitted.durable.expected_tag_object,
+        "run_id": admitted.runner.run_id,
+        "state": statement.state,
+        "channels": channels,
+        "aggregate": statement.aggregate,
+        "credentials": {
+            "requested": statement.credentials_requested,
+            "used": statement.credentials_used,
         },
-        |repository, issue, body| control.post_start(repository, issue, body),
-    )
+        "publication_performed": statement.publication_performed,
+        "probe_tag_deleted": null,
+        "created_at": created_at,
+    });
+    render_consumption(draft.to_string().as_bytes())
 }
 
 pub(super) fn record_with(
@@ -77,30 +144,19 @@ pub(super) fn record_with(
     ConsumptionRecord::check_account(&admitted.durable.policy, packet, id, login)?;
     let resumed = admitted.start.is_some();
     if !resumed {
-        let mut channels = packet.authorized_channels();
-        channels.sort_by_key(|channel| channel.as_str());
-        let channels = channels
-            .into_iter()
-            .map(|channel| json!({"channel": channel.as_str(), "result": "not_started"}))
-            .collect::<Vec<_>>();
-        let draft = json!({
-            "schema": CONSUMPTION_RECEIPT_SCHEMA,
-            "repository": {"id": packet.repository_id, "name": packet.repository_name},
-            "record": {"issue": packet.record_issue, "purpose": "release_authorization_consumption"},
-            "issuer": {"user_id": id, "login": login},
-            "authorization_id": packet.authorization_id,
-            "event_envelope_id": admitted.durable.envelope.as_ref().ok_or("missing event envelope")?.id,
-            "tag_object": admitted.durable.expected_tag_object,
-            "run_id": admitted.runner.run_id,
-            "state": "execution_started",
-            "channels": channels,
-            "aggregate": "pending",
-            "credentials": {"requested": false, "used": false},
-            "publication_performed": false,
-            "probe_tag_deleted": null,
-            "created_at": created_at,
-        });
-        let (expected_id, body) = render_consumption(draft.to_string().as_bytes())?;
+        let (expected_id, body) = render(
+            admitted,
+            (id, login),
+            created_at,
+            &Statement {
+                state: "execution_started",
+                channel_result: "not_started",
+                aggregate: "pending",
+                credentials_requested: false,
+                credentials_used: false,
+                publication_performed: false,
+            },
+        )?;
         // Issue comment POST has no compare-and-create or idempotency key. Never
         // repeat it after a process failure or a lost response; only read again.
         let mut intent = reserve_local_send(marker, &expected_id)?;
@@ -171,17 +227,17 @@ pub(super) fn record_with(
 fn reserve_local_send(path: &Path, id: &str) -> Result<std::fs::File, String> {
     let mut file = std::fs::File::create_new(path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::AlreadyExists {
-            "a start POST was already reserved on this runner; reconcile the authorization issue"
+            "this record's POST was already reserved on this runner; reconcile the authorization issue"
                 .to_string()
         } else {
-            format!("cannot reserve the start POST on this runner: {error}")
+            format!("cannot reserve the journal POST on this runner: {error}")
         }
     })?;
     file.try_lock()
-        .map_err(|error| format!("cannot lock the start POST intent: {error}"))?;
+        .map_err(|error| format!("cannot lock the journal POST intent: {error}"))?;
     file.write_all(id.as_bytes())
         .and_then(|()| file.sync_all())
-        .map_err(|error| format!("cannot retain the start POST intent: {error}"))?;
+        .map_err(|error| format!("cannot retain the journal POST intent: {error}"))?;
     Ok(file)
 }
 
@@ -236,7 +292,7 @@ fn reconcile_local_intent(
 fn retain_comment(file: &mut std::fs::File, comment: &CommentObservation) -> Result<(), String> {
     writeln!(file, "\n{}", comment_fingerprint(comment))
         .and_then(|()| file.sync_all())
-        .map_err(|error| format!("cannot retain the observed start comment: {error}"))
+        .map_err(|error| format!("cannot retain the observed journal comment: {error}"))
 }
 
 fn comment_fingerprint(comment: &CommentObservation) -> String {

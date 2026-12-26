@@ -2221,15 +2221,17 @@ fn read_workflow_file(path: &Path) -> Result<Option<(Vec<u8>, WorkflowFileIdenti
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => {
             return Err(format!(
-                "open {} failed: {error}; check the path exists and you can read it, then rerun",
-                path.display()
+                "open {} failed: {detail}; check the path exists and you can read it, then rerun",
+                path.display(),
+                detail = crate::bounded_input::read_failure_detail(&error)
             ));
         }
     };
     let before = file.metadata().map_err(|error| {
         format!(
-            "inspect {} failed: {error}; check the path exists and you can read it, then rerun",
-            path.display()
+            "inspect {} failed: {detail}; check the path exists and you can read it, then rerun",
+            path.display(),
+            detail = crate::bounded_input::read_failure_detail(&error)
         )
     })?;
     if before.len() > crate::edit_cage::MAX_CAPTURE_FILE_BYTES {
@@ -2244,8 +2246,9 @@ fn read_workflow_file(path: &Path) -> Result<Option<(Vec<u8>, WorkflowFileIdenti
         .read_to_end(&mut bytes)
         .map_err(|error| {
             format!(
-                "read {} failed: {error}; check the path exists and you can read it, then rerun",
-                path.display()
+                "read {} failed: {detail}; check the path exists and you can read it, then rerun",
+                path.display(),
+                detail = crate::bounded_input::read_failure_detail(&error)
             )
         })?;
     if bytes.len() as u64 > crate::edit_cage::MAX_CAPTURE_FILE_BYTES {
@@ -2354,8 +2357,9 @@ impl SharedWorkflowArtifacts {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(error) => {
                     return Err(format!(
-                        "inspect {} failed: {error}; check the path exists and you can read it, then rerun",
-                        path.display()
+                        "inspect {} failed: {detail}; check the path exists and you can read it, then rerun",
+                        path.display(),
+                        detail = crate::bounded_input::read_failure_detail(&error)
                     ));
                 }
             }
@@ -3122,8 +3126,9 @@ fn run_agent_repair_phase(
             let caller_root = root.clone();
             let root = root.canonicalize().map_err(|error| {
                 format!(
-                    "canonicalize agent repair root {} failed: {error}; pass an existing directory as --root",
-                    root.display()
+                    "agent repair root {} cannot be resolved ({detail}); pass an existing directory as --root",
+                    root.display(),
+                    detail = crate::bounded_input::read_failure_detail(&error)
                 )
             })?;
             if let Some(id) = attempt_id.as_deref() {
@@ -6233,7 +6238,7 @@ fn repair_receipt_summary_lines(
             // restart nor another `ripr continue` is offered; the gap stays
             // open and the remaining work is by hand.
             None => lines.push(format!(
-                "next: this attempt has ended with the gap still open, and ripr offers no new repair attempt for it, so `ripr continue` has nothing left to run. By hand, make the test you added in `{target}` assert the exact value the changed code produces now at the changed input, then rerun `ripr check --root {} --base {}` to re-read the gap; `ripr status --root {}` says why no new attempt is offered.",
+                "next: this attempt has ended with the gap still open, and ripr offers no new repair attempt for it, so `ripr continue` has nothing left to run. By hand, make the test you added in `{target}` assert the exact value the change is meant to produce at the changed input (if the code produces something else, report it instead of asserting it), then rerun `ripr check --root {} --base {}` to re-read the gap; `ripr status --root {}` says why no new attempt is offered.",
                 ended.root_arg,
                 ended
                     .base_arg
