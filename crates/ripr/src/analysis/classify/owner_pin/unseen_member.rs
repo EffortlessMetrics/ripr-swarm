@@ -163,6 +163,9 @@ fn member_mounts_within(member_dir: &Path, file_cap: usize) -> Option<BTreeSet<P
 /// unparsable manifest. A target that does not exist compiles nothing.
 fn manifest_targets(member_dir: &Path) -> Option<Vec<PathBuf>> {
     let manifest_path = member_dir.join("Cargo.toml");
+    if crate::analysis::committed_source::absent_at_head(&manifest_path) {
+        return Some(Vec::new());
+    }
     match std::fs::symlink_metadata(&manifest_path) {
         Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Some(Vec::new()),

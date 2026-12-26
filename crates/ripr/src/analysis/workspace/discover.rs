@@ -832,7 +832,12 @@ fn visit(
                 continue;
             }
             visit(root, &path, adapter, out, unreadable)?;
-        } else if file_type.is_some_and(|kind| kind.is_file()) && adapter.accepts_path(&path) {
+        } else if file_type.is_some_and(|kind| kind.is_file())
+            && adapter.accepts_path(&path)
+            // An uncommitted file is no source of a committed-history run
+            // (#21936).
+            && !crate::analysis::committed_source::absent_at_head(&path)
+        {
             let relative = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
             out.push(relative);
         }

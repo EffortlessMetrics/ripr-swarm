@@ -43,6 +43,10 @@ pub(crate) struct CommittedSourceOverlay {
     /// `root` canonicalized, so a caller holding the canonical workspace root
     /// (the workspace authority) resolves the same entries.
     canonical_root: Option<PathBuf>,
+    /// `root` made absolute, without `.` and `name/..` components. Readers
+    /// spell one root as given, normalized or as `.`, and all of them name
+    /// this directory.
+    absolute_root: PathBuf,
     /// Root-relative, `/`-separated path → `HEAD` bytes, or `None` when the
     /// path is not a regular file at `HEAD` (absent, symlink, or gitlink).
     entries: BTreeMap<String, Option<Vec<u8>>>,
@@ -69,6 +73,9 @@ pub(crate) struct CommittedSourceOverlay {
     /// first use (#20414). `None` inside the cell means the listing failed;
     /// lookups then ask git about one path at a time.
     head_regular_files: OnceLock<Option<HashSet<String>>>,
+    /// The committed Cargo inputs laid out for `cargo metadata` (#21936), made
+    /// on first use. `None` inside the cell means they could not be.
+    head_cargo_root: OnceLock<Option<Arc<head_cargo_root::HeadCargoRoot>>>,
 }
 
 #[derive(Debug, Default)]
@@ -212,11 +219,13 @@ impl CommittedSourceOverlay {
         Self {
             root: root.to_path_buf(),
             canonical_root: root.canonicalize().ok(),
+            absolute_root: absolute_lexical(root),
             ignored: IgnoredPaths::default(),
             untracked: BTreeSet::new(),
             snapshot_inputs: BTreeSet::new(),
             parent_snapshot_config_changed: false,
             head_regular_files: OnceLock::new(),
+            head_cargo_root: OnceLock::new(),
             unsupported_head: BTreeSet::new(),
             entries: entries
                 .into_iter()
@@ -251,7 +260,21 @@ impl CommittedSourceOverlay {
     }
 
     fn serves(&self, root: &Path) -> bool {
-        root == self.root || self.canonical_root.as_deref() == Some(root)
+        root == self.root
+            || self.canonical_root.as_deref() == Some(root)
+            || absolute_lexical(root) == self.absolute_root
+    }
+
+    /// Root-relative key of `path`, a path joined onto any spelling of the
+    /// root; `None` when it lies outside.
+    fn joined_key(&self, path: &Path) -> Option<String> {
+        std::iter::once(self.root.as_path())
+            .chain(self.canonical_root.as_deref())
+            .find_map(|root| normalized_key(path.strip_prefix(root).ok()?))
+            .or_else(|| {
+                let absolute = absolute_lexical(path);
+                normalized_key(absolute.strip_prefix(&self.absolute_root).ok()?)
+            })
     }
 
     #[cfg(any(test, feature = "lang-typescript"))]
@@ -287,7 +310,7 @@ impl CommittedSourceOverlay {
     }
 
     fn lookup(&self, root: &Path, relative: &Path) -> CommittedSourceRead {
-        if root != self.root && self.canonical_root.as_deref() != Some(root) {
+        if !self.serves(root) {
             return CommittedSourceRead::Worktree;
         }
         let Some(key) = normalized_key(relative) else {
@@ -300,6 +323,24 @@ impl CommittedSourceOverlay {
             Some(None) => CommittedSourceRead::AbsentAtHead,
         }
     }
+}
+
+/// `path` from the working directory, resolved without following links.
+fn absolute_lexical(path: &Path) -> PathBuf {
+    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut out = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir
+                if matches!(out.components().next_back(), Some(Component::Normal(_))) =>
+            {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 /// Root-relative `/`-separated key for `relative`, or `None` when the path
@@ -349,15 +390,35 @@ pub(crate) fn current_overlay() -> Option<Arc<CommittedSourceOverlay>> {
     CURRENT_OVERLAY.with(|slot| slot.borrow().clone())
 }
 
+/// Committed files named `file_name` that the working tree under `root` has
+/// lost, root-relative, with their `HEAD` bytes. A walk of the disk cannot
+/// find these.
+pub(crate) fn committed_files_missing_on_disk(
+    root: &Path,
+    file_name: &str,
+) -> Vec<(PathBuf, Vec<u8>)> {
+    CURRENT_OVERLAY.with(|slot| {
+        let borrowed = slot.borrow();
+        let Some(overlay) = borrowed.as_ref().filter(|overlay| overlay.serves(root)) else {
+            return Vec::new();
+        };
+        overlay
+            .entries
+            .iter()
+            .filter(|(path, _)| Path::new(path).file_name().is_some_and(|n| n == file_name))
+            .filter(|(path, _)| !overlay.root.join(path).exists())
+            .filter_map(|(path, bytes)| Some((PathBuf::from(path), bytes.clone()?)))
+            .collect()
+    })
+}
+
 /// Missing committed Rust files and manifests that make a working-tree
 /// workspace listing incomplete; empty without an overlay for `root`.
 pub(crate) fn committed_workspace_paths_missing_on_disk(root: &Path) -> Vec<String> {
     CURRENT_OVERLAY.with(|slot| {
         slot.borrow()
             .as_ref()
-            .filter(|overlay| {
-                overlay.root == root || overlay.canonical_root.as_deref() == Some(root)
-            })
+            .filter(|overlay| overlay.serves(root))
             .map(|overlay| overlay.committed_workspace_paths_missing_on_disk())
             .unwrap_or_default()
     })
@@ -372,26 +433,6 @@ pub(crate) fn lookup(root: &Path, relative: &Path) -> CommittedSourceRead {
             .map_or(CommittedSourceRead::Worktree, |overlay| {
                 overlay.lookup(root, relative)
             })
-    })
-}
-
-/// An ignored directory alone does not establish that an absent authority
-/// file changed. Explicit overlay entries (including unsupported HEAD object
-/// types) and filesystem errors remain unknown, not absence.
-pub(crate) fn ignored_authority_file_is_absent(root: &Path, relative: &Path) -> bool {
-    CURRENT_OVERLAY.with(|slot| {
-        let borrowed = slot.borrow();
-        let Some(overlay) = borrowed.as_ref() else {
-            return false;
-        };
-        let Some(key) = normalized_key(relative) else {
-            return false;
-        };
-        overlay.serves(root)
-            && !overlay.entries.contains_key(&key)
-            && overlay.ignored.contains(&key)
-            && std::fs::symlink_metadata(root.join(relative))
-                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
     })
 }
 
@@ -584,12 +625,7 @@ fn lookup_joined<T>(
         let Some(overlay) = borrowed.as_deref() else {
             return observe(None);
         };
-        // `--root .` joined and then normalized leaves no prefix to strip.
-        let bare = (overlay.root == Path::new(".")).then_some(Path::new(""));
-        let key = std::iter::once(overlay.root.as_path())
-            .chain(overlay.canonical_root.as_deref())
-            .chain(bare)
-            .find_map(|root| normalized_key(path.strip_prefix(root).ok()?));
+        let key = overlay.joined_key(path);
         observe(key.as_deref().map(|key| (overlay, key)))
     })
 }
@@ -654,10 +690,44 @@ pub(crate) fn is_file_at(path: &Path) -> bool {
     file_presence_at(path).unwrap_or_else(|| path.is_file())
 }
 
-/// [`Path::exists`] of a joined path at the analysed snapshot. Only files are
-/// tracked, so a directory answers as it does on disk.
+/// [`Path::exists`] of a joined path at the analysed snapshot. A directory
+/// exists there when it does on disk and `HEAD` holds a file in it.
 pub(crate) fn exists_at(path: &Path) -> bool {
-    file_presence_at(path).unwrap_or_else(|| path.exists())
+    file_presence_at(path).unwrap_or_else(|| path.exists() && !directory_absent_at_head(path))
+}
+
+/// Whether a file found on disk at a joined `path` is not part of the
+/// analysed snapshot. A walk of the working tree skips these.
+pub(crate) fn absent_at_head(path: &Path) -> bool {
+    file_presence_at(path) == Some(false)
+}
+
+/// Whether a directory found on disk at a joined `path` holds no file at
+/// `HEAD`, so a clean checkout has no such directory.
+pub(crate) fn directory_absent_at_head(path: &Path) -> bool {
+    lookup_joined(path, |found| {
+        let Some((overlay, key)) = found else {
+            return false;
+        };
+        let inside = |file: &str| {
+            file.strip_prefix(key)
+                .is_some_and(|rest| rest.starts_with('/'))
+        };
+        // Only a directory with something uncommitted in it can be new.
+        let suspect = overlay.ignored.contains(key)
+            || overlay.ignored.contains(&format!("{key}/_"))
+            || overlay.ignored.files.iter().any(|file| inside(file))
+            || overlay
+                .entries
+                .iter()
+                .any(|(file, content)| content.is_none() && inside(file));
+        suspect
+            && overlay
+                .head_regular_files
+                .get_or_init(|| regular_files_at_head(&overlay.root))
+                .as_ref()
+                .is_some_and(|files| !files.iter().any(|file| inside(file)))
+    })
 }
 
 /// Whether `HEAD` holds a file at a joined `path`, or `None` when the working
@@ -928,6 +998,7 @@ pub(crate) fn probe(
     Ok(Some(CommittedSourceOverlay {
         root: root.to_path_buf(),
         canonical_root: root.canonicalize().ok(),
+        absolute_root: absolute_lexical(root),
         entries,
         unsupported_head,
         ignored,
@@ -936,6 +1007,7 @@ pub(crate) fn probe(
         #[cfg(any(test, feature = "lang-typescript"))]
         parent_snapshot_config_changed,
         head_regular_files: OnceLock::new(),
+        head_cargo_root: OnceLock::new(),
     }))
 }
 
@@ -1388,9 +1460,18 @@ fn pytest_config_input(path: &[u8]) -> bool {
     })
 }
 
+/// A `Cargo.lock`, which pins the dependency versions some readings audit.
+fn cargo_lock_input(path: &[u8]) -> bool {
+    path.strip_suffix(b"Cargo.lock")
+        .is_some_and(|parent| parent.is_empty() || parent.ends_with(b"/"))
+}
+
 /// A path whose `HEAD` content the overlay holds when it is dirty.
 fn overlay_input(path: &[u8]) -> bool {
-    routed(path) || cargo_authority_input(path) || pytest_config_input(path)
+    routed(path)
+        || cargo_authority_input(path)
+        || cargo_lock_input(path)
+        || pytest_config_input(path)
 }
 
 /// A file the TypeScript committed-snapshot reading reads (a `.ts` or `.js`
@@ -1456,7 +1537,10 @@ fn parse_porcelain_z(bytes: &[u8]) -> Result<StatusRecords, String> {
                     out.ignored_directories.push(directory);
                 }
             } else {
-                if overlay_input(path) {
+                // Libraries often ignore their lockfile. The commit says
+                // nothing about it, and dropping it would leave every pinned
+                // dependency unknown, so the one on disk stays readable.
+                if overlay_input(path) && !cargo_lock_input(path) {
                     out.ignored_files.push(utf8_path(path)?);
                 }
                 if snapshot_input(path) {
@@ -1535,6 +1619,8 @@ fn utf8_path(bytes: &[u8]) -> Result<String, String> {
     })
 }
 
+mod head_cargo_root;
+pub(crate) use head_cargo_root::{CargoMetadataRoot, cargo_metadata_root};
 mod undeclared_rust_module;
 
 #[cfg(test)]

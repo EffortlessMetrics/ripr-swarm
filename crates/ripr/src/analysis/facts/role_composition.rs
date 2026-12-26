@@ -238,10 +238,8 @@ fn withhold_tests_outside_module_tree(index: &mut RustIndex, outside: &BTreeSet<
 /// execution root's package manifest spells `test = false` on its `[lib]`
 /// or a `[[bin]]` table, a bin names `required-features`, an `[[example]]`
 /// table or a false `auto*` key exists, or the root sits under the
-/// package's `examples/` directory (#14972), and the pass
-/// stands down while a `Cargo.toml` is dirty in a committed-history check,
-/// because the probe reads the working tree rather than the `HEAD` bytes the
-/// files were loaded from (the #8016 rule).
+/// package's `examples/` directory (#14972). In a committed-history check
+/// the probe answers for `HEAD`, or is unavailable (#21936).
 ///
 /// The index is only part of the workspace: a draft or instant run indexes
 /// less, and a build-script `include!` never enters it. So a skip also needs
@@ -272,13 +270,6 @@ fn files_in_skipped_unit_test_targets(
         .map(|(file, _)| file)
         .collect();
     if holders.is_empty() {
-        return skipped;
-    }
-    if crate::analysis::committed_source::current_overlay().is_some_and(|overlay| {
-        overlay
-            .dirty_paths()
-            .any(|path| path.rsplit('/').next() == Some("Cargo.toml"))
-    }) {
         return skipped;
     }
     let mut crate_roots = CrateRoots::default();
@@ -730,21 +721,13 @@ fn linked_dir_may_hold_sources(link: &Path) -> bool {
 /// `examples/<name>/main.rs` root is skipped. No live or unmodeled target may
 /// own the file or its root, and the workspace mount scan must find no source
 /// outside the two that may mount either into a running target (#14972,
-/// #15262). Everything else is left to the caller's abstention: a dirty
-/// `Cargo.toml` in a committed-history check, unavailable metadata, a deeper
+/// #15262). Everything else is left to the caller's abstention: unavailable metadata, a deeper
 /// module whose parent the scan cannot place, or any mount doubt.
 pub(crate) fn unindexed_files_in_skipped_targets<'a>(
     workspace_root: &Path,
     files: impl IntoIterator<Item = &'a PathBuf>,
 ) -> BTreeSet<PathBuf> {
     let mut skipped = BTreeSet::new();
-    if crate::analysis::committed_source::current_overlay().is_some_and(|overlay| {
-        overlay
-            .dirty_paths()
-            .any(|path| path.rsplit('/').next() == Some("Cargo.toml"))
-    }) {
-        return skipped;
-    }
     let mut crate_roots = CrateRoots::default();
     let mut inventory = crate::analysis::workspace::ManifestInventory::default();
     let mut mounts: Option<Option<WorkspaceMountScan>> = None;

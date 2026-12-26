@@ -497,10 +497,8 @@ fn drop_unreached_test_files(
 /// false` when no registration names the file as a custom harness, so
 /// nothing but libtest could have run its `#[test]` functions. Only packages
 /// whose manifest spells `[[test]]` are asked, because only a declaration can
-/// switch these keys. Unavailable metadata is not a skip, and the pass stands
-/// down entirely while a `Cargo.toml` is dirty in a committed-history check:
-/// the metadata probe reads the working tree, not the `HEAD` bytes the files
-/// were loaded from. A crate root or a file another file declares as a module
+/// switch these keys. Unavailable metadata is not a skip. In a
+/// committed-history check the metadata answers for `HEAD` (#21936). A crate root or a file another file declares as a module
 /// is shared with a live target, so it keeps its tests.
 fn cargo_skipped_test_files(
     root: &Path,
@@ -509,13 +507,6 @@ fn cargo_skipped_test_files(
     holds_tests: &dyn Fn(&[u8]) -> bool,
 ) -> BTreeSet<String> {
     let mut skipped = BTreeSet::new();
-    if committed_source::current_overlay().is_some_and(|overlay| {
-        overlay
-            .dirty_paths()
-            .any(|path| path.rsplit('/').next() == Some("Cargo.toml"))
-    }) {
-        return skipped;
-    }
     let mut manifests = BTreeMap::new();
     let mut declares_tests: BTreeMap<PathBuf, bool> = BTreeMap::new();
     let mut inventory = workspace::ManifestInventory::default();

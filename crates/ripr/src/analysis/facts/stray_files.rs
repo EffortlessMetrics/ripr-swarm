@@ -15,6 +15,7 @@
 //! manifest, or a package whose crate root is not indexed.
 
 use super::{model::RustIndex, role_composition::may_build_mount_operands};
+use crate::analysis::committed_source::absent_at_head;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
@@ -54,13 +55,7 @@ pub(super) fn never_compiled(
     candidates: &[(PathBuf, PathBuf)],
 ) -> BTreeSet<PathBuf> {
     let mut out = BTreeSet::new();
-    if candidates.is_empty()
-        || crate::analysis::committed_source::current_overlay().is_some_and(|overlay| {
-            overlay
-                .dirty_paths()
-                .any(|path| Path::new(path).ends_with("Cargo.toml"))
-        })
-    {
+    if candidates.is_empty() {
         return out;
     }
     // Names compare ASCII-case-insensitively: a case-insensitive filesystem
@@ -123,8 +118,9 @@ pub(super) fn never_compiled(
             Err(error)
                 if !manifest_dirs.contains(&dir)
                     && error.kind() == std::io::ErrorKind::NotFound
-                    && std::fs::symlink_metadata(&path)
-                        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) => {}
+                    && (absent_at_head(&path)
+                        || std::fs::symlink_metadata(&path)
+                            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)) => {}
             Err(_) => return BTreeSet::new(),
         }
     }

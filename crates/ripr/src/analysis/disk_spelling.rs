@@ -155,22 +155,31 @@ pub(crate) fn leaf_listed_exactly(path: &Path) -> bool {
 }
 
 #[cfg(feature = "lang-python")]
+/// Whether the analysed snapshot can hold what the disk holds at `path`: an
+/// uncommitted file, or a directory of nothing else, shadows no import in a
+/// committed-history run (#21936).
+pub(crate) fn in_snapshot(path: &Path) -> bool {
+    use crate::analysis::committed_source::{absent_at_head, directory_absent_at_head};
+    !absent_at_head(path) && !directory_absent_at_head(path)
+}
+
+#[cfg(feature = "lang-python")]
 /// [`Path::exists`] in the modeled tools' letter-case rules: a path present
 /// only under another letter case does not exist.
 pub(crate) fn exists_exactly(path: &Path) -> bool {
-    path.exists() && leaf_listed_exactly(path)
+    in_snapshot(path) && path.exists() && leaf_listed_exactly(path)
 }
 
 #[cfg(feature = "lang-python")]
 /// [`Path::is_file`] in the modeled tools' letter-case rules.
 pub(crate) fn is_file_exactly(path: &Path) -> bool {
-    path.is_file() && leaf_listed_exactly(path)
+    in_snapshot(path) && path.is_file() && leaf_listed_exactly(path)
 }
 
 #[cfg(feature = "lang-python")]
 /// [`Path::is_dir`] in the modeled tools' letter-case rules.
 pub(crate) fn is_dir_exactly(path: &Path) -> bool {
-    path.is_dir() && leaf_listed_exactly(path)
+    in_snapshot(path) && path.is_dir() && leaf_listed_exactly(path)
 }
 
 #[cfg(feature = "lang-python")]
@@ -179,7 +188,7 @@ pub(crate) fn is_dir_exactly(path: &Path) -> bool {
 /// [`std::io::ErrorKind::NotFound`].
 pub(crate) fn symlink_metadata_exactly(path: &Path) -> std::io::Result<std::fs::Metadata> {
     let metadata = std::fs::symlink_metadata(path)?;
-    if leaf_listed_exactly(path) {
+    if in_snapshot(path) && leaf_listed_exactly(path) {
         Ok(metadata)
     } else {
         Err(std::io::Error::from(std::io::ErrorKind::NotFound))

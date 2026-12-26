@@ -670,9 +670,12 @@ fn snapshot_inputs_differ_only_in_their_own_directory() {
 fn missing_on_disk_disclosure_names_bounded_paths() {
     // The disclosure lives with the pipeline wiring; keep the key contract
     // here: only committed (Some) entries missing on disk are named.
+    let root = std::env::temp_dir().join("ripr-committed-source-missing-none");
     let overlay = CommittedSourceOverlay {
-        root: std::env::temp_dir().join("ripr-committed-source-missing-none"),
+        absolute_root: root.clone(),
+        root,
         canonical_root: None,
+        head_cargo_root: OnceLock::new(),
         unsupported_head: BTreeSet::new(),
         ignored: IgnoredPaths::default(),
         untracked: BTreeSet::new(),
@@ -1367,5 +1370,97 @@ fn pytest_configuration_is_an_overlay_input_and_not_an_untracked_source() -> Res
     assert_eq!(records.dirty, ["pyproject.toml", "svc/pytest.ini"]);
     assert_eq!(records.ignored_files, ["tox.ini"]);
     assert!(records.untracked.is_empty());
+    Ok(())
+}
+
+fn committed_repo(name: &str, files: &[(&str, &str)]) -> Result<RepoGuard, String> {
+    let guard = fixture_root(name)?;
+    for (path, text) in files {
+        write(&guard.0, path, text)?;
+    }
+    commit_all(&guard.0, "initial")?;
+    Ok(guard)
+}
+
+#[test]
+fn an_uncommitted_file_and_its_directory_are_absent_from_the_commit() -> Result<(), String> {
+    let repo = committed_repo(
+        "absent-at-head",
+        &[("Cargo.toml", "[package]\n"), ("kept/a.py", "a = 1\n")],
+    )?;
+    let root = &repo.0;
+    for path in ["draft/b.py", "kept/b.py"] {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().ok_or("no parent")?)
+            .map_err(|error| error.to_string())?;
+        std::fs::write(path, "b = 1\n").map_err(|error| error.to_string())?;
+    }
+    let overlay = probe(root, None)
+        .map_err(|error| error.to_string())?
+        .ok_or("the tree is dirty")?;
+    with_overlay(Some(Arc::new(overlay)), || {
+        assert!(absent_at_head(&root.join("kept/b.py")));
+        assert!(!absent_at_head(&root.join("kept/a.py")));
+        assert!(directory_absent_at_head(&root.join("draft")));
+        assert!(!directory_absent_at_head(&root.join("kept")));
+        assert!(!exists_at(&root.join("draft")));
+        assert!(exists_at(&root.join("kept")));
+    });
+    assert!(!absent_at_head(&root.join("kept/b.py")), "no overlay");
+    Ok(())
+}
+
+/// Cargo is asked about the committed manifests in a copy that holds them,
+/// and its answer names the analysed root.
+#[test]
+fn cargo_metadata_runs_beside_the_committed_manifests() -> Result<(), String> {
+    let manifest = "[package]\nname = \"a\"\nversion = \"0.0.0\"\n\n[workspace]\n";
+    let repo = committed_repo(
+        "head-cargo-root",
+        &[
+            ("Cargo.toml", manifest),
+            ("src/lib.rs", "pub fn a() {}\n"),
+            ("tests/kept.rs", ""),
+            ("notes.txt", "n"),
+        ],
+    )?;
+    let root = &repo.0;
+    std::fs::write(root.join("Cargo.toml"), "[[[").map_err(|error| error.to_string())?;
+    std::fs::write(root.join("tests/draft.rs"), "").map_err(|error| error.to_string())?;
+    std::fs::remove_file(root.join("tests/kept.rs")).map_err(|error| error.to_string())?;
+    let overlay = Arc::new(
+        probe(root, None)
+            .map_err(|error| error.to_string())?
+            .ok_or("the tree is dirty")?,
+    );
+    let copy = with_overlay(Some(overlay), || match cargo_metadata_root(root) {
+        CargoMetadataRoot::Head(copy) => Ok(copy),
+        _ => Err("the committed layout was not laid out".to_string()),
+    })?;
+    let path = copy.path().to_path_buf();
+    assert_eq!(
+        std::fs::read_to_string(path.join("Cargo.toml")).map_err(|error| error.to_string())?,
+        manifest
+    );
+    assert!(path.join("src/lib.rs").is_file());
+    assert!(path.join("tests/kept.rs").is_file());
+    assert!(!path.join("tests/draft.rs").exists());
+    assert!(!path.join("notes.txt").exists());
+    let mut answer = serde_json::json!({
+        "packages": [{ "manifest_path": path.join("Cargo.toml") }]
+    });
+    copy.relocate(&mut answer);
+    let real = root.canonicalize().map_err(|error| error.to_string())?;
+    let real = crate::analysis::plain_drive_verbatim_path(&real, cfg!(windows));
+    assert_eq!(
+        answer["packages"][0]["manifest_path"],
+        serde_json::json!(real.join("Cargo.toml"))
+    );
+    drop(copy);
+    assert!(!path.exists(), "the copy is removed with the run");
+    assert!(matches!(
+        cargo_metadata_root(root),
+        CargoMetadataRoot::Worktree
+    ));
     Ok(())
 }

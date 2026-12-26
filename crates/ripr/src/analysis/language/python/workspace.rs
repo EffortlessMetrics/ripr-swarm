@@ -110,6 +110,9 @@ pub(super) fn visit_workspace_with_handwritten(
         } else if file_type.is_file() {
             let adapter = PythonAdapter;
             if adapter.accepts_path(&path)
+                // An uncommitted file is no source of a committed-history run
+                // (#21936).
+                && !crate::analysis::committed_source::absent_at_head(&path)
                 && !is_detectable_generated_python_path(&path)
                 && !crate::config::path_matches_preview_excluded_patterns(
                     excluded_file_patterns,

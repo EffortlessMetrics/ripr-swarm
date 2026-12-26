@@ -66,9 +66,20 @@ impl TempRepo {
 
     /// The findings of one `ripr check` in `mode`, run from the root.
     fn findings(&self, mode: &str) -> Result<Vec<Verdict>, String> {
+        self.findings_from("", mode, ".")
+    }
+
+    /// The findings with `--root` spelled `root`, run from `directory`.
+    fn findings_from(
+        &self,
+        directory: &str,
+        mode: &str,
+        root: &str,
+    ) -> Result<Vec<Verdict>, String> {
+        let working = self.root.join(directory);
         let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
-            .args(["check", mode, "--base", "HEAD~1", "--json"])
-            .current_dir(&self.root)
+            .args(["check", mode, "--base", "HEAD~1", "--json", "--root", root])
+            .current_dir(&working)
             .output()
             .map_err(|error| format!("run ripr check {mode}: {error}"))?;
         let report: serde_json::Value =
@@ -79,7 +90,7 @@ impl TempRepo {
                 )
             })?;
         // A warm run must not answer from a cache the other mode wrote.
-        let _ = std::fs::remove_dir_all(self.root.join("target"));
+        let _ = std::fs::remove_dir_all(working.join(root).join("target"));
         report["findings"]
             .as_array()
             .ok_or_else(|| format!("ripr check {mode} has no findings array"))?
@@ -91,6 +102,38 @@ impl TempRepo {
                     .ok_or_else(|| "finding has no classification".to_string())
             })
             .collect()
+    }
+
+    /// Make each uncommitted edit in turn, `None` deleting the file. The
+    /// committed reading must stay what the clean tree gave.
+    fn assert_committed_stays(
+        &self,
+        class: &str,
+        edits: &[(&str, Option<&str>)],
+    ) -> Result<(), String> {
+        let clean = self.findings("--committed")?;
+        assert!(
+            !clean.is_empty() && clean.iter().all(|(found, _)| found == class),
+            "the clean commit reads {class}: {clean:#?}"
+        );
+        for (path, text) in edits {
+            let full = self.root.join(path);
+            let before = std::fs::read(&full).ok();
+            match text {
+                Some(text) => self.write(path, text)?,
+                None => std::fs::remove_file(&full).map_err(|error| error.to_string())?,
+            }
+            assert_eq!(
+                self.findings("--committed")?,
+                clean,
+                "an uncommitted change to {path} moved the committed reading"
+            );
+            match before {
+                Some(bytes) => std::fs::write(&full, bytes).map_err(|error| error.to_string())?,
+                None => std::fs::remove_file(&full).map_err(|error| error.to_string())?,
+            }
+        }
+        Ok(())
     }
 
     /// Make each uncommitted edit in turn. The committed reading must stay
@@ -199,4 +242,224 @@ fn uncommitted_cargo_configuration_stays_out_of_a_committed_check() -> Result<()
         std::fs::remove_file(repo.root.join(path)).map_err(|error| error.to_string())?;
     }
     Ok(())
+}
+
+/// The library's own tests never run, so nothing notices the change. Cargo
+/// decides that from the manifest, and it must be asked about the committed
+/// one: any uncommitted `Cargo.toml` used to give the tests their credit back.
+#[test]
+fn a_target_the_commit_never_tests_stays_untested_beside_an_edited_manifest() -> Result<(), String>
+{
+    const MANIFEST: &str = "[package]\nname = \"sums\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n\n[lib]\n";
+    let committed = format!("{MANIFEST}test = false\n");
+    let source = |added: &str| {
+        format!(
+            "pub fn sum(a: i32) -> i32 {{\n    a + {added}\n}}\n\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn adds() {{\n        assert_eq!(sum(5), 7);\n    }}\n}}\n"
+        )
+    };
+    let repo = TempRepo::create(
+        &[("Cargo.toml", &committed), ("src/lib.rs", &source("1"))],
+        ("src/lib.rs", &source("2")),
+    )?;
+    repo.assert_edits_stay_out("no_static_path", &[("Cargo.toml", MANIFEST)])?;
+    repo.assert_committed_stays(
+        "no_static_path",
+        &[
+            ("Cargo.toml", Some(&format!("{committed}# draft\n"))),
+            ("Cargo.toml", Some("[[[\n")),
+            ("Cargo.toml", None),
+            (
+                "draft/Cargo.toml",
+                Some("[package]\nname = \"draft\"\nversion = \"0.0.0\"\n[workspace]\n"),
+            ),
+        ],
+    )
+}
+
+/// Which packages can test the change follows from their path dependencies.
+#[test]
+fn an_uncommitted_path_dependency_edit_does_not_change_who_tests_the_commit() -> Result<(), String>
+{
+    const WORKSPACE: &str = "[workspace]\nmembers = [\"core\", \"app\"]\nresolver = \"2\"\n";
+    const CORE: &str = "[package]\nname = \"core_x\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+    const APP: &str = "[package]\nname = \"app\"\nversion = \"0.1.0\"\nedition = \"2021\"\n";
+    let linked = format!("{APP}\n[dependencies]\ncore_x = {{ path = \"../core\" }}\n");
+    let source = |op: &str| format!("pub fn over(a: u32) -> bool {{\n    a {op} 10\n}}\n");
+    let repo = |app: &str| {
+        TempRepo::create(
+            &[
+                ("Cargo.toml", WORKSPACE),
+                ("core/Cargo.toml", CORE),
+                ("core/src/lib.rs", &source(">")),
+                ("app/Cargo.toml", app),
+                ("app/src/lib.rs", "\n"),
+                (
+                    "app/tests/over.rs",
+                    "use core_x::over;\n\n#[test]\nfn ten_is_over() {\n    assert_eq!(over(10), true);\n}\n",
+                ),
+            ],
+            ("core/src/lib.rs", &source(">=")),
+        )
+    };
+    let dependent = repo(&linked)?;
+    dependent.assert_edits_stay_out("exposed", &[("app/Cargo.toml", APP)])?;
+    dependent.assert_committed_stays(
+        "exposed",
+        &[
+            ("app/Cargo.toml", None),
+            ("app/src/draft.rs", Some("pub trait Draft {}\n")),
+            ("draft/src/lib.rs", Some("pub trait Draft {}\n")),
+        ],
+    )?;
+    repo(APP)?.assert_edits_stay_out("no_static_path", &[("app/Cargo.toml", &linked)])
+}
+
+/// Every spelling of one root names the same committed files.
+#[test]
+fn each_spelling_of_the_root_reads_the_commit() -> Result<(), String> {
+    const MANIFEST: &str = "[package]\nname = \"flags\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n\n[lib]\n";
+    let committed = format!("{MANIFEST}test = false\n");
+    let source = |value: &str| {
+        format!(
+            "pub fn flag() -> bool {{\n    {value}\n}}\n\n#[cfg(test)]\nmod tests {{\n    #[test]\n    fn set() {{\n        assert_eq!(super::flag(), true);\n    }}\n}}\n"
+        )
+    };
+    let repo = TempRepo::create(
+        &[
+            ("sub/Cargo.toml", &committed),
+            ("sub/src/lib.rs", &source("false")),
+        ],
+        ("sub/src/lib.rs", &source("true")),
+    )?;
+    let absolute = repo.root.join("sub");
+    let absolute = absolute.to_str().ok_or("the root is not UTF-8")?;
+    let spellings = [
+        ("", "sub"),
+        ("", "./sub"),
+        ("", "sub/../sub"),
+        ("", absolute),
+        ("sub", "."),
+        ("sub", "../sub"),
+        ("sub", absolute),
+    ];
+    let mut clean = Vec::new();
+    for (directory, root) in spellings {
+        clean.push(repo.findings_from(directory, "--committed", root)?);
+    }
+    repo.write("sub/Cargo.toml", MANIFEST)?;
+    for ((directory, root), clean) in spellings.into_iter().zip(clean) {
+        assert!(
+            !clean.is_empty(),
+            "--root {root} from {directory:?} reads nothing"
+        );
+        assert_eq!(
+            repo.findings_from(directory, "--committed", root)?,
+            clean,
+            "--root {root} from {directory:?} read the uncommitted manifest"
+        );
+    }
+    Ok(())
+}
+
+/// pytest runs the docstring examples only when its configuration says so.
+#[test]
+#[cfg(feature = "lang-python")]
+fn uncommitted_doctest_settings_stay_out_of_a_committed_check() -> Result<(), String> {
+    const RUN: &str = "[pytest]\naddopts = --doctest-modules\n";
+    let source = |op: &str| {
+        format!(
+            "def over(a):\n    \"\"\"\n    >>> over(10)\n    True\n    \"\"\"\n    return a {op} 10\n"
+        )
+    };
+    let repo = |ini: &str| {
+        TempRepo::create(
+            &[
+                ("ripr.toml", "[languages]\nenabled = [\"python\"]\n"),
+                (
+                    "pyproject.toml",
+                    "[project]\nname = \"pkg\"\nversion = \"0\"\n",
+                ),
+                ("pytest.ini", ini),
+                ("pkg/__init__.py", ""),
+                ("pkg/core.py", &source(">")),
+                (
+                    "tests/test_smoke.py",
+                    "def test_smoke():\n    assert True\n",
+                ),
+            ],
+            ("pkg/core.py", &source(">=")),
+        )
+    };
+    repo("[pytest]\n")?.assert_edits_stay_out("no_static_path", &[("pytest.ini", RUN)])?;
+    let run = repo(RUN)?;
+    let class = run.findings("--committed")?[0].0.clone();
+    run.assert_edits_stay_out(
+        &class,
+        &[
+            ("pytest.ini", "[pytest]\n"),
+            ("conftest.py", "collect_ignore = [\"pkg\"]\n"),
+        ],
+    )
+}
+
+/// An uncommitted file next to the test would shadow the imported module.
+#[test]
+#[cfg(feature = "lang-python")]
+fn an_uncommitted_python_module_shadows_no_committed_import() -> Result<(), String> {
+    let source = |op: &str| format!("def discounted(a):\n    return a {op} 10\n");
+    let repo = TempRepo::create(
+        &[
+            ("ripr.toml", "[languages]\nenabled = [\"python\"]\n"),
+            ("pricing.py", &source(">")),
+            (
+                "tests/test_pricing.py",
+                "from pricing import discounted\n\n\ndef test_ten():\n    assert discounted(10) is True\n",
+            ),
+        ],
+        ("pricing.py", &source(">=")),
+    )?;
+    repo.assert_edits_stay_out(
+        "exposed",
+        &[("tests/pricing.py", "def discounted(a):\n    return True\n")],
+    )?;
+    repo.assert_committed_stays(
+        "exposed",
+        &[("tests/pricing/__init__.py", Some("discounted = None\n"))],
+    )
+}
+
+/// A default no caller lets apply is seen by no test. A file the commit does
+/// not hold is no caller, and must not end the search for one either.
+#[test]
+#[cfg(feature = "lang-typescript")]
+fn an_uncommitted_typescript_file_does_not_credit_an_unused_default() -> Result<(), String> {
+    let source = |level: &str| {
+        format!(
+            "export function pick(\n  name: string,\n  opts: {{ level: string }} = {{ level: '{level}' }},\n): string {{\n  return name + opts.level;\n}}\n"
+        )
+    };
+    let repo = TempRepo::create(
+        &[
+            ("ripr.toml", "[languages]\nenabled = [\"typescript\"]\n"),
+            (
+                "package.json",
+                "{\"type\":\"module\",\"devDependencies\":{\"vitest\":\"1.0.0\"}}\n",
+            ),
+            ("src/def.ts", &source("AA")),
+            (
+                "test/def.test.ts",
+                "import { describe, it, expect } from 'vitest';\nimport { pick } from '../src/def';\n\ndescribe('pick', () => {\n  it('joins the level', () => {\n    expect(pick('x', { level: 'B' })).toBe('xB');\n  });\n});\n",
+            ),
+        ],
+        ("src/def.ts", &source("AAA")),
+    )?;
+    repo.write(".git/info/exclude", "src/generated.js\nbuilt/\n")?;
+    repo.assert_committed_stays(
+        "reachable_unrevealed",
+        &[
+            ("scratch.ts", Some("export const a = 1;\n")),
+            ("src/generated.js", Some("exports.a = 1;\n")),
+            ("built/bundle.js", Some("exports.a = 1;\n")),
+        ],
+    )
 }

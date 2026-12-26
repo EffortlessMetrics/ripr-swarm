@@ -7,8 +7,8 @@
 use super::module_value::{self, ForeignWrites};
 use super::related_tests::owner_module_paths;
 use super::source_facts::parse_module_result;
-use crate::analysis::committed_source::committed_bytes_at;
-use crate::analysis::disk_spelling::symlink_metadata_exactly;
+use crate::analysis::committed_source::{absent_at_head, committed_bytes_at};
+use crate::analysis::disk_spelling::{in_snapshot, symlink_metadata_exactly};
 use rustpython_parser::ast::{self, Expr, Mod, Stmt};
 use std::collections::{BTreeSet, HashMap};
 use std::io::Read;
@@ -199,7 +199,7 @@ pub(super) fn external_module_unshadowed(
         && !super::module_value::compiled_package_shadow(root, import_roots, module)
         && import_roots.iter().all(|directory| {
             matches!(
-                std::fs::symlink_metadata(root.join(directory).join(module)),
+                snapshot_metadata(&root.join(directory).join(module)),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound
             )
         })
@@ -308,9 +308,19 @@ fn own_or_exact_metadata(
     own: &Path,
 ) -> std::io::Result<std::fs::Metadata> {
     if own.starts_with(path) {
-        std::fs::symlink_metadata(root.join(path))
+        snapshot_metadata(&root.join(path))
     } else {
         symlink_metadata_exactly(&root.join(path))
+    }
+}
+
+/// [`std::fs::symlink_metadata`], absent for what only the working tree of a
+/// committed-history run holds.
+fn snapshot_metadata(path: &Path) -> std::io::Result<std::fs::Metadata> {
+    if in_snapshot(path) {
+        std::fs::symlink_metadata(path)
+    } else {
+        Err(std::io::ErrorKind::NotFound.into())
     }
 }
 
@@ -329,6 +339,7 @@ fn source_initializer(root: &Path, directory: &Path) -> Option<bool> {
             && [".py", ".pyc", ".so", ".pyd"]
                 .iter()
                 .any(|suffix| name.ends_with(suffix))
+            && !absent_at_head(&entry.path())
         {
             if name != "__init__.py" || !entry.file_type().ok()?.is_file() || source {
                 return None;

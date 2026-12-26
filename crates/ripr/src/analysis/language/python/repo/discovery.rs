@@ -336,7 +336,9 @@ fn visit_repo_workspace(root: &Path, dir: &Path, state: &mut BoundedWalkState) {
             visit_repo_workspace(root, &path, state);
         } else if file_type.is_file() {
             let adapter = PythonAdapter;
-            if adapter.accepts_path(&path) {
+            if adapter.accepts_path(&path)
+                && !crate::analysis::committed_source::absent_at_head(&path)
+            {
                 let relative = path.strip_prefix(root).unwrap_or(&path).to_path_buf();
                 let role = classify_python_file_role(&relative);
                 if role_is_excluded_from_analysis(role) {

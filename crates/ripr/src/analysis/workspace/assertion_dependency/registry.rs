@@ -1,7 +1,8 @@
 //! Resolved registry-edge receipts for audited external semantics.
 
 use super::{
-    MetadataProbeFailure, SOURCE, digest, metadata_probe_result, parse, read_optional, snapshot,
+    MetadataProbeFailure, SOURCE, digest, metadata_probe_result, parse, read_optional,
+    resolved_input, snapshot,
 };
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -74,7 +75,7 @@ fn locked_packages(root: &Path, name: &str) -> Option<Vec<toml::Value>> {
     let lock = root
         .ancestors()
         .map(|directory| directory.join("Cargo.lock"))
-        .find(|path| path.is_file())
+        .find(|path| crate::analysis::committed_source::is_file_at(path))
         .and_then(|path| read_optional(&path).flatten())
         .and_then(|bytes| parse(&bytes))?;
     let packages = lock.get("package")?.as_array()?;
@@ -187,9 +188,7 @@ fn proptest_target_configurations(
     let root = root.canonicalize().ok()?;
     let mut configurations = BTreeMap::new();
     for package in metadata.get("packages")?.as_array()? {
-        let manifest = Path::new(package.get("manifest_path")?.as_str()?)
-            .canonicalize()
-            .ok()?;
+        let manifest = resolved_input(Path::new(package.get("manifest_path")?.as_str()?))?;
         if !manifest.starts_with(&root) {
             continue;
         }
@@ -202,9 +201,7 @@ fn proptest_target_configurations(
             {
                 continue;
             }
-            let source = Path::new(target.get("src_path")?.as_str()?)
-                .canonicalize()
-                .ok()?;
+            let source = resolved_input(Path::new(target.get("src_path")?.as_str()?))?;
             let directory = source.parent()?;
             if !directory.starts_with(&root) || !proptest_configuration_allowed(directory) {
                 return None;
@@ -273,7 +270,7 @@ impl RegistryIdentity {
     /// `extern crate alloc` and `::core`. Reuse the resolved consumer metadata;
     /// a canonical proptest edge cannot authorize a substituted standard root.
     pub(crate) fn proptest_standard_crates_unshadowed(&self, root: &Path, file: &Path) -> bool {
-        let Ok(file) = root.join(file).canonicalize() else {
+        let Some(file) = resolved_input(&root.join(file)) else {
             return false;
         };
         let Some(packages) = self
@@ -294,7 +291,7 @@ impl RegistryIdentity {
                             target
                                 .get("src_path")
                                 .and_then(serde_json::Value::as_str)
-                                .and_then(|path| Path::new(path).canonicalize().ok())
+                                .and_then(|path| resolved_input(Path::new(path)))
                                 .as_ref()
                                 == Some(&file)
                         })
@@ -408,7 +405,7 @@ impl RegistryIdentity {
         {
             return false;
         }
-        let Ok(file) = root.join(file).canonicalize() else {
+        let Some(file) = resolved_input(&root.join(file)) else {
             return false;
         };
         let Some(directory) = file.parent() else {
@@ -436,7 +433,7 @@ impl RegistryIdentity {
             else {
                 return false;
             };
-            let Ok(manifest_path) = Path::new(manifest).canonicalize() else {
+            let Some(manifest_path) = resolved_input(Path::new(manifest)) else {
                 return false;
             };
             if !self.admits_manifest(&manifest_path)
@@ -509,7 +506,7 @@ impl RegistryIdentity {
                         target
                             .get("src_path")
                             .and_then(serde_json::Value::as_str)
-                            .and_then(|path| Path::new(path).canonicalize().ok())
+                            .and_then(|path| resolved_input(Path::new(path)))
                             .as_ref()
                             == Some(&file)
                             && target.get("test").and_then(serde_json::Value::as_bool) == Some(true)
@@ -555,9 +552,9 @@ impl RegistryIdentity {
                     .ancestors()
                     .take_while(|dir| dir.starts_with(root))
                     .map(|dir| dir.join("Cargo.toml"))
-                    .find(|path| path.is_file())
+                    .find(|path| crate::analysis::committed_source::is_file_at(path))
             })
-            .and_then(|path| path.canonicalize().ok())
+            .and_then(|path| resolved_input(&path))
         else {
             return false;
         };
@@ -824,9 +821,7 @@ pub(super) fn json_manifest_digests(
 ) -> Option<BTreeMap<PathBuf, String>> {
     let mut digests = BTreeMap::new();
     for package in metadata.get("packages")?.as_array()? {
-        let path = PathBuf::from(package.get("manifest_path")?.as_str()?)
-            .canonicalize()
-            .ok()?;
+        let path = resolved_input(Path::new(package.get("manifest_path")?.as_str()?))?;
         if path.starts_with(root) {
             let bytes = read_optional(&path)??;
             digests.insert(path, digest(&bytes));
@@ -847,7 +842,7 @@ fn canonical_manifest_paths(metadata: &serde_json::Value) -> Option<Vec<Option<P
                 package
                     .get("manifest_path")
                     .and_then(serde_json::Value::as_str)
-                    .and_then(|path| Path::new(path).canonicalize().ok())
+                    .and_then(|path| resolved_input(Path::new(path)))
             })
             .collect(),
     )

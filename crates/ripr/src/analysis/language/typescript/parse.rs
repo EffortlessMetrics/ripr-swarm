@@ -398,6 +398,8 @@ where
     let owned_file = file.to_path_buf();
     let owned_source = source.to_string();
     let (reply, outcome) = std::sync::mpsc::channel();
+    // The worker outlives this run, so each job brings the run's snapshot.
+    let overlay = crate::analysis::committed_source::current_overlay();
     let job: WorkerJob = Box::new(move |retired: &std::sync::Mutex<bool>| {
         #[cfg(test)]
         let _sink = parse_job_sink::enter(job_sink);
@@ -405,7 +407,9 @@ where
             #[cfg(test)]
             injected_worker_panic::fire(injection_owner, &owned_file);
             let allocator = Allocator::default();
-            analyze(&owned_file, &owned_source, &allocator)
+            crate::analysis::committed_source::with_overlay(overlay, || {
+                analyze(&owned_file, &owned_source, &allocator)
+            })
         }));
         if result.is_err() {
             // Retire before replying: the caller's next parse must see this

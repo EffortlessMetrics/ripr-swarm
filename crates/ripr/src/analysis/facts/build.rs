@@ -1032,6 +1032,12 @@ fn workspace_member_directories(root: &Path) -> Vec<PathBuf> {
                 continue;
             };
             for entry in entries.flatten() {
+                // A glob does not reach a member HEAD has no manifest for.
+                if crate::analysis::committed_source::absent_at_head(
+                    &entry.path().join("Cargo.toml"),
+                ) {
+                    continue;
+                }
                 if let Some(name) = entry.file_name().to_str() {
                     members.push((format!("{parent}/{name}"), false));
                 }

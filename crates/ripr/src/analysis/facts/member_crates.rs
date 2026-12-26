@@ -1635,7 +1635,11 @@ impl MemberCrates {
         let package_index = chain.iter().position(|dir| *dir == package.directory)?;
         for directory in chain.iter().skip(package_index) {
             for name in ["config", "config.toml"] {
-                match std::fs::symlink_metadata(directory.join(".cargo").join(name)) {
+                let config = directory.join(".cargo").join(name);
+                if crate::analysis::committed_source::absent_at_head(&config) {
+                    continue;
+                }
+                match std::fs::symlink_metadata(config) {
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                     _ => return None,
                 }
@@ -2250,7 +2254,7 @@ fn resolve(
         && owner_chain
             .iter()
             .chain(&test_chain)
-            .any(|directory| cargo_config_differs(root, directory))
+            .any(|directory| cargo_config_is_irregular(root, directory))
     {
         return None;
     }
@@ -2686,7 +2690,9 @@ fn read_manifest(root: &Path, directory: &Path, snapshot: bool) -> std::io::Resu
         .transpose()
 }
 
-fn cargo_config_differs(root: &Path, directory: &Path) -> bool {
+/// Whether the Cargo configuration in `directory` is anything but a regular
+/// file or absent, in the analysed snapshot.
+fn cargo_config_is_irregular(root: &Path, directory: &Path) -> bool {
     let Some(read_root) = snapshot_root(root) else {
         return true;
     };
@@ -2711,12 +2717,10 @@ fn cargo_config_differs(root: &Path, directory: &Path) -> bool {
                     Err(error) => error.kind() != std::io::ErrorKind::NotFound,
                 }
             }
-            crate::analysis::committed_source::CommittedSourceRead::AbsentAtHead => {
-                !crate::analysis::committed_source::ignored_authority_file_is_absent(
-                    &read_root, &path,
-                )
-            }
-            crate::analysis::committed_source::CommittedSourceRead::Committed(_) => true,
+            // `config_mentions` reads the committed text of an edited file, and
+            // HEAD has no configuration where the tree has an uncommitted one.
+            crate::analysis::committed_source::CommittedSourceRead::AbsentAtHead
+            | crate::analysis::committed_source::CommittedSourceRead::Committed(_) => false,
         }
     })
 }

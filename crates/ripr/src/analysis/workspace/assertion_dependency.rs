@@ -90,6 +90,7 @@ thread_local! {
 #[cfg(test)]
 mod json_eligibility_tests;
 
+use crate::analysis::committed_source::{CargoMetadataRoot, cargo_metadata_root};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::io::Read;
@@ -115,6 +116,12 @@ fn digest(bytes: &[u8]) -> String {
 }
 
 fn read_optional(path: &Path) -> Option<Option<Vec<u8>>> {
+    match crate::analysis::committed_source::committed_bytes_at(path) {
+        Some(Ok(bytes)) => return (bytes.len() as u64 <= BUDGET).then_some(Some(bytes)),
+        Some(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => return Some(None),
+        Some(Err(_)) => return None,
+        None => {}
+    }
     match std::fs::symlink_metadata(path) {
         Ok(_) => {
             let meta = std::fs::metadata(path).ok()?;
@@ -132,6 +139,15 @@ fn read_optional(path: &Path) -> Option<Option<Vec<u8>>> {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Some(None),
         _ => None,
     }
+}
+
+/// The real path of an input [`read_optional`] found. A committed file may be
+/// gone from the working tree; it then resolves where `HEAD` holds it.
+fn resolved_input(path: &Path) -> Option<PathBuf> {
+    path.canonicalize().ok().or_else(|| {
+        crate::analysis::committed_source::committed_bytes_at(path)?.ok()?;
+        Some(path.parent()?.canonicalize().ok()?.join(path.file_name()?))
+    })
 }
 
 fn directory_identity(path: &Path) -> Option<String> {
@@ -381,7 +397,7 @@ fn snapshot_with_environment(
         if let Some(ref bytes) = bytes {
             identities.insert(
                 format!("resolved:{}", path.to_str()?),
-                path.canonicalize().ok()?.to_str()?.into(),
+                resolved_input(&path)?.to_str()?.into(),
             );
             let value = parse(bytes)?;
             if !config_allowed(&value) || (discovered && !discovered_config_allowed(&value)) {
@@ -400,7 +416,7 @@ fn snapshot_with_environment(
         if bytes.is_some() {
             identities.insert(
                 format!("resolved:{}", path.to_str()?),
-                path.canonicalize().ok()?.to_str()?.into(),
+                resolved_input(&path)?.to_str()?.into(),
             );
         }
         if path.file_name()? == "Cargo.toml"
@@ -664,6 +680,16 @@ fn metadata_probe_result(root: &Path) -> Result<Vec<u8>, MetadataProbeFailure> {
     if crate::config::repository_toolchain_path_pin(root).is_some() {
         return Err(MetadataProbeFailure::ToolchainPathPin);
     }
+    let head = match cargo_metadata_root(root) {
+        CargoMetadataRoot::Worktree => None,
+        CargoMetadataRoot::Head(head) => Some(head),
+        CargoMetadataRoot::Unknown => {
+            return Err(MetadataProbeFailure::Launch(
+                std::io::ErrorKind::Unsupported,
+            ));
+        }
+    };
+    let probed = head.as_ref().map_or(root, |head| head.path());
     let path = std::env::temp_dir().join(format!(
         "ripr-assertion-metadata-{}-{}.json",
         std::process::id(),
@@ -675,7 +701,7 @@ fn metadata_probe_result(root: &Path) -> Result<Vec<u8>, MetadataProbeFailure> {
         .open(&path)
         .map_err(|error| MetadataProbeFailure::CaptureCreate(error.kind()))?;
     let result = (|| {
-        let command = metadata_command(root, output);
+        let command = metadata_command(probed, output);
         let mut child = crate::process_owner::OwnedProcess::spawn(command)
             .map_err(|error| MetadataProbeFailure::Launch(error.kind()))?;
         let start = std::time::Instant::now();
@@ -699,7 +725,16 @@ fn metadata_probe_result(root: &Path) -> Result<Vec<u8>, MetadataProbeFailure> {
         read_metadata_probe_output(&path)
     })();
     let _ = std::fs::remove_file(path);
-    result
+    match head {
+        None => result,
+        Some(head) => {
+            let mut value = serde_json::from_slice(&result?)
+                .map_err(|_| MetadataProbeFailure::CaptureRead(std::io::ErrorKind::InvalidData))?;
+            head.relocate(&mut value);
+            serde_json::to_vec(&value)
+                .map_err(|_| MetadataProbeFailure::CaptureRead(std::io::ErrorKind::InvalidData))
+        }
+    }
 }
 
 #[cfg(test)]

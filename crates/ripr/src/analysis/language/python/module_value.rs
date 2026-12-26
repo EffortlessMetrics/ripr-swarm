@@ -1153,7 +1153,7 @@ pub(super) fn import_path_configured<'a>(
         .any(|name| {
             let path = base.join(name);
             let text = match crate::analysis::committed_source::committed_bytes_at(&path) {
-                Some(_) => crate::analysis::committed_source::read_text_at(&path),
+                Some(_) => crate::analysis::committed_source::read_metadata_toml_at(&path),
                 None => crate::bounded_input::read_repository_artifact(&path),
             };
             match text {
@@ -1432,7 +1432,8 @@ fn initializer_in(directory: &Path) -> bool {
         let Some(file_name) = file_name.to_str() else {
             return true;
         };
-        file_name.split('.').next() == Some("__init__")
+        !crate::analysis::committed_source::absent_at_head(&entry.path())
+            && file_name.split('.').next() == Some("__init__")
             && [".py", ".pyc", ".so", ".pyd"]
                 .iter()
                 .any(|suffix| file_name.ends_with(suffix))

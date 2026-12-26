@@ -431,6 +431,11 @@ pub(crate) fn visit_workspace_with_changed_paths(
                 } else {
                     ordinary.push(path);
                 }
+            } else if file_type.is_file()
+                && crate::analysis::committed_source::absent_at_head(&path)
+            {
+                // An uncommitted file is no source of a committed-history run
+                // (#21936).
             } else if file_type.is_file() && is_candidate_workspace_source(&path) {
                 candidates += 1;
                 if candidates > max_entries {
