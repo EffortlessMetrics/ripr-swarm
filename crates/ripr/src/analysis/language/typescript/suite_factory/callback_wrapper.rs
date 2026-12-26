@@ -14,6 +14,12 @@ pub(super) struct Expansion {
     pub(super) call: Span,
     pub(super) covered: Vec<Span>,
     pub(super) reach_only: bool,
+    /// A top-level helper other wrappers name too, with how often the file
+    /// names it: the wrapper using it is written out in full, and the helper
+    /// is covered once that holds for every wrapper. A plain forwarder only: an
+    /// adapter's own code (a snapshot call, another registration) is not in
+    /// the expansion, so it stays in the file (#20184 review).
+    pub(super) shared_helper: Option<(Span, usize)>,
     /// The helper's title guard was decided for this call.
     guarded: bool,
 }
@@ -255,11 +261,13 @@ pub(super) fn expansions<'a>(
         if let Some((last, earlier)) = expanded.split_last_mut() {
             for expansion in earlier {
                 expansion.covered.clear();
+                expansion.shared_helper = None;
             }
             if complete {
                 last.covered.push(def.span);
             } else {
                 last.covered.clear();
+                last.shared_helper = None;
             }
         }
         expanded
@@ -344,6 +352,7 @@ fn expand_call<'a>(
         return None;
     }
     let mut covered = Vec::new();
+    let mut shared_helper = None;
     let mut skipped_titles: Vec<&str> = Vec::new();
     let mut skip_member_runner = None;
     let (runner, reach_only) = if let Some((name, adapter)) = local {
@@ -376,6 +385,9 @@ fn expand_call<'a>(
         }
         if sole_use {
             covered.push(adapter.span);
+        } else {
+            let uses = names.references.get(register).copied().unwrap_or(0);
+            shared_helper = Some((adapter.span, uses));
         }
         forwarding_runner(adapter, &[], runners, None)?
     } else {
@@ -453,11 +465,15 @@ fn expand_call<'a>(
     if suite.is_some() {
         text.push_str("});\n");
     }
+    if reach_only {
+        shared_helper = None;
+    }
     Some(Expansion {
         text,
         call: call.span,
         covered,
         reach_only,
+        shared_helper,
         guarded: !skipped_titles.is_empty(),
     })
 }

@@ -46,6 +46,17 @@ fn check(
     extra: &str,
     assertion: &str,
 ) -> Result<Finding, Box<dyn Error>> {
+    check_binding(change, esm, prefix, extra, assertion, None)
+}
+
+fn check_binding(
+    change: &Change,
+    esm: bool,
+    prefix: &str,
+    extra: &str,
+    assertion: &str,
+    owner_binding: Option<&str>,
+) -> Result<Finding, Box<dyn Error>> {
     let name = change.name;
     let dir = tempfile::tempdir()?;
     let root = dir.path();
@@ -67,7 +78,10 @@ fn check(
                 "'use strict'\n{}module.exports = {{ {name} }}\n",
                 change.source
             ),
-            format!("{TEST}const {{ {name} }} = require('../src/safe.js')\n"),
+            match owner_binding {
+                Some(binding) => format!("{TEST}{binding}\n"),
+                None => format!("{TEST}const {{ {name} }} = require('../src/safe.js')\n"),
+            },
         )
     };
     let kind = if esm { "module" } else { "commonjs" };
@@ -155,6 +169,47 @@ fn strict_commonjs_sees_the_same_inputs_as_esm() -> Result<(), Box<dyn Error>> {
             let hit = check(&change, esm, prefix, "", change.different)?;
             assert_eq!(hit.class, ExposureClass::Exposed, "{}", change.name);
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn let_var_and_member_commonjs_sees_the_same_inputs_as_esm() -> Result<(), Box<dyn Error>> {
+    for change in [ROUND, PARSE] {
+        let name = change.name;
+        for binding in [
+            format!("let {{ {name} }} = require('../src/safe.js')"),
+            format!("var {{ {name} }} = require('../src/safe.js')"),
+            format!("const {name} = require('../src/safe.js').{name}"),
+            format!("let {name} = require('../src/safe.js').{name}"),
+            format!("var {name} = require('../src/safe.js').{name}"),
+            format!("let {{ {name} }} = require('../src/safe.js');"),
+        ] {
+            let miss = check_binding(&change, false, "", "", change.same, Some(&binding))?;
+            assert_eq!(miss.class, ExposureClass::WeaklyExposed, "{binding}");
+            assert!(
+                miss.missing
+                    .iter()
+                    .any(|message| message.contains(change.reason)),
+                "{binding} {:?}",
+                miss.missing
+            );
+            let hit = check_binding(&change, false, "", "", change.different, Some(&binding))?;
+            assert_eq!(hit.class, ExposureClass::Exposed, "{binding}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn unrecorded_let_var_and_member_spellings_still_refuse_the_witness() -> Result<(), Box<dyn Error>>
+{
+    for binding in [
+        "const scale = require('../src/safe.js')['scale']",
+        "  let { scale } = require('../src/safe.js')",
+    ] {
+        let finding = check_binding(&ROUND, false, "", "", ROUND.same, Some(binding))?;
+        assert_eq!(finding.class, ExposureClass::Exposed, "{binding}");
     }
     Ok(())
 }

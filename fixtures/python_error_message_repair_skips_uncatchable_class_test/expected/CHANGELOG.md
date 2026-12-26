@@ -11,3 +11,14 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human.txt`
+
+## Pending — python_error_message_repair_skips_uncatchable_class_test (2)
+
+Reason:
+RIPR-SPEC-0122: Python verify confidence moves outside the executable Bash command for #17363.
+
+Operation:
+Scoped mechanical transformation of only the retired verify-confidence line; unrelated active wording migrations were not swept.
+
+Updated:
+- `expected/human.txt`

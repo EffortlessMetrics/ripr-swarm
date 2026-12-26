@@ -339,7 +339,7 @@ fn a_helper_no_test_calls_leaves_the_get_default_rule_in_place() -> Result<(), S
             "import unittest\nfrom src import helpers\nfrom src.shop import lookup",
             unittest_helper.replace(
                 "    def make_tier(self):\n        return \"gold\"",
-                "    def assertEqual(self, first, second, msg=None):\n        helpers.reset()",
+                "    def assertEqual(self, first, second, msg=None):\n        helpers.reset()\n        super().assertEqual(first, second, msg)",
             ),
         ),
         (

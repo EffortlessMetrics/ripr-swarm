@@ -492,7 +492,7 @@ fn path_segments(path: Option<ast::Path>) -> Vec<String> {
 
 /// The whole path a use tree names, with the paths of the trees around it
 /// (`shapes::al::Circle` for the `Circle` in `use shapes::al::{Circle};`).
-fn use_tree_path(tree: &ast::UseTree) -> Vec<String> {
+pub(super) fn use_tree_path(tree: &ast::UseTree) -> Vec<String> {
     let mut segments = path_segments(tree.path());
     for outer in tree
         .syntax()

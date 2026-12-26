@@ -997,6 +997,114 @@ fn an_other_name_path_decoy_does_not_hide_the_own_parent() -> Result<(), String>
     assert_not_exposed("other-name path decoy", &classes)
 }
 
+/// #20074: the inline parent lives in a binary crate root
+/// (`src/bin/tool.rs`). Rust resolves its inline modules from `src/bin/`,
+/// not from a `tool/` stem directory, so the mounted test file is
+/// `src/bin/outer/tests.rs` and its `super::*` names `outer` there.
+fn bin_inline_parent_classes(
+    import: &str,
+    expected: u32,
+    decoy: Option<&str>,
+) -> Result<Vec<String>, String> {
+    let import_line = format!("    {import}");
+    let tool_lines = [
+        "pub mod outer {",
+        import_line.as_str(),
+        "    pub enum Kind {",
+        "        Alpha,",
+        "        Beta,",
+        "    }",
+        "    pub fn pick(k: Kind) -> u32 {",
+        "        match k {",
+        "            Kind::Alpha => 1,",
+        "            Kind::Beta => 7,",
+        "        }",
+        "    }",
+        "    #[cfg(test)]",
+        "    mod tests;",
+        "}",
+        "pub mod consts;",
+        "fn main() {}",
+    ];
+    let tool_refs: Vec<&str> = tool_lines.to_vec();
+    let tool = tool_refs.join("\n") + "\n";
+    let at = tool_refs
+        .iter()
+        .position(|line| line.contains("Kind::Beta => 7"))
+        .unwrap_or(0);
+    let total = tool_refs.len();
+    let mut diff = format!(
+        "diff --git a/src/bin/tool.rs b/src/bin/tool.rs\n--- a/src/bin/tool.rs\n+++ b/src/bin/tool.rs\n@@ -1,{total} +1,{total} @@\n"
+    );
+    for (index, line) in tool_refs.iter().enumerate() {
+        if index == at {
+            diff.push_str("-            Kind::Beta => 6,\n+            Kind::Beta => 7,\n");
+        } else {
+            diff.push_str(&format!(" {line}\n"));
+        }
+    }
+    let consts = "use crate::outer::Kind;\n#[allow(non_upper_case_globals)]\npub const Beta: Kind = Kind::Alpha;\n";
+    let tests = format!(
+        "use super::*;\n\n#[test]\nfn picks() {{\n    assert_eq!(pick(Beta), {expected});\n}}\n"
+    );
+    let mut extra: Vec<(&str, &str)> = vec![
+        ("src/bin/tool.rs", &tool),
+        ("src/bin/consts.rs", consts),
+        ("src/bin/outer/tests.rs", &tests),
+    ];
+    if let Some(decoy_source) = decoy {
+        extra.push(("src/bin/other.rs", decoy_source));
+    }
+    changed_arm_classes_with("pub fn unused() {}\n", &diff, at as u64 + 1, "", &extra)
+}
+
+#[test]
+fn a_constant_imported_by_a_bin_root_inline_parent_is_not_read_as_the_variant() -> Result<(), String>
+{
+    assert_not_exposed(
+        "bin root inline parent",
+        &bin_inline_parent_classes("use crate::consts::Beta;", 1, None)?,
+    )
+}
+
+#[test]
+fn a_variant_imported_by_a_bin_root_inline_parent_keeps_its_reading() -> Result<(), String> {
+    assert_exposed(
+        "bin root inline parent variant",
+        &bin_inline_parent_classes("use self::Kind::*;", 7, None)?,
+    )
+}
+
+/// Two binary roots in the same `src/bin/` directory declare the same inline
+/// layout, so the search cannot tell which root's `outer` the shared test
+/// file names. As for `lib.rs` and `main.rs`, differing parent scopes do not
+/// credit the bare input as the variant, and agreeing ones keep the reading.
+#[test]
+fn a_second_bin_root_with_the_same_inline_layout_follows_the_duplicate_rule() -> Result<(), String>
+{
+    let other_root = |import: &str| {
+        format!(
+            "pub mod outer {{\n    {import}\n    pub enum Kind {{\n        Alpha,\n        Beta,\n    }}\n    #[cfg(test)]\n    mod tests;\n}}\npub mod consts;\nfn main() {{}}\n"
+        )
+    };
+    assert_not_exposed(
+        "second bin root, differing parent scopes",
+        &bin_inline_parent_classes(
+            "use self::Kind::*;",
+            7,
+            Some(&other_root("use crate::consts::Beta;")),
+        )?,
+    )?;
+    assert_exposed(
+        "second bin root, agreeing parent scopes",
+        &bin_inline_parent_classes(
+            "use self::Kind::*;",
+            7,
+            Some(&other_root("use self::Kind::*;")),
+        )?,
+    )
+}
+
 /// #19659 review: importing the library root itself (`use ::core;`) does not
 /// rebind it, so a glob rooted there stays exempt.
 #[test]
@@ -1175,6 +1283,178 @@ fn a_qualified_component_type_keeps_the_untyped_reading() -> Result<(), String> 
                 "{test} credited the changed tuple arm: {classes:?}"
             ));
         }
+    }
+    Ok(())
+}
+
+/// #20074: `mod tests;` declared inside an inline `outer`, with the test file
+/// at `src/outer/tests.rs`. `before` precedes `outer`, `gate` is the attribute
+/// on `outer`, and `decls` are the declarations at its end.
+fn inline_gated_parent_classes(
+    before: &str,
+    gate: &str,
+    decls: &[&str],
+    import: &str,
+    expected: u32,
+) -> Result<Vec<String>, String> {
+    let mut lines: Vec<String> = vec!["pub mod consts;".into()];
+    lines.extend(before.lines().map(str::to_string));
+    if !gate.is_empty() {
+        lines.push(gate.into());
+    }
+    lines.extend([
+        "pub mod outer {".into(),
+        format!("    {import}"),
+        "    pub enum Kind {".into(),
+        "        Alpha,".into(),
+        "        Beta,".into(),
+        "    }".into(),
+        "    pub fn pick(k: Kind) -> u32 {".into(),
+        "        match k {".into(),
+        "            Kind::Alpha => 1,".into(),
+        "            Kind::Beta => 7,".into(),
+        "        }".into(),
+        "    }".into(),
+    ]);
+    lines.extend(decls.iter().map(|line| format!("    {line}")));
+    lines.push("}".into());
+    let lib = lines.join("\n") + "\n";
+    let at = lines
+        .iter()
+        .position(|line| line.contains("Kind::Beta => 7"))
+        .ok_or("the changed arm is missing from the fixture")?;
+    let total = lines.len();
+    let mut diff = format!(
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,{total} +1,{total} @@\n"
+    );
+    for (index, line) in lines.iter().enumerate() {
+        if index == at {
+            diff.push_str("-            Kind::Beta => 6,\n+            Kind::Beta => 7,\n");
+        } else {
+            diff.push_str(&format!(" {line}\n"));
+        }
+    }
+    let consts = "use super::outer::Kind;\n#[allow(non_upper_case_globals)]\npub const Beta: Kind = Kind::Alpha;\n";
+    let tests = format!(
+        "use super::*;\n\n#[test]\nfn picks() {{\n    assert_eq!(pick(Beta), {expected});\n}}\n"
+    );
+    changed_arm_classes_with(
+        &lib,
+        &diff,
+        at as u64 + 1,
+        "",
+        &[("src/consts.rs", consts), ("src/outer/tests.rs", &tests)],
+    )
+}
+
+/// Imports the constant `Beta`, which equals `Kind::Alpha`, so `pick(Beta)`
+/// does not reach the changed `Kind::Beta` arm.
+const CONSTANT_IMPORT: &str = "use crate::consts::Beta;";
+const VARIANT_IMPORT: &str = "use self::Kind::*;";
+
+/// #20074: a declaration no test build contains is not a second parent. The
+/// disabled `outer` binds `Beta` to the constant and the real one binds the
+/// variant, so the parents would disagree if both counted.
+#[test]
+fn a_disabled_declaration_under_another_parent_does_not_hide_the_real_one() -> Result<(), String> {
+    for gate in [
+        "#[cfg(any())]",
+        "#[cfg(not(test))]",
+        "#[cfg(all(test, any()))]",
+        "#[cfg(all(unix, not(/* , */ test)))]",
+    ] {
+        let rival = format!(
+            "{gate}\npub mod outer {{\n    pub use crate::consts::Beta;\n    mod tests;\n}}"
+        );
+        assert_exposed(
+            gate,
+            &inline_gated_parent_classes(
+                &rival,
+                "",
+                &["#[cfg(test)]", "mod tests;"],
+                VARIANT_IMPORT,
+                7,
+            )?,
+        )?;
+    }
+    // The other way round, the real parent binds the constant.
+    assert_not_exposed(
+        "disabled variant parent",
+        &inline_gated_parent_classes(
+            "#[cfg(any())]\npub mod outer {\n    pub use self::Kind::*;\n    mod tests;\n}",
+            "",
+            &["#[cfg(test)]", "mod tests;"],
+            CONSTANT_IMPORT,
+            1,
+        )?,
+    )
+}
+
+/// #20074: a gate that `test` does not decide leaves the declaration in
+/// place, so the constant its parent binds is still read.
+#[test]
+fn a_declaration_behind_an_undecided_gate_still_names_its_parent() -> Result<(), String> {
+    for decls in [
+        &["#[cfg(all(test, unix))]", "mod tests;"][..],
+        &["#[cfg(unix)]", "mod tests;"][..],
+        &["#[cfg(test)]", "#[cfg(unix)]", "mod tests;"][..],
+        &["#[cfg(all(test, feature = \"std\"))]", "mod tests;"][..],
+        &["#[cfg(debug_assertions)]", "mod tests;"][..],
+        &["#[cfg(all(unix, /* x, not(test), */ test))]", "mod tests;"][..],
+        &[
+            "#[cfg(unix)]",
+            "mod tests;",
+            "#[cfg(windows)]",
+            "mod tests;",
+        ][..],
+        &["#[cfg(test)]", "mod tests;", "#[cfg(any())]", "mod tests;"][..],
+        &["#[cfg(any())]", "mod tests;", "#[cfg(test)]", "mod tests;"][..],
+    ] {
+        assert_not_exposed(
+            &decls.join(" "),
+            &inline_gated_parent_classes("", "", decls, CONSTANT_IMPORT, 1)?,
+        )?;
+        assert_exposed(
+            &decls.join(" "),
+            &inline_gated_parent_classes("", "", decls, VARIANT_IMPORT, 7)?,
+        )?;
+    }
+    for gate in ["#[cfg(unix)]", "#[cfg(feature = \"std\")]"] {
+        assert_not_exposed(
+            gate,
+            &inline_gated_parent_classes(
+                "",
+                gate,
+                &["#[cfg(test)]", "mod tests;"],
+                CONSTANT_IMPORT,
+                1,
+            )?,
+        )?;
+    }
+    Ok(())
+}
+
+/// #20074: two platform variants of the parent that bind the name
+/// differently stay ambiguous, whichever of them holds the changed arm.
+#[test]
+fn platform_variants_of_a_parent_that_disagree_stay_ambiguous() -> Result<(), String> {
+    for (rival, import, expected) in [
+        ("pub use self::Kind::*;", CONSTANT_IMPORT, 1),
+        ("pub use crate::consts::Beta;", VARIANT_IMPORT, 7),
+    ] {
+        let before = format!(
+            "#[cfg(windows)]\npub mod outer {{\n    {rival}\n    #[cfg(test)]\n    mod tests;\n}}"
+        );
+        assert_not_exposed(
+            rival,
+            &inline_gated_parent_classes(
+                &before,
+                "#[cfg(not(windows))]",
+                &["#[cfg(test)]", "mod tests;"],
+                import,
+                expected,
+            )?,
+        )?;
     }
     Ok(())
 }

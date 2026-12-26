@@ -4121,6 +4121,7 @@ fn mounted_parent_by_search(
     };
     let mut own_matches: Vec<(std::path::PathBuf, Vec<ParentModule>)> = Vec::new();
     let mut other_matches: Vec<(std::path::PathBuf, Vec<ParentModule>)> = Vec::new();
+    let mut absent_matches = Vec::new();
     for (candidate_path, facts) in index.files().iter() {
         // Cheap prefilter only: the declaration name comes from the parsed
         // declaration below, not the test file's stem, so a
@@ -4137,48 +4138,82 @@ fn mounted_parent_by_search(
             if declaration.inline_names.is_empty() || !declaration.in_module_scope() {
                 continue;
             }
-            let Some(mut directory) = candidate_path.parent().map(std::path::Path::to_path_buf)
-            else {
+            let Some(base) = candidate_path.parent().map(std::path::Path::to_path_buf) else {
                 continue;
             };
             let candidate_stem = candidate_path
                 .file_stem()
                 .and_then(|stem| stem.to_str())
                 .unwrap_or("");
-            if !matches!(candidate_stem, "lib" | "main" | "mod") {
-                directory.push(candidate_stem);
+            // A file directly under `src/bin/` is a binary crate root, so
+            // like `lib`/`main`/`mod` roots its inline modules resolve from
+            // its own directory, not from a stem directory (#20074). The
+            // stem directory is kept as a second layout because the same
+            // file can also be mounted as a module of another root; when
+            // both layouts name different files each stands on its own,
+            // and when two declarations name the same file the
+            // duplicate-layout rule below decides.
+            let is_bin_root = base.file_name().is_some_and(|dir| dir == "bin")
+                && base
+                    .parent()
+                    .and_then(|dir| dir.file_name())
+                    .is_some_and(|dir| dir == "src");
+            let mut directories = Vec::new();
+            if matches!(candidate_stem, "lib" | "main" | "mod") || is_bin_root {
+                directories.push(base.clone());
             }
-            for inline in &declaration.inline_names {
-                directory.push(inline);
+            if !matches!(candidate_stem, "lib" | "main" | "mod") {
+                let mut stem_directory = base.clone();
+                stem_directory.push(candidate_stem);
+                directories.push(stem_directory);
+            }
+            for directory in &mut directories {
+                for inline in &declaration.inline_names {
+                    directory.push(inline);
+                }
             }
             let is_own = own_name.as_deref() == Some(name);
-            let mut children = match &declaration.path_literal {
-                Some(literal) if is_own => vec![
-                    normalize_path(&directory.join(literal)),
-                    normalize_path(
-                        &candidate_path
-                            .parent()
-                            .map(|parent| parent.join(literal))
-                            .unwrap_or_default(),
-                    ),
-                ],
+            let mut children: Vec<std::path::PathBuf> = match &declaration.path_literal {
                 // A declaration of another name is only a fallback, and
                 // rustc does not resolve its `#[path]` against the
                 // declaring file's parent, so that location is not read.
-                Some(literal) => vec![normalize_path(&directory.join(literal))],
-                None => vec![
-                    normalize_path(&directory.join(format!("{name}.rs"))),
-                    normalize_path(&directory.join(name).join("mod.rs")),
-                ],
+                Some(literal) => directories
+                    .iter()
+                    .map(|directory| normalize_path(&directory.join(literal)))
+                    .chain(is_own.then(|| normalize_path(&base.join(literal))))
+                    .collect(),
+                None => directories
+                    .iter()
+                    .flat_map(|directory| {
+                        [
+                            normalize_path(&directory.join(format!("{name}.rs"))),
+                            normalize_path(&directory.join(name).join("mod.rs")),
+                        ]
+                    })
+                    .collect(),
             };
             children.sort();
             children.dedup();
             if children.contains(&target) {
-                if is_own {
+                if declaration.absent_from_test_build {
+                    absent_matches.push((is_own, candidate_path.clone(), declaration.scopes()));
+                } else if is_own {
                     own_matches.push((candidate_path.clone(), declaration.scopes()));
                 } else {
                     other_matches.push((candidate_path.clone(), declaration.scopes()));
                 }
+            }
+        }
+    }
+    // A declaration no test build contains, such as a `#[cfg(any())]` twin,
+    // cannot be a second parent of a test that runs. It is read only when it
+    // is the one declaration there is, so its names are never lost (#20074).
+    if own_matches.is_empty() && other_matches.is_empty() {
+        for (is_own, path, scopes) in absent_matches {
+            if is_own {
+                own_matches.push((path, scopes));
+            } else {
+                other_matches.push((path, scopes));
             }
         }
     }

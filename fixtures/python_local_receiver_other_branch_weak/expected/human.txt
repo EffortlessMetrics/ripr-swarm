@@ -29,7 +29,8 @@ Start here:
   Suggested test file: tests/test_ver.py
   Suggested test: test_bump_pre_token
   Test node: tests/test_ver.py::test_bump_pre_token
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_local_receiver_other_branch_weak/input && python -m pytest tests/test_ver.py::test_bump_pre_token) (high)
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_local_receiver_other_branch_weak/input && python -m pytest tests/test_ver.py::test_bump_pre_token)
+  Verify confidence: high
   Next step — Python preview: strengthen the existing related test with a focused boundary assertion for the missing check `token == ""`
   Evidence: reach yes · infection weak · propagation weak · observation yes · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions

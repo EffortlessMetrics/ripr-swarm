@@ -1708,6 +1708,161 @@ pub fn control_missing_artifact(fixture: &BoundaryFixture) -> RowReport {
     )
 }
 
+/// Slice 6, discriminator 12 (wrong root): selecting an attempt under a
+/// different root must not resolve the attempt recorded under the real
+/// root, and the read must not create attempt state under the wrong root.
+pub fn control_attempt_wrong_root(fixture: &BoundaryFixture, decoy: &BoundaryFixture) -> RowReport {
+    let root_arg = fixture.root_arg();
+    let decoy_arg = decoy.root_arg();
+    let fail = |result: RowResult, reason: &str, observed: &str, action: &str| {
+        row!(
+            "control_attempt_wrong_root",
+            "control: attempt wrong root",
+            "ripr status --json",
+            true,
+            true,
+            result,
+            reason,
+            "attempt unresolved under the wrong root; real root still resolves",
+            observed,
+            action,
+            &root_arg,
+        )
+    };
+    let repair = match run_ripr(&fixture.root, &["repair", "--root", &root_arg]) {
+        Ok(output) => output,
+        Err(error) => return fail(RowResult::InstrumentFailure, &error, "spawn failed", ""),
+    };
+    let ids = attempt_ids(&fixture.root);
+    if !repair.status.success() || ids.len() != 1 {
+        return fail(
+            RowResult::InstrumentFailure,
+            "repair did not create exactly one attempt for the wrong-root control",
+            "attempt setup failed",
+            "",
+        );
+    }
+    let attempt_id = ids[0].clone();
+    let wrong = match run_ripr(
+        &decoy.root,
+        &[
+            "status",
+            "--root",
+            &decoy_arg,
+            "--attempt",
+            &attempt_id,
+            "--json",
+        ],
+    ) {
+        Ok(output) => output,
+        Err(error) => {
+            return fail(
+                RowResult::InstrumentFailure,
+                &error,
+                "wrong-root status failed",
+                &attempt_id,
+            );
+        }
+    };
+    if !wrong.status.success() {
+        return fail(
+            RowResult::CommandRefused,
+            &String::from_utf8_lossy(&wrong.stderr),
+            "attempt refused under the wrong root",
+            &attempt_id,
+        );
+    }
+    let wrong_json = match parse_json_output(&wrong) {
+        Ok(value) => value,
+        Err(reason) => {
+            return fail(
+                RowResult::InstrumentFailure,
+                &reason,
+                "wrong-root status invalid",
+                &attempt_id,
+            );
+        }
+    };
+    let attempt = &wrong_json["attempt"];
+    if !attempt["state"].is_null() || !attempt["seam_id"].is_null() {
+        return fail(
+            RowResult::WrongSubject,
+            "the attempt resolved under a root that does not record it",
+            "attempt leaked across roots",
+            &attempt_id,
+        );
+    }
+    if attempt["status_class"] != "corrupt_or_unavailable" {
+        return fail(
+            RowResult::WrongSubject,
+            "wrong-root attempt was not reported corrupt_or_unavailable",
+            "wrong-root attempt misclassified",
+            &attempt_id,
+        );
+    }
+    if !attempt_ids(&decoy.root).is_empty() {
+        return fail(
+            RowResult::WrongSubject,
+            "read-only status created attempt state under the wrong root",
+            "decoy store mutated",
+            &attempt_id,
+        );
+    }
+    let real = match run_ripr(
+        &fixture.root,
+        &[
+            "status",
+            "--root",
+            &root_arg,
+            "--attempt",
+            &attempt_id,
+            "--json",
+        ],
+    ) {
+        Ok(output) => output,
+        Err(error) => {
+            return fail(
+                RowResult::InstrumentFailure,
+                &error,
+                "real-root status failed",
+                &attempt_id,
+            );
+        }
+    };
+    let real_json = match parse_json_output(&real) {
+        Ok(value) => value,
+        Err(reason) => {
+            return fail(
+                RowResult::InstrumentFailure,
+                &reason,
+                "real-root status invalid",
+                &attempt_id,
+            );
+        }
+    };
+    if real_json["attempt"]["attempt_id"] != attempt_id || real_json["attempt"]["state"].is_null() {
+        return fail(
+            RowResult::InstrumentFailure,
+            "the attempt no longer resolves under its recorded root",
+            "real attempt unresolved",
+            &attempt_id,
+        );
+    }
+    row!(
+        "control_attempt_wrong_root",
+        "control: attempt wrong root",
+        "ripr status --json",
+        true,
+        true,
+        RowResult::AdvancedExpectedState,
+        "attempt stayed corrupt_or_unavailable under the wrong root with no state created there; the recorded root still resolves it",
+        "attempt unresolved under the wrong root; real root still resolves",
+        "wrong root unvalidated, real root resolved",
+        &attempt_id,
+        &root_arg,
+    )
+}
+
 /// Content-Length framed LSP driver for `ripr lsp --stdio` (#6307 slice 5).
 struct LspSession {
     child: std::process::Child,

@@ -28,7 +28,8 @@ Start here:
   Suggested test file: tests/test_callbacks.py
   Suggested test: test_recording_callback_starts_idle
   Test node: tests/test_callbacks.py::test_recording_callback_starts_idle
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_mock_interaction_shape/input && python -m pytest tests/test_callbacks.py::test_recording_callback_starts_idle) (high)
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_mock_interaction_shape/input && python -m pytest tests/test_callbacks.py::test_recording_callback_starts_idle)
+  Verify confidence: high
   Next step — Python preview: strengthen the existing related test with an output/log/call-effect assertion for the missing check `call includes "receipt.sent"`
   Evidence: reach yes · infection yes · propagation weak · observation weak · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions

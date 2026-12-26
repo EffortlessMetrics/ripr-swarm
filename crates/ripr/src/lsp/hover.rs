@@ -14,7 +14,7 @@ use crate::output::agent_seam_packets::{
 };
 use crate::output::first_useful_action::DEFAULT_FIRST_USEFUL_ACTION_OUT;
 use crate::output::human::{plain_observation_wording, plain_stop_condition};
-use crate::output::markdown::code_span;
+use crate::output::markdown::{code_span, inline_prose_literal};
 use crate::output::placeholder_assertion::fill_in_note_line;
 use crate::output::preview_actionability::{PreviewActionability, preview_actionability_for};
 use crate::output::typescript_packet_projection::typescript_gap_record_for;
@@ -65,9 +65,10 @@ pub(super) enum NoEvidenceState {
     AnalyzedNoScope {
         kind: crate::analysis_outcome::AnalysisOutcomeKind,
         requested_base: Option<String>,
-        /// The whole disclosure when the saved diff only deleted files
-        /// (#16992): it names the deletion and drops the base retry.
-        deletion_only: Option<String>,
+        /// The whole disclosure when the cause is known and a base retry
+        /// cannot help: the saved diff only deleted files (#16992), or
+        /// untracked routed files are the unread input (#20388).
+        definite_cause: Option<String>,
     },
     /// A snapshot committed; this position simply has no evidence.
     Analyzed,
@@ -170,13 +171,13 @@ pub(super) fn hover_response_without_evidence(
         // `empty_scope_hint` carries; only the surface wrapper differs, so a
         // no-scope session never dead-ends in the generic analyzed advice.
         NoEvidenceState::AnalyzedNoScope {
-            deletion_only: Some(disclosure),
+            definite_cause: Some(disclosure),
             ..
         } => format!("**ripr** {disclosure}"),
         NoEvidenceState::AnalyzedNoScope {
             kind,
             requested_base,
-            deletion_only: None,
+            definite_cause: None,
         } => {
             let cause = kind.empty_scope_cause_sentence(
                 requested_base.as_deref(),
@@ -1145,7 +1146,12 @@ fn push_ts_repair_packet_section(lines: &mut Vec<String>, finding: &Finding) {
     };
     lines.push("## Repair instructions (TypeScript preview, advisory)".to_string());
     if let Some(verify) = record.verification_commands.first() {
-        lines.push(format!("Verify: {}", code_span(verify)));
+        // #18019: a nested package's command runs from its package directory.
+        let verify = crate::output::python_repair_card::rooted_verify_display(
+            record.verify_cwd.as_deref(),
+            verify,
+        );
+        lines.push(format!("Verify: {}", code_span(&verify)));
     }
     if let Some(receipt) = &record.receipt_command {
         lines.push(format!("Receipt: {}", code_span(receipt)));
@@ -1582,7 +1588,13 @@ fn push_first_useful_action(lines: &mut Vec<String>, first_action: &FirstUsefulA
         "- action: {}",
         code_span(&first_action.action_kind)
     ));
-    lines.push(format!("- title: {}", first_action.title));
+    // The title is free text from a report file in the analyzed repository.
+    // It stays prose, but link, image and emphasis markers render literally
+    // (#17514).
+    lines.push(format!(
+        "- title: {}",
+        inline_prose_literal(&first_action.title)
+    ));
     if let Some(location) = &first_action.selected_location {
         lines.push(format!("- location: {}", code_span(location)));
     }

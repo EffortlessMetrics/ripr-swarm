@@ -6,10 +6,11 @@ use super::*;
 ///
 /// Covers the syntax-first owner kinds accepted for the preview surface.
 ///
-/// The serialized field spellings are on-disk cache identity (#10725): the
-/// per-file fact store persists owners across runs, so any field rename or
-/// type change is a schema change. Bump
-/// `TYPESCRIPT_FILE_FACT_SCHEMA_VERSION` in `fact_store.rs` with any edit.
+/// The serialized field spellings are on-disk cache content (#10725): the
+/// per-file fact store persists owners across runs. A field rename or type
+/// change needs no `TYPESCRIPT_FILE_FACT_SCHEMA_VERSION` bump, because an
+/// entry is keyed by the build identity as well (see that constant in
+/// `fact_store.rs` for the rule and its one exception, #20594).
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct TypeScriptOwner {
     pub(crate) name: String,
@@ -895,6 +896,7 @@ impl PersistedPartialExtraction {
             "test.for registration",
             "test/it call in loop/callback/nested body",
             "runner registration kind mismatch",
+            "test runner passed to a callback",
         ]
         .into_iter()
         .find(|known| *known == gap.shape)?;
@@ -1210,6 +1212,8 @@ impl TypeScriptChangedSinkObservation {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct TypeScriptRelatedCandidate<'a> {
     pub(crate) test: &'a TypeScriptTest,
+    /// Prefix registered in the test file. The remaining mocks come from runner setup.
+    pub(super) local_mock_count: usize,
     pub(crate) relation: TypeScriptRelationKind,
     /// Set only by `related_tests::related_candidate`, from the same gates
     /// that assigned `relation`.
@@ -1237,6 +1241,7 @@ impl<'a> TypeScriptRelatedCandidate<'a> {
             test,
             relation,
             owner_path,
+            local_mock_count: test.mocks_in_file.len(),
             reached_entries: None,
         }
     }

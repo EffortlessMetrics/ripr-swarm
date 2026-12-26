@@ -110,7 +110,9 @@ impl MacroSites {
                 .map(|tree| mask_comments_and_strings(&tree.syntax().text().to_string()))
                 .unwrap_or_default();
             let item_position = node.parent().is_some_and(|parent| {
-                ast::SourceFile::can_cast(parent.kind()) || ast::ItemList::can_cast(parent.kind())
+                ast::SourceFile::can_cast(parent.kind())
+                    || ast::ItemList::can_cast(parent.kind())
+                    || ast::MacroItems::can_cast(parent.kind())
             });
             let statement_position = node.parent().is_some_and(|parent| {
                 ast::MacroStmts::can_cast(parent.kind())
@@ -156,6 +158,33 @@ impl MacroSites {
                         !qualified && definitions.iter().any(|(defined, _)| defined == macro_name);
                     !local_for_unqualified && !STD_EXPRESSION_MACROS.contains(&macro_name.as_str())
                 }),
+        }
+    }
+
+    /// Whether an item- or statement-position macro invocation may splice an
+    /// item the scan does not read. Standard expression macros keep ordinary
+    /// assertions and formatting from closing the read, unless the file itself
+    /// may have rebound that macro name; every other macro in either position
+    /// is unknown because its expansion can contain a `use` item.
+    pub(in crate::analysis) fn may_splice_items(&self) -> bool {
+        match self {
+            Self::Unparsed { has_macro_rules } => *has_macro_rules,
+            Self::Parsed {
+                definitions,
+                invocations,
+            } => invocations.iter().any(|invocation| {
+                // Read by position, so a field added at the end changes nothing here.
+                let macro_name = &invocation.0;
+                let (item_position, statement_position) = (invocation.2, invocation.3);
+                let qualified = invocation.4;
+                if !item_position && !statement_position {
+                    return false;
+                }
+                let trusted_unqualified_std = !qualified
+                    && STD_EXPRESSION_MACROS.contains(&macro_name.as_str())
+                    && !definitions.iter().any(|(defined, _)| defined == macro_name);
+                !trusted_unqualified_std
+            }),
         }
     }
 
@@ -248,6 +277,22 @@ pub(in crate::analysis) fn macro_may_define_item_named(source: &str, name: &str)
         || std::rc::Rc::new(MacroSites::scan(source)),
     )
     .may_define(name)
+}
+
+/// Whether the file invokes an item- or statement-position macro whose
+/// expansion may splice items, riding the same per-file scan memo as
+/// [`macro_may_define_item_named`].
+pub(in crate::analysis) fn macro_may_splice_items(source: &str) -> bool {
+    if !source.contains('!') {
+        return false;
+    }
+    crate::analysis::syntax::run_memo::memoize(
+        crate::analysis::syntax::run_memo::Product::MacroSites,
+        0,
+        source,
+        || std::rc::Rc::new(MacroSites::scan(source)),
+    )
+    .may_splice_items()
 }
 
 /// Whether the file invokes an item- or statement-position macro whose body

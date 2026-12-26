@@ -44,7 +44,8 @@ Start here:
   Suggested test file: tests/test_clip.py
   Suggested test: test_clip_rejects_cursor_left
   Test node: tests/test_clip.py::test_clip_rejects_cursor_left
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_callee_and_other_class_raise_no_credit/input && python -m pytest tests/test_clip.py::test_clip_rejects_cursor_left) (high)
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_callee_and_other_class_raise_no_credit/input && python -m pytest tests/test_clip.py::test_clip_rejects_cursor_left)
+  Verify confidence: high
   Next step — Python preview: strengthen the existing related test with an exception assertion for the missing check `message "end must be -1 or a nonnegative index, got {...}"`
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak
     - reach yes: 3 related Python test(s) found for owner `clip`

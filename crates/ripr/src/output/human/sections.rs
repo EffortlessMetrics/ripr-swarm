@@ -515,8 +515,9 @@ fn render_finding_digest_block(finding: &Finding, config: &RiprConfig, root: &Pa
         }
         push_project_pytest_forms(&mut out, finding, root);
         if let Some(action) = rooted_pytest_action(finding, root) {
+            out.push_str(&format!("  Verify command (Bash): {action}\n"));
             out.push_str(&format!(
-                "  Verify command (Bash): {action} ({})\n",
+                "  Verify confidence: {}\n",
                 placement.verify_confidence
             ));
         } else if let Some(raw) = manual_python_raw(finding) {
@@ -1006,7 +1007,7 @@ pub(super) fn render_finding_with_shared_sections(
     root: &Path,
     wording: JsonPointerWording,
     shared: Option<&super::shared::SharedSections>,
-    files: Option<&[Option<std::path::PathBuf>]>,
+    files: Option<&[Option<&Path>]>,
     style: FindingBlockStyle<'_>,
 ) -> String {
     name_finding_language(
@@ -1021,7 +1022,7 @@ fn render_finding_block(
     root: &Path,
     wording: JsonPointerWording,
     shared: Option<&super::shared::SharedSections>,
-    files: Option<&[Option<std::path::PathBuf>]>,
+    files: Option<&[Option<&Path>]>,
     style: FindingBlockStyle<'_>,
 ) -> String {
     let FindingBlockStyle {
@@ -1291,8 +1292,9 @@ fn render_finding_block(
         if finding.language == Some(LanguageId::Python) {
             push_project_pytest_forms(&mut out, finding, root);
             if let Some(action) = rooted_pytest_action(finding, root) {
+                out.push_str(&format!("  verify (Bash): {action}\n"));
                 out.push_str(&format!(
-                    "  verify (Bash): {action} ({})\n",
+                    "  verify confidence: {}\n",
                     placement.verify_confidence
                 ));
             } else if let Some(raw) = manual_python_raw(finding) {
@@ -1532,8 +1534,9 @@ fn push_python_repair_card(
     }
     push_project_pytest_forms(out, finding, root);
     if let Some(action) = rooted_pytest_action(finding, root) {
+        out.push_str(&format!("  verify (Bash): {action}\n"));
         out.push_str(&format!(
-            "  verify (Bash): {action} ({})\n",
+            "  verify confidence: {}\n",
             card.verify_command_confidence
         ));
     } else if let Some(raw) = manual_python_raw(finding) {
@@ -1707,7 +1710,13 @@ fn push_typescript_preview_card(out: &mut String, card: &TypeScriptPreviewCard, 
         ));
     }
     if let Some(command) = &card.verify_command {
-        out.push_str(&format!("  verify: {command}\n"));
+        out.push_str(&format!(
+            "  verify: {}\n",
+            crate::output::python_repair_card::rooted_verify_display(
+                card.verify_cwd.as_deref(),
+                command
+            )
+        ));
     }
     // #18348: in `explain`, the Preview actionability block above already
     // says a blocked packet is not ready and why; repeating it here (with the
@@ -1809,7 +1818,13 @@ pub(crate) fn push_typescript_repair_packet_field_note(
             }
             // Verify + receipt commands
             if let Some(verify) = record.verification_commands.first() {
-                out.push_str(&format!("  verify: {verify}\n"));
+                out.push_str(&format!(
+                    "  verify: {}\n",
+                    crate::output::python_repair_card::rooted_verify_display(
+                        record.verify_cwd.as_deref(),
+                        verify
+                    )
+                ));
             }
             if let Some(receipt) = record.receipt_command.as_deref() {
                 out.push_str(&format!("  receipt: {receipt}\n"));

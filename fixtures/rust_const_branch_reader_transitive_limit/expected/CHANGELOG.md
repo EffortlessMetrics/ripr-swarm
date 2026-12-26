@@ -36,3 +36,15 @@ Command:
 
 Updated:
 - `expected/human-full.txt`
+
+## Pending — rust_const_branch_reader_transitive_limit (4)
+
+Reason:
+RIPR-SPEC-0122: the no-path Note says tests through the public API cannot close ripr's tracing limitation, as the finding's next step does (#17336); human text only
+
+Command:
+`cargo xtask goldens bless rust_const_branch_reader_transitive_limit --reason "..."`
+
+Updated:
+- `expected/human.txt`
+- `expected/human-full.txt`

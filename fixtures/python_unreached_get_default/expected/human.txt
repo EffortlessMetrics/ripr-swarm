@@ -29,7 +29,8 @@ Start here:
   Suggested test file: tests/test_rates.py
   Suggested test: test_lookup_silver
   Test node: tests/test_rates.py::test_lookup_silver
-  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_unreached_get_default/input && python -m pytest tests/test_rates.py::test_lookup_silver) (high)
+  Verify command (Bash): (cd -P -- <cwd>/fixtures/python_unreached_get_default/input && python -m pytest tests/test_rates.py::test_lookup_silver)
+  Verify confidence: high
   Next step — Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `tier not in RATE_TABLE`
   Evidence: reach yes · infection weak · propagation yes · observation yes · assertion weak
     Terms: rerun with `--legend` for the stage, state and summary definitions

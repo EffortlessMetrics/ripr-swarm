@@ -77,7 +77,8 @@ Python repair card (preview/advisory)
   suggested file: tests/test_convert.py
   suggested test: test_falsy
   pytest node: tests/test_convert.py::test_falsy
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_membership_removed_member/input && python -m pytest tests/test_convert.py::test_falsy) (high)
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_membership_removed_member/input && python -m pytest tests/test_convert.py::test_falsy)
+  verify confidence: high
   receipt: unavailable_until_python_gap_ledger
   receipt guidance: Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command.
   stop conditions:

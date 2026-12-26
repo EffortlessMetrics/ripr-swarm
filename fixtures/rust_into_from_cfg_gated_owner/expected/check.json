@@ -3,7 +3,7 @@
   "tool": "ripr",
   "mode": "fast",
   "root": "fixtures/rust_into_from_cfg_gated_owner/input",
-  "summary": {"changed_rust_files":1,"probes":1,"findings":1,"exposed":0,"weakly_exposed":1,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"rust","files":1}]},
+  "summary": {"changed_rust_files":1,"probes":1,"findings":1,"exposed":0,"weakly_exposed":0,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":1,"static_unknown":0,"changed_files_by_language":[{"language":"rust","files":1}]},
   "analysis_outcome": {
     "analysis_complete": true,
     "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":null,"base_revision":null,"input_identity":"sha256:7561913f94278af5af739a00344d6da8bf7d9a465c83fe212a97ec340373afc3","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
@@ -23,8 +23,8 @@
         "normalized_discriminator": "fahrenheit_c.0*9/5+32"
 
       },
-      "classification": "weakly_exposed",
-      "severity": "warning",
+      "classification": "propagation_unknown",
+      "severity": "note",
       "confidence": 0.66,
       "probe": {
         "id": "probe:src_lib.rs:return_value:a379808a",
@@ -37,23 +37,23 @@
       "ripr": {
         "reach": {"state":"weak","confidence":"low","summary":"No test is seen calling from; tests share only its file or a name token: converts"},
         "infect": {"state":"yes","confidence":"medium","summary":"Reachable tests can plausibly activate this changed behavior"},
-        "propagate": {"state":"yes","confidence":"high","summary":"Complete propagation witness reaches returned value: Fahrenheit(c.0 * 9 / 5 + 32)"},
+        "propagate": {"state":"unknown","confidence":"low","summary":"Propagation unknown: a `cfg` gate may compile `from` out for a twin the related tests run instead (cfg_gated_owner)"},
         "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
         "discriminate": {"state":"yes","confidence":"medium","summary":"Strong oracle found: exact value or pattern assertion"}
        },
       "evidence_stages": [
         {"stage":"reach","state":"weak","confidence":"low"},
         {"stage":"infect","state":"yes","confidence":"medium"},
-        {"stage":"propagate","state":"yes","confidence":"high"},
+        {"stage":"propagate","state":"unknown","confidence":"low"},
         {"stage":"observe","state":"yes","confidence":"medium"},
         {"stage":"discriminate","state":"yes","confidence":"medium"}
       ],
-      "evidence_path": ["reach weak: No test is seen calling from; tests share only its file or a name token: converts", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches returned value: Fahrenheit(c.0 * 9 / 5 + 32)", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator not established (weakly_exposed); related oracle: Strong oracle found: exact value or pattern assertion", "local flow reaches returned value: Fahrenheit(c.0 * 9 / 5 + 32) (line 8)", "related test src/lib.rs:24 converts uses strong exact value oracle: assert_eq!(f, Fahrenheit(212));", "source assertion argument value 212 at line 26"],
+      "evidence_path": ["reach weak: No test is seen calling from; tests share only its file or a name token: converts", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation unknown: Propagation unknown: a `cfg` gate may compile `from` out for a twin the related tests run instead (cfg_gated_owner)", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator not established (propagation_unknown); related oracle: Strong oracle found: exact value or pattern assertion", "local flow reaches returned value: Fahrenheit(c.0 * 9 / 5 + 32) (line 8)", "related test src/lib.rs:24 converts uses strong exact value oracle: assert_eq!(f, Fahrenheit(212));", "source assertion argument value 212 at line 26"],
       "flow_sinks": [
         {"kind":"return_value","text":"Fahrenheit(c.0 * 9 / 5 + 32)","line":8}
       ],
-      "evidence": ["A related test observes a value or effect near the changed behavior", "Complete propagation witness reaches returned value: Fahrenheit(c.0 * 9 / 5 + 32)", "No test is seen calling from; tests share only its file or a name token: converts", "Reachable tests can plausibly activate this changed behavior", "Strong oracle found: exact value or pattern assertion"],
-      "missing": [],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "No test is seen calling from; tests share only its file or a name token: converts", "Propagation unknown: a `cfg` gate may compile `from` out for a twin the related tests run instead (cfg_gated_owner)", "Reachable tests can plausibly activate this changed behavior", "Strong oracle found: exact value or pattern assertion"],
+      "missing": ["No clear propagation path from changed behavior to an observable sink"],
       "assertion_texts": {
         "26": "assert_eq!(f, Fahrenheit(212));"
       },
@@ -87,14 +87,16 @@
           "oracle_kind": "exact_value",
           "oracle": "assert_eq!(f, Fahrenheit(212));",
           "relation_reason": "same_test_file",
-          "relation_confidence": "medium"
+          "relation_confidence": "medium",
+          "miss": "no_call_path",
+          "why": "no established call path to the changed code; linked by file location only"
         }
       ],
-      "stop_reasons": [],
+      "stop_reasons": ["propagation_evidence_unknown"],
       "oracle_kind": "unknown",
       "oracle_strength": "none",
-      "recommended_next_step": "The indexed related tests do not establish a call to the changed owner. Inspect existing tests, doctests and examples before changing assertions; they may already constrain the changed behavior. Add or strengthen a test only if that inspection finds a gap.",
-      "suggested_next_action": "The indexed related tests do not establish a call to the changed owner. Inspect existing tests, doctests and examples before changing assertions; they may already constrain the changed behavior. Add or strengthen a test only if that inspection finds a gap.",
+      "recommended_next_step": "Trace the changed value to its output or effect, and inspect what the related test actually checks. If it has an assertion, inspect exactly what that assertion observes. Add or tighten a test only if this finds a gap; compare old and new code with the project's configured test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown.",
+      "suggested_next_action": "Trace the changed value to its output or effect, and inspect what the related test actually checks. If it has an assertion, inspect exactly what that assertion observes. Add or tighten a test only if this finds a gap; compare old and new code with the project's configured test runner (`cargo test` for ordinary Cargo tests). The static class may remain unknown.",
       "language": "rust",
       "source_currentness": "candidate_current"
     }

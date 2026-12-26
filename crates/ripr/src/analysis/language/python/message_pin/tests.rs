@@ -246,6 +246,55 @@ fn pattern_matches_reads_literals_and_the_dot_wildcard() {
     }
 }
 
+fn str_is_message(prelude: &str, exception: &str) -> bool {
+    let source = format!(
+        "{prelude}\n\ndef check(x):\n    if x == 1:\n        raise {exception}(\"first\")\n    if x == 2:\n        raise {exception}(\"second\")\n"
+    );
+    builtin_str_is_message(&owner_from(&source), Some(&source), exception)
+}
+
+#[test]
+fn a_plain_same_file_exception_class_keeps_its_message() {
+    for prelude in [
+        "class ParseError(ValueError):\n    pass",
+        "class ParseError(ValueError):\n    \"\"\"A parse failure.\"\"\"",
+        "class ParseError(Exception): ...",
+        "class ParseError(BaseException):\n    pass",
+        "class Base(RuntimeError):\n    pass\n\n\nclass ParseError(Base):\n    pass",
+    ] {
+        assert!(str_is_message(prelude, "ParseError"), "{prelude}");
+    }
+    assert!(str_is_message("", "ValueError"));
+    assert!(str_is_message("", "BaseException"));
+}
+
+#[test]
+fn an_exception_class_that_may_reshape_its_message_is_not_read() {
+    for prelude in [
+        // A method or attribute can reshape `str()`.
+        "class ParseError(ValueError):\n    def __str__(self):\n        return \"parse: \" + self.args[0]",
+        "class ParseError(ValueError):\n    code = 3",
+        // `KeyError` quotes its argument, and so does its subclass.
+        "class ParseError(KeyError):\n    pass",
+        "class Base(KeyError):\n    pass\n\n\nclass ParseError(Base):\n    pass",
+        // Several bases, an imported or dotted base, a keyword, a decorator.
+        "class Mixin:\n    pass\n\n\nclass ParseError(Mixin, ValueError):\n    pass",
+        "from errors import Base\n\n\nclass ParseError(Base):\n    pass",
+        "import errors\n\n\nclass ParseError(errors.Base):\n    pass",
+        "class ParseError(ValueError, metaclass=Meta):\n    pass",
+        "@register\nclass ParseError(ValueError):\n    pass",
+        // A second binding, a rebound builtin base, an imported class.
+        "class ParseError(ValueError):\n    pass\n\n\nclass ParseError(TypeError):\n    pass",
+        "class ParseError(ValueError):\n    pass\n\n\nParseError = wrap(ParseError)",
+        // `__str__` assigned after the class body.
+        "class ParseError(ValueError):\n    pass\n\n\nParseError.__str__ = render",
+        "ValueError = Other\n\n\nclass ParseError(ValueError):\n    pass",
+        "from errors import ParseError",
+    ] {
+        assert!(!str_is_message(prelude, "ParseError"), "{prelude}");
+    }
+}
+
 #[test]
 fn single_raise_message_reads_only_one_literal_argument() {
     assert_eq!(
@@ -262,6 +311,10 @@ fn single_raise_message_reads_only_one_literal_argument() {
             }
         ))
     );
+    assert_eq!(
+        single_raise_message("    raise ValueError(\"a\") from None"),
+        Some(("ValueError".to_string(), literal("a")))
+    );
     for line in [
         "raise ValueError",
         "raise ValueError(\"a\", \"b\")",
@@ -273,6 +326,73 @@ fn single_raise_message_reads_only_one_literal_argument() {
     ] {
         assert_eq!(single_raise_message(line), None, "{line}");
     }
+}
+
+#[test]
+fn changed_message_reads_raise_from_none_when_unchanged() {
+    let source = "def check(fp):\n    raise TypeError(\"placeholder\") from None\n";
+    let owner = owner_from(source);
+    let old = "    raise TypeError(\"old\") from None";
+    let new = "    raise TypeError(\"new\") from None";
+    let change = changed_message(new, old, &owner, Some(source), 2);
+    assert_eq!(
+        change,
+        Some((
+            "TypeError".to_string(),
+            "old".to_string(),
+            "new".to_string()
+        ))
+    );
+}
+
+#[test]
+fn python_message_pin_gap_vetoes_when_discriminating_membership_shares_a_test() {
+    let subject = MULTILINE_RAISE_SUBJECT;
+    let owner = owner_from(subject);
+    let test_source = "import pytest\n\nfrom subject import check\n\ndef test_check():\n    with pytest.raises(ValueError, match=\"must be at most\") as exc:\n        check(True)\n    assert str(exc.value) in (\n        \"negative value: must be at most zero\",\n        \"negative value: must be at least zero\",\n    )\n";
+    let tests = extract_tests(Path::new("tests/test_check.py"), test_source);
+    let candidates = related_test_candidates(&owner, &tests);
+    let old = "            \"negative value: must be at least zero\"";
+    let new = "            \"negative value: must be at most zero\"";
+    let focus = PythonAssertionFocus::for_change(classify_probe_shape(new).0, new, Some(old));
+    assert!(
+        python_message_pin_gap(
+            new,
+            Some(old),
+            &owner,
+            Some(subject),
+            4,
+            &candidates,
+            &focus
+        )
+        .is_none(),
+        "distinguishing match with permissive membership on the same test"
+    );
+}
+
+#[test]
+fn python_message_pin_gap_reports_when_only_membership_discriminates() {
+    let subject = MULTILINE_RAISE_SUBJECT;
+    let owner = owner_from(subject);
+    let test_source = "import pytest\n\nfrom subject import check\n\ndef test_shared():\n    with pytest.raises(ValueError, match=\"negative value\"):\n        check(True)\n\ndef test_membership():\n    with pytest.raises(ValueError) as exc:\n        check(True)\n    assert str(exc.value) in (\n        \"negative value: must be at most zero\",\n        \"negative value: must be at least zero\",\n    )\n";
+    let tests = extract_tests(Path::new("tests/test_check.py"), test_source);
+    let candidates = related_test_candidates(&owner, &tests);
+    let old = "            \"negative value: must be at least zero\"";
+    let new = "            \"negative value: must be at most zero\"";
+    let focus = PythonAssertionFocus::for_change(classify_probe_shape(new).0, new, Some(old));
+    assert!(
+        python_message_pin_gap(
+            new,
+            Some(old),
+            &owner,
+            Some(subject),
+            4,
+            &candidates,
+            &focus
+        )
+        .is_some(),
+        "shared match alone while another test only matches both messages in membership"
+    );
 }
 
 #[test]

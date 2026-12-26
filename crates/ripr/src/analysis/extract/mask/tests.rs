@@ -188,6 +188,35 @@ fn escaped_char_literals_still_mask() {
 }
 
 #[test]
+fn underscore_padded_unicode_char_literals_mask_their_braces() {
+    // #20160: Rust allows underscores inside a `\u{..}` escape, so a
+    // valid literal can exceed the old 13-byte escape window. Giving up
+    // on it paired its closing quote with the next literal's opening
+    // quote and leaked the braces into masked text.
+    let padded = r"'\u{7b__________}'";
+    assert_eq!(
+        char_literal_close(padded.as_bytes(), 0),
+        Some(padded.len() - 1),
+        "{padded}"
+    );
+    let text = r"let a = '\u{7b__________}'; let b = '{'; let c = '}'; live();";
+    let masked = mask_comments_and_strings(text);
+    assert!(!masked.contains('{'), "{masked}");
+    assert!(!masked.contains('}'), "{masked}");
+    assert!(masked.contains("live();"), "{masked}");
+    // Malformed unicode escapes stay unrecognized, so their text
+    // remains code rather than being masked as a literal.
+    for malformed in [r"'\u{}'", r"'\u{zz}'", r"'\u{7b__________}"] {
+        assert_eq!(
+            char_literal_close(malformed.as_bytes(), 0),
+            None,
+            "{malformed}"
+        );
+    }
+    assert_eq!(char_literal_close(b"'\\u{7b\n}'", 0), None);
+}
+
+#[test]
 fn raw_string_termination_keeps_surplus_hashes_as_code() -> Result<(), String> {
     for prefix in ["r", "br", "cr"] {
         for count in [0, 1, 3] {

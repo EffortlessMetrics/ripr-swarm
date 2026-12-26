@@ -48,6 +48,7 @@ use crate::analysis::path_glob::{path_glob_matches, segment_glob_matches};
 use crate::analysis::resource_cost::trace_latency_phase;
 use crate::analysis::workspace::limitations_for_absent_changed_files;
 use crate::config::OraclePolicy;
+use crate::core_error::CoreError;
 use crate::domain::{ExposureClass, Finding, Probe, StaticLimitKind, StopReason};
 use rayon::prelude::*;
 
@@ -106,7 +107,7 @@ const DIFF_NARROW_INDEX_FILES_ENV: &str = "RIPR_DIFF_NARROW_INDEX_FILES";
 /// Diff path caps remain below.
 /// Env override for [`DIFF_INDEX_FILE_LIMIT`]. Operators on larger, well-resourced
 /// runners raise it; CI can lower it to exercise the guard.
-const DIFF_INDEX_FILE_LIMIT_ENV: &str = "RIPR_MAX_DIFF_INDEX_FILES";
+pub(crate) use crate::diff_scope_guard::DIFF_INDEX_FILE_LIMIT_ENV;
 
 /// Default ceiling on the number of added/removed Rust diff lines that may be
 /// expanded into probes. Large code-motion PRs can touch only one indexed file
@@ -119,40 +120,18 @@ const DIFF_CHANGED_RUST_LINE_LIMIT: usize = 2_000;
 
 /// Env override for [`DIFF_CHANGED_RUST_LINE_LIMIT`]. Operators can raise it
 /// for larger runners or lower it to exercise the guard.
-pub(crate) const DIFF_CHANGED_RUST_LINE_LIMIT_ENV: &str = "RIPR_MAX_DIFF_CHANGED_RUST_LINES";
+pub(crate) use crate::diff_scope_guard::DIFF_CHANGED_RUST_LINE_LIMIT_ENV;
 
-/// Named, matchable prefix for the diff-scope guard errors (#1023, #1324).
-/// The LSP refresh path matches this prefix to convert the fail-closed guard
-/// stop into a committed limited snapshot with one workspace-scoped warning
-/// diagnostic (#2299); the CLI path keeps the non-zero exit and the unchanged
-/// error text. The distinct `repo_scope_oversized` guard (#2109) does NOT
-/// share this prefix and never converts on the LSP path.
-pub(crate) const DIFF_SCOPE_OVERSIZED_PREFIX: &str = "diff_scope_oversized";
-
-/// True when `error` is the named diff-scope guard error (#2299). Matchable
-/// by its existing String-family boundary: only the raw,
-/// unwrapped guard error matches — a wrapped error (for example
-/// `workspace analysis failed: ...`) does not. The exact tag must be followed
-/// immediately by its colon delimiter; lookalike names are different errors.
-pub(crate) fn is_diff_scope_oversized(error: &str) -> bool {
-    error
-        .strip_prefix(DIFF_SCOPE_OVERSIZED_PREFIX)
-        .is_some_and(|suffix| suffix.starts_with(':'))
+/// The `diff_scope_oversized` refusal for an index of `files` Rust files.
+fn diff_scope_oversized_error(files: usize, scope_limit: usize) -> CoreError {
+    CoreError::from(
+        crate::diff_scope_guard::DiffScopeOversized::rust_indexed_files(files, scope_limit),
+    )
 }
 const NO_TESTS_INFECTION_SUMMARY: &str =
     "No tests were found, so activation/infection cannot be estimated";
 const NO_STATICALLY_REACHABLE_TEST_PATH_INFECTION_SUMMARY: &str =
     "No statically reachable test path was found, so activation/infection cannot be estimated";
-
-/// The `diff_scope_oversized` refusal for an index of `files` Rust files.
-fn diff_scope_oversized_error(files: usize, scope_limit: usize) -> String {
-    format!(
-        "diff_scope_oversized: {files} indexed Rust files exceed the \
-         {DIFF_INDEX_FILE_LIMIT_ENV} limit ({scope_limit}); analysis was not run to \
-         protect runner memory. Repair route: reduce the diff scope, run a narrower \
-         mode, or raise the limit via {DIFF_INDEX_FILE_LIMIT_ENV}=<number>."
-    )
-}
 
 fn diff_index_file_limit() -> Result<usize, String> {
     diff_index_file_limit_from_env(diff_limit_env(DIFF_INDEX_FILE_LIMIT_ENV))
@@ -222,7 +201,7 @@ fn tracked_open_rust_index_paths(
     options: &AnalysisOptions,
     discovered: &[PathBuf],
     scope_limit: usize,
-) -> Result<BTreeSet<PathBuf>, String> {
+) -> Result<BTreeSet<PathBuf>, CoreError> {
     let discovered = discovered.iter().collect::<BTreeSet<_>>();
     let candidates = options
         .open_rust_index_paths
@@ -231,11 +210,11 @@ fn tracked_open_rust_index_paths(
         .filter_map(|path| path.to_str().map(|text| text.replace('\\', "/")))
         .collect::<BTreeSet<_>>();
     if candidates.len() > scope_limit {
-        return Err(format!(
-            "diff_scope_oversized: {} admitted open Rust files exceed the \
-             {DIFF_INDEX_FILE_LIMIT_ENV} limit ({scope_limit}) before tracking; \
-             reduce the open-file scope or raise the limit",
-            candidates.len()
+        return Err(CoreError::from(
+            crate::diff_scope_guard::DiffScopeOversized::rust_open_files_admitted(
+                candidates.len(),
+                scope_limit,
+            ),
         ));
     }
     let candidates = candidates.into_iter().collect::<Vec<_>>();
@@ -251,12 +230,14 @@ fn tracked_open_rust_index_paths(
             options.git_timeout,
             4 * 1024 * 1024,
         )
-        .map_err(|error| format!("open Rust source tracking probe failed: {error}"))?;
+        .map_err(|error| {
+            CoreError::message(format!("open Rust source tracking probe failed: {error}"))
+        })?;
         if !output.status.success() {
-            return Err(format!(
+            return Err(CoreError::message(format!(
                 "open Rust source tracking probe exited with {}",
                 output.status
-            ));
+            )));
         }
         tracked.extend(
             output
@@ -758,145 +739,200 @@ fn owning_manifest_dir(
     })
 }
 
+/// Below this many loaded files the mention reads run in line: a handful of
+/// small scans is cheaper than waking the pool.
+const MENTION_FAN_OUT_MIN_FILES: usize = 32;
+
+/// What one loaded file mentions, read from its path and bytes alone: the
+/// names its `mod` items declare, the file stems it spells before `.rs` in
+/// a string, and the files its module-tree edges resolve to. Each is in
+/// source order and may repeat; the merge keeps sets.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct FileMentions {
+    declared: Vec<String>,
+    path_stems: Vec<String>,
+    targets: Vec<PathBuf>,
+}
+
+/// Reads one file's [`FileMentions`]. A pure function of `path` and `bytes`
+/// (no file system, no run state), so the files of one run can be read on
+/// any thread in any order.
+fn file_mentions(path: &Path, bytes: &[u8]) -> FileMentions {
+    let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let mut declared = Vec::new();
+    let mut path_stems = Vec::new();
+    // Text inside comments and literals cannot declare a module. Keep
+    // path hints on the original bytes below so real #[path]/include!
+    // literals still spare their targets the suspect walk.
+    let code = crate::analysis::extract::mask_comments_and_strings(&String::from_utf8_lossy(bytes));
+    let code = code.as_bytes();
+    for (at, _) in code.windows(3).enumerate().filter(|(_, w)| *w == b"mod") {
+        if at > 0 && is_ident(code[at - 1]) {
+            continue;
+        }
+        // A `mod` behind a `#[cfg]` no build satisfies (`any()`,
+        // `not(all())`) is stripped before rustc loads its file, so it
+        // mentions nothing and the file it names stays a suspect
+        // (#15877).
+        if outer_attributes_before(code, at).iter().any(|attr| {
+            crate::analysis::facts::cfg_predicates::attribute_disables_every_build(attr)
+        }) {
+            continue;
+        }
+        let rest = &code[at + 3..];
+        let skipped = rest
+            .iter()
+            .take_while(|byte| byte.is_ascii_whitespace())
+            .count();
+        if skipped == 0 {
+            continue;
+        }
+        let ident = &rest[skipped..];
+        let ident = ident.strip_prefix(b"r#").unwrap_or(ident);
+        let name = ident
+            .iter()
+            .take_while(|byte| is_ident(**byte))
+            .copied()
+            .collect::<Vec<_>>();
+        if !name.is_empty() {
+            declared.push(String::from_utf8_lossy(&name).into_owned());
+        }
+    }
+    for (at, _) in bytes.windows(4).enumerate().filter(|(_, w)| *w == b".rs\"") {
+        let start = bytes[..at]
+            .iter()
+            .rposition(|byte| matches!(byte, b'/' | b'\\' | b'"'))
+            .map_or(0, |position| position + 1);
+        path_stems.push(String::from_utf8_lossy(&bytes[start..at]).into_owned());
+    }
+    // The exact files this file's module edges resolve to (#19984), so
+    // the spare above can compare resolved targets instead of names.
+    let directory = path.parent().unwrap_or_else(|| Path::new(""));
+    let edges = crate::analysis::syntax::rust_module_tree_edges(&String::from_utf8_lossy(bytes));
+    // The directory this file's modules resolve below: its own
+    // directory, plus its stem when it is not a root or `mod.rs`
+    // (#19984; the landed scan carries the inline prefix on the edge,
+    // so the stem is the declaring file's contribution here).
+    let module_dir = match path.file_stem() {
+        Some(stem)
+            if path
+                .file_name()
+                .is_some_and(|name| name != "mod.rs" && name != "lib.rs" && name != "main.rs") =>
+        {
+            directory.join(stem)
+        }
+        _ => directory.to_path_buf(),
+    };
+    let mut targets: Vec<PathBuf> = Vec::new();
+    for edge in &edges {
+        use crate::analysis::syntax::RustModuleTreeEdge;
+        match edge {
+            RustModuleTreeEdge::Path(target) | RustModuleTreeEdge::Include(target) => {
+                targets.push(normalized_join(directory, target));
+            }
+            RustModuleTreeEdge::BlockPath {
+                inline,
+                path: target,
+            }
+            | RustModuleTreeEdge::InlinePath {
+                inline,
+                path: target,
+            } => {
+                let mut base = module_dir.clone();
+                for part in inline {
+                    base.push(part);
+                }
+                targets.push(normalized_join(&base, target));
+            }
+            RustModuleTreeEdge::Default { inline, name } => {
+                let stem_dir = match path.file_stem() {
+                    Some(stem) if path.file_name().is_some_and(|n| n != "mod.rs") => {
+                        directory.join(stem)
+                    }
+                    _ => directory.to_path_buf(),
+                };
+                for base in [directory.to_path_buf(), stem_dir] {
+                    let mut dir = base;
+                    for part in inline {
+                        dir.push(part);
+                    }
+                    targets.push(dir.join(format!("{name}.rs")));
+                    targets.push(dir.join(name).join("mod.rs"));
+                }
+            }
+            RustModuleTreeEdge::UnresolvedPath {
+                inline,
+                name,
+                candidates,
+                default_applies,
+                ..
+            } => {
+                for candidate in candidates {
+                    targets.push(normalized_join(directory, candidate));
+                }
+                if *default_applies {
+                    let mut dir = directory.to_path_buf();
+                    for part in inline {
+                        dir.push(part);
+                    }
+                    targets.push(dir.join(format!("{name}.rs")));
+                    targets.push(dir.join(name).join("mod.rs"));
+                }
+            }
+        }
+    }
+    FileMentions {
+        declared,
+        path_stems,
+        targets,
+    }
+}
+
+/// Every loaded file's [`FileMentions`], in input order. The module-tree
+/// scan parses each file that may spell an edge, and the suspect check asks
+/// about every loaded file of the diff scope, so on a large workspace the
+/// reads were the longest single-threaded stretch of a warm `check`
+/// (#13738). `parallel` maps them over the rayon pool; the result is the
+/// same vector either way.
+fn read_file_mentions(files: &[&(PathBuf, Vec<u8>)], parallel: bool) -> Vec<FileMentions> {
+    if parallel {
+        files
+            .par_iter()
+            .map(|(path, bytes)| file_mentions(path, bytes))
+            .collect()
+    } else {
+        files
+            .iter()
+            .map(|(path, bytes)| file_mentions(path, bytes))
+            .collect()
+    }
+}
+
 fn mentioned_module_names<'a>(
     root: &Path,
     loaded_files: impl IntoIterator<Item = &'a (PathBuf, Vec<u8>)>,
     manifests: &mut BTreeMap<PathBuf, bool>,
 ) -> MentionedModules {
-    let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
+    let files: Vec<&(PathBuf, Vec<u8>)> = loaded_files.into_iter().collect();
+    // A caller already on a pool worker reads in line: it runs beside its
+    // siblings, and a nested fan-out would steal their work onto its stack.
+    let parallel =
+        files.len() >= MENTION_FAN_OUT_MIN_FILES && rayon::current_thread_index().is_none();
+    let parts = read_file_mentions(&files, parallel);
     let mut mentioned = MentionedModules::default();
-    for (path, bytes) in loaded_files {
+    for ((path, _), part) in files.iter().zip(parts) {
         let package = owning_manifest_dir(root, path, manifests);
-        // Text inside comments and literals cannot declare a module. Keep
-        // path hints on the original bytes below so real #[path]/include!
-        // literals still spare their targets the suspect walk.
-        let code =
-            crate::analysis::extract::mask_comments_and_strings(&String::from_utf8_lossy(bytes));
-        let code = code.as_bytes();
-        for (at, _) in code.windows(3).enumerate().filter(|(_, w)| *w == b"mod") {
-            if at > 0 && is_ident(code[at - 1]) {
-                continue;
-            }
-            // A `mod` behind a `#[cfg]` no build satisfies (`any()`,
-            // `not(all())`) is stripped before rustc loads its file, so it
-            // mentions nothing and the file it names stays a suspect
-            // (#15877).
-            if outer_attributes_before(code, at).iter().any(|attr| {
-                crate::analysis::facts::cfg_predicates::attribute_disables_every_build(attr)
-            }) {
-                continue;
-            }
-            let rest = &code[at + 3..];
-            let skipped = rest
-                .iter()
-                .take_while(|byte| byte.is_ascii_whitespace())
-                .count();
-            if skipped == 0 {
-                continue;
-            }
-            let ident = &rest[skipped..];
-            let ident = ident.strip_prefix(b"r#").unwrap_or(ident);
-            let name = ident
-                .iter()
-                .take_while(|byte| is_ident(**byte))
-                .copied()
-                .collect::<Vec<_>>();
-            if !name.is_empty() {
-                mentioned
-                    .declared
-                    .entry(package.clone())
-                    .or_default()
-                    .entry(String::from_utf8_lossy(&name).into_owned())
-                    .or_default()
-                    .insert(path.clone());
-            }
-        }
-        for (at, _) in bytes.windows(4).enumerate().filter(|(_, w)| *w == b".rs\"") {
-            let start = bytes[..at]
-                .iter()
-                .rposition(|byte| matches!(byte, b'/' | b'\\' | b'"'))
-                .map_or(0, |position| position + 1);
+        for name in part.declared {
             mentioned
-                .path_stems
-                .insert(String::from_utf8_lossy(&bytes[start..at]).into_owned());
+                .declared
+                .entry(package.clone())
+                .or_default()
+                .entry(name)
+                .or_default()
+                .insert(path.clone());
         }
-        // The exact files this file's module edges resolve to (#19984), so
-        // the spare above can compare resolved targets instead of names.
-        let directory = path.parent().unwrap_or_else(|| Path::new(""));
-        let scan = crate::analysis::syntax::rust_module_tree_scan(&String::from_utf8_lossy(bytes));
-        // The directory this file's modules resolve below: its own
-        // directory, plus its stem when it is not a root or `mod.rs`
-        // (#19984; the landed scan carries the inline prefix on the edge,
-        // so the stem is the declaring file's contribution here).
-        let module_dir = match path.file_stem() {
-            Some(stem)
-                if path.file_name().is_some_and(|name| {
-                    name != "mod.rs" && name != "lib.rs" && name != "main.rs"
-                }) =>
-            {
-                directory.join(stem)
-            }
-            _ => directory.to_path_buf(),
-        };
-        let mut targets: Vec<PathBuf> = Vec::new();
-        for edge in &scan.edges {
-            use crate::analysis::syntax::RustModuleTreeEdge;
-            match edge {
-                RustModuleTreeEdge::Path(target) | RustModuleTreeEdge::Include(target) => {
-                    targets.push(normalized_join(directory, target));
-                }
-                RustModuleTreeEdge::BlockPath {
-                    inline,
-                    path: target,
-                }
-                | RustModuleTreeEdge::InlinePath {
-                    inline,
-                    path: target,
-                } => {
-                    let mut base = module_dir.clone();
-                    for part in inline {
-                        base.push(part);
-                    }
-                    targets.push(normalized_join(&base, target));
-                }
-                RustModuleTreeEdge::Default { inline, name } => {
-                    let stem_dir = match path.file_stem() {
-                        Some(stem) if path.file_name().is_some_and(|n| n != "mod.rs") => {
-                            directory.join(stem)
-                        }
-                        _ => directory.to_path_buf(),
-                    };
-                    for base in [directory.to_path_buf(), stem_dir] {
-                        let mut dir = base;
-                        for part in inline {
-                            dir.push(part);
-                        }
-                        targets.push(dir.join(format!("{name}.rs")));
-                        targets.push(dir.join(name).join("mod.rs"));
-                    }
-                }
-                RustModuleTreeEdge::UnresolvedPath {
-                    inline,
-                    name,
-                    candidates,
-                    default_applies,
-                    ..
-                } => {
-                    for candidate in candidates {
-                        targets.push(normalized_join(directory, candidate));
-                    }
-                    if *default_applies {
-                        let mut dir = directory.to_path_buf();
-                        for part in inline {
-                            dir.push(part);
-                        }
-                        targets.push(dir.join(format!("{name}.rs")));
-                        targets.push(dir.join(name).join("mod.rs"));
-                    }
-                }
-            }
-        }
-        for target in targets {
+        mentioned.path_stems.extend(part.path_stems);
+        for target in part.targets {
             mentioned
                 .path_targets
                 .entry(PathBuf::from(workspace::normalize_path(&target)))
@@ -1623,14 +1659,16 @@ pub(crate) struct LanguageLineLimit {
 
 impl PartialDiffBudgets {
     /// The changed-line limit (and its env) a single `language` file must fit.
-    fn file_line_limit(&self, language: LanguageId) -> (usize, &'static str) {
+    fn file_line_limit(&self, language: LanguageId) -> LanguageLineLimit {
         self.language_line_limits
             .iter()
             .find(|limit| limit.language == language)
-            .map_or(
-                (self.line_limit, DIFF_CHANGED_RUST_LINE_LIMIT_ENV),
-                |limit| (limit.limit, limit.env),
-            )
+            .copied()
+            .unwrap_or(LanguageLineLimit {
+                language: LanguageId::Rust,
+                limit: self.line_limit,
+                env: DIFF_CHANGED_RUST_LINE_LIMIT_ENV,
+            })
     }
 }
 
@@ -1776,9 +1814,8 @@ struct PartitionCandidate {
     /// never splits a file — but stays counted as uninspected and is named
     /// on the scope record, so the rest of the diff is still analyzed.
     over_limit: bool,
-    /// The file's own language limit and its env (#13641).
-    limit: usize,
-    limit_env: &'static str,
+    /// The language budget applied to this file (#13641).
+    line_limit: LanguageLineLimit,
 }
 
 impl PartitionCandidate {
@@ -1898,60 +1935,19 @@ enum PartialSelection {
     Partition(Box<PartialDiffScope>),
     /// Every enabled changed-line file alone exceeds its language limit, so
     /// no file can be analyzed.
-    NothingFits(Vec<OverLimitFile>),
+    NothingFits(crate::diff_scope_guard::DiffScopeOversized),
 }
 
 impl PartialSelection {
     /// The partition for a run, `None` for a full-scope run, or the
     /// `diff_scope_oversized` refusal when no file fits.
-    fn into_scope(self) -> Result<Option<PartialDiffScope>, String> {
+    fn into_scope(self) -> Result<Option<PartialDiffScope>, CoreError> {
         match self {
             Self::Fits => Ok(None),
             Self::Partition(scope) => Ok(Some(*scope)),
-            Self::NothingFits(files) => Err(nothing_fits_error(&files)),
+            Self::NothingFits(guard) => Err(guard.into()),
         }
     }
-}
-
-/// The refusal for a diff in which no changed file fits its language limit
-/// (#13641). It names the limit env of the largest file first — the limited
-/// `--json` artifact's basis follows the env named earliest in the message —
-/// then every other limit that refused a file, and it never echoes a diff
-/// path into the terminal-facing message.
-fn nothing_fits_error(files: &[OverLimitFile]) -> String {
-    let Some(largest) = files.iter().max_by_key(|file| file.changed_lines) else {
-        return format!(
-            "{DIFF_SCOPE_OVERSIZED_PREFIX}: no changed file fits its changed-line limit; \
-             analysis was not run"
-        );
-    };
-    let envs = files
-        .iter()
-        .fold(vec![largest.limit_env], |mut envs, file| {
-            if !envs.contains(&file.limit_env) {
-                envs.push(file.limit_env);
-            }
-            envs
-        });
-    format!(
-        "{DIFF_SCOPE_OVERSIZED_PREFIX}: every one of the {} changed file(s) ripr's enabled \
-         adapters read exceeds its language's changed-line limit on its own (largest: {} \
-         changed lines over the {} limit ({})); a partition never splits a file, so analysis \
-         was not run to protect runner memory before probe expansion. Repair route: reduce the \
-         diff scope, split the extraction PR, run a narrower diff, or raise the limit via {}. \
-         To analyze a subset, pass `--path <glob>` and/or `--exclude <glob>` to `ripr check` \
-         (repeatable, repository-relative; files left out are reported as not analyzed). From \
-         a pre-commit hook, set those flags in the hook's `args:`, or skip this hook for one \
-         commit with `SKIP=ripr git commit ...`.",
-        files.len(),
-        largest.changed_lines,
-        largest.limit_env,
-        largest.limit,
-        envs.iter()
-            .map(|env| format!("{env}=<number>"))
-            .collect::<Vec<_>>()
-            .join(" / ")
-    )
 }
 
 /// Selection under the default language configuration (tests only);
@@ -2055,7 +2051,7 @@ fn select_admitted_partial_diff_partition(
             let test_tier = partial_test_tier::partial_selection_test_tier(&file.path, language);
             let normalized_path = normalize_changed_path(&file.path);
             let enabled = language_adapter_enabled(enabled_languages, language);
-            let (limit, limit_env) = budgets.file_line_limit(language);
+            let line_limit = budgets.file_line_limit(language);
             Some(PartitionCandidate {
                 package: workspace::package_root(&file.path).unwrap_or_default(),
                 normalized_path,
@@ -2063,9 +2059,8 @@ fn select_admitted_partial_diff_partition(
                 test_tier,
                 changed_lines,
                 enabled,
-                over_limit: enabled && changed_lines > limit,
-                limit,
-                limit_env,
+                over_limit: enabled && changed_lines > line_limit.limit,
+                line_limit,
             })
         })
         .collect();
@@ -2132,8 +2127,8 @@ fn select_admitted_partial_diff_partition(
         .map(|candidate| OverLimitFile {
             path: candidate.normalized_path.clone(),
             changed_lines: candidate.changed_lines,
-            limit: candidate.limit,
-            limit_env: candidate.limit_env,
+            limit: candidate.line_limit.limit,
+            limit_env: candidate.line_limit.env,
         })
         .collect();
     // A budget-exceeding diff always reaches a stop rule: over the file
@@ -2145,8 +2140,29 @@ fn select_admitted_partial_diff_partition(
     // (only disabled-language files) there is nothing to partition.
     let stop_reason = match stop_reason {
         Some(reason) => reason,
-        None if selected.is_empty() && !over_limit_files.is_empty() => {
-            return PartialSelection::NothingFits(over_limit_files);
+        None if selected.is_empty() => {
+            let Some(largest) = candidates
+                .iter()
+                .filter(|file| file.over_limit)
+                .max_by_key(|file| file.changed_lines)
+            else {
+                return PartialSelection::Fits;
+            };
+            let mut envs = vec![largest.line_limit.env];
+            for file in &over_limit_files {
+                if !envs.contains(&file.limit_env) {
+                    envs.push(file.limit_env);
+                }
+            }
+            return PartialSelection::NothingFits(
+                crate::diff_scope_guard::DiffScopeOversized::no_file_fits(
+                    over_limit_files.len(),
+                    largest.line_limit.language,
+                    largest.changed_lines,
+                    largest.line_limit.limit,
+                    envs,
+                ),
+            );
         }
         None if !over_limit_files.is_empty() => PartialDiffStopReason::FileExceedsAnalysisLimit,
         None => return PartialSelection::Fits,
@@ -2247,7 +2263,7 @@ pub(crate) fn select_partial_diff_scope(
     changed_files: &[ChangedFile],
     enabled_languages: &[LanguageId],
     language_config: &crate::config::LanguagesConfig,
-) -> Result<Option<PartialDiffScope>, String> {
+) -> Result<Option<PartialDiffScope>, CoreError> {
     let budgets = partial_diff_budgets(&diff_budget_languages(
         changed_files,
         enabled_languages,
@@ -2278,7 +2294,7 @@ fn changed_rust_line_count(changed_files: &[ChangedFile]) -> usize {
 fn enforce_changed_rust_line_limit(
     changed_files: &[ChangedFile],
     line_limit: usize,
-) -> Result<(), String> {
+) -> Result<(), CoreError> {
     let changed_line_count = changed_rust_line_count(changed_files);
     if changed_line_count <= line_limit {
         return Ok(());
@@ -2287,17 +2303,13 @@ fn enforce_changed_rust_line_limit(
         .iter()
         .filter(|file| route(&file.path) == Some(LanguageId::Rust))
         .count();
-    Err(format!(
-        "diff_scope_oversized: {changed_line_count} changed Rust lines across \
-         {changed_file_count} Rust files exceed the {DIFF_CHANGED_RUST_LINE_LIMIT_ENV} \
-         limit ({line_limit}); analysis was not run to protect runner memory before \
-         probe expansion. Repair route: reduce the diff scope, split the extraction \
-         PR, run a narrower diff, or raise the limit via \
-         {DIFF_CHANGED_RUST_LINE_LIMIT_ENV}=<number>. To analyze a subset, pass \
-         `--path <glob>` and/or `--exclude <glob>` to `ripr check` (repeatable, \
-         repository-relative; files left out are reported as not analyzed). From a \
-         pre-commit hook, set those flags in the hook's `args:`, or skip this hook for one \
-         commit with `SKIP=ripr git commit ...`."
+    Err(CoreError::from(
+        crate::diff_scope_guard::DiffScopeOversized::changed_lines(
+            crate::domain::LanguageId::Rust,
+            changed_line_count,
+            changed_file_count,
+            line_limit,
+        ),
     ))
 }
 
@@ -2312,7 +2324,7 @@ fn enforce_changed_rust_line_limit_on_selection(
     analyzable_changed_files: &[ChangedFile],
     partial_scope: Option<&PartialDiffScope>,
     line_limit: usize,
-) -> Result<(), String> {
+) -> Result<(), CoreError> {
     match partial_scope {
         Some(scope) => {
             let selected = analyzable_changed_files
@@ -2343,11 +2355,6 @@ fn owner_name_from_id(
     } else {
         Some(name.to_string())
     }
-}
-
-fn push_retained_finding(findings: &mut Vec<Finding>, finding: Finding) {
-    crate::analysis::witness::retain_finding_projection(&finding);
-    findings.push(finding);
 }
 
 /// Shared post-classify application of the extracted probe and oracle owners.
@@ -3267,7 +3274,7 @@ impl RustAdapter {
         oracle_policy: &OraclePolicy,
         changed_files: &[ChangedFile],
         enabled_languages: &[LanguageId],
-    ) -> Result<LanguageDiffResult, String> {
+    ) -> Result<LanguageDiffResult, CoreError> {
         self.analyze_diff_for_languages_with_rust_config(
             options,
             oracle_policy,
@@ -3295,7 +3302,7 @@ impl RustAdapter {
         enabled_languages: &[LanguageId],
         rust_config: &crate::config::RustLanguageConfig,
         language_config: &crate::config::LanguagesConfig,
-    ) -> Result<LanguageDiffResult, String> {
+    ) -> Result<LanguageDiffResult, CoreError> {
         let _syntax_memo = crate::analysis::syntax::run_memo::enter();
         // Exclude conventional generated surfaces before hard line limits and
         // partial-diff budgeting so machine output cannot consume the budget
@@ -3878,6 +3885,28 @@ impl RustAdapter {
                 &index_files,
             )
         };
+        let scip_bindings = match (&options.scip_index_path, &options.scip_manifest_path) {
+            (Some(index_path), Some(manifest_path)) => Some(std::sync::Arc::new(
+                crate::analysis::scip::ScipReferenceBindings::from_admitted_index(
+                    &options.root,
+                    index_path,
+                    manifest_path,
+                    &rust_consumed_sources,
+                    index
+                        .files()
+                        .iter()
+                        .map(|(path, facts)| (path.as_path(), facts.data().source.as_ref())),
+                )
+                .map_err(|error| format!("scip reference bindings: {}", error.reason()))?,
+            )),
+            (None, None) => None,
+            _ => {
+                return Err(
+                    "scip index and manifest must be supplied together for semantic references; pass both paths or neither"
+                        .into(),
+                );
+            }
+        };
         let dependency_edges =
             dependency_adjacency
                 .as_ref()
@@ -3889,6 +3918,7 @@ impl RustAdapter {
                     index: &index,
                     unindexed_manifests: &unindexed_manifests,
                     root: &options.root,
+                    scip_bindings: scip_bindings.as_deref(),
                 });
 
         // #4722: a changed file the reference parser refused was indexed
@@ -4160,6 +4190,8 @@ impl RustAdapter {
                                             &transitive_reach,
                                             seeded.propagation_origin.as_ref(),
                                             Some(&value_origins),
+                                            scip_bindings.as_deref(),
+                                            &options.root,
                                             seeded.whole_function_arm,
                                             Some(changed),
                                         )
@@ -4311,7 +4343,7 @@ impl RustAdapter {
                             twins,
                         );
                         panicked_files.insert(changed.path.clone());
-                        push_retained_finding(&mut findings, finding);
+                        findings.push(finding);
                         continue;
                     }
                 };
@@ -4395,7 +4427,9 @@ impl RustAdapter {
                                 dependency_edges.as_ref(),
                             );
                         } else {
-                            return Err("shared reach index reported but not held".to_string());
+                            return Err(CoreError::message(
+                                "shared reach index reported but not held",
+                            ));
                         }
                     }
                     dependent_scope::ReachIndex::Widened { index, files } => {
@@ -4596,9 +4630,11 @@ impl RustAdapter {
                     finding.recommended_next_step =
                         Some(crate::domain::NO_INDEXED_RUST_TESTS_NEXT_STEP.to_string());
                 }
-                push_retained_finding(&mut findings, finding);
+                findings.push(finding);
             }
         }
+
+        crate::analysis::witness::retain_finding_projections(&findings);
 
         // #11116: a file whose probe classification panicked is incomplete
         // even though its stand-in finding is retained.
@@ -5260,6 +5296,7 @@ impl LanguageAdapter for RustAdapter {
                 LanguageId::Perl,
             ],
         )
+        .map_err(|error| error.to_string())
     }
 
     fn analyze_repo(

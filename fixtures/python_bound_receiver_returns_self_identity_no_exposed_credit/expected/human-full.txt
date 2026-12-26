@@ -54,7 +54,8 @@ Repair placement
   suggested file: tests/test_ledger.py
   suggested test: test_add_returns_the_ledger
   pytest node: tests/test_ledger.py::test_add_returns_the_ledger
-  verify (Bash): (cd -P -- <cwd>/fixtures/python_bound_receiver_returns_self_identity_no_exposed_credit/input && python -m pytest tests/test_ledger.py::test_add_returns_the_ledger) (high)
+  verify (Bash): (cd -P -- <cwd>/fixtures/python_bound_receiver_returns_self_identity_no_exposed_credit/input && python -m pytest tests/test_ledger.py::test_add_returns_the_ledger)
+  verify confidence: high
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/python_bound_receiver_returns_self_identity_no_exposed_credit/input --diff <cwd>/fixtures/python_bound_receiver_returns_self_identity_no_exposed_credit/diff.patch --mode fast probe:app_ledger.py:python_preview:e5d17c53

@@ -35,6 +35,7 @@ mod verify_command_tests;
 mod dunder_entries;
 mod dunder_protocol;
 pub(super) mod import_time_calls;
+mod keyword_binds;
 mod project_names;
 mod repair_receiver;
 mod route_response;
@@ -2539,7 +2540,7 @@ fn related_test_relation_by_name(
     // not a workspace function of that name (#17858).
     let bare_name_is_the_builtin = bare_call_is_unbound_builtin(test, owner);
     if !bare_name_is_the_builtin
-        && (body_calls_owner(&test.body_text, owner)
+        && (body_calls_owner_through_possible_receiver(test, owner)
             || exception_assertion_calls_owner(test, owner))
     {
         return Some(PythonRelationKind::SyntacticCall);
@@ -3582,6 +3583,25 @@ fn exception_assertion_calls_owner(test: &PythonTest, owner: &PythonOwner) -> bo
     })
 }
 
+/// [`body_calls_owner`] for a test, except that a method owner's bare
+/// `.name(` match does not count when every such call runs on an instance of
+/// a class the test module defines with its own `name` (#17644).
+fn body_calls_owner_through_possible_receiver(test: &PythonTest, owner: &PythonOwner) -> bool {
+    if !body_calls_owner(&test.body_text, owner) {
+        return false;
+    }
+    let is_method = matches!(
+        owner.owner_kind,
+        Some(OwnerKind::Method | OwnerKind::ClassMethod)
+    );
+    if !is_method || !method_calls_only_on_test_module_classes(test, &owner.name) {
+        return true;
+    }
+    contains_call_name(&test.body_text, &owner.name)
+        || (owner.qualified_name != owner.name
+            && contains_call_name(&test.body_text, &owner.qualified_name))
+}
+
 /// The enclosing def a test calls to run a nested function's body.
 pub(super) struct NestedReachRoot<'a> {
     pub(super) name: &'a str,
@@ -4262,7 +4282,7 @@ pub(super) fn exception_body_observes_token(
 /// The exception body of an assertion's gate text: the text after its item,
 /// ending at the recorded body boundary, or at the appended rule 14 comparison
 /// when the fact predates that boundary (see [`exception_body_text`]).
-fn exception_body<'a>(
+pub(super) fn exception_body<'a>(
     gate_text: &'a str,
     item_text: &str,
     body_end: Option<usize>,
@@ -5846,6 +5866,69 @@ pub(super) fn assertion_calls_method_only_on_foreign_receiver(
     saw_call
 }
 
+/// Whether every `.method(` call in the test body runs on an instance of a
+/// plain class the test module defines itself with its own `method`
+/// (`FakeClient().get("/")`, or `client = FakeClient()` assigned once then
+/// `client.get("/")`), and there is at least one such call (#17644). Such a
+/// call dispatches to the test class's method, never to a same-named owner
+/// method, so it does not relate the test to the owner. Any other receiver,
+/// including an unresolved one, keeps the call.
+pub(super) fn method_calls_only_on_test_module_classes(test: &PythonTest, method: &str) -> bool {
+    let classes: Vec<&super::local_receivers::TestModuleClass> = test
+        .module_classes
+        .iter()
+        .filter(|class| class.defines(method))
+        .collect();
+    if classes.is_empty() {
+        return false;
+    }
+    let body = test.body_text.as_str();
+    let is_test_class = |name: &str| {
+        classes.iter().any(|class| class.name == name)
+            && !keyword_or_operator_binds_text(body, name, true)
+            && assignment_count(body, name) == 0
+    };
+    let local_instance = |receiver: &str| {
+        assignment_count(body, receiver) == 1
+            && !binds_other_than_assignment(test, receiver)
+            && classes.iter().any(|class| {
+                is_test_class(&class.name)
+                    && body
+                        .match_indices(&format!("{}(", class.name))
+                        .filter(|(idx, _)| {
+                            python_callee_start_has_boundary(body, *idx)
+                                && !line_prefix_looks_like_comment_or_string(body, *idx)
+                        })
+                        .any(|(idx, _)| {
+                            binding_target_for_construction(body, idx).as_deref() == Some(receiver)
+                        })
+            })
+    };
+    let needle = format!(".{method}(");
+    let mut saw_call = false;
+    for (dot, _) in body.match_indices(&needle) {
+        if line_prefix_looks_like_comment_or_string(body, dot) {
+            continue;
+        }
+        saw_call = true;
+        let before = body[..dot].trim_end();
+        let foreign = if before.ends_with(')') {
+            inline_construct_callee(before).is_some_and(is_test_class)
+        } else {
+            let start = before
+                .rfind(|ch: char| !is_python_identifier_char(ch))
+                .map_or(0, |idx| idx + 1);
+            let receiver = &before[start..];
+            // `a.b.get(` or a receiver ending in another token is not resolved.
+            !receiver.is_empty() && !before[..start].ends_with('.') && local_instance(receiver)
+        };
+        if !foreign {
+            return false;
+        }
+    }
+    saw_call
+}
+
 /// Whether the attribute call whose method name starts at `name_start` in
 /// `text` runs on a receiver statically bound to a class other than the
 /// owner's (#11044), so its arguments are not inputs of the owner method:
@@ -6245,29 +6328,7 @@ fn keyword_or_operator_binds_text(body: &str, name: &str, import_as_binds: bool)
     }
     augmented_assignment(body, name)
         || walrus_binds(body, name)
-        || [
-            "def", "class", "for", "as", "import", "nonlocal", "global", "del", "type",
-        ]
-        .into_iter()
-        .any(|keyword| {
-            body.match_indices(keyword).any(|(idx, _)| {
-                let after_keyword = idx + keyword.len();
-                let spaced = &body[after_keyword..];
-                // Any run of blanks (or a backslash continuation) may separate
-                // the keyword from the name: `for  r  in`, `as\tr`.
-                let rest = skip_blank_forward(spaced, false);
-                let name_at = body.len() - rest.len();
-                let line_start = body[..idx].rfind('\n').map_or(0, |offset| offset + 1);
-                let line = body[line_start..].trim_start();
-                let import_line = line.starts_with("import ") || line.starts_with("from ");
-                rest.len() != spaced.len()
-                    && rest.starts_with(name)
-                    && python_callee_start_has_boundary(body, idx)
-                    && !next_char_is_identifier(body, name_at + name.len())
-                    && !python_text_hides_code(body, idx)
-                    && (import_as_binds || !matches!(keyword, "as" | "import") || !import_line)
-            })
-        })
+        || keyword_binds::keyword_binds_name(body, name, import_as_binds)
 }
 
 /// A line that starts with `name <op>=` (`total += 1`, `x //= 2`).

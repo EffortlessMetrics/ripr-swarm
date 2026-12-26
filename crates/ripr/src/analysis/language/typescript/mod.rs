@@ -250,6 +250,7 @@ mod prototype_methods_tests;
 #[cfg(test)]
 mod reexport_boundary_witness_tests;
 mod value_hiding_guard;
+mod vitest_config_selection;
 pub(crate) use package::detect_framework_for_root;
 #[cfg(test)]
 mod ambient_declaration_tests;
@@ -279,6 +280,7 @@ mod repo;
 #[cfg(test)]
 mod repo_tests;
 mod returned_closure_count;
+mod returned_literal_pin_guard;
 mod returned_option_guard;
 mod returned_state_guard;
 mod rounding_mode_guard;
@@ -411,6 +413,7 @@ pub(crate) use parse::*;
 pub(crate) use paths::*;
 pub(crate) use probe_shape::*;
 pub(crate) use related_tests::*;
+pub(crate) use returned_literal_pin_guard::*;
 pub(crate) use returned_state_guard::*;
 pub(crate) use returned_value_witness::*;
 pub(crate) use rounding_mode_guard::*;
@@ -554,6 +557,14 @@ fn changed_owner_line_context<'a>(
         owner,
         &context.related_candidates,
         &context.mock_paths,
+        module_graph,
+    );
+    context.unrecognized_runner = unrecognized_runner_for_owner(&owner.file, workspace_root);
+    // #18083: a runner setup mock limits only an owner that uses its module.
+    offpath_mocks::add_inherited_owner_mocks(
+        &mut context.mock_paths,
+        owner,
+        &context.related_candidates,
         module_graph,
     );
     context
@@ -867,6 +878,7 @@ impl TypeScriptAdapter {
         // reach, never credited; one gap per test file.
         let mut conditional_registration_gaps: Vec<TypeScriptConditionalCreditGap> = Vec::new();
         let mut node_test_selection = node_test_selection::NodeTestSelection::default();
+        let mut vitest_config_selection = vitest_config_selection::VitestConfigSelection::default();
         // Owner shapes the extractor does not index, detected on CHANGED
         // production files only (#4104-A): their changed lines produce no
         // finding today, so the disclosure is the only honest signal.
@@ -937,9 +949,12 @@ impl TypeScriptAdapter {
             read_failures.push(TypeScriptReadFailure { file, error });
         }
         // #18940: a member can be said to be spelled nowhere only when
-        // the walk reached every source and every source was read.
-        let workspace_read_complete =
-            workspace_walk_complete && read_limits.is_empty() && read_failures.is_empty();
+        // the walk reached every source and every source was read. A file
+        // the configuration excludes was not read.
+        let workspace_read_complete = workspace_walk_complete
+            && read_limits.is_empty()
+            && read_failures.is_empty()
+            && excluded_file_patterns.is_empty();
         // Build tsconfig.json alias map unless explicitly opted out (RIPR-SPEC-0099).
         // fail-closed: None when the flag is explicitly set false, when tsconfig is absent, when extends/
         // references are present, or when any other parse/resolution failure occurs.
@@ -1298,10 +1313,21 @@ impl TypeScriptAdapter {
                         .iter()
                         .any(|import| import.source == "node:test")
                 });
-                if loads_node_test
-                    && let Some(condition) =
-                        node_test_selection.unselected(&options.root, relative, &source_cache)
-                {
+                // #17986: the same for a Vitest file the project's Vitest
+                // config leaves out.
+                let loads_vitest = tests.iter().any(|test| {
+                    test.imports_in_file
+                        .iter()
+                        .any(|import| import.source == "vitest")
+                });
+                let unselected = if loads_node_test {
+                    node_test_selection.unselected(&options.root, relative, &source_cache)
+                } else if loads_vitest {
+                    vitest_config_selection.unselected(&options.root, relative, &source_cache)
+                } else {
+                    None
+                };
+                if let Some(condition) = unselected {
                     for test in &mut tests {
                         if test.conditional_registration.is_none() {
                             test.conditional_registration = Some(condition.to_string());
@@ -1383,9 +1409,9 @@ impl TypeScriptAdapter {
             &export_facts_by_file,
         );
 
-        // A mock a runner setup file registers applies to every test the
-        // config governs, exactly like a mock in the test's own file.
-        setup_file_mocks::apply_setup_file_mocks(
+        // Setup mocks affect module resolution for every test under their config.
+        // Track local registrations separately for finding-level guidance.
+        let local_mock_counts = setup_file_mocks::apply_setup_file_mocks(
             &options.root,
             &workspace_files,
             &source_cache,
@@ -1521,7 +1547,8 @@ impl TypeScriptAdapter {
         // (pass-1 candidates, module-entry union, the two named-limitation
         // passes) pre-filter by body-name / import-shape / re-export-exposure
         // keys instead of scanning every workspace test per owner.
-        let relation_index = relation_index::RelationIndex::build(&all_tests, &reexport_index);
+        let mut relation_index = relation_index::RelationIndex::build(&all_tests, &reexport_index);
+        relation_index.local_mock_counts = local_mock_counts;
 
         // Phase 2: for each accepted changed file, classify each changed
         // line that falls inside an owner.
@@ -1565,6 +1592,8 @@ impl TypeScriptAdapter {
                     added.line,
                     &added.text,
                     &all_tests,
+                    &options.root,
+                    None,
                 ) {
                     test_index_consumed = true;
                     cross_language_consumed = true;
@@ -1980,6 +2009,10 @@ impl TypeScriptAdapter {
                                 .clone_from(&removed_throw_candidates);
                             context.collection_member_scan.workspace_read_complete =
                                 workspace_read_complete;
+                            context.changed_paths = changed_files
+                                .iter()
+                                .map(|changed| changed.path.clone())
+                                .collect();
                             context
                         });
                         classify_resolved_owner(
