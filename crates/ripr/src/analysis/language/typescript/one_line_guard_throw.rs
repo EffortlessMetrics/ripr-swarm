@@ -25,8 +25,8 @@ use super::*;
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
     BinaryOperator, BindingPattern, BlockStatement, Expression, FormalParameters, FunctionBody,
-    IfStatement, LogicalOperator, ObjectPropertyKind, PropertyKey, PropertyKind, SimpleAssignmentTarget,
-    UnaryOperator, VariableDeclaration, VariableDeclarationKind,
+    IfStatement, LogicalOperator, ObjectPropertyKind, PropertyKey, PropertyKind,
+    SimpleAssignmentTarget, UnaryOperator, VariableDeclaration, VariableDeclarationKind,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_span::GetSpan;
@@ -632,9 +632,9 @@ fn is_number_literal(expression: &Expression<'_>) -> bool {
 /// The position of the parameter `expression` reads, when it is a plain read.
 fn parameter(expression: &Expression<'_>, params: &[String]) -> Option<usize> {
     match expression {
-        Expression::Identifier(identifier) => {
-            params.iter().position(|name| name == identifier.name.as_str())
-        }
+        Expression::Identifier(identifier) => params
+            .iter()
+            .position(|name| name == identifier.name.as_str()),
         Expression::ParenthesizedExpression(parens) => parameter(&parens.expression, params),
         _ => None,
     }
@@ -726,9 +726,9 @@ fn guard_runs_first(file: &Path, source: &str, offset: usize) -> Option<Vec<Argu
         // A hoisted `function id() {}` replaces the argument `id`.
         let replaced = body.statements.iter().any(|statement| {
             matches!(statement, Statement::FunctionDeclaration(function)
-                if function.id.as_ref().is_some_and(|id| {
-                    params.iter().any(|param| param == id.name.as_str())
-                }))
+            if function.id.as_ref().is_some_and(|id| {
+                params.iter().any(|param| param == id.name.as_str())
+            }))
         });
         if replaced {
             return None;

@@ -522,10 +522,12 @@ fn inline_guarded_throw_needs_a_path_that_cannot_throw() -> Result<(), Box<dyn E
     let object = "export function guard(o: any, id: string): string {\n  @G\n  return id;\n}\n";
     let earlier = "export function guard(o: any, id: string): string {\n  if (o.x && id === \"zzz\") return o;\n  @G\n  return id;\n}\n";
     let bigint = "export function guard(o: any, id: string): string {\n  if (o + 1n && id === \"zzz\") return o;\n  @G\n  return id;\n}\n";
-    let destructured = "export function guard({ strict }: any, id: string): string {\n  @G\n  return id;\n}\n";
+    let destructured =
+        "export function guard({ strict }: any, id: string): string {\n  @G\n  return id;\n}\n";
     let rest = "export function guard(...ids: string[]): string {\n  @G\n  return ids[0];\n}\n";
     let defaulted = "export function guard(id: string = \"a\"): string {\n  @G\n  return id;\n}\n";
-    let hoisted = "export function guard(id: string): string {\n  @G\n  return id;\n  function id() {}\n}\n";
+    let hoisted =
+        "export function guard(id: string): string {\n  @G\n  return id;\n  function id() {}\n}\n";
     let null = r#"expect(() => guard(null, "constructor")).toThrow(TypeError);"#;
     let chai = r#"expect(() => guard(null, "constructor")).to.throw(TypeError);"#;
     let coerce = r#"expect(() => guard(1, "constructor")).toThrow(TypeError);"#;
@@ -620,7 +622,8 @@ fn inline_guarded_throw_needs_a_pin_that_passes_on_one_version() -> Result<(), B
 /// an edit of both message and class, and a replaced export.
 #[test]
 fn inline_guarded_throw_needs_built_in_error_classes() -> Result<(), Box<dyn Error>> {
-    let truncating = "class Trunc extends Error { constructor(m: string) { super(m.slice(0, 2)); } }\n";
+    let truncating =
+        "class Trunc extends Error { constructor(m: string) { super(m.slice(0, 2)); } }\n";
     let trunc = format!("{truncating}{FUNCTION}");
     let shadows: Vec<String> = [
         "class TypeError extends Error { constructor(m: string) { super(m.slice(0, 2)); } }",
@@ -632,16 +635,15 @@ fn inline_guarded_throw_needs_built_in_error_classes() -> Result<(), Box<dyn Err
     .iter()
     .map(|binding| format!("{binding}\n{FUNCTION}"))
     .collect();
-    let parameter = "export function guard(id: string, TypeError: any): string {\n  @G\n  return id;\n}\n";
-    let commonjs = format!("{FUNCTION}module.exports.guard = () => {{ throw new Error(\"no\"); }};\n");
+    let parameter =
+        "export function guard(id: string, TypeError: any): string {\n  @G\n  return id;\n}\n";
+    let commonjs =
+        format!("{FUNCTION}module.exports.guard = () => {{ throw new Error(\"no\"); }};\n");
     let mut rows = vec![
         (
             trunc.as_str(),
             CONDITION,
-            (
-                r#"throw new Trunc("no");"#,
-                r#"throw new Trunc("nope");"#,
-            ),
+            (r#"throw new Trunc("no");"#, r#"throw new Trunc("nope");"#),
             PIN,
         ),
         (
@@ -684,7 +686,11 @@ fn inline_guarded_throw_credits_total_conditions() -> Result<(), Box<dyn Error>>
     let number = "export function guard(n: number): number {\n  @G\n  return n;\n}\n";
     let list = "export function guard(xs: number[]): number[] {\n  @G\n  return xs;\n}\n";
     for (template, condition, argument) in [
-        (FUNCTION, r#"typeof id === "string" && id === "constructor""#, r#""constructor""#),
+        (
+            FUNCTION,
+            r#"typeof id === "string" && id === "constructor""#,
+            r#""constructor""#,
+        ),
         (FUNCTION, r#"!(id !== "constructor")"#, r#""constructor""#),
         (FUNCTION, "!id", r#""""#),
         (FUNCTION, "id.length === 11", r#""constructor""#),
@@ -698,6 +704,9 @@ fn inline_guarded_throw_credits_total_conditions() -> Result<(), Box<dyn Error>>
         assert_eq!(class, "exposed", "{condition}");
     }
     let rejects = r#"return expect(async () => guard("constructor")).rejects.toThrow(/^no$/);"#;
-    assert_eq!(one_line(FUNCTION, CONDITION, (OLD, NEW), rejects)?, "exposed");
+    assert_eq!(
+        one_line(FUNCTION, CONDITION, (OLD, NEW), rejects)?,
+        "exposed"
+    );
     Ok(())
 }
