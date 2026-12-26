@@ -3532,25 +3532,35 @@ rival. The reading applies only when all of the following hold:
 - the module's bindings are enumerable (no star import or dynamic namespace
   writer such as `setattr` or `patch`) and no attribute named `NAME` or
   `APP` is assigned by the file or onto it by another workspace file;
-- no fixture the test requests, and no autouse fixture in its module, its
-  conftest chain or a module they import, may patch the client or the
-  application (the route-client fixture rule of #19385), and every conftest
-  on the chain was read.
+- no replacement field of an f-string in the file names `NAME`, the class or
+  `APP` (a field is code the spelling scan does not read);
+- `APP`'s import is not repeated under a second name;
+- no other workspace file imports the test module, at top level, inside a
+  function or block, or by text (`import_module("...")`, `__import__`; a
+  name that is not a literal counts as any module): such a file holds the
+  client object and can change it without naming an attribute;
+- no fixture the test names as a parameter, and no autouse fixture in its
+  module, its conftest chain or a module they import, may patch the client or
+  the application (the route-client fixture rule of #19385), and every
+  conftest on the chain was read.
 
 The context-manager form (`with TestClient(app) as client:`) at module level
 is not read, and a client imported from another module is not followed. A
 write to the application made outside the test module and its fixtures (a
 statement of a conftest or another module) is not seen, as for a client built
-in the test body.
+in the test body. A fixture reached only through `usefixtures` or through
+another fixture's request is not read either, the same as for a
+fixture-built client.
 
 Tests: `route_identity_tests.rs::a_module_level_client_identifies_the_application`,
 `route_identity_tests.rs::a_replaceable_module_level_client_stays_unidentified`,
 `route_identity_tests.rs::a_test_that_shadows_the_module_client_stays_unidentified`,
 `route_identity_tests.rs::a_fixture_that_can_patch_the_module_client_withholds_it`,
 `route_identity_tests.rs::a_module_level_client_does_not_widen_the_path_or_verb`,
-`route_identity_tests.rs::a_fixture_body_does_not_borrow_the_test_modules_client`
+`route_identity_tests.rs::a_fixture_body_does_not_borrow_the_test_modules_client`,
+`route_identity_tests.rs::a_foreign_write_onto_the_test_module_withholds_its_client`
 and
-`route_identity_tests.rs::a_foreign_write_onto_the_test_module_withholds_its_client`.
+`route_identity_tests.rs::a_module_client_another_file_imports_stays_unidentified`.
 
 ## String Method Chain Amendment (#17798)
 

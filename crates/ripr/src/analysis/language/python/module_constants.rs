@@ -1157,25 +1157,67 @@ pub(super) fn module_attribute_writes(
     // it (`from test_main import client` then `client.__init__(fake)`), which
     // no attribute write shows. Record the import under a marker no
     // identifier can equal; only readers that ask for it see it.
+    let mut modules: Vec<String> = Vec::new();
     for import in imports {
-        let path = imported_module_path(import);
-        let mut modules = vec![path.clone(), import.source_module.clone()];
-        modules.extend(
-            [path.as_str(), import.source_module.as_str()]
-                .iter()
-                .filter_map(|module| module.rsplit('.').next())
-                .map(str::to_string),
-        );
-        modules.sort();
-        modules.dedup();
-        for module in modules {
-            let module = module.trim_start_matches('.').to_string();
-            if !module.is_empty() {
-                writes.push(PythonModuleAttributeWrite {
-                    module,
-                    attribute: IMPORTED_BY_ANOTHER_FILE.to_string(),
-                });
+        modules.push(imported_module_path(import));
+        modules.push(import.source_module.clone());
+    }
+    // An import inside a function, an `if`, a `try` or a `with` reaches the
+    // module the same way, and the top-level import list does not hold it.
+    visit_statements(statements, &mut |stmt| match stmt {
+        Stmt::Import(import) => {
+            modules.extend(import.names.iter().map(|alias| alias.name.to_string()));
+        }
+        Stmt::ImportFrom(import) => {
+            let source = import
+                .module
+                .as_ref()
+                .map(|module| module.to_string())
+                .unwrap_or_default();
+            for alias in &import.names {
+                modules.push(alias.name.to_string());
+                modules.push(format!("{source}.{}", alias.name));
             }
+            modules.push(source);
+        }
+        _ => {}
+    });
+    // `import_module("tests.test_app")` and `__import__(..)` import by text;
+    // a name that is not a literal may be any module.
+    visit_exprs_in_statements(statements, &mut |expr| {
+        let Expr::Call(call) = expr else {
+            return;
+        };
+        let Some(func) = expr_full_name(call.func.as_ref()) else {
+            return;
+        };
+        let dynamic = ["import_module", "__import__"]
+            .iter()
+            .any(|name| func == *name || func.ends_with(&format!(".{name}")));
+        if dynamic {
+            modules.push(
+                call.args
+                    .first()
+                    .and_then(string_constant)
+                    .unwrap_or_else(|| "*".to_string()),
+            );
+        }
+    });
+    let last_segments: Vec<String> = modules
+        .iter()
+        .filter_map(|module| module.rsplit('.').next())
+        .map(str::to_string)
+        .collect();
+    modules.extend(last_segments);
+    modules.sort();
+    modules.dedup();
+    for module in modules {
+        let module = module.trim_start_matches('.').to_string();
+        if !module.is_empty() {
+            writes.push(PythonModuleAttributeWrite {
+                module,
+                attribute: IMPORTED_BY_ANOTHER_FILE.to_string(),
+            });
         }
     }
     writes.sort_by(|left, right| {

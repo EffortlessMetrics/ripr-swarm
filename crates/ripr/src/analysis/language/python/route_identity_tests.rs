@@ -1189,6 +1189,10 @@ fn a_replaceable_module_level_client_stays_unidentified() -> Result<(), String> 
         "client = TestClient(app)\nlabel = f\"{patch_it(client)}\"",
         "client = TestClient(app)\nlabel = f\"{rewire(app)}\"",
         "client = TestClient(app)\nlabel = f\"{TestClient}\"",
+        // Positions the shared expression walk leaves out.
+        "client = TestClient(app)\n\ndef helper(value: f\"{patch_it(client)}\" = 1):\n    return value",
+        "client = TestClient(app)\nhelper = lambda value=f\"{patch_it(client)}\": value",
+        "client = TestClient(app)\ntry:\n    pass\nexcept (f\"{patch_it(client)}\" and ValueError):\n    pass",
         "client = TestClient(app)\nadmin = TestClient(app, raise_server_exceptions=bool(patch_it(client)) or True)",
         "client = TestClient(app)\nadmin = TestClient(app, base_url=str(rewire(app)))",
         "from app.a import app as alias\nclient = TestClient(app)\nrewire(alias)",
@@ -1303,6 +1307,13 @@ fn a_module_client_another_file_imports_stays_unidentified() -> Result<(), Strin
         "import tests.test_items\n",
         "from tests import test_items\n",
         "import test_items as shared\n",
+        // Inside a function or a block, and by text.
+        "def swap():\n    from tests.test_items import client\n    client.__init__(None)\n",
+        "if True:\n    from tests.test_items import client\n",
+        "try:\n    import tests.test_items\nexcept ImportError:\n    pass\n",
+        "import importlib\n\nimportlib.import_module(\"tests.test_items\").client.__init__(None)\n",
+        "__import__(\"tests.test_items\")\n",
+        "import importlib\n\nNAME = \"tests.\" + \"test_items\"\nimportlib.import_module(NAME)\n",
     ] {
         assert_ne!(
             module_relation_across_files(&test, conftest)?,

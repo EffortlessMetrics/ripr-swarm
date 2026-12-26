@@ -5,7 +5,7 @@
 //! its one-line form. A name counts as a client alias only when exactly one
 //! statement in the body binds it.
 
-use rustpython_parser::ast::{Expr, Ranged, Stmt};
+use rustpython_parser::ast::{self, Expr, Ranged, Stmt};
 
 use super::related_tests::is_python_identifier_char;
 use super::{PythonFixtureDef, PythonTest};
@@ -13,6 +13,28 @@ use super::{PythonFixtureDef, PythonTest};
 /// `text` with string contents blanked (quotes kept, newlines kept inside
 /// triple-quoted strings) and `#` comments removed, so brackets, `as`, `:=` and
 /// `#` inside a string or docstring cannot be read as code.
+/// Push the names the replacement fields of an f-string at `expr` hold. A
+/// lambda's defaults are read as well: the shared walk enters only its body.
+fn field_names(expr: &Expr, out: &mut Vec<String>) {
+    match expr {
+        Expr::JoinedStr(joined) => {
+            for value in &joined.values {
+                super::module_constants::walk_expr(value, &mut |inner| {
+                    if let Expr::Name(name) = inner {
+                        out.push(name.id.to_string());
+                    }
+                });
+            }
+        }
+        Expr::Lambda(lambda) => {
+            super::module_constants::walk_arguments(&lambda.args, &mut |default| {
+                field_names(default, out);
+            });
+        }
+        _ => {}
+    }
+}
+
 fn blank_strings_and_comments(text: &str) -> String {
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
@@ -1154,16 +1176,31 @@ pub(super) fn module_route_clients(source: &str, statements: &[Stmt]) -> Vec<Mod
     // fields of an f-string, which are code (#20397 review). A field that
     // names a client, its class or its application can hand it anywhere.
     let mut in_fields: Vec<String> = Vec::new();
-    super::module_constants::visit_exprs_in_statements(statements, &mut |expr| {
-        if let Expr::JoinedStr(joined) = expr {
-            for value in &joined.values {
-                super::module_constants::walk_expr(value, &mut |inner| {
-                    if let Expr::Name(name) = inner {
-                        in_fields.push(name.id.to_string());
-                    }
-                });
+    let mut read_fields = |expr: &Expr| field_names(expr, &mut in_fields);
+    super::module_constants::visit_exprs_in_statements(statements, &mut read_fields);
+    // The shared walk leaves out parameter annotations and `except` types.
+    super::module_constants::visit_statements(statements, &mut |stmt| match stmt {
+        Stmt::FunctionDef(ast::StmtFunctionDef { args, .. })
+        | Stmt::AsyncFunctionDef(ast::StmtAsyncFunctionDef { args, .. }) => {
+            for annotation in args
+                .posonlyargs
+                .iter()
+                .chain(&args.args)
+                .chain(&args.kwonlyargs)
+                .filter_map(|arg| arg.def.annotation.as_deref())
+            {
+                super::module_constants::walk_expr(annotation, &mut read_fields);
             }
         }
+        Stmt::Try(ast::StmtTry { handlers, .. })
+        | Stmt::TryStar(ast::StmtTryStar { handlers, .. }) => {
+            for ast::ExceptHandler::ExceptHandler(handler) in handlers {
+                if let Some(class) = handler.type_.as_deref() {
+                    super::module_constants::walk_expr(class, &mut read_fields);
+                }
+            }
+        }
+        _ => {}
     });
     // A second import of the application's symbol under another name is an
     // alias the spelling scan cannot follow.
