@@ -3147,9 +3147,10 @@ or parenthesised side has no such literal (#21469). There the arguments must
 instead put it on its boundary: both of its sides, evaluated on the literal
 arguments, are the same number (`x + 1 >= 100` at `99`, `Math.floor(x / 2) >
 100` at `201`). A minus sign before a number is part of the literal. This
-way in is open only when the test body has no statement that can leave or
-skip a part of it (`if`, a loop, `switch`, `try`, `return`, `throw`), so the
-assertion runs. The changed line must be a
+way in, and the literal one where the condition already names a boundary
+(`x >= 100 && x <= 500`), are open only when the test body has no statement
+that can leave or skip a part of it (`if`, a loop, `switch`, `try`, `return`,
+`throw`), so the assertion runs. The changed line must be a
 one-for-one replacement of the owner's complete one-line `return`, the owner
 a synchronous, non-generator function whose changed `return` is its first
 statement (nothing after the opening brace, on the declaration line or
@@ -3161,8 +3162,12 @@ included), a shadowed owner name, a lookup-table change, a `return` that
 mentions `String` or `JSON` (a module binding can rebind the global the
 evaluator folds), one that mentions `Math` when the owner's or the test's file
 does more with `Math` than call its functions and read its constants, names
-the global object or `stubGlobal`, or loads a module only for its side effects, or an expression the evaluator cannot read on the
-asserted input grants nothing. `discount(6)` and `discount(4)`, which give the same value on both
+the global object or `stubGlobal`, or loads a module only for its side effects,
+one that mentions `Math` when any other file ripr read, without tests of its
+own, may replace a member of it (an assignment, also through a cast or an
+alias, `Object.assign(Math, ..)`, `spyOn(Math, ..)`, `stubGlobal('Math', ..)`;
+a replacement inside an installed package is not seen), or an expression the
+evaluator cannot read on the asserted input grants nothing. `discount(6)` and `discount(4)`, which give the same value on both
 versions, stay `weakly_exposed`.
 
 **Rule 19. A same-file assertion helper called with literals is its asserts

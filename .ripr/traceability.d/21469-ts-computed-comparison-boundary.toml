@@ -4,4 +4,7 @@ tests = [
   "crates/ripr/src/analysis/language/typescript/tests/returned_value_witness_tests.rs::an_input_on_the_boundary_of_a_computed_comparison_witnesses_it",
   "crates/ripr/src/analysis/language/typescript/tests/returned_value_witness_tests.rs::a_computed_comparison_off_its_boundary_witnesses_nothing",
   "crates/ripr/src/analysis/language/typescript/tests/returned_value_witness_tests.rs::a_replaced_math_function_witnesses_nothing",
+  "crates/ripr/src/analysis/language/typescript/tests/returned_value_witness_tests.rs::a_file_that_may_replace_a_math_function_is_recognised",
+  "crates/ripr/tests/typescript_math_boundary_21469.rs::a_skipped_assertion_on_a_literal_boundary_earns_nothing",
+  "crates/ripr/tests/typescript_math_boundary_21469.rs::a_math_function_another_file_may_replace_earns_nothing",
 ]

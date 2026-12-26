@@ -26,7 +26,8 @@
 //! non-scalar argument, an input off every compared literal, a wrapped or partial read of the result, a negated,
 //! loose, partial or asymmetric matcher, a shadowed owner name, a promise
 //! modifier, a fold of the `String` or `JSON` globals, a fold of `Math` where
-//! the owner's or the test's file does more than read its members, or any
+//! the owner's or the test's file does more than read its members or another
+//! file of the workspace may replace one, or any
 //! expression the evaluator cannot read grants nothing.
 
 use super::*;
@@ -71,6 +72,19 @@ fn runs_straight_through(code: &str) -> bool {
         })
 }
 
+/// What the classifier knows of a changed `return` beyond its own text.
+#[derive(Clone, Copy)]
+pub(crate) struct ChangedReturnScope {
+    /// The changed condition names one boundary the boundary reader can
+    /// follow (`x >= 100 && x <= 500`), and no test met it. Main never asked
+    /// this module there, so every way in needs a test body that runs
+    /// straight through.
+    pub(crate) boundary_was_read: bool,
+    /// Another file of the workspace may replace a member of `Math`
+    /// ([`literal_eval::may_replace_math`]).
+    pub(crate) math_patched_elsewhere: bool,
+}
+
 /// Assertions of an oracle-eligible related test that strictly compare
 /// the whole result of an owner call whose literal arguments make the
 /// changed one-line `return` evaluate to a different value before and after
@@ -91,6 +105,7 @@ fn separating_pins_and_first_observer(
     line_text: &str,
     old_line_text: Option<&str>,
     single_line_replacement: bool,
+    scope: ChangedReturnScope,
     owner: &TypeScriptOwner,
     candidates: &[TypeScriptRelatedCandidate<'_>],
     alias_map: Option<&TsAliasMap>,
@@ -119,7 +134,7 @@ fn separating_pins_and_first_observer(
     // The evaluator folds `String`, `JSON` and `Math` as the built-in
     // globals and cannot see a module binding that rebinds one, so a grant
     // never rests on a fold of the first two, and on `Math` only when neither
-    // file could have changed it.
+    // file, nor another one of the workspace, could have changed it.
     let mentions = |name: &str| {
         [old_expression, new_expression].iter().any(|text| {
             text.split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '$')))
@@ -135,7 +150,7 @@ fn separating_pins_and_first_observer(
             .and_then(|root| super::bounded_read::read_small_source(root, file))
             .is_some_and(|source| literal_eval::math_is_untouched(&source))
     };
-    if reads_math && !math_is_untouched(&owner.file) {
+    if reads_math && (scope.math_patched_elsewhere || !math_is_untouched(&owner.file)) {
         return (facts, first_observer);
     }
     let separates = |assertion: &TypeScriptAssertion| {
@@ -172,6 +187,7 @@ fn separating_pins_and_first_observer(
         if reads_math && !math_is_untouched(&test.file) {
             continue;
         }
+        let straight = runs_straight_through(&code_words);
         let member_calls = renamed_default_member_calls(test, owner, alias_map, workspace_root);
         let mut aliases: Vec<_> = member_calls.iter().map(String::as_str).collect();
         let mut names = aliases.clone();
@@ -218,11 +234,12 @@ fn separating_pins_and_first_observer(
                 continue;
             };
             let expressions = [old_expression, new_expression];
-            let at_boundary = arguments
-                .iter()
-                .all(|argument| is_scalar_literal(argument.trim()))
+            let at_boundary = (straight || !scope.boundary_was_read)
+                && arguments
+                    .iter()
+                    .all(|argument| is_scalar_literal(argument.trim()))
                 && argument_at_compared_literal(expressions, &owner.params, &arguments)
-                || runs_straight_through(&code_words)
+                || straight
                     && arguments
                         .iter()
                         .all(|argument| is_signed_scalar_literal(argument.trim()))
@@ -276,6 +293,7 @@ pub(crate) fn ts_changed_return_separating_pins(
     line_text: &str,
     old_line_text: Option<&str>,
     single_line_replacement: bool,
+    scope: ChangedReturnScope,
     owner: &TypeScriptOwner,
     candidates: &[TypeScriptRelatedCandidate<'_>],
     alias_map: Option<&TsAliasMap>,
@@ -287,6 +305,7 @@ pub(crate) fn ts_changed_return_separating_pins(
         line_text,
         old_line_text,
         single_line_replacement,
+        scope,
         owner,
         candidates,
         alias_map,
@@ -310,6 +329,7 @@ pub(crate) fn ts_changed_return_observer_index(
     line_text: &str,
     old_line_text: Option<&str>,
     single_line_replacement: bool,
+    scope: ChangedReturnScope,
     owner: &TypeScriptOwner,
     candidates: &[TypeScriptRelatedCandidate<'_>],
     alias_map: Option<&TsAliasMap>,
@@ -321,6 +341,7 @@ pub(crate) fn ts_changed_return_observer_index(
         line_text,
         old_line_text,
         single_line_replacement,
+        scope,
         owner,
         candidates,
         alias_map,

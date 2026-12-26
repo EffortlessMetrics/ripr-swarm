@@ -329,6 +329,74 @@ pub(crate) fn math_is_untouched(source: &str) -> bool {
     true
 }
 
+/// Whether a file that is neither the owner's nor the test's may replace a
+/// member of `Math` for the whole run (`Math.floor = ..`,
+/// `Object.assign(Math, ..)`, `vi.spyOn(Math, "floor")`,
+/// `vi.stubGlobal("Math", ..)`), also through a cast or another name for the
+/// object. Reading a member or taking the functions out of it
+/// (`const { floor } = Math`) replaces nothing.
+pub(crate) fn may_replace_math(source: &str) -> bool {
+    if !source.contains("Math") {
+        return false;
+    }
+    // The name in quotes reaches the object through its holder:
+    // `globalThis["Math"]`, `stubGlobal("Math", ..)`.
+    let named_by_holder = ["\"Math\"", "'Math'", "`Math`"].iter().any(|name| {
+        source.match_indices(name).any(|(at, _)| {
+            let before = source[..at].trim_end();
+            if before.ends_with("stubGlobal(") || before.ends_with(")[") {
+                return true;
+            }
+            before.strip_suffix(['[', ',']).is_some_and(|head| {
+                ["globalThis", "global", "window", "self"]
+                    .iter()
+                    .any(|holder| head.trim_end().ends_with(holder))
+            })
+        })
+    });
+    if named_by_holder {
+        return true;
+    }
+    let masked = ts_mask_literals_and_comments(source);
+    let is_word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
+    masked.match_indices("Math").any(|(at, word)| {
+        let (before, after) = (&masked[..at], &masked[at + word.len()..]);
+        if before.ends_with(is_word) || after.starts_with(is_word) {
+            return false;
+        }
+        let after = after.trim_start();
+        let Some(member) = after.strip_prefix('.') else {
+            let taken_apart = before
+                .trim_end()
+                .strip_suffix('=')
+                .is_some_and(|head| head.trim_end().ends_with('}'));
+            return !taken_apart;
+        };
+        let deleted = before
+            .trim_end()
+            .strip_suffix("delete")
+            .is_some_and(|head| !head.ends_with(is_word));
+        // `(Math.floor) = ..` and `[Math.floor] = [..]` write it too.
+        let next = member
+            .trim_start()
+            .trim_start_matches(is_word)
+            .trim_start_matches(|c: char| c.is_whitespace() || matches!(c, ')' | ']' | '}'));
+        let cast = next
+            .strip_prefix("as")
+            .is_some_and(|rest| !rest.starts_with(is_word));
+        deleted || cast || is_assignment(next)
+    })
+}
+
+/// Whether `code` starts with an operator that writes what stands before it.
+fn is_assignment(code: &str) -> bool {
+    let operator = code
+        .find(|c: char| !"+-*/%&|^?<>=".contains(c))
+        .map_or(code, |end| &code[..end]);
+    matches!(operator, "++" | "--")
+        || operator.ends_with('=') && !matches!(operator, "==" | "===" | "<=" | ">=")
+}
+
 /// The numbers the old and the new `return` expression evaluate to for the
 /// literal `arguments` bound to `params`, or `None` when either side or any
 /// argument is outside the supported subset or does not evaluate to a number.

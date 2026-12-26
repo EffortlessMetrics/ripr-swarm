@@ -10957,6 +10957,8 @@ pub(crate) struct OwnerLineContext<'a> {
     /// One aligned replacement in the owner. Other owners can have their
     /// own aligned edits. Only a proof confined to this owner can use it.
     pub(crate) single_owner_replacement: bool,
+    /// Another workspace file may replace a member of `Math` (#21469).
+    pub(crate) math_patched_elsewhere: bool,
     /// Trimmed removed lines of the changed file that could have thrown the
     /// old side's error (#13827, [`removed_line_may_throw`]). The message pin
     /// needs every one of them to be the changed throw's own paired old line:
@@ -11029,6 +11031,7 @@ pub(crate) fn owner_line_context<'a>(
         named_limitations_from_spy,
         single_line_replacement: false,
         single_owner_replacement: false,
+        math_patched_elsewhere: false,
         removed_throw_candidates: Vec::new(),
         cross_module_fan_in_limited: false,
         collection_member_scan: CollectionMemberScan::default(),
@@ -11974,6 +11977,10 @@ fn classify_resolved_owner_once(
             line_text,
             old_line_text,
             context.single_line_replacement,
+            ChangedReturnScope {
+                boundary_was_read: false,
+                math_patched_elsewhere: context.math_patched_elsewhere,
+            },
             owner,
             related_candidates,
             alias_map,
@@ -12189,6 +12196,10 @@ fn classify_resolved_owner_once(
             line_text,
             old_line_text,
             context.single_line_replacement,
+            ChangedReturnScope {
+                boundary_was_read: !matches!(predicate_boundary, TsPredicateBoundary::Unparsed),
+                math_patched_elsewhere: context.math_patched_elsewhere,
+            },
             owner,
             related_candidates,
             alias_map,

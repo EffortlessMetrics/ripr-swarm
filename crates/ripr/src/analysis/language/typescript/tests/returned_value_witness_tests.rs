@@ -50,6 +50,10 @@ fn separated_with(
         new_line,
         Some(old_line),
         single_line_replacement,
+        ChangedReturnScope {
+            boundary_was_read: false,
+            math_patched_elsewhere: false,
+        },
         &owner,
         &candidates,
         None,
@@ -376,4 +380,41 @@ fn a_replaced_math_function_witnesses_nothing() -> Result<(), String> {
     let head = "// Math is not replaced here\nconst half = Math.round(Math.PI) / 2;\n";
     assert!(boundary("read", head, floor, plain)?);
     Ok(())
+}
+
+#[test]
+fn a_file_that_may_replace_a_math_function_is_recognised() {
+    for replaces in [
+        "Math.floor = () => 0;",
+        "Math . floor = () => 0;",
+        "Math.floor ??= () => 0;",
+        "(Math.floor) = () => 0;",
+        "[Math.floor] = [() => 0];",
+        "(Math as any).floor = () => 0;",
+        "(Math.floor as any) = () => 0;",
+        "Math['floor'] = () => 0;",
+        "delete Math.floor;",
+        "const M = Math; M.floor = () => 0;",
+        "Object.assign(Math, { floor: () => 0 });",
+        "vi.spyOn(Math, 'floor').mockReturnValue(0);",
+        "globalThis.Math.floor = () => 0;",
+        "globalThis['Math'].floor = () => 0;",
+        "(globalThis as any)[\"Math\"].floor = () => 0;",
+        "vi.stubGlobal('Math', { floor: () => 0 });",
+        "Object.defineProperty(globalThis, 'Math', { value: {} });",
+    ] {
+        assert!(literal_eval::may_replace_math(replaces), "{replaces}");
+    }
+    for reads in [
+        "const half = Math.floor(3 / 2);",
+        "const { floor, max } = Math;",
+        "const half = Math.floor;\nconst x = 1;",
+        "if (Math.PI === x || Math.PI != y || x <= Math.E) go();",
+        "// Math.floor = () => 0;",
+        "const subjects = ['Math', 'Art'];",
+        "class MathBlock {}\nMathBlock.floor = 1;",
+        "const same = value === Math.floor;\nvalue = 1;",
+    ] {
+        assert!(!literal_eval::may_replace_math(reads), "{reads}");
+    }
 }
