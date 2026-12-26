@@ -4084,6 +4084,51 @@ on another fixture, a factory call, a statement that seeds the instance), a work
 test leave the parameter unresolved: the instance the test sees may not be
 the fresh one the constructor builds.
 
+**A change the tested inputs cannot show earns no exact credit (#18936,
+#20428, #20429, #21048).** This is the last question before `exposed`,
+asked after every rule that reads a shape of its own. When one replaced line
+lies inside a module-level function, ripr runs the old and the new version of
+that function on the inputs that the related assertions write. The finding reads `weakly_exposed` when all of these hold:
+
+- every assertion of every oracle-eligible related test is read, a weaker one
+  beside the exact one included, and the expression it observes has the same
+  value on both versions;
+- at least one of them calls the owner;
+- those test files call the owner nowhere else in a way that may be a check
+  ripr did not extract (`const verify = expect; verify(f("x"))`), and do not
+  hand it on under another name (`const g = f`);
+- no other test file loads the owner's module, or a file that exports the owner
+  again, and names the owner or a name either file gives it (`export const h =
+  f`, `export { f as h }`), and none loads a file that discovery leaves out,
+  such as a build;
+- some input near a tested one gives different values on the two versions.
+  Where the changed line reads a missing value (`a ?? 7`), the call without
+  that argument or member is such an input. A rewrite that changes no result
+  finds none and keeps its class.
+
+`expect(f(0)).toBe(0)` for `n * 2` made `n * 3`,
+`expect(pick(5, false)).toBe(false)` for `x > 5 && enabled` made
+`x >= 5 && enabled`, and `expect(price(100)).toBe(100)` for a changed `vip`
+default that counts only above 100 all pass on both versions. The finding names a call that
+tells the versions apart, with both results.
+
+The reading covers literals, operators, arrays, objects, defaults, `const`
+and `let` locals, `if`, and other functions and constants of the same file,
+over ASCII text. In the test it follows locals, module constants and table
+rows. Everything else ends the reading and the class stays as it was: a
+built-in function or method, a template, a spread, a destructured name, a
+loop, a `switch`, an assignment, an `async` function, an import the function uses, `this`, `new`, `throw`, module
+state that is written or exported, a test file that mocks the module or
+rebinds the function, an expected side that is not written down, and an
+identity matcher on an array or object. One reading has one work budget for
+both versions, all assertions and all inputs. A step, an item copied and
+sixteen characters built or compared each spend from it, and calls and nested
+values have a depth limit of their own. A call that never returns or a list
+that doubles in each call spends the budget, ends the reading and leaves the
+class as it was. The rule only withdraws credit. Owners:
+`typescript/version_run.rs`, `typescript/classifier/unseen_change.rs` and
+`typescript/classifier/owner_mentions.rs`.
+
 **Rule 24. A change that moves two field values on one line is not witnessed
 by a read of a third, untouched field (#14814, #14857).** When a `return`
 line builds a literal of simple `key: value` fields and two or more values
