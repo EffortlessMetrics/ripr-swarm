@@ -569,7 +569,9 @@ fn owner_call(expr: &ast::Expr, target: &Target<'_>) -> Option<OwnerCall> {
                 return None;
             }
             match (target.type_name, path.qualifier()) {
-                (None, None) => {}
+                // A leading `::` names the crate root in the 2015 edition,
+                // which need not be the owner's module (#21677).
+                (None, None) if segment.coloncolon_token().is_none() => {}
                 (Some(base), Some(qualifier)) if is_bare_path(&qualifier, base) => {}
                 _ => return None,
             }

@@ -5651,3 +5651,103 @@ fn boundary_stub_copies_method_inputs_from_an_existing_test() -> Result<(), Stri
     assert!(wrong.is_empty(), "{}", wrong.join("\n----\n"));
     Ok(())
 }
+
+/// #21677: a constructor call is reused for the receiver only from a test
+/// module that imports the owner's module, and only from a `#[test]`
+/// function that is an item of that module. Each refusal has a twin that
+/// differs in that one element and does reuse the call.
+#[test]
+fn receiver_reuse_needs_an_import_and_a_module_level_test() -> Result<(), String> {
+    let owner = "pub struct Vec { cap: usize }
+impl Vec {
+    pub fn with_capacity(cap: usize) -> Self { Vec { cap } }
+    pub fn full(&self, len: usize) -> bool {
+        if len >= self.cap { true } else { false }
+    }
+}
+";
+    let module = |body: &str| format!("{owner}\n#[cfg(test)]\nmod tests {{\n{body}}}\n");
+    let reused = "let subject: Vec = Vec::with_capacity(777);";
+    let cases = [
+        // The twin: the module imports the owner's module.
+        (
+            "    use super::*;\n    #[test]\n    fn local_vec() {\n        let v = Vec::with_capacity(777);\n        assert!(!v.full(1));\n    }\n",
+            true,
+        ),
+        // No import: `Vec::with_capacity` is the standard one.
+        (
+            "    #[test]\n    fn std_vec() {\n        let v: std::vec::Vec<u8> = Vec::with_capacity(777);\n        assert!(v.is_empty());\n    }\n",
+            false,
+        ),
+        // A `#[test]` inside another function never runs.
+        (
+            "    use super::*;\n    fn outer() {\n        #[test]\n        fn inner() {\n            let v = Vec::with_capacity(777);\n            assert!(!v.full(1));\n        }\n    }\n",
+            false,
+        ),
+        // Nor does one inside a `const` block.
+        (
+            "    use super::*;\n    const _: () = {\n        #[test]\n        fn inner() {\n            let v = Vec::with_capacity(777);\n            assert!(!v.full(1));\n        }\n    };\n",
+            false,
+        ),
+    ];
+    for (body, expected) in cases {
+        let source = module(body);
+        let seam = seam_at(
+            "src/lib.rs",
+            &source,
+            "len >= self.cap",
+            SeamKind::PredicateBoundary,
+            boundary("len == self.cap"),
+        )?;
+        let stub =
+            rust_test_stub(&seam, None, &source, None).map_err(|r| r.reason().to_string())?;
+        assert_eq!(
+            stub.text.contains(reused),
+            expected,
+            "{body}\n{}",
+            stub.text
+        );
+        if !expected {
+            assert!(!stub.text.contains("777"), "{body}\n{}", stub.text);
+        }
+    }
+    Ok(())
+}
+
+/// #21677: for a free-function owner a call spelled `::name(..)` names the
+/// crate root in the 2015 edition, so its arguments are not copied; the
+/// bare call is.
+#[test]
+fn free_function_copy_refuses_a_leading_double_colon_call() -> Result<(), String> {
+    let owner = "pub fn tax(amount: i64, rate: u32) -> i64 {
+    if rate >= 10_000 {
+        return 0;
+    }
+    amount
+}
+";
+    let module = |call: &str| {
+        format!(
+            "{owner}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn computes() {{\n        assert_eq!({call}, 77);\n    }}\n}}\n"
+        )
+    };
+    for (call, expected) in [("tax(77, 5)", true), ("::tax(77, 5)", false)] {
+        let source = module(call);
+        let seam = seam_at(
+            "src/lib.rs",
+            &source,
+            "rate >= 10_000",
+            SeamKind::PredicateBoundary,
+            boundary("rate >= 10_000"),
+        )?;
+        let stub =
+            rust_test_stub(&seam, None, &source, None).map_err(|r| r.reason().to_string())?;
+        assert_eq!(
+            stub.text.contains("let amount: i64 = 77;"),
+            expected,
+            "{call}\n{}",
+            stub.text
+        );
+    }
+    Ok(())
+}

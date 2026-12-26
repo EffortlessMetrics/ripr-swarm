@@ -115,7 +115,12 @@ pub(super) fn receiver_construction(
     if scope_shadows(scope, &base_name) {
         return None;
     }
-    if let Some(found) = reused_call(scope, &base_name, &constructors) {
+    // Without an import of the owner's module a bare `Type::new(..)` in an
+    // existing test may be a prelude item of the same name (`Vec`,
+    // `String`), so its arguments were never passed to this type (#21677).
+    if scope_imports_owner(scope, &base_name)
+        && let Some(found) = reused_call(scope, &base_name, &constructors)
+    {
         return Some(found.with_path(type_path));
     }
     let no_argument = constructors
@@ -310,6 +315,14 @@ pub(super) fn proven_test_call(
         return None;
     }
     let function = node.ancestors().find_map(ast::Fn::cast)?;
+    // A `#[test]` function inside another function, a `const` block or an
+    // impl is not collected by the test harness, so it never runs (#21677).
+    let module_item = function.syntax().parent().is_some_and(|parent| {
+        ast::ItemList::can_cast(parent.kind()) || ast::SourceFile::can_cast(parent.kind())
+    });
+    if !module_item {
+        return None;
+    }
     if !has_test_attribute(&function)
         || function
             .attrs()
