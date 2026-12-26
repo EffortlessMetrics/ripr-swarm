@@ -6114,7 +6114,9 @@ into a `Vec` or a `String`, and `push`, `sort` and the like on a local
 (#21646). Decimal numbers, characters, tuples and `parse()` are read as well
 (#21656), a `parse()` without a type only where a `let` or the return type
 gives it. A decimal function whose result depends on the platform, such as
-`sin` or `powf`, is not. It
+`sin` or `powf`, is not. An enum of the owner's file is read like a struct, in
+a pattern and in `matches!` too, and `Box`, `Rc` and `Arc` as the value they
+hold (#21660). It
 calls the owner, a method of its own type included, and in the owner the
 functions of its module, and in both an associated function that the owner's
 file declares, such as a constructor (#21580). A constant, function or struct
@@ -6131,7 +6133,7 @@ assertion, more than 1,024 steps, or a test with parameters or with an
 attribute other than `#[test]`. No answer keeps the reading the change had. An
 equivalent rewrite keeps it too: the versions must differ at one of a grid of
 at most four integer, decimal, `bool`, character, string, `Option` or list
-inputs. Two decimal results that differ by rounding alone count as the same
+inputs, arrays and enums included. Two decimal results that differ by rounding alone count as the same
 there. A file that gives a name such as `f64`, `Option` or `Vec` a meaning of
 its own is not read.
 
@@ -6141,7 +6143,8 @@ writes an object is run too. Where a call is still made with other arguments
 and another finding asks what it writes, the finding that asks whether the call
 is made keeps its reading (RIPR-SPEC-0351).
 
-A changed condition is run the same way as a returned value (#21597). Another
+A changed condition is run the same way as a returned value (#21597), and so
+is a changed match arm or error path (#21660). Another
 type's method of the owner's name counts as no caller of the owner.
 
 Each changed line is compared with the rest of the change in place. When one

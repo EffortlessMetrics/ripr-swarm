@@ -5,7 +5,7 @@ use super::context::Context;
 use super::decimals::{self, FloatType};
 use super::machine::Machine;
 use super::reader::Program;
-use super::values::{Data, optional};
+use super::values::{Data, IntType, optional};
 
 fn run(text: &str, arguments: &[i128]) -> Option<Data> {
     let program = Program::read(text, &Context::alone(), &[])?;
@@ -608,5 +608,45 @@ fn a_file_with_its_own_option_or_f64_is_not_read() {
         let tree = parse_clean_source_file(source).map(|parse| parse.tree());
         let found = tree.map(|file| super::context::redefines_a_known_name(&file));
         assert_eq!(found, Some(own), "{source}");
+    }
+}
+
+#[test]
+fn a_conversion_takes_the_type_that_its_value_goes_to() {
+    let int = |value: i32| Data::Int(i128::from(value), None);
+    let argument = Data::Int(3, IntType::named("i32"));
+    for (owner, expected) in [
+        ("fn f(a: i32) -> i64 { (a + 1).into() }", int(4)),
+        (
+            "fn f(a: i32) -> f64 { let b: f64 = a.into(); b / 2.0 }",
+            decimals::literal(1.5, Some(FloatType::Double)),
+        ),
+        ("fn f(a: Box<i32>) -> i32 { *Box::new(*a) }", int(3)),
+        (
+            "fn f(a: std::rc::Rc<i32>) -> i32 { *std::rc::Rc::new(*a) }",
+            int(3),
+        ),
+        (
+            "fn f(a: i32) -> Vec<i32> { vec![a; 2] }",
+            Data::Array(vec![int(3), int(3)]),
+        ),
+        (
+            "fn f(a: i32) -> bool { matches!(a, 1..=5 if a > 2) }",
+            Data::Bool(true),
+        ),
+        (
+            "fn f(a: i32) -> bool { matches!(a, 1 | 2) }",
+            Data::Bool(false),
+        ),
+        // Nothing says the type, or the type is not one that a run holds.
+        (
+            "fn f(a: i32) -> bool { let b = a.into(); b == 3i64 }",
+            Data::Unit,
+        ),
+        ("fn f(a: i32) -> Cents { a.into() }", Data::Unit),
+        ("fn f(a: i32) -> i32 { *mine::Box::new(a) }", Data::Unit),
+    ] {
+        let found = answer(owner, argument.clone());
+        assert!(found.same(&expected), "{owner}: {found:?}");
     }
 }

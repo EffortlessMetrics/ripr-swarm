@@ -15,7 +15,7 @@ pub(super) fn method(name: &str, text: &str, arguments: &[Data]) -> Option<Data>
         [] => Some(match name {
             "len" => return length(text.len()),
             "is_empty" => Data::Bool(text.is_empty()),
-            "to_string" | "to_owned" | "as_str" => part(text),
+            "to_string" | "to_owned" | "as_str" | "as_ref" => part(text),
             "trim" => part(text.trim()),
             "trim_start" => part(text.trim_start()),
             "trim_end" => part(text.trim_end()),

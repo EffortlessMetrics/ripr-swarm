@@ -126,11 +126,21 @@ impl Unlinked {
 /// What the read source says of a record type.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Shape {
+    /// `Kind::Variant` for a variant.
     pub(super) name: String,
+    /// The enum that a variant belongs to.
+    pub(super) variant_of: Option<String>,
     /// Its `==` compares field by field.
     pub(super) derives_eq: bool,
     /// Its `clone()` copies field by field.
     pub(super) derives_clone: bool,
+}
+
+impl Shape {
+    /// The name of the type.
+    pub(super) fn ty(&self) -> &str {
+        self.variant_of.as_deref().unwrap_or(&self.name)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -233,6 +243,9 @@ impl Data {
             }
             (Data::Record(shape, fields), Data::Record(other, others)) => {
                 let by_part = shape.derives_eq || !by_operator;
+                if by_part && shape.name != other.name && shape.ty() == other.ty() {
+                    return Some(false);
+                }
                 if shape != other || !by_part || fields.len() != others.len() {
                     return None;
                 }

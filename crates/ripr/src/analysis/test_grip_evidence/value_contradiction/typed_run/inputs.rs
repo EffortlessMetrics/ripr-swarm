@@ -1,10 +1,10 @@
 //! The inputs tried to find a call that tells two versions apart.
 
 use super::super::code_name_tokens;
-use super::context::Context;
+use super::context::{Context, Record};
 use super::decimals::{self, FloatType};
 use super::grid::separation_grid;
-use super::lists::example_lists;
+use super::lists::{MAX_PARTS, example_lists};
 use super::machine::Machine;
 use super::reader::{Program, Type, declared};
 use super::texts::example_texts;
@@ -162,19 +162,36 @@ impl Examples<'_, '_> {
                 let Some(record) = self.context.record(name) else {
                     return Vec::new();
                 };
-                let mut fields = Vec::new();
-                for (_, ty) in record.fields() {
-                    let ty = declared(ty, None, self.context).unwrap_or(Type::Other);
-                    fields.push(self.of_type(&ty, depth));
-                }
-                let names = record.fields().iter().map(|(name, _)| name.clone());
-                let names: Vec<String> = names.collect();
-                wholes(fields, |values| {
-                    Data::Record(record.shape(), names.iter().cloned().zip(values).collect())
-                })
+                self.of_fields(&record, depth)
+            }
+            Type::Array(part, length) => {
+                let part = self.of_type(part, depth);
+                wholes(vec![part; *length], Data::Array)
+            }
+            Type::Enum(name) => {
+                let variants = self.context.variants(name).unwrap_or_default();
+                let variants = variants.iter();
+                variants
+                    .flat_map(|variant| self.of_fields(variant, depth))
+                    .collect()
             }
             Type::Other => Vec::new(),
         }
+    }
+
+    fn of_fields(&self, record: &Record, depth: usize) -> Vec<Data> {
+        if record.fields().is_empty() {
+            return vec![Data::Record(record.shape(), Vec::new())];
+        }
+        let fields = record.fields().iter().map(|(_, ty)| {
+            let ty = declared(ty, Some(record.shape().ty()), self.context);
+            self.of_type(&ty.unwrap_or(Type::Other), depth)
+        });
+        let names = record.fields().iter().map(|(name, _)| name.clone());
+        let names: Vec<String> = names.collect();
+        wholes(fields.collect(), |values| {
+            Data::Record(record.shape(), names.iter().cloned().zip(values).collect())
+        })
     }
 
     /// Plain ones, among them one that rounds up and one below zero, and those
@@ -294,21 +311,41 @@ fn example(ty: &Type, context: &Context<'_>, derived: bool, depth: usize) -> Opt
             let record = context
                 .record(name)
                 .filter(|record| !derived || record.derives_default())?;
-            let fields = record.fields().iter().map(|(field, ty)| {
-                let ty = declared(ty, None, context)?;
-                Some((field.clone(), example(&ty, context, derived, depth)?))
-            });
-            Data::Record(record.shape(), fields.collect::<Option<_>>()?)
+            example_record(&record, context, derived, depth)?
+        }
+        // The first variant that ends: `Expr::Add` may hold two more.
+        Type::Enum(name) => {
+            let variants = context.variants(name)?.into_iter();
+            variants
+                .filter(|variant| !derived || variant.derives_default())
+                .find_map(|variant| example_record(&variant, context, derived, depth))?
+        }
+        Type::Array(part, length) => {
+            let part = example(part, context, derived, depth)?;
+            (*length <= MAX_PARTS).then(|| Data::Array(vec![part; *length]))?
         }
         Type::Other => return None,
     })
+}
+
+fn example_record(
+    record: &Record,
+    context: &Context<'_>,
+    derived: bool,
+    depth: usize,
+) -> Option<Data> {
+    let fields = record.fields().iter().map(|(field, ty)| {
+        let ty = declared(ty, Some(record.shape().ty()), context)?;
+        Some((field.clone(), example(&ty, context, derived, depth)?))
+    });
+    Some(Data::Record(record.shape(), fields.collect::<Option<_>>()?))
 }
 
 /// Puts the chosen values into `value`, in the order of
 /// [`Examples::add_inputs`].
 fn fill<'i>(value: &mut Data, chosen: &mut impl Iterator<Item = Option<&'i Data>>) -> Option<()> {
     match value {
-        Data::Record(_, fields) => {
+        Data::Record(shape, fields) if shape.variant_of.is_none() => {
             for (_, field) in fields {
                 fill(field, chosen)?;
             }

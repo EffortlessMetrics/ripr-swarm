@@ -833,3 +833,63 @@ fn a_decimal_character_tuple_or_parse_that_agrees_is_not_exposed() -> Result<(),
     assert!(exposed(&lib, change, "assert_eq!(value(1.0, 2.0), 3.1);")?);
     Ok(())
 }
+
+// #21660: enums of the file, `matches!`, arrays and `Box`.
+
+const SHAPES: &str = "#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Kind { Low, High }
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Shape { Square(i32), Rect { w: i32, h: i32 } }
+
+pub fn valueSIGNATURE {
+    BODY
+}
+";
+
+#[test]
+fn an_enum_array_or_box_that_agrees_is_not_exposed() -> Result<(), String> {
+    for (signature, change, agrees, separates) in [
+        (
+            "(k: Kind, n: i32) -> i32",
+            (
+                "match k { Kind::High => n * 2, _ => n }",
+                "match k { Kind::High => n + 2, _ => n }",
+            ),
+            "assert_eq!(value(Kind::High, 2), 4);",
+            "assert_eq!(value(Kind::High, 3), 5);",
+        ),
+        (
+            "(n: i32) -> Shape",
+            ("Shape::Square(n * 2)", "Shape::Square(n + 2)"),
+            "assert!(matches!(value(2), Shape::Square(4)));",
+            "assert!(matches!(value(3), Shape::Square(5)));",
+        ),
+        (
+            "(n: Option<Kind>) -> Kind",
+            ("n.unwrap_or(Kind::Low)", "n.unwrap_or(Kind::High)"),
+            "assert_eq!(value(Some(Kind::Low)), Kind::Low);",
+            "assert_eq!(value(None), Kind::High);",
+        ),
+        (
+            "(a: [i32; 3]) -> i32",
+            ("a[0]", "a[2]"),
+            "assert_eq!(value([1; 3]), 1);",
+            "assert_eq!(value([1, 2, 3]), 3);",
+        ),
+        (
+            "(a: Box<i32>) -> i32",
+            ("*a * 2", "*a + 2"),
+            "assert_eq!(value(Box::new(2)), 4);",
+            "assert_eq!(value(Box::new(3)), 5);",
+        ),
+    ] {
+        let lib = SHAPES
+            .replace("SIGNATURE", signature)
+            .replace("BODY", change.1);
+        for (test, credited) in [(agrees, false), (separates, true)] {
+            assert_eq!(exposed(&lib, change, test)?, credited, "{lib}{test}");
+        }
+    }
+    Ok(())
+}

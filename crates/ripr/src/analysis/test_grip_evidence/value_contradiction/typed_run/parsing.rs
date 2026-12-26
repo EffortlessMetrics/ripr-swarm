@@ -89,10 +89,14 @@ enum Held {
     Result,
 }
 
-/// The type that a `parse()` without one takes from the declared type of the
-/// `let` or the function that its value goes to.
-pub(super) fn parsed_type(call: &ast::MethodCallExpr) -> Option<ast::Type> {
-    let mut held = Held::Result;
+/// The type that a `parse()` or an `into()` without one takes from the declared
+/// type of the `let` or the function that its value goes to.
+pub(super) fn wanted_type(call: &ast::MethodCallExpr) -> Option<ast::Type> {
+    let mut held = if call.name_ref()?.text() == "parse" {
+        Held::Result
+    } else {
+        Held::Alone
+    };
     let mut node: SyntaxNode = call.syntax().clone();
     let declared = loop {
         let parent = node.parent()?;

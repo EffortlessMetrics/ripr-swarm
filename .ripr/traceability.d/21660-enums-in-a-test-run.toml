@@ -1,0 +1,6 @@
+# Enums, `matches!`, arrays and `Box` in a whole test run (#21660).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/tests_run_on_both_versions_21085.rs::an_enum_array_or_box_that_agrees_is_not_exposed",
+]

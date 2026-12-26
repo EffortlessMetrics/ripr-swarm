@@ -3530,7 +3530,11 @@ impl ClassifiedProbeEvidence {
             Some(reason)
                 if matches!(
                     context.probe.family,
-                    ProbeFamily::Predicate | ProbeFamily::SideEffect | ProbeFamily::CallDeletion
+                    ProbeFamily::Predicate
+                        | ProbeFamily::SideEffect
+                        | ProbeFamily::CallDeletion
+                        | ProbeFamily::MatchArm
+                        | ProbeFamily::ErrorPath
                 ) =>
             {
                 use crate::analysis::test_grip_evidence::InvisibilityReason;
@@ -3539,11 +3543,16 @@ impl ClassifiedProbeEvidence {
                 };
                 match reason {
                     InvisibilityReason::SameValueAtEveryAssertedInput => (
-                        weak(if context.probe.family == ProbeFamily::Predicate {
-                            "Every related test calls the owner with inputs at which both versions return the same value, so no test input reaches a difference"
-                        } else {
-                            "Every related test calls the owner with inputs at which both versions return and leave the same values, so no test input reaches a difference"
-                        }),
+                        weak(
+                            if matches!(
+                                context.probe.family,
+                                ProbeFamily::SideEffect | ProbeFamily::CallDeletion
+                            ) {
+                                "Every related test calls the owner with inputs at which both versions return and leave the same values, so no test input reaches a difference"
+                            } else {
+                                "Every related test calls the owner with inputs at which both versions return the same value, so no test input reaches a difference"
+                            },
+                        ),
                         discriminate,
                     ),
                     _ => (
@@ -4258,7 +4267,9 @@ fn replaced_text(context: &ProbeContext<'_>, owner: &FunctionSummary) -> Option<
         | ProbeFamily::FieldConstruction
         | ProbeFamily::Predicate
         | ProbeFamily::SideEffect
-        | ProbeFamily::CallDeletion => {
+        | ProbeFamily::CallDeletion
+        | ProbeFamily::MatchArm
+        | ProbeFamily::ErrorPath => {
             let old = context.owner_sole_change.as_deref()?.trim();
             let line = probe.location.line.checked_sub(owner.start_line)?;
             let new = owner.body.lines().nth(line)?;

@@ -216,6 +216,7 @@ impl<'p> Machine<'p> {
             Expression::Record(..)
             | Expression::Tuple(_)
             | Expression::Array(_)
+            | Expression::Repeat(..)
             | Expression::Range(..)
             | Expression::Variant(..) => self.composite(expression),
             Expression::Call(..)
@@ -436,6 +437,12 @@ impl<'p> Machine<'p> {
                 }
                 Data::Array(found)
             }
+            Expression::Repeat(part, count) => {
+                let part = value_of!(self.expression(part));
+                let count = value_of!(self.expression(count)).index()?;
+                (count <= MAX_PARTS && part.clones_by_part())
+                    .then(|| Data::Array(vec![part; count]))?
+            }
             // As the iterator that a method is called on.
             Expression::Range(start, end, inclusive) => {
                 let start = value_of!(self.expression(start));
@@ -478,7 +485,7 @@ impl<'p> Machine<'p> {
                     found.push(value_of!(self.expression(argument)));
                 }
                 let place = match found.first()? {
-                    Data::Record(shape, _) => places.iter().find(|(ty, _)| shape.name == *ty),
+                    Data::Record(shape, _) => places.iter().find(|(ty, _)| shape.ty() == ty),
                     _ if places.iter().any(|(ty, _)| ty.is_empty()) => return None,
                     _ => None,
                 };
@@ -704,6 +711,13 @@ impl<'p> Machine<'p> {
                 }
                 true
             }
+            // Another variant of the enum.
+            (Pattern::Record(name, _), Data::Record(shape, _))
+                if name.split_once("::").map(|(ty, _)| ty) == shape.variant_of.as_deref()
+                    && shape.variant_of.is_some() =>
+            {
+                false
+            }
             (Pattern::Variant(name, pattern), Data::Variant(variant, payload)) => {
                 match (name == variant, pattern, payload) {
                     (true, Some(pattern), Some(payload)) => self.binds(pattern, payload)?,
@@ -793,6 +807,11 @@ fn typed(ty: &Type, value: Data) -> Option<Data> {
             Some(value)
         }
         (Type::Record(name), Data::Record(shape, _)) if shape.name == *name => Some(value),
+        (Type::Enum(name), Data::Record(shape, _)) if shape.ty() == name => Some(value),
+        (Type::Array(ty, length), Data::Array(parts)) if parts.len() == *length => {
+            let parts = parts.iter().map(|part| typed(ty, part.clone()));
+            Some(Data::Array(parts.collect::<Option<_>>()?))
+        }
         (Type::Other, _) => value.settled().then_some(value),
         _ => None,
     }

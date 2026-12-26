@@ -21,7 +21,7 @@ const PLAIN_ATTRIBUTES: [&str; 8] = [
     "track_caller",
 ];
 
-/// A record type of the owner's file.
+/// A struct of the owner's file, or a variant of an enum.
 pub(super) struct Record {
     shape: Rc<Shape>,
     fields: Vec<(String, ast::Type)>,
@@ -200,12 +200,12 @@ impl<'s> Context<'s> {
         Some(function)
     }
 
-    /// The function `name` that the `impl` blocks of the record type `ty`
+    /// The function `name` that the `impl` blocks of the type `ty`
     /// declare once. Of the traits only `Default` is known to give no other.
     pub(super) fn associated(&self, ty: &str, name: &str) -> Option<ast::Fn> {
         self.members(name)
             .into_iter()
-            .filter(|member| member.ty == ty && self.record(ty).is_some())
+            .filter(|member| member.ty == ty && self.has_type(ty))
             .find_map(|member| {
                 let of_no_trait = member
                     .block
@@ -258,51 +258,45 @@ impl<'s> Context<'s> {
         if self.touched(item.syntax()) {
             return None;
         }
-        let mut derived = Vec::new();
-        for attribute in item.attrs() {
-            let text = attribute.syntax().text().to_string();
-            // A `cfg` may choose between two declarations.
-            if text.contains("cfg") {
+        let derived = derives(&item)?;
+        Some(Record {
+            shape: Rc::new(derived.shape(name.to_string(), None)),
+            fields: fields_of(item.field_list())?,
+            derives_default: derived.default,
+        })
+    }
+
+    /// The variants of the enum `name`, each as a record named
+    /// `Kind::Variant`. The one that `Default` gives derives it.
+    pub(super) fn variants(&self, name: &str) -> Option<Vec<Record>> {
+        let item = self.only::<ast::Enum>(name)?;
+        if self.touched(item.syntax()) {
+            return None;
+        }
+        let derived = derives(&item)?;
+        let variants = item.variant_list()?.variants().map(|variant| {
+            let attributes = || variant.attrs().map(|held| held.syntax().text().to_string());
+            if attributes().any(|text| text.contains("cfg")) {
                 return None;
             }
-            if text.contains("derive") {
-                derived.extend(
-                    text.split(|character: char| !character.is_alphanumeric())
-                        .map(str::to_string),
-                );
-            }
-        }
-        let derives = |name: &str| derived.iter().any(|derive| derive == name);
-        let mut fields = Vec::new();
-        match item.field_list() {
-            Some(ast::FieldList::RecordFieldList(list)) => {
-                for field in list.fields() {
-                    if field.attrs().any(|attribute| changes_the_item(&attribute)) {
-                        return None;
-                    }
-                    let name = field.name()?.text().to_string();
-                    fields.push((name.trim_start_matches("r#").to_string(), field.ty()?));
-                }
-            }
-            Some(ast::FieldList::TupleFieldList(list)) => {
-                for (at, field) in list.fields().enumerate() {
-                    if field.attrs().any(|attribute| changes_the_item(&attribute)) {
-                        return None;
-                    }
-                    fields.push((at.to_string(), field.ty()?));
-                }
-            }
-            None => {}
-        }
-        Some(Record {
-            shape: Rc::new(Shape {
-                name: name.to_string(),
-                derives_eq: derives("PartialEq"),
-                derives_clone: derives("Clone"),
-            }),
-            fields,
-            derives_default: derives("Default"),
-        })
+            let label = variant.name()?.text().to_string();
+            Some(Record {
+                shape: Rc::new(derived.shape(format!("{name}::{label}"), Some(name.to_string()))),
+                fields: fields_of(variant.field_list())?,
+                derives_default: derived.default && attributes().any(|text| text == "#[default]"),
+            })
+        });
+        variants.collect()
+    }
+
+    pub(super) fn variant(&self, ty: &str, name: &str) -> Option<Record> {
+        let mut variants = self.variants(ty)?.into_iter();
+        variants.find(|variant| variant.shape.name == format!("{ty}::{name}"))
+    }
+
+    /// Whether the file's struct or enum of this name is read.
+    pub(super) fn has_type(&self, name: &str) -> bool {
+        self.record(name).is_some() || self.variants(name).is_some()
     }
 
     /// The one item of this kind and name in the file.
@@ -344,6 +338,73 @@ impl<'s> Context<'s> {
             .iter()
             .any(|line| line + 1 >= first && *line <= last + 1)
     }
+}
+
+/// What the attributes of a type derive.
+struct Derives {
+    eq: bool,
+    clone: bool,
+    default: bool,
+}
+
+impl Derives {
+    fn shape(&self, name: String, variant_of: Option<String>) -> Shape {
+        Shape {
+            name,
+            variant_of,
+            derives_eq: self.eq,
+            derives_clone: self.clone,
+        }
+    }
+}
+
+/// `None` where a `cfg` may choose between two declarations.
+fn derives(item: &impl HasAttrs) -> Option<Derives> {
+    let mut derived = Vec::new();
+    for attribute in item.attrs() {
+        let text = attribute.syntax().text().to_string();
+        if text.contains("cfg") {
+            return None;
+        }
+        if text.contains("derive") {
+            derived.extend(
+                text.split(|character: char| !character.is_alphanumeric())
+                    .map(str::to_string),
+            );
+        }
+    }
+    let derives = |name: &str| derived.iter().any(|derive| derive == name);
+    Some(Derives {
+        eq: derives("PartialEq"),
+        clone: derives("Clone"),
+        default: derives("Default"),
+    })
+}
+
+/// The names of the fields, or their places, with their types.
+fn fields_of(list: Option<ast::FieldList>) -> Option<Vec<(String, ast::Type)>> {
+    let mut fields = Vec::new();
+    match list {
+        Some(ast::FieldList::RecordFieldList(list)) => {
+            for field in list.fields() {
+                if field.attrs().any(|attribute| changes_the_item(&attribute)) {
+                    return None;
+                }
+                let name = field.name()?.text().to_string();
+                fields.push((name.trim_start_matches("r#").to_string(), field.ty()?));
+            }
+        }
+        Some(ast::FieldList::TupleFieldList(list)) => {
+            for (at, field) in list.fields().enumerate() {
+                if field.attrs().any(|attribute| changes_the_item(&attribute)) {
+                    return None;
+                }
+                fields.push((at.to_string(), field.ty()?));
+            }
+        }
+        None => {}
+    }
+    Some(fields)
 }
 
 /// The one function `name` of the file whose text ends with `body`.
@@ -395,8 +456,9 @@ fn plain(function: &ast::Fn) -> bool {
 }
 
 /// The names a run gives the meaning they have in every file.
-const KNOWN_NAMES: [&str; 11] = [
-    "bool", "char", "f32", "f64", "Err", "None", "Ok", "Option", "Some", "String", "Vec",
+const KNOWN_NAMES: [&str; 14] = [
+    "Arc", "Box", "Rc", "bool", "char", "f32", "f64", "Err", "None", "Ok", "Option", "Some",
+    "String", "Vec",
 ];
 
 /// Whether the file gives one of the known names, or an integer type's, a
