@@ -3,7 +3,7 @@
 
 use super::context::{Context, function_in};
 use super::imports::{Imports, imported_in_a_block};
-use super::texts;
+use super::lists;
 use super::values::{Data, IntType, Shape, Unlinked, prelude_variant};
 use crate::analysis::syntax::{
     parse_clean_expression, parse_clean_source_file, parse_clean_source_file_memoized,
@@ -47,6 +47,8 @@ pub(super) enum Type {
     Int(IntType),
     Bool,
     Text,
+    /// A slice or a `Vec`.
+    List(Box<Type>),
     Record(String),
     /// Any other type: a value keeps what is known of it.
     Other,
@@ -115,6 +117,12 @@ pub(super) enum Expression {
         Vec<Expression>,
         Vec<(String, Option<usize>)>,
     ),
+    /// `receiver.name(..)` that changes a local or a part of it in place.
+    Change(String, Vec<Step>, String, Vec<Expression>),
+    /// `sum()` or `product()`, and the type that is spelled for it.
+    Total(ArithOp, Type, Box<Expression>),
+    /// Only as the last argument of a method.
+    Closure(Vec<(Pattern, Type)>, Box<Expression>),
     /// `assert!`, or `assert_eq!`/`assert_ne!` as the comparison it makes.
     Assert(Box<Expression>),
 }
@@ -210,6 +218,7 @@ impl Program {
             in_test: true,
             imports,
             invocation: None,
+            in_closure: false,
         }
         .block(&test.body()?, MAX_DEPTH)?;
         let functions = library.functions.into_iter().skip(known);
@@ -250,6 +259,7 @@ fn read_function(
         in_test: false,
         imports: None,
         invocation: None,
+        in_closure: false,
     };
     let list = function.param_list()?;
     let mut parameters = Vec::new();
@@ -294,7 +304,13 @@ pub(super) fn declared(
         ast::Type::RefType(reference) if reference.mut_token().is_some() => return None,
         ast::Type::RefType(reference) => declared(&reference.ty()?, self_type, context)?,
         ast::Type::ParenType(inner) => declared(&inner.ty()?, self_type, context)?,
+        ast::Type::SliceType(list) => {
+            Type::List(Box::new(declared(&list.ty()?, self_type, context)?))
+        }
         ast::Type::PathType(path) => {
+            if let Some(part) = vec_part(&path.path()?) {
+                return Some(Type::List(Box::new(declared(&part, self_type, context)?)));
+            }
             let name = path.syntax().text().to_string();
             match name.as_str() {
                 "bool" => Type::Bool,
@@ -310,6 +326,19 @@ pub(super) fn declared(
     })
 }
 
+/// The `T` of `Vec<T>`.
+fn vec_part(path: &ast::Path) -> Option<ast::Type> {
+    let segment = path.segment()?;
+    if path.qualifier().is_some() || segment.name_ref()?.text() != "Vec" {
+        return None;
+    }
+    let mut arguments = segment.generic_arg_list()?.generic_args();
+    let ast::GenericArg::TypeArg(part) = arguments.next()? else {
+        return None;
+    };
+    arguments.next().is_none().then(|| part.ty()).flatten()
+}
+
 struct Reader<'a, 'c> {
     context: &'a Context<'c>,
     /// The type of the `impl` around the function.
@@ -322,6 +351,9 @@ struct Reader<'a, 'c> {
     /// The macro call whose operands are read. They are parsed by themselves,
     /// so the names in them are looked up from here.
     invocation: Option<SyntaxNode>,
+    /// In a closure, which may not assign: an iterator runs it later, or not
+    /// at all.
+    in_closure: bool,
 }
 
 impl Reader<'_, '_> {
@@ -593,6 +625,9 @@ impl Reader<'_, '_> {
 
     /// The local an assignment writes, and the path to the part of it.
     fn place(&mut self, mut target: ast::Expr, depth: usize) -> Option<(String, Vec<Step>)> {
+        if self.in_closure {
+            return None;
+        }
         let mut steps = Vec::new();
         loop {
             target = match target {
@@ -758,15 +793,50 @@ impl Reader<'_, '_> {
     }
 
     fn method(&mut self, call: &ast::MethodCallExpr, depth: usize) -> Option<Expression> {
-        if call.generic_arg_list().is_some() {
-            return None;
-        }
         let name = call.name_ref()?.text().to_string();
-        let receiver = self.expression(&call.receiver()?, depth)?;
-        if texts::advances(&name) && !matches!(receiver, Expression::Method(..)) {
+        // `collect::<Vec<_>>()` and `sum::<u32>()`.
+        let spelled = match call.generic_arg_list() {
+            Some(arguments) => {
+                let mut arguments = arguments.generic_args();
+                match (arguments.next()?, arguments.next()) {
+                    (ast::GenericArg::TypeArg(ty), None) => Some(self.declared(&ty.ty()?)?),
+                    _ => return None,
+                }
+            }
+            None => None,
+        };
+        if spelled.is_some() && !matches!(name.as_str(), "collect" | "sum" | "product") {
             return None;
         }
-        let arguments = self.all(call.arg_list()?.args(), depth)?;
+        // One of a type or trait of the file is read below.
+        if lists::changes(&name) && self.context.members(&name).is_empty() {
+            let (local, steps) = self.place(call.receiver()?, depth)?;
+            let arguments = self.all(call.arg_list()?.args(), depth)?;
+            return Some(Expression::Change(local, steps, name, arguments));
+        }
+        let receiver = self.receiver(&call.receiver()?, depth)?;
+        if lists::advances(&name) && !matches!(receiver, Expression::Method(..)) {
+            return None;
+        }
+        let mut arguments = Vec::new();
+        for argument in call.arg_list()?.args() {
+            arguments.push(match &argument {
+                ast::Expr::ClosureExpr(closure) => self.closure(closure, depth)?,
+                other => self.expression(other, depth)?,
+            });
+        }
+        let total = match name.as_str() {
+            "sum" => Some(ArithOp::Add),
+            "product" => Some(ArithOp::Mul),
+            _ => None,
+        };
+        if let Some(op) = total
+            && arguments.is_empty()
+            && self.context.members(&name).is_empty()
+        {
+            let ty = spelled.unwrap_or(Type::Other);
+            return Some(Expression::Total(op, ty, Box::new(receiver)));
+        }
         let mut places = Vec::new();
         for member in self.context.members(&name) {
             let owners = name == self.context.owner()
@@ -785,12 +855,44 @@ impl Reader<'_, '_> {
                 places.push((String::new(), None));
             }
         }
-        Some(Expression::Method(
-            name,
-            Box::new(receiver),
-            arguments,
-            places,
-        ))
+        let called = Expression::Method(name, Box::new(receiver), arguments, places);
+        Some(match spelled {
+            Some(ty) => Expression::Typed(ty, Box::new(called)),
+            None => called,
+        })
+    }
+
+    /// What a method is called on: a value, or the iterator `(start..end)`.
+    fn receiver(&mut self, receiver: &ast::Expr, depth: usize) -> Option<Expression> {
+        if let ast::Expr::ParenExpr(inner) = receiver
+            && let Some(range @ ast::Expr::RangeExpr(_)) = inner.expr()
+        {
+            return Some(*self.iterable(&range, depth)?);
+        }
+        self.expression(receiver, depth)
+    }
+
+    fn closure(&mut self, closure: &ast::ClosureExpr, depth: usize) -> Option<Expression> {
+        if closure.async_token().is_some()
+            || closure.gen_token().is_some()
+            || closure.static_token().is_some()
+            || closure.for_binder().is_some()
+            || has_attribute(closure.syntax())
+        {
+            return None;
+        }
+        let mut parameters = Vec::new();
+        for parameter in closure.param_list()?.params() {
+            let ty = match parameter.ty() {
+                Some(ty) => self.declared(&ty)?,
+                None => Type::Other,
+            };
+            parameters.push((self.pattern(&parameter.pat()?)?, ty));
+        }
+        let outer = std::mem::replace(&mut self.in_closure, true);
+        let body = self.expression(&closure.body()?, depth);
+        self.in_closure = outer;
+        Some(Expression::Closure(parameters, Box::new(body?)))
     }
 
     /// The place of `function`, an associated one of `ty`. One that is not
