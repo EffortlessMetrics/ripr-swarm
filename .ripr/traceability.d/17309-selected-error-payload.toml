@@ -1,0 +1,4 @@
+[[extend]]
+id = "RIPR-SPEC-0197"
+fixtures = ["fixtures/err_selected_payload_coincident"]
+tests = ["crates/ripr/src/analysis/classify/owner_value/tests.rs::an_error_payload_must_agree_here_and_differ_in_the_same_reachable_variant"]
