@@ -7,6 +7,7 @@ use super::mentions_call;
 use crate::analysis::classify::OwnerPinSyntax;
 use crate::analysis::classify::operand_pin::whole_word_count;
 use crate::analysis::classify::owner_pin::targeted_free_call_reaches_owner;
+use crate::analysis::diff::ChangedFile;
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::{FunctionSummary, RustIndex, TestSummary};
 use crate::analysis::syntax::parse_clean_source_file_memoized;
@@ -78,6 +79,53 @@ fn is_inert(attribute: &ast::Attr) -> bool {
     attribute
         .simple_name()
         .is_some_and(|name| INERT.contains(&name.as_str()))
+}
+
+/// Whether the diff leaves `readers` as they were. The old value is evaluated
+/// through the new text of each reader, so with `n <= 12` rewritten to
+/// `n <= LIMIT` beside `LIMIT` 10 to 12 it answers for a function no version
+/// has. A removed `fn` of a reader's name (its `cfg` twin, or the function a
+/// rename replaces) counts as an edit too.
+///
+/// `changed` is the diff of the file that holds the constant and its readers.
+pub(in crate::analysis) fn readers_are_unedited(
+    readers: &[&FunctionSummary],
+    changed: Option<&ChangedFile>,
+    source: &str,
+) -> bool {
+    let Some(changed) = changed else {
+        return false;
+    };
+    let lines: Vec<&str> = source.lines().collect();
+    readers.iter().all(|reader| {
+        // Attributes and comments directly above belong to the reader.
+        let above = lines
+            .iter()
+            .take(reader.start_line.saturating_sub(1))
+            .rev()
+            .take_while(|line| {
+                let line = line.trim();
+                line.starts_with('#') || line.starts_with("//") || line.ends_with(']')
+            })
+            .count();
+        let span = reader.start_line.saturating_sub(above)..=reader.end_line;
+        let declares = |text: &str| {
+            mask_comments_and_strings(text)
+                .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
+                .filter(|word| !word.is_empty())
+                .collect::<Vec<_>>()
+                .windows(2)
+                .any(|pair| pair[0] == "fn" && pair[1] == reader.name)
+        };
+        !changed
+            .added_lines
+            .iter()
+            .any(|line| span.contains(&line.new_side_line))
+            && !changed
+                .removed_lines
+                .iter()
+                .any(|line| span.contains(&line.new_side_line) || declares(&line.text))
+    })
 }
 
 /// Whether every assertion of `test` that calls one of `readers`

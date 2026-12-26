@@ -459,7 +459,11 @@ fn classify_with_owner(
                             })
                         },
                         &|test| {
-                            probe.changed_const_name().is_some_and(|name| {
+                            super::classify::readers_are_unedited(
+                                &const_readers,
+                                changed_file,
+                                &facts.source,
+                            ) && probe.changed_const_name().is_some_and(|name| {
                                 super::classify::const_items_are_plain(
                                     &facts.source,
                                     name,

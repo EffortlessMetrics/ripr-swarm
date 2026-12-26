@@ -1017,6 +1017,53 @@ fn a_test_with_one_result_for_both_values_does_not_clear_the_constant() -> Resul
     Ok(())
 }
 
+/// When the diff also edits the reader, the old value was read by another
+/// text, so a test of the new value may have passed before too. An edit to
+/// another function of the file takes nothing away.
+#[test]
+fn a_reader_the_diff_also_edits_does_not_clear_the_constant() -> Result<(), String> {
+    let test = "use fx::scale;\n\n#[test]\nfn scales() {\n    assert_eq!(scale(2), 10);\n}\n";
+    let source = |factor: u32, body: &str, rest: &str| {
+        format!(
+            "pub const FACTOR: u32 = {factor};\n\npub fn scale(n: u32) -> u32 {{\n{body}}}\n{rest}"
+        )
+    };
+    let read = "    n * FACTOR\n";
+    let old_reader = "\npub fn older(n: u32) -> u32 {\n    n + 1\n}\n";
+    for (old, new, cleared) in [
+        // `n * 5` becomes `n * FACTOR`: both versions return 10.
+        (source(3, "    n * 5\n", ""), source(5, read, ""), false),
+        (
+            source(3, "    let n = n + 1;\n    n * FACTOR + 1\n", ""),
+            source(5, "    n * FACTOR\n", ""),
+            false,
+        ),
+        // A removed twin of the reader.
+        (
+            format!(
+                "{}\n#[cfg(not(windows))]\npub fn scale(n: u32) -> u32 {{\n    n * 5\n}}\n",
+                source(3, read, "").replace("pub fn", "#[cfg(windows)]\npub fn")
+            ),
+            source(5, read, ""),
+            false,
+        ),
+        (
+            source(3, read, old_reader),
+            source(5, read, &old_reader.replace("n + 1", "n + 2")),
+            true,
+        ),
+    ] {
+        let repo = Repo::create(&old, &new, test)?;
+        let check = text(&repo.ripr(&["check", "--base", "main", "--format", "human-full"])?);
+        assert_eq!(
+            check.contains("holds with FACTOR = 5 and fails with 3"),
+            cleared,
+            "{new}\n{check}"
+        );
+    }
+    Ok(())
+}
+
 /// `demo::scale(..)` is the reader as much as an imported `scale(..)`, and an
 /// ignored sibling test takes nothing from the test that runs.
 #[test]

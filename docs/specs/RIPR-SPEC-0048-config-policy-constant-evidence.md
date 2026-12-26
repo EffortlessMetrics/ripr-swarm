@@ -236,6 +236,10 @@ evaluates the test's assertion on each result.
   RIPR-SPEC-0197 share.
 - A test written for the new value (one that holds only with the new
   initializer) may decide only when, in addition:
+  - the diff leaves every reader as it was, attributes included, and removes no
+    function of a reader's name. The old initializer is read through the new
+    reader, which no version had when both change (`n <= 12` to `n <= LIMIT`
+    beside `LIMIT` 10 to 12);
   - each such call reaches that reader rather than another item of its name,
     under the RIPR-SPEC-0197 free-call rule. That rule does not follow a
     re-export (`pub use m::f`) or a call through a module path (`m::f(2)`), so
