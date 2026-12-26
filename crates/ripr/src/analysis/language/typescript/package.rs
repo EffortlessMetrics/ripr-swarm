@@ -1714,6 +1714,8 @@ fn path_is_inside(file: &Path, package_root: &Path, root: &Path) -> bool {
 ///
 /// `<file>` is the test file path normalized (`\` → `/`) and expressed
 /// relative to `package_root` so the command is runnable from there.
+/// For Jest, `--runTestsByPath` precedes a path that reads differently as a
+/// pattern (#20657).
 ///
 /// Fail-closed: when neither a framework nor a runner resolves, returns
 /// `None`. The caller emits `typescript_test_runner_unresolved` only in
@@ -1748,7 +1750,16 @@ fn verify_command_for_discovery_on(
             // passes. `--coverage=false` overrides it from any config form
             // (#17346).
             let launch = local_binary_launcher(discovery.runner_hint);
-            format!("{launch} jest --coverage=false {file_str}")
+            // Jest reads a positional argument as a regular expression, so a
+            // route directory such as `pages/[id]` or `app/(auth)` selects
+            // another file or none. `--runTestsByPath` takes it literally
+            // (#20657).
+            let by_path = if jest_pattern_misreads_path(&file_str) {
+                " --runTestsByPath"
+            } else {
+                ""
+            };
+            format!("{launch} jest --coverage=false{by_path} {file_str}")
         }
         Some(TsFramework::NodeTest) => {
             if node_test_cannot_load(test_file) {
@@ -1846,6 +1857,13 @@ pub(crate) fn node_test_extension_blocks_verify(
     test_file: &Path,
 ) -> bool {
     node_test_cannot_load(test_file) && discovery.framework_hint == Some(TsFramework::NodeTest)
+}
+
+/// Whether Jest's `testPathPattern` reading of `path` differs from the literal
+/// path. `.` is left out: as a pattern it still matches the file itself, so
+/// ordinary paths keep the plain command.
+fn jest_pattern_misreads_path(path: &str) -> bool {
+    path.contains(['(', ')', '[', ']', '{', '}', '+', '*', '?', '^', '$', '|'])
 }
 
 /// The test file's path relative to the package root, quoted for the host

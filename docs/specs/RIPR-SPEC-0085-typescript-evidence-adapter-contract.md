@@ -192,8 +192,12 @@ command separator prevents the package-script file fallback (#17146).
 
 Jest runs with `--coverage=false` (#17346): a single-file run cannot meet a
 global `coverageThreshold`, so with `collectCoverage: true` it exits 1 after
-every test passes. That is the one runner option a producer emits, and the
-command validators accept it only directly after `jest`.
+every test passes. Jest also reads a positional argument as a regular
+expression, so a path holding any of `()[]{}+*?^$|`, such as
+`pages/[id]/x.test.ts`, is named with
+`<launch> jest --coverage=false --runTestsByPath <file>` (#20657). Those are the
+only runner options a producer emits, and the command validators accept them
+only directly after `jest`, in that order.
 
 A framework binary installed as a devDependency lives in
 `node_modules/.bin`, which is not on `PATH`, so `<launch>` is the resolved
