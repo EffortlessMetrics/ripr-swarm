@@ -272,7 +272,9 @@ A change must not waive its own gaps by editing the baseline (#21193). When the
 candidate input records the evaluated base and head (`run_receipt` on PR
 guidance) and the base commit is readable, a baseline item is honored only if
 the baseline at the base revision, or at its merge base with the head, already
-carries every identity the item joins on. Other items are ignored for this
+carries every identity the item joins on. Either copy that can be read is
+enough. The base copy is looked up under the configured path first, then with
+its directory resolved. Other items are ignored for this
 evaluation, so the gaps they name are new. This covers committed and uncommitted
 edits, and a baseline file the base revision did not have. Metadata such as
 `review` is not an identity. The decision reports
