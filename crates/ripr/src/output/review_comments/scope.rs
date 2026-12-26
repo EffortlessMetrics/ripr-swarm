@@ -18,7 +18,7 @@ pub(crate) struct ReviewCommentsAnalysisScope {
     pub(crate) run_status: &'static str,
     pub(crate) basis: &'static str,
     pub(crate) changed_files: Vec<String>,
-    pub(crate) excluded_languages: Vec<LanguageCompletenessRow>,
+    pub(crate) excluded_languages: Vec<(LanguageCompletenessRow, usize)>,
     pub(crate) changed_lines: usize,
     pub(crate) changed_owner_functions: usize,
     pub(crate) changed_production_files: Vec<String>,

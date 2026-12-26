@@ -240,9 +240,14 @@ fn whole_repo_check_refuses_scoped_incomplete_or_foreign_artifacts() {
         assert!(error.contains(needle), "{name}: {error}");
         if name != "not json" {
             assert!(
-                error.contains("--candidate-tree $(git rev-parse HEAD^{tree})"),
+                error.contains("`ripr check --candidate-tree HEAD --format json > check.json`"),
                 "{name}: {error}"
             );
+            // #20658: nothing in the hint is shell syntax that cmd.exe or
+            // PowerShell reads differently from POSIX sh.
+            for shell_syntax in ["$(", "^", "{"] {
+                assert!(!error.contains(shell_syntax), "{name}: {error}");
+            }
         }
     }
 }

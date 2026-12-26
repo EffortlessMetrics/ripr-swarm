@@ -1,3 +1,4 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::language::python"))]
 use super::*;
 
 const FILTERS: &str = "from django import template\nimport datetime\n\nregister = template.Library()\n\n\n@register.filter\ndef dayssince(delta):\n    return delta.days\n";
