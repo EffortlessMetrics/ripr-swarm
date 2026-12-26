@@ -968,7 +968,10 @@ and single-platform CI was the root cause enabling both.
   workspace lint pass checks `xtask` beside it, and the preflight's covered_by
   combined build compiles it beside the `ripr` integration tests; each lost
   the 16 GiB runner mid-step (exit 143) at three build jobs with only the
-  image's 4 GB swap file. The `Record lint memory baseline` step prints
+  image's 4 GB swap file. The `Ripr Docs Gate` job in `routed-rust.yml` adds it
+  before its first build for the same reason: its `ripr` test builds lost the
+  runner three times on 2026-12-25 and 2026-12-26. The
+  `Record lint memory baseline` step prints
   `lint_memory_before_pswpout`
   and `lint_memory_before_oom_kill` from `/proc/vmstat`, and the
   `Report lint memory pressure` step prints the matching `lint_memory_after_`
