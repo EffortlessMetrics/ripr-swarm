@@ -1047,7 +1047,8 @@ the expected value stays a `todo!()`. The values are copied only when:
   literal argument per parameter, and it is authored at the top level of the
   test's own body, as a statement or `let` initializer or as an asserted
   operand (not a message argument) of a statement `assert!`, `assert_eq!` or
-  `assert_ne!`;
+  `assert_ne!`; when both operands of one assertion call the owner, the
+  second is read if the first does not meet the conditions (#17454);
 - it sits in a `#[test]` function that is not `should_panic`, `ignore` or a
   ripr stub and carries only plain attributes (`test`, lint levels, `doc`),
   outside closures, `async` blocks and `cfg`, with no `return` or `?` before

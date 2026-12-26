@@ -6510,3 +6510,58 @@ impl Bucket {
     }
     Ok(())
 }
+
+/// #17454: when the first owner call inside one assertion supplies values
+/// that are refused (here they leave the owner before the changed
+/// comparison), the second operand's call is tried. With only the refused
+/// call there is no copy, and a usable first call still wins.
+#[test]
+fn second_owner_call_in_one_assertion_supplies_the_inputs() -> Result<(), String> {
+    let owner = "pub fn tax(amount: i64, rate: u32) -> i64 {
+    if amount < 0 {
+        return 0;
+    }
+    if rate >= 10_000 {
+        return 0;
+    }
+    amount
+}
+";
+    let cases = [
+        ("assert_eq!(tax(-1, 5), tax(77, 5) - 77);", Some("77")),
+        ("assert_ne!(tax(-1, 5), tax(77, 5));", Some("77")),
+        ("assert_eq!(tax(-1, 5), 0);", None),
+        ("assert_eq!(tax(42, 5), tax(77, 5) - 35);", Some("42")),
+        // Only the asserted operands run on every pass, not the message.
+        ("assert!(tax(-1, 5) == 0, \"{}\", tax(77, 5));", None),
+    ];
+    for (assertion, copied) in cases {
+        let source = format!(
+            "{owner}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn existing() {{\n        {assertion}\n    }}\n}}\n"
+        );
+        let seam = seam_at(
+            "src/lib.rs",
+            &source,
+            "rate >= 10_000",
+            SeamKind::PredicateBoundary,
+            boundary("rate >= 10_000"),
+        )?;
+        let stub =
+            rust_test_stub(&seam, None, &source, None).map_err(|r| r.reason().to_string())?;
+        match copied {
+            Some(value) => assert!(
+                stub.text.contains(&format!("let amount: i64 = {value};")),
+                "{assertion}\n{}",
+                stub.text
+            ),
+            None => assert!(
+                stub.fill_ins
+                    .iter()
+                    .any(|fill| fill.contains("choose `amount`")),
+                "{assertion}\n{}",
+                stub.text
+            ),
+        }
+    }
+    Ok(())
+}
