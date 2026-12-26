@@ -865,6 +865,16 @@ fn given_getattr_that_does_not_name_a_called_prefixed_method_then_unrelated() ->
         "        return getattr(self, b'_led_%s' % text)(text)\n",
         // Another prefix.
         "        return getattr(self, '_nud_%s' % text)(text)\n",
+        // The local may hold something else when it is called (#18358
+        // review): rebound, called before the lookup, a loop or
+        // comprehension target, or a parameter.
+        "        led = getattr(self, '_led_%s' % text)\n        led = str.upper\n        return led(text)\n",
+        "        led = str.upper\n        out = led(text)\n        led = getattr(self, '_led_%s' % text)\n        return out\n",
+        "        led = getattr(self, '_led_%s' % text)\n        return [led(text) for led in [str.upper]][0]\n",
+        "        led = getattr(self, '_led_%s' % text)\n        for led in [str.upper]:\n            return led(text)\n",
+        "        if not text:\n            text = getattr(self, '_led_%s' % text)\n        return text('x')\n",
+        "        led = getattr(self, '_led_%s' % text)\n        with open(text) as led:\n            return led(text)\n",
+        "        try:\n            out = led(text)\n        except NameError:\n            out = None\n        led = getattr(self, '_led_%s' % text)\n        return out\n",
         // The result is never called, so the method never runs.
         "        return getattr(self, '_led_%s' % text, None) is None\n",
         "        led = getattr(self, '_led_%s' % text)\n        return led\n",

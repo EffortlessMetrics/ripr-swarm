@@ -726,6 +726,10 @@ fn owner_from_function(
             body,
             super::same_class_callees::method_receiver_name(&parameters, &decorators),
             super::same_class_callees::receiver_is_instance(&decorators),
+            &parameters
+                .iter()
+                .map(|parameter| parameter.name.as_str())
+                .collect::<Vec<_>>(),
         );
     // #18358: a parameter or local named `getattr` is not the builtin. A module
     // binding of the name is refused for the whole file after extraction.

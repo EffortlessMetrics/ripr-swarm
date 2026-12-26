@@ -67,6 +67,10 @@ impl DispatchPattern {
 const MIN_DISPATCH_LITERAL_CHARS: usize = 3;
 
 /// What one receiver call may run.
+/// A local bound to something the body may call: its name, what it may run
+/// and the source offset where the binding ends.
+type Alias = (String, Callee, usize);
+
 #[derive(Clone)]
 enum Callee {
     Method(String),
@@ -77,12 +81,14 @@ pub(super) fn same_class_callees_from_body(
     body: &[Stmt],
     receiver: Option<&str>,
     receiver_is_instance: bool,
+    parameter_names: &[&str],
 ) -> (Vec<String>, Vec<DispatchPattern>) {
     let Some(receiver) = receiver else {
         return (Vec::new(), Vec::new());
     };
     let mut aliases = Vec::new();
     collect_bound_method_aliases(body, receiver, &mut aliases);
+    retain_sole_dispatch_aliases(&mut aliases, body, parameter_names);
     let mut callees = Vec::new();
     collect_receiver_calls(body, receiver, &aliases, &mut callees);
     // #17472: `cls = type(self)` or `cls = self.__class__` names the class, so
@@ -100,6 +106,7 @@ pub(super) fn same_class_callees_from_body(
     for class_alias in class_aliases {
         let mut alias_methods = Vec::new();
         collect_bound_method_aliases(body, &class_alias, &mut alias_methods);
+        retain_sole_dispatch_aliases(&mut alias_methods, body, parameter_names);
         collect_receiver_calls(body, &class_alias, &alias_methods, &mut callees);
     }
     let mut methods = Vec::new();
@@ -115,6 +122,19 @@ pub(super) fn same_class_callees_from_body(
     patterns.sort();
     patterns.dedup();
     (methods, patterns)
+}
+
+/// #18358 review: a local holds a dispatch lookup only when that assignment
+/// is the one binding of its name in the method. A parameter, a second
+/// assignment, a loop or `with` target of the same name may hold something
+/// else when the call runs, and a prefix relates every fitting method, so the
+/// lookup is dropped instead of guessed.
+fn retain_sole_dispatch_aliases(aliases: &mut Vec<Alias>, body: &[Stmt], parameter_names: &[&str]) {
+    aliases.retain(|(name, callee, _)| {
+        !matches!(callee, Callee::Dispatch(_))
+            || (!parameter_names.contains(&name.as_str())
+                && super::module_constants::scope_binds_once(body, name))
+    });
 }
 
 /// What `getattr(receiver, <one-slot name>[, default])` may return. None for
@@ -270,11 +290,7 @@ fn class_receiver_aliases(body: &[Stmt], receiver: &str) -> Vec<String> {
     aliases
 }
 
-fn collect_bound_method_aliases(
-    body: &[Stmt],
-    receiver: &str,
-    aliases: &mut Vec<(String, Callee)>,
-) {
+fn collect_bound_method_aliases(body: &[Stmt], receiver: &str, aliases: &mut Vec<Alias>) {
     for stmt in body {
         match stmt {
             Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) | Stmt::ClassDef(_) => {}
@@ -331,17 +347,33 @@ fn collect_bound_method_aliases(
 }
 
 /// Records what `name = value` lets a later `name(` call run.
-fn push_alias(name: &str, value: &Expr, receiver: &str, aliases: &mut Vec<(String, Callee)>) {
+fn push_alias(name: &str, value: &Expr, receiver: &str, aliases: &mut Vec<Alias>) {
+    use rustpython_parser::ast::Ranged;
     let bound = getattr_dispatch(value, receiver)
         .or_else(|| receiver_attribute_name(value, receiver).map(Callee::Method));
-    aliases.extend(bound.map(|callee| (name.to_string(), callee)));
+    let bound_at = usize::from(value.range().end());
+    aliases.extend(bound.map(|callee| (name.to_string(), callee, bound_at)));
 }
 
-fn collect_aliases_in_branches(
-    branches: &[&[Stmt]],
-    receiver: &str,
-    aliases: &mut Vec<(String, Callee)>,
-) {
+/// The aliases a comprehension's element can still see: a comprehension
+/// target of the same name shadows the method's local inside it.
+fn aliases_outside_targets(generators: &[ast::Comprehension], aliases: &[Alias]) -> Vec<Alias> {
+    let mut targets = Vec::new();
+    for generator in generators {
+        super::module_constants::walk_expr(&generator.target, &mut |expr| {
+            if let Expr::Name(name) = expr {
+                targets.push(name.id.to_string());
+            }
+        });
+    }
+    aliases
+        .iter()
+        .filter(|(name, _, _)| !targets.contains(name))
+        .cloned()
+        .collect()
+}
+
+fn collect_aliases_in_branches(branches: &[&[Stmt]], receiver: &str, aliases: &mut Vec<Alias>) {
     for body in branches {
         collect_bound_method_aliases(body, receiver, aliases);
     }
@@ -353,7 +385,7 @@ fn collect_aliases_in_try(
     orelse: &[Stmt],
     finalbody: &[Stmt],
     receiver: &str,
-    aliases: &mut Vec<(String, Callee)>,
+    aliases: &mut Vec<Alias>,
 ) {
     collect_bound_method_aliases(body, receiver, aliases);
     for handler in handlers {
@@ -367,7 +399,7 @@ fn collect_aliases_in_try(
 fn collect_receiver_calls(
     body: &[Stmt],
     receiver: &str,
-    aliases: &[(String, Callee)],
+    aliases: &[Alias],
     callees: &mut Vec<Callee>,
 ) {
     for stmt in body {
@@ -459,7 +491,7 @@ fn collect_receiver_calls(
 fn collect_calls_in_branches(
     branches: &[&[Stmt]],
     receiver: &str,
-    aliases: &[(String, Callee)],
+    aliases: &[Alias],
     callees: &mut Vec<Callee>,
 ) {
     for body in branches {
@@ -473,7 +505,7 @@ fn collect_calls_in_try(
     orelse: &[Stmt],
     finalbody: &[Stmt],
     receiver: &str,
-    aliases: &[(String, Callee)],
+    aliases: &[Alias],
     callees: &mut Vec<Callee>,
 ) {
     collect_receiver_calls(body, receiver, aliases, callees);
@@ -488,7 +520,7 @@ fn collect_calls_in_try(
 fn collect_calls_from_expr(
     expr: &Expr,
     receiver: &str,
-    aliases: &[(String, Callee)],
+    aliases: &[Alias],
     callees: &mut Vec<Callee>,
 ) {
     match expr {
@@ -496,8 +528,12 @@ fn collect_calls_from_expr(
             if let Some(method) = receiver_attribute_name(call.func.as_ref(), receiver) {
                 callees.push(Callee::Method(method));
             } else if let Expr::Name(name) = call.func.as_ref() {
-                for (alias, callee) in aliases {
-                    if alias == name.id.as_str() {
+                for (alias, callee, bound_at) in aliases {
+                    // A dispatch lookup counts only for a call written after
+                    // it; a bound-method alias keeps its earlier reading.
+                    let after_binding = !matches!(callee, Callee::Dispatch(_))
+                        || usize::from(call.range.start()) >= *bound_at;
+                    if alias == name.id.as_str() && after_binding {
                         callees.push(callee.clone());
                     }
                 }
@@ -578,12 +614,22 @@ fn collect_calls_from_expr(
         Expr::YieldFrom(yield_expr) => {
             collect_calls_from_expr(&yield_expr.value, receiver, aliases, callees);
         }
-        Expr::ListComp(comp) => collect_calls_from_expr(&comp.elt, receiver, aliases, callees),
-        Expr::SetComp(comp) => collect_calls_from_expr(&comp.elt, receiver, aliases, callees),
-        Expr::GeneratorExp(comp) => collect_calls_from_expr(&comp.elt, receiver, aliases, callees),
+        Expr::ListComp(comp) => {
+            let aliases = aliases_outside_targets(&comp.generators, aliases);
+            collect_calls_from_expr(&comp.elt, receiver, &aliases, callees);
+        }
+        Expr::SetComp(comp) => {
+            let aliases = aliases_outside_targets(&comp.generators, aliases);
+            collect_calls_from_expr(&comp.elt, receiver, &aliases, callees);
+        }
+        Expr::GeneratorExp(comp) => {
+            let aliases = aliases_outside_targets(&comp.generators, aliases);
+            collect_calls_from_expr(&comp.elt, receiver, &aliases, callees);
+        }
         Expr::DictComp(comp) => {
-            collect_calls_from_expr(&comp.key, receiver, aliases, callees);
-            collect_calls_from_expr(&comp.value, receiver, aliases, callees);
+            let aliases = aliases_outside_targets(&comp.generators, aliases);
+            collect_calls_from_expr(&comp.key, receiver, &aliases, callees);
+            collect_calls_from_expr(&comp.value, receiver, &aliases, callees);
         }
         // Nested functions are skipped at the statement level; lambdas are the
         // expression equivalent and must not contribute `self.` edges.
