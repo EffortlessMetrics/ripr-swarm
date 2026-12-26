@@ -1,5 +1,5 @@
-use super::baseline_change::{BaselineComparison, honor_base_entries};
-use super::baseline_match::{BaselineIndex, baseline_index_from_value};
+use super::baseline_change::{BaselineComparison, honor_base_identities};
+use super::baseline_match::BaselineIndex;
 use super::model::*;
 use super::{display_path, read_json_value_with_display, string_field};
 use crate::output::gap_decision_ledger::{self, GapRecord};
@@ -668,8 +668,7 @@ pub(super) fn read_baseline_impl(
                 ));
                 return unused();
             }
-            let (value, comparison) = honor_base_entries(&input.root, path, range, value);
-            (baseline_index_from_value(&value), comparison)
+            honor_base_identities(&input.root, path, range, &value)
         }
         Err(error) if input.mode.requires_baseline() => {
             config_errors.push(format!(

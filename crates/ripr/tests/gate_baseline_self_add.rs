@@ -255,6 +255,118 @@ fn entries_the_base_carries_stay_honored() -> Result<(), String> {
     Ok(())
 }
 
+/// Recreating the baseline after a line moved changes the line, seam and source
+/// ids of an entry but not its gap id, so it is still the same old debt.
+#[test]
+fn a_recreated_baseline_keeps_old_debt_and_adds_nothing() -> Result<(), String> {
+    let (fixture, _debt, baseline) = repo_with_debt("recreate")?;
+    let root = &fixture.0;
+    let base = commit(root, "baseline")?;
+    write(
+        root,
+        "src/lib.rs",
+        &format!(
+            "pub mod build;\n// one\n// two\n{}",
+            MAJOR.replace("major >= 10 {", "major > 10 { // touched")
+        ),
+    )?;
+    commit(root, "move baselined line")?;
+    let recreate = || -> Result<Value, String> {
+        let created = ripr(root, &["baseline", "create", "--from", DECISION, "--force"])?;
+        assert_eq!(created.status.code(), Some(0), "{created:?}");
+        json(root, BASELINE)
+    };
+
+    let (code, decision, _) = check(root, &base)?;
+    assert_eq!(code, Some(0), "{decision}");
+    let old: Value = serde_json::from_str(&baseline).map_err(|e| e.to_string())?;
+    let new = recreate()?;
+    let (old, new) = (
+        &old["entries"][0]["identity"],
+        &new["entries"][0]["identity"],
+    );
+    assert!(old["canonical_gap_id"].is_string(), "{old}");
+    assert_eq!(old["canonical_gap_id"], new["canonical_gap_id"]);
+    assert_ne!(old["fallback"], new["fallback"]);
+    commit(root, "recreate the baseline")?;
+    let (code, decision, _) = check(root, &base)?;
+    assert_eq!(code, Some(0), "{decision}");
+    assert_eq!(decision["status"], "advisory", "{decision}");
+    assert_eq!(decision.get("baseline_change"), None, "{decision}");
+
+    // Control: a new gap recreated into the same file still blocks, and it is
+    // the only one named.
+    add_new_gap(root)?;
+    commit(root, "new gap")?;
+    let (code, decision, _) = check(root, &base)?;
+    assert_eq!(code, Some(3), "{decision}");
+    let gap = blocking_gap(&decision)?;
+    let new = recreate()?;
+    assert!(new["entries"].to_string().contains(&gap), "{new}");
+    commit(root, "recreate the baseline with the new gap")?;
+    let (code, decision, _) = check(root, &base)?;
+    assert_eq!(code, Some(3), "{decision}");
+    assert_eq!(blocking_gap(&decision)?, gap, "{decision}");
+    assert_eq!(decision["summary"]["blocking"], 1, "{decision}");
+    assert_eq!(
+        decision["baseline_change"]["entries_not_honored"],
+        serde_json::json!([gap]),
+        "{decision}"
+    );
+    Ok(())
+}
+
+/// A new gap id hidden in another field of an old entry waives nothing, and the
+/// old entry keeps the identities the base has.
+#[test]
+fn a_gap_hidden_in_an_old_entry_still_blocks() -> Result<(), String> {
+    let (fixture, _debt, baseline) = repo_with_debt("hidden")?;
+    let root = &fixture.0;
+    let base = commit(root, "baseline")?;
+    add_new_gap(root)?;
+    write(
+        root,
+        "src/lib.rs",
+        &format!(
+            "pub mod build;\n{}",
+            MAJOR.replace("major >= 10 {", "major > 10 { // touched")
+        ),
+    )?;
+    commit(root, "new gap and touched debt")?;
+    let (code, decision, _) = check(root, &base)?;
+    assert_eq!(code, Some(3), "{decision}");
+    let gap = blocking_gap(&decision)?;
+
+    for (parent, field, listed) in [
+        ("evidence_record", "canonical_gap_id", true),
+        ("identity", "source_id", false),
+    ] {
+        let mut edited: Value = serde_json::from_str(&baseline).map_err(|e| e.to_string())?;
+        edited["entries"][0][parent][field] = Value::from(gap.as_str());
+        write(root, BASELINE, &edited.to_string())?;
+        let (code, decision, _) = check(root, &base)?;
+        assert_eq!(code, Some(3), "{parent}.{field}: {decision}");
+        assert_eq!(blocking_gap(&decision)?, gap, "{parent}.{field}");
+        assert_eq!(
+            decision["summary"]["blocking"], 1,
+            "{parent}.{field}: {decision}"
+        );
+        assert!(
+            decision["decisions"]
+                .to_string()
+                .contains("its baseline entry is not in the base revision's copy"),
+            "{parent}.{field}: {decision}"
+        );
+        let expected = listed.then(|| serde_json::json!([gap]));
+        assert_eq!(
+            decision.pointer("/baseline_change/entries_not_honored"),
+            expected.as_ref(),
+            "{parent}.{field}: {decision}"
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn a_baseline_only_change_is_disclosed_without_blocking() -> Result<(), String> {
     let (fixture, _debt, baseline) = repo_with_debt("refresh")?;
