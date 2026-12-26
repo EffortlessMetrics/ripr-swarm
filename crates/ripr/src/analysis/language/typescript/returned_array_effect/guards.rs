@@ -173,11 +173,88 @@ pub(super) fn module_text_is_plain(file: &Path, source: &str, name: &str, line: 
     .unwrap_or(false)
 }
 
-fn read_source(root: &Path, file: &Path) -> Option<String> {
+pub(super) fn read_source(root: &Path, file: &Path) -> Option<String> {
     crate::analysis::committed_source::read_source_bytes(root, file)
         .ok()
         .flatten()
         .and_then(super::super::decode_source_bytes)
+}
+
+/// Whether the edit of `line` is an edit of code. The module with `old` in
+/// its place parses, and on neither side does the line start or end inside a
+/// string, template literal, regular expression, JSX text or comment, whose
+/// other lines an edit of this one would change the meaning of.
+pub(super) fn edit_stays_in_code(file: &Path, source: &str, line: usize, old: &str) -> bool {
+    let Some(at) = line.checked_sub(1) else {
+        return false;
+    };
+    let mut lines: Vec<&str> = source.split('\n').collect();
+    let Some(changed) = lines.get(at).copied() else {
+        return false;
+    };
+    let start: usize = lines.iter().take(at).map(|l| l.len() + 1).sum();
+    let ending = if changed.ends_with('\r') { "\r" } else { "" };
+    let old_line = format!("{old}{ending}");
+    let end = start + changed.len() - ending.len();
+    let old_end = start + old.len();
+    lines[at] = &old_line;
+    let old_source = lines.join("\n");
+    line_is_outside_tokens(file, source, start, end)
+        && line_is_outside_tokens(file, &old_source, start, old_end)
+}
+
+/// Whether `source` parses and neither byte offset falls inside a token that
+/// can cross a line break.
+fn line_is_outside_tokens(file: &Path, source: &str, start: usize, end: usize) -> bool {
+    parse_on_worker(file, source, move |file, source, allocator| {
+        let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
+        if !parsed.errors.is_empty() {
+            return false;
+        }
+        let mut tokens = Tokens(
+            parsed
+                .program
+                .comments
+                .iter()
+                .map(|comment| comment.span)
+                .collect(),
+        );
+        tokens.visit_program(&parsed.program);
+        !tokens.0.iter().any(|span| {
+            [start, end]
+                .iter()
+                .any(|at| (span.start as usize) < *at && *at < span.end as usize)
+        })
+    })
+    .unwrap_or(false)
+}
+
+struct Tokens(Vec<oxc_span::Span>);
+
+impl<'a> Visit<'a> for Tokens {
+    fn visit_string_literal(&mut self, literal: &oxc_ast::ast::StringLiteral<'a>) {
+        self.0.push(literal.span);
+    }
+
+    fn visit_template_literal(&mut self, literal: &oxc_ast::ast::TemplateLiteral<'a>) {
+        self.0.push(literal.span);
+        walk::walk_template_literal(self, literal);
+    }
+
+    fn visit_ts_template_literal_type(
+        &mut self,
+        literal: &oxc_ast::ast::TSTemplateLiteralType<'a>,
+    ) {
+        self.0.push(literal.span);
+    }
+
+    fn visit_reg_exp_literal(&mut self, literal: &oxc_ast::ast::RegExpLiteral<'a>) {
+        self.0.push(literal.span);
+    }
+
+    fn visit_jsx_text(&mut self, text: &oxc_ast::ast::JSXText<'a>) {
+        self.0.push(text.span);
+    }
 }
 
 struct OwnerNames<'n> {
@@ -272,31 +349,27 @@ fn squeeze(text: &str) -> String {
 }
 
 impl TestFile {
-    /// `None` when the file cannot be read, or anywhere redefines a matcher,
-    /// equality or snapshot form, or reaches hidden code.
+    /// `None` when the file cannot be read, reaches hidden code, or may
+    /// redefine a matcher, skip a test at run time or end the process.
     pub(super) fn read(root: &Path, file: &Path) -> Option<Self> {
         Self::parse(file, &read_source(root, file)?)
     }
 
     pub(super) fn parse(file: &Path, source: &str) -> Option<Self> {
-        let squeezed = squeeze(source);
-        let redefines = [
-            "expect.extend",
-            "expect?.extend",
-            "[\"extend\"]",
-            "['extend']",
-            "[`extend`]",
-            "addEqualityTesters",
-            "addSnapshotSerializer",
-        ]
-        .iter()
-        .any(|form| squeezed.contains(form));
+        let redefines = ["addEqualityTesters", "addSnapshotSerializer"]
+            .iter()
+            .any(|form| source.contains(form));
         if redefines || reaches_hidden_code(source) {
             return None;
         }
         parse_on_worker(file, source, |file, source, allocator| {
             let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
             if !parsed.errors.is_empty() {
+                return None;
+            }
+            let mut runner = Runner::default();
+            runner.visit_program(&parsed.program);
+            if runner.refused {
                 return None;
             }
             let mut tests = Tests {
@@ -314,7 +387,8 @@ impl TestFile {
     }
 
     /// Whether the assertion is a direct statement of its test callback with
-    /// no `return` or `throw` before it.
+    /// no `return` or `throw` before it. A callback with a parameter has none:
+    /// its context can skip the test.
     pub(super) fn always_runs(
         &self,
         test: &TypeScriptTest,
@@ -337,6 +411,176 @@ impl TestFile {
             })
         })
     }
+}
+
+fn takes_nothing(params: &FormalParameters<'_>) -> bool {
+    params.items.is_empty() && params.rest.is_none()
+}
+
+const HOOKS: [&str; 7] = [
+    "beforeEach",
+    "beforeAll",
+    "afterEach",
+    "afterAll",
+    "aroundEach",
+    "before",
+    "after",
+];
+
+/// Names a test file must not bind itself: the calls the credit relies on.
+const RUNNER_NAMES: [&str; 6] = [
+    "test",
+    "it",
+    "describe",
+    "expect",
+    "assert",
+    "deepStrictEqual",
+];
+
+/// `expect.<name>` that reads or builds a value and redefines nothing.
+const EXPECT_HELPERS: [&str; 11] = [
+    "any",
+    "anything",
+    "arrayContaining",
+    "objectContaining",
+    "stringContaining",
+    "stringMatching",
+    "closeTo",
+    "assertions",
+    "hasAssertions",
+    "soft",
+    "not",
+];
+
+/// Whether anything in a test file may change what its assertions do or
+/// whether its tests run. Comments and string contents are not read, except as
+/// a computed key.
+#[derive(Default)]
+struct Runner {
+    /// Offsets of the `expect`, `process` and hook references seen in a
+    /// position that is allowed.
+    allowed: Vec<u32>,
+    refused: bool,
+}
+
+impl Runner {
+    fn name(&mut self, name: &str) {
+        self.refused |= matches!(name, "skip" | "extend" | "arguments");
+    }
+}
+
+impl<'a> Visit<'a> for Runner {
+    fn visit_identifier_name(&mut self, identifier: &oxc_ast::ast::IdentifierName<'a>) {
+        let name = identifier.name.as_str();
+        self.name(name);
+        self.refused |= matches!(name, "expect" | "process");
+    }
+
+    fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {
+        let name = identifier.name.as_str();
+        self.name(name);
+        if (matches!(name, "expect" | "process") || HOOKS.contains(&name))
+            && !self.allowed.contains(&identifier.span.start)
+        {
+            self.refused = true;
+        }
+    }
+
+    fn visit_binding_identifier(&mut self, identifier: &BindingIdentifier<'a>) {
+        let name = identifier.name.as_str();
+        self.name(name);
+        self.refused |=
+            RUNNER_NAMES.contains(&name) && !self.allowed.contains(&identifier.span.start);
+    }
+
+    // Importing or requiring a runner name is the one way to bind it. The
+    // specifiers are not walked: `{ expect }` is not a mention of it.
+    fn visit_import_declaration(&mut self, import: &oxc_ast::ast::ImportDeclaration<'a>) {
+        self.refused |= matches!(import.source.value.as_str(), "process" | "node:process");
+        for specifier in import.specifiers.iter().flatten() {
+            if let oxc_ast::ast::ImportDeclarationSpecifier::ImportSpecifier(named) = specifier {
+                let imported = named.imported.name();
+                self.name(imported.as_str());
+                // `expect` under another name escapes every check here.
+                self.refused |= imported == "expect" && named.local.name != "expect";
+            }
+        }
+    }
+
+    fn visit_variable_declarator(&mut self, declarator: &oxc_ast::ast::VariableDeclarator<'a>) {
+        if let Some(Expression::CallExpression(call)) = &declarator.init
+            && matches!(&call.callee, Expression::Identifier(id) if id.name == "require")
+        {
+            for identifier in declarator.id.get_binding_identifiers() {
+                self.allowed.push(identifier.span.start);
+            }
+        }
+        walk::walk_variable_declarator(self, declarator);
+    }
+
+    fn visit_static_member_expression(
+        &mut self,
+        member: &oxc_ast::ast::StaticMemberExpression<'a>,
+    ) {
+        if let Expression::Identifier(object) = &member.object {
+            let property = member.property.name.as_str();
+            let allowed = match object.name.as_str() {
+                "expect" => EXPECT_HELPERS.contains(&property),
+                "process" => !matches!(property, "exit" | "abort" | "reallyExit" | "kill"),
+                _ => false,
+            };
+            if allowed {
+                self.allowed.push(object.span.start);
+            }
+        }
+        walk::walk_static_member_expression(self, member);
+    }
+
+    // A key spelled or built inside `[..]`.
+    fn visit_computed_member_expression(
+        &mut self,
+        member: &oxc_ast::ast::ComputedMemberExpression<'a>,
+    ) {
+        if let Expression::StringLiteral(key) = &member.expression {
+            self.name(key.value.as_str());
+        }
+        self.refused |= matches!(member.object, Expression::ThisExpression(_));
+        walk::walk_computed_member_expression(self, member);
+    }
+
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        let callee = match &call.callee {
+            Expression::Identifier(id) => {
+                if id.name == "expect" || HOOKS.contains(&id.name.as_str()) {
+                    self.allowed.push(id.span.start);
+                }
+                id.name.as_str()
+            }
+            Expression::StaticMemberExpression(member) => member.property.name.as_str(),
+            _ => "",
+        };
+        // A hook runs around every test, and its context can skip one.
+        if HOOKS.contains(&callee) {
+            self.refused |= !call
+                .arguments
+                .iter()
+                .all(|argument| match argument.as_expression() {
+                    Some(Expression::ArrowFunctionExpression(arrow)) => {
+                        takes_nothing(&arrow.params)
+                    }
+                    Some(Expression::FunctionExpression(function)) => {
+                        takes_nothing(&function.params)
+                    }
+                    Some(Expression::NumericLiteral(_)) => true,
+                    _ => false,
+                });
+        }
+        walk::walk_call_expression(self, call);
+    }
+
+    fn visit_ts_type(&mut self, _: &TSType<'a>) {}
+
+    fn visit_ts_type_annotation(&mut self, _: &TSTypeAnnotation<'a>) {}
 }
 
 /// The identifier a call chain such as `expect(x).toEqual(y)` starts from.
@@ -416,10 +660,14 @@ impl<'a> Visit<'a> for Tests<'_> {
             let line = self.line(call.span.start);
             for argument in &call.arguments {
                 match argument.as_expression() {
-                    Some(Expression::ArrowFunctionExpression(arrow)) => {
+                    Some(Expression::ArrowFunctionExpression(arrow))
+                        if takes_nothing(&arrow.params) =>
+                    {
                         self.body(line, &arrow.body);
                     }
-                    Some(Expression::FunctionExpression(function)) => {
+                    Some(Expression::FunctionExpression(function))
+                        if takes_nothing(&function.params) =>
+                    {
                         if let Some(body) = function.body.as_ref() {
                             self.body(line, body);
                         }

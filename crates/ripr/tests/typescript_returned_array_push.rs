@@ -55,6 +55,12 @@ fn write_file(root: &Path, relative: &str, contents: &str) -> Result<(), String>
 /// The classification of the one changed line of `source`, rewritten from
 /// `old` to `new`, under a test whose body is `body`.
 fn classification(source: &str, old: &str, new: &str, body: &str) -> Result<String, String> {
+    let tests = format!("test('t', () => {{\n{body}\n}});\n");
+    classification_of(source, old, new, &tests)
+}
+
+/// [`classification`] under `tests`, the whole test file after its imports.
+fn classification_of(source: &str, old: &str, new: &str, tests: &str) -> Result<String, String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let root = std::env::temp_dir().join(format!(
         "ripr-ts-returned-push-{}-{}",
@@ -86,7 +92,7 @@ fn classification(source: &str, old: &str, new: &str, body: &str) -> Result<Stri
         root,
         "test/m.test.ts",
         &format!(
-            "import {{ test, expect }} from 'vitest';\nimport {{ {name} }} from '../src/m';\ntest('t', () => {{\n{body}\n}});\n"
+            "import {{ test, expect, describe, beforeEach }} from 'vitest';\nimport {{ {name} }} from '../src/m';\n{tests}"
         ),
     )?;
     let at = index + 1;
@@ -268,6 +274,73 @@ fn an_assertion_in_a_branch_that_never_runs_earns_no_credit() -> Result<(), Stri
             "exposed",
             "{body}"
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn an_edit_on_a_line_that_starts_or_ends_inside_a_string_earns_no_credit() -> Result<(), String> {
+    // Each pair of versions returns the same array, so no assertion can tell
+    // them apart.
+    let cases = [
+        (
+            "result.push(`p\n   q`); result.push(a);",
+            r#"q`); result.push(a);"#,
+            r#"q`); result.push(a.slice(0));"#,
+            r#"expect(build("x")).toStrictEqual(["p\n   q", "x"]);"#,
+        ),
+        (
+            "result.push(a); result.push(`p   \nq`);",
+            "result.push(a); result.push(`p   ",
+            "result.push(a.slice(0)); result.push(`p   ",
+            r#"expect(build("x")).toStrictEqual(["x", "p   \nq"]);"#,
+        ),
+        (
+            "result.push(\"p\\\n   q\"); result.push(a);",
+            r#"q"); result.push(a);"#,
+            r#"q"); result.push(a.slice(0));"#,
+            r#"expect(build("x")).toStrictEqual(["p   q", "x"]);"#,
+        ),
+    ];
+    for (statement, old, new, body) in cases {
+        let source = FLAT.replace("result.push(a);", statement);
+        for source in [source.replace('\n', "\r\n"), source] {
+            assert_eq!(
+                classification(&source, old, new, body)?,
+                "weakly_exposed",
+                "{source}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_test_that_may_skip_itself_or_redefine_its_matcher_earns_no_credit() -> Result<(), String> {
+    let run = |tests: &str| classification_of(FLAT, FLAT_OLD, FLAT_NEW, tests);
+    let plain = format!("test('t', () => {{\n  {FLAT_ASSERT}\n}});\n");
+    for kept in [
+        plain.clone(),
+        format!("describe('d', () => {{\n{plain}}});\n"),
+        format!("beforeEach(() => {{}});\n{plain}"),
+        format!("expect.assertions(1);\n{plain}"),
+    ] {
+        assert_eq!(run(&kept)?, "exposed", "{kept}");
+    }
+    for refused in [
+        format!("test('t', ({{ skip }}) => {{\n  skip();\n  {FLAT_ASSERT}\n}});\n"),
+        format!(
+            "test('t', (context) => {{\n  const {{ skip }} = context;\n  skip();\n  {FLAT_ASSERT}\n}});\n"
+        ),
+        format!("beforeEach((ctx) => ctx.skip());\n{plain}"),
+        format!("beforeEach((ctx) => ctx['sk' + 'ip']());\n{plain}"),
+        format!("const e = expect;\ne.extend({{}});\n{plain}"),
+        format!("const {{ extend }} = expect;\nextend({{}});\n{plain}"),
+        format!("expect['ex' + 'tend']({{}});\n{plain}"),
+        format!("process.exit(0);\n{plain}"),
+        format!("test('o', () => {{\n  process.abort();\n}});\n{plain}"),
+    ] {
+        assert_ne!(run(&refused)?, "exposed", "{refused}");
     }
     Ok(())
 }

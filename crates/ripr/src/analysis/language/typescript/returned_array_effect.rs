@@ -27,7 +27,7 @@ mod guards;
 mod tests;
 
 use super::*;
-use guards::{TestFile, module_keeps_builtins_and_owner, owner_body_is_plain};
+use guards::{TestFile, module_keeps_builtins_and_owner, owner_body_is_plain, read_source};
 use oxc_ast::ast::{
     ArrayExpressionElement, BinaryOperator, BindingPattern, Declaration,
     ExportDefaultDeclarationKind, FormalParameters, LogicalOperator, UnaryOperator,
@@ -105,15 +105,27 @@ pub(crate) fn ts_returned_array_effect_pins(
     let Some(changed) = lines.get(offset).copied() else {
         return facts;
     };
-    if changed.trim() != line_text.trim() {
+    // The old side is the diff's line byte for byte: indentation or trailing
+    // space it drops may belong to a string.
+    let (body, ending) = match changed.strip_suffix('\r') {
+        Some(body) => (body, "\r"),
+        None => (changed, ""),
+    };
+    if body != line_text.strip_suffix('\r').unwrap_or(line_text) {
         return facts;
     }
-    lines[offset] = old.trim();
+    let old = old.strip_suffix('\r').unwrap_or(old);
+    let old_line = format!("{old}{ending}");
+    lines[offset] = &old_line;
     let old_source = lines.join("\n");
     let line_start: usize = source.split('\n').take(offset).map(|l| l.len() + 1).sum();
     let line_end = line_start + changed.len();
     let cases = assertion_cases(owner, candidates, alias_map, root);
-    if cases.is_empty() || !module_keeps_builtins_and_owner(owner, root, line) {
+    if cases.is_empty()
+        || !module_keeps_builtins_and_owner(owner, root, line)
+        || !read_source(root, &owner.file)
+            .is_some_and(|module| guards::edit_stays_in_code(&owner.file, &module, line, old))
+    {
         return facts;
     }
     let inputs: Vec<(Vec<String>, String, bool)> = cases
@@ -138,7 +150,10 @@ pub(crate) fn ts_returned_array_effect_pins(
         }
         let new_function = owner_function(&new_program.program, &name)?;
         let old_function = owner_function(&old_program.program, &name)?;
-        if !changes_returned_array(&new_function, line_start, line_end) {
+        if !changes_returned_array(&new_function, line_start, line_end)
+            || statements_off_line(&old_function, old_source, offset)
+                != statements_off_line(&new_function, new_source, offset)
+        {
             return None;
         }
         Some(
@@ -365,6 +380,59 @@ fn block_arrow<'p, 'a>(expression: &'p Expression<'a>, name: &str) -> Option<Fun
     plain_function(&arrow.params, &arrow.body, name)
 }
 
+/// The first and last line and the kind of every body statement that does not
+/// start on the changed line. An edit of that line alone keeps them all.
+fn statements_off_line(
+    function: &Function<'_, '_>,
+    source: &str,
+    changed: usize,
+) -> Vec<(usize, usize, u8)> {
+    struct Shape<'s> {
+        source: &'s str,
+        changed: usize,
+        kept: Vec<(usize, usize, u8)>,
+    }
+    impl Shape<'_> {
+        fn line(&self, offset: u32) -> usize {
+            let before = self.source.as_bytes().iter().take(offset as usize);
+            before.filter(|byte| **byte == b'\n').count()
+        }
+    }
+    impl<'a> Visit<'a> for Shape<'_> {
+        fn visit_statement(&mut self, statement: &Statement<'a>) {
+            let span = oxc_span::GetSpan::span(statement);
+            let first = self.line(span.start);
+            if first != self.changed {
+                let last = self.line(span.end);
+                self.kept.push((first, last, statement_kind(statement)));
+            }
+            walk::walk_statement(self, statement);
+        }
+    }
+    let mut shape = Shape {
+        source,
+        changed,
+        kept: Vec::new(),
+    };
+    shape.visit_function_body(function.body);
+    shape.kept
+}
+
+/// The kinds [`owner_body_is_plain`] admits; any other is one kind.
+fn statement_kind(statement: &Statement<'_>) -> u8 {
+    match statement {
+        Statement::VariableDeclaration(_) => 1,
+        Statement::ExpressionStatement(_) => 2,
+        Statement::IfStatement(_) => 3,
+        Statement::ContinueStatement(_) => 4,
+        Statement::BreakStatement(_) => 5,
+        Statement::ReturnStatement(_) => 6,
+        Statement::BlockStatement(_) => 7,
+        Statement::ForOfStatement(_) => 8,
+        _ => 0,
+    }
+}
+
 /// Whether the changed line is one `<receiver>.push(..)` or `.unshift(..)`
 /// statement whose receiver is a top-level `const` array literal that the
 /// body's last statement returns by name.
@@ -575,16 +643,22 @@ impl<'a> Machine<'_, 'a, '_> {
         }
     }
 
-    fn store(&self, slot: &Slot, depth: usize) -> Option<Value> {
+    /// The result as a tree. Shared arrays are copied once per reference, so
+    /// every node visited is charged; the comparison with the expected value
+    /// then reads no more than was charged.
+    fn store(&mut self, slot: &Slot, depth: usize) -> Option<Value> {
+        self.charge(std::slice::from_ref(slot))?;
         match slot {
             Slot::Scalar(value) => Some(value.clone()),
-            Slot::Array(index) if depth < MAX_CALL_DEPTH => self
-                .arrays
-                .get(*index)?
-                .iter()
-                .map(|item| self.store(item, depth + 1))
-                .collect::<Option<Vec<_>>>()
-                .map(Value::List),
+            Slot::Array(index) if depth < MAX_CALL_DEPTH => {
+                let length = self.arrays.get(*index)?.len();
+                let mut items = Vec::new();
+                for at in 0..length {
+                    let item = self.arrays.get(*index)?.get(at)?.clone();
+                    items.push(self.store(&item, depth + 1)?);
+                }
+                Some(Value::List(items))
+            }
             Slot::Array(_) => None,
         }
     }
@@ -973,8 +1047,18 @@ impl<'a> Machine<'_, 'a, '_> {
                         self.array(kept)
                     }
                     ("join", [Slot::Scalar(Value::Text(separator))]) => {
-                        let parts = items.iter().map(text_of).collect::<Option<Vec<_>>>()?;
-                        Some(Slot::Scalar(ascii(&parts.join(separator))?))
+                        // Refuse before the joined string is allocated.
+                        let mut joined = String::new();
+                        for (at, item) in items.iter().enumerate() {
+                            if at > 0 {
+                                joined.push_str(separator);
+                            }
+                            joined.push_str(&text_of(item)?);
+                            if joined.len() > MAX_LENGTH {
+                                return None;
+                            }
+                        }
+                        Some(Slot::Scalar(ascii(&joined)?))
                     }
                     _ => None,
                 }

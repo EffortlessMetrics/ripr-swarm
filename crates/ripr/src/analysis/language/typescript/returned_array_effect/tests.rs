@@ -1,4 +1,4 @@
-use super::guards::{TestFile, module_text_is_plain};
+use super::guards::{TestFile, edit_stays_in_code, module_text_is_plain};
 use super::*;
 
 const FLAT: &str = "export function build(a: string): string[] {\n  const result: string[] = [];\n  result.push(a);\n  return result;\n}\n";
@@ -173,4 +173,37 @@ fn a_local_the_test_mentions_a_third_time_is_not_the_owner_result() {
     for mutation in ["got.length = 0;", "got[1] = \"x\";", "got.pop();"] {
         assert_eq!(untouched(mutation), Some(false), "{mutation}");
     }
+}
+
+#[test]
+fn a_shared_array_is_charged_for_every_copy_of_it() {
+    // Four levels of 200 references: 1.6e9 leaves from 800 stored items.
+    let mut body = "  const a0 = a;\n".to_string();
+    for level in 1..=4 {
+        let below = format!("a{}", level - 1);
+        body.push_str(&format!(
+            "  const a{level} = [{}];\n",
+            vec![below; 200].join(", ")
+        ));
+    }
+    body.push_str("  result.push(a4);");
+    let started = std::time::Instant::now();
+    assert_eq!(run(&owner(&body)), None);
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+}
+
+#[test]
+fn an_edit_of_a_line_inside_a_string_or_comment_is_refused() {
+    let edit = |source: &str, line: usize, old: &str| {
+        edit_stays_in_code(Path::new("src/m.ts"), source, line, old)
+    };
+    assert!(edit(FLAT, 3, "  result.push(a.slice(0));"));
+    let template = owner("  result.push(`p\n   q`); result.push(a);");
+    assert!(!edit(&template, 4, "   q`); result.push(a.slice(0));"));
+    assert!(!edit(&template, 3, "  result.push(`P"));
+    let comment = owner("  /* p\n  */ result.push(a);");
+    assert!(!edit(&comment, 4, "  */ result.push(a.slice(0));"));
+    // The old module does not parse, or its old line opens a string.
+    assert!(!edit(FLAT, 3, "  result.push(a;"));
+    assert!(!edit(FLAT, 3, "  result.push(a); `"));
 }
