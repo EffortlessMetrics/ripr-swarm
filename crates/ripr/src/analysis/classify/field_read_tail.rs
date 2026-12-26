@@ -70,12 +70,13 @@ fn field_read_tail(owner: &FunctionSummary) -> Option<FieldReadTail> {
 /// a reading of the receiver, which this module does not do. A new owner has
 /// no old value to agree with, unless its name answered the call before, so
 /// it is refused when the diff removes a function of that name in any file or
-/// when a trait of the workspace declares or implements one, and when the
-/// owner's type implements `Deref`, whose target may have the method. A name
-/// that a dependency's trait, a macro, an `include!`d file or a re-export
-/// supplied is not seen here (RIPR-SPEC-0197 records the limit). A related
-/// test must also take the call's whole result: `v.label().len()` pins one property
-/// of the field, which another field may share.
+/// when an indexed trait declares or implements one, and when the owner's
+/// type implements `Deref`, or the diff removes such an implementation,
+/// because the target may have the method. RIPR-SPEC-0197 records the names
+/// this does not see.
+///
+/// A related test must also take the call's whole result: `v.label().len()`
+/// pins one property of the field, which another field may share.
 pub(in crate::analysis) fn added_field_read_tail(
     probe: &Probe,
     owner: &FunctionSummary,
@@ -97,8 +98,10 @@ pub(in crate::analysis) fn added_field_read_tail(
             .iter()
             .any(|line| line.new_side_line == at)
     });
+    let counts = counts?;
     (added
-        && !counts?.may_remove_function(&owner.name)
+        && !counts.may_remove_function(&owner.name)
+        && !counts.may_remove_function("deref")
         && !index.functions().iter().any(|function| {
             (function.name == owner.name && belongs_to_a_trait(function))
                 || (function.name == "deref" && may_share_the_type(function, owner))

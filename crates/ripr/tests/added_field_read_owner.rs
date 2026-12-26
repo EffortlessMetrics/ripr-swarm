@@ -291,6 +291,23 @@ impl Read for Item {}",
                 test: ITEM_SIZE,
             },
             Row {
+                name: "method of the type behind a removed Deref",
+                implementor: "Item",
+                owner: SIZE,
+                beside: "impl Tag {
+    pub fn read(&self) -> u64 {
+        self.0
+    }
+}
+-impl std::ops::Deref for Item {
+-    type Target = Tag;
+-    fn deref(&self) -> &Tag {
+-        &Tag(2, 2)
+-    }
+-}",
+                test: ITEM_SIZE,
+            },
+            Row {
                 name: "method of the type behind Deref",
                 implementor: "Item",
                 owner: SIZE,

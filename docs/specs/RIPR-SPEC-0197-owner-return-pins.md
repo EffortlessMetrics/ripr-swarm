@@ -4307,7 +4307,7 @@ hand-written function with the same tails does.
 
 #### Added owners whose whole body reads a field (#21971)
 
-A method the diff adds, such as `fn size(&self) -> u64 { self.size }`, returns
+A function the diff adds, such as `fn size(&self) -> u64 { self.size }`, returns
 the field it reads. The word pairing of the propagation witness cannot say so
 (`self` and a tuple index are not words to it), so a test that pinned the whole
 result left the method `weakly_exposed` or `propagation_unknown`. The edge from
@@ -4319,10 +4319,10 @@ the owner's tail to its return is settled when all of these hold:
   least one field read. A statement, call, macro, block, cast, index, `?`,
   `&&`, `||`, comparison (one pinned `bool` cannot place its boundary),
   assignment, `async` owner or missing return type refuses;
-- no file of the diff removes a function of the owner's name, no trait of the
-  workspace declares or implements one, and the workspace does not implement
-  `Deref` for the owner's type, because such a function may have answered the
-  test's call before the diff;
+- no file of the diff removes a function of the owner's name or a `deref`, no
+  indexed trait declares or implements one, and no indexed `Deref` names the
+  owner's type, because such a function may have answered the test's call
+  before the diff;
 - no `cfg` twin or `#[path]` module may stand in for the owner. This refuses
   only the new edge; a witness another reader completes is kept;
 - some related test takes the call's whole result: `item.name().len()` pins
@@ -4333,8 +4333,10 @@ existing readers of its assertion, so a dropped result, `assert_ne!` and a
 comparison of the call with itself keep the reading they had.
 
 A name that something else answered before the diff is not always seen: a trait
-of a dependency, a function a macro or an `include!`d file supplies, a derived
-`Deref`, or a re-export the new function shadows. A test of such a name can
+of a dependency, or in draft mode of another workspace package; a function a
+macro, an attribute macro or an `include!`d file supplies; a derived `Deref`,
+or one written for an alias of the type; or a re-export the new function
+shadows. A test of such a name can
 pass on both versions and is credited, as it already is for a new method that
 computes its value (`self.size * 2`). This is a recorded limit.
 
