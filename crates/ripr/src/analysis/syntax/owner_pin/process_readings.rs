@@ -17,6 +17,12 @@
 //! hit requires the text to compare equal byte for byte and every other
 //! argument to compare equal by value; the hash only picks the bucket.
 //!
+//! This rests on one precondition: no caller holds one of those scan scopes
+//! while it asks. The scopes are re-entrant per thread, so a reading made
+//! under a live outer scope would share that scope's answers and would not
+//! be a function of its arguments alone. Only the reading itself enters
+//! them, and it never asks for a whole-file reading through this memo.
+//!
 //! The memo is off unless the process enables it: `ripr lsp` does, one-shot
 //! commands and tests do not, so they read every file as before.
 
@@ -26,7 +32,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-/// Remembered bytes above which the memo is cleared before the next insert:
+/// Charged bytes above which the memo is cleared before the next insert:
 /// each entry is charged its text plus the size of its reading. A reading
 /// can be far larger than its text (every test that borrows a helper's
 /// assertions holds the helper's text), so the text alone would not bound
@@ -48,11 +54,28 @@ struct Entry {
     charged: usize,
 }
 
+/// Counts the bytes a print writes without keeping them.
+struct Printed(usize);
+
+impl std::fmt::Write for Printed {
+    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        self.0 = self.0.saturating_add(text.len());
+        Ok(())
+    }
+}
+
 /// The bytes one remembered reading of `source` is charged: the text copy
 /// plus the reading's printed size, which counts every string and key it
-/// holds at least once.
+/// holds at least once. A charge, not a measure of heap use. A reading
+/// whose print fails is charged more than any limit, so it is not
+/// remembered.
 fn charge(source: &str, reading: &OwnerPinAssertions) -> usize {
-    source.len().saturating_add(format!("{reading:?}").len())
+    use std::fmt::Write as _;
+    let mut printed = Printed(0);
+    if write!(printed, "{reading:?}").is_err() {
+        return usize::MAX;
+    }
+    source.len().saturating_add(printed.0)
 }
 
 impl Entry {
@@ -116,7 +139,8 @@ impl ProcessReadings {
     ) -> Arc<OwnerPinAssertions> {
         let hash = bucket(source);
         let found = |state: &State| {
-            // The candidates leave the lock before any text is compared.
+            // The first lookup's candidates leave the lock before any text
+            // is compared; the recheck before an insert compares under it.
             state.by_hash.get(&hash).cloned().unwrap_or_default()
         };
         let answering = |candidates: Vec<Arc<Entry>>| {
@@ -124,9 +148,10 @@ impl ProcessReadings {
                 .into_iter()
                 .find(|entry| entry.answers(source, trusted, matches_context, default_features))
         };
-        let candidates = match self.state.lock() {
-            Ok(state) => found(&state),
-            Err(_) => return Arc::new(read()),
+        // A poisoned lock is released before the fresh reading starts.
+        let candidates = self.state.lock().ok().map(|state| found(&state));
+        let Some(candidates) = candidates else {
+            return Arc::new(read());
         };
         if let Some(entry) = answering(candidates) {
             return Arc::clone(&entry.reading);

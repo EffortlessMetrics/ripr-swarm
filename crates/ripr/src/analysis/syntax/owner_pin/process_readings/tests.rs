@@ -144,6 +144,13 @@ fn the_memo_clears_at_its_limits_and_keeps_answering() {
     // The byte limit charges the reading as well as its text.
     let cost = |source: &str| charge(source, &fresh(source, TRUSTED_MACRO_NAMES, false, None));
     assert!(cost(PLAIN) > PLAIN.len());
+    // The counted print is the printed size, byte for byte.
+    for source in [PLAIN, GATED, WRAPPED] {
+        assert_eq!(
+            cost(source),
+            source.len() + shown(&fresh(source, TRUSTED_MACRO_NAMES, false, None)).len()
+        );
+    }
     let bytes = ProcessReadings::with_limits(usize::MAX, cost(PLAIN) + cost(GATED));
     for source in [PLAIN, GATED] {
         memoized(&bytes, &reads, source, TRUSTED_MACRO_NAMES, false, None);
