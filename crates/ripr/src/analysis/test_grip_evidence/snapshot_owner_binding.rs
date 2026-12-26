@@ -9,7 +9,9 @@
 
 use super::call_text_contains_named_call;
 use super::related_tests::strip_comments_and_strings;
-use crate::analysis::extract::{complete_macro_arguments, group_end, mask_comments_and_strings};
+use crate::analysis::extract::{
+    complete_macro_arguments, group_end, mask_comments_and_strings, rust_identity_spans,
+};
 use crate::analysis::facts::{OracleFact, TestSummary};
 
 /// Whether `oracle` (a snapshot) observes the result of `owner_name`.
@@ -71,6 +73,10 @@ pub(super) fn snapshot_observes_owner_result(
 // following optional debug expression describes the value without comparing it.
 fn json_snapshot_operand(args: &[String]) -> Option<&str> {
     let inline = |arg: &str| mask_comments_and_strings(arg).trim_start().starts_with('@');
+    let args = match args {
+        [rest @ .., last] if only_comments(last) => rest,
+        _ => args,
+    };
     match args {
         [value] => Some(value),
         [value, expected] if inline(expected) => Some(value),
@@ -79,6 +85,13 @@ fn json_snapshot_operand(args: &[String]) -> Option<&str> {
         [_, value, debug] if !inline(debug) && !json_redaction_map(debug) => Some(value),
         _ => None,
     }
+}
+
+// A comment after a trailing comma is not an argument. A string or character
+// literal also masks to blanks, but it is one.
+fn only_comments(arg: &str) -> bool {
+    mask_comments_and_strings(arg).trim().is_empty()
+        && rust_identity_spans(arg).literal_ranges.is_empty()
 }
 
 // Serialized snapshots accept a map of selector => replacement entries,
@@ -157,16 +170,37 @@ fn whole_json_value(masked: &str, owner: &str, bound: &dyn Fn(&str) -> bool) -> 
 /// result (`record.items`) keeps the credit it had before the projection rule:
 /// which field changed is decided on the field's own seam.
 fn whole_operand(text: &str) -> &str {
-    let mut text = json_value_expression(strip_value_endings(json_value_expression(text)));
+    let mut text = whole_value(text, CloneEnding::Read);
     while let Some((base, field)) = text.rsplit_once('.') {
         let field = field.trim();
         let index = !field.is_empty() && field.bytes().all(|b| b.is_ascii_digit());
         if base.trim().is_empty() || !(index || plain_identifier(field)) {
             break;
         }
-        text = json_value_expression(strip_value_endings(json_value_expression(base)));
+        text = whole_value(base, CloneEnding::Read);
     }
     text
+}
+
+/// Whether a trailing `.clone()` is read as the whole value.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CloneEnding {
+    Read,
+    /// `.clone()` on a type without `Clone` copies what it derefs to, so a
+    /// local bound to it may hold only part of the result (#20672 review).
+    Refuse,
+}
+
+/// `text` without grouping and value endings, in any nesting:
+/// `(own(2).unwrap()).clone()` reads as `own(2)`.
+fn whole_value(mut text: &str, clone: CloneEnding) -> &str {
+    loop {
+        let next = strip_value_endings(json_value_expression(text), clone);
+        if next.len() == text.len() {
+            return next;
+        }
+        text = next;
+    }
 }
 
 /// `text` masked, with each terminated string's delimiter quotes restored.
@@ -183,11 +217,12 @@ fn mask_keeping_string_quotes(text: &str) -> String {
 }
 
 /// The elements of a `vec![..]`, an array literal, or a tuple whose
-/// grouping parentheses [`json_value_expression`] already removed.
+/// grouping parentheses [`json_value_expression`] already removed. The comma
+/// left at the end of `(value,)` tells a one-element tuple from a group.
 fn collection_elements(value: &str) -> Option<Vec<String>> {
     let inner = if let Some(rest) = value.strip_prefix("vec!") {
         let rest = rest.trim_start();
-        (rest.starts_with(['[', '(']) && group_end(rest, 0) == Some(rest.len() - 1))
+        (rest.starts_with(['[', '(', '{']) && group_end(rest, 0) == Some(rest.len() - 1))
             .then(|| &rest[1..rest.len() - 1])?
     } else if value.starts_with('[') && group_end(value, 0) == Some(value.len() - 1) {
         &value[1..value.len() - 1]
@@ -200,7 +235,7 @@ fn collection_elements(value: &str) -> Option<Vec<String>> {
         .filter(|element| !element.is_empty())
         .collect();
     let listed = !std::ptr::eq(inner, value);
-    (listed || elements.len() > 1).then_some(elements)
+    (listed || elements.len() > 1 || value.ends_with(',')).then_some(elements)
 }
 
 /// A numeric, boolean or string literal element (contents masked, quotes kept).
@@ -214,16 +249,21 @@ fn plain_literal(text: &str) -> bool {
                 .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.'))
 }
 
-/// `text` without trailing `?`, `.unwrap()`, `.expect(..)`, `.clone()` or
-/// `.await` endings, which pass the owner's whole value on (#8121 review).
-fn strip_value_endings(mut text: &str) -> &str {
+/// `text` without trailing `?`, `.unwrap()`, `.expect(..)`, `.await` or, when
+/// `clone` reads it, `.clone()` endings, which pass the owner's whole value on
+/// (#8121 review).
+fn strip_value_endings(mut text: &str, clone: CloneEnding) -> &str {
     loop {
         let trimmed = text.trim_end();
         let next = trimmed
             .strip_suffix('?')
             .or_else(|| strip_method_ending(trimmed, "unwrap"))
             .or_else(|| strip_expect_ending(trimmed))
-            .or_else(|| strip_method_ending(trimmed, "clone"))
+            .or_else(|| {
+                (clone == CloneEnding::Read)
+                    .then(|| strip_method_ending(trimmed, "clone"))
+                    .flatten()
+            })
             .or_else(|| {
                 trimmed
                     .strip_suffix("await")
@@ -345,8 +385,9 @@ pub(crate) enum BindingReach {
     /// The initializer is the owner call itself, with an optional `?`,
     /// `.unwrap()` or `.expect(..)`; a `mut` binding withdraws the credit.
     DirectOwnerCall,
-    /// A whole JSON operand: the owner call, with optional `?`, `.unwrap()`,
-    /// `.clone()` or `.await` endings and no other projection.
+    /// A local serialized as a whole JSON operand: the owner call, with
+    /// optional `?`, `.unwrap()`, `.expect(..)` or `.await` endings and no
+    /// other projection. `.clone()` is refused: it can copy a deref target.
     WholeOwnerCall,
     /// An unqualified owner call with no projection or receiver.
     BareOwnerCall,
@@ -359,7 +400,7 @@ impl BindingReach {
     pub(crate) fn matches_initializer(self, initializer: &str, owner: &str) -> bool {
         match self {
             Self::WholeOwnerCall => whole_owner_call(
-                strip_value_endings(json_value_expression(initializer.trim_end_matches(';'))),
+                whole_value(initializer.trim_end_matches(';'), CloneEnding::Refuse),
                 owner,
             ),
             Self::OwnerCallInInitializer => text_calls(initializer, owner),

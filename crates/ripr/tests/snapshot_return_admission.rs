@@ -398,6 +398,7 @@ fn unwrapped_or_propagated_owner_result_keeps_json_snapshot_credit() -> Result<(
         insta::assert_json_snapshot!(count.expect("ok"), @"3");"#,
         r#"let count = make_count(2).expect("ok");
         insta::assert_json_snapshot!(count, @"3");"#,
+        r#"insta::assert_json_snapshot!((make_count(2).unwrap()).clone(), @"3");"#,
     ] {
         assert_strong(&optional_owner_fixture(body)?.seam()?);
     }
@@ -426,10 +427,35 @@ fn cloned_owner_result_and_collections_of_whole_results_keep_credit() -> Result<
             r#"insta::assert_json_snapshot!(make_count(2).clone(), @"3");"#,
             true,
         ),
+        // `.clone()` may copy a deref target, so a local bound to it is unread.
         (
             r#"let count = make_count(2).clone();
         insta::assert_json_snapshot!(count, @"3");"#,
+            false,
+        ),
+        (
+            r#"insta::assert_json_snapshot!((make_count(2).clone()).clone(), @"3");"#,
             true,
+        ),
+        (
+            r#"insta::assert_json_snapshot!((make_count(2).clone() % 2).clone(), @"1");"#,
+            false,
+        ),
+        (
+            r#"insta::assert_json_snapshot!((make_count(2),), @"[3]");"#,
+            true,
+        ),
+        (
+            r#"insta::assert_json_snapshot!((make_count(2) % 2,), @"[1]");"#,
+            false,
+        ),
+        (
+            r#"insta::assert_json_snapshot!(vec!{make_count(2)}, @"[3]");"#,
+            true,
+        ),
+        (
+            r#"insta::assert_json_snapshot!(vec!{make_count(2) % 2}, @"[1]");"#,
+            false,
         ),
         (
             r#"insta::assert_json_snapshot!(vec![make_count(2), make_count(3)], @"[3, 4]");"#,
@@ -463,6 +489,56 @@ fn cloned_owner_result_and_collections_of_whole_results_keep_credit() -> Result<
         if full {
             assert_strong(&seam);
         } else {
+            assert_weak(&seam);
+        }
+    }
+    Ok(())
+}
+
+/// `make_count` returns a `Record` that derefs to its `items` and has no
+/// `Clone`, so `.clone()` on it copies the items and drops `count`.
+fn deref_owner_fixture(body: &str) -> Result<Fixture, String> {
+    let fixture = Fixture::new(body)?;
+    let path = fixture.root.join("src/lib.rs");
+    let text = std::fs::read_to_string(&path).map_err(|error| error.to_string())?;
+    let owner = "pub fn make_count(count: usize) -> usize {\n    count + 1\n}";
+    assert_eq!(text.matches(owner).count(), 1);
+    let text = text.replace(
+        owner,
+        "#[derive(serde::Serialize)]\npub struct Record {\n    pub items: Vec<u8>,\n    pub count: usize,\n}\nimpl std::ops::Deref for Record {\n    type Target = Vec<u8>;\n    fn deref(&self) -> &Vec<u8> {\n        &self.items\n    }\n}\npub fn make_count(count: usize) -> Record {\n    Record { items: vec![1], count: count + 1 }\n}",
+    );
+    std::fs::write(path, text).map_err(|error| error.to_string())?;
+    Ok(fixture)
+}
+
+#[test]
+fn a_local_cloned_from_a_deref_target_cannot_close_the_owner_return() -> Result<(), String> {
+    for initializer in ["make_count(2).clone()", "(make_count(2).clone())"] {
+        let fixture = deref_owner_fixture(&format!(
+            "let items = {initializer};\n        insta::assert_json_snapshot!(items);"
+        ))?;
+        assert_weak(&fixture.seam()?);
+    }
+    let whole = deref_owner_fixture(
+        "let record = make_count(2);\n        insta::assert_json_snapshot!(record);",
+    )?;
+    assert_strong(&whole.seam()?);
+    Ok(())
+}
+
+#[test]
+fn a_comment_after_a_trailing_comma_is_not_a_snapshot_argument() -> Result<(), String> {
+    for (args, full) in [
+        ("make_count(2), /* full, count */", true),
+        ("make_count(2), // full\n        ", true),
+        ("make_count(2) % 2, /* make_count(2) */", false),
+        // A literal after the comma is the value, and the call is its name.
+        ("make_count(2), \"other\"", false),
+        ("make_count(2), 'c'", false),
+    ] {
+        let seam = Fixture::new(&format!("insta::assert_json_snapshot!({args});"))?.seam()?;
+        assert_eq!(seam["grip_class"] == "strongly_gripped", full, "{args}");
+        if !full {
             assert_weak(&seam);
         }
     }
