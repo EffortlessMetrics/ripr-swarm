@@ -2531,7 +2531,8 @@ mutant calibrates the rule; ripr reports only the static shape.
     collected and credited; an existing binding that cannot be resolved, such
     as a computed, destructured, `match`-arm or conditional one, withholds
     credit because collection is uncertain), a `conftest.py` `collect_ignore` or
-    `collect_ignore_glob` entry that covers the file, and the pytest options
+    `collect_ignore_glob` entry that covers the file (the list may carry an
+    annotation, #21505), and the pytest options
     `python_files`, `python_classes` (pytest-style classes),
     `python_functions` (pytest-style tests), `testpaths`, `norecursedirs`
     and `--ignore` / `--ignore-glob` in `addopts`, read from `pytest.ini`,

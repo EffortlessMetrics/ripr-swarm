@@ -1763,6 +1763,13 @@ their findings, since each can change what `from module import *` binds. Other
 code removed where a quiet line now stands keeps its own finding. The reading
 does not check that a newly listed name exists in the module.
 
+A line of `__lazy_modules__`, the list PEP 810 reads to load the named modules
+lazily, is read like an import line on each side of the edit (#21499), added or
+removed. It must be the file's only mention of that name: one top-level literal
+list, tuple or set of strings on lines of its own. A computed list, a list
+with a second name (`__lazy_modules__ = LIMIT = [..]`) and a file that reads the
+list keep their findings.
+
 The adapter must not emit a probe for the one-line `def` header of a new
 function (no removed counterpart) whose body holds another added behavior
 line: the body lines carry its behavior. A header with a default value, a

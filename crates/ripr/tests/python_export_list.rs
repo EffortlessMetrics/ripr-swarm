@@ -275,3 +275,37 @@ fn an_export_edit_that_may_do_more_keeps_its_finding() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// tox adds an entry beside most new imports (#21499).
+#[test]
+fn a_module_listed_for_lazy_import_is_not_a_finding() -> Result<(), String> {
+    let list = |items: &str| format!("__lazy_modules__ = [\n    \"os\",\n{items}]\n\nimport os\n");
+    let more = list("    \"copy\",\n");
+    for (name, old, new) in [
+        ("an added entry", list(""), more.clone()),
+        ("a removed entry", more.clone(), list("")),
+        ("the first list", "import os\n".to_string(), more.clone()),
+    ] {
+        let found = edit(&old, &new)?;
+        assert!(found.is_empty(), "{name}: {found:?}");
+    }
+    for (name, new) in [
+        (
+            "code that reads the list",
+            format!("{more}print(__lazy_modules__)\n"),
+        ),
+        ("a computed entry", list("    os.name,\n")),
+        (
+            "a list with a second name",
+            more.replace("__lazy_modules__ =", "__lazy_modules__ = LIMIT ="),
+        ),
+        ("another list", more.replace("__lazy_modules__", "MODULES")),
+    ] {
+        let old = new
+            .replace("    \"copy\",\n", "")
+            .replace("    os.name,\n", "");
+        let found = edit(&old, &new)?;
+        assert_eq!(found.len(), 1, "{name}: {found:?}");
+    }
+    Ok(())
+}
