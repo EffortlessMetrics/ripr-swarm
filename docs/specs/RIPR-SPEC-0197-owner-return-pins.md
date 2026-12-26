@@ -276,7 +276,18 @@ wrong credits.
    definitions name the crate admits no path-qualified call, and a test
    written by a macro, a property block and a doc example (which has no
    manifest check of its own) stay refused. So does a path-qualified call
-   in a check helper: only a test's own body is read this way. Its oracle kind is exact-value,
+   in a check helper: only a test's own body is read this way.
+   `tokio::join!(..)` and `tokio::try_join!(..)` in a test's own body do not
+   refuse the assertions after them (#20595): both poll their operands and
+   yield the outputs. The file has to keep the `tokio` path as it does for
+   `tokio::spawn`. An operand that spells `return`, `break`, `continue` or
+   `yield`, or a `?` in an `async` block or a closure, refuses. Which output a compared name holds is not
+   followed, so an assertion on the outputs is no pin.
+   `tokio_test::assert_ready!(..)`, or the name imported from there, does not
+   refuse the assertions after it either. One around it is read when the whole
+   compared operand is `assert_ready!(task.poll())`, the other is a constant,
+   and `task` is bound once, to `tokio_test::task::spawn(f(..))`. Any other
+   operand that holds the macro refuses. Its oracle kind is exact-value,
    whole-object or `exact_error_variant`, on a line
    inside the test's own body (or borrowed from a check helper under
    rule 7), in a test without `#[should_panic]`. The
@@ -6477,11 +6488,21 @@ keeps its reading, and a guarded sibling test does not lower it.
 An `assert!` inside an `if` branch or a `match` arm keeps the reading it had
 before this gate, because the result that chose the branch is the test's own
 check (`if let Ok(_) = g(2) { assert!(false, "..") }` fails when `g(2)`
-starts to succeed). That holds only when the test body has no `return`, `?`,
-`break` or `continue` anywhere, even after the branch or inside a closure:
-the rule does not work out whether an exit can skip the branch, so any exit
-keeps the refusal. After `if over(5) { return; }` a branch-held `assert!` is
-still refused. A bare `assert!` whose macro name another file may rebind
+starts to succeed). That holds when the test body has no `return`, `?`,
+`break` or `continue` anywhere. It also holds (#20164) when every such exit
+is one that cannot skip the branch: it is written after the assertion, or it
+sits in a closure, `async` block or nested `fn` that does not hold the
+assertion. A closure's own `return` or `?` then no longer refuses the test
+for this assertion; every other test-wide refusal still applies.
+
+That second reading is narrow. Only `if` branches, `match` arms and plain
+blocks may hold the assertion, so a loop, closure or `async` block around it
+keeps the refusal (a later `break` in a loop can skip the next iteration).
+An exit written before the assertion keeps it too, including one in the
+condition, the scrutinee, a match guard, a `let ... else`, a sibling arm or
+an earlier loop, and so does a process exit or a root statement that never
+returns. After `if over(5) { return; }` a branch-held `assert!` is still
+refused. A bare `assert!` whose macro name another file may rebind
 (`#[macro_use] extern crate`) also keeps its earlier reading, because this
 gate is about whether the assertion runs. A test
 that also holds an unconditional `assert!(false);` fails on both versions,

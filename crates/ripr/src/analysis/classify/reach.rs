@@ -1454,7 +1454,31 @@ pub(in crate::analysis) fn invokes_opaque_macro(body: &str) -> bool {
             .find(|(_, c)| !(c.is_ascii_alphanumeric() || *c == '_'))
             .map_or(0, |(index, c)| index + c.len_utf8());
         let name = &body[start..bang];
-        !name.is_empty() && !TRANSPARENT_TEST_MACROS.contains(&name)
+        !name.is_empty()
+            && !TRANSPARENT_TEST_MACROS.contains(&name)
+            && !match name {
+                "join" | "try_join" => ends_with_crate_path(&body[..start], "tokio"),
+                "assert_ready" => ends_with_crate_path(&body[..start], "tokio_test"),
+                _ => false,
+            }
+    })
+}
+
+/// #20595: whether `text` ends with `krate::` at the root of a path. A macro
+/// spelled so (`tokio::join!`, `tokio_test::assert_ready!`) polls its operands
+/// and runs nothing else.
+fn ends_with_crate_path(text: &str, krate: &str) -> bool {
+    let root = text
+        .strip_suffix("::")
+        .and_then(|path| path.strip_suffix(krate));
+    root.is_some_and(|before| {
+        !before.ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+            && before
+                .strip_suffix("::")
+                .unwrap_or(before)
+                .chars()
+                .next_back()
+                .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_' && c != ':')
     })
 }
 
