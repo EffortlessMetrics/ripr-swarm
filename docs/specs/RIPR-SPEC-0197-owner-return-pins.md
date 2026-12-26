@@ -3113,6 +3113,41 @@ idx + 1 });` got no pin and read as a gap although
      only through the owner pin of rule 5, which needs a one-line brace
      payload.
 
+### Inserted text guards (#5305)
+
+An inserted `if name.starts_with('-') {`, `return Err(..);`, `}` is one
+behavior on three lines. The predicate has no value a test literal can equal,
+so its infection stage is unknown on its own. It reads `yes` when all hold:
+
+1. The `error_path` probe of the inserted return, classified in full, is
+   `exposed`.
+2. That return has an owner-return pin, so no other exit of the owner returns
+   the same error. The class alone does not say so for a variant without a
+   payload (#20273).
+3. That pin matched an assertion on the owner's own call. An assertion on
+   another function that returns the same error does not count.
+
+The test then ran the return, so its input made the condition true, and it
+is the same-test pair the boundary reading otherwise asks for. The guard is
+never read better than its return.
+
+The three lines must all be added, with no comment on the first two, no `else`
+on the closing line, and no line removed from the owner. The condition is one
+`starts_with`, `ends_with`, `contains` or `is_empty` call on a plain name,
+optionally negated, with one quoted string or char literal as its argument
+(none for `is_empty`). A raw string, an escape or `//` in the literal, and a
+returned error with a brace payload such as `E::At { p: 0 }`, are not read
+here. Comparisons and `&&`/`||` chains keep their own reading, which can name
+an input the tests do not try.
+
+A test that reads the error through `matches!(owner(..), Err(E::V))` or a
+wrapper that calls the owner does not match the pin, so its guard stays
+`infection_unknown`.
+
+Fixtures: `fixtures/err_early_return_converted_tail_exact_pin` (the guard reads
+`exposed`) and `fixtures/err_early_return_converted_same_variant_control` (the
+guard stays `infection_unknown`).
+
 ### Check-helper argument pins (RIPR-SPEC-0231 example 12)
 
 A test-local check helper whose assertion compares two of its own
