@@ -6933,6 +6933,23 @@ fn primed_rebound_scans_hold_the_in_line_answers_and_are_not_rerun() {
         (&[rebinding, include], "anywhere: true, expansion: {}"),
         (&[clean], "anywhere: false, expansion: {}"),
     ];
+    // 600 files span three priming batches: the name sets settle in the
+    // second batch (`file450`), so nothing of the third (`file599`) is kept.
+    let mut spread = vec![clean; 600];
+    spread[0] = include;
+    spread[599] = include;
+    let mut settles_mid_way = spread.clone();
+    settles_mid_way[450] = rebinding;
+    let corpora = corpora.into_iter().chain([
+        (
+            spread.as_slice(),
+            "anywhere: false, expansion: {(\"src/file0.rs\", false), (\"src/file599.rs\", false)}",
+        ),
+        (
+            settles_mid_way.as_slice(),
+            "anywhere: true, expansion: {(\"src/file0.rs\", false)}",
+        ),
+    ]);
     for (sources, expected) in corpora {
         let in_line = rebound_scan_index(sources);
         let primed = rebound_scan_index(sources);
