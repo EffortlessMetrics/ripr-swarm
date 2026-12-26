@@ -134,6 +134,10 @@ or unknown confidence. They must not invent evidence. Missing required inputs
 for a configured mode should produce `config_error` with a repair command in
 the Markdown output.
 
+An exception policy's `status` is `active` (the default) or `final`. Any
+other value is a load error, so a misspelled `final` cannot load as a ledger
+without final enforcement (#21197).
+
 Only `--pr-guidance` and `--gap-ledger` feed gate candidates. `--repo-exposure`
 is advisory context, never a gate candidate source, so `gate evaluate` refuses
 an invocation that supplies `--repo-exposure`, with or without `--baseline`,
