@@ -1422,17 +1422,8 @@ fn render_bounded(
     limit: Option<RepoExposureLimit<'_>>,
     bound: Option<&RepoExposureByteBound>,
 ) -> Result<serde_json::Value, String> {
-    let json = render_repo_exposure_json_bounded(
-        classified,
-        limit,
-        None,
-        None,
-        None,
-        bound,
-        &[],
-        &crate::analysis::owner_opt_out::NO_REPO_OWNER_OPT_OUTS,
-        None,
-    );
+    let json =
+        render_repo_exposure_json_bounded(classified, limit, None, None, None, bound, &[], None);
     serde_json::from_str(&json).map_err(|err| format!("bounded JSON did not parse: {err}"))
 }
 
@@ -1524,7 +1515,6 @@ fn byte_bound_that_fits_changes_nothing() -> Result<(), String> {
                 None,
                 bound.as_ref(),
                 &[],
-                &crate::analysis::owner_opt_out::NO_REPO_OWNER_OPT_OUTS,
                 None
             ),
             unbounded
@@ -1880,7 +1870,6 @@ pub(crate) fn three_cuts_document_from_writer() -> Result<String, String> {
         None,
         Some(&bound),
         &[],
-        &crate::analysis::owner_opt_out::NO_REPO_OWNER_OPT_OUTS,
         None,
     ))
 }
@@ -1911,7 +1900,6 @@ pub(crate) fn both_cuts_document_from_writer() -> Result<String, String> {
         None,
         Some(&bound),
         &[],
-        &crate::analysis::owner_opt_out::NO_REPO_OWNER_OPT_OUTS,
         None,
     ))
 }

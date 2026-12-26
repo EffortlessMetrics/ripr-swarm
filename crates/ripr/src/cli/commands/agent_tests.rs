@@ -161,12 +161,7 @@ fn start_refusal_distinguishes_static_limitations_from_policy_omission() {
     let policy = AgentBriefPolicy::from_config(&config);
     let root = Path::new(".");
 
-    let limit = known_seam_start_refusal(
-        root,
-        "abc",
-        SeamGripClass::Opaque,
-        policy.omission_reason_for_class(SeamGripClass::Opaque, None),
-    );
+    let limit = known_seam_start_refusal(root, "abc", SeamGripClass::Opaque, policy, None);
     assert_eq!(
         limit.check_failure_kind(),
         Some(crate::core_error::CheckFailureKind::SeamNotActionable)
@@ -183,8 +178,8 @@ fn start_refusal_distinguishes_static_limitations_from_policy_omission() {
         root,
         "abc",
         SeamGripClass::WeaklyGripped,
-        AgentBriefPolicy::from_config(&off)
-            .omission_reason_for_class(SeamGripClass::WeaklyGripped, None),
+        AgentBriefPolicy::from_config(&off),
+        None,
     );
     assert_eq!(
         omitted.check_failure_kind(),

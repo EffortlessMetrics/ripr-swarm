@@ -703,7 +703,6 @@ pub(crate) fn render_repo_exposure_json_with_limit(
         generated_skip,
         None,
         &[],
-        &RepoOwnerOptOuts::default(),
         None,
     )
 }
@@ -724,7 +723,6 @@ pub(crate) fn render_repo_exposure_json_bounded(
     generated_skip: Option<&GeneratedRustSkip>,
     byte_bound: Option<&RepoExposureByteBound>,
     evidence_limitations: &[AnalysisLimitation],
-    owner_opt_outs: &RepoOwnerOptOuts,
     repair_start_config: Option<&crate::config::RiprConfig>,
 ) -> String {
     let mut bytes = Vec::new();
@@ -736,7 +734,6 @@ pub(crate) fn render_repo_exposure_json_bounded(
         generated_skip,
         byte_bound,
         evidence_limitations,
-        owner_opt_outs,
         repair_start_config,
         &mut bytes,
     )
@@ -768,7 +765,6 @@ fn write_repo_exposure_json<W: io::Write>(
     generated_skip: Option<&GeneratedRustSkip>,
     byte_bound: Option<&RepoExposureByteBound>,
     evidence_limitations: &[AnalysisLimitation],
-    owner_opt_outs: &RepoOwnerOptOuts,
     repair_start_config: Option<&crate::config::RiprConfig>,
     out: &mut W,
 ) -> io::Result<()> {
@@ -786,7 +782,7 @@ fn write_repo_exposure_json<W: io::Write>(
             portable_workspace_identity: None,
             byte_bound,
             evidence_limitations,
-            owner_opt_outs,
+            owner_opt_outs: &RepoOwnerOptOuts::default(),
         },
         None,
         None,
@@ -2086,7 +2082,6 @@ pub(crate) fn render_repo_exposure_md_with_generated_skip(
     )
 }
 
-#[cfg(test)]
 pub(crate) fn render_repo_exposure_md_with_limit(
     classified: &[ClassifiedSeam],
     limit_info: Option<RepoExposureLimit<'_>>,

@@ -107,9 +107,6 @@ pub(crate) struct TestStubResolution {
     /// use case looks up the selected entry afterward for placement, guard
     /// behavior and disclosure (#13383). `None` when it did not find the seam.
     pub(crate) grip_class: Option<SeamGripClass>,
-    /// The seam's owner carries `#[mutants::skip]`, so no repair route is
-    /// offered and the stub says why (#20502).
-    pub(crate) owner_opted_out: bool,
     /// Set when `--at FILE:LINE` named a line that holds no gap and the
     /// nearest gap in the same function was stubbed instead (#6298), so the
     /// substitution is stated rather than left to the generated comment.
@@ -276,7 +273,6 @@ fn reuse_classified_at_entry(
                 rust_test_stub_for_selected_classified_seam(root, &entry, &resolution.source);
         }
         resolution.grip_class.get_or_insert(entry.class);
-        resolution.owner_opted_out = entry.seam.owner_opt_out().is_some();
         resolution.weak_oracle_guidance = resolution
             .weak_oracle_guidance
             .take()
@@ -414,7 +410,6 @@ impl<'a> AtCandidate<'a> {
                     source,
                     outcome,
                     grip_class: None,
-                    owner_opted_out: seam.owner_opt_out().is_some(),
                     at_note: None,
                     // A file-parse selection carries no classified entry, so
                     // the repair packet's surface cannot be established; no
@@ -1570,7 +1565,6 @@ fn return_value_direct_at_probe_line(
         source: source.to_string(),
         outcome,
         grip_class: None,
-        owner_opted_out: false,
         at_note: None,
         next_repair: None,
         seam_line: line,
@@ -1863,7 +1857,6 @@ fn resolution_for(
         source,
         outcome,
         grip_class: Some(entry.class),
-        owner_opted_out: entry.seam.owner_opt_out().is_some(),
         at_note: None,
         next_repair,
         seam_line: entry.seam.display_line(),
@@ -1879,7 +1872,7 @@ fn resolution_for(
 /// (`repair_packet_eligibility` plus `recommended_test_is_repair_edit_target`):
 /// when it does not hold, the before phase would only refuse, so no start
 /// command is offered. The packet renderer also refuses policy-omitted seams
-/// (`AgentBriefPolicy::omission_reason_for_entry`, applied in
+/// (`AgentBriefPolicy::omission_reason_for_class`, applied in
 /// `render_agent_packet_for_seam_with_report` before any packet is produced),
 /// so a seam whose class is configured off gets no start command either —
 /// the offered journey must not be one the packet would refuse. The surface
@@ -1893,7 +1886,7 @@ fn next_repair_for(
     stub: &RustTestStub,
 ) -> Option<StubNextRepair> {
     if AgentBriefPolicy::from_config(config)
-        .omission_reason_for_entry(entry)
+        .omission_reason_for_class(entry.class, Some(entry.seam.file()))
         .is_some()
     {
         return None;

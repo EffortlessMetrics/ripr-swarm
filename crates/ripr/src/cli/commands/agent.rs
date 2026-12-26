@@ -301,9 +301,10 @@ fn known_seam_start_refusal(
     root: &Path,
     seam_id: &str,
     class: crate::analysis::seams::SeamGripClass,
-    omission: Option<String>,
+    policy: AgentBriefPolicy<'_>,
+    file: Option<&Path>,
 ) -> CoreError {
-    match omission {
+    match policy.omission_reason_for_class(class, file) {
         Some(reason) => CoreError::seam_policy_omitted(format!(
             "agent start seam_id {seam_id} {reason}. {}",
             policy_omitted_seam_hint(root, seam_id)
@@ -469,7 +470,8 @@ fn write_agent_start_with_report(
             &options.root,
             &options.seam_id,
             entry.class,
-            AgentBriefPolicy::from_config(config).omission_reason_for_entry(entry),
+            AgentBriefPolicy::from_config(config),
+            Some(entry.seam.file()),
         ));
     }
     // The shared repair-admission gate decides every other start: a seam
@@ -1219,7 +1221,7 @@ fn render_agent_packet_for_seam_with_report(
         })?;
 
     let policy = AgentBriefPolicy::from_config(config);
-    if let Some(reason) = policy.omission_reason_for_entry(entry) {
+    if let Some(reason) = policy.omission_reason_for_class(entry.class, Some(entry.seam.file())) {
         return Err(CoreError::seam_policy_omitted(format!(
             "{surface} {seam_id} {reason}. {}",
             policy_omitted_seam_hint(root, seam_id)

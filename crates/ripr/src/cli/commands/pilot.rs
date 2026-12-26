@@ -59,7 +59,6 @@ fn write_pilot_repo_exposure_json(
     context: Option<&crate::agent::artifact::RepoExposureArtifactContext>,
     byte_bound: Option<&output::repo_exposure::RepoExposureByteBound>,
     evidence_limitations: &[crate::analysis_outcome::AnalysisLimitation],
-    owner_opt_outs: &crate::analysis::owner_opt_out::RepoOwnerOptOuts,
     config: &RiprConfig,
 ) -> Result<(), String> {
     let ts_guidance = output::render::detect_ts_full_repo_guidance_pub(&input.root, classified);
@@ -77,7 +76,6 @@ fn write_pilot_repo_exposure_json(
                 generated_skip,
                 byte_bound,
                 evidence_limitations,
-                owner_opt_outs,
                 Some(config),
             ),
         );
@@ -98,7 +96,7 @@ fn write_pilot_repo_exposure_json(
             python_guidance.as_ref(),
             generated_skip,
             evidence_limitations,
-            owner_opt_outs.clone(),
+            crate::analysis::owner_opt_out::RepoOwnerOptOuts::default(),
             context,
             &mut writer,
         ) {
@@ -401,7 +399,6 @@ fn run_pilot(mut options: PilotOptions, output: PilotOutput) -> Result<(), Strin
                 repo_exposure_byte_bound: None,
                 inventory_evidence_limitations: &[],
                 requested_base: options.base.as_deref(),
-                owner_opt_outs: &crate::analysis::owner_opt_out::NO_REPO_OWNER_OPT_OUTS,
             },
         )?;
         return Ok(());
@@ -505,11 +502,6 @@ fn run_pilot(mut options: PilotOptions, output: PilotOutput) -> Result<(), Strin
         &mut inventory_limit_info,
         change_classification,
     );
-    // #20502: a seam whose owner opted out is no gap to rank, count, packet or
-    // snapshot, exactly as `ripr check --format repo-exposure-json` leaves it
-    // out. Withheld after the change's own seams are folded in and before the
-    // budget cut, so an opted-out seam never takes a ranked one's place.
-    let owner_opt_outs = output::render::withhold_repo_classified_owner_opt_outs(&mut classified);
     if let Some(error) = &folded.error {
         eprintln!(
             "{}",
@@ -721,7 +713,6 @@ fn run_pilot(mut options: PilotOptions, output: PilotOutput) -> Result<(), Strin
         snapshot_context.as_ref(),
         repo_exposure_byte_bound.as_ref(),
         &inventory_evidence_limitations,
-        &owner_opt_outs,
         &config,
     )?;
     if output == PilotOutput::Snapshot {
@@ -796,21 +787,19 @@ fn run_pilot(mut options: PilotOptions, output: PilotOutput) -> Result<(), Strin
         repo_exposure_byte_bound: repo_exposure_byte_bound.as_ref(),
         inventory_evidence_limitations: &inventory_evidence_limitations,
         requested_base: options.base.as_deref(),
-        owner_opt_outs: &owner_opt_outs,
     };
     let ts_guidance = output::render::detect_ts_full_repo_guidance_pub(&input.root, &classified);
     let python_guidance =
         output::render::detect_python_repo_exposure_guidance_pub(&input.root, &classified);
     write_pilot_file(
         &artifacts.repo_exposure_md,
-        output::repo_exposure::render_repo_exposure_md_with_owner_opt_outs(
+        output::repo_exposure::render_repo_exposure_md_with_limit(
             &classified,
             repo_exposure_limit,
             ts_guidance.as_ref(),
             python_guidance.as_ref(),
             generated_skip.as_ref(),
             &inventory_evidence_limitations,
-            owner_opt_outs.clone(),
         ),
     )?;
     let packet_bound = analysis::pilot_packet_budget()?

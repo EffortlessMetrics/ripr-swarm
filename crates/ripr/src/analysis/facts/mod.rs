@@ -67,11 +67,7 @@ mod stray_files;
 
 #[cfg(test)]
 pub(crate) fn compose_fixture_source_roles(index: &mut RustIndex, root: &Path) {
-    // Fixtures install no cancellation token, so composition cannot stop.
-    assert_eq!(
-        role_composition::compose_index_source_roles(index, root),
-        Ok(())
-    );
+    role_composition::compose_index_source_roles(index, root);
 }
 mod quickcheck_generator;
 pub(crate) mod rebound_assertion_roots;
@@ -153,7 +149,8 @@ pub fn build_index_with_test_harnesses(
     // evidence-only `CfgTestModule`, never the reverse. The workspace root
     // anchors crate-root identity for default module resolution.
     index_phase("index_role_composition", || {
-        role_composition::compose_index_source_roles(&mut index, root)
+        role_composition::compose_index_source_roles(&mut index, root);
+        Ok(())
     })?;
     // Explicit harness registrations are the most specific authority, so
     // they run after composition and a composed generic grant can never
@@ -550,7 +547,8 @@ fn post_process_cached_index(
         cached.index.refresh_memberships()
     })?;
     index_phase("index_role_composition", || {
-        role_composition::compose_index_source_roles(&mut cached.index, root)
+        role_composition::compose_index_source_roles(&mut cached.index, root);
+        Ok(())
     })?;
     // Explicit harness registrations are the most specific authority, so
     // they run after composition and a composed generic grant can never

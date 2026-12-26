@@ -290,11 +290,6 @@ fn render_pilot_summary_json_with_start(
         "  \"withheld_static_limitations_total\": {},\n",
         withheld_static_limitations(classified)
     ));
-    if let Some(disclosure) =
-        crate::output::repo_exposure::repo_owner_opt_outs_json(context.owner_opt_outs)
-    {
-        out.push_str(&format!("  \"owner_opt_outs\": {disclosure},\n"));
-    }
     out.push_str("  \"top_actionable_seams\": [");
     for (idx, entry) in top.iter().enumerate() {
         if idx == 0 {
@@ -953,9 +948,6 @@ fn render_pilot_summary_md_with_target(
             display_path(&context.artifacts.repo_exposure_md)
         ));
     }
-    if let Some(line) = owner_opt_out_line(context) {
-        out.push_str(&format!("- Left out: {line}\n"));
-    }
     if top.is_empty()
         && let Some(reason) = unranked_change_reason(context, true)
     {
@@ -1510,9 +1502,6 @@ fn render_pilot_terminal_unescaped(
             "  withheld: {} ({WITHHELD_REASON})\n",
             withheld_count_label(withheld, context.seam_limit)
         ));
-    }
-    if let Some(line) = owner_opt_out_line(context) {
-        out.push_str(&format!("  left out: {line}\n"));
     }
     if top.is_empty()
         && let Some(reason) = unranked_change_reason(context, false)
@@ -3917,16 +3906,3 @@ fn push_assertion_shape(out: &mut String, shape: &str, drafted: bool) {
 
 #[cfg(test)]
 mod start_step_tests;
-
-/// How many gaps pilot left out because their owner opted out, and what to do
-/// to rank them (#20502). `None` when nothing opted out.
-fn owner_opt_out_line(context: PilotSummaryContext<'_>) -> Option<String> {
-    let withheld = context.owner_opt_outs.withheld();
-    (withheld > 0).then(|| {
-        format!(
-            "{withheld} {} in code marked `#[mutants::skip]`; remove the attribute to rank {}",
-            if withheld == 1 { "spot" } else { "spots" },
-            if withheld == 1 { "it" } else { "them" },
-        )
-    })
-}
