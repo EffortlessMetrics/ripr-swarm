@@ -447,6 +447,16 @@ pub(crate) fn cache_mutation_suppressed(path: &Path) -> bool {
     dirs.iter().any(|dir| path.starts_with(dir))
 }
 
+/// Create a cache entry directory, unless a live [`CacheMutationSuppressed`]
+/// guard covers it. The write that follows is suppressed too, and an empty
+/// cache base would still be probed by later lookups (#21567).
+pub(crate) fn create_cache_dir_all(dir: &Path) -> std::io::Result<()> {
+    if cache_mutation_suppressed(dir) {
+        return Ok(());
+    }
+    std::fs::create_dir_all(dir)
+}
+
 /// Atomically replace an expendable cache entry without forcing a physical
 /// flush for every entry. Rename still prevents readers from observing a
 /// partial file; the cache may be recomputed after a power loss.
