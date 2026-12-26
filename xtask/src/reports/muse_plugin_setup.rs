@@ -3203,9 +3203,14 @@ exit 0
     /// retained in the probe evidence and reach the classification, even when
     /// the child exits before the reader forwards the line. Losing it would
     /// misclassify an MCP-capable ripr as `unknown` and never reach
-    /// `approval_required`. The probe now runs under owned-tree containment,
-    /// so the "handshake complete" note below also pins that terminating the
-    /// contained tree does not disturb the retained bytes.
+    /// `approval_required`.
+    ///
+    /// The stub exits right after its reply, so the probe sees one of two
+    /// things first: the reply (it then ends the trial, "handshake complete")
+    /// or the exit (no termination note). Both are correct and both must keep
+    /// the reply; requiring the first failed about 1 run in 800 here and one
+    /// merge group on 2026-12-25 (#21233). The termination note itself is
+    /// pinned by `held_probe_reply_ends_the_trial_and_is_retained`.
     #[test]
     fn fast_probe_reply_is_retained_for_classification() -> Result<(), String> {
         let root = temp_root("probe-reply")?;
@@ -3224,6 +3229,59 @@ exit 0
             String::from_utf8_lossy(&retained).contains("protocolVersion"),
             "the reply line stays in the retained probe stdout: {retained:?}"
         );
+        assert!(
+            matches!(
+                outcome.terminated.as_deref(),
+                None | Some("handshake complete")
+            ),
+            "a replying peer ends by its own exit or by the handshake: {:?}",
+            outcome.terminated
+        );
+        let _ = fs::remove_dir_all(&root);
+        Ok(())
+    }
+
+    /// A probe peer that answers and then stays up, as a real MCP server
+    /// does. The probe must read the reply while the peer is live, end the
+    /// trial by terminating the contained tree, and keep the reply bytes. No
+    /// exit races the reader here, so the termination note is exact.
+    #[cfg(unix)]
+    #[test]
+    fn held_probe_reply_ends_the_trial_and_is_retained() -> Result<(), String> {
+        use std::os::unix::fs::PermissionsExt;
+        let root = temp_root("probe-held-reply")?;
+        let stub = root.join("stub-ripr-held-reply.sh");
+        fs::write(
+            &stub,
+            r#"#!/bin/sh
+cat >/dev/null
+echo '{"jsonrpc":"2.0","id":"setup-probe","result":{"protocolVersion":"2025-11-25"}}'
+exec sleep 60
+"#,
+        )
+        .map_err(|err| format!("write held probe stub: {err}"))?;
+        let mut permissions = fs::metadata(&stub)
+            .map_err(|err| format!("stat held probe stub: {err}"))?
+            .permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(&stub, permissions)
+            .map_err(|err| format!("chmod held probe stub: {err}"))?;
+        let outcome = probe_ripr_mcp(muse_command(
+            &stub,
+            &["mcp".to_string(), "--stdio".to_string()],
+        ))?;
+        assert!(
+            outcome.got_initialize_reply,
+            "retained lines: {:?}",
+            outcome.stdout_lines
+        );
+        let retained: Vec<u8> = outcome.stdout_lines.iter().flatten().copied().collect();
+        assert!(
+            String::from_utf8_lossy(&retained).contains("protocolVersion"),
+            "the reply line stays in the retained probe stdout: {retained:?}"
+        );
+        // A peer left running would instead reach the probe deadline and be
+        // recorded as "timeout".
         assert_eq!(outcome.terminated.as_deref(), Some("handshake complete"));
         let _ = fs::remove_dir_all(&root);
         Ok(())
