@@ -105,7 +105,11 @@ A project below the root also starts analysis when one of its files opens:
 folders down (for example `backend/Cargo.toml` or `packages/app/tsconfig.json`).
 Hidden folders and `target`, `node_modules`, `vendor`, `dist`, `build`, `venv`,
 `env`, `site-packages` and `__pycache__` are not searched, and the search stops
-after 512 folders read. With no marker at either level the extension stays idle.
+after 512 folders read. With no marker at either level the extension stays idle:
+the status bar reads `ripr: no project found`, and clicking it starts the server
+anyway. `ripr: Show Status` and `ripr: Diagnose Setup` name the open folder and
+the markers looked for. A `package.json` alone does not start the server
+automatically (#20403).
 The server enables TypeScript by default for such a project only one folder
 down, or two folders down under a workspace container such as `packages/`; for a
 deeper one, set `languages.enabled` in `ripr.toml` (#16340).
@@ -411,6 +415,14 @@ server via `workspace/executeCommand` with `ripr.collectContext`. If the server
 has a matching analysis snapshot, it returns a JSON context packet directly.
 If the LSP command is unavailable or returns no result, the extension falls
 back to shelling out to the `ripr` CLI (`ripr context --at <selector> --json`).
+When the cursor line has no finding, the command says so and names the lines of
+the file that have one; this is not reported as a failure.
+
+The diagnostic-scoped commands (targeted test, agent handoff, verify and
+related-test navigation) normally run from a diagnostic's Quick Fix. Run from
+the Command Palette, each takes what the cursor line's Quick Fix offers (Open
+Best Related Test also accepts the line's CodeLens), asks which one when there
+are several, and says so when there is none.
 
 The code action `Inspect finding: copy context packet` includes `finding_id` and
 `probe_id` from the diagnostic data so the server can resolve the finding
@@ -544,7 +556,9 @@ not parse prose to decide what is safe.
 Gap cockpit actions remain conditional:
 
 - `Write targeted test: open best related test` appears only for a
-  workspace-local related test in the current language.
+  workspace-local related test in the current language. With the TypeScript
+  preview enabled, VS Code can open related tests in `.ts`, `.tsx`, `.mts`,
+  `.cts`, `.js`, `.jsx`, `.mjs`, and `.cjs` files.
 - `ripr: Start Current Repair` only dispatches to the repair actions already
   produced for the current or nearest gap diagnostic.
 - `Inspect Test Gap - Copy Context` and repair-packet actions appear only when
