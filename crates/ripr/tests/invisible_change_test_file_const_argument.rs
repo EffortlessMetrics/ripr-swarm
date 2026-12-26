@@ -442,3 +442,103 @@ fn an_imported_value_the_fold_does_not_read_keeps_its_verdict() -> Result<(), St
     .collect();
     expect_class(&cases, "exposed")
 }
+
+/// `src/lib.rs` after the owner: a file-level `mod k { x = file }` compiled
+/// for tests, then a test module of `items` beside one test.
+fn conditional(file: u32, items: &str, body: &str) -> String {
+    format!(
+        "\n#[cfg(test)]\nmod k {{\n    pub const x: u32 = {file};\n}}\n{}",
+        test_module(GLOB, &format!("{items}{}", test_fn(body)))
+    )
+}
+
+#[test]
+fn an_import_a_condition_may_redirect_keeps_its_verdict() -> Result<(), String> {
+    // In each case the `x` the test reads is 3, so it tells the versions
+    // apart. A module or item holding 2 is compiled out, and reading it
+    // would take that credit away.
+    let pin = "{ use k::x; assert_eq!(price(x, x), 7); }";
+    let j3 = "    mod j {\n        pub const x: u32 = 3;\n    }\n";
+    let k2 = "mod k {\n        pub const x: u32 = 2;\n    }\n";
+    let mut cases = Vec::new();
+    for condition in ["cfg(feature = \"fake\")", "cfg(any())", "cfg(not(test))"] {
+        // The file's `k` is the real one.
+        cases.push(conditional(
+            3,
+            &format!("    #[{condition}]\n    {k2}"),
+            pin,
+        ));
+        // An alias of another module is.
+        let aliased =
+            format!("{j3}    #[{condition}]\n    {k2}    #[cfg(test)]\n    use j as k;\n");
+        cases.push(conditional(3, &aliased, pin));
+        cases.push(conditional(
+            3,
+            &aliased.replace("use j as k", "use self::j as k"),
+            pin,
+        ));
+        cases.push(conditional(
+            3,
+            &aliased,
+            "{ use self::k::x; assert_eq!(price(x, x), 7); }",
+        ));
+    }
+    // The same one level down.
+    cases.push(conditional(
+        2,
+        "    mod j {\n        pub const x: u32 = 3;\n    }\n    mod m {\n        #[cfg(not(test))]\n        pub mod k {\n            pub const x: u32 = 2;\n        }\n        #[cfg(test)]\n        pub use super::j as k;\n    }\n",
+        "use m::k::x;\n        assert_eq!(price(x, x), 7);",
+    ));
+    // A block's own `mod k` is compiled out.
+    cases.push(conditional(
+        2,
+        "    mod k {\n        pub const x: u32 = 3;\n    }\n",
+        "{\n            #[cfg(any())]\n            mod k {\n                pub const x: u32 = 2;\n            }\n            use k::x;\n            assert_eq!(price(x, x), 7);\n        }",
+    ));
+    // So is a module by its inner attribute.
+    cases.push(conditional(
+        3,
+        "    mod k {\n        #![cfg(any())]\n        pub const x: u32 = 2;\n    }\n",
+        pin,
+    ));
+    // A restricted const is not read through a glob.
+    cases.push(format!(
+        "\nconst x: u32 = 3;\n{}",
+        test_module(
+            GLOB,
+            &format!(
+                "    mod k {{\n        pub(self) const x: u32 = 2;\n        pub const y: u32 = 0;\n    }}\n{}",
+                test_fn("{ use k::*; let _ = y; assert_eq!(crate::price(x, x), 7); }")
+            )
+        )
+    ));
+    let mut wrong = Vec::new();
+    for rest in &cases {
+        let finding = return_value_finding(rest, &[])?;
+        let class = classification(&finding);
+        // The `pub(self)` glob case reads `reachable_unrevealed` without
+        // this reading; no case may be lowered to `weakly_exposed`.
+        if class == "weakly_exposed" || (class != "exposed" && !rest.contains("use k::*;")) {
+            wrong.push(format!("found {class} for {rest}"));
+        }
+    }
+    if wrong.is_empty() {
+        Ok(())
+    } else {
+        Err(wrong.join("\n"))
+    }
+}
+
+#[test]
+fn a_cfg_test_module_and_a_glob_import_of_the_file_are_read() -> Result<(), String> {
+    let k = "mod k {\n        pub const x: u32 = 2;\n    }\n";
+    let pin = "{ use k::x; assert_eq!(price(x, x), 5); }";
+    expect_class(
+        &[
+            conditional(3, &format!("    #[cfg(test)]\n    {k}"), pin),
+            // The file's `k` through `use super::*;`.
+            conditional(2, "", pin),
+        ],
+        "weakly_exposed",
+    )
+}

@@ -6583,7 +6583,15 @@ unmet condition keeps today's reading:
    invokes only standard assertion and formatting macros. A pattern binding of
    the name, a `static`, a computed or attributed `const`, a re-export, two
    globs in one block, a `crate::` path, an out-of-line `mod`, a path read or
-   a macro input with a block or closure leaves the fold unread.
+   a macro input with a block or closure leaves the fold unread. Which item a
+   name means can depend on the build configuration, so the lookup chooses
+   nothing past a condition: a `cfg` other than `cfg(test)`, a `cfg_attr` or
+   another unread attribute, inner ones other than documentation included, on
+   the `fn`, on anything in it, on the test's module, or on a `mod`, `use` or
+   `const` on the way leaves the fold unread, as does a path segment that both
+   a `mod` and an import could name. A glob takes only a bare `pub` const, or
+   one without a visibility from an enclosing module. A test `fn` with more
+   than 256 reads of the name, or more than 256 names asked, is not read.
 4. At every such call the owner folds to the same value under the current and
    the baseline body, while a grid of integer arguments (each parameter over
    `0, 1, 2, 3, 5, 6, 7, 10`, for two or three parameters; four take `0`, `1`

@@ -80,7 +80,8 @@ pub(super) fn with_test_file_constants(
         return arguments;
     };
     let function = items.test_function(test);
-    let scope = items.test_scope(test);
+    // Reading the scope walks the test `fn`; only a const-style name asks.
+    let scope = std::cell::OnceCell::new();
     arguments
         .into_iter()
         .map(|argument| {
@@ -88,12 +89,13 @@ pub(super) fn with_test_file_constants(
             if !is_plain_name(name) {
                 return argument;
             }
-            let imported = function.and_then(|function| items.imported_value(function, name));
+            let imported = function.and_then(|function| items.scoped.value(function, name));
             let test_file = || {
-                scope
-                    .as_ref()
-                    .filter(|_| is_constant_name(name))
-                    .and_then(|scope| items.constant(scope, name))
+                if !is_constant_name(name) {
+                    return None;
+                }
+                let scope = scope.get_or_init(|| items.test_scope(test)).as_ref()?;
+                items.constant(scope, name)
             };
             imported.or_else(test_file).unwrap_or(argument)
         })
@@ -156,9 +158,8 @@ struct FileItems {
     /// Each `mod` item list a test was read in, with whether it reads the
     /// file's items (see [`module_reads_file_items`]).
     modules: RefCell<HashMap<SyntaxNode, bool>>,
-    /// What [`scoped_import::value`] read, per test `fn` and name: it walks
-    /// the whole `fn`, and each asserted call asks.
-    imported: RefCell<HashMap<(SyntaxNode, String), Option<String>>>,
+    /// What [`scoped_import`] has read of the file: each asserted call asks.
+    scoped: scoped_import::Cache,
 }
 
 /// Test files kept per thread. One owner's tests sit in few files.
@@ -236,21 +237,13 @@ impl FileItems {
             declarations,
             imports,
             modules: RefCell::new(HashMap::new()),
-            imported: RefCell::new(HashMap::new()),
+            scoped: scoped_import::Cache::default(),
         })
     }
 
     /// The one-based line holding `offset`.
     fn line_of(&self, offset: usize) -> usize {
         self.line_starts.partition_point(|start| *start <= offset)
-    }
-
-    fn imported_value(&self, function: &ast::Fn, name: &str) -> Option<String> {
-        self.imported
-            .borrow_mut()
-            .entry((function.syntax().clone(), name.to_string()))
-            .or_insert_with(|| scoped_import::value(function, name))
-            .clone()
     }
 
     /// The one authored `fn` of the file that is `test`.
@@ -375,6 +368,11 @@ fn module_reads_file_items(module: &ast::Module, items: &ast::ItemList) -> bool 
             .collect();
         text == "usesuper::*;"
     });
+    glob && module_adds_no_item(module, items)
+}
+
+/// Whether nothing in `module` can expand to an item of it.
+fn module_adds_no_item(module: &ast::Module, items: &ast::ItemList) -> bool {
     // A macro call outside every `fn` body can expand to an item of the
     // module, also from inside an `extern` block.
     let macros = items.syntax().descendants().any(|node| {
@@ -391,7 +389,7 @@ fn module_reads_file_items(module: &ast::Module, items: &ast::ItemList) -> bool 
         .descendants()
         .filter_map(ast::Attr::cast)
         .any(|attribute| !is_inert_attribute(&attribute));
-    glob && !macros && !generated
+    !macros && !generated
 }
 
 /// Whether `attribute` is one the compiler itself reads and that adds no
