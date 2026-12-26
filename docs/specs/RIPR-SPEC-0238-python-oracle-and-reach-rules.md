@@ -156,6 +156,11 @@ the highest strength, and sink alignment reads only that assertion's text.
 
 ## Behavior
 
+A change that adds a case to a rule below, or narrows one, goes in an addendum
+file under `RIPR-SPEC-0238.d/` (see `docs/SPEC_FORMAT.md`, Addenda), not in this
+file. Addenda are normative and are read together with this spec. A change
+that replaces a rule, and every acceptance example, still edits this file.
+
 ### One authority
 
 `python/oracles.rs` stays the single classifier of Python assertion kind
