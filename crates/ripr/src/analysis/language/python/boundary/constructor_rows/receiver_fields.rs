@@ -28,7 +28,11 @@
 //!
 //! The changed comparison must also decide its line alone
 //! ([`comparison_decides_line`]): in `flag and self.x > 4` the other operand
-//! can settle the condition before the field is compared.
+//! can settle the condition before the field is compared. And a call must
+//! reach the line ([`gates_of_line`]): every `if` around it takes the arm
+//! that holds it and every earlier `if` that leaves the method is not taken,
+//! read from that call's own arguments. A loop, `try`, or any guard the
+//! reader cannot decide lends no value.
 //!
 //! Any other shape leaves the rows as they were, so the gate keeps its
 //! reading. A receiver supplied by a fixture or a setup hook is not read.
@@ -41,20 +45,22 @@ use super::{
 };
 use crate::analysis::language::python::OwnerKind;
 use crate::analysis::language::python::bool_oracle::count_bindings;
+use crate::analysis::language::python::guard_atoms::guard_condition_holds;
+use crate::analysis::language::python::guard_credit::condition_literals_supported;
 use crate::analysis::language::python::module_constants::{
     visit_exprs_in_statements, visit_statement_exprs, visit_statements, walk_expr,
 };
 use crate::analysis::language::python::related_tests::import_source_module_matches_owner;
 use crate::analysis::language::python::sink_alignment::parse_test_function_scope;
 use crate::analysis::language::python::source_facts::{extract_source_facts, parse_module_result};
-use rustpython_parser::ast::{Expr, Stmt};
+use rustpython_parser::ast::{Expr, Ranged, Stmt};
 use std::collections::BTreeSet;
 
 /// Whether the changed line is one whole statement whose comparison nothing
-/// else on it can short-circuit: no `and`/`or`, and at most one conditional
-/// expression. A line that is part of a longer statement (`self.x > 4):`
+/// else on it can skip: no `and`/`or`, comprehension or lambda, and at most
+/// one conditional expression. A line that is part of a longer statement (`self.x > 4):`
 /// under `if (flag and`) is not whole, so what precedes it is unknown.
-pub(in crate::analysis::language::python) fn comparison_decides_line(line_text: &str) -> bool {
+fn comparison_decides_line(line_text: &str) -> bool {
     let line = line_text.trim();
     let line = match line.strip_prefix("el") {
         Some(rest) if rest.starts_with("if ") || rest.starts_with("if(") => rest,
@@ -73,11 +79,136 @@ pub(in crate::analysis::language::python) fn comparison_decides_line(line_text: 
     let mut chained = matches!(statement, Stmt::Expr(_));
     let mut conditionals = 0usize;
     visit_statement_exprs(statement, &mut |expression| match expression {
-        Expr::BoolOp(_) => chained = true,
+        Expr::BoolOp(_)
+        | Expr::Lambda(_)
+        | Expr::ListComp(_)
+        | Expr::SetComp(_)
+        | Expr::DictComp(_)
+        | Expr::GeneratorExp(_) => chained = true,
         Expr::IfExp(_) => conditionals += 1,
         _ => {}
     });
     !chained && conditionals <= 1
+}
+
+/// One `if` a call must decide a known way before the changed line runs.
+struct Gate {
+    condition: String,
+    /// 0-based index of its header line.
+    line: usize,
+    taken: bool,
+}
+
+impl Gate {
+    /// Whether the call of `row` provably decides this `if` that way.
+    fn passed_by(
+        &self,
+        owner: &PythonOwner,
+        source: &str,
+        row: &CallRow,
+        constants: &[PythonModuleConstant],
+    ) -> bool {
+        let plain = self
+            .condition
+            .strip_prefix("not ")
+            .unwrap_or(&self.condition);
+        condition_literals_supported(plain, row, constants)
+            && guard_condition_holds(owner, &self.condition, self.line, row, constants, source)
+                == Some(self.taken)
+    }
+}
+
+/// The `if` statements that decide whether the method runs the changed line,
+/// or None when anything else can: a loop, `try` or `with` around it, an
+/// earlier statement other than a plain `if` that may leave the
+/// method, a body written on the header's own line, or a changed line the
+/// method holds more than once.
+fn gates_of_line(owner: &PythonOwner, source: &str, line_text: &str) -> Option<Vec<Gate>> {
+    let mut same = source
+        .lines()
+        .enumerate()
+        .skip(owner.start_line.checked_sub(1)?)
+        .take((owner.end_line + 1).checked_sub(owner.start_line)?)
+        .filter(|(_, line)| line.trim() == line_text.trim());
+    let (target, _) = same.next()?;
+    if same.next().is_some() {
+        return None;
+    }
+    let line_of = |offset: rustpython_parser::text_size::TextSize| {
+        source
+            .get(..usize::from(offset))
+            .map(|before| before.matches('\n').count())
+    };
+    let module = parse_module_result(&owner.file, source).ok()?;
+    let mut body = class_definition(&module, &owner.class_path)?
+        .body
+        .iter()
+        .find_map(|statement| match statement {
+            Stmt::FunctionDef(function)
+                if function.name.as_str() == owner.name
+                    && function
+                        .body
+                        .last()
+                        .and_then(|last| line_of(last.end()))
+                        .is_some_and(|end| target <= end)
+                    && line_of(function.start()).is_some_and(|start| start < target) =>
+            {
+                Some(function.body.as_slice())
+            }
+            _ => None,
+        })?;
+    let mut gates = Vec::new();
+    let gate = |block: &rustpython_parser::ast::StmtIf, taken: bool| -> Option<Gate> {
+        let line = line_of(block.start())?;
+        let test = block.test.as_ref();
+        // The guard readers see one header line, and the body below it.
+        (line_of(test.end())? == line && line_of(block.body.first()?.start())? > line)
+            .then_some(())?;
+        Some(Gate {
+            condition: source
+                .get(usize::from(test.start())..usize::from(test.end()))?
+                .to_string(),
+            line,
+            taken,
+        })
+    };
+    'level: loop {
+        for statement in body {
+            let start = line_of(statement.start())?;
+            if start == target {
+                let inline = match statement {
+                    Stmt::If(block) => line_of(block.body.first()?.start())? == target,
+                    Stmt::While(block) => line_of(block.body.first()?.start())? == target,
+                    _ => false,
+                };
+                return (!inline).then_some(gates);
+            }
+            if line_of(statement.end())? >= target {
+                // The line sits inside this statement.
+                let Stmt::If(block) = statement else {
+                    return None;
+                };
+                // Past the body, the line is in the `elif` or `else` arm, which
+                // runs when this test is false.
+                let taken = target <= line_of(block.body.last()?.end())?;
+                gates.push(gate(block, taken)?);
+                body = if taken { &block.body } else { &block.orelse };
+                continue 'level;
+            }
+            let mut leaves = false;
+            visit_statements(std::slice::from_ref(statement), &mut |inner| {
+                leaves |= matches!(inner, Stmt::Return(_) | Stmt::Raise(_) | Stmt::Assert(_));
+            });
+            if !leaves {
+                continue;
+            }
+            match statement {
+                Stmt::If(block) if block.orelse.is_empty() => gates.push(gate(block, false)?),
+                _ => return None,
+            }
+        }
+        return None;
+    }
 }
 
 /// Adds a `self.<field>` binding to each of `rows` whose test builds the
@@ -86,12 +217,14 @@ pub(in crate::analysis::language::python) fn comparison_decides_line(line_text: 
 pub(in crate::analysis::language::python) fn bind_receiver_fields(
     owner: &PythonOwner,
     owner_source: &str,
+    line_text: &str,
     constants: &[PythonModuleConstant],
     strong_candidates: &[&PythonRelatedCandidate<'_>],
     rows: &mut [CallRow],
     fields: &[&str],
 ) {
     if fields.is_empty()
+        || !comparison_decides_line(line_text)
         || owner.owner_kind != Some(OwnerKind::Method)
         || owner.class_path.is_empty()
         || owner.class_path.contains('.')
@@ -101,6 +234,9 @@ pub(in crate::analysis::language::python) fn bind_receiver_fields(
     {
         return;
     }
+    let Some(gates) = gates_of_line(owner, owner_source, line_text) else {
+        return;
+    };
     let class = owner.class_path.as_str();
     let Some(init) = extract_source_facts(&owner.file, owner_source)
         .owners
@@ -183,6 +319,12 @@ pub(in crate::analysis::language::python) fn bind_receiver_fields(
             .iter_mut()
             .filter(|row| row.file == test.file && (test.line..=last_line).contains(&row.line))
         {
+            if !gates
+                .iter()
+                .all(|gate| gate.passed_by(owner, owner_source, row, constants))
+            {
+                continue;
+            }
             for (attribute, binding) in &values {
                 row.bindings.insert(attribute.clone(), binding.clone());
             }

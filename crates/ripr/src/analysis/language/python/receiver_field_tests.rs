@@ -153,43 +153,84 @@ fn a_same_named_class_of_another_module_lends_no_field() -> Result<(), String> {
     Ok(())
 }
 
+/// The class of `self.x > 3` changed to `self.x > 4` in `body`, for one call
+/// of `Gate(4).ok(..)`, and whether the finding shows a value for `self.x`.
+fn gate_reading(body: &str, argument: &str) -> Result<(ExposureClass, bool), String> {
+    let owner = format!(
+        "class Gate:\n    def __init__(self, x):\n        self.x = x\n\n    def ok(self, n):\n{body}"
+    );
+    let tests = format!(
+        "from src.bank import Gate\n\n\ndef test_ok():\n    assert Gate(4).ok({argument}) == 0\n"
+    );
+    let (index, new_line) = owner
+        .lines()
+        .enumerate()
+        .find(|(_, line)| line.contains("self.x > 4"))
+        .ok_or("no changed line")?;
+    let finding = classify::classify_change_with_context(
+        Path::new(OWNER_FILE),
+        index + 1,
+        new_line,
+        Some(&new_line.replace("> 4", "> 3")),
+        &extract_owners(Path::new(OWNER_FILE), &owner),
+        &extract_tests(Path::new(TEST_FILE), &tests),
+        classify::PythonNoBehaviorContext::default(),
+        Some(&owner),
+    )
+    .ok_or_else(|| format!("no finding for {body}"))?;
+    let reads_field = finding
+        .activation
+        .observed_values
+        .iter()
+        .any(|value| value.value.starts_with("self.x"));
+    Ok((finding.class, reads_field))
+}
+
+const READS: &str = "        if self.x > 4:\n            return 1\n        return 0\n";
+
 #[test]
-fn a_comparison_another_operand_can_decide_first_reads_no_field() -> Result<(), String> {
-    // `flag` is false, so the test passes on both versions of the bound.
-    let tests =
-        "from src.bank import Gate\n\n\ndef test_ok():\n    assert Gate(4).ok(False) == 0\n";
-    let owners = [
-        // The chain is split: the changed line holds only its last operand.
-        ("        if (flag and\n", "            self.x > 4):\n"),
-        ("        if flag and \\\n", "            self.x > 4:\n"),
-        ("        pass\n", "        if flag and self.x > 4:\n"),
-        ("        pass\n", "        if self.x > 4 and flag:\n"),
-    ];
-    let test_facts = extract_tests(Path::new(TEST_FILE), tests);
-    for (before, line) in owners {
-        let owner = format!(
-            "class Gate:\n    def __init__(self, x):\n        self.x = x\n\n    def ok(self, flag):\n{before}{line}            return 1\n        return 0\n"
-        );
-        let facts = extract_owners(Path::new(OWNER_FILE), &owner);
-        let finding = classify::classify_change_with_context(
-            Path::new(OWNER_FILE),
-            7,
-            line.trim_end_matches('\n'),
-            Some(line.trim_end_matches('\n').replace("> 4", "> 3").as_str()),
-            &facts,
-            &test_facts,
-            classify::PythonNoBehaviorContext::default(),
-            Some(&owner),
-        )
-        .ok_or_else(|| format!("no finding for {line}"))?;
-        assert_ne!(finding.class, ExposureClass::Exposed, "{before}{line}");
-        assert!(
-            finding
-                .activation
-                .observed_values
-                .iter()
-                .all(|value| !value.value.starts_with("self.x")),
-            "{before}{line}"
+fn a_comparison_the_call_may_not_reach_reads_no_field() -> Result<(), String> {
+    // Every call below returns 0 on both versions of the bound.
+    let guarded = |guard: &str| format!("{guard}{READS}");
+    for (body, argument) in [
+        // Another operand of the chain decides first.
+        ("        if n and self.x > 4:\n            return 1\n        return 0\n".to_string(), "0"),
+        ("        if (n and\n                self.x > 4):\n            return 1\n        return 0\n".to_string(), "0"),
+        ("        if n and \\\n                self.x > 4:\n            return 1\n        return 0\n".to_string(), "0"),
+        // The filter of an empty list never runs.
+        ("        return len([v for v in n if self.x > 4])\n".to_string(), "[]"),
+        // The method has left by then.
+        (guarded("        if n > 1:\n            return 0\n"), "2"),
+        (guarded("        if n > 1: return 0\n"), "2"),
+        (guarded("        if n > 1:\n            n = 0\n            return 0\n        else:\n            n = 1\n"), "2"),
+        (guarded("        for _ in [1]:\n            if n > 1:\n                return 0\n"), "2"),
+        (guarded("        try:\n            1 // n\n        except ZeroDivisionError:\n            return 0\n"), "0"),
+        (guarded("        k = n\n        if k > 1:\n            return 0\n"), "2"),
+        // The arm that holds the line is not taken.
+        ("        if n > 1:\n            return 0\n        elif self.x > 4:\n            return 1\n        return 0\n".to_string(), "2"),
+        ("        if n > 1: return int(self.x > 4)\n        return 0\n".to_string(), "1"),
+        ("        for _ in range(n):\n            if self.x > 4:\n                return 1\n        return 0\n".to_string(), "0"),
+        ("        k = n\n        if k > 1:\n            if self.x > 4:\n                return 1\n        return 0\n".to_string(), "1"),
+    ] {
+        let (class, reads_field) = gate_reading(&body, argument)?;
+        assert_ne!(class, ExposureClass::Exposed, "{body}");
+        assert!(!reads_field, "{body}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_comparison_the_call_reaches_reads_the_field() -> Result<(), String> {
+    for (body, argument) in [
+        (READS.to_string(), "0"),
+        (format!("        if n > 5:\n            raise ValueError(n)\n{READS}"), "2"),
+        ("        if n > 1:\n            if self.x > 4:\n                return 1\n        return 0\n".to_string(), "2"),
+        ("        if n > 5:\n            return 7\n        elif self.x > 4:\n            return 1\n        return 0\n".to_string(), "2"),
+    ] {
+        assert_eq!(
+            gate_reading(&body, argument)?,
+            (ExposureClass::Exposed, true),
+            "{body}"
         );
     }
     Ok(())
