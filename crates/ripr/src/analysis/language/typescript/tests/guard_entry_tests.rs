@@ -1246,6 +1246,36 @@ fn entry_member_guards_keep_exposed_when_anything_could_run_first() -> Result<()
             "{ kind: 'b' }",
         ),
         (
+            "asi-generic-annotation-write",
+            "opts: any",
+            "  let seen: Array<string>\n  opts.kind = 'a'\n",
+            "{ kind: 'b' }",
+        ),
+        (
+            "asi-void-annotation-write",
+            "opts: any",
+            "  let seen: void\n  opts.kind = 'a'\n",
+            "{ kind: 'b' }",
+        ),
+        (
+            "asi-object-annotation-write",
+            "opts: any",
+            "  let seen: { a: number }\n  opts.kind = 'a'\n",
+            "{ kind: 'b' }",
+        ),
+        (
+            "asi-annotation-then-call",
+            "opts: any",
+            "  let seen: Array<string>\n  mutate(opts)\n",
+            "{ kind: 'b' }",
+        ),
+        (
+            "asi-initializer-then-parenthesized-write",
+            "opts: any",
+            "  const n = 1\n  ;(opts.kind = 'a')\n",
+            "{ kind: 'b' }",
+        ),
+        (
             "asi-call",
             "opts: any",
             "  let scratch: number\n  Object.assign(opts, { kind: 'a' })\n",

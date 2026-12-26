@@ -768,9 +768,15 @@ impl PriorExits {
         let Some(block) = stack.last_mut() else {
             return;
         };
-        let tail: String = masked[span].iter().collect();
-        if !tail.trim().is_empty() {
-            block.exits = starts_exit(&tail);
+        // #21149: the block's last statement may follow others that end
+        // at their line breaks.
+        let tail = &masked[span];
+        if let Some(last) = line_statements(tail)
+            .into_iter()
+            .map(|piece| tail[piece].iter().collect::<String>())
+            .rfind(|piece| !piece.trim().is_empty())
+        {
+            block.exits = starts_exit(&last);
         }
         if block.exits
             && let Some(conditions) = block.exit.take()
@@ -1857,6 +1863,15 @@ impl EntryScope {
             }
             None => (declarator, None),
         };
+        // #21149: a plain binding, its annotation and its initializer each
+        // sit on one line. A line break inside one may hide a second
+        // statement (`let n: Array<string>` then a write on the next line),
+        // so it is refused; a `{ .. }` pattern may still span lines.
+        if (!binding.starts_with('{') && binding.contains('\n'))
+            || init.is_some_and(|init| init.contains('\n'))
+        {
+            return None;
+        }
         let is_param = |name: &str| params.iter().any(|param| param == name);
         if let Some(pattern) = binding.strip_prefix('{') {
             // `const { key, key: local } = param`, nothing nested or defaulted.
