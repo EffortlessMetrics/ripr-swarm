@@ -56,7 +56,7 @@ Next: drill into the top finding:
 
 Hidden:
   1 lower-priority finding(s) omitted from default human output (Python preview: 1).
-    - src/shop.py:5 (weak); kind: return_value; reason: A strong Python oracle reaches `size`, but an earlier arm (`n > 3`) takes every number that meets the changed arm's own condition; no test input can run the changed line…
+    - src/shop.py:5 (weak); kind: return_value; reason: A strong Python oracle reaches `size`, but the earlier arms of the chain take every number that meets the changed arm's own condition; no test input can run the changed line…
   Hidden classes:
     weak = linked to a test, with only weak evidence of a check
   Full evidence: rerun with --format human-full

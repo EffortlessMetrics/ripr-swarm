@@ -178,7 +178,7 @@
         {"kind":"return_value","text":"return \"big\"","line":5}
       ],
       "evidence": ["owner: size", "owner_kind: function", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_shop.py", "suggested_test_name: test_size", "suggested_test_node_id: tests/test_shop.py::test_size", "suggested_verify_command: python -m pytest tests/test_shop.py::test_size", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_size)", "test_verify_command: python -m pytest tests/test_shop.py::test_size (test_size)", "related_test_relation: syntactic_call (test_size)", "test_oracle: exact_value strong (test_size)"],
-      "missing": ["A strong Python oracle reaches `size`, but an earlier arm (`n > 3`) takes every number that meets the changed arm's own condition; no test input can run the changed line (observation_unverified)."],
+      "missing": ["A strong Python oracle reaches `size`, but the earlier arms of the chain take every number that meets the changed arm's own condition; no test input can run the changed line (observation_unverified)."],
       "assertion_texts": {
         "5": "assert size(5) == \"mid\"",
         "6": "assert size(6) == \"mid\""

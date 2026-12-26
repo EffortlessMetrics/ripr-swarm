@@ -86,7 +86,7 @@ Evidence
   - local flow reaches returned value: return "big" (line 5)
   shared evidence: E4, E5, E6
 Weakness
-  - A strong Python oracle reaches `size`, but an earlier arm (`n > 3`) takes every number that meets the changed arm's own condition; no test input can run the changed line (observation_unverified)
+  - A strong Python oracle reaches `size`, but the earlier arms of the chain take every number that meets the changed arm's own condition; no test input can run the changed line (observation_unverified)
 Repair placement
   suggested file: tests/test_shop.py
   suggested test: test_size
