@@ -120,7 +120,7 @@ export function currentFileActionableState(
     return 'no file is open';
   }
   if (queue.state !== 'topActionableGap') {
-    return `nothing to repair, because ${NO_REPAIR_REASON[queue.state]} (${activeRelativePath})`;
+    return `no repair offered, because ${NO_REPAIR_REASON[queue.state]} (${activeRelativePath})`;
   }
   if (queue.sourceFile && sameWorkspaceRelativePath(activeRelativePath, queue.sourceFile)) {
     return `has the gap to repair first (${activeRelativePath})`;

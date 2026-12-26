@@ -5416,10 +5416,18 @@ fn lsp_message(finding: &Finding) -> String {
 /// Moves the check a preview step asks for to its front: `<action> for the
 /// missing check `X`; <rest>` reads `missing check `X`: <action>; <rest>`. A
 /// Problems row shows about 80 characters, which ended before the check.
+///
+/// The check quotes source text, so it can hold a TypeScript template literal.
+/// It ends at the backtick that a `;` or a `.` follows, not at the first one.
 fn missing_check_first(step: &str) -> std::borrow::Cow<'_, str> {
     const LINK: &str = " for the missing check `";
     let split = step.split_once(LINK).and_then(|(action, tail)| {
-        let (check, rest) = tail.split_once('`')?;
+        let end = ["`; ", "`. "]
+            .iter()
+            .filter_map(|end| tail.find(end))
+            .min()
+            .or_else(|| tail.strip_suffix("`.").map(str::len))?;
+        let (check, rest) = (&tail[..end], &tail[end + 1..]);
         (!action.is_empty() && !check.is_empty()).then_some((action, check, rest))
     });
     match split {

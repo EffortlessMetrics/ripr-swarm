@@ -19570,6 +19570,28 @@ fn preview_diagnostic_leads_with_the_missing_check() {
     );
 }
 
+/// The check quotes source text: a template literal in it keeps its backticks.
+#[test]
+fn preview_diagnostic_keeps_a_template_literal_in_the_missing_check() {
+    for (step, expected) in [
+        (
+            "TypeScript preview advisory: add or strengthen a focused assertion for the missing check `return value == `${k}-x``; no actionable repair packet is emitted yet.",
+            "TypeScript preview (advisory): missing check `return value == `${k}-x``: add or strengthen a focused assertion; no actionable repair packet is emitted yet.",
+        ),
+        (
+            "TypeScript preview advisory: strengthen the existing related test for the missing check `label == `big` + k`.",
+            "TypeScript preview (advisory): missing check `label == `big` + k`: strengthen the existing related test.",
+        ),
+    ] {
+        let mut finding = sample_finding();
+        finding.language = Some(LanguageId::TypeScript);
+        finding.language_status = Some(LanguageStatus::Preview);
+        finding.recommended_next_step = Some(step.to_string());
+        let message = diagnostic_for_finding(Path::new("/workspace"), &finding).message;
+        assert!(message.starts_with(expected), "{message}");
+    }
+}
+
 #[test]
 fn preview_finding_diagnostic_preserves_language_metadata() -> Result<(), String> {
     let mut finding = sample_finding();
