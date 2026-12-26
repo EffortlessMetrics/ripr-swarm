@@ -2351,7 +2351,7 @@ fn returned_object_pieces(line: &str) -> Option<Vec<&str>> {
 /// `(key, value)` per field of the object literal a `return` line returns,
 /// split at top-level commas; `None` when the line is not exactly one
 /// literal of simple `key: value` fields.
-fn returned_object_fields(line: &str) -> Option<Vec<(String, String)>> {
+pub(super) fn returned_object_fields(line: &str) -> Option<Vec<(String, String)>> {
     let pieces = returned_object_pieces(line)?;
     let mut fields = Vec::new();
     for piece in pieces {

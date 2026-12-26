@@ -22701,6 +22701,7 @@ mod call_lexer_tests;
 mod catch_arm_tests;
 mod changed_field_scope_tests;
 mod changed_field_tests;
+mod changed_return_field_tests;
 mod class_barrel_reexport_tests;
 mod class_entry_tests;
 mod class_receiver_overclaim_tests;

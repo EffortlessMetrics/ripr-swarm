@@ -10,6 +10,10 @@
 //! it never reaches this module. Equal results mean the assertion reads a value the change
 //! does not move, as a read of a sibling field does (RIPR-SPEC-0243 rule 24).
 //!
+//! #21734: the same judgment for one field of a returned object literal.
+//! `expect(make().label.length)` is 3 for `{ label: 'yes' }` and for
+//! `{ label: 'yep' }`. The projected base is then `<owner call>.<field>`.
+//!
 //! Everything this module cannot compute keeps the existing credit: a
 //! returned expression that is not a plain literal, an owner with a second
 //! `return`, a `return` inside a block, a nested function or class, a method
@@ -17,6 +21,7 @@
 //! projection whose base is not exactly one owner call.
 
 use super::classifier::{observed_is_one_owner_call_spelling, ts_mask_literals_and_comments};
+use super::probe_shape::returned_object_fields;
 use super::{OwnerKind, TypeScriptOwner};
 
 /// A value a plain literal or one of the read projections can be.
@@ -36,10 +41,18 @@ enum Literal {
     Array(Vec<Value>),
 }
 
-/// The old and new literal of a changed `return <literal>;` line that is the
-/// owner's only `return`.
+/// The literals the owner's only `return` gave before and after the change:
+/// the returned value itself, or each changed field of a returned object
+/// literal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct TypeScriptChangedReturnLiteral {
+    values: Vec<ChangedValue>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ChangedValue {
+    /// The returned object's field; `None` for the returned value itself.
+    field: Option<String>,
     old: Literal,
     new: Literal,
 }
@@ -62,19 +75,203 @@ pub(crate) fn ts_changed_return_literal(
     old_line: Option<&str>,
     new_line: &str,
 ) -> Option<TypeScriptChangedReturnLiteral> {
+    let old = returned_literal(old_line?)?;
+    let new = returned_literal(new_line)?;
+    if old == new {
+        return None;
+    }
+    sole_direct_return(owner)?;
+    Some(TypeScriptChangedReturnLiteral {
+        values: vec![ChangedValue {
+            field: None,
+            old,
+            new,
+        }],
+    })
+}
+
+/// #21734: the changed plain-literal fields of the object literal that the
+/// owner's only `return` returns, on one line or one field per line.
+/// `changed_index` is the changed line's offset in the owner's source.
+///
+/// `None` when the owner fails [`sole_direct_return`]; when the literal is
+/// not the whole returned expression or holds a comment; when a member is
+/// not a simple `key: value` (shorthand, spread, computed or quoted key,
+/// method, accessor); when a key repeats or is `__proto__`; when the two
+/// versions list different keys; when a changed field is not a plain literal
+/// on both sides; when anything outside the literal changed; or when the
+/// owner's source is not ASCII.
+pub(crate) fn ts_changed_return_field(
+    owner: &TypeScriptOwner,
+    changed_index: Option<usize>,
+    old_line: Option<&str>,
+    new_line: &str,
+) -> Option<TypeScriptChangedReturnLiteral> {
+    let (old_line, changed) = (old_line?, changed_index?);
+    let return_at = sole_direct_return(owner)?;
+    let source = owner.source_text.as_deref()?;
+    let old_source = old_owner_source(source, changed, old_line, new_line)?;
+    let new = returned_fields(source, return_at)?;
+    // The `return` sits after the changed line when that line precedes it.
+    let old_return_at = sole_return_offset(&ts_mask_literals_and_comments(&old_source))?;
+    let old = returned_fields(&old_source, old_return_at)?;
+    // Another statement on the changed line may have changed with the field,
+    // and the test can fail on that.
+    if source.get(..new.open)? != old_source.get(..old.open)?
+        || source.get(new.end..)? != old_source.get(old.end..)?
+    {
+        return None;
+    }
+    let (old, new) = (old.fields, new.fields);
+    if old.len() != new.len() {
+        return None;
+    }
+    let mut values = Vec::new();
+    for ((old_key, old_value), (key, new_value)) in old.into_iter().zip(new) {
+        if old_key != key {
+            return None;
+        }
+        if old_value == new_value {
+            continue;
+        }
+        // A sibling that changed in any other way (`a.b` to `a.b.c`) can make
+        // the call itself fail.
+        let (old, new) = (plain_literal(&old_value)?, plain_literal(&new_value)?);
+        if old != new {
+            values.push(ChangedValue {
+                field: Some(key),
+                old,
+                new,
+            });
+        }
+    }
+    (!values.is_empty()).then_some(TypeScriptChangedReturnLiteral { values })
+}
+
+/// The owner's source before the change: `source` with its line `changed`
+/// put back to `old_line`. The owner's source starts at the function itself,
+/// so on its first and last lines the diff line also holds what surrounds it
+/// (`export `, `;`), which both versions of the diff line must share.
+fn old_owner_source(
+    source: &str,
+    changed: usize,
+    old_line: &str,
+    new_line: &str,
+) -> Option<String> {
+    let mut lines: Vec<&str> = source.split('\n').collect();
+    let line = *lines.get(changed)?;
+    let (lead, tail) = new_line.trim().split_once(line.trim())?;
+    if (!lead.is_empty() && changed != 0) || (!tail.is_empty() && changed + 1 != lines.len()) {
+        return None;
+    }
+    let old = old_line.trim().strip_prefix(lead)?.strip_suffix(tail)?;
+    let replaced = line.replacen(line.trim(), old, 1);
+    *lines.get_mut(changed)? = &replaced;
+    Some(lines.join("\n"))
+}
+
+/// The object literal returned at `return_at`: its `(key, value)` fields and
+/// the byte range `open..end` it takes in the source.
+struct ReturnedLiteral {
+    fields: Vec<(String, String)>,
+    open: usize,
+    end: usize,
+}
+
+/// The fields of the object literal returned at `return_at`, when that
+/// literal is the whole returned expression.
+fn returned_fields(source: &str, return_at: usize) -> Option<ReturnedLiteral> {
+    let masked = ts_mask_literals_and_comments(source);
+    if !source.is_ascii() || masked.len() != source.len() {
+        return None;
+    }
+    let after = masked.get(return_at + "return".len()..)?;
+    // A line break right after `return` returns `undefined` (ASI).
+    let rest = after.trim_start_matches([' ', '\t']);
+    let parenthesized = rest.starts_with('(');
+    let rest = if parenthesized {
+        rest.get(1..)?.trim_start()
+    } else {
+        rest
+    };
+    if !rest.starts_with('{') {
+        return None;
+    }
+    let open = masked.len() - rest.len();
+    let mut depth = 0usize;
+    let close = rest.char_indices().find_map(|(at, character)| {
+        match character {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            _ => return None,
+        }
+        (depth == 0).then_some(open + at)
+    })?;
+    let mut tail = masked.get(close + 1..)?.trim_start();
+    if parenthesized {
+        tail = tail.strip_prefix(')')?.trim_start();
+    }
+    // Nothing is chained onto the literal.
+    if !(tail.starts_with(';') || tail.starts_with('}')) {
+        return None;
+    }
+    let literal = source.get(open..=close)?;
+    // A comment opener outside a string: the mask keeps the quotes and blanks
+    // what they hold, so an odd count of one before it means a string.
+    let in_string = |at: usize| {
+        masked.get(open..open + at).is_some_and(|before| {
+            ['\'', '"', '`']
+                .iter()
+                .any(|quote| before.matches(*quote).count() % 2 == 1)
+        })
+    };
+    if literal
+        .match_indices("//")
+        .chain(literal.match_indices("/*"))
+        .any(|(at, _)| !in_string(at))
+    {
+        return None;
+    }
+    let literal = literal.replace(['\r', '\n'], " ");
+    let fields = returned_object_fields(&format!("return {literal}"))?;
+    fields
+        .iter()
+        .enumerate()
+        .all(|(index, (key, _))| {
+            key != "__proto__" && !fields.iter().skip(index + 1).any(|(later, _)| later == key)
+        })
+        .then_some(ReturnedLiteral {
+            fields,
+            open,
+            end: close + 1,
+        })
+}
+
+/// The offset of the first whole-word `return` in `masked`.
+fn sole_return_offset(masked: &str) -> Option<usize> {
+    masked.match_indices("return").find_map(|(at, word)| {
+        let before = masked.get(..at)?.chars().next_back();
+        let after = masked.get(at + word.len()..)?.chars().next();
+        (!before.is_some_and(is_word) && !after.is_some_and(is_word)).then_some(at)
+    })
+}
+
+fn is_word(c: char) -> bool {
+    c.is_alphanumeric() || c == '_' || c == '$'
+}
+
+/// The offset of the owner's `return` in its masked source, when the owner
+/// is a function or arrow whose source holds exactly one `return`, directly
+/// in its body, with no nested function or class and no `async`, generator
+/// or `finally` form.
+fn sole_direct_return(owner: &TypeScriptOwner) -> Option<usize> {
     if !matches!(
         owner.owner_kind,
         OwnerKind::Function | OwnerKind::ArrowFunction
     ) {
         return None;
     }
-    let old = returned_literal(old_line?)?;
-    let new = returned_literal(new_line)?;
-    if old == new {
-        return None;
-    }
     let masked = ts_mask_literals_and_comments(owner.source_text.as_deref()?);
-    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
     let words = |word: &str| {
         masked
             .split(|c: char| !is_word(c))
@@ -85,11 +282,7 @@ pub(crate) fn ts_changed_return_literal(
     // The `return` sits directly in the owner's body: one brace is open.
     // The keyword is found as a whole word, as it is counted, so a name
     // such as `returnValue` is not taken for it.
-    let return_at = masked.match_indices("return").find_map(|(at, word)| {
-        let before = masked.get(..at)?.chars().next_back();
-        let after = masked.get(at + word.len()..)?.chars().next();
-        (!before.is_some_and(is_word) && !after.is_some_and(is_word)).then_some(at)
-    })?;
+    let return_at = sole_return_offset(&masked)?;
     let before_return = masked.get(..return_at)?;
     let open_braces = before_return.matches('{').count();
     let closed_braces = before_return.matches('}').count();
@@ -102,7 +295,7 @@ pub(crate) fn ts_changed_return_literal(
         && words("class") == 0
         && !masked.contains("function*")
         && !masked.contains("function *"))
-    .then_some(TypeScriptChangedReturnLiteral { old, new })
+    .then_some(return_at)
 }
 
 impl TypeScriptChangedReturnLiteral {
@@ -129,12 +322,15 @@ impl TypeScriptChangedReturnLiteral {
         owner_names: &[&str],
         owner_receivers: &[String],
     ) -> bool {
-        self.projections_differ(observed, owner_names, owner_receivers) == Some(true)
+        // #21734 only withholds: a field read keeps the #18185 reading.
+        self.values.iter().all(|value| value.field.is_none())
+            && self.projections_differ(observed, owner_names, owner_receivers) == Some(true)
     }
 
     /// Whether the computed projection of the old literal differs from that
-    /// of the new one; `None` when `observed` is not one owner call under a
-    /// projection this module computes for both literals.
+    /// of the new one; `None` when `observed` is not a projection this
+    /// module computes, for both literals, of one owner call (or of that
+    /// call's changed field).
     fn projections_differ(
         &self,
         observed: &str,
@@ -142,14 +338,19 @@ impl TypeScriptChangedReturnLiteral {
         owner_receivers: &[String],
     ) -> Option<bool> {
         let (base, projection) = split_projection(observed.trim())?;
-        if !owner_names
-            .iter()
-            .any(|name| observed_is_one_owner_call_spelling(base, name, owner_receivers))
-        {
-            return None;
-        }
-        let old = project(&self.old, &projection)?;
-        let new = project(&self.new, &projection)?;
+        let is_owner_call = |call: &str| {
+            owner_names
+                .iter()
+                .any(|name| observed_is_one_owner_call_spelling(call, name, owner_receivers))
+        };
+        let value = self.values.iter().find(|value| match &value.field {
+            None => is_owner_call(base),
+            Some(field) => base
+                .rsplit_once('.')
+                .is_some_and(|(call, read)| read.trim() == field && is_owner_call(call.trim_end())),
+        })?;
+        let old = project(&value.old, &projection)?;
+        let new = project(&value.new, &projection)?;
         Some(old != new)
     }
 }
@@ -159,7 +360,12 @@ fn returned_literal(line: &str) -> Option<Literal> {
     // The closing `;` shows that the literal is the whole returned
     // expression: without it the next line may continue the expression
     // (`return ["a", "b"]` followed by `.slice(1);`).
-    let expression = expression.strip_suffix(';')?.trim();
+    plain_literal(expression.strip_suffix(';')?)
+}
+
+/// A plain scalar, or a one-line array of plain scalars.
+fn plain_literal(expression: &str) -> Option<Literal> {
+    let expression = expression.trim();
     if let Some(inner) = expression
         .strip_prefix('[')
         .and_then(|rest| rest.strip_suffix(']'))
