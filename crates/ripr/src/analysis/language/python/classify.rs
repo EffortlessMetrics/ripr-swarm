@@ -1540,6 +1540,16 @@ fn classify_change_for_owner_inner<'a>(
                 .filter(|_| !related_candidates.is_empty())
         })
         .or_else(|| {
+            super::static_limits::replaced_method_limit(owner).filter(|_| alignment.observes())
+        })
+        .or_else(|| {
+            super::static_limits::skipped_method_limit(
+                owner,
+                alignment.credited.as_ref(),
+                &related_candidates,
+            )
+        })
+        .or_else(|| {
             static_limit_for_focused_change(
                 limit_text,
         old_line_text,

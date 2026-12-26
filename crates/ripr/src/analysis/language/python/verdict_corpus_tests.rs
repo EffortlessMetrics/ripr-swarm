@@ -3976,7 +3976,6 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
         (with_new, 7),
         (own_init, 13),
         (assigned_init, 15),
-        (rebound_init, 8),
         (default_before_store, 5),
         (init_alias, 6),
         (post_init_alias, 11),
@@ -4034,9 +4033,15 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
             "{owner}"
         );
     }
-    // #21803: another branch of the class body replaces `__init__`, so the
-    // finding does not say which definition the constructor calls run.
-    for (owner, line) in [(conditional_init, 8), (conditional_redefinition, 4)] {
+    // #21803: another branch of the class body, or a later statement of it,
+    // replaces `__init__`, so the finding names that instead of the inputs.
+    let other_branch = "another branch of the class body also defines `Config.__init__`";
+    let later = "a later statement of the class body binds the name of `Config.__init__` again";
+    for (owner, line, named) in [
+        (conditional_init, 8, other_branch),
+        (conditional_redefinition, 4, other_branch),
+        (rebound_init, 8, later),
+    ] {
         let finding = classify_finding_with_source(
             owner,
             line,
@@ -4047,8 +4052,7 @@ fn constructor_calls_place_inputs_at_a_constructor_boundary() -> Result<(), Stri
         )?;
         assert_eq!(finding.class, ExposureClass::StaticUnknown, "{owner}");
         assert!(
-            finding.missing.iter().any(|line| line
-                .contains("another branch of the class body also defines `Config.__init__`")),
+            finding.missing.iter().any(|line| line.contains(named)),
             "{owner}: {:?}",
             finding.missing
         );
