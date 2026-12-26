@@ -597,6 +597,7 @@ fn classify_with_owner(
     .with_implicit_expansion(candidate_index.implicit_expansion())
     .with_unseen_reach_names(candidate_index.unseen_reach_names())
     .with_test_value_facts(candidate_index.test_value_facts())
+    .with_moved_expectations(candidate_index.moved_expectations())
     .with_owner_caller_names(candidate_index.owner_caller_names())
     .with_diff_touched(candidate_index.diff_touched())
     .with_changed_line_counts(candidate_index.changed_line_counts());

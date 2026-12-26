@@ -421,6 +421,47 @@ calls the owner and differs from the owner side at most in owner-call
 arguments, order or grouping). A same-named local, a field, a struct literal or
 a value built by another receiver keeps its credit.
 
+Given an expected value the same diff changes, the assertion is capped the
+same way (#20854): both sides may have moved together, so it can hold before
+and after. The expected side is followed from its names through a test `let`,
+a `use .. as` in the test file, a constant's initializer and a called
+function's body, up to four steps, to a production `const`, `static`, `fn`,
+`type`, re-export, macro, associated item or trait implementation whose text
+differs between the old and the new file, through an inserted or deleted line
+too. A declaration only one side has is
+not a change of that name, and a file under `tests/` or a `#[cfg(test)]`
+module is not production. A literal, an unchanged item and the test's own
+constant keep the credit. When neither side names the owner, a side that moves
+may be the caller that observes it, so the cap also needs the other side to
+move or to read a value the test holds. Limits: a method call on the expected side is not
+followed, items are matched by name and type rather than by module, and a
+re-exported type that keeps its own name does not count as changed.
+
+Given a changed condition and an assertion whose every operand is a value the
+test body fixes by itself (a literal, or an immutable local bound once to one
+through tuples, arrays, operators, argument-free std methods or one field of a
+record literal), the assertion is capped the same way (#21140): it holds whatever
+the changed code does. Every other kind of change already refuses it. A call of
+any other function, a constant, a whole record and a `mut` or rebound local end
+that reading and keep today's.
+
+Given an owner whose one changed line differs only by a cleaning method on an
+unmodified parameter (`trim`, `trim_start`, `trim_end`, the `to_` case methods or
+`abs`, added or dropped), an assertion that reads the owner only through calls
+whose literal argument the method gives back unchanged is capped the same way
+(#20444): `slug("a b")` returns the same with and without `.trim()`. A literal the
+method alters, an argument ripr cannot read, any other method and an owner that
+calls itself, which may pass on another argument, keep today's reading.
+
+The caps of #20854 and #20444 apply only when every use of the owner in the test, and of each other free function or local the assertion
+compares, is inside an assertion they cap. A result bound to a local that
+only such assertions read counts as inside. When a method gives the local its
+value (`let v = slug(" a").strip_prefix('a').unwrap();`), one of them must read
+the local, because the method may be the test's own check. Inside is
+also a statement call of an owner that returns nothing. Any other use, such as a helper call, an `if`, a loop,
+a discarded call that may overflow or a printed value, keeps today's reading,
+because the test may notice the change there.
+
 The scalar self-computed cap maps Strong and Medium to Weak and preserves
 Weak, Smoke, None and Unknown exactly. An independent assertion keeps its
 original strength. The exact-variant contract and its bounded proof are in

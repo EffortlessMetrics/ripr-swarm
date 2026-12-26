@@ -6,6 +6,7 @@ mod differential_tests;
 mod limitations_tests;
 mod load;
 mod model;
+pub(crate) mod moved_declarations;
 mod parse;
 mod path;
 mod separator;
