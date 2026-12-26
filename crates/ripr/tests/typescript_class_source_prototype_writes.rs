@@ -188,9 +188,14 @@ fn a_source_prototype_write_that_names_no_statement_withholds_the_method() -> Re
     ];
     for (label, layout) in rows {
         let reading = reading(label, layout)?;
-        assert_eq!(
-            reading.class, "no_static_path",
-            "{label}: the source replaces `first` on the prototype, so the call does not run the changed body"
+        // #20492: with a related test listed the reading is
+        // `static_unknown`. A write straight onto `Class.prototype` can also
+        // leave the class with no trusted receiver relation at all, which
+        // reads `no_static_path`; never a credited class.
+        assert!(
+            matches!(reading.class.as_str(), "static_unknown" | "no_static_path"),
+            "{label}: the source may replace `first` on the prototype, so whether the related call runs the changed body is unknown; got {}",
+            reading.class
         );
         assert!(
             reading.missing.contains("writes to a prototype")
@@ -438,9 +443,10 @@ fn a_prototype_reached_through_an_escape_or_a_late_alias_withholds_the_method() 
     ];
     for (label, text) in &rows {
         let reading = reading(label, before(text))?;
-        assert_eq!(
-            reading.class, "no_static_path",
-            "{label}: the source replaces `first` on the prototype, so the call does not run the changed body"
+        assert!(
+            matches!(reading.class.as_str(), "static_unknown" | "no_static_path"),
+            "{label}: the source may replace `first` on the prototype, so whether the related call runs the changed body is unknown; got {}",
+            reading.class
         );
         assert!(
             reading.missing.contains("writes to a prototype")
@@ -539,5 +545,77 @@ fn an_escape_spelling_that_leaves_the_method_alone_keeps_exposed() -> Result<(),
             reading.missing
         );
     }
+    Ok(())
+}
+
+/// #20492 (dayjs shape): an alias of the prototype written under a computed
+/// key in a loop. The related test calls `toJSON` directly, so the finding
+/// lists it and reads `static_unknown`; `no_static_path` would claim no test
+/// reaches the change. A file without the write keeps the ordinary credit.
+#[test]
+fn a_looped_alias_prototype_write_lists_the_related_test_as_static_unknown() -> Result<(), String> {
+    let source = |tail: &str| {
+        format!(
+            "class Box {{\n  constructor(v) {{ this.v = v; }}\n  toJSON() {{ return this.v > 0 ? this.v : 0; }}\n}}\n{tail}module.exports = Box;\n"
+        )
+    };
+    let run = |label: &str, text: &str| -> Result<Value, String> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "ripr-ts-proto-loop-{label}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+        let workspace = Workspace(root);
+        let root = &workspace.0;
+        write_file(root, "ripr.toml", "[languages]\nenabled = ['typescript']\n")?;
+        write_file(root, "src/box.js", text)?;
+        write_file(
+            root,
+            "test/box.test.js",
+            "const Box = require('../src/box');\ntest('toJSON', () => {\n  expect(new Box(-1).toJSON()).toBe(null);\n});\n",
+        )?;
+        write_file(
+            root,
+            "change.diff",
+            "diff --git a/src/box.js b/src/box.js\n--- a/src/box.js\n+++ b/src/box.js\n@@ -3 +3 @@\n-  toJSON() { return this.v > 0 ? this.v : null; }\n+  toJSON() { return this.v > 0 ? this.v : 0; }\n",
+        )?;
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
+            .current_dir(root)
+            .args(["check", "--quiet", "--format", "json", "--root"])
+            .arg(root)
+            .arg("--diff")
+            .arg(root.join("change.diff"))
+            .output()
+            .map_err(|e| e.to_string())?;
+        let report: Value = serde_json::from_slice(&output.stdout).map_err(|e| e.to_string())?;
+        report["findings"]
+            .as_array()
+            .and_then(|findings| findings.first())
+            .cloned()
+            .ok_or_else(|| format!("{label}: no finding: {report}"))
+    };
+    let written = run(
+        "written",
+        &source(
+            "const proto = Box.prototype;\n['double'].forEach((name) => {\n  proto[name] = function () { return this.v * 2; };\n});\n",
+        ),
+    )?;
+    assert_eq!(written["classification"], "static_unknown", "{written}");
+    assert_eq!(
+        written["related_tests"].as_array().map(Vec::len),
+        Some(1),
+        "{written}"
+    );
+    assert!(
+        written["missing"][0]
+            .as_str()
+            .is_some_and(|text| text.contains("writes to a prototype")),
+        "{written}"
+    );
+    let plain = run("plain", &source(""))?;
+    assert_ne!(plain["classification"], "static_unknown", "{plain}");
+    assert_ne!(plain["classification"], "no_static_path", "{plain}");
     Ok(())
 }

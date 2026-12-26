@@ -3,7 +3,7 @@ mode: fast
 root: fixtures/javascript_class_source_prototype_escape_withheld/input
 config: <cwd>/fixtures/javascript_class_source_prototype_escape_withheld/input/ripr.toml
 
-Summary: 1 changed behavior checked: 0 appear noticed by tests, 0 partly noticed, 0 reached but not noticed, 1 no test path. 1 found, 0 suppressed by your settings
+Summary: 1 changed behavior checked: 0 appear noticed by tests, 0 partly noticed, 0 reached but not noticed, 0 no test path, 1 unclear. 1 found, 0 suppressed by your settings
 
 Changed file(s) by language: javascript = 1
 
@@ -24,40 +24,35 @@ Analysis outcome: findings below (analysis complete)
 
 Start here:
   State: preview language, advisory only
-  Safe next action: this JavaScript preview finding's repair packet is not ready (no trusted related test or observer is available for a bounded JavaScript repair route); `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; check by hand whether a test observes this change, then rerun `ripr check`
+  Safe next action: this JavaScript preview finding's repair packet is not ready (JavaScript preview found related test evidence but cannot name a safe target check or observer shape); `ripr pilot`, `ripr agent repair` and `ripr first-pr` will not route it; check by hand whether a test observes this change, then rerun `ripr check`
   File: lib/negotiator.js:10
   Language: javascript
   Language status: preview
-  Static exposure: no path (severity: warning, confidence 0.40)
-  Why capped: preview adapter: infection/propagation not modeled (JavaScript); syntax-first, no type or import resolution; no related test reaches the changed owner. Preview score, not on the same scale as Rust confidence.
-  Why no path: no related test was found that reaches this change
+  Static exposure: unknown (severity: note, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (JavaScript); syntax-first, no type or import resolution; whether a test checks this behavior is not established. Preview score, not on the same scale as Rust confidence.
+  Why unknown: the analysis could not determine a static exposure state
   Changed behavior: return set && set[1];
-  Missing check: This file writes to a prototype in a form ripr does not follow to one member
+  Analyzer limit: This file writes to a prototype in a form ripr does not follow to one member
     (`Object.assign(Class.prototype, ...)`, a computed key, `Object.getPrototypeOf(...)`, or an
     alias of a prototype), so a call of `first` may run a written value, not the changed code
+  Related test: test/negotiator.test.js:4 first returns the first item
   Next step — JavaScript preview advisory: this file writes to a prototype in a form ripr does not
     follow to one member, so it cannot tell whether a test calling `first` runs the changed body.
     Keep the member's one definition in the class body, or make the change in the value the file
     writes, then rerun `ripr check`
-  Evidence: reach no · infection unknown · propagation unknown · observation no · assertion no
-    - reach no: 0 related test(s) found for owner `first`
+  Evidence: reach yes · infection unknown · propagation unknown · observation yes · assertion unknown
+    - reach yes: 1 related test(s) found for owner `first`
     - infection unknown: JavaScript preview adapter does not yet model infection
-    - 4 more detail line(s) in --format human-full
+    - 5 more detail line(s) in --format human-full
 
 Next: drill into the top finding:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/javascript_class_source_prototype_escape_withheld/input --diff <cwd>/fixtures/javascript_class_source_prototype_escape_withheld/diff.patch --mode fast probe:lib_negotiator.js:typescript_preview:354178fa
   ripr context --root <cwd>/fixtures/javascript_class_source_prototype_escape_withheld/input --diff <cwd>/fixtures/javascript_class_source_prototype_escape_withheld/diff.patch --mode fast --at probe:lib_negotiator.js:typescript_preview:354178fa
-  no repair start offered: ripr has no complete repair packet for this JavaScript finding (no trusted related test or observer is available for a bounded TypeScript repair route); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`
+  no repair start offered: ripr has no complete repair packet for this JavaScript finding (TypeScript preview found related test evidence but cannot name a safe target check or observer shape); whether a test notices this change is not established, so check it by hand as the Next step above says before adding or strengthening a test, then rerun `ripr check`
 
 More:
   Full evidence: rerun with --format human-full
   Machine data: rerun with --format json
-
-Note: ripr found no static test path for any of the 1 changed expression(s) in this diff. Scope
-  analyzed: 1 changed expression(s) and 0 statically linked related test(s). This is not a coverage
-  assessment. A test may already exercise these changes through macros, helper-call chains, or
-  integration tests that ripr's static model does not yet trace; if none does, add co-located tests
-  that observe the changed behavior.
 
 Note: 1 JavaScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

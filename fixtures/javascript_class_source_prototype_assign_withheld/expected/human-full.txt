@@ -3,7 +3,7 @@ mode: fast
 root: fixtures/javascript_class_source_prototype_assign_withheld/input
 config: <cwd>/fixtures/javascript_class_source_prototype_assign_withheld/input/ripr.toml
 
-Summary: 1 changed behavior(s) checked: 0 exposed, 0 weakly_exposed, 0 reachable_unrevealed, 1 no_static_path, 0 infection_unknown, 0 propagation_unknown, 0 static_unknown; 1 of 1 finding(s) unsuppressed
+Summary: 1 changed behavior(s) checked: 0 exposed, 0 weakly_exposed, 0 reachable_unrevealed, 0 no_static_path, 0 infection_unknown, 0 propagation_unknown, 1 static_unknown; 1 of 1 finding(s) unsuppressed
 Terms: exposed = tests appear to notice the change; weakly_exposed = linked to a test, but checked
   only loosely; reachable_unrevealed = linked to a test, but nothing appears to notice a change
   (both can rest on a test link ripr could not confirm; the reach stage says which); no_static_path
@@ -16,7 +16,7 @@ Changed file(s) by language: javascript = 1
 Analysis outcome: findings below (analysis complete; complete_with_findings)
   Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
 
-WARNING lib/negotiator.js:10
+NOTE lib/negotiator.js:10
   id: probe:lib_negotiator.js:typescript_preview:354178fa
 
 Changed
@@ -36,28 +36,33 @@ Language
 Preview actionability
   authority: preview_advisory_only
   gap state: unknown
-  category: missing_context
+  category: missing_target_shape
   repair packet ready: false
-  why not actionable: no trusted related test or observer is available for a bounded JavaScript repair route
-  repair route: add trusted related-test matching for this owner shape before emitting a repair packet
-  missing fields: related_test_or_observer, target_test_shape, verify_command, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs
-  evidence needed: trusted related test or observer, target shape, verify command, receipt command, and edit boundaries
+  why not actionable: JavaScript preview found related test evidence but cannot name a safe target check or observer shape
+  repair route: add probe-specific discriminator extraction for this expression before repair packet projection
+  missing fields: repair_kind, target_test_shape, verify_command, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs
+  evidence needed: safe probe discriminator, repair kind, target shape, verify command, receipt command, and edit boundaries
   raw evidence: lib/negotiator.js:10 (typescript_preview_probe) source=probe:lib_negotiator.js:typescript_preview:354178fa owner=first
 
 Static exposure
-  no_static_path (warning, confidence 0.40)
-  Why capped: preview adapter: infection/propagation not modeled (JavaScript); syntax-first, no type or import resolution; no related test reaches the changed owner. Preview score, not on the same scale as Rust confidence.
+  static_unknown (note, confidence 0.40)
+  Why capped: preview adapter: infection/propagation not modeled (JavaScript); syntax-first, no type or import resolution; whether a test checks this behavior is not established. Preview score, not on the same scale as Rust confidence.
 
 Evidence
-  - reach no: 0 related test(s) found for owner `first`
+  - reach yes: 1 related test(s) found for owner `first`
   - infection unknown: JavaScript preview adapter does not yet model infection
   - propagation unknown: JavaScript preview adapter does not yet model propagation
-  - observation no: Strongest extracted oracle kind: `unknown` (rank 0)
-  - discriminator no: JavaScript preview adapter found no strong discriminator; use `toBe` / `toEqual` / `toStrictEqual` to escalate. TypeScript `toThrow` forms remain broad error evidence until payload inspection lands
+  - observation yes: Strongest extracted oracle kind: `exact_value` (rank 5)
+  - discriminator unknown: JavaScript preview adapter: this file writes to a prototype in a form ripr does not follow to one member, so whether a related call runs the changed body is unknown; discriminate unknown (RIPR-SPEC-0243)
   - local flow reaches returned value: return set && set[1]; (line 10)
+  - related test test/negotiator.test.js:4 first returns the first item uses strong exact value oracle: assert.strictEqual(...)
 
 Weakness
   - This file writes to a prototype in a form ripr does not follow to one member (`Object.assign(Class.prototype, ...)`, a computed key, `Object.getPrototypeOf(...)`, or an alias of a prototype), so a call of `first` may run a written value, not the changed code
+
+Stop reasons:
+  - ripr could not model this change well enough to classify it (static_probe_unknown)
+    Next: Add a test that calls the changed code and asserts an exact result.
 
 JavaScript preview card (advisory)
   card version: typescript_preview_card.v1
@@ -65,11 +70,12 @@ JavaScript preview card (advisory)
   owner: first
   owner kind: method
   changed behavior: return_value changed at lib/negotiator.js:10: `return set && set[1];`
-  oracle: unknown (none)
-  suggested assertion shape: Add an exact return-value assertion for the changed output.
+  related test: test/negotiator.test.js:4 first returns the first item
+  oracle: exact_value (strong)
+  suggested assertion shape: Exact-value evidence is present; verify it targets the changed discriminator.
   repair packet ready: false
-  why not actionable: no trusted related test or observer is available for a bounded JavaScript repair route
-  repair route: add trusted related-test matching for this owner shape before emitting a repair packet
+  why not actionable: JavaScript preview found related test evidence but cannot name a safe target check or observer shape
+  repair route: add probe-specific discriminator extraction for this expression before repair packet projection
   limits:
     - Syntax-first TypeScript/JavaScript preview evidence only.
     - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
@@ -77,8 +83,8 @@ JavaScript preview card (advisory)
 
 JavaScript repair packet (advisory)
   status: not actionable
-  limitation: no trusted related test or observer is available for a bounded JavaScript repair route
-  next capability needed: trusted related test or observer, target shape, verify command, receipt command, and edit boundaries
+  limitation: JavaScript preview found related test evidence but cannot name a safe target check or observer shape
+  next capability needed: safe probe discriminator, repair kind, target shape, verify command, receipt command, and edit boundaries
 
 Next step
   JavaScript preview advisory: this file writes to a prototype in a form ripr does not follow to one member, so it cannot tell whether a test calling `first` runs the changed body. Keep the member's one definition in the class body, or make the change in the value the file writes, then rerun `ripr check`
@@ -86,11 +92,5 @@ Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/javascript_class_source_prototype_assign_withheld/input --diff <cwd>/fixtures/javascript_class_source_prototype_assign_withheld/diff.patch --mode fast probe:lib_negotiator.js:typescript_preview:354178fa
   ripr context --root <cwd>/fixtures/javascript_class_source_prototype_assign_withheld/input --diff <cwd>/fixtures/javascript_class_source_prototype_assign_withheld/diff.patch --mode fast --at probe:lib_negotiator.js:typescript_preview:354178fa
-
-Note: ripr found no static test path for any of the 1 changed expression(s) in this diff. Scope
-  analyzed: 1 changed expression(s) and 0 statically linked related test(s). This is not a coverage
-  assessment. A test may already exercise these changes through macros, helper-call chains, or
-  integration tests that ripr's static model does not yet trace; if none does, add co-located tests
-  that observe the changed behavior.
 
 Note: 1 JavaScript file analyzed under preview support — preview evidence is advisory and may be incomplete. Treat its findings as advisory, not Rust-grade.

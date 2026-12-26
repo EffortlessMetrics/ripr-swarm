@@ -1,0 +1,10 @@
+# A prototype write in the owner's file reads static_unknown with its related test listed (#20492).
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/tests/typescript_class_source_prototype_writes.rs::a_looped_alias_prototype_write_lists_the_related_test_as_static_unknown",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/classifier.rs",
+  "crates/ripr/src/analysis/language/typescript/related_tests.rs",
+]
