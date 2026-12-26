@@ -1,0 +1,9 @@
+diff --git a/demo/checkout_route.py b/demo/checkout_route.py
+--- a/demo/checkout_route.py
++++ b/demo/checkout_route.py
+@@ -15,4 +15,4 @@
+ 
+ @api.post("/checkout")
+ def checkout(coupon_expired):
+-    response.status_code = 400
++    response.status_code = 422

@@ -1,0 +1,1028 @@
+{
+  "schema_version": 1,
+  "evidence_kind": "executed_effect_semantics",
+  "static_manifest": "static/corpus.json",
+  "profiles": [
+    {
+      "id": "v3",
+      "directory": "profiles/v3",
+      "versions": {
+        "effect": "3.22.6",
+        "vitest_adapter": "0.30.1",
+        "vitest": "3.2.4",
+        "typescript": "5.9.3"
+      }
+    },
+    {
+      "id": "v4",
+      "directory": "profiles/v4",
+      "versions": {
+        "effect": "4.2.1",
+        "vitest_adapter": "4.2.1",
+        "vitest": "5.1.2",
+        "typescript": "5.9.3"
+      }
+    }
+  ],
+  "cases": [
+    {
+      "id": "yielded-sync-value",
+      "area": "execution",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source": "runtime/cases/yielded-sync-value/subject.ts",
+      "test": "runtime/cases/yielded-sync-value/subject.test.ts",
+      "expected_tests": 1,
+      "expected_active_tests": 1,
+      "analyzer_support": "static_contract",
+      "rationale": "A yielded lazy callback runs and its exact return value reaches an assertion.",
+      "mutants": [
+        {
+          "id": "semantic-change",
+          "find": "value >= 10",
+          "replace": "value > 10",
+          "expected": "killed"
+        }
+      ],
+      "static_expectation": {
+        "classification": "exposed",
+        "finding_count": 1,
+        "rationale": "A literal boundary call is yielded by an Effect-aware test and its exact successful value reaches the equality assertion."
+      }
+    },
+    {
+      "id": "deferred-unrun",
+      "area": "execution",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source": "runtime/cases/deferred-unrun/subject.ts",
+      "test": "runtime/cases/deferred-unrun/subject.test.ts",
+      "expected_tests": 1,
+      "expected_active_tests": 1,
+      "analyzer_support": "static_contract",
+      "rationale": "Constructing a lazy Effect and recognizing its container does not execute its body.",
+      "mutants": [
+        {
+          "id": "semantic-change",
+          "find": "value >= 10",
+          "replace": "value > 10",
+          "expected": "survived"
+        }
+      ],
+      "static_expectation": {
+        "classification": "not_exposed",
+        "finding_count": 1,
+        "rationale": "The test only recognizes an unexecuted Effect container; it must not earn exposure for its deferred predicate."
+      }
+    },
+    {
+      "id": "gen-unyielded",
+      "area": "execution",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source": "runtime/cases/gen-unyielded/subject.ts",
+      "test": "runtime/cases/gen-unyielded/subject.test.ts",
+      "expected_tests": 1,
+      "expected_active_tests": 1,
+      "analyzer_support": "runtime_only",
+      "rationale": "Entering an Effect.gen body does not execute an inner Effect that is neither yielded nor run.",
+      "mutants": [
+        {
+          "id": "semantic-change",
+          "find": "value >= 10",
+          "replace": "value > 10",
+          "expected": "survived"
+        }
+      ]
+    },
+    {
+      "id": "gen-returned",
+      "area": "execution",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source": "runtime/cases/gen-returned/subject.ts",
+      "test": "runtime/cases/gen-returned/subject.test.ts",
+      "expected_tests": 1,
+      "expected_active_tests": 1,
+      "analyzer_support": "runtime_only",
+      "rationale": "Returning an Effect from a generator does not flatten or execute the returned Effect.",
+      "mutants": [
+        {
+          "id": "semantic-change",
+          "find": "value >= 10",
+          "replace": "value > 10",
+          "expected": "survived"
+        }
+      ]
+    },
+    {
+      "id": "map-nested",
+      "area": "execution",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source": "runtime/cases/map-nested/subject.ts",
+      "test": "runtime/cases/map-nested/subject.test.ts",
+      "expected_tests": 1,
+      "expected_active_tests": 1,
+      "analyzer_support": "runtime_only",
+      "rationale": "Effect.map invokes the callback but does not execute the Effect value it returns.",
+      "mutants": [
+        {
+          "id": "semantic-change",
+          "find": "value >= 10",
+          "replace": "value > 10",
+          "expected": "survived"
+        }
+      ]
+    },
+    {
+      "id": "flatmap-executed",
+      "area": "execution",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source": "runtime/cases/flatmap-executed/subject.ts",
+      "test": "runtime/cases/flatmap-executed/subject.test.ts",
+      "expected_tests": 1,
+      "expected_active_tests": 1,
+      "analyzer_support": "runtime_only",
+      "rationale": "Effect.flatMap executes the returned Effect and carries its value to the assertion.",
+      "mutants": [
+        {
+          "id": "semantic-change",
+          "find": "value >= 10",
+          "replace": "value > 10",
+          "expected": "killed"
+        }
+      ]
+    },
+    {
+      "id": "eager-argument",
+      "area": "execution",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source": "runtime/cases/eager-argument/subject.ts",
+      "test": "runtime/cases/eager-argument/subject.test.ts",
+      "expected_tests": 1,
+      "expected_active_tests": 1,
+      "analyzer_support": "runtime_only",
+      "rationale": "JavaScript evaluates the argument of Effect.succeed eagerly, even if the resulting Effect is never run.",
+      "mutants": [
+        {
+          "id": "semantic-change",
+          "find": "values.push(10)",
+          "replace": "values.push(11)",
+          "expected": "killed"
+        }
+      ]
+    },
+    {
+      "id": "runsync-value",
+      "area": "execution",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source": "runtime/cases/runsync-value/subject.ts",
+      "test": "runtime/cases/runsync-value/subject.test.ts",
+      "expected_tests": 1,
+      "expected_active_tests": 1,
+      "analyzer_support": "static_contract",
+      "rationale": "runSync executes the body and returns its value synchronously.",
+      "mutants": [
+        {
+          "id": "semantic-change",
+          "find": "value >= 10",
+          "replace": "value > 10",
+          "expected": "killed"
+        }
+      ],
+      "static_expectation": {
+        "classification": "exposed",
+        "finding_count": 1,
+        "rationale": "runSync executes the literal boundary call and the test directly compares the returned value with the unchanged expectation."
+      }
+    },
+    {
+      "id": "runpromise-awaited",
+      "area": "execution",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source": "runtime/cases/runpromise-awaited/subject.ts",
+      "test": "runtime/cases/runpromise-awaited/subject.test.ts",
+      "expected_tests": 1,
+      "expected_active_tests": 1,
+      "analyzer_support": "static_contract",
+      "rationale": "The test awaits the runner Promise and asserts its successful value.",
+      "mutants": [
+        {
+          "id": "semantic-change",
+          "find": "value >= 10",
+          "replace": "value > 10",
+          "expected": "killed"
+        }
+      ],
+      "static_expectation": {
+        "classification": "exposed",
+        "finding_count": 1,
+        "rationale": "The test awaits runPromise on the literal boundary call and directly compares its completed successful value."
+      }
+    },
+    {
+      "id": "raw-returned-effect",
+      "area": "registration",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source": "runtime/cases/raw-returned-effect/subject.ts",
+      "test": "runtime/cases/raw-returned-effect/subject.test.ts",
+      "expected_tests": 1,
+      "expected_active_tests": 1,
+      "analyzer_support": "static_contract",
+      "rationale": "A raw Vitest callback returning a non-thenable Effect does not run it.",
+      "mutants": [
+        {
+          "id": "semantic-change",
+          "find": "value >= 10",
+          "replace": "value > 10",
+          "expected": "survived"
+        }
+      ],
+      "static_expectation": {
+        "classification": "not_exposed",
+        "finding_count": 1,
+        "rationale": "A raw Vitest callback returns an unexecuted Effect, so an assertion inside that returned Effect cannot earn exposure."
+      }
+    },
+    {
+      "id": "aliased-effect-registration",
+      "area": "registration",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source": "runtime/cases/aliased-effect-registration/subject.ts",
+      "test": "runtime/cases/aliased-effect-registration/subject.test.ts",
+      "expected_tests": 1,
+      "expected_active_tests": 1,
+      "analyzer_support": "static_contract",
+      "rationale": "The top-level effect registration export retains execution semantics through an import alias.",
+      "mutants": [
+        {
+          "id": "semantic-change",
+          "find": "value >= 10",
+          "replace": "value > 10",
+          "expected": "killed"
+        }
+      ],
+      "static_expectation": {
+        "classification": "exposed",
+        "finding_count": 1,
+        "rationale": "The recognized imported effect registration alias executes the literal boundary call and its map callback asserts the exact value."
+      }
+    },
+    {
+      "id": "effect-each-registration",
+      "area": "registration",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source": "runtime/cases/effect-each-registration/subject.ts",
+      "test": "runtime/cases/effect-each-registration/subject.test.ts",
+      "expected_tests": 1,
+      "expected_active_tests": 1,
+      "analyzer_support": "runtime_only",
+      "rationale": "The enhanced Effect each wrapper receives a case and executes the Effect returned by its callback.",
+      "mutants": [
+        {
+          "id": "semantic-change",
+          "find": "value >= 10",
+          "replace": "value > 10",
+          "expected": "killed"
+        }
+      ]
+    },
+    {
+      "id": "effect-skipped-registration",
+      "area": "registration",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source": "runtime/cases/effect-skipped-registration/subject.ts",
+      "test": "runtime/cases/effect-skipped-registration/subject.test.ts",
+      "expected_tests": 2,
+      "expected_active_tests": 1,
+      "analyzer_support": "runtime_only",
+      "rationale": "The live control prevents a zero-test pass while the skipped callback remains unexecuted.",
+      "mutants": [
+        {
+          "id": "semantic-change",
+          "find": "value >= 10",
+          "replace": "value > 10",
+          "expected": "survived"
+        }
+      ]
+    },
+    {
+      "id": "effect-fails-registration",
+      "area": "registration",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source": "runtime/cases/effect-fails-registration/subject.ts",
+      "test": "runtime/cases/effect-fails-registration/subject.test.ts",
+      "expected_tests": 1,
+      "expected_active_tests": 1,
+      "analyzer_support": "runtime_only",
+      "rationale": "The baseline assertion fails as expected; the mutation makes it pass, which fails a .fails test.",
+      "mutants": [
+        {
+          "id": "semantic-change",
+          "find": "value >= 10",
+          "replace": "value > 10",
+          "expected": "killed"
+        }
+      ]
+    },
+    {
+      "id": "effect-property-registration",
+      "area": "registration",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source": "runtime/cases/effect-property-registration/subject.ts",
+      "test": "runtime/cases/effect-property-registration/subject.test.ts",
+      "expected_tests": 1,
+      "expected_active_tests": 1,
+      "analyzer_support": "runtime_only",
+      "rationale": "The property test uses a deterministic literal domain and executes an assertion inside the returned Effect.",
+      "mutants": [
+        {
+          "id": "semantic-change",
+          "find": "value >= 10",
+          "replace": "value > 10",
+          "expected": "killed"
+        }
+      ]
+    },
+    {
+      "id": "typed-error-observed",
+      "area": "errors",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source": "runtime/cases/typed-error-observed/subject.ts",
+      "test": "runtime/cases/typed-error-observed/subject.test.ts",
+      "expected_tests": 1,
+      "expected_active_tests": 1,
+      "analyzer_support": "runtime_only",
+      "rationale": "Effect.exit exposes a typed failure as a value; the assertion checks its exact payload.",
+      "mutants": [
+        {
+          "id": "semantic-change",
+          "find": "code: 403",
+          "replace": "code: 401",
+          "expected": "killed"
+        }
+      ]
+    },
+    {
+      "id": "typed-error-recovered",
+      "area": "errors",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source": "runtime/cases/typed-error-recovered/subject.ts",
+      "test": "runtime/cases/typed-error-recovered/subject.test.ts",
+      "expected_tests": 1,
+      "expected_active_tests": 1,
+      "analyzer_support": "runtime_only",
+      "rationale": "catchAll/catch replaces both distinct failure payloads with the same successful value.",
+      "mutants": [
+        {
+          "id": "semantic-change",
+          "find": "code: 403",
+          "replace": "code: 401",
+          "expected": "survived"
+        }
+      ]
+    },
+    {
+      "id": "error-vs-defect",
+      "area": "errors",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source": "runtime/cases/error-vs-defect/subject.ts",
+      "test": "runtime/cases/error-vs-defect/subject.test.ts",
+      "expected_tests": 1,
+      "expected_active_tests": 1,
+      "analyzer_support": "runtime_only",
+      "rationale": "A Fail and a Die are distinct causes even when their payload strings are equal.",
+      "mutants": [
+        {
+          "id": "semantic-change",
+          "find": "Effect.fail(\"denied\")",
+          "replace": "Effect.die(\"denied\")",
+          "expected": "killed"
+        }
+      ]
+    },
+    {
+      "id": "exit-materialized-unobserved",
+      "area": "errors",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source": "runtime/cases/exit-materialized-unobserved/subject.ts",
+      "test": "runtime/cases/exit-materialized-unobserved/subject.test.ts",
+      "expected_tests": 1,
+      "expected_active_tests": 1,
+      "analyzer_support": "runtime_only",
+      "rationale": "Materializing a failure does not fail the test automatically; the Exit value needs an observer.",
+      "mutants": [
+        {
+          "id": "semantic-change",
+          "find": "code: 403",
+          "replace": "code: 401",
+          "expected": "survived"
+        }
+      ]
+    },
+    {
+      "id": "result-materialized-unobserved",
+      "area": "errors",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source": "runtime/cases/result-materialized-unobserved/subject.ts",
+      "test": "runtime/cases/result-materialized-unobserved/subject.test.ts",
+      "expected_tests": 1,
+      "expected_active_tests": 1,
+      "analyzer_support": "runtime_only",
+      "rationale": "Effect.either in v3 and Effect.result in v4 convert typed failure into a successful container.",
+      "mutants": [
+        {
+          "id": "semantic-change",
+          "find": "code: 403",
+          "replace": "code: 401",
+          "expected": "survived"
+        }
+      ]
+    },
+    {
+      "id": "as-value-erasure",
+      "area": "propagation",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source": "runtime/cases/as-value-erasure/subject.ts",
+      "test": "runtime/cases/as-value-erasure/subject.test.ts",
+      "expected_tests": 1,
+      "expected_active_tests": 1,
+      "analyzer_support": "runtime_only",
+      "rationale": "The source runs but Effect.as replaces its changed success value before the assertion.",
+      "mutants": [
+        {
+          "id": "semantic-change",
+          "find": "value >= 10",
+          "replace": "value > 10",
+          "expected": "survived"
+        }
+      ]
+    },
+    {
+      "id": "caught-assertion",
+      "area": "propagation",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source": "runtime/cases/caught-assertion/subject.ts",
+      "test": "runtime/cases/caught-assertion/subject.test.ts",
+      "expected_tests": 1,
+      "expected_active_tests": 1,
+      "analyzer_support": "runtime_only",
+      "rationale": "catchAllCause/catchCause can absorb the assertion defect, so its mere presence is not a discriminator.",
+      "mutants": [
+        {
+          "id": "semantic-change",
+          "find": "value >= 10",
+          "replace": "value > 10",
+          "expected": "survived"
+        }
+      ]
+    },
+    {
+      "id": "service-live-provider",
+      "area": "services",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source": "runtime/cases/service-live-provider/subject.ts",
+      "test": "runtime/cases/service-live-provider/subject.test.ts",
+      "expected_tests": 1,
+      "expected_active_tests": 1,
+      "analyzer_support": "runtime_only",
+      "rationale": "The asserted Effect resolves its service from the production layer whose value changes.",
+      "mutants": [
+        {
+          "id": "semantic-change",
+          "find": "limit: 10",
+          "replace": "limit: 9",
+          "expected": "killed"
+        }
+      ]
+    },
+    {
+      "id": "service-replacement",
+      "area": "services",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source": "runtime/cases/service-replacement/subject.ts",
+      "test": "runtime/cases/service-replacement/subject.test.ts",
+      "expected_tests": 1,
+      "expected_active_tests": 1,
+      "analyzer_support": "runtime_only",
+      "rationale": "The test provides an independent replacement layer; a mutation in the unused production layer is not observed.",
+      "mutants": [
+        {
+          "id": "semantic-change",
+          "find": "limit: 10",
+          "replace": "limit: 9",
+          "expected": "survived"
+        }
+      ]
+    },
+    {
+      "id": "layer-registration",
+      "area": "registration",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source": "runtime/cases/layer-registration/subject.ts",
+      "test": "runtime/cases/layer-registration/subject.test.ts",
+      "expected_tests": 1,
+      "expected_active_tests": 1,
+      "analyzer_support": "runtime_only",
+      "rationale": "A layer suite callback receives an Effect-aware test API and supplies the selected layer to its tests.",
+      "mutants": [
+        {
+          "id": "semantic-change",
+          "find": "limit: 10",
+          "replace": "limit: 9",
+          "expected": "killed"
+        }
+      ]
+    },
+    {
+      "id": "virtual-time-boundary",
+      "area": "time",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source": "runtime/cases/virtual-time-boundary/subject.ts",
+      "test": "runtime/cases/virtual-time-boundary/subject.test.ts",
+      "expected_tests": 1,
+      "expected_active_tests": 1,
+      "analyzer_support": "runtime_only",
+      "rationale": "TestClock advances deterministically; changing the wakeup time prevents the observed update at that boundary.",
+      "mutants": [
+        {
+          "id": "semantic-change",
+          "find": "\"1 second\"",
+          "replace": "\"2 seconds\"",
+          "expected": "killed"
+        }
+      ]
+    },
+    {
+      "id": "retry-count",
+      "area": "time",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source": "runtime/cases/retry-count/subject.ts",
+      "test": "runtime/cases/retry-count/subject.test.ts",
+      "expected_tests": 1,
+      "expected_active_tests": 1,
+      "analyzer_support": "runtime_only",
+      "rationale": "One initial attempt plus two retries succeeds; reducing retries leaves an unhandled typed failure.",
+      "mutants": [
+        {
+          "id": "semantic-change",
+          "find": "Schedule.recurs(2)",
+          "replace": "Schedule.recurs(1)",
+          "expected": "killed"
+        }
+      ]
+    },
+    {
+      "id": "scope-finalizer-observed",
+      "area": "resources",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source": "runtime/cases/scope-finalizer-observed/subject.ts",
+      "test": "runtime/cases/scope-finalizer-observed/subject.test.ts",
+      "expected_tests": 1,
+      "expected_active_tests": 1,
+      "analyzer_support": "runtime_only",
+      "rationale": "The oracle runs after scope closure and observes the finalizer effect.",
+      "mutants": [
+        {
+          "id": "semantic-change",
+          "find": "count + 1",
+          "replace": "count + 0",
+          "expected": "killed"
+        }
+      ]
+    },
+    {
+      "id": "scope-before-close",
+      "area": "resources",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source": "runtime/cases/scope-before-close/subject.ts",
+      "test": "runtime/cases/scope-before-close/subject.test.ts",
+      "expected_tests": 1,
+      "expected_active_tests": 1,
+      "analyzer_support": "runtime_only",
+      "rationale": "An assertion inside the open scope does not observe a later finalizer mutation.",
+      "mutants": [
+        {
+          "id": "semantic-change",
+          "find": "count + 1",
+          "replace": "count + 0",
+          "expected": "survived"
+        }
+      ]
+    },
+    {
+      "id": "fiber-joined-value",
+      "area": "fibers",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source": "runtime/cases/fiber-joined-value/subject.ts",
+      "test": "runtime/cases/fiber-joined-value/subject.test.ts",
+      "expected_tests": 1,
+      "expected_active_tests": 1,
+      "analyzer_support": "runtime_only",
+      "rationale": "Joining a child waits for its completion and delivers the changed value to the oracle.",
+      "mutants": [
+        {
+          "id": "semantic-change",
+          "find": "() => 42",
+          "replace": "() => 43",
+          "expected": "killed"
+        }
+      ]
+    },
+    {
+      "id": "fiber-result-discarded",
+      "area": "fibers",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source": "runtime/cases/fiber-result-discarded/subject.ts",
+      "test": "runtime/cases/fiber-result-discarded/subject.test.ts",
+      "expected_tests": 1,
+      "expected_active_tests": 1,
+      "analyzer_support": "runtime_only",
+      "rationale": "Joining proves completion but a discarded success value is not discriminated by an unrelated assertion.",
+      "mutants": [
+        {
+          "id": "semantic-change",
+          "find": "() => 42",
+          "replace": "() => 43",
+          "expected": "survived"
+        }
+      ]
+    },
+    {
+      "id": "stream-values",
+      "area": "streams",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source": "runtime/cases/stream-values/subject.ts",
+      "test": "runtime/cases/stream-values/subject.test.ts",
+      "expected_tests": 1,
+      "expected_active_tests": 1,
+      "analyzer_support": "runtime_only",
+      "rationale": "Collecting a finite stream and comparing all values observes the element transform.",
+      "mutants": [
+        {
+          "id": "semantic-change",
+          "find": "value * 2",
+          "replace": "value * 3",
+          "expected": "killed"
+        }
+      ]
+    },
+    {
+      "id": "stream-cardinality",
+      "area": "streams",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source": "runtime/cases/stream-cardinality/subject.ts",
+      "test": "runtime/cases/stream-cardinality/subject.test.ts",
+      "expected_tests": 1,
+      "expected_active_tests": 1,
+      "analyzer_support": "runtime_only",
+      "rationale": "An element-value mutation preserves cardinality; a length assertion cannot discriminate it.",
+      "mutants": [
+        {
+          "id": "semantic-change",
+          "find": "value * 2",
+          "replace": "value * 3",
+          "expected": "survived"
+        }
+      ]
+    },
+    {
+      "id": "schema-boundary",
+      "area": "schema",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source": "runtime/cases/schema-boundary/subject.ts",
+      "test": "runtime/cases/schema-boundary/subject.test.ts",
+      "expected_tests": 1,
+      "expected_active_tests": 1,
+      "analyzer_support": "runtime_only",
+      "rationale": "The numeric schema constraint is executed at its boundary; raising it rejects the previously accepted value.",
+      "mutants": [
+        {
+          "id": "semantic-change",
+          "find": "decodeAtLeast(18)",
+          "replace": "decodeAtLeast(19)",
+          "expected": "killed"
+        }
+      ]
+    },
+    {
+      "id": "bounded-nontermination",
+      "area": "harness",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source": "runtime/cases/bounded-nontermination/subject.ts",
+      "test": "runtime/cases/bounded-nontermination/subject.test.ts",
+      "expected_tests": 1,
+      "expected_active_tests": 1,
+      "analyzer_support": "runtime_only",
+      "rationale": "A compile-valid nonterminating mutant must be classified as timeout, never counted as a behavioral kill.",
+      "mutants": [
+        {
+          "id": "semantic-change",
+          "find": "Effect.succeed(\"ready\")",
+          "replace": "Effect.never",
+          "expected": "timeout"
+        }
+      ]
+    },
+    {
+      "id": "v3-scope-registration",
+      "area": "registration",
+      "profiles": [
+        "v3"
+      ],
+      "source": "runtime/cases/v3-scope-registration/subject.ts",
+      "test": "runtime/cases/v3-scope-registration/subject.test.ts",
+      "expected_tests": 1,
+      "expected_active_tests": 1,
+      "analyzer_support": "runtime_only",
+      "rationale": "v3 supplies Scope through it.scoped; the acquired resource value reaches the assertion.",
+      "mutants": [
+        {
+          "id": "semantic-change",
+          "find": "Effect.succeed(42)",
+          "replace": "Effect.succeed(43)",
+          "expected": "killed"
+        }
+      ]
+    },
+    {
+      "id": "v4-scope-registration",
+      "area": "registration",
+      "profiles": [
+        "v4"
+      ],
+      "source": "runtime/cases/v4-scope-registration/subject.ts",
+      "test": "runtime/cases/v4-scope-registration/subject.test.ts",
+      "expected_tests": 1,
+      "expected_active_tests": 1,
+      "analyzer_support": "runtime_only",
+      "rationale": "v4 supplies Scope through it.effect; the acquired resource value reaches the assertion.",
+      "mutants": [
+        {
+          "id": "semantic-change",
+          "find": "Effect.succeed(42)",
+          "replace": "Effect.succeed(43)",
+          "expected": "killed"
+        }
+      ]
+    },
+    {
+      "id": "v4-eager-map",
+      "area": "execution",
+      "profiles": [
+        "v4"
+      ],
+      "source": "runtime/cases/v4-eager-map/subject.ts",
+      "test": "runtime/cases/v4-eager-map/subject.test.ts",
+      "expected_tests": 1,
+      "expected_active_tests": 1,
+      "analyzer_support": "runtime_only",
+      "rationale": "The explicit v4 eager combinator can execute immediately without an Effect runner.",
+      "mutants": [
+        {
+          "id": "semantic-change",
+          "find": "values.push(42)",
+          "replace": "values.push(43)",
+          "expected": "killed"
+        }
+      ]
+    },
+    {
+      "id": "v4-eager-generator",
+      "area": "execution",
+      "profiles": [
+        "v4"
+      ],
+      "source": "runtime/cases/v4-eager-generator/subject.ts",
+      "test": "runtime/cases/v4-eager-generator/subject.test.ts",
+      "expected_tests": 1,
+      "expected_active_tests": 1,
+      "analyzer_support": "runtime_only",
+      "rationale": "fnUntracedEager evaluates its synchronous prefix at invocation; ordinary Effect.gen does not.",
+      "mutants": [
+        {
+          "id": "semantic-change",
+          "find": "values.push(42)",
+          "replace": "values.push(43)",
+          "expected": "killed"
+        }
+      ]
+    },
+    {
+      "id": "sync-nested-effect",
+      "area": "execution",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source": "runtime/cases/sync-nested-effect/subject.ts",
+      "test": "runtime/cases/sync-nested-effect/subject.test.ts",
+      "expected_tests": 1,
+      "expected_active_tests": 1,
+      "analyzer_support": "runtime_only",
+      "rationale": "Effect.sync executes its thunk but does not flatten an Effect value returned by that thunk.",
+      "mutants": [
+        {
+          "id": "semantic-change",
+          "find": "value >= 10",
+          "replace": "value > 10",
+          "expected": "survived"
+        }
+      ]
+    },
+    {
+      "id": "suspend-executed",
+      "area": "execution",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source": "runtime/cases/suspend-executed/subject.ts",
+      "test": "runtime/cases/suspend-executed/subject.test.ts",
+      "expected_tests": 1,
+      "expected_active_tests": 1,
+      "analyzer_support": "runtime_only",
+      "rationale": "Effect.suspend executes the Effect returned by its thunk; the assertion observes that Effect success value.",
+      "mutants": [
+        {
+          "id": "semantic-change",
+          "find": "value >= 10",
+          "replace": "value > 10",
+          "expected": "killed"
+        }
+      ]
+    },
+    {
+      "id": "exit-reexecuted",
+      "area": "errors",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source": "runtime/cases/exit-reexecuted/subject.ts",
+      "test": "runtime/cases/exit-reexecuted/subject.test.ts",
+      "expected_tests": 1,
+      "expected_active_tests": 1,
+      "analyzer_support": "runtime_only",
+      "rationale": "Exit remains an Effect in both majors; returning a Failure Exit as the test Effect reexecutes its failure.",
+      "mutants": [
+        {
+          "id": "semantic-change",
+          "find": "Effect.succeed(\"ready\")",
+          "replace": "Effect.fail(\"denied\")",
+          "expected": "killed"
+        }
+      ]
+    },
+    {
+      "id": "exit-nested-value",
+      "area": "errors",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source": "runtime/cases/exit-nested-value/subject.ts",
+      "test": "runtime/cases/exit-nested-value/subject.test.ts",
+      "expected_tests": 1,
+      "expected_active_tests": 1,
+      "analyzer_support": "runtime_only",
+      "rationale": "The synchronous runner materializes an Exit, then Effect.succeed wraps it as a successful value rather than executing it.",
+      "mutants": [
+        {
+          "id": "semantic-change",
+          "find": "Effect.succeed(\"ready\")",
+          "replace": "Effect.fail(\"denied\")",
+          "expected": "survived"
+        }
+      ]
+    },
+    {
+      "id": "empty-layer-registration",
+      "area": "registration",
+      "profiles": [
+        "v3",
+        "v4"
+      ],
+      "source": "runtime/cases/empty-layer-registration/subject.ts",
+      "test": "runtime/cases/empty-layer-registration/subject.test.ts",
+      "expected_tests": 1,
+      "expected_active_tests": 1,
+      "analyzer_support": "static_contract",
+      "rationale": "A genuine empty layer has no setup failure or replacement service; its enhanced callback test executes the boundary Effect and asserts its completed value.",
+      "mutants": [
+        {
+          "id": "semantic-change",
+          "find": "value >= 10",
+          "replace": "value > 10",
+          "expected": "killed"
+        }
+      ],
+      "static_expectation": {
+        "classification": "exposed",
+        "finding_count": 1,
+        "rationale": "The imported layer wrapper receives the genuine imported Layer.empty, so the delegated literal boundary call and its exact value assertion form a bounded executable witness."
+      }
+    }
+  ]
+}
