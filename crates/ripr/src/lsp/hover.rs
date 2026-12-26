@@ -1558,34 +1558,42 @@ fn selected_new_test_proposal(
 
 fn push_test_shape(lines: &mut Vec<String>, entry: &ClassifiedSeam) {
     let outline = targeted_test_brief_outline_for_classified_seam(entry);
-    lines.push(String::new());
-    lines.push("## Suggested test shape".to_string());
+    let mut shape = Vec::new();
     // #13204: the selected new-test proposal reads from the one shared
     // projection the repair card, agent packet and MCP also consume, so the
     // hover never names a different target than they do.
     if let Some(selected) = selected_new_test_proposal(entry) {
-        lines.push(format!("- proposed new test: {}", selected.statement()));
+        shape.push(format!("- proposed new test: {}", selected.statement()));
     }
-    lines.push(format!("- file: {}", code_span(&outline.suggested_file)));
-    lines.push(format!("- name: {}", code_span(&outline.suggested_name)));
-    if let Some(candidate) = outline.candidate_value {
-        lines.push(format!("- candidate value: {}", code_span(&candidate)));
-    }
-    lines.push(format!("- assertion shape: {}", outline.assertion_shape));
-    if let Some(note) = fill_in_note_line("  ", &outline.assertion_shape) {
-        lines.push(note);
+    let applicable = !outline.is_not_applicable();
+    if applicable {
+        shape.push(format!("- file: {}", code_span(&outline.suggested_file)));
+        shape.push(format!("- name: {}", code_span(&outline.suggested_name)));
+        if let Some(candidate) = &outline.candidate_value {
+            shape.push(format!("- candidate value: {}", code_span(candidate)));
+        }
+        shape.push(format!("- assertion shape: {}", outline.assertion_shape));
+        if let Some(note) = fill_in_note_line("  ", &outline.assertion_shape) {
+            shape.push(note);
+        }
     }
     // #9244 item 3: do not print a second "assertion template" line. That
     // label reads as unfilled template text; the outline already carries the
     // shape, and a distinct suggested assertion is still a shape, not a
     // paste-ready template.
     if let Some(assertion) = suggested_assertion_for_classified_seam(entry)
-        && assertion != outline.assertion_shape
+        && !(applicable && assertion == outline.assertion_shape)
     {
-        lines.push(format!("- assertion shape: {}", code_span(&assertion)));
+        shape.push(format!("- assertion shape: {}", code_span(&assertion)));
         if let Some(note) = fill_in_note_line("  ", &assertion) {
-            lines.push(note);
+            shape.push(note);
         }
+    }
+    // With nothing to suggest, the next step already says why.
+    if !shape.is_empty() {
+        lines.push(String::new());
+        lines.push("## Suggested test shape".to_string());
+        lines.extend(shape);
     }
 }
 
