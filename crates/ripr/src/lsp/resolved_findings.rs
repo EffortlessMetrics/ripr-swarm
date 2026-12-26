@@ -161,12 +161,15 @@ fn is_now_exposed(finding: &Finding) -> bool {
     finding.is_candidate_actionable() && matches!(finding.class, ExposureClass::Exposed)
 }
 
-/// The human line for one row, in static vocabulary.
+/// The human line for one row, in static vocabulary. A named test is stated
+/// as what the snapshots show, a new related test, not as the test that
+/// closed the gap: when one save both strengthens an existing test and adds
+/// another, the rows cannot tell which did it (#21624).
 pub(super) fn resolved_row_text(row: &ResolvedFinding) -> String {
     let by = row
         .test
         .as_deref()
-        .map(|test| format!(" (`{test}`)"))
+        .map(|test| format!(" (new related test: `{test}`)"))
         .unwrap_or_default();
     format!(
         "{}:{}: now exposed: a test appears to observe the changed behavior{by}",

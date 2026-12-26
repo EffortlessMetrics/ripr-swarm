@@ -22108,7 +22108,7 @@ fn resolved_findings_name_only_a_new_test() -> Result<(), String> {
         };
         let text = super::resolved_findings::resolved_row_text(row);
         match &row.test {
-            Some(test) if !text.ends_with(&format!(" (`{test}`)")) => {
+            Some(test) if !text.ends_with(&format!(" (new related test: `{test}`)")) => {
                 return Err(format!("the text must carry the named test: {text}"));
             }
             None if text.contains('`') => {

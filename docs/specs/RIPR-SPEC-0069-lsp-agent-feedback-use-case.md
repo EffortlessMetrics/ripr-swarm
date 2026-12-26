@@ -458,7 +458,10 @@ the only word about a live finding:
   test is one of them. No name is given when either snapshot lists fewer
   rows than its matched total. A test that was already related is never
   named, also when its assertion was strengthened, because row contents can
-  follow the finding's class; a renamed test reads as new. A doctest is
+  follow the finding's class; a renamed test reads as new. The text states
+  the name as ` (new related test: \`name\`)`, a fact of the two snapshots,
+  not a claim that this test closed the gap: a save that strengthens an
+  existing test and adds another cannot be told apart. A doctest is
   matched without the ` (line N)` suffix of its name, so text added above
   the example does not make it new. It is static evidence, not a runtime mutation outcome. The VS
   Code client shows one information message per row set and adds the rows to the status
