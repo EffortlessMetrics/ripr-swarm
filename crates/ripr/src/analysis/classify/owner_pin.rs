@@ -72,6 +72,8 @@ mod tuple_receiver;
 mod type_name_counts;
 mod unseen_member;
 mod value_collapse;
+
+pub(super) mod constant_body;
 pub(in crate::analysis) use fallible_check::{FallibleCheckReceipt, fallible_check_receipt};
 use shared_macro_scan::ScanPart;
 pub(in crate::analysis) use shared_macro_scan::SharedMacroScans;
@@ -161,6 +163,10 @@ pub(in crate::analysis) struct OwnerReturnPin {
     pointer_mask_gate: super::mask_pin::PointerMaskGate,
     /// A typed pointer must observe a value that differs from the baseline.
     pointer_return_change: Option<crate::analysis::test_grip_evidence::PointerReturnChange>,
+    /// #21004: the constant the owner's whole new body is, if it is one.
+    constant_body: Option<constant_body::ConstantBody>,
+    /// The owner's declared return type, read with `constant_body`.
+    returned_type: Option<String>,
     /// The changed tail is the whole value `T(e)` / `Self(e)` of a tuple
     /// struct `T` built from one argument, so `owner(..).0` is exactly `e`
     /// (#12796). The test side still checks that `T` is a plain
@@ -6680,6 +6686,16 @@ impl OwnerReturnPin {
             .is_some_and(|change| change.refuses_call_in_test(call, test_body))
     }
 
+    /// #21004: whether the owner's whole new body is one constant and the old
+    /// body is not another one. A literal the body and an assertion share
+    /// (`"xyzzy"`) then says only that the new version passes, so just the
+    /// pin on the owner's own call can show that the test notices.
+    pub(in crate::analysis) fn constant_body_needs_the_pin(&self) -> bool {
+        self.constant_body
+            .as_ref()
+            .is_some_and(|body| !body.old_is_another_constant())
+    }
+
     /// #19662: a pin admitted only because the comparison reads module
     /// integer consts is kept for a direct, `let`-bound or `assert!` call
     /// just where that comparison evaluates the call and the two versions
@@ -7433,6 +7449,13 @@ impl OwnerReturnPin {
                 &owner.body,
                 index,
             ),
+            returned_type: declared_return_type(&owner.body),
+            constant_body: constant_body::ConstantBody::read(
+                &owner.body,
+                probe.before.as_deref(),
+                owner.start_line..=owner.end_line,
+                owner_file_changed_lines,
+            ),
             pointer_return_change: collapse_change.or_else(|| {
                 crate::analysis::test_grip_evidence::PointerReturnChange::new(
                     owner,
@@ -7571,6 +7594,8 @@ impl OwnerReturnPin {
             returns_integer: false,
             pointer_mask_gate: super::mask_pin::PointerMaskGate::Refuse,
             pointer_return_change: None,
+            constant_body: None,
+            returned_type: None,
             tuple_projection: None,
             tuple_change: None,
             closed_owner: None,
@@ -7743,6 +7768,8 @@ impl OwnerReturnPin {
             returns_integer: false,
             pointer_mask_gate: super::mask_pin::PointerMaskGate::Refuse,
             pointer_return_change: None,
+            constant_body: None,
+            returned_type: None,
             tuple_projection: None,
             tuple_change: None,
             closed_owner: None,
@@ -7867,6 +7894,8 @@ impl OwnerReturnPin {
             returns_integer: false,
             pointer_mask_gate: super::mask_pin::PointerMaskGate::Refuse,
             pointer_return_change: None,
+            constant_body: None,
+            returned_type: None,
             tuple_projection: None,
             tuple_change: None,
             closed_owner: None,
@@ -8419,6 +8448,7 @@ impl OwnerReturnPin {
         // source, not the file that holds the comment.
         let doctest = index.doctest_source(test);
         let condition;
+        let side_operand;
         let matches_operands: [String; 2];
         let expect_operands: [String; 2];
         let pointer_call;
@@ -9204,10 +9234,40 @@ impl OwnerReturnPin {
             } else {
                 return false;
             }
+        } else if !is_guard
+            && let Some(operand) = self.constant_body.as_ref().and_then(|body| {
+                body.failing_side_check(&assertion.text, self.returned_type.as_deref(), index)
+            })
+        {
+            side_operand = operand;
+            let Some(call) = self.awaited_call_shape(poll_context, &side_operand, &self.name)
+            else {
+                return false;
+            };
+            // #21084: `assert!(owner(..).is_some())` fails for every input when
+            // the whole new body is `None`.
+            (call, "true", Some(side_operand.as_str()))
         } else {
             return false;
         };
         if self.const_read_call_is_unconfirmed(call_text, expected) {
+            return false;
+        }
+        if self.constant_body.as_ref().is_some_and(|body| {
+            // `let expected = ""; assert_eq!(expected, owner(..))`.
+            let bound = receiver_let_bindings(test, expected).and_then(|bindings| {
+                match bindings.as_slice() {
+                    [binding] => binding.trim().strip_prefix('='),
+                    _ => None,
+                }
+            });
+            body.hides_change(
+                call_text,
+                unwrapped,
+                bound.unwrap_or(expected),
+                self.pointer_return_change.as_ref(),
+            )
+        }) {
             return false;
         }
         if !syntax.admits(test, assertion, index) {
