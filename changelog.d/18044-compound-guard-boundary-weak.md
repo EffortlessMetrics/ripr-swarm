@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Rust compound predicate guards now read `weakly_exposed` with a missing boundary discriminator when every guard-holding related-test row passes a resolved boundary operand away from the boundary, matching the single-operand case (#18044).

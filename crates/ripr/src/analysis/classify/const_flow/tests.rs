@@ -433,6 +433,20 @@ fn modules_with_the_same_chain_share_a_scope() {
     assert!(super::shares_module_scope(source, 2, &[3]));
 }
 
+#[test]
+fn an_associated_function_does_not_shadow_a_module_level_import() {
+    let source = "use crate::owner as dt;\n\
+                  impl Rival {\n\
+                  fn dt() {}\n\
+                  }\n\
+                  #[test]\n\
+                  fn genuine() { dt(); }\n";
+    assert!(
+        !super::module_scopes(source).declaration_shadows_import(3, 0, 6),
+        "an associated function cannot rebind the module-level `dt` import"
+    );
+}
+
 /// Run the whole decision on a one-file crate: its production functions that
 /// name `LIMIT` are the readers and its `#[test]`s the related tests.
 fn decide(tests: &str, old: &str, new: &str) -> Result<Option<super::ConstFlow>, String> {
@@ -984,4 +998,65 @@ fn the_base_grammar_reads_no_struct_literal_and_no_byte_table_parameter() {
     ] {
         assert!(parse_fn_header_extended(header).is_none(), "{header}");
     }
+}
+
+/// #20360: the reader, the evaluator and the tree's drop recurse once per
+/// level, so the reader stops at 256 levels. A tree at the bound reads; one
+/// level more is unreadable.
+#[test]
+fn an_initializer_reads_up_to_the_depth_bound_and_no_further() {
+    let value = |initializer: String| {
+        parse_const_decl(&format!("pub const K: i64 = {initializer};"))
+            .and_then(|decl| evaluate_initializer(&decl.init, decl.ty))
+    };
+    // `n` prefix operators over one literal are `n + 1` levels.
+    assert_eq!(value(format!("{}1", "-".repeat(255))), Some(Value::Int(-1)));
+    assert_eq!(value(format!("{}1", "-".repeat(256))), None);
+    // `n` operators chain `n + 1` operands.
+    assert_eq!(
+        value(format!("1{}", " + 1".repeat(255))),
+        Some(Value::Int(256))
+    );
+    assert_eq!(value(format!("1{}", " + 1".repeat(256))), None);
+    // Parentheses build no node of their own but still nest operands.
+    assert_eq!(
+        value(format!("{}-1{}", "(-".repeat(127), ")".repeat(127))),
+        Some(Value::Int(1))
+    );
+    assert_eq!(
+        value(format!("{}-1{}", "(-".repeat(255), ")".repeat(255))),
+        None
+    );
+}
+
+/// #20360: the shapes that overflowed the stack are refused, not recursed
+/// into, at any size.
+#[test]
+fn a_deeply_nested_initializer_is_unreadable_without_recursing() {
+    const DEPTH: usize = 200_000;
+    for initializer in [
+        format!("{}true", "!".repeat(DEPTH)),
+        format!("{}1", "-".repeat(DEPTH)),
+        format!("{}1{}", "(".repeat(DEPTH), ")".repeat(DEPTH)),
+        format!("1{}", " + 1".repeat(DEPTH)),
+        format!("true{}", " && true".repeat(DEPTH)),
+        format!("{}1{}", "f(".repeat(DEPTH), ")".repeat(DEPTH)),
+        format!("1{}", " * -1".repeat(DEPTH)),
+    ] {
+        let decl = parse_const_decl(&format!("pub const K: i64 = {initializer};"));
+        assert!(decl.is_none(), "{}", &initializer[..16]);
+    }
+}
+
+/// #20360: list elements are siblings, so a wide argument list is as deep as
+/// its deepest element and reads at any length.
+#[test]
+fn a_wide_argument_list_is_not_deep() {
+    let arguments = vec!["1 + 1"; 5_000].join(", ");
+    let decl = parse_const_decl(&format!("pub const K: i64 = pick({arguments});"));
+    assert!(decl.is_some());
+    // The deepest element still counts against the bound.
+    let deep = format!("{}1", "-".repeat(256));
+    let decl = parse_const_decl(&format!("pub const K: i64 = pick(1, {deep}, 1);"));
+    assert!(decl.is_none());
 }

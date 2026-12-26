@@ -1,0 +1,184 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/python_earlier_return_arm_takes_the_input/input",
+  "config_path": "<cwd>/fixtures/python_earlier_return_arm_takes_the_input/input/ripr.toml",
+  "summary": {"changed_rust_files":0,"probes":1,"findings":1,"exposed":0,"weakly_exposed":1,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"python","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":"fnv1a64:22d926b58d6300e8","base_revision":null,"input_identity":"sha256:513a1e031b8feffb27f9fa6023b2703fbec0159e778135fdecfb2947f1c33978","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:grading.py:python_preview:ce1a5910",
+      "canonical_gap_id": "gap:python:grading.py:grade:return_value:return_value:d",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:python:grading.py:grade:return_value:return_value:d",
+        "language": "python",
+        "file": "grading.py",
+        "owner": "grade",
+        "behavior_kind": "return_value",
+        "probe_kind": "return_value",
+        "normalized_discriminator": "d"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.40,
+      "confidence_basis": [
+        {"code": "preview_stages_not_modeled", "summary": "preview adapter: infection/propagation not modeled (Python)"},
+        {"code": "syntax_first_no_type_resolution", "summary": "syntax-first, no type or import resolution"},
+        {"code": "observation_not_confirmed", "summary": "the assertion is not confirmed to observe the changed value"}
+      ],
+      "confidence_why_capped": "Why capped: preview adapter: infection/propagation not modeled (Python); syntax-first, no type or import resolution; the assertion is not confirmed to observe the changed value. Preview score, not on the same scale as Rust confidence.",
+      "probe": {
+        "id": "probe:grading.py:python_preview:ce1a5910",
+        "family": "return_value",
+        "delta": "value",
+        "file": "grading.py",
+        "line": 5,
+        "expression": "        return \"D\"",
+        "owner": "python:grading.py::grade"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"low","summary":"1 related Python test(s) found for owner `grade`"},
+        "infect": {"state":"weak","confidence":"low","summary":"Related tests reach the changed owner, but every strong related test call provably fails the guarding arm, so the changed line never executes under an observed input."},
+        "propagate": {"state":"yes","confidence":"low","summary":"Changed Python return value is already at the owner output boundary."},
+        "observe": {"state":"yes","confidence":"low","summary":"Strongest extracted Python oracle kind: `exact_value` (rank 5)"},
+        "discriminate": {"state":"weak","confidence":"low","summary":"Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior."}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"low"},
+        {"stage":"infect","state":"weak","confidence":"low"},
+        {"stage":"propagate","state":"yes","confidence":"low"},
+        {"stage":"observe","state":"yes","confidence":"low","basis":[{"code":"observation_not_confirmed","summary":"the assertion is not confirmed to observe the changed value"}]},
+        {"stage":"discriminate","state":"weak","confidence":"low"}
+      ],
+      "evidence_path": ["reach yes: 1 related Python test(s) found for owner `grade`", "infection weak: Related tests reach the changed owner, but every strong related test call provably fails the guarding arm, so the changed line never executes under an observed input.", "propagation yes: Changed Python return value is already at the owner output boundary.", "observation yes: Strongest extracted Python oracle kind: `exact_value` (rank 5)", "discriminator weak: Related Python test uses an `exact_value` oracle, but static evidence does not establish discrimination of the changed behavior.", "local flow reaches returned value: return \"D\" (line 5)", "related test tests/test_grading.py:4 test_grade uses strong exact value oracle: assert grade(10) == \"F\"", "source function argument value score = 95 at line 5", "source function argument value score = 10 at line 6", "missing discriminator not (score >= 90) and score >= 70: each strong related test input either satisfies a preceding early-exit condition (`score >= 90`) and exits the owner before the changed line, or leaves an enclosing guard (`score >= 70`) untaken; observed score = 10, score = 95; the changed line never executes under an observed input"],
+      "flow_sinks": [
+        {"kind":"return_value","text":"return \"D\"","line":5}
+      ],
+      "evidence": ["owner: grade", "owner_kind: function", "missing_discriminator: not (score >= 90) and score >= 70", "suggested_repair_action: strengthen_existing_test", "suggested_test_file: tests/test_grading.py", "suggested_test_name: test_grade", "suggested_test_node_id: tests/test_grading.py::test_grade", "suggested_verify_command: python -m pytest tests/test_grading.py::test_grade", "suggested_verify_command_confidence: high", "suggested_test_location_reason: strengthen existing weak pytest relation", "test_framework: pytest (test_grade)", "test_verify_command: python -m pytest tests/test_grading.py::test_grade (test_grade)", "related_test_relation: syntactic_call (test_grade)", "test_oracle: exact_value strong (test_grade)"],
+      "missing": ["A strong Python oracle reaches `grade`, but static evidence does not place a related test input inside the guarding arm `not (score >= 90) and score >= 70`; every observed input leaves the changed line unexecuted (observation_unverified). Add a test input that satisfies the guarding condition."],
+      "assertion_texts": {
+        "5": "assert grade(95) == \"A\"",
+        "6": "assert grade(10) == \"F\""
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 5,
+            "value": "score = 95",
+            "context": "function_argument"
+          },
+          {
+            "line": 6,
+            "value": "score = 10",
+            "context": "function_argument"
+          }
+        ],
+        "missing_discriminators": [
+          {
+            "value": "not (score >= 90) and score >= 70",
+            "reason": "each strong related test input either satisfies a preceding early-exit condition (`score >= 90`) and exits the owner before the changed line, or leaves an enclosing guard (`score >= 70`) untaken; observed score = 10, score = 95; the changed line never executes under an observed input",
+            "flow_sink": {"kind":"return_value","text":"return \"D\"","line":5}
+          }
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 5,
+          "value": "score = 95",
+          "context": "function_argument"
+        },
+        {
+          "line": 6,
+          "value": "score = 10",
+          "context": "function_argument"
+        }
+      ],
+      "missing_discriminators": [
+        {
+          "value": "not (score >= 90) and score >= 70",
+          "reason": "each strong related test input either satisfies a preceding early-exit condition (`score >= 90`) and exits the owner before the changed line, or leaves an enclosing guard (`score >= 70`) untaken; observed score = 10, score = 95; the changed line never executes under an observed input",
+          "flow_sink": {"kind":"return_value","text":"return \"D\"","line":5}
+        }
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "test_grade",
+          "file": "tests/test_grading.py",
+          "line": 4,
+          "oracle_strength": "strong",
+          "oracle_kind": "exact_value",
+          "oracle": "assert grade(10) == \"F\""
+        }
+      ],
+      "repair_placement": {
+        "suggested_test_file": "tests/test_grading.py",
+        "suggested_test_name": "test_grade",
+        "suggested_test_node_id": "tests/test_grading.py::test_grade",
+        "verify_command": "python -m pytest tests/test_grading.py::test_grade",
+        "verify_command_confidence": "high"
+       },
+      "python_repair_card": {
+        "card_version": "python_repair_card.v1",
+        "source": "check_python_preview",
+        "canonical_gap_id": "gap:python:grading.py:grade:return_value:return_value:d",
+        "language": "python",
+        "language_status": "preview",
+        "authority_boundary": "preview_advisory_only",
+        "repair_action": "strengthen_existing_test",
+        "changed_owner": "grade",
+        "changed_behavior": "return_value changed at grading.py:5: `return \"D\"`",
+        "current_test_evidence": "tests/test_grading.py:4 test_grade currently has oracle_strength=strong, oracle_kind=exact_value: assert grade(10) == \"F\"",
+        "missing_discriminator": "not (score >= 90) and score >= 70",
+        "recommended_test_shape": "Strengthen the existing pytest exact return-value assertion for `not (score >= 90) and score >= 70`.",
+        "suggested_assertion": "Assert the returned value equals the expected value for the changed inputs.",
+        "suggested_location": {
+          "test_file": "tests/test_grading.py",
+          "test_name": "test_grade",
+          "pytest_node_id": "tests/test_grading.py::test_grade"
+         },
+        "verify": {
+          "command": "python -m pytest tests/test_grading.py::test_grade",
+          "confidence": "high"
+         },
+        "receipt": {
+          "command": null,
+          "status": "unavailable_until_python_gap_ledger",
+          "guidance": "Save this `ripr check --format json` report, then run `ripr first-pr --check-output <check.json>` or `ripr reports gap-ledger --check-output <check.json>` to materialize a gap ledger with a concrete receipt command."
+         },
+        "stop_conditions": ["Stop if imports, fixtures, or test setup cannot call the changed owner.", "Stop if the expected value for the missing discriminator is ambiguous.", "Stop if adding the test appears to require a production-code edit."],
+        "limits": ["Syntax-first Python preview evidence only.", "No source edits, generated tests, mutation execution, provider calls, or gate authority.", "Verify success alone is not a gap-closure receipt."]
+       },
+      "stop_reasons": [],
+      "oracle_kind": "exact_value",
+      "oracle_strength": "strong",
+      "recommended_next_step": "Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `not (score >= 90) and score >= 70`.",
+      "suggested_next_action": "Python preview: strengthen the existing related test with an exact return-value assertion for the missing check `not (score >= 90) and score >= 70`.",
+      "language": "python",
+      "language_status": "preview",
+      "owner_kind": "function",
+      "observed_sink": "assert grade(95) == \"A\"",
+      "oracle_alignment": "direct",
+      "alignment_reason": "strong_oracle_observes_owner_name",
+      "source_currentness": "candidate_current"
+    }
+  ],
+  "preview_languages": [
+    {
+      "language": "python",
+      "file_count": 1,
+      "sample_paths": ["grading.py"],
+      "enabled": true,
+      "analyzed": true,
+      "category": "preview_language_advisory",
+      "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
+    }
+  ],
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"grading.py","digest":"sha256:fb9f302d4b597847e3f4ce367a1e8779853a219c3fe8bf1c8d63bffcedb0b842"},{"path":"tests/test_grading.py","digest":"sha256:3baf66c9fa0d07eb603bbf48217111a85b1e5fc2ac360c0ed21ca6fc9d913314"}]}
+}

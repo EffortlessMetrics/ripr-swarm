@@ -6,3 +6,6 @@
   masked assertion, a shadowing function, a second invocation of the name, or
   a macro outside the bounded expansion stays `static_unknown` under
   `rust_indirect_owner_call_unresolved` (#9478).
+- Generated-owner credit now follows `super::` and `crate::` calls,
+  macro templates that spell the function name, and owners inside `r#` modules,
+  while rival macros and shadowing definitions still refuse (#19550).

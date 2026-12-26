@@ -1138,10 +1138,11 @@ const OPTIONAL_DEPENDENCY_SEED_STEPS: &[&str] = &[
         continue-on-error: true
         timeout-minutes: 1
         env:
+          CAPTURE_LIBRARY_TESTS: ${{ steps.dependency-build.outputs.capture_library_tests }}
           CAPTURE_WITHOUT_XTASK: ${{ steps.dependency-build.outputs.capture_without_xtask }}
           CAPTURE_WORKSPACE: ${{ steps.dependency-build.outputs.capture_workspace }}
         run: |
-          python3 -I tools/ci/dependency-seed.py report --receipt "$RUNNER_TEMP/ripr-deps-cargo.json" --messages "$CAPTURE_WITHOUT_XTASK" "$CAPTURE_WORKSPACE"
+          python3 -I tools/ci/dependency-seed.py report --receipt "$RUNNER_TEMP/ripr-deps-cargo.json" --messages "$CAPTURE_LIBRARY_TESTS" "$CAPTURE_WITHOUT_XTASK" "$CAPTURE_WORKSPACE"
           mkdir -p target/nextest/ci/build-metrics
           for receipt in "$RUNNER_TEMP"/ripr-deps-*.json; do
             if [ -f "$receipt" ]; then cp -- "$receipt" target/nextest/ci/build-metrics/; fi
@@ -1345,6 +1346,112 @@ fn prepared_guide_help_cannot_cover_native_commands_or_change_owner_and_order() 
         1,
     );
     assert!(!guide_help_handoff_is_closed(&changed));
+}
+
+const DISK_REMOVAL_STEP: &str = "Free runner disk beside the test build";
+const DISK_REMOVAL_CONFIRM_STEP: &str = "Confirm the runner disk removal finished";
+
+/// The unused-SDK removal (#19809) runs in the background so the build does not
+/// wait for it. That is only sound while one later step waits for it and
+/// reports it before the tests start, whatever the build's outcome.
+fn background_disk_removal_is_confirmed_before_tests(shards: &str) -> bool {
+    let Ok(documents) = yaml_rust2::YamlLoader::load_from_str(shards) else {
+        return false;
+    };
+    let [document] = documents.as_slice() else {
+        return false;
+    };
+    let Some(steps) = document["jobs"]["rust-test-shard"]["steps"].as_vec() else {
+        return false;
+    };
+    let location = |name| {
+        let found: Vec<_> = steps
+            .iter()
+            .enumerate()
+            .filter_map(|(index, step)| (step["name"].as_str() == Some(name)).then_some(index))
+            .collect();
+        match found.as_slice() {
+            [position] => Some(*position),
+            _ => None,
+        }
+    };
+    let (Some(removal), Some(build), Some(confirm), Some(tests)) = (
+        location(DISK_REMOVAL_STEP),
+        location("Build the test binaries one memory-heavy crate at a time"),
+        location(DISK_REMOVAL_CONFIRM_STEP),
+        location("Required Rust tests (shard ${{ matrix.shard }} of 2)"),
+    ) else {
+        return false;
+    };
+    if !(removal < build && build < confirm && confirm < tests) {
+        return false;
+    }
+    let removal = &steps[removal];
+    let confirm = &steps[confirm];
+    let (Some(removal_run), Some(confirm_run)) = (removal["run"].as_str(), confirm["run"].as_str())
+    else {
+        return false;
+    };
+    let status = "\"$state/status\"";
+    removal["if"] == yaml_rust2::Yaml::BadValue
+        && removal_run.contains("state=\"$RUNNER_TEMP/ripr-free-disk\"")
+        && removal_run.contains("sudo rm -rf /usr/local/lib/android ")
+        && removal_run.contains("mv -- \"$state/status.new\" \"$state/status\"")
+        && removal_run.trim_end().ends_with("< /dev/null &")
+        && confirm["if"].as_str() == Some("${{ !cancelled() }}")
+        && confirm["continue-on-error"] == yaml_rust2::Yaml::BadValue
+        && confirm_run.contains("state=\"$RUNNER_TEMP/ripr-free-disk\"")
+        && confirm_run.contains("if [ ! -d \"$state\" ]; then")
+        && confirm_run.contains(&format!("while [ ! -f {status} ]"))
+        && confirm_run.contains("::warning::")
+        && confirm_run.contains("df -h /")
+}
+
+#[test]
+fn background_disk_removal_keeps_its_wait_and_report_before_the_tests() -> Result<(), String> {
+    assert!(background_disk_removal_is_confirmed_before_tests(SHARDS));
+    let confirm = format!("      - name: {DISK_REMOVAL_CONFIRM_STEP}\n");
+    let (before, rest) = SHARDS
+        .split_once(&confirm)
+        .ok_or("the confirm step is missing")?;
+    let (body, after) = rest
+        .split_once("\n\n")
+        .ok_or("the confirm step has no end")?;
+    let step = format!("{confirm}{body}\n\n");
+    // No confirm step: the tests would race the removal.
+    let removed = format!("{before}{after}");
+    assert!(!background_disk_removal_is_confirmed_before_tests(&removed));
+    // Confirmed before the build: the wait would be back on the critical path.
+    let build = "      - name: Build the test binaries one memory-heavy crate at a time\n";
+    let early = removed.replacen(build, &format!("{step}{build}"), 1);
+    assert_ne!(early, removed, "control must move the confirm step");
+    assert!(!background_disk_removal_is_confirmed_before_tests(&early));
+    // Confirmed only after the tests.
+    let upload = "      - name: Upload shard results\n";
+    let late = removed.replacen(upload, &format!("{step}{upload}"), 1);
+    assert_ne!(late, removed, "control must move the confirm step");
+    assert!(!background_disk_removal_is_confirmed_before_tests(&late));
+    for (from, to) in [
+        ("< /dev/null &\n", "< /dev/null\n"),
+        (
+            "if: ${{ !cancelled() }}\n        timeout-minutes: 6",
+            "timeout-minutes: 6",
+        ),
+        ("while [ ! -f \"$state/status\" ]", "while false"),
+        ("if [ ! -d \"$state\" ]; then", "if false; then"),
+        (
+            "name: Confirm the runner disk removal finished\n",
+            "name: Confirm the runner disk removal finished\n        continue-on-error: true\n",
+        ),
+    ] {
+        let changed = SHARDS.replacen(from, to, 1);
+        assert_ne!(changed, SHARDS, "control must change the workflow: {from}");
+        assert!(
+            !background_disk_removal_is_confirmed_before_tests(&changed),
+            "{from}"
+        );
+    }
+    Ok(())
 }
 
 const NATIVE_LIST_TOOL_CONFIG: &str = r#"[scripts.wrapper."@tool:ripr-ci:list-deadline"]
@@ -2081,6 +2188,7 @@ fn hosted_build_metrics_keep_commands_and_the_existing_artifact_root() -> Result
     assert_eq!(
         commands,
         [
+            "build_phase library-tests cargo test --no-run --locked --workspace --exclude xtask --lib --message-format=json-render-diagnostics",
             "build_phase without-xtask cargo test --no-run --locked --workspace --exclude xtask --message-format=json-render-diagnostics",
             "build_phase workspace cargo test --no-run --locked --workspace --message-format=json-render-diagnostics",
         ]
@@ -2143,6 +2251,7 @@ for ((i=0; i<100; i++)); do
   [ -s target/nextest/ci/build-metrics/system-memory.tsv ] && break
   /bin/sleep 0.01
 done
+if [[ "$*" == *--lib* ]]; then exit "$LIBRARY_EXIT"; fi
 if [ "$CASE" == first-signal137 ]; then kill -KILL "$$"; fi
 if [ "$CASE" == second-signal143 ] && [[ "$*" != *--exclude* ]]; then kill -TERM "$$"; fi
 if [[ "$*" == *--exclude* ]]; then exit "$FIRST_EXIT"; else exit "$SECOND_EXIT"; fi
@@ -2187,6 +2296,7 @@ exit "$status"
             .replace("${{ matrix.shard }}", "2");
         for (name, first, second, mode, reporter_fails) in [
             ("success", 0, 0, "valid", false),
+            ("library-fails", 0, 0, "valid", false),
             ("first-fails", 17, 0, "valid", false),
             ("second-fails", 0, 17, "valid", false),
             ("first-signal137", 137, 0, "valid", false),
@@ -2200,6 +2310,7 @@ exit "$status"
             ("reporter-fails", 17, 0, "valid", true),
             ("reporter-fails-success", 0, 0, "valid", true),
         ] {
+            let library = if name == "library-fails" { 23 } else { 0 };
             let path = std::env::temp_dir()
                 .join(format!("ripr-build-metrics-{}-{name}", std::process::id()));
             fs::create_dir(&path)?;
@@ -2248,6 +2359,7 @@ exit "$status"
                 )
                 .env("TRACE", scratch.0.join("trace"))
                 .env("CASE", name)
+                .env("LIBRARY_EXIT", library.to_string())
                 .env("FIRST_EXIT", first.to_string())
                 .env("SECOND_EXIT", second.to_string())
                 .env("TIMER_MODE", mode)
@@ -2258,19 +2370,33 @@ exit "$status"
                 .env("GITHUB_RUN_ATTEMPT", "4")
                 .env("GITHUB_OUTPUT", scratch.0.join("step-outputs"))
                 .output()?;
-            let expected_exit = if first != 0 { first } else { second };
+            let expected_exit = [library, first, second]
+                .into_iter()
+                .find(|&status| status != 0)
+                .unwrap_or(0);
             assert_eq!(
                 output.status.code(),
                 Some(expected_exit),
                 "{name}: {output:?}"
             );
             let trace = fs::read_to_string(scratch.0.join("trace"))?;
-            let expected = if first != 0 {
-                "test --no-run --locked --workspace --exclude xtask --message-format=json-render-diagnostics\n"
+            let phases = [
+                "test --no-run --locked --workspace --exclude xtask --lib --message-format=json-render-diagnostics\n",
+                "test --no-run --locked --workspace --exclude xtask --message-format=json-render-diagnostics\n",
+                "test --no-run --locked --workspace --message-format=json-render-diagnostics\n",
+            ];
+            let started = if library != 0 {
+                1
+            } else if first != 0 {
+                2
             } else {
-                "test --no-run --locked --workspace --exclude xtask --message-format=json-render-diagnostics\ntest --no-run --locked --workspace --message-format=json-render-diagnostics\n"
+                3
             };
-            assert_eq!(trace, expected, "{name}: Cargo count/order/argv changed");
+            assert_eq!(
+                trace,
+                phases[..started].concat(),
+                "{name}: Cargo count/order/argv changed"
+            );
             let metrics = scratch.0.join("target/nextest/ci/build-metrics");
             let context = fs::read_to_string(metrics.join("context.txt"))?;
             for field in [
@@ -2318,9 +2444,16 @@ exit "$status"
                 assert!(!system.contains("sampled_min_available_mb="), "{system}");
                 assert!(!system.contains("sampled_max_swap_used_mb="), "{system}");
             }
-            for (phase, status) in [("without-xtask", first), ("workspace", second)] {
-                if phase == "workspace" && first != 0 {
-                    assert!(!metrics.join("workspace.txt").exists(), "{name}");
+            for (index, (phase, status)) in [
+                ("library-tests", library),
+                ("without-xtask", first),
+                ("workspace", second),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if index >= started {
+                    assert!(!metrics.join(format!("{phase}.txt")).exists(), "{name}");
                     continue;
                 }
                 let result = fs::read_to_string(metrics.join(format!("{phase}.txt")))?;
@@ -2639,13 +2772,17 @@ fn failed_merge_group_stop_only_shortens_a_confirmed_failure() {
     assert!(!failed_group_stop_violations(&removed).is_empty());
 }
 
-/// #17438: only the H-only admission job may defer the `covered_by`
-/// enumeration. The queue's gates run, the shards and every other routed job
-/// keep the full `ci-policy`.
-#[test]
-fn covered_by_deferral_is_confined_to_the_h_admission_job() -> Result<(), String> {
+/// #17709/#20113: H accepts a formatted preview and product-independent
+/// source policy. Every G route retains its native inventory policy.
+fn h_admission_policy_contract(routed: &str) -> Result<(), String> {
     const SWITCH: &str = "RIPR_CI_POLICY_COVERAGE";
-    let workflow = yaml_rust2::YamlLoader::load_from_str(ROUTED).map_err(|e| e.to_string())?;
+    if [routed, WORKFLOW, SHARDS]
+        .iter()
+        .any(|source| source.contains(SWITCH))
+    {
+        return Err("routed jobs must never defer native inventory".into());
+    }
+    let workflow = yaml_rust2::YamlLoader::load_from_str(routed).map_err(|e| e.to_string())?;
     let [document] = workflow.as_slice() else {
         return Err("expected one routed workflow".to_owned());
     };
@@ -2653,39 +2790,102 @@ fn covered_by_deferral_is_confined_to_the_h_admission_job() -> Result<(), String
     let condition = admission["if"]
         .as_str()
         .ok_or("admission-policy condition")?;
+    if !condition.contains("github.event_name == 'pull_request' &&")
+        || !condition.contains("needs.admission.outputs.proof_phase == 'admission'")
+        || !admission["continue-on-error"].is_badvalue()
+    {
+        return Err("source policy is required only on H".into());
+    }
     let steps = admission["steps"]
         .as_vec()
         .ok_or("admission-policy steps")?;
-    let mut policy_steps = steps.iter().filter(|step| {
-        step["run"].as_str().map(str::trim) == Some("cargo run --locked -p xtask -- ci-policy")
-    });
-    let policy_step = policy_steps.next().ok_or("H ci-policy step missing")?;
-    let checks = [
-        (
-            !WORKFLOW.contains(SWITCH),
-            "rust-gates.yml must never defer",
-        ),
-        (
-            !SHARDS.contains(SWITCH),
-            "rust-test-shards.yml must never defer",
-        ),
-        (
-            ROUTED.matches(SWITCH).count() == 1,
-            "exactly one routed binding",
-        ),
-        (
-            policy_steps.next().is_none()
-                && policy_step["env"][SWITCH].as_str() == Some("deferred-to-merge-queue"),
-            "the unique H ci-policy step must receive the deferral",
-        ),
-        (
-            condition.contains("github.event_name == 'pull_request' &&")
-                && condition.contains("needs.admission.outputs.proof_phase == 'admission'"),
-            "the job runs only for an H admission request",
-        ),
-    ];
-    match checks.iter().find(|(ok, _)| !ok) {
-        Some((_, why)) => Err((*why).to_string()),
-        None => Ok(()),
+    let checkout = &steps.first().ok_or("missing preview checkout")?["with"];
+    if checkout["fetch-depth"].as_i64() != Some(2)
+        || checkout["ref"].as_str() != Some("${{ github.sha }}")
+        || checkout["persist-credentials"].as_bool() != Some(false)
+    {
+        return Err("checkout must bind the preview and its parents without credentials".into());
     }
+    if !steps.iter().any(|step| {
+        step["uses"]
+            .as_str()
+            .is_some_and(|action| action.starts_with("dtolnay/rust-toolchain@"))
+            && step["with"]["components"].as_str() == Some("rustfmt")
+    }) {
+        return Err("H toolchain must install rustfmt".into());
+    }
+    let cargo: Vec<_> = steps
+        .iter()
+        .filter_map(|step| {
+            let run = step["run"].as_str()?.trim();
+            run.contains("cargo ").then_some((run, step))
+        })
+        .collect();
+    let expected = [
+        "cargo fmt --check",
+        "cargo run --locked -p repo-policy -- preflight",
+    ];
+    if !cargo.iter().map(|(run, _)| *run).eq(expected)
+        || cargo
+            .iter()
+            .any(|(_, step)| !step["if"].is_badvalue() || !step["continue-on-error"].is_badvalue())
+    {
+        return Err("expected unconditional formatting followed by source policy only".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn h_admission_refuses_unformatted_previews_before_the_queue() -> Result<(), String> {
+    h_admission_policy_contract(ROUTED)?;
+    let (_, tail) = ROUTED
+        .split_once("\n  admission-policy:\n")
+        .ok_or("admission-policy job")?;
+    let (job, _) = tail
+        .split_once("\n  rust-github:\n")
+        .ok_or("end of admission-policy job")?;
+    let step = "      - name: Formatting preflight\n        run: cargo fmt --check\n";
+    let policy = "        run: cargo run --locked -p repo-policy -- preflight\n";
+    assert_eq!(job.matches(step).count(), 1);
+    assert_eq!(job.matches(policy).count(), 1);
+    let moved = job
+        .replace(step, "")
+        .replace(policy, &format!("{policy}\n{step}"));
+    for (from, to) in [
+        (step, ""),
+        ("cargo fmt --check", "true"),
+        ("cargo fmt --check", "cargo fmt --check || true"),
+        (
+            "run: cargo fmt --check",
+            "if: false\n        run: cargo fmt --check",
+        ),
+        (
+            "run: cargo fmt --check",
+            "continue-on-error: true\n        run: cargo fmt --check",
+        ),
+        ("components: rustfmt", "components: llvm-tools-preview"),
+        (job, moved.as_str()),
+        ("fetch-depth: 2", "fetch-depth: 1"),
+        (
+            policy,
+            "        run: cargo run --locked -p xtask -- ci-policy\n",
+        ),
+        (
+            policy,
+            "        if: false\n        run: cargo run --locked -p repo-policy -- preflight\n",
+        ),
+        (
+            policy,
+            "        run: cargo run --locked -p repo-policy -- preflight\n        env:\n          RIPR_CI_POLICY_COVERAGE: deferred-to-merge-queue\n",
+        ),
+    ] {
+        assert_eq!(job.matches(from).count(), 1, "mutation subject {from:?}");
+        let mutated = ROUTED.replacen(job, &job.replace(from, to), 1);
+        assert_ne!(mutated, ROUTED, "control must engage: {from}");
+        assert!(
+            h_admission_policy_contract(&mutated).is_err(),
+            "accepted mutation of {from} to {to}"
+        );
+    }
+    Ok(())
 }
