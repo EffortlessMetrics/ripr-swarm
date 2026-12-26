@@ -1520,3 +1520,39 @@ fn a_test_that_checks_nothing_gives_no_credit() -> Result<(), String> {
     }
     Ok(())
 }
+
+// #21788: the functions of a decimal number whose last digit a platform may
+// round in its own way.
+#[test]
+fn a_float_function_that_agrees_is_not_credited() -> Result<(), String> {
+    for (change, agrees, differs) in [
+        (("a.powi(2)", "a.powi(3)"), "f(1.0), 1.0", "f(2.0), 8.0"),
+        (("a.powf(2.0)", "a.powf(3.0)"), "f(1.0), 1.0", "f(2.0), 8.0"),
+        (("a.sqrt()", "a.cbrt()"), "f(1.0), 1.0", "f(8.0), 2.0"),
+        (("a.tan()", "a.sin()"), "f(0.0), 0.0", ""),
+        (("(a * 3.0).exp()", "(a * 2.0).exp()"), "f(0.0), 1.0", ""),
+        (("a.ln()", "a.log2()"), "f(1.0), 0.0", "f(8.0), 3.0"),
+        (("a.hypot(0.0)", "a.hypot(4.0)"), "", "f(3.0), 5.0"),
+        (("a.to_degrees()", "a.to_radians()"), "f(0.0), 0.0", ""),
+        (
+            ("a.mul_add(2.0, 1.0)", "a.mul_add(3.0, 1.0)"),
+            "f(0.0), 1.0",
+            "f(1.0), 4.0",
+        ),
+    ] {
+        let lib = format!("pub fn f(a: f64) -> f64 {{\n    {}\n}}\n", change.1);
+        if !agrees.is_empty() {
+            assert!(
+                !exposed(&lib, change, &format!("assert_eq!({agrees});"))?,
+                "{lib}"
+            );
+        }
+        if !differs.is_empty() {
+            assert!(
+                exposed(&lib, change, &format!("assert_eq!({differs});"))?,
+                "{lib}"
+            );
+        }
+    }
+    Ok(())
+}

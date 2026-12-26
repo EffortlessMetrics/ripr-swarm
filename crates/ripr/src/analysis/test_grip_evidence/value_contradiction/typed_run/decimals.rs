@@ -1,8 +1,9 @@
 //! Decimal numbers (#21656).
 //!
 //! A run computes them as the compiled code does: every operation here gives
-//! the one result that IEEE 754 allows. `sin`, `powf`, `powi` and the like
-//! depend on the platform and are not read.
+//! the one result that IEEE 754 allows. The last digit of `sin`, `powf`, `powi`
+//! and the like depends on the platform (#21788). A test passes with the value it
+//! gets here or gives no answer, and two results that far apart count as one.
 
 use super::reader::Type;
 use super::values::{self, Data, IntType, Unlinked};
@@ -67,6 +68,9 @@ pub(super) fn constant(qualifier: &str, name: &str) -> Option<Data> {
         "PI" if !of_the_type => std::f64::consts::PI,
         "TAU" if !of_the_type => std::f64::consts::TAU,
         "E" if !of_the_type => std::f64::consts::E,
+        "FRAC_PI_2" if !of_the_type => std::f64::consts::FRAC_PI_2,
+        "SQRT_2" if !of_the_type => std::f64::consts::SQRT_2,
+        "LN_2" if !of_the_type => std::f64::consts::LN_2,
         _ if !of_the_type => return None,
         "MAX" if single => f64::from(f32::MAX),
         "MIN" if single => f64::from(f32::MIN),
@@ -187,8 +191,15 @@ pub(super) fn convert(value: &Data, ty: &Type) -> Option<Data> {
     }
 }
 
-/// A method whose result does not depend on the platform.
 pub(super) fn method(name: &str, value: f64, ty: FloatType, arguments: &[Data]) -> Option<Data> {
+    if let ("powi", [Data::Int(power, _)]) = (name, arguments) {
+        let power = i32::try_from(*power).ok()?;
+        let value = match ty {
+            FloatType::Single => f64::from((value as f32).powi(power)),
+            FloatType::Double => value.powi(power),
+        };
+        return Some(literal(value, Some(ty)));
+    }
     let result = |value: f64| Some(literal(value, Some(ty)));
     let mut others = Vec::new();
     for argument in arguments {
@@ -222,6 +233,57 @@ pub(super) fn method(name: &str, value: f64, ty: FloatType, arguments: &[Data]) 
             FloatType::Single => (value as f32).to_string(),
             FloatType::Double => value.to_string(),
         })),
-        _ => None,
+        ("round_ties_even", []) => result(value.round_ties_even()),
+        ("copysign", [other]) => result(value.copysign(*other)),
+        ("rem_euclid", [other]) => result(value.rem_euclid(*other)),
+        ("total_cmp", [other]) => Some(values::ordering(value.total_cmp(other))),
+        (_, others) => {
+            let found = match ty {
+                FloatType::Single => {
+                    let others: Vec<f32> = others.iter().map(|other| *other as f32).collect();
+                    f64::from(single(name, value as f32, &others)?)
+                }
+                FloatType::Double => double(name, value, others)?,
+            };
+            result(found)
+        }
     }
 }
+
+/// The functions that are computed in the type itself.
+macro_rules! functions {
+    ($name:ident, $ty:ty) => {
+        fn $name(name: &str, value: $ty, others: &[$ty]) -> Option<$ty> {
+            Some(match (name, others) {
+                ("sin", []) => value.sin(),
+                ("cos", []) => value.cos(),
+                ("tan", []) => value.tan(),
+                ("asin", []) => value.asin(),
+                ("acos", []) => value.acos(),
+                ("atan", []) => value.atan(),
+                ("sinh", []) => value.sinh(),
+                ("cosh", []) => value.cosh(),
+                ("tanh", []) => value.tanh(),
+                ("exp", []) => value.exp(),
+                ("exp2", []) => value.exp2(),
+                ("exp_m1", []) => value.exp_m1(),
+                ("ln", []) => value.ln(),
+                ("ln_1p", []) => value.ln_1p(),
+                ("log2", []) => value.log2(),
+                ("log10", []) => value.log10(),
+                ("cbrt", []) => value.cbrt(),
+                ("to_radians", []) => value.to_radians(),
+                ("to_degrees", []) => value.to_degrees(),
+                ("powf", [other]) => value.powf(*other),
+                ("log", [other]) => value.log(*other),
+                ("hypot", [other]) => value.hypot(*other),
+                ("atan2", [other]) => value.atan2(*other),
+                ("mul_add", [factor, added]) => value.mul_add(*factor, *added),
+                _ => return None,
+            })
+        }
+    };
+}
+
+functions!(single, f32);
+functions!(double, f64);

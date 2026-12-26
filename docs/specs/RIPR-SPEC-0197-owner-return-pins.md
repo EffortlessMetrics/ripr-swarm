@@ -6160,8 +6160,9 @@ reads the methods that pick, reorder, map, filter or total its parts, `collect`
 into a `Vec` or a `String`, and `push`, `sort` and the like on a local
 (#21646). Decimal numbers, characters, tuples and `parse()` are read as well
 (#21656), a `parse()` without a type only where a `let` or the return type
-gives it. A decimal function whose result depends on the platform, such as
-`sin` or `powf`, is not. An enum of the owner's file is read like a struct, in
+gives it. The functions whose last digit depends on the platform, such as `sin`
+or `powf`, are computed too (#21788): a test that does not get the value it
+expects gives no answer. An enum of the owner's file is read like a struct, in
 a pattern and in `matches!` too, and `Box`, `Rc` and `Arc` as the value they
 hold (#21660). `println!` and the macros of `log` and `tracing` count for the
 values they take, `panic!` gives no answer where it is reached, and a cut

@@ -538,8 +538,27 @@ fn a_decimal_number_is_computed_as_rust_computes_it() {
         ("String", "a.to_string()", text(a.to_string())),
         // The size of the type, the platform, and another type decide.
         ("usize", "(a * 1e12) as usize", Data::Unit),
-        ("f64", "a.powf(2.0)", Data::Unit),
-        ("f64", "a.sin()", Data::Unit),
+        ("f64", "a.powi(3)", double(a.powi(3))),
+        ("f64", "a.powf(0.5)", double(a.powf(0.5))),
+        (
+            "f64",
+            "a.sin() + a.cos().atan2(a)",
+            double(a.sin() + a.cos().atan2(a)),
+        ),
+        ("f64", "a.exp().ln_1p()", double(a.exp().ln_1p())),
+        ("f64", "a.log(3.0)", double(a.log(3.0))),
+        (
+            "f64",
+            "a.hypot(1.0).mul_add(2.0, a)",
+            double(a.hypot(1.0).mul_add(2.0, a)),
+        ),
+        (
+            "f64",
+            "a.to_radians().rem_euclid(1.0)",
+            double(a.to_radians().rem_euclid(1.0)),
+        ),
+        ("f64", "a.gamma()", Data::Unit),
+        ("f64", "a.powi(a)", Data::Unit),
         ("f64", "a.clamp(3.0, 1.0)", Data::Unit),
         ("f64", "a as f32", Data::Unit),
     ] {
