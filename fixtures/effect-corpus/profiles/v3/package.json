@@ -1,0 +1,23 @@
+{
+  "name": "@ripr-fixtures/effect-v3",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "^22.12.0 || ^24.0.0 || >=26.0.0"
+  },
+  "scripts": {
+    "test": "node ../../runtime/replay.mjs --profile v3",
+    "baseline": "node ../../runtime/replay.mjs --profile v3 --baseline-only",
+    "typecheck": "node ../../runtime/replay.mjs --profile v3 --typecheck-only"
+  },
+  "dependencies": {
+    "effect": "3.22.6"
+  },
+  "devDependencies": {
+    "@effect/vitest": "0.30.1",
+    "vitest": "3.2.4",
+    "typescript": "5.9.3",
+    "@types/node": "24.10.1"
+  }
+}

@@ -1,0 +1,16 @@
+# RIPR-SPEC-0028: an edit inside an expression no observed input evaluates (#17965).
+[[extend]]
+id = "RIPR-SPEC-0028"
+code = [
+  "crates/ripr/src/analysis/language/python/unevaluated_expression.rs",
+]
+tests = [
+  "crates/ripr/tests/python_unevaluated_expression.rs::an_edit_no_call_evaluates_is_not_credited",
+  "crates/ripr/tests/python_unevaluated_expression.rs::an_edit_a_call_may_evaluate_keeps_its_credit",
+]
+fixtures = [
+  "fixtures/python_unused_fallback_not_credited",
+  "fixtures/python_unused_fallback_used_control",
+  "fixtures/python_empty_comprehension_not_credited",
+  "fixtures/python_empty_comprehension_element_control",
+]

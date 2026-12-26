@@ -238,3 +238,65 @@ fn a_glob_in_a_scope_inside_the_import_refuses_the_alias() -> Result<(), String>
     assert_eq!(aliases_at(beside, 4, "t")?, ["dt=crate::pricing::owner"]);
     Ok(())
 }
+
+/// Whether `body` keeps the alias `dt` once its macro inputs are read.
+fn keeps_dt(body: &str) -> bool {
+    let mut aliases = dt();
+    super::drop_aliases_macro_input_may_bind(&mut aliases, body);
+    !aliases.is_empty()
+}
+
+#[test]
+fn a_macro_input_that_may_bind_the_alias_drops_it() {
+    // #14508: a macro input is a token tree, so the parser builds no pattern
+    // for the parameter, arm or `let` inside it.
+    for body in [
+        "assert_eq!((|dt: fn(i32) -> i32| dt(100))(fake), 0);",
+        "assert_eq!((|dt| dt(100))(fake), 0);",
+        "assert!(match pick() { Some(dt) => dt(1) == 2, None => false });",
+        "assert_eq!({ let dt = fake; dt(100) }, 0);",
+        "assert_eq! [ { let mut dt = fake; dt(100) }, 0 ];",
+        "assert_eq!({ fn dt(_: i32) -> i32 { 0 } dt(100) }, 0);",
+        "assert_eq!({ use fakes::dt; dt(100) }, 0);",
+        "assert_eq!({ use fakes::other as dt; dt(100) }, 0);",
+        "assert_eq!({ use fakes::*; dt(100) }, 0);",
+        "assert_eq!({ use fakes::{self, *}; dt(100) }, 0);",
+        "assert!(true); assert!(matches!(pick(), Some(dt) if dt(1) == 2));",
+    ] {
+        assert!(!keeps_dt(body), "{body}");
+    }
+    for body in [
+        "assert_eq!(dt(100), 90);",
+        "assert_eq!(dt (100), h.dt, \"dt\");",
+        "assert_eq!(dt(100), m::dt(1) + dt::<u8>(1)); // |dt|",
+        "assert_eq!((|x: i32| dt(x))(100), 90);",
+        "assert_eq!(S { dt: dt(100) }.dt, 90);",
+        "assert_eq!({ use fakes::x; dt(100) * x }, 90);",
+        "assert!(my_dt != dt_2 && dt(1) == 2);",
+        "let ok = !(dt == other); assert_eq!(dt(100), 90);",
+    ] {
+        assert!(keeps_dt(body), "{body}");
+    }
+}
+
+#[test]
+fn a_body_local_macro_rules_that_may_emit_a_binding_of_the_alias_drops_it() {
+    // #19458: `imp!()` expands to its rules' tokens, so a `use` in a rule
+    // binds the alias at the invocation; rustc calls `rival` here.
+    for body in [
+        "macro_rules! imp { () => { use crate::rival as dt; }; }\nimp!();\nassert_eq!(dt(100), 0);",
+        "macro_rules! imp ( () => { use crate::fakes::*; } );\nimp!();\nassert_eq!(dt(100), 0);",
+        "macro_rules! imp [ () => { fn dt(_: i32) -> i32 { 0 } } ];\nimp!();\nassert_eq!(dt(100), 0);",
+        "macro_rules!imp{($n:ident)=>{let $n = |_: i32| 0; let dt = $n;}}\nimp!(f);\nassert_eq!(dt(100), 0);",
+    ] {
+        assert!(!keeps_dt(body), "{body}");
+    }
+    // Controls: a rule that only calls the alias binds nothing, and a macro
+    // whose name merely ends in `macro_rules` is an ordinary call.
+    for body in [
+        "macro_rules! check { ($v:expr) => { assert_eq!(dt($v), 90); }; }\ncheck!(100);",
+        "my_macro_rules! imp { use crate::rival as dt; }\nassert_eq!(dt(100), 90);",
+    ] {
+        assert!(keeps_dt(body), "{body}");
+    }
+}

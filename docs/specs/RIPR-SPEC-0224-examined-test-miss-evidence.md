@@ -168,7 +168,7 @@ unsupported state as unknown and fabricates no reason conforms.
 | `assertion_not_credited` | yes, split into `assertion_inert` and `assertion_admission_unproven` (#5446) | no (no typed refusal) | no (no typed refusal) | no |
 | `weak_assertion` | yes | yes (weak and smoke only) | yes (weak and smoke only) | no |
 | `missing_input` | yes | yes (predicate boundary, row-owned) | yes (row-owned `MissedBoundary` fact only, hedged "seen" wording, #10040) | no (#4061, perl-lsp-swarm#17237, #5562) |
-| `missing_exact_assertion` | yes | no (no row-owned fact) | no (no row-owned fact) | no |
+| `missing_exact_assertion` | yes | no (no row-owned fact) | yes (literal message edit with unchanged built-in class) | no |
 | `observation_unconfirmed` | yes | yes (strong assertion not credited by its own row; a reach-only `helper_owner_call`, `cross_module_caller_call` or `route_helper_call` row showing its caller-side assertion, #17855) | yes | yes |
 
 Rust "yes" means the reason is emitted; it does not claim conformance with every
@@ -638,7 +638,7 @@ changed line, not its strongest assertion overall (#5572):
    exception assertion; an error path never takes a normal-value assertion or
    a mock expectation, except on a changed `try:`, `except` or `finally:` line,
    where the handler's result is observed by any assertion. Predicates and
-   effects admit every shape, with one exception (#17974): when the owner
+   effects admit every shape, with two exceptions. First (#17974), when the owner
    source is available and nothing from the changed statement to the end of
    its function can raise (no `raise`, `assert`, call, subscript, division,
    unpacking target such as `a, b = value`, `yield` or `await` in that text,
@@ -646,7 +646,29 @@ changed line, not its strongest assertion overall (#5572):
    `try`, `with` or `match`), an exception assertion pins a raise that ended
    the call before the changed statement ran, and is not kept. A changed
    line outside a function, or source that does not parse, keeps every
-   shape.
+   shape. Second (#20284), a local whose changed value leaves its function
+   only inside a raised exception (`msg = "..."`, then
+   `raise ValueError(msg)`) takes the assertions an error path takes, and the
+   finding asks for one on the exception. This holds when every path from the
+   assignment ends in a `raise` past nothing but plain local bindings and
+   `if` statements, and one of those raises reads the value or a local made
+   from it. It also holds when the old and new values are constants, the
+   function assigns the name once, and only `raise` statements read it (an
+   attribute or keyword of the same name counts as another reader). Every
+   other form keeps every shape: a value that no `raise` reads; an assignment
+   or `raise` in a `try` body, a `with`, or a `try` with `finally`; a
+   function that declares a `global` or `nonlocal` name, holds a `lambda` or
+   nested `def`, is itself nested in another function, or both holds a `try`
+   and names itself (except on an attribute other than `__class__`, as in
+   `self.inner.pop(key)`, taken to be another object's); an old line that is not an assignment or a
+   value on its own, such as one entry of a dict; a raised call not spelled
+   as a class (`self.error(msg)`); and a value, condition or raised
+   expression that is more than names, text, numbers, tuples, lists, dicts,
+   attributes, subscripts, operators, formatting and pure builtins.
+   Attributes, subscripts and class calls are taken to store nothing. Such a
+   finding carries no missing discriminator from the shape of the assignment
+   itself, which would name a returned value, a call effect or a boundary
+   instead of the exception, and so has no repair card.
 2. Rank an assertion on the changed sink first (for a field change whose
    changed attribute or dict key is known, a sibling-field assertion ranks
    last), then the strongest, then a family-preferred shape, then a whole
@@ -828,8 +850,17 @@ field retains its other-sink result. Dynamic operands and unresolved targets
 cannot claim exact coverage. Predicates keep their own boundary activation,
 and TypeScript produces no match-arm discriminator.
 
-This internal evidence leaves the verdict, public miss vocabulary and
-finding-wide missing discriminators unchanged.
+On a weakly exposed error-path finding, a direct `toThrow(TypeError)` check
+can pin the class across a change to the literal message alone (#5495).
+When the changed throw is the function's only statement and the callback
+contains only the class check, that row carries `missing_exact_assertion`
+with its own message discriminator. Other built-in subclasses follow the
+same rule. The adapter abstains if the owner's module mentions the class
+elsewhere, since another declaration could shadow the built-in constructor.
+A bare `toThrow()` keeps `weak_assertion`. Additional assertions,
+helper statements, a guarded throw, a dynamic message or an unresolved
+class keep the omission unproven. The verdict and finding-wide missing
+discriminators remain unchanged.
 
 ## Required Evidence
 
@@ -875,13 +906,13 @@ finding-wide missing discriminators unchanged.
   `output/agent_seam_packets.rs` pin ungraded classified and unclassified rows,
   graded rows, reason-only absent-assertion hover and producer-owned fix-site
   selection beside a stronger row.
-- `crates/ripr/src/analysis/classify/reveal.rs::tests` — examined misses are
+- `crates/ripr/src/analysis/classify/reveal/tests.rs` — examined misses are
   listed and rank after matched tests.
-- `crates/ripr/src/analysis/classify/reveal.rs::tests::near_owner_rows_name_tests_that_call_the_owner_or_its_caller`,
-  `crates/ripr/src/analysis/classify/reveal.rs::tests::finalized_related_tests_lead_with_rows_near_the_owner_within_a_tier`
+- `crates/ripr/src/analysis/classify/reveal/tests.rs::near_owner_rows_name_tests_that_call_the_owner_or_its_caller`,
+  `crates/ripr/src/analysis/classify/reveal/tests.rs::finalized_related_tests_lead_with_rows_near_the_owner_within_a_tier`
   and `crates/ripr/tests/related_window_near_owner.rs::wrapper_tests_fill_the_window_before_file_only_neighbours`
   — rows near the owner lead their tier and fill the window (#15026).
-- `crates/ripr/src/output/related_test_miss.rs::tests` — reason prose and the
+- `crates/ripr/src/output/related_test_miss/tests.rs` — reason prose and the
   row-owned support controls (#5564): per-row boundaries, no cross-row or
   finding-wide borrowing, typed-family wording, absent support, row-order
   permutation and serde ownership.
@@ -893,14 +924,14 @@ finding-wide missing discriminators unchanged.
   packet-backed matrix: advisory, deferred, weak, missing and limited rows keep
   no miss; the reason follows relation, test and oracle IDs under reordered
   packet arrays; and the rule writes no field but `miss`.
-- `crates/ripr/src/output/related_test_miss.rs::tests`,
-  `crates/ripr/src/output/human.rs::tests`, `crates/ripr/src/lsp/tests.rs`,
-  `crates/ripr/src/mcp/gaps.rs::tests` — the same packet-backed row, token and
+- `crates/ripr/src/output/related_test_miss/tests.rs`,
+  `crates/ripr/src/output/human/tests.rs`, `crates/ripr/src/lsp/tests.rs`,
+  `crates/ripr/src/mcp/gaps/tests.rs` — the same packet-backed row, token and
   shared sentence in check JSON, the context packet, human-full, `ripr
   explain`, the human digest, LSP hover, related information and diagnostic
   data, and MCP gap evidence; no projected surface adds a decision that reads
   `miss` beyond the Rust gaps listed above.
-- `crates/ripr/src/output/human/explain.rs::tests` — an unconfirmed row is not
+- `crates/ripr/src/output/human/explain/tests.rs` — an unconfirmed row is not
   labelled a miss.
 - `crates/ripr/src/analysis/language/python/python_tests.rs` and
   `crates/ripr/src/analysis/language/typescript/admission_tests.rs`
@@ -920,7 +951,7 @@ finding-wide missing discriminators unchanged.
 - `crates/ripr/src/analysis/language/typescript/owner_path_tests.rs` — the
   owner-path disposition controls: each parsed case asserts relation,
   disposition, parity with the frozen pre-#5523 boolean, and the row oracle.
-- `crates/ripr/src/output/typescript_packet_projection.rs`
+- `crates/ripr/src/output/typescript_packet_projection/tests.rs`
   (`moved_assertion_selection_is_never_agent_packet_eligible`) — a moved row
   keeps the finding out of the repair packet.
 - `crates/ripr/src/app/tests/python_family_selection_packets.rs` — end-to-end

@@ -1,0 +1,2 @@
+crates/ripr/tests/doctor_single_branch_base.rs|Command::new|2|doctor-census-tests|#17363: two helpers run `git` and the built CLI `ripr` inside isolated temporary repositories to prove doctor's first command resolves a base there. No shell, network, or user-repository mutation.
+crates/ripr/tests/doctor_single_branch_base.rs|use std::process::Command|1|doctor-census-tests|#17363: the import for those two spawn sites, kept beside the row above.

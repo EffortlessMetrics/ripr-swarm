@@ -1,0 +1,13 @@
+# Registers the withheld credit beside an unread include (#16197).
+[[extend]]
+id = "RIPR-SPEC-0263"
+tests = [
+  "crates/ripr/tests/invisible_change.rs::an_unread_include_does_not_credit_inputs_where_both_versions_agree",
+  "crates/ripr/tests/invisible_change.rs::the_seam_view_does_not_credit_a_missed_guard_beside_an_unread_include",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0443"
+tests = [
+  "crates/ripr/tests/invisible_change.rs::an_unread_include_does_not_credit_inputs_where_both_versions_agree",
+]
