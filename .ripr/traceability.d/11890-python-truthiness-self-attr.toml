@@ -1,0 +1,7 @@
+[[extend]]
+id = "RIPR-SPEC-0028"
+fixtures = ["fixtures/python_truthiness_swap_self_attr_compound"]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = ["fixtures/python_truthiness_swap_self_attr_compound"]

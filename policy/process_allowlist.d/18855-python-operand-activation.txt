@@ -1,0 +1,2 @@
+crates/ripr/tests/python_operand_activation.rs|Command::new|1|cli-tests|#18855/#18856: runs the built ripr binary (`check --diff`) against an isolated temp workspace to show an `and`/`or` operand edit is credited only by a call that activates the operand. No shell, network, or user-repository mutation.
+crates/ripr/tests/python_operand_activation.rs|use std::process::Command|1|cli-tests|Import for the exact-binary spawn site described above.

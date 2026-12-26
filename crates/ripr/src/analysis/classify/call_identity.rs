@@ -85,6 +85,11 @@ pub(in crate::analysis) enum CallTarget {
 // A line can contain several differently named caller functions.
 type TestKey = (PathBuf, usize, String);
 
+/// Macro-rebound answers by module-edge reading and requested name set.
+type MacroReboundMemo = crate::analysis::sync_memo::SyncMemo<
+    BTreeMap<(bool, Vec<String>), Arc<super::activation::ReboundSites>>,
+>;
+
 /// One identity per owner and purpose per run, built on first ask. Keyed by
 /// the identity purpose and owner's parser symbol id, which is unique per definition even when
 /// two same-named owners share one source line (inline sibling modules).
@@ -137,6 +142,12 @@ pub(super) type ReboundIntegerUseByOwner =
 /// the work is identical across probes.
 #[derive(Default)]
 pub(crate) struct CallIdentityMemos {
+    /// #19968: per owner name, the positions in `index.tests()` of the
+    /// asserting, not ignored tests whose raw body spells that name. The
+    /// answer reads the index alone, so every finding on one owner shares one
+    /// pass over the workspace's tests.
+    pub(super) asserting_tests_spelling:
+        crate::analysis::sync_memo::SyncMemo<BTreeMap<String, Arc<Vec<usize>>>>,
     /// One workspace shape pass per index, shared by every
     /// [`OwnerCallIdentity`] construction and the `#[path]` remap check.
     shapes: std::sync::OnceLock<BTreeMap<Option<String>, std::sync::Arc<PackageCallIdentityShape>>>,
@@ -156,6 +167,15 @@ pub(crate) struct CallIdentityMemos {
     /// assertion), and each ask read and walked the whole test file.
     pub(in crate::analysis) test_file_root_bindings:
         crate::analysis::sync_memo::SyncMemo<BTreeMap<(PathBuf, String), TestFileRootBinding>>,
+    /// #20645: where production code constructs each enum variant asked about,
+    /// by variant name. Only a guard whose error a test pins exactly asks.
+    pub(in crate::analysis) error_variant_sites: crate::analysis::sync_memo::SyncMemo<
+        BTreeMap<String, std::sync::Arc<crate::analysis::test_grip_evidence::VariantSites>>,
+    >,
+    /// #20645: whether anything a function may call leads back to it, by
+    /// function id. Asked only for the guard of an exactly pinned error.
+    pub(in crate::analysis) owner_reentry:
+        crate::analysis::sync_memo::SyncMemo<BTreeMap<String, std::sync::Arc<bool>>>,
     pub(super) bound_integer_names_by_file:
         crate::analysis::sync_memo::SyncMemo<BTreeMap<PathBuf, Vec<&'static str>>>,
     /// #13577: [`super::owner_uses_rebound_integer_name`] per owner, keyed by
@@ -264,14 +284,17 @@ pub(crate) struct CallIdentityMemos {
     /// #10625: derive, blanket-impl and macro sources the index cannot list,
     /// read once per index for the sole-method credit.
     hidden_impls: std::sync::OnceLock<super::implicit_call::HiddenImpls>,
-    /// Whole-index assertion binding decisions. The invisible-change reading
-    /// can follow a macro-use module into its indexed file (#17911).
-    pub(super) input_assertion_rebinding:
-        std::sync::OnceLock<super::infection::InputAssertionRebinding>,
-    /// #10977: whole-index macro-rebound answers keyed by requested name
-    /// set, so the fixed-set production callers share one parser-backed
+    /// #10977: whole-index macro-rebound answers keyed by whether `#[macro_use]`
+    /// modules resolve to their indexed files (#17911) and the requested name set, so the fixed-set production callers share one parser-backed
     /// scan per set instead of rescanning the corpus per probe.
-    macro_rebound: crate::analysis::sync_memo::SyncMemo<BTreeMap<Vec<String>, bool>>,
+    macro_rebound: MacroReboundMemo,
+    /// #16197: every indexed `<package>/src` directory, for the reach of a
+    /// macro-expanded binding site.
+    pub(super) src_dirs: std::sync::OnceLock<BTreeSet<std::path::PathBuf>>,
+    /// #16197: per file, whether an ordinary module path from a library root
+    /// `cargo test` runs compiles it.
+    pub(super) ordinarily_tested:
+        crate::analysis::sync_memo::SyncMemo<BTreeMap<std::path::PathBuf, bool>>,
     /// #10977: how many unmemoized rebound scans ran on this index.
     /// Test-only scaling probe: repeated probes must not rescan.
     #[cfg(test)]
@@ -669,21 +692,21 @@ impl CallIdentityMemos {
     /// may each scan; the first insert wins and both get the same answer.
     pub(in crate::analysis) fn macro_rebound(
         &self,
-        key: Vec<String>,
-        compute: impl FnOnce() -> bool,
-    ) -> bool {
+        key: (bool, Vec<String>),
+        compute: impl FnOnce() -> super::activation::ReboundSites,
+    ) -> Arc<super::activation::ReboundSites> {
         if let Some(found) = self.macro_rebound.borrow().get(&key) {
-            return *found;
+            return found.clone();
         }
-        let computed = compute();
+        let computed = Arc::new(compute());
         #[cfg(test)]
         self.rebound_scans
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        *self
-            .macro_rebound
+        self.macro_rebound
             .borrow_mut()
             .entry(key)
             .or_insert(computed)
+            .clone()
     }
 
     /// How many unmemoized rebound scans ran on this index (#10977
@@ -2551,7 +2574,7 @@ fn custom_lib_root_reading(index: &RustIndex, file: &Path) -> CustomRootReading 
 /// `core/Cargo.toml`'s `[lib] path = "source/entry.rs"` is package `core/`,
 /// which the path shape cannot tell without a `src/` or `tests/` component
 /// (#14495).
-fn package_key_in(index: &RustIndex, file: &Path) -> Option<String> {
+pub(super) fn package_key_in(index: &RustIndex, file: &Path) -> Option<String> {
     match custom_lib_root_placement(index, file) {
         Some(placement) => placement.package,
         None => package_key(file),
@@ -3741,7 +3764,7 @@ impl OwnerCallIdentity {
 /// root, refuses) and no file of the root package carries a `#[path]` remap, which could move a
 /// module file away from the layout the path is read from. A crate-root item
 /// has the empty path and needs neither check.
-pub(super) fn root_library_item_module_path(
+pub(in crate::analysis) fn root_library_item_module_path(
     index: &RustIndex,
     function: &FunctionSummary,
 ) -> Option<Vec<String>> {
@@ -4641,7 +4664,10 @@ pub(in crate::analysis) fn calls_only_a_module_function(text: &str, name: &str) 
 /// since then the call may name any same-named function, and when the name
 /// is mentioned anywhere else (a path not called in place, a nested `fn
 /// name`). Comments and strings are masked.
-pub(super) fn path_qualified_call_types(body: &str, name: &str) -> Option<Vec<String>> {
+pub(in crate::analysis) fn path_qualified_call_types(
+    body: &str,
+    name: &str,
+) -> Option<Vec<String>> {
     let sites = call_sites(body, name, true);
     // Every mention must be such a call: a path not called in place
     // (`let f = Size::add;`, `.map(Size::add)`) or a nested `fn name` may
@@ -5604,14 +5630,8 @@ pub(in crate::analysis) fn every_type_path_call_names_a_rival_impl(
         })
 }
 
-/// Like [`text_calls_owner`], but resolves bare production calls through
-/// [`OwnerCallIdentity`] instead of the test-specific rival heuristic (#6621).
-pub(in crate::analysis) fn production_text_calls_owner(
-    index: &RustIndex,
-    owner: &FunctionSummary,
-    caller: &FunctionSummary,
-) -> bool {
-    let test = TestSummary {
+fn production_call_context(caller: &FunctionSummary) -> TestSummary {
+    TestSummary {
         name: caller.name.clone(),
         file: caller.file.clone(),
         start_line: caller.start_line,
@@ -5624,7 +5644,63 @@ pub(in crate::analysis) fn production_text_calls_owner(
         nested_fn_names: caller.nested_fn_names.clone(),
         let_bindings: caller.let_bindings.clone(),
         generated: None,
-    };
+    }
+}
+
+/// Receipt attribution requires a bound call site. A production function
+/// can call a same-named local closure without calling the ledger owner.
+pub(in crate::analysis) fn gap_caller_reaches_owner(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    caller: &FunctionSummary,
+    calls: &super::TargetedCallSyntax<'_>,
+) -> bool {
+    let context = production_call_context(caller);
+    if owner.item.has_self_param {
+        return super::inherent_owner_call_resolves(&context, owner, index);
+    }
+    let syntax = &index.call_identity_memos.receiver_pin_syntax;
+    calls
+        .production_occurrences(
+            &context,
+            syntax.targeted_source_provenance_is_admitted(&context, index),
+            |line, name| syntax.targeted_macro_binding_is_unambiguous(&context, line, name, index),
+        )
+        .iter()
+        .filter(|call| call.name == owner.name && call.range.is_some())
+        .any(|call| match (&call.shape, &owner.impl_context) {
+            (super::TargetedCallShape::Bare, FunctionImplContext::Free) => {
+                super::targeted_free_call_reaches_owner(&context, owner, None, index, syntax)
+            }
+            (
+                super::TargetedCallShape::Path {
+                    prefix,
+                    generic: false,
+                },
+                FunctionImplContext::Impl { .. },
+            ) => syntax.targeted_inherent_call_is_local(&context, owner, prefix, index),
+            (
+                super::TargetedCallShape::Path {
+                    prefix,
+                    generic: false,
+                },
+                FunctionImplContext::Free,
+            ) => {
+                let segments = prefix.split("::").map(str::to_owned).collect::<Vec<_>>();
+                qualified_call_names_owner(index, owner, &context, &segments)
+            }
+            _ => false,
+        })
+}
+
+/// Like [`text_calls_owner`], but resolves bare production calls through
+/// [`OwnerCallIdentity`] instead of the test-specific rival heuristic (#6621).
+pub(in crate::analysis) fn production_text_calls_owner(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    caller: &FunctionSummary,
+) -> bool {
+    let test = production_call_context(caller);
     let text = caller.body.as_ref();
     if let Some(identity) = shared_owner_call_identity(index, owner) {
         return call_sites(text, &owner.name, true)

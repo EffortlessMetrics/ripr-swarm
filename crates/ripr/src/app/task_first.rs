@@ -507,6 +507,17 @@ fn route_not_ready_reason(
     } else {
         format!("{label} (missing evidence: {missing})")
     };
+    // An unconfirmed activation stage is named above, but it says what ripr
+    // could not confirm, not what a test must add. It takes no part in the
+    // choice of a manual route below, which answers the other items (#12257).
+    let actionable = missing_evidence
+        .iter()
+        .filter(|item| {
+            item.as_str() != crate::analysis::repair_route::UNCONFIRMED_ACTIVATION_EVIDENCE
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    let missing_evidence = actionable.as_slice();
     // A file with no test module blocks the producer's own new-test proposal,
     // but `ripr agent stub` adds one, so the target facts do not keep the
     // manual routes below from applying: only the discriminator fact does.
@@ -2836,6 +2847,31 @@ pub(crate) fn count_gripped_seams_check_reads_open(
     )
 }
 
+/// How many seams pilot withholds on the change (`withheld_on_change`) the
+/// default `ripr check` reads as a gap (#16230): a finding on that seam that
+/// is neither `exposed` nor unreached or limited. Check's Start here can then
+/// name a spot pilot's ranking never lists. `findings` is the one check run
+/// the caller already made for the change.
+pub(crate) fn count_withheld_seams_check_reads_as_gap(
+    classified: &[crate::analysis::ClassifiedSeam],
+    withheld_on_change: impl Fn(&crate::analysis::ClassifiedSeam) -> bool,
+    findings: &[crate::domain::Finding],
+) -> usize {
+    classified
+        .iter()
+        .filter(|entry| withheld_on_change(entry))
+        .filter(|entry| {
+            findings.iter().any(|finding| {
+                finding.class != crate::domain::ExposureClass::Exposed
+                    && !super::gap_bound_repair::finding_reads_unreached_or_limited(finding)
+                    && super::repair_card_handoff::finding_names_seam_by_location(
+                        finding, entry, classified,
+                    )
+            })
+        })
+        .count()
+}
+
 /// An exact seam start still needs the same no-path veto as the editor and
 /// MCP when the current change binds an unreached finding to it.
 pub(crate) fn changed_seam_no_path_start_refusal(
@@ -3594,7 +3630,7 @@ pub(crate) fn repair_start_withheld_note(
                 // #17339: after an ended attempt, the remaining work is the
                 // test that attempt added, not a caged existing test.
                 (Some(edited), _) => format!(
-                    "strengthening the assertion of the test you added (`{edited}`) by hand, leaving the existing tests unchanged: assert the exact value the changed code produces now at the changed input"
+                    "strengthening the assertion of the test you added (`{edited}`) by hand, leaving the existing tests unchanged: assert the exact value the change is meant to produce at the changed input (if the code produces something else, report it instead of asserting it)"
                 ),
                 (None, Some(test)) => {
                     format!("strengthening the oracle of the related test {test} by hand")
@@ -5483,7 +5519,8 @@ pub(crate) fn select_continue_attempt(
             }
             RepairAttemptInventoryEntry::Invalid { directory, error } => {
                 return Err(format!(
-                    "continue selection refused: attempt row `{directory}` is invalid: {error}"
+                    "continue selection refused: attempt row `{directory}` is invalid: {error}; remove `{}/{directory}` to discard that attempt, then rerun `ripr continue`",
+                    crate::app::repair_attempt::REPAIR_ATTEMPT_DIRECTORY
                 ));
             }
         }

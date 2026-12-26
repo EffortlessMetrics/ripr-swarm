@@ -36,14 +36,47 @@ fn relative_to_invocation_dir(shared: &str, depth: usize) -> String {
 /// Components between the root and the process working directory, or `None`
 /// unless the working directory is strictly below the resolved analysis root.
 fn invocation_depth_below(root: &Path) -> Option<usize> {
+    Some(invocation_dir_below(root)?.components().count())
+}
+
+/// The process working directory relative to the resolved analysis root, or
+/// `None` unless it is strictly below that root.
+fn invocation_dir_below(root: &Path) -> Option<PathBuf> {
     if root == Path::new(".") {
         return None;
     }
     let cwd = std::fs::canonicalize(std::env::current_dir().ok()?).ok()?;
     let root = std::fs::canonicalize(root).ok()?;
     let below = cwd.strip_prefix(root).ok()?;
-    let depth = below.components().count();
-    (depth > 0).then_some(depth)
+    (below != Path::new("")).then(|| below.to_path_buf())
+}
+
+/// The directory a printed command must enter so that it runs from
+/// `<root>/<run_dir>` when pasted where `ripr` ran, by the same rule as
+/// [`human_location_text`] (#20823). `run_dir` is root-relative with `/`
+/// separators, and `None` for the root itself. The result is `None` when the
+/// invocation directory is already the right one.
+pub(crate) fn human_run_dir(root: &Path, run_dir: Option<&str>) -> Option<String> {
+    match invocation_dir_below(root) {
+        Some(below) => run_dir_from(&below, run_dir.unwrap_or_default()),
+        None => run_dir.map(ToString::to_string),
+    }
+}
+
+/// Pure core of [`human_run_dir`]: `below` is the invocation directory
+/// relative to the root.
+fn run_dir_from(below: &Path, run_dir: &str) -> Option<String> {
+    let mut from = below.components().peekable();
+    let mut to = Path::new(run_dir).components().peekable();
+    while from.peek().is_some() && from.peek() == to.peek() {
+        from.next();
+        to.next();
+    }
+    let steps = from
+        .map(|_| "..".to_string())
+        .chain(to.map(|part| part.as_os_str().to_string_lossy().into_owned()))
+        .collect::<Vec<_>>();
+    (!steps.is_empty()).then(|| steps.join("/"))
 }
 
 /// Anchor an output or default-artifact path to a resolved command root
@@ -396,7 +429,7 @@ fn strip_case_insensitive_root(root: &Path, file: &Path) -> Option<PathBuf> {
 ///
 /// Case drift is ASCII-only by design (it only decides whether a display
 /// prefix is stripped; a miss keeps the full spelling).
-fn strip_windows_root_prefix_text(root_text: &str, file_text: &str) -> Option<String> {
+pub(crate) fn strip_windows_root_prefix_text(root_text: &str, file_text: &str) -> Option<String> {
     // Both sides must be absolute: a relative file whose first segments
     // happen to equal a UNC server/share (or a drive-relative `C:foo`
     // shape) must keep its spelling, not lose real components.
@@ -460,7 +493,7 @@ pub(crate) fn strip_windows_verbatim_prefix(unified: &str) -> Option<String> {
 
 /// Whether the path text is absolute on the named host. Lossy conversion is
 /// safe here: rootedness depends on ASCII separators and drive letters only.
-fn is_absolute_on(root_text: &str, windows: bool) -> bool {
+pub(crate) fn is_absolute_on(root_text: &str, windows: bool) -> bool {
     if !windows {
         return root_text.starts_with('/');
     }
