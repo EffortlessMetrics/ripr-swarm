@@ -132,6 +132,28 @@ fn run_ripr(root: &Path, args: &[&str]) -> Result<Output, String> {
         .map_err(|error| format!("spawn ripr {args:?} in {}: {error}", root.display()))
 }
 
+/// The guidance and gate steps of `ripr reports ci-packet` for a pull request
+/// against `base`, returning the decision they wrote (#21568).
+fn ci_packet_decision(root: &Path, base: &str) -> Result<Value, String> {
+    fixture_git_ok(root, &["update-ref", "refs/remotes/origin/ci-base", base])?;
+    let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(root)
+        .args(["reports", "ci-packet", "--root", "."])
+        .args(["--step", "Run RIPR PR guidance report"])
+        .args(["--step", "Evaluate RIPR gate decision"])
+        .env("RIPR_GATE_MODE", "acknowledgeable")
+        .env("GITHUB_EVENT_NAME", "pull_request")
+        .env("GITHUB_BASE_REF", "ci-base")
+        .env_remove("GITHUB_STEP_SUMMARY")
+        .env_remove("GITHUB_OUTPUT")
+        .output()
+        .map_err(|error| format!("spawn ripr ci-packet in {}: {error}", root.display()))?;
+    if !output.status.success() {
+        return Err(diagnose("ci-packet", &output));
+    }
+    read_json(&root.join(GATE_JSON))
+}
+
 fn diagnose(label: &str, output: &Output) -> String {
     format!(
         "{label} exited {:?}\nstdout:\n{}\nstderr:\n{}",
@@ -912,8 +934,6 @@ fn gate_check_guidance_keeps_unsupported_scope_without_adding_comments() -> Resu
             return Err(diagnose("check", &check));
         }
         let check: Value = serde_json::from_slice(&check.stdout).map_err(|err| err.to_string())?;
-        // #21568: `gate check` runs `ripr check` first, as the CI packet
-        // does, so a range with an unanalyzed language is not a pass there.
         let gate = run_ripr(
             root,
             &[
@@ -927,27 +947,8 @@ fn gate_check_guidance_keeps_unsupported_scope_without_adding_comments() -> Resu
                 "acknowledgeable",
             ],
         )?;
-        let expected = if expect_go { Some(2) } else { Some(0) };
-        if gate.status.code() != expected {
+        if !gate.status.success() {
             return Err(diagnose("gate check", &gate));
-        }
-        // The scope disclosure itself is pinned on the guidance producer and
-        // the evaluator over its document, without a check run.
-        for args in [
-            vec!["review-comments", "--base", base, "--head", "HEAD"],
-            vec![
-                "gate",
-                "evaluate",
-                "--pr-guidance",
-                COMMENTS_JSON,
-                "--mode",
-                "acknowledgeable",
-            ],
-        ] {
-            let output = run_ripr(root, &args)?;
-            if !output.status.success() {
-                return Err(diagnose(&args.join(" "), &output));
-            }
         }
         let guidance = read_json(&root.join(COMMENTS_JSON))?;
         let markdown = std::fs::read_to_string(root.join(COMMENTS_JSON).with_extension("md"))
@@ -996,6 +997,11 @@ fn gate_check_guidance_keeps_unsupported_scope_without_adding_comments() -> Resu
             markdown.contains("excluded language: go (unsupported)"),
             expect_go
         );
+        // #21568: the generated CI reaches the same decisions.
+        let ci = ci_packet_decision(root, base)?;
+        assert_eq!(ci["status"], decision["status"], "{ci:#}");
+        assert_eq!(ci["summary"], decision["summary"], "{ci:#}");
+        assert_eq!(ci["analysis_scope"], decision["analysis_scope"], "{ci:#}");
         Ok(guidance)
     };
 
@@ -1144,29 +1150,19 @@ fn ripr_zero_after_gate(root: &Path, base: &str, ledger: Option<&str>) -> Result
     )
     .map_err(|e| e.to_string())?;
     let mut steps = vec![
-        // Guidance without a check run: a `gate check` over an unanalyzed
-        // language is a config_error (#21568) and records no decisions.
         (
-            "review comments",
+            "gate check",
             vec![
-                "review-comments",
+                "gate",
+                "check",
                 "--base",
                 base,
                 "--head",
                 "HEAD",
-                "--out",
-                GUIDANCE,
-            ],
-        ),
-        (
-            "gate evaluate",
-            vec![
-                "gate",
-                "evaluate",
-                "--pr-guidance",
-                GUIDANCE,
                 "--mode",
                 "acknowledgeable",
+                "--guidance-out",
+                GUIDANCE,
                 "--out",
                 DECISION,
             ],
@@ -1205,7 +1201,7 @@ fn ripr_zero_after_gate(root: &Path, base: &str, ledger: Option<&str>) -> Result
     if let Some(ledger) = ledger {
         // Evaluate the same diff guidance alongside a separately supplied ledger.
         steps.insert(
-            2,
+            1,
             (
                 "gate evaluate with a ledger",
                 vec![
@@ -1290,6 +1286,14 @@ fn ripr_zero_never_certifies_changed_source_excluded_from_analysis() -> Result<(
     );
     assert_eq!(mixed["status"], "incomplete", "{mixed:#}");
     assert!(excluded_warning(&mixed), "{mixed:#}");
+    // #21568: the generated CI keeps the Rust decisions beside the Go file.
+    let ci = ci_packet_decision(root, "HEAD~2")?;
+    assert_eq!(ci["status"], "advisory", "{ci:#}");
+    assert_eq!(
+        ci["summary"]["evaluated"].as_u64(),
+        rust["ripr_zero"]["visible_unresolved"].as_u64(),
+        "{ci:#}"
+    );
 
     // No changed source: the clean control still certifies.
     let empty = ripr_zero_after_gate(root, "HEAD", None)?;

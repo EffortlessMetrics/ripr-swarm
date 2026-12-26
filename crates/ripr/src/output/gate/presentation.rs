@@ -290,7 +290,8 @@ pub(crate) fn gate_decision_inline_detail(report: &GateDecisionReport) -> String
     if report.status == super::GATE_STATUS_CONFIG_ERROR
         && let Some(first) = report.config_errors.first()
     {
-        return format!(": {first}");
+        // The caller appends "; see ...", so a closing full stop would double.
+        return format!(": {}", first.trim_end_matches('.'));
     }
     if report.status == super::GATE_STATUS_BLOCKED {
         let blocking: Vec<&GateDecision> = report
@@ -395,6 +396,25 @@ pub(crate) fn gate_decision_inline_detail(report: &GateDecisionReport) -> String
                 .unwrap_or("");
             return format!(
                 ": a changed file is absent from the working tree, so nothing was judged for it; {files}"
+            );
+        }
+        // #21568: the same block for any other changed file ripr could not
+        // analyze; the warning after it names each one.
+        if report
+            .warnings
+            .iter()
+            .any(|warning| warning == super::UNANALYZED_BLOCK_WARNING)
+        {
+            let files = report
+                .warnings
+                .iter()
+                .find(|warning| {
+                    warning.starts_with("analysis_outcome lists changes ripr could not")
+                })
+                .map(|warning| warning.trim_end_matches('.'))
+                .unwrap_or("");
+            return format!(
+                ": a changed file could not be analyzed, so nothing was judged for it; {files}"
             );
         }
     }

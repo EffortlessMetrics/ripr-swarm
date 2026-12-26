@@ -415,6 +415,7 @@ fn refuse_overlapping_outputs(guidance_out: &Path, gate: &GateOptions) -> Result
     let out = absolute(&gate.out, "--out")?;
     let out_md = absolute(&gate.out_md, "--out-md")?;
     let side = producer::side_paths(&guidance);
+    producer::refuse_unsafe_side_paths(&side, gate)?;
     for produced in [
         &guidance,
         &guidance_md,

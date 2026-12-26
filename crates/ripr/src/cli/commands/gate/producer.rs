@@ -12,6 +12,7 @@
 
 use super::super::{ci_packet, reports_command, review_comments};
 use crate::cli::CommandError;
+use crate::cli::commands_options::GateOptions;
 use crate::output;
 use crate::output::json::CHECK_FINDINGS_BYTES_ENV;
 use std::fs;
@@ -33,6 +34,69 @@ pub(super) fn side_paths(guidance: &Path) -> SidePaths {
         gap_ledger: guidance.with_extension("gap-ledger.json"),
         gap_ledger_md: guidance.with_extension("gap-ledger.md"),
     }
+}
+
+/// The side files are overwritten, so none may be a file the gate reads or a
+/// file ripr did not write (#21568).
+pub(super) fn refuse_unsafe_side_paths(side: &SidePaths, gate: &GateOptions) -> Result<(), String> {
+    let input = &gate.input;
+    let inputs = [
+        ("--labels-json", &input.labels_json),
+        ("--baseline", &input.baseline),
+        ("--exception-policy", &input.exception_policy),
+        ("--acknowledgements", &input.acknowledgements),
+    ];
+    for produced in [&side.check, &side.gap_ledger, &side.gap_ledger_md] {
+        let produced_abs = std::path::absolute(produced).map_err(|err| {
+            format!("gate check could not resolve --guidance-out: {err}; pass a path whose directory exists")
+        })?;
+        for (flag, path) in inputs {
+            // Gate inputs resolve against --root.
+            let Some(path) = path else { continue };
+            let read = std::path::absolute(input.root.join(path)).map_err(|err| {
+                format!(
+                    "gate check could not resolve {flag}: {err}; pass a path whose directory exists"
+                )
+            })?;
+            if output::path::same_output_leaf(&produced_abs, &read) {
+                return Err(format!(
+                    "gate check writes {} next to the guidance document, and {flag} names it; choose another --guidance-out or move the {flag} file",
+                    output::path::human_path(produced)
+                ));
+            }
+        }
+        if produced.exists() && !written_by_ripr(produced) {
+            return Err(format!(
+                "gate check would overwrite {}, which ripr did not write; move that file or choose another --guidance-out",
+                output::path::human_path(produced)
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Whether an existing side file is one of ripr's own: its JSON names
+/// `tool: ripr`, its Markdown opens with ripr's heading, or a failed run left
+/// it empty. Anything unreadable is not ours to replace.
+fn written_by_ripr(path: &Path) -> bool {
+    let Ok(text) = crate::bounded_input::read_regular_artifact_text(path) else {
+        return false;
+    };
+    if text.trim().is_empty() {
+        return true;
+    }
+    if path.extension().is_some_and(|extension| extension == "md") {
+        return text.starts_with("# RIPR") || text.starts_with("# ripr");
+    }
+    serde_json::from_str::<serde_json::Value>(&text)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("tool")
+                .and_then(serde_json::Value::as_str)
+                .map(|tool| tool == "ripr")
+        })
+        .unwrap_or(false)
 }
 
 fn flag_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
@@ -75,7 +139,9 @@ pub(super) fn produce(review_args: &[String]) -> Result<(), String> {
             eprint!("{}", check.stderr);
         }
         let head = flag_value(review_args, "--head").unwrap_or("HEAD");
-        if head == "HEAD" {
+        let commit =
+            |revision| crate::analysis::resolve_base_commit(Path::new(root), Some(revision), None);
+        if commit(head) == commit("HEAD") {
             return Err(error);
         }
         return Err(format!(

@@ -1,3 +1,4 @@
+mod analysis_gaps;
 mod causal;
 mod exception_policy;
 mod input;
@@ -51,6 +52,9 @@ pub(crate) const UNPARSED_BLOCK_WARNING: &str = "gate mode calibrated-gate block
 /// The warning that marks a calibrated-gate block caused by a changed file
 /// missing from the working tree the analysis read (#17231).
 pub(crate) const ABSENT_BLOCK_WARNING: &str = "gate mode calibrated-gate blocks while a changed file is absent from the working tree: no seam was judged for it, so the absence of a gate candidate is not evidence that the change is tested; check out the file, or run in a mode that does not block on unjudged changes";
+/// The calibrated-gate block for a changed file in an enabled language that
+/// ripr could not analyze (#21568), as for an unparsed file (#14485).
+const UNANALYZED_BLOCK_WARNING: &str = "calibrated-gate blocks: a changed file could not be analyzed, so no seam there was judged; follow the next step named below, then rerun";
 /// The closed top-level `status` set a gate decision may carry
 /// (`schemas/ripr/gate-decision.schema.json`, in schema order), mirrored
 /// from the `top_level_status` producer. Consumers validating an unknown
@@ -305,7 +309,7 @@ pub(crate) fn build_gate_decision_report(
     // Issue #9301 F2: disclose which files the candidate source analyzed. A
     // diff-scoped review-comments document evaluates only the changed files,
     // so a baseline entry elsewhere is not evidence of resolution.
-    let analysis_scope = if config_errors.is_empty() {
+    let mut analysis_scope = if config_errors.is_empty() {
         match gap_ledger.as_ref() {
             Some(records) => {
                 let mut scope = crate::output::review_comments::gap_ledger_analysis_scope_json(
@@ -368,6 +372,17 @@ pub(crate) fn build_gate_decision_report(
     // candidates from either is not a clean result. The warnings keep the
     // top-level status off `pass` and reach the Markdown warnings section.
     let mut unjudged_blocking = 0usize;
+    // #21568: an unusable analysis was already refused above, so what is left
+    // keeps its decisions and says what was not judged.
+    let gaps = analysis_gaps::AnalysisGaps::read(&pr_guidance).unwrap_or_default();
+    if let Some(scope) = analysis_scope.as_mut() {
+        gaps.withdraw_unanalyzed_coverage(scope);
+    }
+    if gaps.has_unanalyzed() && input.mode == GateMode::CalibratedGate {
+        unjudged_blocking = 1;
+        warnings.push(UNANALYZED_BLOCK_WARNING.to_string());
+    }
+    warnings.extend(gaps.warnings());
     if let Some(scope) = analysis_scope.as_ref() {
         let declined = parser_declined_scope_warning(scope);
         // #14485: calibrated-gate is the mode whose job is to stop a merge, so
@@ -1919,7 +1934,12 @@ fn pr_guidance_document_defect(value: &Value) -> Option<String> {
 /// treated as a healthy producer run and returns `None`.
 fn pr_guidance_producer_error(value: &Value, path: &Path) -> Option<String> {
     let status = value.get("status").and_then(Value::as_str).unwrap_or("");
-    let error_status = matches!(status, "error" | "incomplete" | "timeout");
+    // #21568: `incomplete` is also how the producer marks an analysis that
+    // left known files unjudged; the gate keeps those decisions and warns.
+    let explained =
+        analysis_gaps::AnalysisGaps::read(value).is_ok_and(|gaps| gaps.explains_incomplete());
+    let error_status =
+        matches!(status, "error" | "timeout") || status == "incomplete" && !explained;
 
     let warning_error = value
         .get("warnings")
@@ -1973,13 +1993,13 @@ fn partial_scope_input_error(value: &Value, path: &Path) -> Option<String> {
             crate::analysis::PartialDiffScope::RUN_STATUS,
             crate::analysis::PartialDiffScope::GATE_ELIGIBILITY,
         ))
-    } else if discloses_incomplete_analysis_outcome(value) {
+    } else if analysis_gaps::AnalysisGaps::read(value).is_err() {
         let kind = incomplete_analysis_outcome_kind(value);
         Some(format!(
             "gate input {} discloses an incomplete analysis outcome ({kind}); \
              an incomplete or unsupported denominator is never a gate, baseline, \
              badge, or RIPR Zero input — this is not a gate configuration mistake: \
-             the analysis could not judge every change. {}",
+             the analysis is unusable for this change. {}",
             display_path(path),
             incomplete_analysis_next_step(value),
         ))
@@ -1988,47 +2008,22 @@ fn partial_scope_input_error(value: &Value, path: &Path) -> Option<String> {
     }
 }
 
-/// What the producer's own `limitations[]` say was left unjudged, with each
-/// recovery step (#21568). The first three are named; a document without
-/// readable limitations still gets a next step.
+/// What the producer's own `limitations[]` name, with each recovery step
+/// (#21568); a document without readable limitations still gets a next step.
 fn incomplete_analysis_next_step(value: &Value) -> String {
-    const NAMED: usize = 3;
     let limitations = value
         .pointer("/analysis_outcome/outcome/limitations")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter_map(|limitation| {
-            let detail = limitation.get("bounded_detail")?.as_str()?.trim();
-            let recovery = limitation.pointer("/recovery/detail")?.as_str()?.trim();
-            Some(format!(
-                "{} Next step: {recovery}",
-                crate::terminal_text::prose_path_text(&if detail.ends_with('.') {
-                    detail.to_string()
-                } else {
-                    format!("{detail}.")
-                })
-            ))
-        })
+        .filter_map(|limitation| serde_json::from_value(limitation.clone()).ok())
         .collect::<Vec<_>>();
     if limitations.is_empty() {
         return "Run `ripr check` for the same base to see why, follow its recovery step, \
                 then gate again."
             .to_string();
     }
-    let mut named = limitations
-        .iter()
-        .take(NAMED)
-        .cloned()
-        .collect::<Vec<_>>()
-        .join(" ");
-    if limitations.len() > NAMED {
-        named.push_str(&format!(
-            " And {} more limitation(s); `ripr check` for the same base lists them.",
-            limitations.len() - NAMED
-        ));
-    }
-    named
+    analysis_gaps::named(&limitations)
 }
 
 /// The named producer refusal a check document discloses (#11161): the
