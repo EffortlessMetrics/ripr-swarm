@@ -18983,8 +18983,22 @@ fn module_entry_reach_summary(
     called_entries.dedup();
     let called: Vec<String> = called_entries
         .iter()
-        .map(|entry| format!("`{}`", entry.display_name()))
+        .map(|entry| module_entry_summary_name(entry, workspace_root))
         .collect();
+    // Two default-export entries of one file print the same phrase; keep
+    // one. Named entries are left as they are.
+    let mut called = called;
+    let mut seen_defaults: Vec<String> = Vec::new();
+    called.retain(|name| {
+        if name.starts_with('`') {
+            return true;
+        }
+        if seen_defaults.contains(name) {
+            return false;
+        }
+        seen_defaults.push(name.clone());
+        true
+    });
     let entries = if called.is_empty() {
         "an exported caller".to_string()
     } else {
@@ -19046,6 +19060,44 @@ fn module_entry_reach_summary(
         "Related tests reach `{}` only through {scope} {callers} ({}); static evidence cannot confirm the changed behavior reaches their assertions. Add a test whose exact-value assertion depends on the changed behavior of `{}`.{member_hint}",
         owner.name, entries, owner.name
     )
+}
+
+/// How the reach summary names one entry. An entry exported as default
+/// carries only the name `default`, whatever the function is called in its
+/// file, and two of them in one sentence cannot be told apart (#18993), so
+/// it is named by the file that exports it. A member a test calls on an
+/// imported receiver (a static method named `default`) or a CommonJS
+/// property named `default` is not the file's default export and keeps its
+/// name.
+fn module_entry_summary_name(
+    entry: &TypeScriptModuleEntry,
+    workspace_root: Option<&Path>,
+) -> String {
+    let unnamed_default = entry.name == "default"
+        && entry.exported_as_default
+        && entry
+            .cross_module
+            .as_ref()
+            .is_none_or(|link| link.receiver.is_none())
+        && entry.exported_class.is_none()
+        && entry.object_property.is_none()
+        && entry.class_member.is_none()
+        && entry.decorated.is_none();
+    if !unnamed_default {
+        return format!("`{}`", entry.display_name());
+    }
+    match entry.cross_module.as_ref() {
+        Some(link) => {
+            let file = workspace_root
+                .and_then(|root| link.file.strip_prefix(root).ok())
+                .unwrap_or(link.file.as_path());
+            format!(
+                "the default export of `{}`",
+                file.to_string_lossy().replace('\\', "/")
+            )
+        }
+        None => "the module's default export".to_string(),
+    }
 }
 
 fn related_candidates_error_payload_callback_mismatch(
