@@ -708,6 +708,7 @@ pub(in crate::analysis) fn infection_evidence_with_boundary_input(
             owner_file_source: None,
             receiver_discriminants: None,
             receiver_constructors: None,
+            both_versions: None,
             fold_helpers: None,
             index: &crate::analysis::RustIndex::default(),
         },
@@ -757,6 +758,9 @@ pub(in crate::analysis) struct OwnerInputs<'a> {
     /// the owner reads a receiver field and they are established.
     pub(in crate::analysis) receiver_constructors:
         Option<&'a crate::analysis::test_grip_evidence::ReceiverConstructors>,
+    /// #21085: what running every related test on both versions showed.
+    pub(in crate::analysis) both_versions:
+        Option<crate::analysis::test_grip_evidence::InvisibilityReason>,
     pub(in crate::analysis) index: &'a crate::analysis::RustIndex,
 }
 
@@ -1042,6 +1046,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
         owner_file_source,
         receiver_discriminants,
         receiver_constructors,
+        both_versions,
         index,
     } = owner_inputs;
     // A returned bare comparison with a resolved missing boundary
@@ -1455,18 +1460,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
                             Some(index),
                         )
                     })
-                    .or_else(|| {
-                        // #21085: the whole test, run on both versions.
-                        let file = owner_file_source?;
-                        crate::analysis::test_grip_evidence::tests_pass_on_both_versions(
-                            owner,
-                            (before, &probe.expression),
-                            related_tests,
-                            file.source()?,
-                            file.changed_lines,
-                            index,
-                        )
-                    })
+                    .or(both_versions)
                 })
             {
                 // #8659: every related test fails to tell the changed

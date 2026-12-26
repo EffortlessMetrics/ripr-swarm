@@ -335,6 +335,18 @@ impl ClassifiedProbeEvidence {
         reveal_expression: &str,
         proximity_reach: &TransitiveReachIndex<'_>,
     ) -> Self {
+        Self::gather_with_run(context, reveal_expression, proximity_reach, None)
+    }
+
+    /// `both_versions` is what running the related tests on both versions
+    /// showed (#21085). Only a finding that would read `exposed` runs them:
+    /// any other reading already names its own gap.
+    fn gather_with_run(
+        context: &ProbeContext<'_>,
+        reveal_expression: &str,
+        proximity_reach: &TransitiveReachIndex<'_>,
+        both_versions: Option<crate::analysis::test_grip_evidence::InvisibilityReason>,
+    ) -> Self {
         let test_summaries = context.related_test_summaries();
         let fallback_pin_syntax = OwnerPinSyntax::default();
         let pin_syntax = context.owner_pin_syntax.unwrap_or(&fallback_pin_syntax);
@@ -880,6 +892,7 @@ impl ClassifiedProbeEvidence {
                     ),
                 receiver_discriminants: receiver_discriminants.as_ref(),
                 receiver_constructors: receiver_constructors.as_ref(),
+                both_versions,
                 index: context.index,
             },
             owner_has_other_callers,
@@ -3872,7 +3885,7 @@ impl ClassifiedProbeEvidence {
             pin_syntax,
             &mut related_tests,
         );
-        Self {
+        let classified = Self {
             ripr,
             evidence,
             flow_sinks,
@@ -3897,7 +3910,36 @@ impl ClassifiedProbeEvidence {
             implicit_dispatch_tests,
             debug_assert_eq_pins,
             related_call_budget_saturated,
+        };
+        if both_versions.is_none()
+            && matches!(
+                context.probe.family,
+                ProbeFamily::ReturnValue | ProbeFamily::FieldConstruction
+            )
+            && !owner_has_other_callers
+            && !assertion_rebinding.after_module_resolution
+            && classified.classify(context.probe) == ExposureClass::Exposed
+            && let Some(owner) = context.owner_fn
+            && let Some(before) = context.probe.before.as_deref()
+            && let Some(changed_lines) = context.owner_file_changed_lines.as_deref()
+            && let Some(file) = context.index.files().get(&owner.file)
+            && let Some(reason) = crate::analysis::test_grip_evidence::tests_pass_on_both_versions(
+                owner,
+                (before, &context.probe.expression),
+                &reached_tests,
+                &file.data().source,
+                changed_lines,
+                context.index,
+            )
+        {
+            return Self::gather_with_run(
+                context,
+                reveal_expression,
+                proximity_reach,
+                Some(reason),
+            );
         }
+        classified
     }
 
     /// RIPR-SPEC-0048: replace the stage evidence of a changed constant with
