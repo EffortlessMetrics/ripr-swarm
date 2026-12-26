@@ -16813,29 +16813,33 @@ fn a_guard_return_literal_beside_a_parameter_tail_reads_through_the_closed_subse
     ));
 }
 
-/// #21248: `rstest` applies an attribute written after a `#[case(..)]` to
-/// that case alone, so one ignored case leaves the others running.
+/// #21248: `rstest` hands an attribute written before a `#[case(..)]` to
+/// that case alone, and one after the last case to every case.
 #[test]
 fn a_per_case_ignore_does_not_cover_the_running_cases() {
     let attrs = |list: &[&str]| list.iter().map(|attr| attr.to_string()).collect::<Vec<_>>();
     for covered in [
         &["#[test]", "#[ignore]"][..],
         &["#[test]", "#[cfg_attr(test, ignore)]"],
-        &["#[rstest]", "#[ignore]", "#[case(1)]", "#[case(2)]"],
+        &["#[rstest]", "#[case(1)]", "#[case(2)]", "#[ignore]"],
         &[
-            "#[ignore = \"slow\"]",
             "#[rstest]",
             "#[case::one(1)]",
             "#[case::two(2)]",
+            "#[ignore = \"slow\"]",
         ],
         &[
             "#[rstest]",
+            "#[ignore]",
             "#[case(1)]",
             "#[ignore]",
             "#[case(2)]",
-            "#[ignore]",
         ],
-        &["#[rstest::rstest]", "#[rstest::case(1)]", "#[ignore]"],
+        &[
+            "#[rstest::rstest]",
+            "#[rstest::case(1)]",
+            "#[cfg_attr(test, ignore)]",
+        ],
     ] {
         assert!(
             every_generated_case_is_ignored(&attrs(covered)),
@@ -16843,20 +16847,21 @@ fn a_per_case_ignore_does_not_cover_the_running_cases() {
         );
     }
     for running in [
-        &["#[rstest]", "#[case(1)]", "#[ignore]", "#[case(2)]"][..],
-        &["#[rstest]", "#[case(1)]", "#[case(2)]", "#[ignore]"],
+        &["#[rstest]", "#[ignore]", "#[case(1)]", "#[case(2)]"][..],
+        &["#[ignore]", "#[rstest]", "#[case(1)]", "#[case(2)]"],
+        &["#[rstest]", "#[case(1)]", "#[ignore]", "#[case(2)]"],
         &[
             "#[rstest]",
-            "#[case::one(1)]",
             "#[doc = \"ignore\"]",
-            "#[case::two(2)]",
+            "#[case::one(1)]",
             "#[ignore]",
+            "#[case::two(2)]",
         ],
         &[
             "#[rstest]",
+            "#[cfg_attr(test, ignore)]",
             "#[rstest::case(1)]",
             "#[case(2)]",
-            "#[cfg_attr(test, ignore)]",
         ],
     ] {
         assert!(

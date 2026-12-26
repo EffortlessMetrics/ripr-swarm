@@ -4844,11 +4844,11 @@ pub(in crate::analysis) enum AssertionRefusal {
 }
 
 /// Whether an ignore attribute among `attrs` covers every test the function
-/// generates (#21248). `rstest` applies an attribute written after a
-/// `#[case(..)]` to that case alone, so `#[case(1)] #[ignore] #[case(2)]`
-/// still runs the second case. True when no `#[case]` attribute is present,
-/// when an ignore precedes the first case, or when each case is followed by
-/// its own ignore before the next case.
+/// generates (#21248). `rstest` hands the attributes written before a
+/// `#[case(..)]` to that case alone and leaves the ones after the last case
+/// on every case, so `#[ignore] #[case(1)] #[case(2)]` still runs the second
+/// case. True when no `#[case]` attribute is present, when an ignore follows
+/// the last case, or when each case has its own ignore before it.
 fn every_generated_case_is_ignored(attrs: &[String]) -> bool {
     let is_case = |attr: &String| {
         let compact: String = attr.chars().filter(|ch| !ch.is_whitespace()).collect();
@@ -4857,27 +4857,27 @@ fn every_generated_case_is_ignored(attrs: &[String]) -> bool {
             .trim_start_matches("rstest::");
         name == "case]" || name.starts_with("case(") || name.starts_with("case::")
     };
-    let Some(first_case) = attrs.iter().position(is_case) else {
+    let Some(last_case) = attrs.iter().rposition(is_case) else {
         return true;
     };
-    if attrs[..first_case]
+    if attrs[last_case + 1..]
         .iter()
         .any(|attr| attribute_ignores_test(attr))
     {
         return true;
     }
-    let mut covered = true;
-    for attr in &attrs[first_case..] {
+    let mut ignored = false;
+    for attr in &attrs[..=last_case] {
         if is_case(attr) {
-            if !covered {
+            if !ignored {
                 return false;
             }
-            covered = false;
+            ignored = false;
         } else if attribute_ignores_test(attr) {
-            covered = true;
+            ignored = true;
         }
     }
-    covered
+    true
 }
 
 impl AssertionRefusal {
