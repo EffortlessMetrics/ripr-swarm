@@ -126,8 +126,12 @@ in place to one line:
 The comment keeps its place in the review thread, so the history stays
 readable. If the gap is reported again, the comment gets its repair card back.
 RIPR rewrites a comment this way only when the analysis completed, it left no
-changed seam unjudged or out of the report, and the gap is absent from the
-whole review report. A gap that is still listed but not
+finding out of the report (over an item limit or time budget), it could judge
+every seam in the function the comment sits in, and the gap is absent from the
+whole review report. Code RIPR cannot judge in another function, changed or
+not, does not hold the comment open. A comment outside any function the pull
+request changes stays open while the report holds any seam RIPR could not
+judge, because RIPR cannot tell whether that seam is the comment's own. A gap that is still listed but not
 posted inline this run (over the cap, summary-only, suppressed) keeps its
 comment as it is, and so does a comment GitHub marked outdated.
 

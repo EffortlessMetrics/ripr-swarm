@@ -396,9 +396,9 @@ pub(crate) fn build_comment_publish_plan_report(
 /// the comment's key nor its line in any collection, and the disclosed
 /// `analysis_scope` covers the comment's file. That last part is the
 /// baseline's own predicate for reading absence as resolved (#9301), in its
-/// form for a reported gap: seams dropped by the cap, seams withheld because
-/// ripr could not judge them, seams the staged scope or review budget
-/// skipped, a file that was not parsed or not analyzed, and a document with
+/// form for a reported gap: seams dropped by the cap, a seam ripr could not
+/// judge in the function the comment sits in (or one it cannot place outside
+/// that function, #20321), seams the staged scope or review budget skipped, a file that was not parsed or not analyzed, and a document with
 /// no scope disclosure all keep the comment a review-only `delete`. So does
 /// an outdated comment. A seam the run judged and found not actionable is
 /// the fixed gap itself and does not refuse.
@@ -467,6 +467,7 @@ impl<'a> StaleScope<'a> {
             && reported_gap_absence_not_evaluated_reason(
                 &self.analysis_scope,
                 &comment.placement.path,
+                comment.placement.line,
             )
             .is_none()
     }
