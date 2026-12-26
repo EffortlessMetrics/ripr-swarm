@@ -909,6 +909,19 @@ class PackedObserverTests(unittest.TestCase):
         for facts in (fixture(), packed_fixture()):
             self.assertEqual(OBSERVER.observe(REPO, SHA, NativeAPI(facts))["verdict"], "green")
 
+    def test_packed_layout_requires_the_evidence_job(self):
+        # #20606: the packed layout shares the gates lane, so its PR evidence
+        # job is due exactly as in the two-shard layout.
+        for conclusion in ("skipped", "failure", "cancelled", None):
+            with self.subTest(conclusion=conclusion):
+                facts = packed_fixture()
+                job(facts, EVIDENCE)["conclusion"] = conclusion
+                self.assertEqual(OBSERVER.observe(REPO, SHA, NativeAPI(facts))["verdict"], "unknown")
+        facts = packed_fixture()
+        facts[JOBS]["jobs"].remove(job(facts, EVIDENCE))
+        facts[JOBS]["total_count"] -= 1
+        self.assertEqual(OBSERVER.observe(REPO, SHA, NativeAPI(facts))["verdict"], "unknown")
+
     def test_packed_steps_are_ordered_unique_and_successful(self):
         for edit in (
             lambda steps: steps.pop(),

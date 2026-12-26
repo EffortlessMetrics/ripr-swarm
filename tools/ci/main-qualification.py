@@ -299,6 +299,8 @@ def judge(run, jobs, result):
     else:
         required = {GATES, VERIFY, *SHARDS}
         skipped = {DOCS}
+    if GATES in required:
+        # Both test layouts share the gates lane (#19021 packed, two shards).
         # A run without the evidence job is the earlier generation only when its
         # gates job carries the green evidence step; otherwise the job is due.
         inline = [step for step in jobs.get(GATES, {}).get("steps") or [] if step.get("name") == EVIDENCE_STEP]
