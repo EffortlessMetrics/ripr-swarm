@@ -97,6 +97,9 @@ pub(crate) struct GateDecisionReport {
     /// actually evaluated (issue #9301 F2). `None` when the source carried
     /// no scope disclosure; consumers then fail closed.
     pub(super) analysis_scope: Option<serde_json::Value>,
+    /// Entries added to the baseline since the base revision, or why that
+    /// could not be checked (#21193). `None` when there is nothing to say.
+    pub(super) baseline_change: Option<super::baseline_change::BaselineChange>,
 }
 
 /// Canonical downstream-thresholding receipt field.

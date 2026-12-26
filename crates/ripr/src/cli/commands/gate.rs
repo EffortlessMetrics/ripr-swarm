@@ -111,6 +111,9 @@ fn evaluate_and_write(options: &GateOptions) -> Result<(), CommandError> {
             "ripr gate: {flag} {detail}; the decision was evaluated without it. Pass a readable file of the kind {flag} names, or drop the flag"
         );
     }
+    if let Some(detail) = output::gate::gate_decision_baseline_change(&report) {
+        eprintln!("ripr gate: {detail}");
+    }
     let rendered_json = output::gate::render_gate_decision_json(&report)?;
     let rendered_md = output::gate::render_gate_decision_markdown(&report);
     write_text_file(&options.out, &rendered_json)?;

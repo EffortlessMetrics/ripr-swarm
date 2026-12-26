@@ -1,5 +1,21 @@
 # Golden Output Changes
 
+## Pending — the gate says when it could not compare the baseline (#21193)
+
+Reason:
+A baseline that waives a candidate, for an input that records no evaluated base
+revision, now carries `baseline_change` (`status: not_checked`) and a
+`Baseline change` Markdown section. Decisions, statuses and warnings are
+unchanged.
+
+Command:
+`ripr gate evaluate` with each fixture's recorded inputs (the output was checked
+byte for byte apart from `analyzer_version`).
+
+Updated:
+- `calibrated-gate/baseline-check-existing/gate-decision.{json,md}`
+- `gate-adoption/baseline-aware/gate-decision.{json,md}`
+
 ## Pending — corpus cache generation 1.254 for agent target-file name indexing (#19135)
 
 The #19135 seam-cache bump advances classified corpus generation from 1.253 to

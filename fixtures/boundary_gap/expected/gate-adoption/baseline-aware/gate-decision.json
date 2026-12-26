@@ -23,6 +23,11 @@
     "total_production_files": null,
     "total_rust_files": null
   },
+  "baseline_change": {
+    "detail": "whether this change edited baseline fixtures/boundary_gap/expected/gate-adoption/baseline-aware/baseline.json was not checked: the gate input records no evaluated base revision. The file was used as given; review its diff against the base branch before relying on this decision",
+    "entries_not_honored": [],
+    "status": "not_checked"
+  },
   "config_errors": [],
   "decisions": [
     {

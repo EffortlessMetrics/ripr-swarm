@@ -51,6 +51,31 @@ pub(crate) fn render_gate_decision_json(report: &GateDecisionReport) -> Result<S
     {
         object.insert("analysis_scope".to_string(), scope.clone());
     }
+    // Additive (#21193): present only when baseline entries differ from the
+    // base revision's or the comparison was not possible.
+    if let Some(change) = &report.baseline_change
+        && let Some(object) = document.as_object_mut()
+    {
+        let mut value = json!({
+            "status": change.status,
+            "detail": change.detail,
+            "entries_not_honored": change.entries,
+        });
+        if let Some(base) = &change.base
+            && let Some(value) = value.as_object_mut()
+        {
+            value.insert("base".to_string(), Value::String(base.clone()));
+        }
+        if !change.removed_on_base.is_empty()
+            && let Some(value) = value.as_object_mut()
+        {
+            value.insert(
+                "entries_removed_on_base".to_string(),
+                json!(change.removed_on_base),
+            );
+        }
+        object.insert("baseline_change".to_string(), value);
+    }
     serde_json::to_string_pretty(&document)
         .map_err(|err| format!("failed to render gate decision JSON: {err}; this is a ripr bug, report it with the command you ran"))
 }
@@ -160,6 +185,12 @@ pub(crate) fn render_gate_decision_markdown(report: &GateDecisionReport) -> Stri
         out.push_str("\n\n");
     }
 
+    if let Some(change) = &report.baseline_change {
+        out.push_str("## Baseline change\n\n");
+        out.push_str(&inline_prose(&change.detail));
+        out.push_str("\n\n");
+    }
+
     push_decision_section(&mut out, "Blocking", &report.decisions, "blocking");
     push_decision_section(&mut out, "Acknowledged", &report.decisions, "acknowledged");
     push_decision_section(&mut out, "Advisory", &report.decisions, "advisory");
@@ -240,6 +271,14 @@ pub(crate) fn render_gate_decision_markdown(report: &GateDecisionReport) -> Stri
     out.push_str(LIMITS_NOTE);
     out.push('\n');
     out
+}
+
+/// The baseline disclosure, printed on stderr whatever the decision (#21193).
+pub(crate) fn gate_decision_baseline_change(report: &GateDecisionReport) -> Option<&str> {
+    report
+        .baseline_change
+        .as_ref()
+        .map(|change| change.detail.as_str())
 }
 
 pub(crate) fn gate_decision_should_fail(report: &GateDecisionReport) -> bool {

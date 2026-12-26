@@ -268,6 +268,31 @@ rule 5 is a legacy compatibility event and must not stay silent:
 A match on any of rules 1-4 is a canonical identity match and carries no
 fallback disclosure, even when the fallback selector would also have matched.
 
+A change must not waive its own gaps by editing the baseline (#21193). When the
+candidate input records the evaluated base and head (`run_receipt` on PR
+guidance) and the base commit is readable, a baseline item is honored only if
+the baseline at the base revision, or at its merge base with the head, already
+carries every identity the item joins on. Either copy that can be read is
+enough. The base copy is looked up under the configured path, following the
+symlinks that revision's tree records, and only then under the path the
+worktree resolves it to. When the base has nothing there and the head commits
+the file, or puts a submodule or an outward link in the way, no item is honored.
+An item honored only on the merge-base copy is listed in
+`baseline_change.entries_removed_on_base` without a warning
+(`status: "entries_removed_on_base"` when nothing was ignored). Other items are ignored for this
+evaluation, so the gaps they name are new. This covers committed and uncommitted
+edits, and a baseline file the base revision did not have. Metadata such as
+`review` is not an identity. The decision reports
+`baseline_change.status: "entries_not_honored"` with the base commit and the
+ignored identities, warns, and marks the reason of each decision an ignored item
+named. Acknowledgement labels apply as usual.
+
+When no comparison is possible (no recorded range, base commit not in the
+checkout, baseline outside the repository or committed at neither revision),
+the file is used as given. If it waived any candidate, the decision reports
+`baseline_change.status: "not_checked"` with the reason; this does not change
+the status or add a warning.
+
 If the baseline is required but missing, unreadable, malformed, or produced by
 an incompatible schema, the evaluator returns `config_error`. It must not guess
 a baseline from the current artifact.

@@ -281,6 +281,19 @@ Do not add a new current finding to the baseline just to make a PR pass. A
 future `--adopt-new` path would need an explicit reviewed reason; the current
 safe workflow is shrink-only.
 
+The gate enforces this where it can. An entry is honored only if the baseline at
+the pull request's base revision already carries it, so a change that adds its
+own gap id still blocks, and the decision names the entries it did not honor
+under `Baseline change`. A pull request that only adds or rewrites entries (a
+first baseline, or `--migrate-legacy-identities`) reads `advisory` with that
+list and is not blocked for it, because it changes no code. Merge it on its own,
+then code pull requests honor the entries. Removing entries and editing `review`
+metadata are not flagged. An entry the base branch removed after the pull
+request branched is still honored from the merge base, and the decision names it. When the gate cannot read a base copy (a gap ledger
+input, a base commit missing from a shallow checkout, a baseline that is not
+committed), it uses the file as given. It says `not checked` only if that file
+then waived a candidate; review the baseline diff yourself in that case. `ripr baseline diff` does not make this comparison.
+
 Baseline refresh guardrails:
 
 - `ripr baseline update` only supports the shrink-only `--remove-resolved`

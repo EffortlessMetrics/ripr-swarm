@@ -7,6 +7,10 @@ Blocking: 0
 Acknowledged: 0
 Advisory: 1
 
+## Baseline change
+
+whether this change edited baseline fixtures/gate_baseline_fallback_disclosure/expected/gate-baseline/line-moved-canonical-match/baseline.json was not checked: the gate input records no evaluated base revision. The file was used as given; review its diff against the base branch before relying on this decision
+
 ## Advisory
 
 - src/pricing.rs:144 weakly_gripped — candidate identity is already present in the explicit baseline
