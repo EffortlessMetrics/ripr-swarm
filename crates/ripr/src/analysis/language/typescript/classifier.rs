@@ -10948,6 +10948,8 @@ pub(crate) fn classify_change_with_alias_state(
 /// with many changed lines paid a multiplicative cost per line.
 pub(crate) struct OwnerLineContext<'a> {
     pub(crate) related_candidates: Vec<TypeScriptRelatedCandidate<'a>>,
+    /// More than one line of the owner changed.
+    pub(crate) several_owner_lines_changed: bool,
     pub(crate) mock_paths: Vec<String>,
     pub(crate) named_limitations_from_ownership: Vec<TypeScriptNamedLimitation>,
     pub(crate) named_limitations_from_spy: Vec<TypeScriptNamedLimitation>,
@@ -10957,8 +10959,6 @@ pub(crate) struct OwnerLineContext<'a> {
     /// One aligned replacement in the owner. Other owners can have their
     /// own aligned edits. Only a proof confined to this owner can use it.
     pub(crate) single_owner_replacement: bool,
-    /// More than one line of the owner changed.
-    pub(crate) several_owner_lines_changed: bool,
     /// Trimmed removed lines of the changed file that could have thrown the
     /// old side's error (#13827, [`removed_line_may_throw`]). The message pin
     /// needs every one of them to be the changed throw's own paired old line:
@@ -11026,12 +11026,12 @@ pub(crate) fn owner_line_context<'a>(
         );
     OwnerLineContext {
         related_candidates,
+        several_owner_lines_changed: false,
         mock_paths,
         named_limitations_from_ownership,
         named_limitations_from_spy,
         single_line_replacement: false,
         single_owner_replacement: false,
-        several_owner_lines_changed: false,
         removed_throw_candidates: Vec::new(),
         cross_module_fan_in_limited: false,
         collection_member_scan: CollectionMemberScan::default(),

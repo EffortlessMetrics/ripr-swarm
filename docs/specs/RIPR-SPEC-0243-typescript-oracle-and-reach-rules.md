@@ -4932,6 +4932,16 @@ keys); do not take the next number.
 
 ## Test Mapping
 
+- #17497 (changed join separator): for a synchronous function returning only
+  `words.join("-")` or `words.join(joiner ?? "-")` on a `string[]` or
+  `readonly string[]` parameter, an edit to the separator
+  needs an exact expected string for a call that joins at least two literal
+  strings. The fallback case also needs that same call to omit the joiner or
+  supply a known nullish value. Empty and singleton arrays and explicit
+  non-nullish joiners leave separator edits weakly exposed. An inline
+  `test.each` tuple can supply the input and expected string together when the
+  callback passes a literal array cell directly to the owner in one assertion.
+
 - #21212 (one of several changed lines): when more than one code line of the
   owner's body changed (lines of the signature do not count) and the only thing the finding could say is that no assertion
   ties to this line, a strong exact assertion (`toBe`, `toEqual`,
@@ -4952,17 +4962,6 @@ keys); do not take the next number.
   `''`), and when
   it is the owner's only changed line. Pinned by
   `crates/ripr/tests/typescript_rewritten_owner.rs`.
-
-- #17497 (changed join separator): for a synchronous function returning only
-  `words.join("-")` or `words.join(joiner ?? "-")` on a `string[]` or
-  `readonly string[]` parameter, an edit to the separator
-  needs an exact expected string for a call that joins at least two literal
-  strings. The fallback case also needs that same call to omit the joiner or
-  supply a known nullish value. Empty and singleton arrays and explicit
-  non-nullish joiners leave separator edits weakly exposed. An inline
-  `test.each` tuple can supply the input and expected string together when the
-  callback passes a literal array cell directly to the owner in one assertion.
-
 - #15285 case 4 (added input-class fallback): an edit that wraps a read in
   `|| d` or `?? d` changes behavior only on a falsy or nullish input, so an
   exact assertion on any other input passes on both versions. The finding
@@ -6315,6 +6314,10 @@ keys); do not take the next number.
   locates the changed default and reads call arguments; `ts_unused_default`
   in `classifier.rs` applies it in `ts_apply_post_ladder_rules` and the
   infection stage, withdrawing credit only on proof.
+- #21212: `crates/ripr/src/analysis/language/typescript/rewritten_owner.rs`
+  finds the whole-result assertion and refuses the concrete gaps;
+  `classify_resolved_owner` in `classifier.rs` asks it last, only for a weak
+  finding whose limitation is still the ladder's own.
 - #16969: `crates/ripr/src/analysis/language/typescript/dropped_operand_guard.rs`
   reads the dropped operand; `ts_return_change_witnessed` in `classifier.rs`
   evaluates observed literal owner calls and `ts_apply_post_ladder_rules`
@@ -6325,10 +6328,6 @@ keys); do not take the next number.
 - #13750: `unresolved_binding_may_be_owner_module` in `related_tests.rs` and
   the `NON_LITERAL_LOAD` entry of `dynamic_load_specifiers` in
   `tests_extract.rs` widen `default_object_second_binding`.
-- #21212: `crates/ripr/src/analysis/language/typescript/rewritten_owner.rs`
-  finds the whole-result assertion and refuses the concrete gaps;
-  `classify_resolved_owner` in `classifier.rs` asks it last, only for a weak
-  finding whose limitation is still the ladder's own.
 - #17137: `identifier_tokens` in `classifier.rs` skips `VALUE_KEYWORD_TOKENS`.
 - #17417: `crates/ripr/src/analysis/language/typescript/added_alternative_guard.rs`
   reads the added alternative (`ts_added_alternative`) and its witness
