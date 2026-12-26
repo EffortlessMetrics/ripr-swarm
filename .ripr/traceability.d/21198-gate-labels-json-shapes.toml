@@ -4,4 +4,5 @@ id = "RIPR-SPEC-0014"
 tests = [
   "crates/ripr/src/output/gate/tests.rs::gate_labels_json_reads_github_label_objects",
   "crates/ripr/src/output/gate/tests.rs::gate_labels_json_warns_about_entries_it_cannot_read",
+  "crates/ripr/tests/check_to_gate_chain.rs::gate_check_reads_github_label_objects_and_warns_on_unread_labels_files",
 ]

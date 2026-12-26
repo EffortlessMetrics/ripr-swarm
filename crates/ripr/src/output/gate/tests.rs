@@ -2225,7 +2225,10 @@ fn gate_labels_json_reads_github_label_objects() -> Result<(), String> {
 #[test]
 fn gate_labels_json_warns_about_entries_it_cannot_read() -> Result<(), String> {
     for (document, needle) in [
-        (r#"{"labels":"ripr-waive"}"#, "is neither a JSON array of labels"),
+        (
+            r#"{"labels":"ripr-waive"}"#,
+            "is neither a JSON array of labels",
+        ),
         (r#"{}"#, "is neither a JSON array of labels"),
         (r#""ripr-waive""#, "is neither a JSON array of labels"),
         (r#"[null,5]"#, "that entry was ignored"),
