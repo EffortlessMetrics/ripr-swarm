@@ -318,6 +318,12 @@ pub struct Size(pub u64);
 #[derive(Debug, PartialEq)]
 pub struct Other(pub u64);
 
+impl Size {
+    pub fn new(n: u64) -> Self {
+        Size(n)
+    }
+}
+
 impl FromStr for Size {
     type Err = String;
 
@@ -795,4 +801,138 @@ fn a_parse_compared_with_a_parse_free_value_stays_credited() -> Result<(), Strin
     } else {
         Err(failures.join("\n"))
     }
+}
+
+#[test]
+fn a_parse_compared_with_a_constructed_value_stays_credited() -> Result<(), String> {
+    const P: &str = "\"75\".parse::<Size>().unwrap()";
+    let body = |text: &str| integration_test("", &text.replace('P', P));
+    let taking = |signature: &str, inside: &str, call: &str| {
+        integration_test(
+            &format!("fn check({signature}) {{\n    {inside}\n}}\n\n"),
+            call,
+        )
+    };
+    let pin = "assert_eq!(input.parse::<Size>().unwrap(), want);";
+    let field = "assert_eq!(input.parse::<Size>().unwrap().0, want);";
+    let cases = [
+        (
+            "associated_function",
+            body("    assert_eq!(P, Size::new(150));"),
+        ),
+        (
+            "helper_given_an_associated_function",
+            taking(
+                "input: &str, want: Size",
+                pin,
+                "    check(\"75\", Size::new(150));",
+            ),
+        ),
+        (
+            "turbofish_constructor",
+            body("    assert_eq!(\"75\".parse::<Size>(), Ok::<Size, String>(Size(150)));"),
+        ),
+        (
+            "method_call",
+            body("    assert_eq!(P.0, 75u64.saturating_mul(2));"),
+        ),
+        (
+            "destructured_tuple",
+            body("    let (a, _b) = (150, 1);\n    assert_eq!(P.0, a);"),
+        ),
+        (
+            "loop_over_an_array",
+            body("    for want in [150] {\n        assert_eq!(P.0, want);\n    }"),
+        ),
+        (
+            "helper_given_a_loop_binding",
+            taking(
+                "input: &str, want: u64",
+                field,
+                "    for w in [150] {\n        check(\"75\", w);\n    }",
+            ),
+        ),
+        (
+            "helper_rebinding_its_parameter",
+            taking(
+                "input: &str, want: u64",
+                "let want = Size(want);\n    assert_eq!(input.parse::<Size>().unwrap(), want);",
+                "    check(\"75\", 150);",
+            ),
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (label, test) in &cases {
+        let finding = integration_finding(label, test)?;
+        if finding.class != ExposureClass::Exposed {
+            failures.push(format!("{label}: {:?}", finding.class));
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n"))
+    }
+}
+
+#[test]
+fn a_mutable_borrow_or_a_helper_taken_as_a_value_is_never_exposed() -> Result<(), String> {
+    const P: &str = "\"7\".parse::<Size>().unwrap()";
+    let body = |text: &str| integration_test("", &text.replace('P', P));
+    let taking = |signature: &str, inside: &str, call: &str| {
+        integration_test(
+            &format!("fn check({signature}) {{\n    {inside}\n}}\n\n"),
+            &call.replace('P', P),
+        )
+    };
+    let pin = "assert_eq!(input.parse::<Size>().unwrap(), want);";
+    assert_never_exposed(&[
+        (
+            "mutable_borrow_written_through",
+            body(
+                "    let want = &mut Size(0);\n    *want = \"7\".parse().unwrap();\n    assert_eq!(P, *want);",
+            ),
+        ),
+        (
+            "mutable_borrow_field",
+            body("    let want = &mut Size(0);\n    want.0 = P.0;\n    assert_eq!(P.0, want.0);"),
+        ),
+        (
+            "mutable_borrow_parameter",
+            taking(
+                "input: &str, want: &mut Size",
+                "*want = input.parse().unwrap();\n    assert_eq!(input.parse::<Size>().unwrap(), *want);",
+                "    check(\"7\", &mut Size(0));",
+            ),
+        ),
+        (
+            "helper_assigned_to_a_local",
+            taking(
+                "input: &str, want: Size",
+                pin,
+                "    check(\"0\", Size(0));\n    let f = check;\n    f(\"7\", \"7\".parse().unwrap());",
+            ),
+        ),
+        (
+            "helper_called_in_parentheses",
+            taking(
+                "input: &str, want: Size",
+                pin,
+                "    check(\"0\", Size(0));\n    (check)(\"7\", \"7\".parse().unwrap());",
+            ),
+        ),
+        (
+            "associated_function_of_the_test_file",
+            integration_test(
+                "struct Make;\nimpl Make {\n    fn seven() -> Size {\n        \"7\".parse().unwrap()\n    }\n}\n\n",
+                &format!("    assert_eq!({P}, Make::seven());"),
+            ),
+        ),
+        (
+            "interior_mutability",
+            body(
+                "    let want = std::cell::Cell::new(0);\n    want.set(P.0);\n    assert_eq!(P.0, want.get());",
+            ),
+        ),
+    ])
 }

@@ -1235,21 +1235,34 @@ result itself (possibly unwrapped, expected to fail, converted with
 in the source (a literal, or a non-`mut` binding or helper parameter a literal
 fills),
 and the other operand is shown to be parse-free. That rule fails closed. A
-parse-free value is a literal; a tuple-struct or variant constructor (by its
-upper-case name, with no workspace function so named), a record expression or
-`String::from` of parse-free values; a path that is no local binding
-(qualified, or upper-case and no `static` of the test file); `to_string`,
-`to_owned` or `clone` of a parse-free value; a non-`mut` local bound exactly
-once by `let` to a parse-free initializer; or a helper parameter that every
-call in the test body fills with a parse-free value. Any other operand (a
-function or method call, a macro, a pattern, loop or closure binding, a `mut`,
-rebound, shadowed or deferred local) keeps the admission off. Any other
-assertion reads `observation_unconfirmed`.
+parse-free value is a literal, or one of the following over parse-free parts:
+parentheses, a cast, a unary or binary operator, a block holding only its tail;
+a tuple, array, record, `vec!` or `format!` (no captured name) in a test file
+that defines no macro of that name; field access, or indexing by a literal; a
+tuple-struct or variant constructor (by its upper-case name, with no workspace
+function so named); an associated function of a type path (upper-case or
+primitive) or a method, neither spelled `parse`, `from_str`, `leak` or `*_mut`
+nor named like a `fn` of the test file (for an associated function also a
+`const` or `static`), the associated function not on a cell, lock or atomic
+type. A name is parse-free when it is an upper-case or qualified upper-case
+path that is no local binding (and no `static` of the test file), or a
+non-`mut` binding made once by `let` (tuple patterns included) or by `for` over
+an array literal, or a helper parameter that every call in the test body fills
+with a parse-free value, the helper named there only to be called directly. A
+helper may rebind its parameter once by `let` from a parse-free value. A `&mut`
+borrow or `&mut` type is never parse-free. Any other operand (a free-function
+call, another macro, a closure or match binding, a `mut`, rebound, shadowed or
+deferred local) keeps the admission off. Any other assertion reads
+`observation_unconfirmed`. One limit is shared with the direct call: a `static`
+or `const` declared outside the test file whose value comes from a parse is not
+seen.
 
 The test spells the type's own `from_str` only by a path whose type segment is
 exactly `T` (`T::from_str`, `<T as FromStr>::from_str`, or `T` qualified from
-`crate`, `self`, `super` or the owner's crate); `BigT::from_str` is another
-type and leaves the rule above in force.
+`crate`, `self`, `super` or the owner's crate, naming either no module or the
+module path of the owner's file); `BigT::from_str` and
+`super::other::T::from_str` leave the rule above in force. Re-exports and
+inline modules are not resolved.
 
 An annotated binding (`let v: Result<T, E> = "1".parse();`), another target
 type (`app::T`, `_`, an alias), a chain or `String` receiver, a helper in

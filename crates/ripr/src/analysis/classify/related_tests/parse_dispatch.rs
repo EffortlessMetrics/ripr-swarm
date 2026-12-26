@@ -686,7 +686,10 @@ pub(super) fn assertion_misses_parse_result(
             &test.file,
             "from_str",
         );
-        if from_str_calls.any(|call| spells_from_str_of(&call.text, impl_type, &crate_names)) {
+        let module = owner_module_path(&owner.file);
+        if from_str_calls
+            .any(|call| spells_from_str_of(&call.text, impl_type, &module, &crate_names))
+        {
             return false;
         }
     }
@@ -708,20 +711,43 @@ pub(super) fn assertion_misses_parse_result(
 /// Whether `text` writes a path to the `from_str` of the type named exactly
 /// `impl_type`: `T::from_str`, `<T>::from_str` or `<T as FromStr>::from_str`.
 /// The type is a whole path segment, so `BigT` is another type, and a
-/// qualified path must start at `crate`, `self`, `super` or the owner's crate.
+/// qualified path must start at `crate`, `self`, `super` or the owner's crate
+/// and name either no module or `module`, the owner file's own module path.
+/// Re-exports and inline modules are not resolved, so such a path does not
+/// count.
 fn spells_from_str_of(
     text: &str,
     impl_type: &str,
+    module: &[String],
     crate_names: &std::collections::BTreeSet<String>,
 ) -> bool {
     let masked = mask_comments_and_strings(text);
     let tokens = path_tokens(&masked);
     // Whether `segments` is written as a path that ends at the owner's type.
     let names_owner = |segments: &[&str]| {
-        segments.last() == Some(&impl_type)
-            && (segments.len() == 1
-                || matches!(segments[0], "crate" | "self" | "super")
-                || crate_names.contains(segments[0]))
+        let Some((&last, prefix)) = segments.split_last() else {
+            return false;
+        };
+        let rooted = |segment: &str| matches!(segment, "crate" | "self" | "super");
+        if last != impl_type {
+            return false;
+        }
+        let Some((&first, rest)) = prefix.split_first() else {
+            return true;
+        };
+        if !rooted(first) && !crate_names.contains(first) {
+            return false;
+        }
+        let between: Vec<&str> = rest
+            .iter()
+            .copied()
+            .skip_while(|segment| rooted(segment))
+            .collect();
+        between.is_empty()
+            || between
+                .iter()
+                .copied()
+                .eq(module.iter().map(String::as_str))
     };
     tokens.iter().enumerate().any(|(at, &token)| {
         if token != "from_str" || at < 2 || tokens[at - 1] != "::" {
@@ -763,6 +789,27 @@ fn spells_from_str_of(
                 is_from_str_trait(trait_ty.concat().trim_start_matches("::"))
             })
     })
+}
+
+/// The module path `file` declares by its place under `src/` (`src/a/b.rs` and
+/// `src/a/b/mod.rs` are `a::b`; the library and binary roots are empty).
+fn owner_module_path(file: &Path) -> Vec<String> {
+    let parts: Vec<String> = file
+        .with_extension("")
+        .iter()
+        .map(|part| part.to_string_lossy().into_owned())
+        .collect();
+    let Some(src) = parts.iter().rposition(|part| part == "src") else {
+        return Vec::new();
+    };
+    let mut module = parts[src + 1..].to_vec();
+    if module
+        .last()
+        .is_some_and(|last| matches!(last.as_str(), "mod" | "lib" | "main"))
+    {
+        module.pop();
+    }
+    module
 }
 
 /// Identifiers (without a raw `r#`), `::` and single punctuation of `masked`.
@@ -848,21 +895,87 @@ fn compares_parse_result(
     results == 1 && others_parse_free
 }
 
-/// The values of one body that are shown to be built without a parse: literals,
-/// tuple-struct and variant constructors and paths that are no local, a
-/// non-`mut` local bound once to such a value, and a lending helper's
-/// parameter that every call in the test body fills with one. Anything else (a
-/// call, a macro, a pattern or loop binding, a closure parameter, a `mut`,
-/// rebound or deferred local) is not established, so it keeps the admission off.
+/// The values of one body that are shown to be built without a parse. Over
+/// parts that are themselves parse-free: literals; parentheses, casts, unary and
+/// binary operators, a block holding only its tail; tuples, arrays, records,
+/// `format!` and `vec!`; field access and indexing by a literal; tuple-struct
+/// and variant constructors; associated functions of a named type and methods,
+/// neither spelled `parse` or `from_str` nor declared by the test's file; a
+/// non-`mut` local bound once by `let` (tuple patterns included) or by `for`
+/// over an array literal; and a lending helper's parameter that every call in
+/// the test body fills with one. Anything else (a free-function call, another
+/// macro, a closure or match binding, a `mut`, rebound or deferred local, a
+/// `&mut` borrow) is not established, so it keeps the admission off.
 struct ParseFree<'a> {
     index: &'a RustIndex,
     test: &'a TestSummary,
     scope: &'a TestSummary,
     function: ast::Fn,
+    /// Set while reading `let name = <over name>;`, where `name` is the
+    /// parameter the `let` rebinds.
+    parameter_only: Option<String>,
 }
 
 /// Longest chain of bindings [`ParseFree`] follows.
 const BINDING_DEPTH: usize = 8;
+
+const PRIMITIVE_TYPES: [&str; 17] = [
+    "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize", "f32",
+    "f64", "bool", "char", "str",
+];
+
+/// Types a non-`mut` binding can still be written through.
+fn has_interior_mutability(type_name: &str) -> bool {
+    matches!(
+        type_name,
+        "Cell" | "RefCell" | "Mutex" | "RwLock" | "OnceCell" | "OnceLock" | "LazyCell" | "LazyLock"
+    ) || type_name.starts_with("Atomic")
+}
+
+/// A method or associated function name that may run a parse or hand out a
+/// `&mut` borrow.
+fn may_parse_or_lend(name: &str) -> bool {
+    matches!(name, "parse" | "from_str" | "leak") || name.ends_with("_mut")
+}
+
+/// Whether `node` holds a `&mut` borrow or a `&mut` type.
+fn holds_mut_borrow(node: &ra_ap_syntax::SyntaxNode) -> bool {
+    node.descendants().any(|node| {
+        ast::RefExpr::cast(node.clone()).is_some_and(|borrow| borrow.mut_token().is_some())
+            || ast::RefType::cast(node).is_some_and(|ty| ty.mut_token().is_some())
+    })
+}
+
+/// The names of a path, outermost first, without turbofish arguments. A type
+/// anchor (`<T as Trait>::f`) has none.
+fn segment_names(path: &ast::Path) -> Option<Vec<String>> {
+    let mut names = Vec::new();
+    let mut current = Some(path.clone());
+    while let Some(path) = current {
+        let name = path.segment()?.name_ref()?.text().to_string();
+        names.push(name.trim_start_matches("r#").to_string());
+        current = path.qualifier();
+    }
+    names.reverse();
+    Some(names)
+}
+
+fn starts_upper(name: &str) -> bool {
+    name.starts_with(|ch: char| ch.is_ascii_uppercase())
+}
+
+/// Whether every placeholder of a `format!` literal takes a listed argument: a
+/// name in braces (`{want}`, `{:width$}`) captures a binding unseen.
+fn captures_nothing(literal: &str) -> bool {
+    literal.replace("{{", "").split('{').skip(1).all(|piece| {
+        piece.split_once('}').is_some_and(|(inner, _)| {
+            let argument = inner
+                .split_once(':')
+                .map_or(inner, |(argument, _)| argument);
+            argument.bytes().all(|byte| byte.is_ascii_digit()) && !inner.contains('$')
+        })
+    })
+}
 
 impl<'a> ParseFree<'a> {
     fn of(index: &'a RustIndex, test: &'a TestSummary, scope: &'a TestSummary) -> Option<Self> {
@@ -876,25 +989,41 @@ impl<'a> ParseFree<'a> {
             test,
             scope,
             function,
+            parameter_only: None,
         })
     }
 
     fn holds(&self, expression: &ast::Expr, depth: usize) -> bool {
         let free = |inner: Option<ast::Expr>| inner.is_some_and(|inner| self.holds(&inner, depth));
+        let all = |list: Option<ast::ArgList>| {
+            list.is_some_and(|list| list.args().all(|arg| self.holds(&arg, depth)))
+        };
         match expression {
             ast::Expr::Literal(_) => true,
             ast::Expr::ParenExpr(paren) => free(paren.expr()),
-            ast::Expr::RefExpr(reference) => free(reference.expr()),
+            ast::Expr::RefExpr(reference) => {
+                reference.mut_token().is_none() && free(reference.expr())
+            }
             ast::Expr::PrefixExpr(prefix) => free(prefix.expr()),
             ast::Expr::CastExpr(cast) => free(cast.expr()),
             ast::Expr::FieldExpr(field) => free(field.expr()),
+            ast::Expr::IndexExpr(indexed) => {
+                matches!(indexed.index(), Some(ast::Expr::Literal(_))) && free(indexed.base())
+            }
             ast::Expr::BinExpr(binary) => free(binary.lhs()) && free(binary.rhs()),
+            ast::Expr::BlockExpr(block) => {
+                block.modifier().is_none()
+                    && block.stmt_list().is_some_and(|list| {
+                        list.statements().next().is_none() && free(list.tail_expr())
+                    })
+            }
             ast::Expr::TupleExpr(tuple) => tuple.fields().all(|field| self.holds(&field, depth)),
             ast::Expr::ArrayExpr(array) => array
                 .syntax()
                 .children()
                 .filter_map(ast::Expr::cast)
                 .all(|element| self.holds(&element, depth)),
+            ast::Expr::MacroExpr(invocation) => self.macro_holds(invocation, depth),
             ast::Expr::RecordExpr(record) => record.record_expr_field_list().is_some_and(|list| {
                 list.spread()
                     .is_none_or(|spread| self.holds(&spread, depth))
@@ -904,33 +1033,18 @@ impl<'a> ParseFree<'a> {
                     })
             }),
             ast::Expr::MethodCallExpr(call) => {
-                call.name_ref()
-                    .is_some_and(|name| matches!(name.text(), "to_string" | "to_owned" | "clone"))
-                    && call.generic_arg_list().is_none()
-                    && call
-                        .arg_list()
-                        .is_some_and(|list| list.args().next().is_none())
+                call.name_ref().is_some_and(|name| {
+                    let name = name.text();
+                    let name = name.trim_start_matches("r#");
+                    !may_parse_or_lend(name) && !self.test_file_declares(&["fn"], name)
+                }) && all(call.arg_list())
                     && free(call.receiver())
             }
             ast::Expr::CallExpr(call) => {
                 let Some(ast::Expr::PathExpr(callee)) = call.expr() else {
                     return false;
                 };
-                let written = compact(&callee.syntax().text().to_string());
-                let name = written.rsplit("::").next().unwrap_or_default();
-                // `Size(7)`, `Ok(..)`, `Error::Bad(..)`: constructors by
-                // their case, unless the workspace has a function so named.
-                let constructor = name.starts_with(|ch: char| ch.is_ascii_uppercase())
-                    && !self.binds(&written)
-                    && !self
-                        .index
-                        .functions()
-                        .iter()
-                        .any(|function| function.name == name);
-                (constructor || written == "String::from")
-                    && call
-                        .arg_list()
-                        .is_some_and(|list| list.args().all(|arg| self.holds(&arg, depth)))
+                callee.path().is_some_and(|path| self.callee_holds(&path)) && all(call.arg_list())
             }
             ast::Expr::PathExpr(path) => {
                 let written = compact(&path.syntax().text().to_string());
@@ -938,13 +1052,73 @@ impl<'a> ParseFree<'a> {
                     return depth < BINDING_DEPTH && self.binding_holds(&written, depth + 1);
                 }
                 // A lower-case name the body does not bind may be bound by a
-                // macro; a constant or unit constructor is upper-case.
-                written.contains("::")
-                    || written.starts_with(|ch: char| ch.is_ascii_uppercase())
-                        && !self.declares_static(&written)
+                // macro, and a lower-case path may name a function; a constant
+                // or unit constructor is upper-case.
+                path.path()
+                    .and_then(|path| segment_names(&path))
+                    .and_then(|names| {
+                        let last = names.last()?;
+                        Some(
+                            starts_upper(last)
+                                && (names.len() > 1 || !self.declares_static(&written)),
+                        )
+                    })
+                    .unwrap_or(false)
             }
             _ => false,
         }
+    }
+
+    /// Whether calling `path` with parse-free arguments gives a parse-free
+    /// value: a constructor, or an associated function of a named type.
+    fn callee_holds(&self, path: &ast::Path) -> bool {
+        let Some(names) = segment_names(path) else {
+            return false;
+        };
+        let Some((name, qualifier)) = names.split_last() else {
+            return false;
+        };
+        // `Size(7)`, `Ok::<..>(..)`, `Error::Bad(..)`: constructors by their
+        // case, unless the workspace has a function so named.
+        let constructor = starts_upper(name)
+            && !(qualifier.is_empty() && self.binds(name))
+            && !self
+                .index
+                .functions()
+                .iter()
+                .any(|function| function.name == *name);
+        let associated = qualifier.last().is_some_and(|owner| {
+            (starts_upper(owner) || PRIMITIVE_TYPES.contains(&owner.as_str()))
+                && !has_interior_mutability(owner)
+                && !may_parse_or_lend(name)
+                && !self.test_file_declares(&["fn", "const", "static", "ref"], name)
+        });
+        constructor || associated || names == ["String", "from"]
+    }
+
+    /// `format!` and `vec!` of parse-free arguments, in a test file that
+    /// defines no macro of its own.
+    fn macro_holds(&self, invocation: &ast::MacroExpr, depth: usize) -> bool {
+        let text = invocation.syntax().text().to_string();
+        let Some((name, operands)) = macro_operands(&text) else {
+            return false;
+        };
+        let listed = match name.as_str() {
+            "vec" => true,
+            "format" => operands
+                .first()
+                .is_some_and(|literal| literal.ends_with(['"', '#']) && captures_nothing(literal)),
+            _ => false,
+        };
+        listed
+            && !self.test_file_declares(&["macro_rules"], &name)
+            && operands.iter().all(|operand| {
+                operand_expression(operand).is_some_and(|expression| {
+                    // The whole operand: `14; n` is not read as `14`.
+                    compact(&expression.syntax().text().to_string()) == compact(operand)
+                        && self.holds(&expression, depth)
+                })
+            })
     }
 
     fn patterns(&self, name: &str) -> impl Iterator<Item = ast::IdentPat> {
@@ -959,9 +1133,9 @@ impl<'a> ParseFree<'a> {
         self.patterns(name).next().is_some()
     }
 
-    /// Whether the test's file declares a `static` of that name, whose lazy
-    /// value may come from a parse.
-    fn declares_static(&self, name: &str) -> bool {
+    /// Whether the test's file declares an item called `name` after one of
+    /// `keywords`.
+    fn test_file_declares(&self, keywords: &[&str], name: &str) -> bool {
         self.index
             .files()
             .get(&self.test.file)
@@ -969,37 +1143,103 @@ impl<'a> ParseFree<'a> {
                 let masked = mask_comments_and_strings(&facts.data().source);
                 let words: Vec<&str> = masked
                     .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
-                    .filter(|word| !word.is_empty())
+                    .filter(|word| !word.is_empty() && *word != "r")
                     .collect();
                 words
                     .windows(2)
-                    .any(|pair| matches!(pair[0], "static" | "ref") && pair[1] == name)
+                    .any(|pair| keywords.contains(&pair[0]) && pair[1] == name)
             })
     }
 
+    /// Whether the test's file declares a `static` of that name, whose lazy
+    /// value may come from a parse.
+    fn declares_static(&self, name: &str) -> bool {
+        self.test_file_declares(&["static", "ref"], name)
+    }
+
     fn binding_holds(&self, name: &str, depth: usize) -> bool {
-        let mut patterns = self.patterns(name);
-        let (Some(pattern), None) = (patterns.next(), patterns.next()) else {
-            return false;
-        };
+        let mut patterns: Vec<ast::IdentPat> = self.patterns(name).collect();
+        if self.parameter_only.as_deref() == Some(name) {
+            patterns.retain(|pattern| self.is_parameter(pattern));
+        }
+        match patterns.as_slice() {
+            [pattern] => self.pattern_holds(pattern, depth),
+            // A parameter rebound once from a value over itself.
+            [first, second] => {
+                let (parameter, rebound) = if self.is_parameter(first) {
+                    (first, second)
+                } else {
+                    (second, first)
+                };
+                let over_parameter = Self {
+                    index: self.index,
+                    test: self.test,
+                    scope: self.scope,
+                    function: self.function.clone(),
+                    parameter_only: Some(name.to_string()),
+                };
+                self.is_parameter(parameter)
+                    && rebound
+                        .syntax()
+                        .parent()
+                        .is_some_and(|parent| ast::LetStmt::can_cast(parent.kind()))
+                    && self.pattern_holds(parameter, depth)
+                    && over_parameter.pattern_holds(rebound, depth)
+            }
+            _ => false,
+        }
+    }
+
+    fn is_parameter(&self, pattern: &ast::IdentPat) -> bool {
+        pattern
+            .syntax()
+            .parent()
+            .is_some_and(|parent| helper_param_position(&self.function, &parent).is_some())
+    }
+
+    fn pattern_holds(&self, pattern: &ast::IdentPat, depth: usize) -> bool {
         if pattern.mut_token().is_some() {
             return false;
         }
         let Some(parent) = pattern.syntax().parent() else {
             return false;
         };
-        if let Some(statement) = ast::LetStmt::cast(parent.clone()) {
-            return statement
-                .initializer()
-                .is_some_and(|value| self.holds(&value, depth));
+        // The statement or loop behind any tuple patterns.
+        let mut binder = parent.clone();
+        while ast::TuplePat::can_cast(binder.kind()) {
+            let Some(outer) = binder.parent() else {
+                return false;
+            };
+            binder = outer;
+        }
+        if let Some(statement) = ast::LetStmt::cast(binder.clone()) {
+            return !holds_mut_borrow(statement.syntax())
+                && statement
+                    .initializer()
+                    .is_some_and(|value| self.holds(&value, depth));
+        }
+        if let Some(repeated) = ast::ForExpr::cast(binder) {
+            let iterable = match repeated.iterable() {
+                Some(ast::Expr::RefExpr(reference)) if reference.mut_token().is_none() => {
+                    reference.expr()
+                }
+                other => other,
+            };
+            return iterable.is_some_and(|value| {
+                matches!(value, ast::Expr::ArrayExpr(_))
+                    && !holds_mut_borrow(value.syntax())
+                    && self.holds(&value, depth)
+            });
         }
         helper_param_position(&self.function, &parent).is_some_and(|position| {
-            self.scope.start_line != self.test.start_line && self.arguments_hold(position, depth)
+            self.scope.start_line != self.test.start_line
+                && !holds_mut_borrow(&parent)
+                && self.arguments_hold(position, depth)
         })
     }
 
-    /// Whether the test body calls the helper only in ways that are read here,
-    /// each filling `position` with a parse-free value.
+    /// Whether the test body names the helper only to call it directly, each
+    /// call filling `position` with a parse-free value.
     fn arguments_hold(&self, position: usize, depth: usize) -> bool {
         let Some(caller) = ParseFree::of(self.index, self.test, self.test) else {
             return false;
@@ -1015,12 +1255,12 @@ impl<'a> ParseFree<'a> {
                     .is_some_and(|callee| callee.syntax().text() == name)
             })
             .collect();
-        // A call inside a macro has no node; it is an unread argument.
+        // A call inside a macro has no node, and the helper taken as a value
+        // (`let f = check;`, `(check)(..)`) is called out of sight.
         let masked = mask_comments_and_strings(&self.test.body);
-        let tokens = path_tokens(&masked);
-        let written = tokens
-            .windows(2)
-            .filter(|pair| pair[0] == name && pair[1] == "(")
+        let written = path_tokens(&masked)
+            .iter()
+            .filter(|&&token| token == name)
             .count();
         !calls.is_empty()
             && calls.len() == written
@@ -1183,6 +1423,8 @@ fn macro_operands(text: &str) -> Option<(String, Vec<String>)> {
     }
     let open = bang + 1 + masked[bang + 1..].find(['(', '[', '{'])?;
     let mut depth = 0usize;
+    // Open `<` of turbofish arguments, whose commas separate types.
+    let mut angles = 0usize;
     let mut start = open + 1;
     let mut operands = Vec::new();
     for (at, byte) in masked.bytes().enumerate().skip(open) {
@@ -1198,9 +1440,9 @@ fn macro_operands(text: &str) -> Option<(String, Vec<String>)> {
                     return Some((name.to_string(), operands));
                 }
             }
-            // A turbofish `<A, B>` is never an argument separator here:
-            // the admitted one holds a single name.
-            b',' if depth == 1 => {
+            b'<' if angles > 0 || masked[..at].trim_end().ends_with("::") => angles += 1,
+            b'>' if angles > 0 && !masked[..at].ends_with('-') => angles -= 1,
+            b',' if depth == 1 && angles == 0 => {
                 operands.push(text.get(start..at)?.trim().to_string());
                 start = at + 1;
             }
