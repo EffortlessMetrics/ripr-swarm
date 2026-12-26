@@ -232,7 +232,7 @@ fn the_review_body_agrees_with_its_counts_and_names_where_the_rest_is() {
             .unwrap_or_default()
             .to_string()
     };
-    let artifacts = "the generated `target/ripr/review/comments.json` and `target/ripr/review/comments.md` artifacts";
+    let artifacts = "`ripr/review/comments.json` and `ripr/review/comments.md` in this run's `ripr-reports` artifact";
     let tail = "\n\nAdvisory static evidence only; gate authority remains separate.";
     assert_eq!(
         body(json!({"safe_to_publish": true, "publishable": 1, "summary_only": 1})),
@@ -261,6 +261,53 @@ fn the_review_body_agrees_with_its_counts_and_names_where_the_rest_is() {
             "RIPR surfaced 1 line-placed recommendation.\n\n1 additional recommendation remains in {artifacts}.\n\n2 suppressed recommendations are listed there with reasons.{tail}"
         )
     );
+}
+
+/// #20325: findings the item limit left out of `comments.json` are counted in
+/// their own sentence; a report that left nothing out says nothing.
+#[test]
+fn the_review_body_counts_findings_no_report_lists() {
+    let body = |summary: serde_json::Value| {
+        let plan = json!({"summary": summary, "operations": [
+            {"operation": "create", "safe_to_publish": true, "dedupe_key": "k",
+             "placement": {"path": "a.rs", "line": 1}, "body": "x"}]});
+        publish_requests(&plan, "7", "abc").requests[0].payload["body"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    };
+    let capped = body(
+        json!({"safe_to_publish": true, "publishable": 3, "summary_only": 7,
+        "cap_omitted_seams": 5}),
+    );
+    assert!(
+        capped.starts_with("RIPR surfaced 3 line-placed recommendations.\n\n7 additional recommendations remain in `ripr/review/comments.json`"),
+        "{capped}"
+    );
+    assert!(
+        capped.contains("\n\nRIPR reached its item limit: 5 more findings are in no report."),
+        "{capped}"
+    );
+    let one = body(json!({"safe_to_publish": true, "publishable": 1, "cap_omitted_seams": 1}));
+    assert!(
+        one.contains("limit: 1 more finding is in no report."),
+        "{one}"
+    );
+    let minimum = body(json!({"safe_to_publish": true, "publishable": 1,
+        "cap_omitted_seams": 1, "unevaluated_seams": 4}));
+    assert!(
+        minimum.contains("limit: at least 1 more finding is in no report."),
+        "{minimum}"
+    );
+    let stopped = body(json!({"safe_to_publish": true, "publishable": 1, "unevaluated_seams": 4}));
+    assert!(
+        stopped.contains("\n\nRIPR stopped before checking all the analyzed code"),
+        "{stopped}"
+    );
+    assert!(!stopped.contains("in no report"), "{stopped}");
+    let whole = body(json!({"safe_to_publish": true, "publishable": 3, "summary_only": 7}));
+    assert!(!whole.contains("item limit"), "{whole}");
+    assert!(!whole.contains("target/ripr"), "{whole}");
 }
 
 #[test]
@@ -372,7 +419,7 @@ fn only_cap_and_size_skips_count_as_additional_recommendations() {
         .as_str()
         .unwrap_or_default();
     assert!(
-        body.contains("\n\n2 additional recommendations remain in the generated"),
+        body.contains("\n\n2 additional recommendations remain in `ripr/review/comments.json`"),
         "{body}"
     );
 }
