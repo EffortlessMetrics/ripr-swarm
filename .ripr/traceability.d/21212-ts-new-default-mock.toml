@@ -1,0 +1,11 @@
+# Registers a literal default recorded by a mock (#21212) under RIPR-SPEC-0247.
+[[extend]]
+id = "RIPR-SPEC-0247"
+tests = [
+  "crates/ripr/tests/typescript_new_default_mock.rs::a_recorded_new_default_is_credited_only_when_the_line_is_its_one_source",
+  "crates/ripr/tests/typescript_new_default_mock.rs::a_new_default_is_credited_only_when_the_test_leaves_the_value_out",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/mock_payload_guard/new_default.rs::NewDefault::credits",
+  "crates/ripr/src/analysis/language/typescript/mock_payload_guard/new_default/absent_value.rs::OwnerUses::leave_the_value_out",
+]

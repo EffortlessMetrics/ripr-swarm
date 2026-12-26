@@ -102,6 +102,7 @@ fn with_candidates<'a>(
         single_line_replacement: context.single_line_replacement,
         single_owner_replacement: context.single_owner_replacement,
         removed_throw_candidates: context.removed_throw_candidates.clone(),
+        removed_lines: context.removed_lines.clone(),
         cross_module_fan_in_limited: context.cross_module_fan_in_limited,
         collection_member_scan: context.collection_member_scan.for_same_run(),
         computed_module_load: context.computed_module_load.clone(),

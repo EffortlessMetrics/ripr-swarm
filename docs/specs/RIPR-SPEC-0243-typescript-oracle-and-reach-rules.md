@@ -1596,7 +1596,11 @@ Candidates come from the first non-empty tier:
      `ImportAliasOwnerCall` (`import { owner as local }` and `local(`);
      `ImportedOwnerCall` (a named or namespace import, a default import
      only when the owner is the default export, or
-     `const m = await import("<owner module>")` with `m.owner(`); and
+     `const m = await import("<owner module>")` with `m.owner(`). A `let`
+     of the test file reads as such an import when every write of it is the
+     same literal `await import(..)`, in a hook or elsewhere: `{ owner } =`,
+     `m =`, or `owner = (await import(..)).owner`; another write or a second
+     binding of the name leaves it unlinked (#21253); and
      `ReExportChainFollowed` (RIPR-SPEC-0095, at most 4 hops; since #6940
      a body-local `const { owner } = require("<barrel>")` follows the chain
      like a named import of the barrel when the destructure binds the

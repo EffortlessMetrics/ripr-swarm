@@ -11,7 +11,10 @@
 
 use super::*;
 
+mod new_default;
 mod spy;
+
+pub(crate) use new_default::OwnerModule;
 
 /// The facts rule 1 reads from one changed line.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -27,6 +30,8 @@ pub(crate) struct MockCallFacts {
     /// The changed line has no removed counterpart, so it adds a call and a
     /// mock call count can see the change (RIPR-SPEC-0243 decision 22).
     line_added: bool,
+    /// Rule 7: the changed call gains a literal default.
+    new_default: Option<new_default::NewDefault>,
 }
 
 /// A call `p(...)` or `p.m(...)` through the owner parameter `p` at
@@ -204,8 +209,37 @@ impl MockCallFacts {
         }
     }
 
-    /// Rule 1 through [`Self::credits_with_factories`], or rule 4: a spy on
-    /// a module object the changed line calls.
+    /// Rule 7: reads a literal default the changed line adds to a call, and
+    /// the mocks that stand for the called method in each related test file.
+    pub(crate) fn read_new_default<'t>(
+        &mut self,
+        line_text: &str,
+        owner_source: Option<&str>,
+        removed_lines: &[String],
+        owner: &OwnerModule<'_>,
+        test_files: impl IntoIterator<Item = &'t std::path::Path>,
+        read_file: impl Fn(&std::path::Path) -> Option<String>,
+    ) {
+        let Some(mut added) = owner_source.and_then(|source| {
+            new_default::NewDefault::read(line_text, source, removed_lines, owner)
+        }) else {
+            return;
+        };
+        let mut seen = Vec::new();
+        for file in test_files {
+            if seen.contains(&file) {
+                continue;
+            }
+            seen.push(file);
+            if let Some(source) = read_file(file) {
+                added.admit_file(file, &source, owner.name);
+            }
+        }
+        self.new_default = Some(added);
+    }
+
+    /// Rule 1 through [`Self::credits_with_factories`], rule 4: a spy on
+    /// a module object the changed line calls, or rule 7.
     pub(crate) fn credits_in_test(
         &self,
         payload: &TypeScriptMockPayload,
@@ -225,6 +259,21 @@ impl MockCallFacts {
                 &test.file,
                 &test.body_text,
             ))
+            || self
+                .new_default
+                .as_ref()
+                .is_some_and(|added| added.credits(payload, test))
+    }
+
+    /// Whether an assertion in `test` records the literal default the change
+    /// adds (rule 7).
+    pub(crate) fn sees_new_default_in(&self, test: &TypeScriptTest) -> bool {
+        self.new_default.as_ref().is_some_and(|added| {
+            test.assertions
+                .iter()
+                .filter_map(|assertion| assertion.mock_payload.as_ref())
+                .any(|payload| added.credits(payload, test))
+        })
     }
 
     /// `true` when `payload` is a primitive-literal `toHaveBeenCalledWith`

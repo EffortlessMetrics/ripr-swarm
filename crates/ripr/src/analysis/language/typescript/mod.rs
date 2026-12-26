@@ -169,6 +169,7 @@ mod guard_entry_guard;
 mod helper_inline;
 #[cfg(test)]
 mod helper_inline_tests;
+mod hook_import;
 mod hook_owner_guard;
 mod hook_require;
 #[cfg(test)]
@@ -2010,6 +2011,11 @@ impl TypeScriptAdapter {
                                     .take(2)
                                     .count()
                                     == 1;
+                            context.removed_lines = changed
+                                .removed_lines
+                                .iter()
+                                .map(|removed| removed.text.clone())
+                                .collect();
                             context.named_object_sites = named_object_calls::sites_for(
                                 &named_object_sites,
                                 owner,

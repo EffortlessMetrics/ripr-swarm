@@ -1,0 +1,548 @@
+//! Whether a test leaves out the value in front of a new literal default
+//! (RIPR-SPEC-0247 rule 7).
+//!
+//! `open(FALLBACK)` and `<Panel {...props} />` can hand over the very text the
+//! default holds, and then the old call recorded it too. So every use of the
+//! owner that can reach the assertion must show what it passes: nothing, an
+//! empty value, or another string. At least one must pass nothing.
+
+use super::super::super::owners::identifier_writes;
+use super::super::super::parse::parse_on_worker;
+use super::super::super::source_type_for;
+use oxc_ast::ast::*;
+use oxc_ast_visit::{Visit, walk};
+use oxc_parser::Parser;
+use oxc_syntax::scope::ScopeFlags;
+use std::ops::RangeInclusive;
+use std::path::Path;
+
+/// Where the owner reads the value from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Input {
+    /// The parameter at this index.
+    Argument(usize),
+    /// This member of the parameter at this index: `props.position`.
+    Member(usize, String),
+}
+
+impl Input {
+    /// The input that `value` stands for on the line `text`, the first such
+    /// line from `start_line` of the owner's module on. `None` when the owner
+    /// can give it another value: a parameter default, a second binding of the
+    /// name, or a write.
+    pub(super) fn find(
+        file: &Path,
+        module: &str,
+        start_line: usize,
+        text: &str,
+        value: &str,
+    ) -> Option<Self> {
+        let from: usize = module
+            .split_inclusive('\n')
+            .take(start_line.checked_sub(1)?)
+            .map(str::len)
+            .sum();
+        let at = from + module.get(from..)?.find(text.trim())?;
+        let path: Vec<String> = value.split('.').map(str::to_string).collect();
+        parse_on_worker(file, module, move |file, source, allocator| {
+            let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
+            if parsed.panicked || !parsed.errors.is_empty() {
+                return None;
+            }
+            let mut search = OwnerSearch {
+                from,
+                at,
+                path: &path,
+                found: None,
+            };
+            search.visit_program(&parsed.program);
+            search.found.flatten()
+        })
+        .ok()?
+    }
+}
+
+/// Reads the outermost function from `from` on that holds the offset `at`.
+struct OwnerSearch<'p> {
+    from: usize,
+    at: usize,
+    path: &'p [String],
+    found: Option<Option<Input>>,
+}
+
+impl OwnerSearch<'_> {
+    fn holds(&self, span: oxc_span::Span) -> bool {
+        self.found.is_none()
+            && self.from <= span.start as usize
+            && (span.start as usize..span.end as usize).contains(&self.at)
+    }
+}
+
+impl<'a> Visit<'a> for OwnerSearch<'_> {
+    fn visit_function(&mut self, function: &Function<'a>, flags: ScopeFlags) {
+        if self.holds(function.span) {
+            self.found = Some(
+                function
+                    .body
+                    .as_ref()
+                    .and_then(|body| read_input(&function.params, body, self.path)),
+            );
+        } else {
+            walk::walk_function(self, function, flags);
+        }
+    }
+
+    fn visit_arrow_function_expression(&mut self, arrow: &ArrowFunctionExpression<'a>) {
+        if self.holds(arrow.span) {
+            self.found = Some(read_input(&arrow.params, &arrow.body, self.path));
+        } else {
+            walk::walk_arrow_function_expression(self, arrow);
+        }
+    }
+}
+
+fn read_input(
+    params: &FormalParameters<'_>,
+    body: &FunctionBody<'_>,
+    path: &[String],
+) -> Option<Input> {
+    let (root, members) = path.split_first()?;
+    let mut names = Names::default();
+    names.visit_formal_parameters(params);
+    names.visit_function_body(body);
+    let rebound = identifier_writes(&body.statements);
+    // The one binding of the name in the owner, never written.
+    let settled = |name: &str| {
+        names.bound.iter().filter(|bound| *bound == name).count() == 1 && !rebound.contains(name)
+    };
+    // An object whose members the owner may change is no longer the caller's.
+    let untouched = |name: &str| settled(name) && !names.changed.iter().any(|it| it == name);
+    if !settled(root) {
+        return None;
+    }
+    let whole_parameter = |name: &str| {
+        params.items.iter().position(|item| {
+            matches!(&item.pattern, BindingPattern::BindingIdentifier(id) if id.name == name)
+                && item.initializer.is_none()
+        })
+    };
+    if let Some(index) = whole_parameter(root) {
+        return match members.first() {
+            None => Some(Input::Argument(index)),
+            Some(member) => untouched(root).then(|| Input::Member(index, member.clone())),
+        };
+    }
+    if !members.is_empty() {
+        return None;
+    }
+    // `({ position })`, or `const { position } = props` in the body.
+    for (index, item) in params.items.iter().enumerate() {
+        if let Some(member) = picked_member(&item.pattern, root) {
+            return item
+                .initializer
+                .is_none()
+                .then_some(Input::Member(index, member));
+        }
+    }
+    names
+        .picked
+        .iter()
+        .find(|(local, _, _)| local == root)
+        .and_then(|(_, member, object)| {
+            let index = whole_parameter(object)?;
+            untouched(object).then(|| Input::Member(index, member.clone()))
+        })
+}
+
+/// The member an object pattern binds to `local`, without a default.
+fn picked_member(pattern: &BindingPattern<'_>, local: &str) -> Option<String> {
+    let BindingPattern::ObjectPattern(object) = pattern else {
+        return None;
+    };
+    object.properties.iter().find_map(|property| {
+        let (PropertyKey::StaticIdentifier(key), BindingPattern::BindingIdentifier(id)) =
+            (&property.key, &property.value)
+        else {
+            return None;
+        };
+        (id.name == local && !property.computed).then(|| key.name.to_string())
+    })
+}
+
+/// The names a function binds, and what it does to the objects it is given.
+#[derive(Default)]
+struct Names {
+    bound: Vec<String>,
+    /// `(local, member, object)` for each `const { member: local } = object`.
+    picked: Vec<(String, String, String)>,
+    /// Objects with a member written, or handed to `Object.assign` and the
+    /// like as the first argument.
+    changed: Vec<String>,
+}
+
+impl<'a> Visit<'a> for Names {
+    fn visit_binding_identifier(&mut self, id: &BindingIdentifier<'a>) {
+        self.bound.push(id.name.to_string());
+    }
+
+    fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
+        if let (BindingPattern::ObjectPattern(object), Some(Expression::Identifier(source))) = (
+            &declarator.id,
+            declarator
+                .init
+                .as_ref()
+                .map(Expression::get_inner_expression),
+        ) {
+            for id in object.properties.iter().filter_map(|it| match &it.value {
+                BindingPattern::BindingIdentifier(id) => Some(id.name.as_str()),
+                _ => None,
+            }) {
+                if let Some(member) = picked_member(&declarator.id, id) {
+                    self.picked
+                        .push((id.to_string(), member, source.name.to_string()));
+                }
+            }
+        }
+        walk::walk_variable_declarator(self, declarator);
+    }
+
+    fn visit_simple_assignment_target(&mut self, target: &SimpleAssignmentTarget<'a>) {
+        if let Some(Expression::Identifier(object)) = target
+            .as_member_expression()
+            .map(|member| member.object().get_inner_expression())
+        {
+            self.changed.push(object.name.to_string());
+        }
+        walk::walk_simple_assignment_target(self, target);
+    }
+
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        if let Expression::StaticMemberExpression(callee) = &call.callee
+            && matches!(&callee.object, Expression::Identifier(id) if id.name == "Object" || id.name == "Reflect")
+            && let Some(Expression::Identifier(object)) = call
+                .arguments
+                .first()
+                .and_then(Argument::as_expression)
+                .map(Expression::get_inner_expression)
+        {
+            self.changed.push(object.name.to_string());
+        }
+        walk::walk_call_expression(self, call);
+    }
+}
+
+/// What one use of the owner passes for the input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Passed {
+    /// Nothing, so the default applies.
+    Absent,
+    /// A string other than the default.
+    Other,
+    /// Anything else.
+    Unknown,
+}
+
+/// The uses of the owner in one test file.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct OwnerUses {
+    /// With the lines of the `test(..)` call around each use.
+    uses: Vec<(Passed, Option<RangeInclusive<usize>>)>,
+    /// The same for each `vi.clearAllMocks()` or `mock.mockClear()`.
+    clears: Vec<Option<RangeInclusive<usize>>>,
+}
+
+impl OwnerUses {
+    pub(super) fn read(
+        file: &Path,
+        source: &str,
+        owner: &str,
+        input: &Input,
+        operator: &str,
+        default: &str,
+    ) -> Option<Self> {
+        let nullish = operator == "??";
+        let (owner, input, default) = (owner.to_string(), input.clone(), default.to_string());
+        parse_on_worker(file, source, move |file, source, allocator| {
+            let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
+            if parsed.panicked || !parsed.errors.is_empty() {
+                return None;
+            }
+            let mut names = vec![owner.clone()];
+            for statement in &parsed.program.body {
+                let Statement::ImportDeclaration(import) = statement else {
+                    continue;
+                };
+                for specifier in import.specifiers.iter().flatten() {
+                    if let ImportDeclarationSpecifier::ImportSpecifier(named) = specifier
+                        && named.imported.name() == owner.as_str()
+                    {
+                        names.push(named.local.name.to_string());
+                    }
+                }
+            }
+            let mut scan = UseScan {
+                source,
+                names,
+                input: &input,
+                nullish,
+                default: &default,
+                test: None,
+                found: Self::default(),
+            };
+            scan.visit_program(&parsed.program);
+            Some(scan.found)
+        })
+        .ok()?
+    }
+
+    /// Whether a recorded default in the test at `line` can only come from a
+    /// use that passes nothing. Another test's calls stay on the mock until it
+    /// is cleared.
+    pub(super) fn leave_the_value_out(&self, line: usize) -> bool {
+        let here = |lines: &Option<RangeInclusive<usize>>| {
+            lines.as_ref().is_none_or(|lines| lines.contains(&line))
+        };
+        let cleared = self.clears.iter().any(here);
+        self.uses
+            .iter()
+            .any(|(passed, lines)| *passed == Passed::Absent && here(lines))
+            && !self
+                .uses
+                .iter()
+                .any(|(passed, lines)| *passed == Passed::Unknown && (here(lines) || !cleared))
+    }
+}
+
+struct UseScan<'s> {
+    source: &'s str,
+    /// The owner, and what the file imports it as.
+    names: Vec<String>,
+    input: &'s Input,
+    nullish: bool,
+    default: &'s str,
+    test: Option<RangeInclusive<usize>>,
+    found: OwnerUses,
+}
+
+impl UseScan<'_> {
+    fn is_owner(&self, name: &str) -> bool {
+        self.names.iter().any(|known| known == name)
+    }
+
+    fn record(&mut self, passed: Passed) {
+        self.found.uses.push((passed, self.test.clone()));
+    }
+
+    fn line(&self, offset: u32) -> usize {
+        self.source
+            .get(..offset as usize)
+            .map_or(0, |before| before.matches('\n').count() + 1)
+    }
+
+    fn text(&self, text: &str) -> Passed {
+        if text == self.default {
+            Passed::Unknown
+        } else if text.is_empty() && !self.nullish {
+            Passed::Absent
+        } else {
+            Passed::Other
+        }
+    }
+
+    fn expression(&self, value: &Expression<'_>) -> Passed {
+        match value.get_inner_expression() {
+            Expression::NullLiteral(_) => Passed::Absent,
+            Expression::Identifier(id) if id.name == "undefined" => Passed::Absent,
+            Expression::StringLiteral(text) => self.text(text.value.as_str()),
+            _ => Passed::Unknown,
+        }
+    }
+
+    fn arguments(&self, arguments: &[Argument<'_>]) -> Passed {
+        let (Input::Argument(index) | Input::Member(index, _)) = self.input;
+        if arguments
+            .iter()
+            .take(index + 1)
+            .any(|argument| argument.is_spread())
+        {
+            return Passed::Unknown;
+        }
+        let Some(given) = arguments.get(*index).and_then(Argument::as_expression) else {
+            return Passed::Absent;
+        };
+        let Input::Member(_, member) = self.input else {
+            return self.expression(given);
+        };
+        let Expression::ObjectExpression(object) = given.get_inner_expression() else {
+            return Passed::Unknown;
+        };
+        let mut passed = Passed::Absent;
+        for property in &object.properties {
+            let ObjectPropertyKind::ObjectProperty(property) = property else {
+                return Passed::Unknown;
+            };
+            match property.key.static_name() {
+                Some(name) if name == member.as_str() => {
+                    passed = if property.kind == PropertyKind::Init {
+                        self.expression(&property.value)
+                    } else {
+                        Passed::Unknown
+                    };
+                }
+                Some(name) if name != "__proto__" => {}
+                _ => return Passed::Unknown,
+            }
+        }
+        passed
+    }
+
+    fn attributes(&self, element: &JSXOpeningElement<'_>) -> Passed {
+        let Input::Member(0, member) = self.input else {
+            return Passed::Unknown;
+        };
+        if member == "children" {
+            return Passed::Unknown;
+        }
+        let mut passed = Passed::Absent;
+        for item in &element.attributes {
+            let JSXAttributeItem::Attribute(attribute) = item else {
+                return Passed::Unknown;
+            };
+            let JSXAttributeName::Identifier(name) = &attribute.name else {
+                continue;
+            };
+            if name.name != member.as_str() {
+                continue;
+            }
+            passed = match &attribute.value {
+                Some(JSXAttributeValue::StringLiteral(text)) => self.text(text.value.as_str()),
+                Some(JSXAttributeValue::ExpressionContainer(value)) => value
+                    .expression
+                    .as_expression()
+                    .map_or(Passed::Unknown, |value| self.expression(value)),
+                _ => Passed::Unknown,
+            };
+        }
+        passed
+    }
+
+    /// `(await import('../src/open')).open` loads the owner; it does not use it.
+    fn loaded_module<'e, 'a>(&self, value: &'e Expression<'a>) -> Option<&'e Expression<'a>> {
+        let Expression::StaticMemberExpression(member) = value.get_inner_expression() else {
+            return None;
+        };
+        (self.is_owner(member.property.name.as_str())
+            && matches!(
+                member.object.get_inner_expression(),
+                Expression::AwaitExpression(_)
+            ))
+        .then_some(&member.object)
+    }
+}
+
+impl<'a> Visit<'a> for UseScan<'_> {
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        if let Expression::StaticMemberExpression(callee) = &call.callee
+            && [
+                "clearAllMocks",
+                "resetAllMocks",
+                "restoreAllMocks",
+                "mockClear",
+                "mockReset",
+                "mockRestore",
+            ]
+            .contains(&callee.property.name.as_str())
+        {
+            self.found.clears.push(self.test.clone());
+        }
+        let used = match call.callee.get_inner_expression() {
+            Expression::Identifier(id) => self.is_owner(id.name.as_str()),
+            Expression::StaticMemberExpression(member) => {
+                self.is_owner(member.property.name.as_str())
+            }
+            _ => false,
+        };
+        if used {
+            let passed = self.arguments(&call.arguments);
+            self.record(passed);
+            if let Expression::StaticMemberExpression(member) = call.callee.get_inner_expression() {
+                self.visit_expression(&member.object);
+            }
+            for argument in &call.arguments {
+                self.visit_argument(argument);
+            }
+            return;
+        }
+        let is_test = matches!(&call.callee, Expression::Identifier(id) if id.name == "it" || id.name == "test");
+        if is_test && self.test.is_none() {
+            self.test = Some(self.line(call.span.start)..=self.line(call.span.end));
+            walk::walk_call_expression(self, call);
+            self.test = None;
+        } else {
+            walk::walk_call_expression(self, call);
+        }
+    }
+
+    fn visit_jsx_opening_element(&mut self, element: &JSXOpeningElement<'a>) {
+        let used = match &element.name {
+            JSXElementName::IdentifierReference(id) => self.is_owner(id.name.as_str()),
+            JSXElementName::MemberExpression(member) => {
+                self.is_owner(member.property.name.as_str())
+            }
+            _ => false,
+        };
+        if used {
+            let passed = self.attributes(element);
+            self.record(passed);
+            for attribute in &element.attributes {
+                self.visit_jsx_attribute_item(attribute);
+            }
+        } else {
+            walk::walk_jsx_opening_element(self, element);
+        }
+    }
+
+    fn visit_jsx_closing_element(&mut self, _: &JSXClosingElement<'a>) {}
+
+    fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
+        if self.is_owner(id.name.as_str()) {
+            self.record(Passed::Unknown);
+        }
+    }
+
+    fn visit_static_member_expression(&mut self, member: &StaticMemberExpression<'a>) {
+        if self.is_owner(member.property.name.as_str()) {
+            self.record(Passed::Unknown);
+        }
+        walk::walk_static_member_expression(self, member);
+    }
+
+    fn visit_variable_declarator(&mut self, declarator: &VariableDeclarator<'a>) {
+        match declarator
+            .init
+            .as_ref()
+            .and_then(|init| self.loaded_module(init))
+        {
+            Some(module) => self.visit_expression(module),
+            None => walk::walk_variable_declarator(self, declarator),
+        }
+    }
+
+    fn visit_assignment_expression(&mut self, assignment: &AssignmentExpression<'a>) {
+        // The names a load is assigned to are written here, not used.
+        match self.loaded_module(&assignment.right) {
+            Some(module) => self.visit_expression(module),
+            None if matches!(
+                assignment.right.get_inner_expression(),
+                Expression::AwaitExpression(_)
+            ) =>
+            {
+                self.visit_expression(&assignment.right);
+            }
+            None => walk::walk_assignment_expression(self, assignment),
+        }
+    }
+
+    // `typeof open` in a type runs nothing.
+    fn visit_ts_type(&mut self, _: &TSType<'a>) {}
+}
