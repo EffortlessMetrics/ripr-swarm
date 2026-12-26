@@ -1,0 +1,24 @@
+{
+  "id": "typescript_guard_skipped_without_semicolons",
+  "language": "typescript",
+  "tier": "pure",
+  "source_fixture": "fixtures/typescript_guard_skipped_without_semicolons",
+  "vector": "literal_input_provably_skips_a_guard_after_a_semicolon_free_statement",
+  "probe_family": "return_value",
+  "assertions": [
+    {
+      "type": "must_not_report_clean"
+    },
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "reachable_unrevealed"
+    }
+  ]
+}

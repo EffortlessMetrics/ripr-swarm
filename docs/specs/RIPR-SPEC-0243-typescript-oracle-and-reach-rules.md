@@ -5757,6 +5757,25 @@ keys); do not take the next number.
   positives and negatives, and the honesty-corpus fixture
   `typescript_guard_skipped_beside_test_constants` refuses promotion
   independently.
+- #21149. A statement before a guard head may end at its line break
+  instead of a semicolon. The reader starts the guard's segment at the last
+  line that begins with `if`, `else`, `for`, `while` or `switch` when the
+  text before that line is a complete statement: it ends in a name or a
+  number that is not an open keyword (`return`, `else`, `typeof`, `in` and
+  the like, unless it is a member name after `.`), in `]`, in a string or
+  template, or in the `)` of a call. A line that ends in an operator, a
+  comma, `=>`, a regex literal, a parenthesized expression or the head of
+  another `if`, `for`, `while`, `with`, `switch` or `catch` leaves the
+  segment whole, which reads no condition as before. Statements inside a
+  `switch` clause still share a segment. The earlier statements then count
+  as code before the guard, so a write to a guard input in them keeps the
+  existing verdict. `semicolon_free_statements_read_the_same_conditions`
+  compares each guard source with its semicolon-free copy line by line,
+  `a_line_break_that_leaves_a_statement_open_reads_nothing` holds the
+  refusals, `a_guard_after_a_semicolon_free_statement_is_read` is the
+  production-path positive with entered, computed and rebound controls, and
+  the honesty-corpus fixture `typescript_guard_skipped_without_semicolons`
+  refuses promotion independently.
 - #17972, #17777. A standalone `'use strict'` or `"use strict"` on the
   first nonblank line of the test file leaves the set of observed inputs
   unchanged. Without a semicolon, the next line of code must start with

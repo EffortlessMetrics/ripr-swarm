@@ -1726,3 +1726,60 @@ fn crlf_sources_read_the_unentered_guard_like_lf() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// #21149: the guard is read after an earlier statement that ends at its
+/// line break, as it is after one that ends in a semicolon.
+#[test]
+fn a_guard_after_a_semicolon_free_statement_is_read() -> Result<(), String> {
+    let source = PRICE.replace(";\n", "\n").replace("total / 3", "total / 2");
+    for (label, call, expected, class) in [
+        (
+            "nosemi-miss",
+            "price(6, 'NO')",
+            "60",
+            ExposureClass::ReachableUnrevealed,
+        ),
+        (
+            "nosemi-hit",
+            "price(6, 'HALF')",
+            "30",
+            ExposureClass::Exposed,
+        ),
+        (
+            "nosemi-computed",
+            "price(6, pick())",
+            "60",
+            ExposureClass::Exposed,
+        ),
+    ] {
+        let finding = finding_at(
+            label,
+            &source,
+            4,
+            "    total = total / 3",
+            "    total = total / 2",
+            &test_with(&[(call, expected)]),
+        )?;
+        assert_eq!(finding.class, class, "{label}: {:?}", finding.missing);
+    }
+    // A parameter written by the earlier statement is not read from the call.
+    let rebound = source.replace(
+        "let total = qty * 10",
+        "let total = qty * 10\n  coupon = 'HALF'",
+    );
+    let finding = finding_at(
+        "nosemi-rebound",
+        &rebound,
+        5,
+        "    total = total / 3",
+        "    total = total / 2",
+        &test_with(&[("price(6, 'NO')", "30")]),
+    )?;
+    assert_eq!(
+        finding.class,
+        ExposureClass::Exposed,
+        "{:?}",
+        finding.missing
+    );
+    Ok(())
+}

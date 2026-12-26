@@ -263,6 +263,16 @@ pub(crate) fn enclosing_conditions(
                 segment_start = at + 1;
             }
             '{' if parens == 0 => {
+                // #21149: code written without semicolons ends a statement
+                // at its line break, so the head is the last statement of
+                // the segment, and what precedes it is earlier statements.
+                if stack.last().is_none_or(|block| block.switch.is_none()) {
+                    let head = last_statement_start(&masked_chars, segment_start..at);
+                    if head != segment_start {
+                        chain = None;
+                        segment_start = head;
+                    }
+                }
                 let mut header: String = masked_chars[segment_start..at].iter().collect();
                 let mut header_original: String = original[segment_start..at].iter().collect();
                 if let Some(block) = stack.last_mut().filter(|block| block.switch.is_some()) {
@@ -312,6 +322,13 @@ pub(crate) fn enclosing_conditions(
     // exclusions.
     // A braceless head guards one statement, not a whole line: a line that
     // holds a second statement (`a = 1; b = 2;`) is left unguarded.
+    if stack.last().is_none_or(|block| block.switch.is_none()) {
+        let head = last_statement_start(&masked_chars, segment_start..target);
+        if head != segment_start {
+            chain = None;
+            segment_start = head;
+        }
+    }
     let mut pending: String = masked_chars[segment_start..target].iter().collect();
     let mut pending_original: String = original[segment_start..target].iter().collect();
     if let Some(block) = stack.last_mut().filter(|block| block.switch.is_some()) {
@@ -355,6 +372,153 @@ pub(crate) fn enclosing_conditions(
         })
         .collect();
     (!conditions.is_empty()).then_some(conditions)
+}
+
+/// Heads [`last_statement_start`] finds at a line start.
+const LINE_HEADS: [&str; 5] = ["if", "else", "for", "while", "switch"];
+/// Words that leave the statement open at a line end, so the next line
+/// continues it.
+const OPEN_ENDS: [&str; 16] = [
+    "else",
+    "do",
+    "return",
+    "throw",
+    "typeof",
+    "in",
+    "of",
+    "instanceof",
+    "new",
+    "void",
+    "delete",
+    "await",
+    "yield",
+    "case",
+    "default",
+    "async",
+];
+/// Heads whose `(...)` is followed by the statement they govern.
+const PAREN_HEADS: [&str; 7] = ["if", "for", "while", "with", "switch", "catch", "await"];
+/// How many lines back a head may start.
+const HEAD_LINE_LIMIT: usize = 8;
+
+/// #21149: where the last statement of `span` starts, when `span` holds
+/// earlier statements that end at a line break and not at a semicolon.
+/// Returns `span.start` (the whole span is one statement, as before) unless
+/// the last lines of the span are a control head that begins its line and
+/// balances its parentheses, and the text before it ends a statement: it
+/// ends in a name, a number, a literal or `]`, or in the `)` of a call. A
+/// keyword, an operator, a comma, a colon, an arrow, or the `)` of an `if`,
+/// loop, `with`, `switch` or `catch` head leaves the statement open, and so
+/// does anything unreadable; those keep the old reading, which reads no
+/// condition.
+fn last_statement_start(masked: &[char], span: std::ops::Range<usize>) -> usize {
+    let whole = span.start;
+    let Some(text) = masked.get(span.clone()) else {
+        return whole;
+    };
+    let mut line_starts: Vec<usize> = text
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| **c == '\n')
+        .map(|(at, _)| at + 1)
+        .collect();
+    line_starts.reverse();
+    for start in line_starts.into_iter().take(HEAD_LINE_LIMIT) {
+        let head: String = text[start..].iter().collect();
+        let trimmed = head.trim_start();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if !LINE_HEADS
+            .iter()
+            .any(|word| starts_with_word(trimmed, word))
+        {
+            continue;
+        }
+        let mut depth = 0usize;
+        let mut balanced = true;
+        for c in trimmed.chars() {
+            match c {
+                '(' => depth += 1,
+                ')' => match depth.checked_sub(1) {
+                    Some(next) => depth = next,
+                    None => {
+                        balanced = false;
+                        break;
+                    }
+                },
+                _ => {}
+            }
+        }
+        if !balanced || depth != 0 {
+            continue;
+        }
+        let before: String = text[..start].iter().collect();
+        let before = before.trim_end();
+        if before.trim().is_empty() {
+            return whole;
+        }
+        return if ends_statement(before) {
+            span.start + start
+        } else {
+            whole
+        };
+    }
+    whole
+}
+
+/// Whether masked text that ends at a line break ends a statement there.
+fn ends_statement(before: &str) -> bool {
+    let Some(last) = before.chars().next_back() else {
+        return false;
+    };
+    if is_identifier_char(last) {
+        let word_start = before
+            .char_indices()
+            .rev()
+            .take_while(|(_, c)| is_identifier_char(*c))
+            .last()
+            .map_or(before.len(), |(at, _)| at);
+        let word = &before[word_start..];
+        // A member name (`a.in`) is a name, not a keyword.
+        let member = before[..word_start].trim_end().ends_with('.');
+        return member || !OPEN_ENDS.contains(&word);
+    }
+    match last {
+        ']' | '\'' | '"' | '`' => true,
+        ')' => {
+            let mut depth = 0usize;
+            let mut open = None;
+            for (at, c) in before.char_indices().rev() {
+                match c {
+                    ')' => depth += 1,
+                    '(' => {
+                        depth = depth.saturating_sub(1);
+                        if depth == 0 {
+                            open = Some(at);
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let Some(open) = open else {
+                return false;
+            };
+            let callee = before[..open].trim_end();
+            let word_start = callee
+                .char_indices()
+                .rev()
+                .take_while(|(_, c)| is_identifier_char(*c))
+                .last()
+                .map_or(callee.len(), |(at, _)| at);
+            let word = &callee[word_start..];
+            // `foo()` and `a.b()` are calls; `(a, b)` alone, or a control
+            // head, is not known to end a statement.
+            !word.is_empty() && !PAREN_HEADS.contains(&word)
+        }
+        _ => false,
+    }
 }
 
 /// One open `{ .. }` block while scanning toward the changed line.
