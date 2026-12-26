@@ -5,6 +5,7 @@
 use super::*;
 use oxc_ast::ast::BinaryExpression;
 use oxc_ast_visit::{Visit, walk};
+use oxc_syntax::scope::ScopeFlags;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Facts shared by the added guard and its separately classified return.
@@ -27,7 +28,7 @@ enum Site {
 /// this owner must neither restore the equality fallback nor count as the
 /// old side of the added guard.
 pub(in super::super) struct Changes {
-    headers: BTreeSet<usize>,
+    sites: BTreeMap<usize, Site>,
     added: BTreeSet<usize>,
     removed: BTreeSet<usize>,
     originals: BTreeMap<String, (String, String)>,
@@ -65,11 +66,17 @@ impl Changes {
             .iter()
             .map(|row| row.line)
             .collect::<BTreeSet<_>>();
-        let originals = if added.len() < source.lines().count() {
-            unchanged_bindings(changed, source).unwrap_or_default()
-        } else {
-            BTreeMap::new()
-        };
+        if added.len() == source.lines().count() {
+            return None;
+        }
+        let current = inspect_module(&changed.path, source, headers)?;
+        if current.sites.is_empty() {
+            return None;
+        }
+        let originals = current
+            .exports
+            .and_then(|new| unchanged_bindings(changed, source, new))
+            .unwrap_or_default();
         let removed = changed
             .removed_lines
             .iter()
@@ -77,7 +84,7 @@ impl Changes {
             .map(|row| row.new_side_line)
             .collect();
         Some(Self {
-            headers,
+            sites: current.sites,
             added,
             removed,
             originals,
@@ -92,14 +99,14 @@ impl Changes {
 fn unchanged_bindings(
     changed: &ChangedFile,
     current: &str,
+    new: Exports,
 ) -> Option<BTreeMap<String, (String, String)>> {
     let previous = comment_whitespace_only::reconstruct_old_source(
         current,
         &changed.added_lines,
         &changed.removed_lines,
     )?;
-    let mut old = direct_exports(&changed.path, &previous)?;
-    let new = direct_exports(&changed.path, current)?;
+    let mut old = inspect_module(&changed.path, &previous, BTreeSet::new())?.exports?;
     Some(
         new.into_iter()
             .filter_map(|(name, (default, source))| {
@@ -110,47 +117,80 @@ fn unchanged_bindings(
     )
 }
 
-fn direct_exports(file: &Path, module: &str) -> Option<BTreeMap<String, (bool, String)>> {
-    parse_on_worker(file, module, |file, module, arena| {
+type Exports = BTreeMap<String, (bool, String)>;
+
+struct Module {
+    sites: BTreeMap<usize, Site>,
+    exports: Option<Exports>,
+}
+
+// Locate exits on the whole module AST. A class or object method need
+// not be a standalone expression to disqualify boundary-only evidence.
+fn inspect_module(file: &Path, module: &str, headers: BTreeSet<usize>) -> Option<Module> {
+    parse_on_worker(file, module, move |file, module, arena| {
         let parsed = Parser::new(arena, module, source_type_for(file)).parse();
         if parsed.panicked || !parsed.errors.is_empty() {
             return None;
         }
-        let mut load = module_siblings::LoadOrder::new(&parsed.program);
-        let source = SourceText::new(module);
-        let mut exports = BTreeMap::new();
-        for statement in &parsed.program.body {
-            match statement {
-                Statement::ExportDefaultDeclaration(export)
-                    if matches!(
-                        export.declaration,
-                        ExportDefaultDeclarationKind::FunctionDeclaration(_)
-                    ) => {}
-                _ if !load.admit(statement, module, &[]) => return None,
-                Statement::ExportNamedDeclaration(export) => match export.declaration.as_ref()? {
-                    Declaration::FunctionDeclaration(_) => {}
-                    Declaration::VariableDeclaration(vars)
-                        if vars.kind == oxc_ast::ast::VariableDeclarationKind::Const => {}
-                    _ => continue,
-                },
-                _ => continue,
-            }
-            for owner in owners::owners_from_statement(statement, file, &source, &[]) {
-                let Some(text) = owner.source_text else {
-                    continue;
-                };
-                if exports
-                    .insert(owner.name, (owner.exported_as_default, text))
-                    .is_some()
-                {
-                    return None;
-                }
+        let mut sites = Sites {
+            source: SourceText::new(module),
+            headers,
+            inside_guard: false,
+            returns: 0,
+            sites: BTreeMap::new(),
+        };
+        if !sites.headers.is_empty() {
+            sites.visit_program(&parsed.program);
+            if sites.sites.is_empty() {
+                return None;
             }
         }
-        Some(exports)
+        Some(Module {
+            sites: sites.sites,
+            exports: direct_exports(file, module, &parsed.program),
+        })
     })
     .ok()
     .flatten()
+}
+
+fn direct_exports(
+    file: &Path,
+    module: &str,
+    program: &oxc_ast::ast::Program<'_>,
+) -> Option<Exports> {
+    let mut load = module_siblings::LoadOrder::new(program);
+    let source = SourceText::new(module);
+    let mut exports = BTreeMap::new();
+    for statement in &program.body {
+        match statement {
+            Statement::ExportDefaultDeclaration(export)
+                if matches!(
+                    export.declaration,
+                    ExportDefaultDeclarationKind::FunctionDeclaration(_)
+                ) => {}
+            _ if !load.admit(statement, module, &[]) => return None,
+            Statement::ExportNamedDeclaration(export) => match export.declaration.as_ref()? {
+                Declaration::FunctionDeclaration(_) => {}
+                Declaration::VariableDeclaration(vars)
+                    if vars.kind == oxc_ast::ast::VariableDeclarationKind::Const => {}
+                _ => continue,
+            },
+            _ => continue,
+        }
+        for owner in owners::owners_from_statement(statement, file, &source, &[]) {
+            let Some(text) = owner.source_text else {
+                continue;
+            };
+            if exports
+                .insert(owner.name, (owner.exported_as_default, text))
+                .is_some()
+            {
+                return None;
+            }
+        }
+    }
+    Some(exports)
 }
 
 #[derive(Default)]
@@ -170,14 +210,22 @@ impl<'a> Visit<'a> for Comparison {
 /// or an opaque condition prevents evaluating the old path.
 struct Sites<'s> {
     source: SourceText<'s>,
-    base: usize,
     headers: BTreeSet<usize>,
+    inside_guard: bool,
+    returns: usize,
     sites: BTreeMap<usize, Site>,
 }
 
 impl Sites<'_> {
     fn line(&self, pos: u32) -> usize {
-        self.base + self.source.line_for_offset(pos as usize) - 1
+        self.source.line_for_offset(pos as usize)
+    }
+
+    fn nested(&mut self, walk: impl FnOnce(&mut Self)) {
+        let outer = (self.inside_guard, self.returns);
+        self.inside_guard = false;
+        walk(self);
+        (self.inside_guard, self.returns) = outer;
     }
 }
 
@@ -188,32 +236,40 @@ impl<'a> Visit<'a> for Sites<'_> {
         if self.headers.contains(&first) {
             comparison.visit_expression(&branch.test);
         }
-        if comparison.0 {
-            let mut has_return = false;
-            for arm in std::iter::once(&branch.consequent).chain(&branch.alternate) {
-                let statements = match arm {
-                    Statement::BlockStatement(block) => block.body.as_slice(),
-                    stmt => std::slice::from_ref(stmt),
-                };
-                for stmt in statements {
-                    if let Statement::ReturnStatement(ret) = stmt {
-                        has_return = true;
-                        for line in self.line(ret.span.start)..=self.line(ret.span.end) {
-                            self.sites.insert(line, Site::Return);
-                        }
-                    }
-                }
-            }
-            if has_return {
-                for line in first..=self.line(branch.test.span().end) {
-                    self.sites.insert(line, Site::Predicate);
-                }
+        let outer = self.inside_guard;
+        let prior_returns = self.returns;
+        self.inside_guard |= comparison.0;
+        walk::walk_if_statement(self, branch);
+        self.inside_guard = outer;
+        if comparison.0 && self.returns > prior_returns {
+            for line in first..=self.line(branch.test.span().end) {
+                self.sites.insert(line, Site::Predicate);
             }
         }
-        walk::walk_if_statement(self, branch);
     }
 
-    fn visit_expression(&mut self, _expr: &Expression<'a>) {}
+    // A nested exit is enough to suppress generic predicate credit. Only
+    // the much narrower two-statement shape below can prove a result.
+    fn visit_return_statement(&mut self, ret: &oxc_ast::ast::ReturnStatement<'a>) {
+        if self.inside_guard {
+            self.returns += 1;
+            for line in self.line(ret.span.start)..=self.line(ret.span.end) {
+                self.sites.insert(line, Site::Return);
+            }
+        }
+        walk::walk_return_statement(self, ret);
+    }
+
+    fn visit_function(&mut self, function: &oxc_ast::ast::Function<'a>, flags: ScopeFlags) {
+        self.nested(|v| walk::walk_function(v, function, flags));
+    }
+
+    fn visit_arrow_function_expression(
+        &mut self,
+        arrow: &oxc_ast::ast::ArrowFunctionExpression<'a>,
+    ) {
+        self.nested(|v| walk::walk_arrow_function_expression(v, arrow));
+    }
 }
 
 impl Guard {
@@ -389,14 +445,13 @@ impl Guard {
         {
             return None;
         }
-        let mut names = named_import_owner_locals(test, owner, alias_map, workspace_root);
-        names.extend(related_tests::default_import_locals(
-            test,
-            owner,
-            alias_map,
-            workspace_root,
-            true,
-        ));
+        // A named default declaration creates a local function name, not
+        // a second named export for tests to import.
+        let names = if owner.exported_as_default {
+            related_tests::default_import_locals(test, owner, alias_map, workspace_root, true)
+        } else {
+            named_import_owner_locals(test, owner, alias_map, workspace_root)
+        };
         for check in &test.assertions {
             let (name, input, expected) = literal_check(check)?;
             let &(old, new) = self.results.get(&input.to_bits())?;
@@ -428,8 +483,12 @@ impl Guard {
             return None;
         }
         let range = owner.start_line..=owner.end_line;
-        let headers: BTreeSet<_> = changes.headers.range(range.clone()).copied().collect();
-        if headers.is_empty() {
+        let sites = changes
+            .sites
+            .range(range.clone())
+            .map(|(&line, &site)| (line, site))
+            .collect::<BTreeMap<_, _>>();
+        if sites.is_empty() {
             return None;
         }
         let added = changes.added.range(range.clone());
@@ -446,12 +505,15 @@ impl Guard {
             && end < owner.end_line
             && changes.removed.range(range).next().is_none()
             && added.count() == end - start + 1;
-        let source = owner.source_text.as_deref()?;
-        let previous = changes
-            .originals
-            .get(&owner.name)
-            .filter(|(current, _)| current == source)
-            .map(|(_, prior)| prior.clone());
+        let Some((source, previous)) = changes.originals.get(&owner.name).filter(|(current, _)| {
+            isolated && owner.source_text.as_deref() == Some(current.as_str())
+        }) else {
+            return Some(Self {
+                sites,
+                ..Self::default()
+            });
+        };
+        let previous = previous.clone();
         let base = owner.source_start_line();
         let inputs: BTreeSet<_> = candidates
             .iter()
@@ -459,7 +521,7 @@ impl Guard {
             .filter_map(literal_check)
             .map(|(_, input, _)| input.to_bits())
             .collect();
-        parse_on_worker(&owner.file, source, move |file, source, allocator| {
+        let mut proof = parse_on_worker(&owner.file, source, move |file, source, allocator| {
             let expr = Parser::new(allocator, source, source_type_for(file))
                 .parse_expression()
                 .ok()?;
@@ -470,53 +532,37 @@ impl Guard {
                 Expression::ArrowFunctionExpression(f) => (&f.params, &f.body, !f.r#async),
                 _ => return None,
             };
-            let mut sites = Sites {
-                source: SourceText::new(source),
-                base,
-                headers,
-                sites: BTreeMap::new(),
-            };
-            sites.visit_statements(&body.statements);
-            if sites.sites.is_empty() {
-                return None;
-            }
-            let mut result = Guard {
-                sites: std::mem::take(&mut sites.sites),
-                ..Guard::default()
-            };
+            let text = SourceText::new(source);
+            let line = |pos: u32| base + text.line_for_offset(pos as usize) - 1;
             let [
                 Statement::IfStatement(branch),
                 Statement::ReturnStatement(tail),
             ] = body.statements.as_slice()
             else {
-                return Some(result);
+                return None;
             };
             // A fall-through on an added line was not the old result.
-            if !isolated
-                || sites.line(branch.span.end) > end
-                || sites.line(tail.span.start) <= end
+            if line(branch.span.end) > end
+                || line(tail.span.start) <= end
                 || branch.alternate.is_some()
                 || !sync
                 || params.rest.is_some()
             {
-                return Some(result);
+                return None;
             }
             let [param] = params.items.as_slice() else {
-                return Some(result);
+                return None;
             };
             let ret = match &branch.consequent {
                 Statement::ReturnStatement(ret) => ret,
                 Statement::BlockStatement(block) => match block.body.as_slice() {
                     [Statement::ReturnStatement(ret)] => ret,
-                    _ => return Some(result),
+                    _ => return None,
                 },
-                _ => return Some(result),
+                _ => return None,
             };
             // Check the actual prior declaration, including its parameter
             // list. Only this insertion may separate the two expressions.
-            let Some(previous) = previous else {
-                return Some(result);
-            };
             let unchanged = source.lines().enumerate().filter_map(|(offset, text)| {
                 (!(start..=end).contains(&(base + offset))).then_some(text)
             });
@@ -524,12 +570,12 @@ impl Guard {
                 .filter(|text| !trivia(text))
                 .eq(previous.lines().filter(|text| !trivia(text)))
             {
-                return Some(result);
+                return None;
             }
             let Ok(old) =
                 Parser::new(allocator, &previous, source_type_for(file)).parse_expression()
             else {
-                return Some(result);
+                return None;
             };
             let old_body = match &old {
                 Expression::FunctionExpression(f) => f.body.as_deref(),
@@ -539,7 +585,7 @@ impl Guard {
             let Some([Statement::ReturnStatement(original)]) =
                 old_body.map(|body| body.statements.as_slice())
             else {
-                return Some(result);
+                return None;
             };
             if !original
                 .span
@@ -547,22 +593,21 @@ impl Guard {
                 .lines()
                 .eq(tail.span.source_text(source).lines())
             {
-                return Some(result);
+                return None;
             }
             let (BindingPattern::BindingIdentifier(id), Some(before), Some(after)) = (
                 &param.pattern,
                 original.argument.as_ref(),
                 ret.argument.as_ref(),
             ) else {
-                return Some(result);
+                return None;
             };
             if param.initializer.is_some() || !pure(before, 0) || !pure(after, 0) {
-                return Some(result);
+                return None;
             }
             let name = id.name.as_str();
-            let Some(raw) = bound(&branch.test, name, source) else {
-                return Some(result);
-            };
+            let raw = bound(&branch.test, name, source)?;
+            let mut result = Guard::default();
             let results = |input: f64| {
                 let (old, new) =
                     literal_eval::guarded_results(&branch.test, before, after, name, input)?;
@@ -592,5 +637,27 @@ impl Guard {
         })
         .ok()
         .flatten()
+        .unwrap_or_default();
+        // An exact check can already contain the example even when a
+        // namespace call or surrounding control flow prevents confirming
+        // execution. Do not offer a packet asking to repeat that check.
+        if let Some((_, example)) = &proof.example
+            && let Some(&(old, new)) = proof.results.get(&(*example as f64).to_bits())
+            && candidates.iter().any(|candidate| {
+                let test = candidate.test;
+                test.assertions
+                    .iter()
+                    .filter_map(literal_check)
+                    .any(|(callee, input, expected)| {
+                        input.to_bits() == (*example as f64).to_bits()
+                            && [old, new].iter().any(|v| v.to_bits() == expected.to_bits())
+                            && (callee.rsplit('.').next() == Some(owner.name.as_str())
+                                || test.imports_in_file.iter().any(|i| i.local == callee))
+                    })
+            })
+        {
+            proof.example = None;
+        }
+        Some(Self { sites, ..proof })
     }
 }

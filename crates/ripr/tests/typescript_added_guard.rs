@@ -369,6 +369,9 @@ fn multiline_and_ambiguous_insertions_do_not_credit_the_strict_bound() -> Result
         "  if (v > 100) {\n    console.log(v);\n    return 0;\n  }",
         "  if (v > 100) {\n    return (\n      0\n    );\n  }",
         "  if (v > 100) return 0;\n  else",
+        "  if (v > 100) { { return 0; } }",
+        "  if (v > 100) {\n    if (v > 101) return 0;\n  }",
+        "  if (v > 100) {\n    try { return 0; } finally {}\n  }",
     ] {
         for finding in inspect("", change, "v * 2", "expect(f(100)).toBe(200);")? {
             assert_ne!(finding["classification"], "exposed", "{change}");
@@ -434,18 +437,26 @@ fn independent_edits_preserve_the_inserted_guard_evidence() -> Result<(), String
 
 #[test]
 fn a_direct_default_import_can_observe_the_changed_result() -> Result<(), String> {
-    for local in ["f", "renamed"] {
+    for (binding, local, valid) in [
+        ("f", "f", true),
+        ("renamed", "renamed", true),
+        ("{ f }", "f", false),
+    ] {
         let head = "export default function f(v: number) {";
         let guard = "  if (v < 0) return 0;";
         let source = format!("{head}\n{guard}\n  return v * 2;\n}}\n");
         let test = format!(
-            "import {{ expect, test }} from 'vitest';\nimport {local} from './f';\ntest('check', () => {{ expect({local}(-1)).toBe(0); }});\n"
+            "import {{ expect, test }} from 'vitest';\nimport {binding} from './f';\ntest('check', () => {{ expect({local}(-1)).toBe(0); }});\n"
         );
         let diff = format!(
             "diff --git a/f.ts b/f.ts\n--- a/f.ts\n+++ b/f.ts\n@@ -1,3 +1,4 @@\n {head}\n+{guard}\n   return v * 2;\n }}\n"
         );
         let findings = run_check(source, test, diff, 2)?;
-        assert_eq!(findings[0]["classification"], "exposed");
+        assert_eq!(
+            findings[0]["classification"] == "exposed",
+            valid,
+            "{binding}"
+        );
         assert!(findings[0]["typescript_repair_packet"].is_null());
     }
     Ok(())
@@ -490,6 +501,56 @@ fn a_redirected_export_is_not_evidence_of_the_old_result() -> Result<(), String>
         );
         let findings = run_check(source, test, diff, 2)?;
         assert_ne!(findings[0]["classification"], "exposed");
+        assert_eq!(findings[0]["missing_discriminators"], serde_json::json!([]));
+        assert!(findings[0]["typescript_repair_packet"].is_null());
+    }
+    Ok(())
+}
+
+#[test]
+fn unsupported_methods_do_not_fall_back_to_guard_boundary_credit() -> Result<(), String> {
+    for (head, binding, receiver) in [
+        ("export class C {", "C", "new C()"),
+        ("export const c = {", "c", "c"),
+    ] {
+        let prefix = format!("{head}\n  f(v: number) {{");
+        let guard = "    if (v < 0) {\n      return 0;\n    }";
+        let source = format!("{prefix}\n{guard}\n    return v * 2;\n  }}\n}}\n");
+        let test = format!(
+            "import {{ expect, test }} from 'vitest';\nimport {{ {binding} }} from './f';\ntest('check', () => {{ expect({receiver}.f(0)).toBe(0); }});\n"
+        );
+        let diff = format!(
+            "diff --git a/f.ts b/f.ts\n--- a/f.ts\n+++ b/f.ts\n@@ -1,5 +1,8 @@\n {head}\n   f(v: number) {{\n+    if (v < 0) {{\n+      return 0;\n+    }}\n     return v * 2;\n   }}\n }}\n"
+        );
+        let findings = run_check(source, test, diff, 3)?;
+        assert_eq!(findings.len(), 2);
+        for finding in findings {
+            assert_ne!(finding["classification"], "exposed");
+            assert_eq!(finding["missing_discriminators"], serde_json::json!([]));
+            assert!(finding["typescript_repair_packet"].is_null());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn an_unconfirmed_existing_check_is_not_a_missing_example() -> Result<(), String> {
+    for (binding, body) in [
+        ("* as api", "expect(api.f(-1)).toBe(0);"),
+        ("{ f }", "const n = 1; expect(f(-1)).toBe(0);"),
+        ("{ f }", "expect(f(-1)).toBe(-2); const n = 1;"),
+    ] {
+        let head = "export function f(v: number) {";
+        let guard = "  if (v < 0) return 0;";
+        let source = format!("{head}\n{guard}\n  return v * 2;\n}}\n");
+        let test = format!(
+            "import {{ expect, test }} from 'vitest';\nimport {binding} from './f';\ntest('check', () => {{ {body} }});\n"
+        );
+        let diff = format!(
+            "diff --git a/f.ts b/f.ts\n--- a/f.ts\n+++ b/f.ts\n@@ -1,3 +1,4 @@\n {head}\n+{guard}\n   return v * 2;\n }}\n"
+        );
+        let findings = run_check(source, test, diff, 2)?;
+        assert_eq!(findings[0]["classification"], "infection_unknown", "{body}");
         assert_eq!(findings[0]["missing_discriminators"], serde_json::json!([]));
         assert!(findings[0]["typescript_repair_packet"].is_null());
     }

@@ -656,8 +656,9 @@ unchanged return. The adapter reconstructs the previous module and checks
 that the same direct export had only that return. A blank or comment can
 be replaced by the guard. Inert sibling edits are allowed. Ambiguous
 exports and possible reassignments supply no witness. The guard compares
-the parameter with a finite decimal literal, on either side of `<`, `<=`, `>` or `>=`. For an integer bound
-the preview tries the bound and the two nearest safe integers on each side,
+the parameter with a finite decimal literal, on either side of `<`, `<=`,
+`>` or `>=`. For an integer bound the preview tries the bound and the two
+nearest safe integers on each side,
 keeping only inputs that enter the guard. It suggests an input
 only if evaluating the two numeric returns at that input gives distinct
 finite results in the safe range. An unsupported expression, another
@@ -669,8 +670,11 @@ call must check the entire result against a numeric literal matching
 exactly one version. The callback must contain direct checks in execution
 order. Earlier checks must pass on both versions to credit a later one.
 Opposite signed zeros alone never count. The guard and its separate
-return share that requirement. Preview repair still
-requires the existing module and packet checks and leaves the expected
+return share that requirement. A nested return or method can rule out
+credit without supplying a witness. An exact check already comparing
+the suggested call with one of the two results is never a missing example,
+even when its execution is uncertain. Preview repair still requires the
+existing module and packet checks and leaves the expected
 value to the test author. For a validated packet, compact agent explain
 keeps the missing check even if the related test already uses an exact
 matcher on another input. Existing comparison edits keep their own rules.
