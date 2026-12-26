@@ -1229,6 +1229,7 @@ fn backend_code_lens_handler_delegates_to_lens_helper() -> Result<(), String> {
         out_of_scope_test_file_findings: 0,
         owner_opt_out_findings: 0,
         unavailable_adapter: super::state::UnavailableAdapterCoverage::default(),
+        untracked_routed_paths: Vec::new(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
     };
@@ -12145,6 +12146,7 @@ async fn did_open_matching_disk_bytes_with_stale_committed_snapshot_keeps_refres
         out_of_scope_test_file_findings: 0,
         owner_opt_out_findings: 0,
         unavailable_adapter: super::state::UnavailableAdapterCoverage::default(),
+        untracked_routed_paths: Vec::new(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
     };
@@ -18103,6 +18105,7 @@ fn sample_analysis_snapshot(
         out_of_scope_test_file_findings: 0,
         owner_opt_out_findings: 0,
         unavailable_adapter: super::state::UnavailableAdapterCoverage::default(),
+        untracked_routed_paths: Vec::new(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
     }
@@ -26244,6 +26247,7 @@ fn quarantine_workspace_diagnostics(
         out_of_scope_test_file_findings: 0,
         owner_opt_out_findings: 0,
         unavailable_adapter: super::state::UnavailableAdapterCoverage::default(),
+        untracked_routed_paths: Vec::new(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
     };
@@ -27287,6 +27291,7 @@ fn partition_workspace_diagnostics(
         out_of_scope_test_file_findings: 0,
         owner_opt_out_findings: 0,
         unavailable_adapter: super::state::UnavailableAdapterCoverage::default(),
+        untracked_routed_paths: Vec::new(),
         language_view: None,
         rust_diagnostic_origins: Default::default(),
     };
@@ -27653,6 +27658,7 @@ fn disabled_language_workspace_diagnostics(
         out_of_scope_test_file_findings: 0,
         owner_opt_out_findings: 0,
         unavailable_adapter,
+        untracked_routed_paths: Vec::new(),
         language_view: Some(not_selected_language_view("python")),
         rust_diagnostic_origins: Default::default(),
     };
@@ -28066,6 +28072,7 @@ async fn workspace_status_uncompiled_perl_recovery_does_not_claim_enablement() -
                 nested_packages: Vec::new(),
             },
         ]),
+        untracked_routed_paths: Vec::new(),
         language_view: Some(not_selected_language_view("perl")),
         rust_diagnostic_origins: Default::default(),
     };
@@ -37938,7 +37945,7 @@ fn empty_scope_disclosure_names_the_default_base_for_an_empty_diff() -> Result<(
         )
     };
     let disclose = |outcome: &AnalysisOutcome, requested: Option<&str>| {
-        super::backend::empty_scope_disclosure(Some(outcome), requested, false)
+        super::backend::empty_scope_disclosure(Some(outcome), requested, false, &[])
             .ok_or_else(|| format!("disclosure expected for {outcome:?}"))
     };
 
@@ -38079,6 +38086,7 @@ fn clean_tree_serves_a_passive_empty_scope_marker_and_a_tree_with_rows_does_not(
         clean.snapshot.analysis_outcome.as_ref(),
         clean.snapshot.base.as_deref(),
         false,
+        &[],
     )
     .ok_or("empty-scope disclosure expected")?;
     if marker.source.as_deref() != Some("ripr")

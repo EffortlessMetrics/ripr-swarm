@@ -535,15 +535,17 @@ focused next action without reading the full repo report:
 - when any seam is named, one top-level `value_basis` note, in one of two
   wordings. While a changed line reaches every named seam, it says
   `expression` and `arm_result` are read from the changed code, so a new test
-  asserts what that code does now; that an input whose behavior did not
+  asserts what the change is meant to do, and the code doing otherwise is
+  reported instead of asserted (#20247); that an input whose behavior did not
   change keeps its value; and that `candidate_values` are inputs or values to
   assert, not all of one kind (#15361). For any other named seam (a seam
   asked for by its ID, a repository fallback after a comment-only or an
   unrelated change, a seam chosen for its owner, its test or its file), it
   says the values are the current source's behavior, that a seam counts as
   changed code there only where its `why_now.reason` is
-  `changed_line_intersects_seam`, and the same two things about what to
-  assert (#15361 review). Each note says no more: it is spent against the
+  `changed_line_intersects_seam`, that a test asserts what the code is
+  meant to do and reports code that does otherwise (#20247), and the same
+  about `candidate_values` (#15361 review). Each note says no more: it is spent against the
   brief's byte ceiling;
 - RIPR stage evidence summary;
 - recommended test placement when available;
@@ -899,7 +901,10 @@ start artifacts remain byte-identical, and refusal envelopes remain unchanged.
 Production-path nonempty fixtures with max-seams 1 cover 1,000 contiguous and
 isolated lines plus multiple files, semantic expansion and final-byte counts.
 Literal unit controls cover Unicode/path punctuation and integer boundaries.
-Shared schema controls reject mixed, missing and unknown profiles and malformed
-pairs; deliberate dropped/merged-range controls challenge the semantic oracle.
+The schema requires exactly two nonnegative integers per pair and rejects
+mixed, missing and unknown profiles. The producer emits pairs with `start <= end`.
+The CLI test checks endpoint order within each pair and preserves overlap
+between pairs during expansion. Dropped or incorrectly merged ranges fail the
+full-document comparison.
 No truncation, token dependency, runtime authority change, universal byte/token
 savings, provider cost, or complete journey improvement is claimed.
