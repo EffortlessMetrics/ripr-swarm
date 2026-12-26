@@ -96,6 +96,39 @@ fn a_member_that_may_read_the_argument_keeps_the_credit() -> Result<(), String> 
 }
 
 #[test]
+fn a_separate_test_that_may_notice_the_argument_keeps_the_credit() -> Result<(), String> {
+    let label = "assert build('ann', role='admin').label() == 'Ann'";
+    let users =
+        format!("{PLAIN}\n\ndef role_of(name):\n    return build(name, role='admin').role\n");
+    for other in [
+        "def test_role():\n    assert build('ann', role='admin').role == 'admin'",
+        "def test_tag():\n    assert build('ann', role='admin').tag() == 'admin!'",
+        "def test_whole():\n    assert vars(build('ann', role='admin')) == {}",
+        "def test_through_another():\n    assert role_of('ann') == 'admin'",
+        "def test_handed_on():\n    assert apply(build, 'ann')",
+        "class TestUser:\n    def test_kept(self):\n        assert self.user.role == 'admin'",
+    ] {
+        assert_eq!(
+            class_of(&users, &format!("{label}\n\n\n{other}"))?,
+            ExposureClass::Exposed,
+            "{other}"
+        );
+    }
+    for other in [
+        "def test_name():\n    assert build('bob', role='admin').name == 'bob'",
+        "def test_local():\n    user = build('bob', role='admin')\n    assert user.short == 'b'",
+        "def test_unrelated():\n    assert 1 + 1 == 2",
+    ] {
+        assert_eq!(
+            class_of(&users, &format!("{label}\n\n\n{other}"))?,
+            ExposureClass::WeaklyExposed,
+            "{other}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn a_position_counts_only_the_fields_that_take_an_argument() -> Result<(), String> {
     // `first` stands above `name` and `role`; the call passes both by position.
     let class = |first: &str| {
@@ -156,7 +189,13 @@ fn parses_for(source: &str, line: &str, old: &str) -> Result<bool, String> {
         .find(|owner| owner.owner_kind == Some(OwnerKind::Function))
         .ok_or("the source needs a function")?;
     let before = module_parse::uncached_module_parses();
-    built_object_member::members_without_changed_argument(owner, source, at + 1, (Some(old), line));
+    built_object_member::members_without_changed_argument(
+        owner,
+        source,
+        at + 1,
+        (Some(old), line),
+        (&owners, &[]),
+    );
     Ok(module_parse::uncached_module_parses() > before)
 }
 

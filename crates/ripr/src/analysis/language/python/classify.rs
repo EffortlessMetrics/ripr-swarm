@@ -1233,6 +1233,7 @@ fn classify_change_for_owner_inner<'a>(
             source,
             line,
             (old_line_text, line_text),
+            (owners, all_tests),
         )
     });
     // The alignment index depends only on the owner and the run's tests, so a

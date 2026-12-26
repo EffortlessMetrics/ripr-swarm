@@ -3071,7 +3071,10 @@ mutant calibrates the rule; ripr reports only the static shape.
     method counts as reading the argument when it names the attribute, uses
     a member that does, or passes `self` on. Both values must be names,
     literals or `and`/`or`/`if` over them, so the edit cannot make the call
-    fail. A class from another module keeps its reading.
+    fail. A class from another module keeps its reading. The credit also
+    stays when any test of the run may notice the edit: it reads a member
+    that reads the argument, names a function that runs the owner, or uses
+    the owner's result in another way.
     A builtin over one element of the result (`sum(f(x)[0])`, or two
     constant subscripts for a deeper part) is coarse for an edit inside one
     element of the returned display, comprehension or dict value (#20425),

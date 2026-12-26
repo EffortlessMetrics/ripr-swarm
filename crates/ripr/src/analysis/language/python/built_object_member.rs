@@ -18,6 +18,9 @@ use rustpython_parser::ast::{self, Constant, Expr, ExprContext, Mod, Ranged, Stm
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+mod noticing;
+use noticing::Members;
+
 /// How the built class stores a constructor argument.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Build {
@@ -30,14 +33,21 @@ enum Build {
 }
 
 /// The attributes and methods of the object `owner` returns that cannot read
-/// the constructor argument changed at `line`; empty when that is not known.
+/// the constructor argument changed at `line`; empty when that is not known,
+/// or when a test of the `run` (its functions and tests) may notice the edit.
 pub(super) fn members_without_changed_argument(
     owner: &PythonOwner,
     source: &str,
     line: usize,
     (old_line, new_line): (Option<&str>, &str),
+    run: (&[PythonOwner], &[PythonTest]),
 ) -> Vec<String> {
-    changed_argument_members(owner, source, line, (old_line, new_line)).unwrap_or_default()
+    changed_argument_members(owner, source, line, (old_line, new_line))
+        .filter(|members| {
+            !members.unread.is_empty() && !noticing::a_test_may_notice(members, owner, run)
+        })
+        .map(|members| members.unread)
+        .unwrap_or_default()
 }
 
 fn changed_argument_members(
@@ -45,7 +55,7 @@ fn changed_argument_members(
     source: &str,
     line: usize,
     (old_line, new_line): (Option<&str>, &str),
-) -> Option<Vec<String>> {
+) -> Option<Members> {
     let old_line = old_line?;
     if owner.owner_kind != Some(OwnerKind::Function)
         || !owner.decorators.is_empty()
@@ -519,13 +529,13 @@ impl Uses {
 
 /// The attributes and methods of the class whose reading cannot reach any of
 /// `changed`.
-fn unread_members(class: &ast::StmtClassDef, changed: &BTreeSet<String>) -> Vec<String> {
+fn unread_members(class: &ast::StmtClassDef, changed: &BTreeSet<String>) -> Members {
     let mut methods: BTreeMap<&str, Uses> = BTreeMap::new();
     for stmt in &class.body {
         if let Stmt::FunctionDef(function) = stmt {
             let uses = Uses::of(&function.body);
             if methods.insert(function.name.as_str(), uses).is_some() {
-                return Vec::new();
+                return Members::default();
             }
         }
     }
@@ -579,7 +589,16 @@ fn unread_members(class: &ast::StmtClassDef, changed: &BTreeSet<String>) -> Vec<
             .into_iter()
             .filter(|name| !changed.contains(name) && !methods.contains_key(name.as_str())),
     );
-    members
+    let reading = reading
+        .into_iter()
+        .filter(|name| !name.starts_with("__"))
+        .map(str::to_string)
+        .chain(changed.iter().cloned())
+        .collect();
+    Members {
+        unread: members,
+        reading,
+    }
 }
 
 /// Whether the assertion reads the owner's result, and only through
@@ -613,13 +632,19 @@ pub(super) fn reads_only_members(
     };
     let locals = result_locals(&module.body, callees, members);
     let reads = result_reads(&assertion.body, callees, &locals, members);
-    reads.through_member > 0 && !reads.otherwise
+    reads.through_member > 0
+        && reads.through_member == reads.results
+        && reads.mentions == reads.calls
 }
 
-#[derive(Default)]
 struct ResultReads {
+    /// Owner calls, and mentions of a local bound to one.
+    results: usize,
+    /// The results read as `<result>.<member>`.
     through_member: usize,
-    otherwise: bool,
+    /// Mentions of the owner, called or not.
+    mentions: usize,
+    calls: usize,
 }
 
 /// How these statements read the owner's result, by call or by local.
@@ -651,8 +676,10 @@ fn result_reads(
         }
     });
     ResultReads {
+        results,
         through_member,
-        otherwise: through_member != results || callee_mentions != owner_calls,
+        mentions: callee_mentions,
+        calls: owner_calls,
     }
 }
 
