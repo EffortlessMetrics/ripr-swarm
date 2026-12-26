@@ -29440,6 +29440,33 @@
           "type": "must_not_emit_repair_packet"
         }
       ]
+    },
+    {
+      "id": "typescript_one_line_guard_throw_condition_throws",
+      "language": "typescript",
+      "tier": "pure",
+      "source_fixture": "fixtures/typescript_one_line_guard_throw_condition_throws",
+      "vector": "a_one_line_guard_condition_that_throws_first_is_never_exposed",
+      "probe_family": "predicate",
+      "assertions": [
+        {
+          "type": "must_not_report_clean"
+        },
+        {
+          "type": "expected_finding_count",
+          "count": 1
+        },
+        {
+          "type": "must_not_promote"
+        },
+        {
+          "type": "expected_class",
+          "class": "weakly_exposed"
+        },
+        {
+          "type": "must_not_emit_repair_packet"
+        }
+      ]
     }
   ]
 }

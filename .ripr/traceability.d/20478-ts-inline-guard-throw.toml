@@ -9,12 +9,17 @@ tests = [
   "crates/ripr/tests/typescript_inline_guard_throw.rs::inline_guarded_throw_needs_the_guard_to_run_first_and_escape",
   "crates/ripr/tests/typescript_inline_guard_throw.rs::inline_guarded_throw_needs_an_observable_message_or_class_edit",
   "crates/ripr/tests/typescript_inline_guard_throw.rs::a_comment_naming_the_owner_does_not_hide_an_unentered_guard",
+  "crates/ripr/tests/typescript_inline_guard_throw.rs::inline_guarded_throw_needs_a_path_that_cannot_throw",
+  "crates/ripr/tests/typescript_inline_guard_throw.rs::inline_guarded_throw_needs_a_pin_that_passes_on_one_version",
+  "crates/ripr/tests/typescript_inline_guard_throw.rs::inline_guarded_throw_needs_built_in_error_classes",
+  "crates/ripr/tests/typescript_inline_guard_throw.rs::inline_guarded_throw_credits_total_conditions",
 ]
 fixtures = [
   "fixtures/typescript_unentered_guard_owner_named_in_comment",
   "fixtures/typescript_one_line_guard_throw_unproven_method_entry",
   "fixtures/typescript_one_line_guard_throw_after_helper_throw",
   "fixtures/typescript_one_line_guard_throw_cause_edit",
+  "fixtures/typescript_one_line_guard_throw_condition_throws",
 ]
 code = [
   "crates/ripr/src/analysis/language/typescript/one_line_guard_throw.rs",

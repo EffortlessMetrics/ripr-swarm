@@ -486,3 +486,218 @@ fn inline_guarded_throw_needs_an_observable_message_or_class_edit() -> Result<()
     assert_ne!(class, "exposed");
     Ok(())
 }
+
+/// The classification of each `(template, condition, edit, assertion)` row,
+/// none of which may read `exposed`: the test behaves the same on both
+/// versions, or ripr cannot prove it does not.
+fn none_exposed(rows: &[(&str, &str, (&str, &str), &str)]) -> Result<(), Box<dyn Error>> {
+    assert_eq!(
+        one_line(FUNCTION, CONDITION, (OLD, NEW), PIN)?,
+        "exposed",
+        "the issue's repro"
+    );
+    for (template, condition, statements, assertion) in rows {
+        let class = one_line(template, condition, *statements, assertion)?;
+        assert_ne!(
+            class, "exposed",
+            "{template} {condition} {statements:?} {assertion}"
+        );
+    }
+    Ok(())
+}
+
+const RANGE_TO_TYPE: (&str, &str) = (
+    r#"throw new RangeError("no");"#,
+    r#"throw new TypeError("no");"#,
+);
+const TYPE_MESSAGE: (&str, &str) = (
+    r#"throw new TypeError("no");"#,
+    r#"throw new TypeError("nope");"#,
+);
+
+/// Binding a parameter or evaluating a condition throws first, so the pinned
+/// class is thrown (or not) on both versions.
+#[test]
+fn inline_guarded_throw_needs_a_path_that_cannot_throw() -> Result<(), Box<dyn Error>> {
+    let object = "export function guard(o: any, id: string): string {\n  @G\n  return id;\n}\n";
+    let earlier = "export function guard(o: any, id: string): string {\n  if (o.x && id === \"zzz\") return o;\n  @G\n  return id;\n}\n";
+    let bigint = "export function guard(o: any, id: string): string {\n  if (o + 1n && id === \"zzz\") return o;\n  @G\n  return id;\n}\n";
+    let destructured = "export function guard({ strict }: any, id: string): string {\n  @G\n  return id;\n}\n";
+    let rest = "export function guard(...ids: string[]): string {\n  @G\n  return ids[0];\n}\n";
+    let defaulted = "export function guard(id: string = \"a\"): string {\n  @G\n  return id;\n}\n";
+    let hoisted = "export function guard(id: string): string {\n  @G\n  return id;\n  function id() {}\n}\n";
+    let null = r#"expect(() => guard(null, "constructor")).toThrow(TypeError);"#;
+    let chai = r#"expect(() => guard(null, "constructor")).to.throw(TypeError);"#;
+    let coerce = r#"expect(() => guard(1, "constructor")).toThrow(TypeError);"#;
+    let message = r#"assert.throws(() => guard(null, "constructor"), { message: "no" });"#;
+    let text = (OLD, NEW);
+    let or_member = r#"o.x || id === "constructor""#;
+    let mut rows = vec![
+        (earlier, CONDITION, RANGE_TO_TYPE, null),
+        (earlier, CONDITION, RANGE_TO_TYPE, chai),
+        (earlier, CONDITION, text, message),
+        (object, or_member, RANGE_TO_TYPE, null),
+        (destructured, CONDITION, RANGE_TO_TYPE, null),
+        (bigint, CONDITION, RANGE_TO_TYPE, coerce),
+        (
+            object,
+            r#"o + 1n === 2n || id === "constructor""#,
+            RANGE_TO_TYPE,
+            coerce,
+        ),
+        (rest, "ids.length > 0", text, PIN),
+        (defaulted, CONDITION, text, PIN),
+        (hoisted, CONDITION, text, PIN),
+    ];
+    for condition in [
+        r#"o.length > 0 || id === "constructor""#,
+        r#"o < 0 || id === "constructor""#,
+        r#"o?.x || id === "constructor""#,
+        r#""a" in o || id === "constructor""#,
+        r#"o instanceof Error || id === "constructor""#,
+        r#"o == 1 || id === "constructor""#,
+        r#"o.x === 1 || id === "constructor""#,
+    ] {
+        rows.push((object, condition, text, message));
+    }
+    none_exposed(&rows)
+}
+
+/// A class pin must name the old or the new class, and an object or regex
+/// pin must accept exactly one of the two throws.
+#[test]
+fn inline_guarded_throw_needs_a_pin_that_passes_on_one_version() -> Result<(), Box<dyn Error>> {
+    let class_pins = [
+        r#"expect(() => guard("constructor")).toThrow(Object);"#,
+        r#"expect(() => guard("constructor")).toThrow(SyntaxError);"#,
+        r#"expect(() => guard("constructor")).toThrow(Error);"#,
+        r#"expect(() => guard("constructor")).to.throw(Object);"#,
+        r#"assert.throws(() => guard("constructor"), { name: "TypeError", message: "zzz" });"#,
+        r#"assert.throws(() => guard("constructor"), { name: "SyntaxError", message: "no" });"#,
+        r#"assert.throws(() => guard("constructor"), { name: "TypeError", message: "no", code: "E" });"#,
+        r#"assert.throws(() => guard("constructor"), new SyntaxError("no"));"#,
+        r#"assert.throws(() => guard("constructor"), /^TypeError: zzz.*/);"#,
+    ];
+    let rows: Vec<_> = class_pins
+        .iter()
+        .map(|assertion| (FUNCTION, CONDITION, RANGE_TO_TYPE, *assertion))
+        .collect();
+    none_exposed(&rows)?;
+    for assertion in [
+        r#"expect(() => guard("constructor")).toThrow(TypeError);"#,
+        r#"expect(() => guard("constructor")).toThrow(RangeError);"#,
+        r#"assert.throws(() => guard("constructor"), new TypeError("no"));"#,
+        r#"assert.throws(() => guard("constructor"), /RangeError/);"#,
+    ] {
+        let class = one_line(FUNCTION, CONDITION, RANGE_TO_TYPE, assertion)?;
+        assert_eq!(class, "exposed", "{assertion}");
+    }
+    // The matcher never receives the thrown error: the call is not wrapped,
+    // or is wrapped in a function of the wrong kind.
+    none_exposed(&[
+        (
+            FUNCTION,
+            CONDITION,
+            (OLD, NEW),
+            r#"expect(guard("constructor")).toThrow("nope");"#,
+        ),
+        (
+            FUNCTION,
+            CONDITION,
+            (OLD, NEW),
+            r#"expect(async () => guard("constructor")).toThrow("nope");"#,
+        ),
+        (
+            FUNCTION,
+            CONDITION,
+            (OLD, NEW),
+            r#"return assert.rejects(() => guard("constructor"), { message: "no" });"#,
+        ),
+    ])
+}
+
+/// A class whose first argument is not the message, a rebound built-in name,
+/// an edit of both message and class, and a replaced export.
+#[test]
+fn inline_guarded_throw_needs_built_in_error_classes() -> Result<(), Box<dyn Error>> {
+    let truncating = "class Trunc extends Error { constructor(m: string) { super(m.slice(0, 2)); } }\n";
+    let trunc = format!("{truncating}{FUNCTION}");
+    let shadows: Vec<String> = [
+        "class TypeError extends Error { constructor(m: string) { super(m.slice(0, 2)); } }",
+        "const TypeError = Error;",
+        "function TypeError(m: string) { return new Error(m.slice(0, 2)); }",
+        "import { TypeError } from \"./deny\";",
+        "globalThis.TypeError = class extends Error {} as any;",
+    ]
+    .iter()
+    .map(|binding| format!("{binding}\n{FUNCTION}"))
+    .collect();
+    let parameter = "export function guard(id: string, TypeError: any): string {\n  @G\n  return id;\n}\n";
+    let commonjs = format!("{FUNCTION}module.exports.guard = () => {{ throw new Error(\"no\"); }};\n");
+    let mut rows = vec![
+        (
+            trunc.as_str(),
+            CONDITION,
+            (
+                r#"throw new Trunc("no");"#,
+                r#"throw new Trunc("nope");"#,
+            ),
+            PIN,
+        ),
+        (
+            FUNCTION,
+            CONDITION,
+            (
+                r#"throw new AggregateError("no");"#,
+                r#"throw new AggregateError("nope");"#,
+            ),
+            PIN,
+        ),
+        (parameter, CONDITION, TYPE_MESSAGE, PIN),
+        (commonjs.as_str(), CONDITION, (OLD, NEW), PIN),
+        (
+            FUNCTION,
+            CONDITION,
+            RANGE_TO_TYPE,
+            r#"const RangeError = Error; expect(() => guard("constructor")).toThrow(RangeError);"#,
+        ),
+        // Message and class both change: this pin fails on both versions.
+        (
+            FUNCTION,
+            CONDITION,
+            (
+                r#"throw new RangeError("no");"#,
+                r#"throw new TypeError("nope");"#,
+            ),
+            r#"assert.throws(() => guard("constructor"), { name: "TypeError", message: "no" });"#,
+        ),
+    ];
+    for template in &shadows {
+        rows.push((template.as_str(), CONDITION, TYPE_MESSAGE, PIN));
+    }
+    none_exposed(&rows)
+}
+
+/// The conditions that are read: none of them can throw for these arguments.
+#[test]
+fn inline_guarded_throw_credits_total_conditions() -> Result<(), Box<dyn Error>> {
+    let number = "export function guard(n: number): number {\n  @G\n  return n;\n}\n";
+    let list = "export function guard(xs: number[]): number[] {\n  @G\n  return xs;\n}\n";
+    for (template, condition, argument) in [
+        (FUNCTION, r#"typeof id === "string" && id === "constructor""#, r#""constructor""#),
+        (FUNCTION, r#"!(id !== "constructor")"#, r#""constructor""#),
+        (FUNCTION, "!id", r#""""#),
+        (FUNCTION, "id.length === 11", r#""constructor""#),
+        (FUNCTION, "id.length > 3", r#""constructor""#),
+        (number, "n < 0", "-1"),
+        (number, "n >= 3", "3"),
+        (list, "xs.length === 0", "[]"),
+    ] {
+        let assertion = format!("assert.throws(() => guard({argument}), {{ message: \"no\" }});");
+        let class = one_line(template, condition, (OLD, NEW), &assertion)?;
+        assert_eq!(class, "exposed", "{condition}");
+    }
+    let rejects = r#"return expect(async () => guard("constructor")).rejects.toThrow(/^no$/);"#;
+    assert_eq!(one_line(FUNCTION, CONDITION, (OLD, NEW), rejects)?, "exposed");
+    Ok(())
+}
