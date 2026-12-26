@@ -120,6 +120,90 @@ fn changed_range_compound_context_preserves_independent_owner_credit() -> Result
     Ok(())
 }
 
+/// Each row is a source, its test, a patch, and the class of every changed
+/// line that is not a loop header. The rows were run with pytest: breaking a
+/// line that reads `exposed` fails the row's test (#21212).
+#[test]
+fn an_added_or_moved_loop_leaves_oracle_credit_on_its_siblings() -> Result<(), String> {
+    use ExposureClass::{Exposed, StaticUnknown};
+    let rows = [
+        (
+            "added loop with an exact test",
+            "def names(items):\n    for item in items:\n        if not item:\n            raise ValueError('empty name')\n    return sorted(items)\n",
+            "import pytest\nfrom src.subject import names\n\ndef test_sorted():\n    assert names(['b', 'a']) == ['a', 'b']\n\ndef test_empty():\n    with pytest.raises(ValueError, match='empty name'):\n        names([''])\n",
+            "@@ -1,2 +1,5 @@\n def names(items):\n-    return list(items)\n+    for item in items:\n+        if not item:\n+            raise ValueError('empty name')\n+    return sorted(items)\n",
+            vec![(3, Exposed), (4, Exposed), (5, Exposed)],
+        ),
+        (
+            "moved loop with an exact test",
+            "def total(items, extra):\n    acc = 0\n    for item in items:\n        acc += item\n    return acc + extra\n",
+            "from src.subject import total\n\ndef test_total():\n    assert total([1, 2], 4) == 7\n",
+            "@@ -1,6 +1,5 @@\n def total(items, extra):\n     acc = 0\n-    if extra:\n-        for item in items:\n-            acc += item\n-    return acc\n+    for item in items:\n+        acc += item\n+    return acc + extra\n",
+            vec![(4, Exposed), (5, Exposed)],
+        ),
+        (
+            "added counted loop with an exact test",
+            "def total(n):\n    acc = 0\n    for item in range(n):\n        acc += item\n    return acc\n",
+            "from src.subject import total\n\ndef test_total():\n    assert total(4) == 6\n",
+            "@@ -1,2 +1,5 @@\n def total(n):\n-    return n\n+    acc = 0\n+    for item in range(n):\n+        acc += item\n+    return acc\n",
+            vec![(2, Exposed), (4, Exposed), (5, Exposed)],
+        ),
+        (
+            "added loop with a weak test claims no gap",
+            "def total(items):\n    acc = 0\n    for item in items:\n        acc += item\n    return acc\n",
+            "from src.subject import total\n\ndef test_total():\n    assert total([1, 2]) is not None\n",
+            "@@ -1,2 +1,5 @@\n def total(items):\n-    return len(items)\n+    acc = 0\n+    for item in items:\n+        acc += item\n+    return acc\n",
+            vec![(2, StaticUnknown), (4, StaticUnknown), (5, StaticUnknown)],
+        ),
+        (
+            "added loop that a literal empty list never enters",
+            "def total(items):\n    acc = 0\n    for item in items:\n        acc += item\n    return acc\n",
+            "from src.subject import total\n\ndef test_total():\n    assert total([]) == 0\n",
+            "@@ -1,2 +1,5 @@\n def total(items):\n-    return 0\n+    acc = 0\n+    for item in items:\n+        acc += item\n+    return acc\n",
+            vec![(2, Exposed), (4, StaticUnknown), (5, Exposed)],
+        ),
+        (
+            "added loop that a named empty list never enters",
+            "def total(items):\n    acc = 0\n    for item in items:\n        acc += item\n    return acc\n",
+            "from src.subject import total\n\ndef test_total():\n    rows = []\n    assert total(rows) == 0\n",
+            "@@ -1,2 +1,5 @@\n def total(items):\n-    return 0\n+    acc = 0\n+    for item in items:\n+        acc += item\n+    return acc\n",
+            vec![(2, Exposed), (4, StaticUnknown), (5, Exposed)],
+        ),
+        (
+            "a named list the test fills enters the loop",
+            "def total(items):\n    acc = 0\n    for item in items:\n        acc += item\n    return acc\n",
+            "from src.subject import total\n\ndef test_total():\n    rows = []\n    rows.append(3)\n    assert total(rows) == 3\n",
+            "@@ -1,2 +1,5 @@\n def total(items):\n-    return 0\n+    acc = 0\n+    for item in items:\n+        acc += item\n+    return acc\n",
+            vec![(2, Exposed), (4, Exposed), (5, Exposed)],
+        ),
+        (
+            "a replaced header keeps its siblings undecided",
+            "def total(items):\n    acc = 0\n    for item in items:\n        acc += item\n    return acc\n",
+            "from src.subject import total\n\ndef test_total():\n    assert total([1, 2]) == 3\n",
+            "@@ -1,5 +1,5 @@\n def total(items):\n     acc = 0\n-    for item in items[1:]:\n+    for item in items:\n         acc += item\n-    return acc + items[0]\n+    return acc\n",
+            vec![(5, StaticUnknown)],
+        ),
+    ];
+    for (name, source, test, patch, expected) in rows {
+        let mut read: Vec<_> = analyze(source, test, patch)?
+            .into_iter()
+            .filter(|finding| finding.source_currentness.permits_candidate_action())
+            .map(|finding| (finding.probe.location.line, finding.class))
+            .collect();
+        read.sort_by_key(|(line, _)| *line);
+        let header = source
+            .lines()
+            .position(|line| line.trim_start().starts_with("for "))
+            .ok_or("header")?
+            + 1;
+        let mut wanted = expected;
+        wanted.push((header, StaticUnknown));
+        wanted.sort_by_key(|(line, _)| *line);
+        assert_eq!(read, wanted, "{name}");
+    }
+    Ok(())
+}
+
 #[test]
 fn changed_range_compound_ownership_uses_source_coordinates() -> Result<(), String> {
     use super::owners_tests::extract_owners;
@@ -176,7 +260,7 @@ fn changed_range_compound_ownership_uses_source_coordinates() -> Result<(), Stri
         );
         let names: Vec<_> = owners
             .iter()
-            .filter(|owner| affected.contains(&owner.symbol_id()))
+            .filter(|owner| affected.contains_key(&owner.symbol_id()))
             .map(|owner| owner.qualified_name.as_str())
             .collect();
         assert_eq!(names, expected, "{patch}");
@@ -224,7 +308,7 @@ fn changed_top_level_lines_read_the_module_loop_headers_once() -> Result<(), Str
     let before = reads();
     let affected =
         super::range_activation::compound_loop_owners(&changed[0], &source, &owners, None, &[]);
-    assert!(affected.contains(&module.symbol_id()), "{affected:?}");
+    assert!(affected.contains_key(&module.symbol_id()), "{affected:?}");
     let first = reads() - before;
     assert!(
         (1..=2).contains(&first),
@@ -241,7 +325,13 @@ fn changed_top_level_lines_read_the_module_loop_headers_once() -> Result<(), Str
     for (line, expected) in [(interior, true), (body, false), (1, false)] {
         let text = source.lines().nth(line - 1).ok_or("line")?;
         let limit = super::range_activation::loop_context_limit(
-            module, &source, line, text, None, false, false,
+            module,
+            &source,
+            line,
+            text,
+            None,
+            false,
+            super::range_activation::LoopEdit::None,
         );
         assert_eq!(limit.is_some(), expected, "line {line}: {text}");
     }
