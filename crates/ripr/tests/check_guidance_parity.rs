@@ -1366,6 +1366,25 @@ fn guidance_findings_missing_from_the_gap_ledger_never_read_pass() -> Result<(),
     // block and has no seam or canonical identity, so it must not replace
     // the record: the ledger's decision keeps the identities a baseline diff
     // matches on, and nothing is reported as judged from the guidance.
+    // A reviewed baseline taken from the plain guidance holds the gap.
+    const REVIEWED: &str = "target/ripr/reviewed-baseline.json";
+    review_comments(root)?;
+    gate("acknowledgeable", false)?;
+    let created = run_ripr(
+        root,
+        &["baseline", "create", "--from", GATE_JSON, "--out", REVIEWED],
+    )?;
+    if !created.status.success()
+        || read_json(&root.join(REVIEWED))?["entries"]
+            .as_array()
+            .map(Vec::len)
+            != Some(1)
+    {
+        return Err(diagnose(
+            "fixture: baseline create with one entry",
+            &created,
+        ));
+    }
     let rebuilt = run_ripr(
         root,
         &[
@@ -1432,6 +1451,53 @@ fn guidance_findings_missing_from_the_gap_ledger_never_read_pass() -> Result<(),
                  the one identified decision (exit {exit:?}): {kept:#}"
             ));
         }
+    }
+    // The gap is still there, so a baseline diff of that gate report must
+    // not call the reviewed entry resolved or stale.
+    const DELTA: &str = "target/ripr/reports/restated-delta.json";
+    for args in [
+        &[
+            "gate",
+            "evaluate",
+            "--root",
+            ".",
+            "--pr-guidance",
+            COMMENTS_JSON,
+            "--gap-ledger",
+            LEDGER,
+            "--baseline",
+            REVIEWED,
+            "--mode",
+            "visible-only",
+            "--out",
+            GATE_JSON,
+        ][..],
+        &[
+            "baseline",
+            "diff",
+            "--root",
+            ".",
+            "--baseline",
+            REVIEWED,
+            "--current",
+            GATE_JSON,
+            "--out",
+            DELTA,
+        ][..],
+    ] {
+        let output = run_ripr(root, args)?;
+        if !output.status.success() {
+            return Err(diagnose("baseline diff of the restated run", &output));
+        }
+    }
+    let delta = read_json(&root.join(DELTA))?;
+    if delta["delta"]["resolved"] != 0
+        || delta["delta"]["stale_baseline_entry"] != 0
+        || delta["delta"]["suppressed"] != 1
+    {
+        return Err(format!(
+            "a gap the ledger still records must not read as resolved baseline debt: {delta:#}"
+        ));
     }
     Ok(())
 }
