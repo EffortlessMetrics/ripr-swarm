@@ -100,7 +100,11 @@ pub(super) fn read_json_surface(
     } else {
         format!("{label} artifact is not present.")
     };
-    let text = match crate::bounded_input::read_regular_input(&full_path) {
+    // A pipe is refused before it is opened. The read itself has no size cap,
+    // because a full repo exposure report may be larger than the CLI input cap.
+    let text = match crate::bounded_input::refuse_non_regular_input(&full_path)
+        .and_then(|()| std::fs::read_to_string(&full_path))
+    {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return ArtifactRead {
@@ -121,10 +125,12 @@ pub(super) fn read_json_surface(
         // never an absent one: "missing" would tell the reader nothing was
         // written and send them to regenerate over evidence that exists.
         Err(error) => {
-            let reason = if error.kind() == std::io::ErrorKind::InvalidData {
-                "it is not UTF-8 text".to_string()
-            } else {
-                error.kind().to_string()
+            let reason = match error.kind() {
+                std::io::ErrorKind::InvalidData => "it is not UTF-8 text".to_string(),
+                std::io::ErrorKind::InvalidInput => {
+                    "it is not a regular file (a named pipe, device or socket)".to_string()
+                }
+                kind => kind.to_string(),
             };
             return ArtifactRead {
                 value: None,

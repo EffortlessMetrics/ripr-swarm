@@ -180,7 +180,13 @@ fn a_fifo_at_an_agent_report_does_not_block_the_review_summary() -> Result<(), S
     ] {
         with_fifo(&file, || {
             let what = format!("review summary, {}", file.display());
-            ripr(root, &["agent", "review-summary"], &what).map(drop)
+            let args = ["agent", "review-summary", "--json"];
+            let output = ripr(root, &args, &what)?;
+            let summary = String::from_utf8_lossy(&output.stdout);
+            if !summary.contains("could not be read: it is not a regular file") {
+                return Err(format!("{what}: does not name the pipe: {summary}"));
+            }
+            Ok(())
         })?;
     }
     Ok(())
