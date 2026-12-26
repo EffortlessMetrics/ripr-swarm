@@ -41,6 +41,7 @@ use super::{
 };
 use rustpython_parser::ast::{Constant, Expr, Mod, Stmt};
 use rustpython_parser::{Mode, Tok, lexer::lex};
+use std::collections::HashMap;
 
 type Token = (Tok, String);
 
@@ -387,13 +388,25 @@ impl Scope<'_> {
         else {
             return false;
         };
-        let is_type = |argument: &Expr| {
-            matches!(argument, Expr::Name(read)
-                if BUILTIN_TYPES.contains(&read.id.as_str())
-                    && !inputs
-                        .candidates
-                        .iter()
-                        .any(|candidate| builtin_is_shadowed(candidate.test, read.id.as_str())))
+        // One answer a type, not one a call: each asks every related test
+        // (#21963).
+        let mut shadowed: HashMap<&str, bool> = HashMap::new();
+        let mut is_type = |argument: &Expr| {
+            let Expr::Name(read) = argument else {
+                return false;
+            };
+            let Some(builtin) = BUILTIN_TYPES
+                .into_iter()
+                .find(|builtin| *builtin == read.id.as_str())
+            else {
+                return false;
+            };
+            !*shadowed.entry(builtin).or_insert_with(|| {
+                inputs
+                    .candidates
+                    .iter()
+                    .any(|candidate| builtin_is_shadowed(candidate.test, builtin))
+            })
         };
         self.owner.term_facts.is_stable_parameter(name)
             && !inputs.rows.is_empty()
@@ -416,7 +429,7 @@ impl Scope<'_> {
                         types += usize::from(
                             argument
                                 .or_else(|| call.args.get(position))
-                                .is_some_and(is_type),
+                                .is_some_and(&mut is_type),
                         );
                     }
                 });
