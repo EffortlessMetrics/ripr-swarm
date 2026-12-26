@@ -12,6 +12,9 @@ use super::source_utils::{SourceText, text_for_range};
 use super::{PythonFramework, PythonImport, PythonTest, expr_full_name};
 use rustpython_parser::ast::{self, Expr, Ranged, Stmt};
 
+mod imported_marks;
+pub(super) use imported_marks::apply_imported_marks;
+
 pub(super) const UNRESOLVED_CASE_ID: &str = "pytest.param id not established at collection";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -314,6 +317,147 @@ pub(super) fn only_bindings_mention(source: &str, statements: &[Stmt], name: &st
         })
         .count();
     mentions == binding_count(statements, name)
+}
+
+/// Whether a fixture or setup hook `body` skips on every run before the test
+/// body could start (#17964): a direct statement of the body, ahead of any
+/// `yield`, `return` or `raise`, and after no earlier compound statement that
+/// can `return` or `yield`, that calls `pytest.skip`, `self.skipTest`
+/// or `pytest.importorskip` of a module the interpreter may lack (bare,
+/// bound or returned), or raises `unittest.SkipTest`. A name the body itself
+/// takes as a parameter (`parameters`), or defines as a function that does
+/// not skip, is not the runner's.
+pub(super) fn body_skips_unconditionally(
+    body: &[Stmt],
+    parameters: &[String],
+    imports: &[PythonImport],
+) -> bool {
+    let is_local = |root: &str| {
+        parameters.iter().any(|parameter| parameter == root)
+            || body.iter().any(|stmt| match stmt {
+                Stmt::FunctionDef(function) => {
+                    function.name.as_str() == root
+                        && !body_skips_unconditionally(&function.body, &[], imports)
+                }
+                _ => false,
+            })
+    };
+    let resolve = |expr: &Expr| -> Option<String> {
+        let name = expr_full_name(expr)?;
+        let (root, tail) = name.split_once('.').unwrap_or((name.as_str(), ""));
+        if is_local(root) {
+            return None;
+        }
+        Some(
+            match imports.iter().rev().find(|import| import.alias == root) {
+                Some(import) if import.source_module.is_empty() => {
+                    join_tail(&import.imported, tail)
+                }
+                Some(import) => join_tail(
+                    &format!("{}.{}", import.source_module, import.imported),
+                    tail,
+                ),
+                None => name.clone(),
+            },
+        )
+    };
+    let skip_call = |value: &Expr| -> bool {
+        let Expr::Call(call) = value else {
+            return false;
+        };
+        match resolve(value).as_deref() {
+            Some("pytest.skip" | "self.skipTest" | "cls.skipTest") => true,
+            Some("pytest.importorskip") => !imports_present_at_test_entry(call),
+            _ => false,
+        }
+    };
+    for stmt in body {
+        if matches!(
+            stmt,
+            Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) | Stmt::ClassDef(_)
+        ) {
+            continue;
+        }
+        // Read before the skip itself: `pytest.skip((yield 1))` yields first.
+        if yields(stmt) {
+            return false;
+        }
+        match stmt {
+            Stmt::Expr(expr) => {
+                if skip_call(expr.value.as_ref()) {
+                    return true;
+                }
+            }
+            Stmt::Assign(assign) => {
+                if skip_call(assign.value.as_ref()) {
+                    return true;
+                }
+            }
+            Stmt::Return(statement) => {
+                return statement.value.as_deref().is_some_and(skip_call);
+            }
+            Stmt::Raise(statement) => {
+                return statement.exc.as_deref().is_some_and(|raised| {
+                    matches!(
+                        resolve(raised).as_deref(),
+                        Some("unittest.SkipTest" | "unittest.case.SkipTest")
+                    )
+                });
+            }
+            // #17964 review: a compound statement that can return or yield
+            // may hand control to the test before a later skip, so the skip is
+            // conditional on that branch not being taken. A `raise` there
+            // errors the test instead, so the test body still never runs.
+            compound => {
+                if super::admission::nested_blocks(compound)
+                    .into_iter()
+                    .any(block_may_leave)
+                {
+                    return false;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Whether a nested block can hand control to the test: a `return` or
+/// `yield` anywhere inside it, outside nested definitions. A `raise` cannot:
+/// a raising fixture or setup hook errors the test before its body runs.
+fn block_may_leave(block: &[Stmt]) -> bool {
+    block.iter().any(|stmt| match stmt {
+        Stmt::Return(_) => true,
+        Stmt::FunctionDef(_) | Stmt::AsyncFunctionDef(_) | Stmt::ClassDef(_) => false,
+        other => {
+            yields(other)
+                || super::admission::nested_blocks(other)
+                    .into_iter()
+                    .any(block_may_leave)
+        }
+    })
+}
+
+/// Whether an expression `stmt` itself holds contains a `yield` or
+/// `yield from`, wherever it sits (`x: int = yield 1`, `print((yield 1))`,
+/// `if (yield):`, `case _ if (yield):`). An `await` hands control to the event loop, not to the
+/// test, so an async fixture that awaits and then skips still skips every run.
+fn yields(stmt: &Stmt) -> bool {
+    let is_yield = |expr: &Expr| matches!(expr, Expr::Yield(_) | Expr::YieldFrom(_));
+    let mut found = false;
+    super::module_constants::visit_statement_exprs(stmt, &mut |expr| {
+        found |= is_yield(expr);
+    });
+    // The shared walk reads a `match` subject, not its case guards.
+    if let Stmt::Match(statement) = stmt {
+        for guard in statement
+            .cases
+            .iter()
+            .filter_map(|case| case.guard.as_ref())
+        {
+            super::module_constants::walk_expr(guard, &mut |expr| found |= is_yield(expr));
+        }
+    }
+    found
 }
 
 /// How many statements of `statements` may bind `name` (a superset).
@@ -1084,7 +1228,7 @@ pub(super) fn apply_module_controls(
 ) {
     apply_body_importorskip(source, statements, imports, tests);
     let controls = module_controls(source, statements, imports, names, unresolved_case_id);
-    apply_named_mark_controls(statements, imports, tests);
+    apply_named_mark_controls(source, statements, imports, tests);
     if controls.is_empty() {
         return;
     }
@@ -1329,20 +1473,54 @@ pub(super) fn class_mark_controls(
         .collect()
 }
 
+/// A class-body mark reads local names before module names. Do not
+/// propagate a mark through a shadowed name or a replaced pytestmark.
+fn class_marks_are_stable(
+    class: &ast::StmtClassDef,
+    bindings: &super::module_constants::ModuleBindingFacts,
+) -> bool {
+    if !bindings.bound_once(class.name.as_str()) || bindings.may_assign_attribute("pytestmark") {
+        return false;
+    }
+    let Some(locals) = super::module_constants::class_scope_names(&class.body) else {
+        return false;
+    };
+    let stable = |mark: &Expr| {
+        expr_full_name(mark).is_some_and(|name| {
+            let root = name.split('.').next().unwrap_or_default();
+            bindings.bound_once(root) && !locals.iter().any(|local| local == root)
+        })
+    };
+    locals.iter().filter(|name| *name == "pytestmark").count() <= 1
+        && class.decorator_list.iter().all(stable)
+        && class
+            .body
+            .iter()
+            .filter_map(pytestmark_marks)
+            .flatten()
+            .all(stable)
+}
+
 /// #17963: a skip mark reached through a module-level name, and a class-body
 /// `pytestmark`, control the tests they apply to the way the inline spelling
 /// does. `@requires_backend` on a test or its class, `pytestmark = alias` (or
 /// a list holding it) at module level, and `pytestmark = <mark or alias>` in
 /// a class body are read. Only top-level definitions and the methods of
-/// top-level classes are followed; a mark imported from another module, a
-/// `pytest.param(..., marks=...)` row mark and a subclass of a marked class
-/// are not.
+/// top-level classes are followed. Class marks accumulate along stable,
+/// plain-name bases in this module, including through non-test mixins.
 fn apply_named_mark_controls(
+    source: &str,
     statements: &[Stmt],
     imports: &[PythonImport],
     tests: &mut [PythonTest],
 ) {
     let aliases = mark_aliases(statements, imports);
+    // A base expression reads the binding at the class definition. Publish
+    // only earlier, unambiguous classes, never an imported or rebound name.
+    let bindings = std::cell::LazyCell::new(|| {
+        super::module_constants::ModuleBindingFacts::of(source, statements)
+    });
+    let mut inherited = std::collections::BTreeMap::<&str, Vec<PythonActivationControl>>::new();
     let aliased = |decorators: &[Expr], site: DeclarationSite| -> Vec<PythonActivationControl> {
         decorators
             .iter()
@@ -1377,10 +1555,31 @@ fn apply_named_mark_controls(
                     );
                 }
             }
-            extend(
-                &|qualified| qualified.starts_with(&prefix),
-                class_mark_controls(class, imports, &aliases),
-            );
+            let mut class_controls = class_mark_controls(class, imports, &aliases);
+            // Pytest collects marks from each base even if a subclass has
+            // its own pytestmark. Diamond inheritance contributes each
+            // control only once. Inline class decorators already follow
+            // the class hierarchy during collection.
+            for base in &class.bases {
+                if let Expr::Name(base) = base
+                    && let Some(marks) = inherited.get(base.id.as_str())
+                {
+                    for mark in marks {
+                        if !class_controls.contains(mark) {
+                            class_controls.push(mark.clone());
+                        }
+                    }
+                }
+            }
+            if !class_controls.is_empty() && class_marks_are_stable(class, &bindings) {
+                let marks = class_controls
+                    .iter()
+                    .filter(|mark| mark.name.starts_with("pytest.mark."))
+                    .cloned()
+                    .collect();
+                inherited.insert(class.name.as_str(), marks);
+            }
+            extend(&|qualified| qualified.starts_with(&prefix), class_controls);
         }
     }
 }

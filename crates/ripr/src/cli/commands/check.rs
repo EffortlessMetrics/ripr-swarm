@@ -1481,6 +1481,30 @@ fn check_inner(
             ),
             None => crate::domain::GitCandidateBase::EmptyTree,
         };
+        // #20658: `HEAD` is resolved here, so the subject only ever holds an
+        // object ID. Every other spelling still has to be a full object ID.
+        let resolved_head =
+            if tree == crate::analysis::git_candidate_execution::HEAD_CANDIDATE_SPELLING {
+                let id = crate::analysis::git_candidate_execution::resolve_head_tree(
+                    &input.root,
+                    input.git_timeout,
+                )
+                .map_err(|error| {
+                    super::check_fanout::refuse(
+                        super::check_fanout::refusal_destination(
+                            fanout_custody.as_ref(),
+                            output_dir.as_deref(),
+                        ),
+                        &envelope_input,
+                        effective_format,
+                        error,
+                    )
+                })?;
+                Some(id)
+            } else {
+                None
+            };
+        let tree = resolved_head.as_deref().unwrap_or(tree);
         let candidate = crate::domain::GitObjectId::parse(tree).map_err(|error| {
             super::check_fanout::refuse(
                 super::check_fanout::refusal_destination(
@@ -1701,8 +1725,7 @@ fn check_inner(
         // remains supported.
         if input.perl_facts_path.is_none()
             && config
-                .perl()
-                .producer()
+                .active_perl_producer()
                 .is_some_and(app::is_managed_perl_producer)
         {
             return Err(super::check_fanout::refuse(
@@ -2472,11 +2495,23 @@ fn check_inner(
     if let Some(suppression) = &output.suppression
         && !suppression.warnings.is_empty()
     {
-        eprintln!(
-            "ripr: {} suppression policy warning(s). Run `ripr check` (human format) for details, \
-             or review the suppression policy file for expired or unmatched entries.",
-            suppression.warnings.len()
-        );
+        // #20604: a human report already lists each one as a `policy
+        // warning:` line, so sending the reader to "`ripr check` (human
+        // format)" from that same run points at the command they just ran.
+        if matches!(format, OutputFormat::Human | OutputFormat::HumanFull) {
+            eprintln!(
+                "ripr: {} suppression policy warning(s). See the `policy warning:` lines in this \
+                 report, and review the suppression policy file for expired or \
+                 unmatched entries.",
+                suppression.warnings.len()
+            );
+        } else {
+            eprintln!(
+                "ripr: {} suppression policy warning(s). Run `ripr check` (human format) for details, \
+                 or review the suppression policy file for expired or unmatched entries.",
+                suppression.warnings.len()
+            );
+        }
     }
     // RIPR-SPEC-0112: the analysis sets `unanalyzed_working_tree` when a
     // committed-history diff (an explicit --base or the resolved default base;
@@ -2656,6 +2691,7 @@ fn check_inner(
             exit.as_ref().err().map(String::as_str),
             || custody.verify(),
         )?;
+        note_unsupported_input_refusal(progress.as_deref(), &exit);
         exit?;
         if let Some(sink) = &progress {
             sink.commit_success();
@@ -2699,7 +2735,6 @@ fn check_inner(
     // first-run legend accounting below read the unstylized render.
     let rendered_for_write;
     let rendered = if matches!(format, OutputFormat::Human | OutputFormat::HumanFull) {
-        use std::io::IsTerminal as _;
         // Precedence: the --color flag wins over RIPR_COLOR; NO_COLOR
         // suppresses styling under every choice (ADR 0029).
         let choice = color_choice.unwrap_or_else(|| {
@@ -2707,10 +2742,7 @@ fn check_inner(
                 .map(|value| crate::output::style::ColorChoice::parse(&value))
                 .unwrap_or_default()
         });
-        let enabled = choice.enabled(
-            std::io::stdout().is_terminal(),
-            std::env::var_os("NO_COLOR").is_some(),
-        );
+        let enabled = choice.enabled_for_stdout();
         rendered_for_write = crate::output::style::style_human_report(&rendered, enabled);
         rendered_for_write.as_str()
     } else {
@@ -2739,6 +2771,20 @@ fn check_inner(
                 err,
             )
         })?;
+    // #20332: code scanning does not read the run properties that record a
+    // byte-bounded results array, so the person running the command is told
+    // too. stderr only; printed under `--quiet` as other completeness
+    // warnings are.
+    if matches!(
+        format,
+        OutputFormat::Sarif
+            | OutputFormat::SarifCompact
+            | OutputFormat::RepoSarif
+            | OutputFormat::RepoSarifCompact
+    ) && let Some(warning) = crate::output::sarif::sarif_results_cut_warning(rendered)
+    {
+        eprintln!("{warning}");
+    }
     // Record only a legend that was actually printed: a root whose name echoes
     // a legend line must not count, so match the renderer's whole block.
     // An explicit `--legend` is a lookup, not a first run: it must not write
@@ -2755,12 +2801,29 @@ fn check_inner(
     // refusal here would corrupt machine output. Genuine partial reports
     // remain advisory, so completeness or zero findings cannot own this exit.
     if !format.is_repo_scope() {
+        note_unsupported_input_refusal(progress.as_deref(), &outcome_exit);
         outcome_exit?;
     }
     if let Some(sink) = &progress {
         sink.commit_success();
     }
     Ok(())
+}
+
+/// An `unsupported_input` exit refuses input the user can fix (a malformed,
+/// combined or conflict-marked diff), so the held progress run must not end in
+/// a `failed` line beside that error (#17342). Call it only where the refusal
+/// is the error about to be returned, after the report was delivered: an
+/// earlier mark would also silence a later artifact or stdout failure.
+fn note_unsupported_input_refusal(
+    progress: Option<&crate::cli::progress::CliProgressSink>,
+    exit: &Result<(), String>,
+) {
+    if exit.is_err()
+        && let Some(sink) = progress
+    {
+        crate::app::AnalysisProgressSink::user_fixable_failure(sink);
+    }
 }
 
 /// Where `check` records that the Evidence legend was shown. `None` when the

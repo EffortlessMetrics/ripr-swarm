@@ -793,6 +793,7 @@ const CARGO_METADATA_PROBE_DEADLINE: std::time::Duration = std::time::Duration::
 /// its output wiring. Split out so its environment is testable (#4734).
 fn cargo_metadata_command(workspace_root: &Path) -> std::process::Command {
     let mut command = std::process::Command::new("cargo");
+    crate::process_owner::program_path::drop_relative_path_entries(&mut command);
     command
         .args([
             "metadata",

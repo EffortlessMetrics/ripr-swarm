@@ -144,6 +144,16 @@ impl Admission {
             })
             .unwrap_or_default()
     }
+    /// Whether `id` names a request whose reply is still owed.
+    fn holds(&self, id: &RequestId) -> Result<bool, Error> {
+        self.slots().map(|slots| {
+            slots.refresh.as_ref() == Some(id)
+                || slots
+                    .serial
+                    .as_ref()
+                    .is_some_and(|(serial_id, _)| serial_id == id)
+        })
+    }
     fn admit(&self, id: RequestId, lane: Lane) -> Result<(), Error> {
         let mut slots = self.slots()?;
         if slots.serial.is_some() {
@@ -466,6 +476,9 @@ struct BoundedTransport<R, W> {
     /// ping and cancellation still reach the server (#17790); it stops only
     /// once this slot fills, keeping at most two held reads.
     held_next: Option<ClientJsonRpcMessage>,
+    /// A frame whose request id still held a slot when it was read. It is
+    /// looked at once more after the pending reply flush (#20442).
+    recheck: Option<Vec<u8>>,
     /// The serving session's attempt flag (see [`BesideRunningRefresh`]).
     attempt_running: Arc<AtomicBool>,
     /// The running attempt's cancellation (#18022).
@@ -604,6 +617,28 @@ fn oversized_request_id(prefix: &[u8]) -> Option<serde_json::Value> {
     // the captured value is the only output that matters.
     let _ = deserializer.deserialize_map(Members(&found));
     found.into_inner()
+}
+/// The refusal of a request that reuses the id of one still unanswered
+/// (#20442). Slots, cancellation and the client's own correlation are all
+/// keyed by id, so admitting it would leave one of the two unanswered. The
+/// error id is null on purpose: a reply carrying the shared id would settle
+/// the request that is still running.
+fn duplicate_request_id_error(id: &RequestId) -> std::io::Result<Vec<u8>> {
+    protocol_error_frame(
+        -32600,
+        &format!(
+            "request id {} is already in flight; this request was not run. Send it again with a new id: the first request keeps its id and is still answered",
+            json!(id)
+        ),
+    )
+}
+impl<R, W> BoundedTransport<R, W> {
+    /// Whether `id` belongs to a request that is admitted or held.
+    fn id_in_flight(&self, id: &RequestId) -> Result<bool, Error> {
+        Ok(request_id(self.held.as_ref()) == Some(id)
+            || request_id(self.held_next.as_ref()) == Some(id)
+            || self.admission.holds(id)?)
+    }
 }
 impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send + 'static> Transport<RoleServer>
     for BoundedTransport<R, W>
@@ -770,7 +805,12 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send + 'static> Transp
                     _ = self.admission.wake.notified() => continue,
                 }
             }
-            let read = tokio::select! {
+            let recheck = self.recheck.take();
+            let rechecked = recheck.is_some();
+            let read = if let Some(frame) = recheck {
+                Ok(FrameRead::Frame(frame))
+            } else {
+                tokio::select! {
                 _ = self.failure.wake.notified() => return None,
                 // Re-check the flag from the top: an attempt may have
                 // consumed the signal that left this wake behind.
@@ -782,6 +822,7 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send + 'static> Transp
                     let mut reader = self.reader.lock().await;
                     reader.read_frame().await
                 } => read,
+                }
             };
             let frame = match read {
                 Ok(FrameRead::Eof) => {
@@ -860,6 +901,40 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send + 'static> Transp
                             }
                         }
                         continue;
+                    }
+                    if let Some(id) = request_id(Some(&message)) {
+                        let refusal = match self.id_in_flight(id) {
+                            Ok(false) => None,
+                            // A client can read a reply before its slot is
+                            // released. Finish that flush and look again, so
+                            // reusing the id of an answered request stays
+                            // allowed. The frame is kept in the transport
+                            // because the SDK may drop this receive meanwhile.
+                            Ok(true) if !rechecked => {
+                                self.recheck = Some(frame);
+                                self.writer_needs_drain = true;
+                                continue;
+                            }
+                            Ok(true) => Some(duplicate_request_id_error(id)),
+                            Err(_) => {
+                                record_failure(&self.failure, "MCP admission unavailable");
+                                return None;
+                            }
+                        };
+                        match refusal {
+                            None => {}
+                            Some(Ok(frame)) => {
+                                self.pending_protocol_error = Some(frame);
+                                continue;
+                            }
+                            Some(Err(error)) => {
+                                record_failure(
+                                    &self.failure,
+                                    super::writer::failure_reason(&error),
+                                );
+                                return None;
+                            }
+                        }
                     }
                     preserve_malformed_request_params(&mut message, &frame);
                     if let ClientJsonRpcMessage::Request(request) = &message
@@ -987,6 +1062,30 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send + 'static> Transp
     }
 }
 
+/// The method a malformed `tools/call` travels under from this transport to
+/// `on_custom_request` (#20567). From rmcp 3.13 the SDK answers a custom
+/// request named `tools/call` itself, before any handler, with a text that
+/// does not say what to pass. The transport renames the request and marks it
+/// with [`MalformedToolCall`], so it still passes the SDK's lifecycle and
+/// metadata checks and the server words the refusal.
+pub(super) const MALFORMED_TOOL_CALL_METHOD: &str = "ripr/malformed-tools-call";
+
+/// Set only by this transport on a request it renamed to
+/// [`MALFORMED_TOOL_CALL_METHOD`]. A client that sends that method name
+/// itself carries no marker and gets Method not found.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct MalformedToolCall;
+
+fn malformed_tool_call(
+    params: Option<serde_json::Value>,
+    mut extensions: rmcp::model::Extensions,
+) -> CustomRequest {
+    let _ = extensions.insert(MalformedToolCall);
+    let mut custom = CustomRequest::new(MALFORMED_TOOL_CALL_METHOD, params);
+    custom.extensions = extensions;
+    custom
+}
+
 /// The SDK can erase a wrongly typed catalog cursor or treat a null tool
 /// argument object as omission. Keep that raw input available to the existing
 /// custom request handler, after ID validation and before normal SDK dispatch.
@@ -995,6 +1094,14 @@ fn preserve_malformed_request_params(message: &mut ClientJsonRpcMessage, frame: 
     let ClientJsonRpcMessage::Request(request) = message else {
         return;
     };
+    // A `tools/call` the SDK could not type (no `name`, for example) arrives
+    // as a custom request under its own method name.
+    if let ClientRequest::CustomRequest(custom) = &mut request.request
+        && custom.method == "tools/call"
+    {
+        *custom = malformed_tool_call(custom.params.take(), std::mem::take(&mut custom.extensions));
+        return;
+    }
     if !matches!(
         &request.request,
         ClientRequest::CallToolRequest(_)
@@ -1023,8 +1130,14 @@ fn preserve_malformed_request_params(message: &mut ClientJsonRpcMessage, frame: 
     if !malformed {
         return;
     }
-    let mut custom = CustomRequest::new(request.request.method(), Some(params.clone()));
-    custom.extensions = std::mem::take(request.request.extensions_mut());
+    let extensions = std::mem::take(request.request.extensions_mut());
+    let custom = if matches!(&request.request, ClientRequest::CallToolRequest(_)) {
+        malformed_tool_call(Some(params.clone()), extensions)
+    } else {
+        let mut custom = CustomRequest::new(request.request.method(), Some(params.clone()));
+        custom.extensions = extensions;
+        custom
+    };
     request.request = ClientRequest::CustomRequest(custom);
 }
 
@@ -1153,6 +1266,7 @@ where
             writer_needs_drain: false,
             held: None,
             held_next: None,
+            recheck: None,
             attempt_running,
             attempt_cancel,
             input_closed: input_closed.clone(),
