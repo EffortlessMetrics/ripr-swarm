@@ -123,6 +123,7 @@ pub use ripr_contract::domain::ProbeFamily;
 pub use ripr_contract::domain::ProbeId;
 #[cfg(any(test, feature = "lang-python"))]
 pub(crate) use ripr_contract::domain::RELATED_TEST_CHANGED_IN_DIFF_PREFIX;
+pub(crate) use ripr_contract::domain::REMOVED_FUNCTION_STILL_CALLED;
 pub use ripr_contract::domain::REQUIRED_TAXONOMY_KINDS;
 pub(crate) use ripr_contract::domain::RIPR_INTERVENTION_STUDY_SCHEMA_VERSION;
 pub(crate) use ripr_contract::domain::ReferenceState;

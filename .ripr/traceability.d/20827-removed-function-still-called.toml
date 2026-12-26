@@ -1,0 +1,10 @@
+# #20827: names the test that still calls a deleted function.
+[[extend]]
+id = "RIPR-SPEC-0122"
+tests = [
+  "crates/ripr/tests/rust_removed_function_still_called.rs::the_test_that_still_calls_a_removed_function_is_named",
+  "crates/ripr/tests/rust_removed_function_still_called.rs::another_function_of_the_name_is_not_a_leftover_call",
+]
+code = [
+  "crates/ripr/src/analysis/classify/removed_call.rs",
+]

@@ -4628,6 +4628,12 @@ impl RustAdapter {
                         &probe.expression,
                     );
                 }
+                classify::name_test_calling_removed_function(
+                    &mut finding,
+                    &index,
+                    changed,
+                    workspace_index_complete,
+                );
                 if let Some(edges) = &dependency_edges {
                     edges.disclose_dependent_test_host(&mut finding, &changed.path);
                 }
