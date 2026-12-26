@@ -93,7 +93,7 @@ pub(super) fn read_labels_impl(
             Ok((value, digest)) => {
                 consumed.labels_json = Some(digest);
                 let (read, unread) = labels_from_value(&value);
-                labels.extend(read);
+                labels.extend(read.into_iter().filter(|label| !label.trim().is_empty()));
                 if let Some(unread) = unread {
                     warnings.push(format!(
                         "optional labels_json {} {unread}",

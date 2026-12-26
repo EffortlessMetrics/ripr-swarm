@@ -1775,12 +1775,32 @@ fn suppression_health_reads_a_function_selector_and_reports_a_malformed_one() ->
     Ok(())
 }
 
+/// What one `gate check --labels-json` run decided and said.
+struct LabelsRun {
+    status: String,
+    exit: Option<i32>,
+    labels: Vec<String>,
+    warnings: Vec<String>,
+    stderr: String,
+}
+
+impl LabelsRun {
+    fn describe(&self) -> String {
+        format!(
+            "status={:?} exit={:?} labels={:?} warnings={:?} stderr={}",
+            self.status, self.exit, self.labels, self.warnings, self.stderr
+        )
+    }
+
+    fn stderr_names_labels_file(&self) -> bool {
+        self.stderr
+            .contains("ripr gate: --labels-json target/ripr/ci/labels.json")
+    }
+}
+
 /// One `gate check` run on the changed fixture with `document` as the labels
-/// file: the decision, the exit code, the labels read and the warnings.
-fn gate_check_with_labels(
-    root: &Path,
-    document: &str,
-) -> Result<(String, Option<i32>, Vec<String>, Vec<String>), String> {
+/// file.
+fn gate_check_with_labels(root: &Path, document: &str) -> Result<LabelsRun, String> {
     let labels_path = root.join("target/ripr/ci/labels.json");
     if let Some(parent) = labels_path.parent() {
         std::fs::create_dir_all(parent)
@@ -1818,29 +1838,45 @@ fn gate_check_with_labels(
             .map(ToOwned::to_owned)
             .collect())
     };
-    Ok((
+    Ok(LabelsRun {
         status,
-        output.status.code(),
-        strings("/inputs/labels")?,
-        strings("/warnings")?,
-    ))
+        exit: output.status.code(),
+        labels: strings("/inputs/labels")?,
+        warnings: strings("/warnings")?,
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    })
 }
 
 /// #21198 through the binary: `gate check --labels-json` reads the waiver
 /// label from the string form and from the object form GitHub writes, and a
-/// labels file in any other shape waives nothing and says it was not read.
+/// labels file in any other shape waives nothing and says, in the decision
+/// and on stderr, that it was not read.
 #[test]
 fn gate_check_reads_github_label_objects_and_warns_on_unread_labels_files() -> Result<(), String> {
     let fixture = build_changed_repo("labels-json")?;
     mkdir_chain_dirs(&fixture.0)?;
 
-    // Control: with a labels file that names no label the change blocks, so
-    // the acknowledged rows below are the label's doing.
-    let (status, exit, labels, warnings) = gate_check_with_labels(&fixture.0, "[]")?;
-    if status != "blocked" || exit != Some(3) || !labels.is_empty() || !warnings.is_empty() {
-        return Err(format!(
-            "empty labels control: expected blocked/3 with no labels and no warnings, got {status:?} {exit:?} {labels:?} {warnings:?}"
-        ));
+    // Controls: a labels file that names no label, or only blank ones, blocks
+    // and is not a shape problem, so the acknowledged rows below are the
+    // label's doing and the warning rows are the shape's.
+    for document in [
+        "[]",
+        r#"{"labels":[]}"#,
+        r#"["", {"name":"  "}]"#,
+        r#"["RIPR-WAIVE", {"name":" ripr-waive"}]"#,
+    ] {
+        let run = gate_check_with_labels(&fixture.0, document)?;
+        if run.status != "blocked"
+            || run.exit != Some(3)
+            || run.labels.iter().any(|label| label.trim().is_empty())
+            || !run.warnings.is_empty()
+            || run.stderr_names_labels_file()
+        {
+            return Err(format!(
+                "{document}: expected blocked/3 with no blank label and no labels warning, got {}",
+                run.describe()
+            ));
+        }
     }
 
     for document in [
@@ -1850,23 +1886,28 @@ fn gate_check_reads_github_label_objects_and_warns_on_unread_labels_files() -> R
         r#"[{"id":7,"name":"ripr-waive","color":"ededed"}]"#,
         r#"[{"name":"other"},{"name":"ripr-waive"}]"#,
     ] {
-        let (status, exit, labels, warnings) = gate_check_with_labels(&fixture.0, document)?;
-        if status != "acknowledged" || exit != Some(0) {
+        let run = gate_check_with_labels(&fixture.0, document)?;
+        if run.status != "acknowledged" || run.exit != Some(0) {
             return Err(format!(
-                "{document}: expected acknowledged/0, got {status:?} {exit:?} labels={labels:?} warnings={warnings:?}"
+                "{document}: expected acknowledged/0, got {}",
+                run.describe()
             ));
         }
-        if !labels.iter().any(|label| label == "ripr-waive") {
+        if !run.labels.iter().any(|label| label == "ripr-waive") {
             return Err(format!(
-                "{document}: inputs.labels lost the label: {labels:?}"
+                "{document}: inputs.labels lost the label: {}",
+                run.describe()
             ));
         }
-        if warnings
-            .iter()
-            .any(|warning| warning.contains("labels_json"))
+        if run.stderr_names_labels_file()
+            || run
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("labels_json"))
         {
             return Err(format!(
-                "{document}: a read labels file warned: {warnings:?}"
+                "{document}: a read labels file warned: {}",
+                run.describe()
             ));
         }
     }
@@ -1877,7 +1918,13 @@ fn gate_check_reads_github_label_objects_and_warns_on_unread_labels_files() -> R
             "is neither a JSON array of labels",
         ),
         (r#"{}"#, "is neither a JSON array of labels"),
+        ("null", "is neither a JSON array of labels"),
+        (r#"{"labels":null}"#, "is neither a JSON array of labels"),
         (r#""ripr-waive""#, "is neither a JSON array of labels"),
+        (
+            r#"{"name":"ripr-waive"}"#,
+            "is neither a JSON array of labels",
+        ),
         (
             r#"{"pull_request":{"labels":[{"name":"ripr-waive"}]}}"#,
             "is neither a JSON array of labels",
@@ -1889,39 +1936,46 @@ fn gate_check_reads_github_label_objects_and_warns_on_unread_labels_files() -> R
             "that entry was ignored",
         ),
     ] {
-        let (status, exit, labels, warnings) = gate_check_with_labels(&fixture.0, document)?;
-        if status != "blocked" || exit != Some(3) {
+        let run = gate_check_with_labels(&fixture.0, document)?;
+        if run.status != "blocked" || run.exit != Some(3) || !run.labels.is_empty() {
             return Err(format!(
-                "{document}: an unread labels file must not waive; expected blocked/3, got {status:?} {exit:?} labels={labels:?}"
+                "{document}: an unread labels file must not waive; expected blocked/3 and no label, got {}",
+                run.describe()
             ));
         }
-        if !labels.is_empty() {
-            return Err(format!("{document}: no label should be read: {labels:?}"));
-        }
-        if !warnings.iter().any(|warning| {
+        if !run.warnings.iter().any(|warning| {
             warning.contains("optional labels_json target/ripr/ci/labels.json")
                 && warning.contains(needle)
         }) {
             return Err(format!(
-                "{document}: the decision must say the labels file was not read ({needle}): {warnings:?}"
+                "{document}: the decision must say the labels file was not read ({needle}): {}",
+                run.describe()
+            ));
+        }
+        if !run.stderr_names_labels_file() || !run.stderr.contains(needle) {
+            return Err(format!(
+                "{document}: stderr must say the labels file was not read ({needle}): {}",
+                run.describe()
             ));
         }
     }
 
     // A file with one readable and one unreadable entry keeps the readable
     // label and still warns about the other.
-    let (status, exit, labels, warnings) =
-        gate_check_with_labels(&fixture.0, r#"[{"name":"ripr-waive"},5]"#)?;
-    if status != "acknowledged" || exit != Some(0) || labels != ["ripr-waive"] {
+    let run = gate_check_with_labels(&fixture.0, r#"[{"name":"ripr-waive"},5]"#)?;
+    if run.status != "acknowledged" || run.exit != Some(0) || run.labels != ["ripr-waive"] {
         return Err(format!(
-            "mixed labels file: expected acknowledged/0 with the label, got {status:?} {exit:?} {labels:?}"
+            "mixed labels file: expected acknowledged/0 with the label, got {}",
+            run.describe()
         ));
     }
-    if !warnings
+    if !run
+        .warnings
         .iter()
         .any(|warning| warning.contains("that entry was ignored"))
+        || !run.stderr.contains("that entry was ignored")
     {
-        return Err(format!("mixed labels file must warn: {warnings:?}"));
+        return Err(format!("mixed labels file must warn: {}", run.describe()));
     }
     Ok(())
 }

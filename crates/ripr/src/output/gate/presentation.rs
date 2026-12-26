@@ -274,6 +274,23 @@ pub(crate) fn gate_decision_unavailable_inputs(report: &GateDecisionReport) -> V
     inputs
 }
 
+/// `--labels-json` warnings for a file that was read as JSON but whose shape,
+/// or one of whose entries, the gate does not read as labels (#21198). The CLI
+/// repeats them on stderr: a block for a "missing" label is otherwise the only
+/// thing a CI log shows when the file holds the label in an unread shape.
+pub(crate) fn gate_decision_unread_labels(report: &GateDecisionReport) -> Vec<&str> {
+    let mut unread: Vec<&str> = Vec::new();
+    for warning in &report.warnings {
+        if let Some(detail) = warning.strip_prefix("optional labels_json ")
+            && !warning.contains(" is unavailable: ")
+            && !unread.contains(&detail)
+        {
+            unread.push(detail);
+        }
+    }
+    unread
+}
+
 /// Extract the first actionable detail from a failing gate report so the
 /// CLI can surface it inline instead of only pointing at the JSON artifact
 /// (#2599).
