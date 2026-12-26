@@ -2762,13 +2762,14 @@ fn classify_change_for_owner_inner<'a>(
         let missing = match never_run.as_slice() {
             [(test, control), ..] if never_run.len() == related_candidates.len() => {
                 format!(
-                    "Related test `{test}`{} never runs (`{control}`), so no test can notice this change to `{}`; remove the control or add an active pytest or unittest test with an exact-value assertion.",
+                    "Related test `{test}`{} never runs (`{control}`), so no test can notice this change to `{}`; {} an active pytest or unittest test with an exact-value assertion.",
                     if others == 0 {
                         String::new()
                     } else {
                         format!(" and {others} other related test(s)")
                     },
-                    owner.name
+                    owner.name,
+                    super::test_activation::how_to_run(control)
                 )
             }
             // #18015: every related test reaches the owner only through a

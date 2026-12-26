@@ -2104,6 +2104,7 @@ impl PythonAdapter {
             &workspace_read.sources,
             &options.root,
         );
+        plain_case_bases::mark_unrun_case_bodies(&mut all_tests, &workspace_read.sources);
         test_activation::apply_imported_marks(&mut all_tests, &workspace_read.sources);
         fixtures::attach_fixture_defs(&mut all_tests, &fixture_defs_by_file);
         helper_assertions::apply_helper_assertions(&mut all_tests, &helper_modules_by_file);
