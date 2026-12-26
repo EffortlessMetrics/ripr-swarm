@@ -871,16 +871,19 @@ repair receipt to include in review. For Rust, `first-pr` reuses those
 artifacts without checking that they predate your edit, and repeats the old
 `top gap` (tracked in
 [#21572](https://github.com/EffortlessMetrics/ripr-swarm/issues/21572)). Once
-the artifacts are regenerated, a repaired Rust gap ends in the state
-`no actionable gap`: the gap is already addressed. For Rust that state also
-appears when no repairable PR-local gap was selected; read the printed
-`Reason:` line to tell which.
+the artifacts are regenerated, a repaired Rust gap can end in the state
+`no actionable gap`. That state means the fresh selection found no repairable
+PR-local gap, which is also what a change with nothing to repair gives; it
+does not compare the result with the gap you repaired, and a repair can bring
+another gap to the top instead. Read the printed `Reason:` line, and judge the
+repair from its receipt.
 
 In a Python or TypeScript project with no Rust crate at its root, `first-pr`
-currently ends in `blocked artifact` (`source_corpus_provenance_unavailable`)
-whenever no repairable gap is selected, including after a successful repair,
-because it cannot bind preview evidence to the workspace. Run the test you
-added, then confirm with `ripr check`.
+currently ends in `blocked artifact` whenever no repairable gap is selected,
+including after a successful repair. In our runs the printed reason was
+`source_corpus_provenance_unavailable`: `first-pr` cannot bind preview
+evidence to the workspace. Follow the printed reason and recovery, run the
+test you added, then confirm with `ripr check`.
 
 ## Troubleshooting
 
