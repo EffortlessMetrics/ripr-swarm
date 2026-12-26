@@ -142,7 +142,7 @@ impl LspAnalysisInputIdentity {
                 repository_config_identity: config
                     .repo_config()
                     .source_text()
-                    .map(crate::config::config_fingerprint),
+                    .map(crate::config::config_text_identity),
                 session_options_identity,
                 requested_base: config.base_ref.clone(),
                 resolved_base: git_inputs.resolved_base().map(str::to_string),

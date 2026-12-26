@@ -19,6 +19,8 @@
 //!   or `mod` level, outside every `impl` and `trait`: `.name` cannot mean a free item, so a
 //!   `chars.skip_while(..)` beside a free `fn skip_while` is no mention of it
 //!   (#20251). A line that respells a `.name` stays probed either way;
+//! - no other indexed file spells either name outside comments and strings
+//!   (#20288);
 //! - neither file can observe identifier text (`stringify!`, `type_name`).
 //!
 //! Anything else (a body edit, a new name that already existed, a partial
@@ -74,6 +76,7 @@ pub(super) fn rename_only_lines(
     changed: &ChangedFile,
     new_source: &str,
     old_source: &str,
+    spelled_elsewhere: &dyn Fn(&str) -> bool,
 ) -> RenameOnlyLines {
     let new = SourceView::new(new_source);
     let old = SourceView::new(old_source);
@@ -89,7 +92,13 @@ pub(super) fn rename_only_lines(
             Some((new_line, removed.line, renames))
         })
         .collect::<Vec<_>>();
-    let established = established_renames(&pairs, &new, &old);
+    let mut established = established_renames(&pairs, &new, &old);
+    // #20288 (RIPR-SPEC-0348 Rule 4): this rule reads one file. Another file
+    // that still spells the old name (a glob import whose constant pattern
+    // becomes a catch-all, a call that falls back to the prelude's `drop`) or
+    // already spells the new one may now name something else, so the rename
+    // stays probed.
+    established.retain(|from, to| !spelled_elsewhere(from) && !spelled_elsewhere(to));
     if established.is_empty() {
         return result;
     }
@@ -226,6 +235,13 @@ enum ItemHome {
 fn follows_dot(masked: &str, at: usize) -> bool {
     let before = masked[..at].trim_end();
     before.ends_with('.') && !before.ends_with("..")
+}
+
+/// Whether `source` spells `name` as an identifier outside comments and
+/// strings.
+pub(super) fn spells_identifier(source: &str, name: &str) -> bool {
+    let masked = mask_comments_and_strings(source);
+    identifiers(&masked, 0, masked.len()).any(|(_, found)| found == name)
 }
 
 /// Byte offset just past the end of the `struct`/`enum`/`union` whose keyword

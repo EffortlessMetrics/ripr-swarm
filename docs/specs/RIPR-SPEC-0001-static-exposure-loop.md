@@ -902,7 +902,8 @@ unresolved, so a stray test literal such as an array length never reads as a
 weak gap. A comparison
 operand that computes its value (`CURRENT - 2 > version`, `s.len() < 2 + 2`)
 contributes no boundary literal, so `CURRENT - 2` is never read as the
-boundary `2`. A compound condition
+boundary `2`. Nor does the index of a tuple field: `n > pair.1` is not a
+comparison with `1` (#20424). A compound condition
 (`&&`, `||`) is read one top-level comparison at a time, so a literal inside a
 computed operand of one comparison is not the boundary of the whole condition.
 

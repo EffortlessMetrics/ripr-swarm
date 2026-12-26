@@ -154,6 +154,10 @@ decision. The rename is established only when all of these hold:
   is byte-identical after the respelling;
 - the old name no longer appears in the new file's code and the new name
   did not appear in the old file's code;
+- no other indexed file of the workspace spells either name outside comments
+  and strings (#20288): a glob import there can turn a constant pattern into
+  a catch-all, or send a call to the prelude's `drop`, with the build still
+  green;
 - every attribute directly above the declaration, across blank lines, is
   name-blind (`inline`, `cfg`, `allow`, doc, ...);
 - neither name is spelled after `::`, as a field, inside any macro
@@ -353,8 +357,8 @@ all match is a pure re-wrap.
     a second edit, and a call added while the chain is joined: the statement
     keeps every probe it had without this rule.
 12. A private name renamed at its declaration and every use, in Rust, Python
-    or TypeScript, reports nothing, and an edit elsewhere in the commit is
-    still reported.
+    or TypeScript, reports nothing when no other file spells either name (Rust
+    and Python), and an edit elsewhere in the commit is still reported.
 13. The same rename where the spelling is visible (`#[unsafe(no_mangle)]`, a
     Python function stored in a table, a `{ RE }` shorthand property) is still
     reported.
@@ -398,6 +402,10 @@ all match is a pure re-wrap.
   `crates/ripr/src/analysis/language/python/private_rename/tests.rs` and
   `crates/ripr/src/analysis/language/typescript/private_rename/tests.rs`
   (Rule 4, the proven and the refused renames).
+- `crates/ripr/tests/rust_rename_used_in_other_file.rs` (Rule 4, #20288):
+  `a_constant_the_child_still_matches_on_keeps_its_probe`,
+  `a_function_the_child_still_calls_keeps_its_probe` and the control
+  `a_rename_no_other_file_spells_still_seeds_no_probe`.
 - `crates/ripr/tests/self_type_respelling.rs` (Rule 5,
   real Git fixtures):
   `self_for_the_implementing_type_seeds_no_probe_in_either_direction` and

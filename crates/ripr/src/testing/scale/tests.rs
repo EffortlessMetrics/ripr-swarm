@@ -304,9 +304,19 @@ fn paired_retry_keeps_the_large_partner_of_the_fastest_small_sample() {
 }
 
 #[test]
-#[should_panic(expected = "paired quadratic: growth exceeded")]
-fn paired_retry_rejects_real_quadratic_work() {
-    Paired.assert_growth_within("paired quadratic", 1_000, 2_000, 3, |n| spin(n * n / 4));
+#[should_panic(expected = "paired cubic: growth exceeded")]
+fn paired_retry_rejects_real_cubic_work() {
+    Paired.assert_growth_within("paired cubic", 1_000, 2_000, 3, cubic_spin);
+}
+
+/// Real work whose cost grows eightfold when the size doubles. The scripted
+/// clocks above pin the exact quadratic boundary; the real-clock controls only
+/// show that measured time reaches the 3x guard. Quadratic work leaves them 4x
+/// against 3x, and a runner whose speed changed between the first batch and the
+/// retry read 41.7 ms -> 167.8 ms and then 84.9 ms -> 209.2 ms, which passed
+/// the guard. Cubic work needs a 2.6x speed change to do the same.
+fn cubic_spin(n: usize) {
+    spin(n * n / 4 * n / 1_000);
 }
 
 fn spin(units: usize) {
@@ -318,9 +328,7 @@ fn spin(units: usize) {
 }
 
 #[test]
-#[should_panic(expected = "quadratic stand-in: growth exceeded")]
-fn real_clock_rejects_quadratic_work_at_the_guard_sizes() {
-    // Deliberately quadratic work through the real wall clock: doubling
-    // the size quadruples the cost, so the 3x guard must still fail.
-    assert_growth_within("quadratic stand-in", 1_000, 2_000, 3, |n| spin(n * n / 4));
+#[should_panic(expected = "cubic stand-in: growth exceeded")]
+fn real_clock_rejects_cubic_work_at_the_guard_sizes() {
+    assert_growth_within("cubic stand-in", 1_000, 2_000, 3, cubic_spin);
 }

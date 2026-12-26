@@ -79,6 +79,78 @@ fn schema_version_pins_ast_probe_shape_facts() -> Result<(), String> {
     Ok(())
 }
 
+// #20594: a fact field can change without a schema bump only because an
+// entry another build wrote is never served. The envelope repeats the build
+// identity, so an entry with this schema version, this path, this content and
+// a valid digest still misses when another build wrote it. The positive
+// control writes the same envelope under this build and is served.
+#[test]
+fn an_entry_from_another_build_is_never_served() -> Result<(), String> {
+    let root = super::super::tests::ts_unique_tempdir("ts-fact-other-build")?;
+    let store = TypeScriptFileFactStore::at(&root);
+    let relative = Path::new("src/a.ts");
+    let source = "export const a = 1;\n";
+    let key = TypeScriptFileFactKey::with_alias_digest(relative, source, &root, (0, 0));
+    let facts = FileFacts {
+        parse_error: None,
+        owners: Vec::new(),
+        export_facts: super::super::related_tests::ModuleExportFacts::default(),
+        phase_two: super::super::owners::PhaseTwoFacts::default(),
+    };
+    let mut other_build = key.clone();
+    other_build.analyzer_version = format!("{}+another-build", key.analyzer_version);
+    assert_eq!(
+        other_build.schema_version,
+        TYPESCRIPT_FILE_FACT_SCHEMA_VERSION
+    );
+    let planted = TypeScriptFileFactEnvelope::new(&other_build, facts.clone(), None, None);
+    let digest = planted.expected_digest()?;
+    let bytes = seam_cache::encode_integrity_body(&planted, digest)?;
+    std::fs::create_dir_all(store.dir_path()).map_err(|err| err.to_string())?;
+    let entry = store.entry_path(relative, source);
+    std::fs::write(&entry, &bytes).map_err(|err| err.to_string())?;
+    let own_identity_load = store.load(&other_build);
+    let other_build_load = store.load(&key);
+    let current = TypeScriptFileFactEnvelope::new(&key, facts, None, None);
+    let digest = current.expected_digest()?;
+    let bytes = seam_cache::encode_integrity_body(&current, digest)?;
+    std::fs::write(&entry, &bytes).map_err(|err| err.to_string())?;
+    let current_load = store.load(&key);
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(
+        matches!(own_identity_load, CacheLoad::Hit(_)),
+        "the planted entry is well formed: its own build identity reads it"
+    );
+    assert!(
+        matches!(other_build_load, CacheLoad::Miss),
+        "this build must not be served another build's entry"
+    );
+    assert!(
+        matches!(current_load, CacheLoad::Hit(_)),
+        "the same envelope written by this build is served"
+    );
+    Ok(())
+}
+
+// #20594: the entry file name binds the build identity too.
+#[test]
+fn the_entry_file_name_binds_the_build_identity() {
+    let parts = [
+        TYPESCRIPT_FILE_FACT_SCHEMA_VERSION,
+        crate::build_identity::cache_identity(),
+        "src/a.ts",
+        "hash",
+    ];
+    assert_eq!(
+        TypeScriptFileFactKey::filename_for("src/a.ts", "hash"),
+        format!(
+            "{:016x}.json",
+            seam_cache::fnv1a_64(parts.join("\0").as_bytes())
+        ),
+        "the file name is the digest of schema, build identity, path and content"
+    );
+}
+
 #[test]
 fn store_prunes_old_builds_and_schemas_and_a_hit_marks_this_build_used() -> Result<(), String> {
     let root = super::super::tests::ts_unique_tempdir("ts-fact-retention")?;

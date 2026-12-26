@@ -1,0 +1,10 @@
+[[extend]]
+id = "RIPR-SPEC-0027"
+code = [
+  "crates/ripr/src/analysis/language/typescript/classifier.rs",
+  "crates/ripr/src/analysis/language/typescript/local_initializer.rs",
+]
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/module_entry_tests.rs::an_expect_argument_on_its_own_line_reads_the_same_local",
+  "crates/ripr/src/analysis/language/typescript/tests/module_entry_tests.rs::a_wrapped_observer_still_needs_the_same_live_result",
+]

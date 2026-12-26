@@ -134,7 +134,7 @@ impl ClassifiedCacheFamily {
 
 /// Every top-level cache directory ripr owns on disk, including retired families
 /// that older builds may still have written (#19764). Active writers remain
-/// listed only in [`CACHE_LAYER_NAMES`].
+/// listed only in the crate-private `CACHE_LAYER_NAMES`.
 pub fn cache_layer_names() -> &'static [&'static str] {
     static NAMES: OnceLock<&'static [&'static str]> = OnceLock::new();
     NAMES.get_or_init(|| {
