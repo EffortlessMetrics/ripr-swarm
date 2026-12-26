@@ -706,7 +706,7 @@ fn agent_root_refusal_names_the_fix() -> Result<(), String> {
     stderr_has_all(
         &stderr,
         &[
-            "canonicalize agent verify root absent-root failed: ",
+            "agent verify root absent-root cannot be resolved (not found)",
             root_fix,
         ],
     )?;

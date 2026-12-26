@@ -1,0 +1,126 @@
+{
+  "schema_version": "0.2",
+  "tool": "ripr",
+  "mode": "fast",
+  "root": "fixtures/equal_branch_length_not_exact/input",
+  "summary": {"changed_rust_files":1,"probes":1,"findings":1,"exposed":0,"weakly_exposed":1,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"rust","files":1}]},
+  "analysis_outcome": {
+    "analysis_complete": true,
+    "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":null,"base_revision":null,"input_identity":"sha256:32fbbb8711eae60ccfc3b450bf2bbf795c538a7254a5feab46865c03eb9f12cc","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":1,"finding_count":1},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
+  },
+  "findings": [
+    {
+      "id": "probe:src_lib.rs:predicate:4e5292f7",
+      "canonical_gap_id": "gap:rust:src/lib.rs:tiers:predicate_boundary:predicate:quantity==10",
+      "canonical_gap_group_size": 1,
+      "canonical_gap": {
+        "id": "gap:rust:src/lib.rs:tiers:predicate_boundary:predicate:quantity==10",
+        "language": "rust",
+        "file": "src/lib.rs",
+        "owner": "tiers",
+        "behavior_kind": "predicate_boundary",
+        "probe_kind": "predicate",
+        "normalized_discriminator": "quantity==10"
+
+      },
+      "classification": "weakly_exposed",
+      "severity": "warning",
+      "confidence": 0.92,
+      "probe": {
+        "id": "probe:src_lib.rs:predicate:4e5292f7",
+        "family": "predicate",
+        "delta": "control",
+        "file": "./src/lib.rs",
+        "line": 2,
+        "expression": "quantity > 10"
+       },
+      "ripr": {
+        "reach": {"state":"yes","confidence":"medium","summary":"Related tests appear to reach tiers: at_the_boundary"},
+        "infect": {"state":"yes","confidence":"medium","summary":"Detected related test input at the changed boundary"},
+        "propagate": {"state":"yes","confidence":"medium","summary":"Changed behavior appears to influence returned value: vec![\"bulk\", \"free-ship\"]"},
+        "observe": {"state":"yes","confidence":"medium","summary":"A related test observes a value or effect near the changed behavior"},
+        "discriminate": {"state":"weak","confidence":"medium","summary":"Discriminator unconfirmed: the related assertion calls the changed function but discards or masks the call's value before comparing, so it cannot tell the changed behavior apart (observation_unverified)"}
+       },
+      "evidence_stages": [
+        {"stage":"reach","state":"yes","confidence":"medium"},
+        {"stage":"infect","state":"yes","confidence":"medium"},
+        {"stage":"propagate","state":"yes","confidence":"medium"},
+        {"stage":"observe","state":"yes","confidence":"medium"},
+        {"stage":"discriminate","state":"weak","confidence":"medium"}
+      ],
+      "evidence_path": ["reach yes: Related tests appear to reach tiers: at_the_boundary", "infection yes: Detected related test input at the changed boundary", "propagation yes: Changed behavior appears to influence returned value: vec![\"bulk\", \"free-ship\"]", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: the related assertion calls the changed function but discards or masks the call's value before comparing, so it cannot tell the changed behavior apart (observation_unverified)", "local flow reaches returned value: vec![\"bulk\", \"free-ship\"] (line 2)", "related test src/lib.rs:10 at_the_boundary uses weak exact value oracle: assert_eq!(tiers(10).len(), 2);", "source assertion argument value 2 at line 11", "source function argument value quantity = 10 at line 11", "source function argument value quantity == 10 at line 11"],
+      "flow_sinks": [
+        {"kind":"return_value","text":"vec![\"bulk\", \"free-ship\"]","line":2}
+      ],
+      "evidence": ["A related test observes a value or effect near the changed behavior", "Changed behavior appears to influence returned value: vec![\"bulk\", \"free-ship\"]", "Detected related test input at the changed boundary", "Discriminator unconfirmed: the related assertion calls the changed function but discards or masks the call's value before comparing, so it cannot tell the changed behavior apart (observation_unverified)", "Related tests appear to reach tiers: at_the_boundary"],
+      "missing": ["No strong discriminator was detected"],
+      "assertion_texts": {
+        "11": "assert_eq!(tiers(10).len(), 2);"
+      },
+      "activation": {
+        "observed_values": [
+          {
+            "line": 11,
+            "value": "2",
+            "context": "assertion_argument"
+          },
+          {
+            "line": 11,
+            "value": "quantity = 10",
+            "context": "function_argument"
+          },
+          {
+            "line": 11,
+            "value": "quantity == 10",
+            "context": "function_argument",
+            "provenance": "assert_eq!(tiers(10).len(), 2); | exact input quantity = 10; literal operand 10 = 10"
+          }
+        ],
+        "missing_discriminators": [
+        ]
+      },
+      "observed_values": [
+        {
+          "line": 11,
+          "value": "2",
+          "context": "assertion_argument"
+        },
+        {
+          "line": 11,
+          "value": "quantity = 10",
+          "context": "function_argument"
+        },
+        {
+          "line": 11,
+          "value": "quantity == 10",
+          "context": "function_argument",
+          "provenance": "assert_eq!(tiers(10).len(), 2); | exact input quantity = 10; literal operand 10 = 10"
+        }
+      ],
+      "missing_discriminators": [
+      ],
+      "related_tests_total": 1,
+      "related_tests": [
+        {
+          "name": "at_the_boundary",
+          "file": "src/lib.rs",
+          "line": 10,
+          "oracle_strength": "weak",
+          "oracle_kind": "exact_value",
+          "oracle": "assert_eq!(tiers(10).len(), 2);",
+          "relation_reason": "direct_owner_call",
+          "relation_confidence": "high",
+          "miss": "observation_unconfirmed",
+          "why": "ripr could not confirm that this assertion observes the changed behavior"
+        }
+      ],
+      "stop_reasons": [],
+      "oracle_kind": "exact_value",
+      "oracle_strength": "weak",
+      "recommended_next_step": "Add boundary tests for below, equal, and above the changed threshold with exact assertions.",
+      "suggested_next_action": "Add boundary tests for below, equal, and above the changed threshold with exact assertions.",
+      "language": "rust",
+      "source_currentness": "candidate_current"
+    }
+  ]
+}

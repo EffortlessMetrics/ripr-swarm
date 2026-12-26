@@ -262,6 +262,74 @@ impl ClassifiedProbeEvidence {
         self.assertion_refusal = None;
         ExposureClass::Exposed
     }
+
+    /// #5334: replace the stage evidence of a changed `Display` text with the
+    /// assertion that pins it whole.
+    pub(in crate::analysis) fn apply_display_text_flow(
+        &mut self,
+        flow: &crate::analysis::classify::DisplayTextFlow,
+    ) -> ExposureClass {
+        let stage =
+            |summary: String| StageEvidence::new(StageState::Yes, Confidence::Medium, summary);
+        self.reach = stage(format!(
+            "`{}` formats the `{}` that `{}` returns",
+            flow.test, flow.error_type, flow.producer
+        ));
+        self.infect = stage(if flow.expects_new {
+            format!("Only the changed line can write {:?}", flow.text)
+        } else {
+            format!("Only the replaced line could write {:?}", flow.text)
+        });
+        self.propagate = stage("`Display` output is the whole text the test reads".to_string());
+        self.observe = stage(format!("`{}` compares the whole text", flow.assertion));
+        self.discriminate = stage(format!(
+            "`{}` {}",
+            flow.assertion,
+            if flow.expects_new {
+                "fails with the old text"
+            } else {
+                "fails with the new text"
+            }
+        ));
+        for row in self
+            .related_tests
+            .iter_mut()
+            .chain(self.direct_rows.iter_mut())
+            .filter(|row| row.name == flow.test && row.file == flow.file && row.line == flow.line)
+        {
+            if row
+                .oracle
+                .as_deref()
+                .is_none_or(|oracle| oracle == flow.assertion)
+            {
+                row.oracle = Some(flow.assertion.clone());
+                row.oracle_kind = OracleKind::ExactValue;
+                row.oracle_strength = OracleStrength::Strong;
+                row.miss = None;
+                row.miss_support = None;
+                row.role = RelatedTestRole::Contributing;
+            }
+        }
+        self.ripr = RiprEvidence {
+            reach: self.reach.clone(),
+            infect: self.infect.clone(),
+            propagate: self.propagate.clone(),
+            reveal: RevealEvidence {
+                observe: self.observe.clone(),
+                discriminate: self.discriminate.clone(),
+            },
+        };
+        self.evidence = evidence_summaries([
+            &self.reach,
+            &self.infect,
+            &self.propagate,
+            &self.observe,
+            &self.discriminate,
+        ]);
+        self.assertion_refusal = None;
+        ExposureClass::Exposed
+    }
+
     pub(in crate::analysis) fn gather(
         context: &ProbeContext<'_>,
         reveal_expression: &str,
@@ -401,6 +469,17 @@ impl ClassifiedProbeEvidence {
             }
             _ => None,
         };
+        let owned_text_witness = context.owner_fn.and_then(|owner| {
+            crate::analysis::classify::owned_text_return_witness(
+                context.probe,
+                owner,
+                context.index,
+                &flow_sinks,
+            )
+        });
+        // The text's own words in an assertion say nothing about which exit the
+        // call took (`assert_eq!(f(3), "0sec")` beside a changed `f(0)`).
+        let owned_text_pin_required = owned_text_witness.is_some();
         let propagation_witness = current_path_witness_with_operators(
             context.probe,
             &flow_sinks,
@@ -423,6 +502,8 @@ impl ClassifiedProbeEvidence {
                 })
             },
         )
+        .filter(|_| !owned_text_pin_required)
+        .or(owned_text_witness)
         .or_else(|| {
             fallible_checks
                 .iter()
@@ -1411,6 +1492,16 @@ impl ClassifiedProbeEvidence {
                     context.owner_suffix_unchanged,
                 )
             })
+            // #18826: a Display rendering reads the same swapped-back owner.
+            .map(|pin| {
+                pin.confirm_display_sole_change(
+                    context.owner_sole_change.is_some(),
+                    context
+                        .owner_fn
+                        .map_or(std::path::Path::new(""), |owner| owner.file.as_path()),
+                    context.changed_line_counts,
+                )
+            })
             .and_then(|pin| {
                 // #17305: the old text and position of the owner's only changed line.
                 let sole_change = context
@@ -1558,6 +1649,12 @@ impl ClassifiedProbeEvidence {
         let owner_parameters = context
             .owner_fn
             .map(owner_parameter_names)
+            .unwrap_or_default();
+        // #20413: result-side variants of a changed arm the owner also
+        // yields elsewhere confirm nothing by name.
+        let arm_result_variants_shared = context
+            .owner_fn
+            .map(|owner| crate::analysis::classify::shared_result_variants(context.probe, owner))
             .unwrap_or_default();
         // RIPR-SPEC-0228 keyed reads: only a map insert reads these names,
         // and only one at the owner's top level (not under a branch, loop or
@@ -2168,6 +2265,9 @@ impl ClassifiedProbeEvidence {
                 )
             })
         };
+        // Only from here on: the chain entry's own pin above still counts for an
+        // owned text return, as it does for a literal one.
+        let map_callback_pin_required = map_callback_pin_required || owned_text_pin_required;
         let reveal = reveal_outcome(
             context.probe,
             reveal_expression,
@@ -2338,6 +2438,7 @@ impl ClassifiedProbeEvidence {
                     .as_ref()
                     .map(|change| (change, &standard_equality as _)),
                 owner_parameters: &owner_parameters,
+                arm_result_variants_shared: &arm_result_variants_shared,
                 owner_value_helper_ignores_argument: &helper_ignores_argument,
                 asserted_operand_collapses_change: &|test, assertion| {
                     let Some(owner) = context.owner_fn else {
@@ -2350,7 +2451,7 @@ impl ClassifiedProbeEvidence {
                         .map(|before| (before, context.probe.expression.as_str()));
                     // The test's file, the owner's and each wrapper's hold the
                     // text the reading evaluates.
-                    let rebind_a_read_name = || {
+                    let rebind_a_read_name = |returned_values: bool| {
                         context
                             .helper_chain
                             .iter()
@@ -2360,6 +2461,7 @@ impl ClassifiedProbeEvidence {
                                 context.index.files().get(file).is_none_or(|facts| {
                                     crate::analysis::test_grip_evidence::rebinds_a_read_name(
                                         facts.data().source.as_ref(),
+                                        returned_values,
                                     )
                                 })
                             })
