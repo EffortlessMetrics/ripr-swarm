@@ -13873,10 +13873,6 @@ fn classify_resolved_owner_once(
                 .next_step_for_language(Some(output_language_for(file)))
                 .trim_end_matches('.')
         )
-    } else if let Some(edit) = &hook_edit
-        && !matches!(class, ExposureClass::StaticUnknown)
-    {
-        edit.step.to_string()
     } else if let Some(site) = named_object_site
         && class == ExposureClass::StaticUnknown
     {
@@ -13891,6 +13887,17 @@ fn classify_resolved_owner_once(
         step
     } else if literal_already_expected && matches!(class, ExposureClass::WeaklyExposed) {
         crate::domain::RETURNED_LITERAL_NEXT_STEP.to_string()
+    } else if let Some(edit) = &hook_edit
+        && infection.is_none()
+        && matches!(
+            class,
+            ExposureClass::WeaklyExposed
+                | ExposureClass::NoStaticPath
+                | ExposureClass::ReachableUnrevealed
+                | ExposureClass::Exposed
+        )
+    {
+        edit.step.to_string()
     } else {
         match &class {
         ExposureClass::Exposed => {

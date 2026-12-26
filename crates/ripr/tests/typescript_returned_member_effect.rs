@@ -588,6 +588,29 @@ test('initial value', () => {
 }
 
 #[test]
+fn a_respelled_memo_literal_keeps_the_no_assertion_step() -> Result<(), String> {
+    let row = finding(
+        "import { useMemo } from 'react';
+export const useX = () => {
+  const open = useMemo(() => 'ok', []);
+  return { open };
+};",
+        "'ok'",
+        r#""ok""#,
+        HOOK_TEST,
+    )?;
+    assert_eq!(row["classification"], "infection_unknown", "{row}");
+    assert!(row["static_limit_kind"].is_null(), "{row}");
+    assert!(
+        row["recommended_next_step"]
+            .as_str()
+            .is_some_and(|step| step.contains("no assertion is requested")),
+        "{row}"
+    );
+    Ok(())
+}
+
+#[test]
 fn other_imports_and_unsupported_hook_arguments_keep_the_limit() -> Result<(), String> {
     let named = "import { useCallback } from 'react';";
     for (imports, statement, symbol) in [

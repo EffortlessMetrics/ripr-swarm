@@ -1338,7 +1338,7 @@ fn display_mock_path(path: &str) -> String {
     }
 }
 
-pub(crate) fn static_limit_for_change(
+pub(super) fn static_limit_for_change(
     line_text: &str,
     owner: &TypeScriptOwner,
     mock_paths: &[String],

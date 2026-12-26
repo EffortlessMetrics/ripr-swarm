@@ -2,6 +2,7 @@
 [[extend]]
 id = "RIPR-SPEC-0027"
 tests = [
+  "crates/ripr/tests/typescript_returned_member_effect.rs::a_respelled_memo_literal_keeps_the_no_assertion_step",
   "crates/ripr/tests/typescript_returned_member_effect.rs::callback_argument_is_an_effect_without_credit_for_the_state_assertion",
   "crates/ripr/tests/typescript_returned_member_effect.rs::react_initializers_name_the_render_or_dispatch_to_exercise",
   "crates/ripr/tests/typescript_returned_member_effect.rs::other_imports_and_unsupported_hook_arguments_keep_the_limit",
