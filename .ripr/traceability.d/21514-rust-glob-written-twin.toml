@@ -1,0 +1,6 @@
+# Pins the written-twin refusal beside a glob (#21514, second slice) under RIPR-SPEC-0197.
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/unseen_rebinding_reach.rs::an_item_written_beside_a_glob_takes_the_name",
+]

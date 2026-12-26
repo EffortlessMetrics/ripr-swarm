@@ -70,6 +70,7 @@ mod shared_macro_scan;
 pub(super) mod short_circuit;
 mod tuple_receiver;
 mod type_name_counts;
+mod unseen_glob_twin;
 mod unseen_member;
 mod unseen_rebinding;
 mod value_collapse;
@@ -609,6 +610,8 @@ pub(in crate::analysis) struct OwnerPinSyntax {
     /// #21514: whether the module such a name leads to hands out another
     /// item of the owner's name.
     twin_memo: SyncMemo<unseen_rebinding::TwinMemo>,
+    glob_twin_memo: SyncMemo<unseen_glob_twin::GlobTwinMemo>,
+    macro_table: OnceLock<unseen_glob_twin::MacroTable>,
     /// #21514: every `mod` declaration that mounts a file, per (parent
     /// file, name), with its line; unlike `mod_children` it keeps a file
     /// that is mounted more than once.
@@ -4109,6 +4112,24 @@ fn include_limitation_reach(
 /// The text of a fragment the index does not hold, when it resolves inside
 /// the repository and is readable, bounded, UTF-8 and mounts nothing.
 fn unindexed_inert_fragment(index: &RustIndex, fragment: &Path) -> Option<String> {
+    unindexed_fragment(index, fragment).filter(|source| {
+        own_path_literals(source, false).is_some_and(|literals| literals.is_empty())
+            && !source_may_declare_file_module(source)
+    })
+}
+
+/// Whether `body` spells `name` as the last segment of a path
+/// (`fx::name`, `use fx::name as other;`).
+fn names_by_path(body: &str, name: &str) -> bool {
+    let masked = mask_comments_and_strings(body);
+    whole_word_offsets(&masked, strip_raw(name))
+        .into_iter()
+        .any(|offset| masked[..offset].trim_end().ends_with("::"))
+}
+
+/// The text of a fragment the index does not hold, when it resolves inside
+/// the repository and is readable, bounded and UTF-8.
+fn unindexed_fragment(index: &RustIndex, fragment: &Path) -> Option<String> {
     let root = index
         .workspace_authority
         .as_ref()
@@ -4130,10 +4151,7 @@ fn unindexed_inert_fragment(index: &RustIndex, fragment: &Path) -> Option<String
     if bytes.len() > UNINDEXED_MEMBER_SOURCE_BYTES {
         return None;
     }
-    String::from_utf8(bytes).ok().filter(|source| {
-        own_path_literals(source, false).is_some_and(|literals| literals.is_empty())
-            && !source_may_declare_file_module(source)
-    })
+    String::from_utf8(bytes).ok()
 }
 
 /// Whether the scan every indexed file gets finds no site in `source` that
@@ -10617,7 +10635,20 @@ impl FreeOwnerBinding<'_> {
             };
             return globs
                 .iter()
-                .all(|glob| self.glob_delivers_owner(glob, context, &owner_inline, index, syntax));
+                .all(|glob| self.glob_delivers_owner(glob, context, &owner_inline, index, syntax))
+                // #21514: an `include!` or a local macro call beside the
+                // glob that writes the name takes the call from it.
+                && !(!scope.macro_args.is_empty()
+                    // A test that also names the function by path
+                    // reaches it whatever the bare call binds to.
+                    && !names_by_path(&test.body, self.name)
+                    && unseen_glob_twin::scope_writes_twin(
+                        index,
+                        syntax,
+                        &test.file,
+                        &scope.stack,
+                        self.name,
+                    ));
         }
         // Neither: the owner is lexically visible only beside the test.
         // Anywhere else the bare name is unresolved, the prelude, or a

@@ -781,3 +781,192 @@ fn a_cfg_under_its_raw_spelling_is_a_cfg() -> Result<(), String> {
         )?,
     )
 }
+
+#[test]
+fn an_item_written_beside_a_glob_takes_the_name() -> Result<(), String> {
+    let glob_test = with_test("use fx::*;\ninclude!(\"tw.in\");\n");
+    for (case, wanted, pasted) in [
+        ("pasted file that declares the name", false, TWIN),
+        (
+            "pasted file of helpers",
+            true,
+            "pub fn helper() -> u32 { 1 }\n",
+        ),
+        (
+            "pasted file under a cfg inside",
+            true,
+            "#[cfg(any())]\n#[must_use]\npub static scale: fn(u32) -> u32 = |n| n * 5;\n",
+        ),
+        (
+            "pasted file that pastes one declaring the name",
+            false,
+            "include!(\"deep.in\");\n",
+        ),
+    ] {
+        confirm(
+            case,
+            wanted,
+            reading(
+                &[
+                    ("tests/t.rs", &glob_test),
+                    ("tests/tw.in", pasted),
+                    ("tests/deep.in", TWIN),
+                ],
+                "src/lib.rs",
+            )?,
+        )?;
+    }
+    for (case, wanted, imports) in [
+        (
+            "paste under a cfg",
+            true,
+            "use fx::*;\n#[cfg(any())]\ninclude!(\"tw.in\");\n",
+        ),
+        (
+            "paste of a computed path",
+            true,
+            "use fx::*;\ninclude!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/tests/ok.in\"));\n",
+        ),
+        (
+            "paste beside an explicit import",
+            true,
+            "use fx::scale;\ninclude!(\"ok.in\");\n",
+        ),
+    ] {
+        let test = with_test(imports);
+        confirm(
+            case,
+            wanted,
+            reading(
+                &[
+                    ("tests/t.rs", &test),
+                    ("tests/tw.in", TWIN),
+                    ("tests/ok.in", "pub fn helper() -> u32 { 1 }\n"),
+                ],
+                "src/lib.rs",
+            )?,
+        )?;
+    }
+    // A byte-order mark does not hide the pasted items.
+    let marked = format!("\u{feff}{TWIN}");
+    confirm(
+        "pasted file behind a byte-order mark",
+        false,
+        reading(
+            &[("tests/t.rs", &glob_test), ("tests/tw.in", &marked)],
+            "src/lib.rs",
+        )?,
+    )?;
+    // The call is the library's exported macro; the local definition of
+    // the name is compiled out.
+    let imported = with_test(
+        "#[cfg(windows)]\n#[macro_use]\nmod win;\n#[cfg(not(windows))]\nuse fx::setup;\nuse fx::*;\nsetup!();\n",
+    );
+    let shim = format!("macro_rules! setup {{ () => {{ {TWIN} }} }}\n");
+    confirm(
+        "macro name the file imports from the library",
+        true,
+        reading(
+            &[
+                ("tests/t.rs", &imported),
+                ("tests/win/mod.rs", &shim),
+                (
+                    "src/lib.rs",
+                    "pub fn scale(n: u32) -> u32 { n * 3 }\n#[macro_export]\nmacro_rules! setup { () => {}; }\n",
+                ),
+            ],
+            "src/lib.rs",
+        )?,
+    )?;
+    // A definition that is not in scope at the call is not the macro
+    // called: the mount comes after the call, or carries no
+    // `#[macro_use]`, and the call is the standard library's.
+    let local_thread_local =
+        format!("macro_rules! thread_local {{ ($($t:tt)*) => {{ {TWIN} }} }}\n");
+    for (case, wanted, imports) in [
+        (
+            "definition mounted after the call",
+            true,
+            "use fx::*;\nthread_local! { static TL: u32 = 0; }\n#[macro_use]\nmod common;\n",
+        ),
+        (
+            "definition mounted without macro_use",
+            true,
+            "use fx::*;\nmod common;\nthread_local! { static TL: u32 = 0; }\n",
+        ),
+        (
+            "definition mounted before the call",
+            false,
+            "use fx::*;\n#[macro_use]\nmod common;\nthread_local! { static TL: u32 = 0; }\n",
+        ),
+    ] {
+        let test = with_test(imports);
+        confirm(
+            case,
+            wanted,
+            reading(
+                &[
+                    ("tests/t.rs", &test),
+                    ("tests/common/mod.rs", &local_thread_local),
+                ],
+                "src/lib.rs",
+            )?,
+        )?;
+    }
+    // The same test also calls the function by path.
+    let by_path = "use fx::*;\ninclude!(\"tw.in\");\n#[test]\nfn scales() {\n    assert_eq!(scale(2), 10);\n    assert_eq!(fx::scale(2), 10);\n}\n";
+    confirm(
+        "test that also names the function by path",
+        true,
+        reading(
+            &[("tests/t.rs", by_path), ("tests/tw.in", TWIN)],
+            "src/lib.rs",
+        )?,
+    )?;
+    let chained = with_test("use fx::*;\n#[macro_use]\nmod a;\n#[macro_use]\nmod b;\nouter!();\n");
+    let inner_twin = format!("macro_rules! inner {{ () => {{ {TWIN} }} }}\n");
+    let inner_in_fn =
+        format!("macro_rules! inner {{ () => {{ pub fn holder() {{ {TWIN} }} }} }}\n");
+    let inner_two_arms = format!(
+        "macro_rules! inner {{ () => {{ pub fn helper() {{}} }}; (twin) => {{ {TWIN} }} }}\n"
+    );
+    for (case, wanted, inner) in [
+        (
+            "macro chain that declares the name",
+            false,
+            inner_twin.as_str(),
+        ),
+        (
+            "macro that declares the name inside a function",
+            true,
+            inner_in_fn.as_str(),
+        ),
+        (
+            "macro with a second arm that declares the name",
+            true,
+            inner_two_arms.as_str(),
+        ),
+        (
+            "macro that declares a helper",
+            true,
+            "macro_rules! inner { () => { pub fn helper() {} } }\n",
+        ),
+    ] {
+        confirm(
+            case,
+            wanted,
+            reading(
+                &[
+                    ("tests/t/main.rs", &chained),
+                    (
+                        "tests/t/a.rs",
+                        "macro_rules! outer { () => { inner!(); } }\n",
+                    ),
+                    ("tests/t/b.rs", inner),
+                ],
+                "src/lib.rs",
+            )?,
+        )?;
+    }
+    Ok(())
+}

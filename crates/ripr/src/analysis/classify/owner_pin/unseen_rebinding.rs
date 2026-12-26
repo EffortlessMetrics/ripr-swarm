@@ -327,6 +327,125 @@ fn scope_rebinding(
     }
 }
 
+/// The direct items of every module spelled `stack` in `file`, without
+/// modules some build drops.
+pub(super) fn module_items(index: &RustIndex, file: &Path, stack: &[String]) -> Vec<ast::Item> {
+    let Some(tree) = index
+        .source_syntax
+        .get(index, file)
+        .and_then(|syntax| syntax.tree())
+    else {
+        return Vec::new();
+    };
+    let mut level: Vec<ast::Item> = tree.items().collect();
+    for segment in stack {
+        level = level
+            .into_iter()
+            .filter_map(|item| match item {
+                // A module some build drops is not entered.
+                ast::Item::Module(module)
+                    if module
+                        .name()
+                        .is_some_and(|name| strip_raw(name.text()) == segment.as_str())
+                        && !gated(&module, true) =>
+                {
+                    module.item_list()
+                }
+                _ => None,
+            })
+            .flat_map(|list| list.items())
+            .collect();
+    }
+    level
+}
+
+/// Whether a `macro_rules!` at the top of `definition_file` is in
+/// textual scope at `call_offset` in `scope_file`: a top-level
+/// `#[macro_use] mod` under no `cfg` mounts the definition's file, in
+/// the calling file before the call, or in a file above it before the
+/// `mod` that leads to the calling file.
+pub(super) fn macro_use_mount_reaches(
+    index: &RustIndex,
+    syntax: &OwnerPinSyntax,
+    definition_file: &Path,
+    scope_file: &Path,
+    call_offset: u32,
+) -> bool {
+    let table = mounts(index, syntax);
+    let above = ancestry(index, syntax, scope_file);
+    table.iter().any(|((parent, name), children)| {
+        // Only the calling file and the files above it can bring the
+        // definition into scope there.
+        if (parent != scope_file && !above.iter().any(|(upper, _)| upper == parent))
+            || !children.iter().any(|(child, _)| child == definition_file)
+        {
+            return false;
+        }
+        let Some(tree) = index
+            .source_syntax
+            .get(index, parent)
+            .and_then(|syntax| syntax.tree())
+        else {
+            return false;
+        };
+        let file_modules: Vec<(String, u32, bool)> = tree
+            .items()
+            .filter_map(|item| match item {
+                ast::Item::Module(module)
+                    if module.item_list().is_none() && !gated(&module, true) =>
+                {
+                    let macro_use = module.attrs().any(|attr| {
+                        attr.syntax()
+                            .text()
+                            .to_string()
+                            .split_whitespace()
+                            .collect::<String>()
+                            == "#[macro_use]"
+                    });
+                    Some((
+                        strip_raw(module.name()?.text()).to_string(),
+                        module.syntax().text_range().start().into(),
+                        macro_use,
+                    ))
+                }
+                _ => None,
+            })
+            .collect();
+        let Some(mounted_at) = file_modules
+            .iter()
+            .find(|(module, _, macro_use)| module == name && *macro_use)
+            .map(|(_, offset, _)| *offset)
+        else {
+            return false;
+        };
+        if parent == scope_file {
+            return mounted_at < call_offset;
+        }
+        file_modules
+            .iter()
+            .filter(|(_, offset, _)| *offset > mounted_at)
+            .any(|(module, _, _)| {
+                table
+                    .get(&(parent.clone(), module.clone()))
+                    .into_iter()
+                    .flatten()
+                    .any(|(child, _)| {
+                        child == scope_file || above.iter().any(|(upper, _)| upper == child)
+                    })
+            })
+    })
+}
+
+/// Whether some target compiles both files.
+pub(super) fn share_a_root(
+    index: &RustIndex,
+    syntax: &OwnerPinSyntax,
+    one: &Path,
+    other: &Path,
+) -> bool {
+    Walk::new("", "", one, index, syntax).share_a_root(one, other)
+}
+
 /// What a test body's own block makes of the head of its `use`.
 pub(super) enum BodyHead {
     /// Nothing in the block binds it: the module scope decides.
@@ -546,7 +665,7 @@ struct Walk<'a> {
 /// spelling, so that some build may drop the item. `cfg(all())` never
 /// does, and `cfg(test)` does not for a viewer in the same crate
 /// (`test_on`), whose tests are what is being read.
-fn gated(node: &impl HasAttrs, test_on: bool) -> bool {
+pub(super) fn gated(node: &impl HasAttrs, test_on: bool) -> bool {
     node.attrs().any(|attr| {
         let text: String = attr
             .syntax()
@@ -700,10 +819,12 @@ impl<'a> Walk<'a> {
     /// nothing mounts, or the file itself.
     fn roots(&self, file: &Path) -> Vec<PathBuf> {
         let pairs = ancestry(self.index, self.syntax, file);
+        let children: std::collections::BTreeSet<&PathBuf> =
+            pairs.iter().map(|(_, child)| child).collect();
         let roots: Vec<PathBuf> = pairs
             .iter()
             .map(|(parent, _)| parent)
-            .filter(|parent| !pairs.iter().any(|(_, child)| child == *parent))
+            .filter(|parent| !children.contains(parent))
             .cloned()
             .collect();
         if roots.is_empty() {
@@ -900,34 +1021,7 @@ impl<'a> Walk<'a> {
 
     /// The direct items of every module spelled `stack` in `file`.
     fn items(&self, file: &Path, stack: &[String]) -> Vec<ast::Item> {
-        let Some(tree) = self
-            .index
-            .source_syntax
-            .get(self.index, file)
-            .and_then(|syntax| syntax.tree())
-        else {
-            return Vec::new();
-        };
-        let mut level: Vec<ast::Item> = tree.items().collect();
-        for segment in stack {
-            level = level
-                .into_iter()
-                .filter_map(|item| match item {
-                    // A module some build drops is not entered.
-                    ast::Item::Module(module)
-                        if module
-                            .name()
-                            .is_some_and(|name| strip_raw(name.text()) == segment.as_str())
-                            && !gated(&module, true) =>
-                    {
-                        module.item_list()
-                    }
-                    _ => None,
-                })
-                .flat_map(|list| list.items())
-                .collect();
-        }
-        level
+        module_items(self.index, file, stack)
     }
 
     /// Whether module `stack` of `file` declares `mod name` that
