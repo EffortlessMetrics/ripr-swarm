@@ -3055,6 +3055,13 @@ method head, since a nested parameter can shadow the owner's), the observed
 value may call nothing but the owner directly, and `0` versus `-0` counts
 as different values.
 
+A strong assertion written entirely from literals on both sides
+(`expect("0 items").toEqual("0 items")`) holds no owner result and is skipped
+by this rule, so it cannot keep the existing verdict on its own (#21629). A
+literal actual beside a computed expected side (`expect("0 items")
+.toEqual(plural(0))`) is not skipped. A local bound to a literal is not read
+as a literal.
+
 A changed line inside a multi-line `return` (#12380) is judged on the
 enclosing expression, never on the line alone: the continuation line of a
 boolean `return`, the first line, or a `? ...` / `: ...` arm of a conditional

@@ -3282,6 +3282,14 @@ pub(crate) fn ts_returned_expression_unexercised(
             let Some(observed) = assertion.observed_expression.as_deref() else {
                 return false;
             };
+            // #21629: a literal compared with a literal (`expect("0 items")
+            // .toEqual("0 items")`) holds no owner result, so it neither
+            // discriminates the change nor makes it undecidable. A literal
+            // actual with a computed expected side (`expect("x")
+            // .toEqual(owner(0))`) is not skipped.
+            if !assertion.has_dynamic_matcher_arg && observes_only_literals(observed) {
+                continue;
+            }
             // A partial read may hide another call that returns -0.
             if numeric_identity
                 && !observed_is_one_owner_call_spelling(observed, &owner.name, &receivers)
@@ -6808,6 +6816,12 @@ fn is_literal_matcher_chain(text: &str, body_constants: &[String]) -> bool {
         }
     }
     true
+}
+
+/// `true` when the asserted expression is written entirely from literals.
+/// String contents are masked first, so `"0 items (none)"` is still a literal.
+fn observes_only_literals(observed: &str) -> bool {
+    is_literal_argument_text(&ts_mask_literals_and_comments(observed), &[])
 }
 
 /// `true` when matcher-argument `text` holds only literals: numbers,
