@@ -13,8 +13,6 @@ mod literal_range;
 pub(crate) use literal_range::{
     LiteralRangeInputs, literal_range_inputs_at, names_bound_in_literal_range_loops,
 };
-mod process_readings;
-pub(crate) use process_readings::enable_process_assertion_readings;
 mod scan_memo;
 use literal_json::{
     crate_namespace_rebound, json_namespace_rebound, literal_json_import_visible_among,
@@ -25,6 +23,8 @@ pub(crate) use fallible_check::{decimal_u8, literal_check_syntax, literal_owner_
 pub(crate) use slice_table::{
     constant_table_call_column, direct_literal_call_column, owner_reference_count,
 };
+mod process_readings;
+pub(crate) use process_readings::enable_process_assertion_readings;
 
 use super::parse_clean_source_file;
 use super::ra::{
