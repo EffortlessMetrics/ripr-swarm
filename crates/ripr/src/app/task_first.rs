@@ -2241,7 +2241,8 @@ fn crate_out_of_line_test_module_file(root: &Path, seam_file: &Path) -> Option<S
     if !root.join(&crate_root).is_file() {
         return None;
     }
-    let source = std::fs::read_to_string(root.join(&crate_root)).ok()?;
+    let raw = std::fs::read_to_string(root.join(&crate_root)).ok()?;
+    let source = crate::analysis::rust_source_text(raw.as_bytes()).text;
     let mut files = crate::analysis::governed_cfg_test_modules(&source)?
         .into_iter()
         .filter(|module| {

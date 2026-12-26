@@ -1039,7 +1039,8 @@ fn const_consumer_route(
     name: &str,
     seam_index: &mut Option<analysis::FileSeamIndex>,
 ) -> Option<StubRouteDecision> {
-    let source = std::fs::read_to_string(root.join(file)).ok()?;
+    let raw = std::fs::read_to_string(root.join(file)).ok()?;
+    let source = analysis::rust_source_text(raw.as_bytes()).text;
     let lines = source.lines().collect::<Vec<_>>();
     let code = code_lines_of(&source);
     // Test modules (the parser's governed `cfg(test)` inventory) are never
