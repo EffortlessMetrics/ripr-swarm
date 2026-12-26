@@ -45,33 +45,23 @@
         {"stage":"observe","state":"weak","confidence":"low","basis":[{"code":"observation_not_confirmed","summary":"the assertion is not confirmed to observe the changed value"}]},
         {"stage":"discriminate","state":"weak","confidence":"low"}
       ],
-      "evidence_path": ["reach yes: 1 related test(s) found for owner `ordered`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation weak: Strongest extracted oracle kind: `exact_value` (rank 5)", "discriminator weak: TypeScript preview adapter: strong oracle found but its literal inputs give the old and the changed code the same value; the assertion does not discriminate the change.", "local flow reaches returned value: return [...xs]; (line 2)", "related test test/m.test.ts:4 t uses strong exact value oracle: expect(...).toEqual(...)", "missing discriminator return value == [...xs]: changed TypeScript returned-value at line 2 lacks a concrete preview discriminator"],
+      "evidence_path": ["reach yes: 1 related test(s) found for owner `ordered`", "infection unknown: TypeScript preview adapter does not yet model infection.", "propagation unknown: TypeScript preview adapter does not yet model propagation.", "observation weak: Strongest extracted oracle kind: `exact_value` (rank 5)", "discriminator weak: TypeScript preview adapter: strong oracle found but its literal inputs give the old and the changed code the same value; the assertion does not discriminate the change.", "local flow reaches returned value: return [...xs]; (line 2)", "related test test/m.test.ts:4 t uses strong exact value oracle: expect(...).toEqual(...)"],
       "flow_sinks": [
         {"kind":"return_value","text":"return [...xs];","line":2}
       ],
-      "evidence": ["owner: ordered", "missing_discriminator: return value == [...xs]", "typescript_oracle_observed: ordered([1, 2, 3])", "typescript_oracle_expected: [1, 2, 3]", "typescript_oracle_confidence: high", "typescript_oracle_evidence_ref: test/m.test.ts:5", "gap_state: actionable", "actionability_category: complete_repair_packet", "why_actionable: complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)", "repair_action: add a focused assertion for the missing check `return value == [...xs]` in the related test, shaped like `expect(ordered([1, 2, 3])).toBe(expected)`", "raw_evidence_ref: file=src/m.ts;line=2;kind=typescript_preview_probe;source_id=probe:src_m.ts:typescript_preview:a9512d92;owner=ordered", "typescript_package_root: .", "typescript_workspace_root: .", "typescript_framework_hint: vitest", "typescript_test_runner: vitest", "typescript_package_confidence: medium", "typescript_package_limitation: typescript_package_manager_unresolved", "typescript_verify_command: npx --no-install vitest run test/m.test.ts"],
-      "missing": ["Every related assertion calls `ordered` with literal inputs on which the old and the changed returned expression evaluate to the same value; the changed arm or bound is not exercised, so an exact assertion on those inputs passes on both versions. Add an input that reaches the changed arm."],
+      "evidence": ["owner: ordered", "typescript_oracle_observed: ordered([1, 2, 3])", "typescript_oracle_expected: [1, 2, 3]", "typescript_oracle_confidence: high", "typescript_oracle_evidence_ref: test/m.test.ts:5", "gap_state: unknown", "actionability_category: missing_target_shape", "why_not_actionable: TypeScript preview found related test evidence but cannot name a safe target check or observer shape", "repair_route: add probe-specific discriminator extraction for this expression before repair packet projection", "missing_actionability_fields: repair_kind, target_test_shape, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs", "evidence_needed_to_promote: safe probe discriminator, repair kind, target shape, verify command, receipt command, and edit boundaries", "raw_evidence_ref: file=src/m.ts;line=2;kind=typescript_preview_probe;source_id=probe:src_m.ts:typescript_preview:a9512d92;owner=ordered", "typescript_package_root: .", "typescript_workspace_root: .", "typescript_framework_hint: vitest", "typescript_test_runner: vitest", "typescript_package_confidence: medium", "typescript_package_limitation: typescript_package_manager_unresolved", "typescript_verify_command: npx --no-install vitest run test/m.test.ts"],
+      "missing": ["Every related assertion calls `ordered` with literal inputs on which the old and the changed returned expression evaluate to the same value; the changed arm or bound is not exercised, so an exact assertion on those inputs passes on both versions. Add an input that reaches the changed arm.", "TypeScript preview actionability `unknown` / `missing_target_shape`: TypeScript preview found related test evidence but cannot name a safe target check or observer shape. Repair route: add probe-specific discriminator extraction for this expression before repair packet projection"],
       "assertion_texts": {
       },
       "activation": {
         "observed_values": [
         ],
         "missing_discriminators": [
-          {
-            "value": "return value == [...xs]",
-            "reason": "changed TypeScript returned-value at line 2 lacks a concrete preview discriminator",
-            "flow_sink": {"kind":"return_value","text":"return [...xs];","line":2}
-          }
         ]
       },
       "observed_values": [
       ],
       "missing_discriminators": [
-        {
-          "value": "return value == [...xs]",
-          "reason": "changed TypeScript returned-value at line 2 lacks a concrete preview discriminator",
-          "flow_sink": {"kind":"return_value","text":"return [...xs];","line":2}
-        }
       ],
       "related_tests_total": 1,
       "related_tests": [
@@ -96,9 +86,9 @@
         "limits": [
           "Syntax-first TypeScript/JavaScript preview evidence only.",
           "No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.",
-          "This card is an advisory summary; the complete repair packet is projected separately and is also advisory."
+          "This card is advisory and is not a repair packet."
         ],
-        "missing_discriminator": "return value == [...xs]",
+        "missing_discriminator": null,
         "oracle_kind": "exact_value",
         "oracle_strength": "strong",
         "owner": "ordered",
@@ -109,53 +99,29 @@
           "line": 4,
           "name": "t"
         },
-        "repair_packet_ready": true,
-        "repair_route": "add a focused assertion for the missing check `return value == [...xs]` in the related test, shaped like `expect(ordered([1, 2, 3])).toBe(expected)`",
+        "repair_packet_ready": false,
+        "repair_route": "add probe-specific discriminator extraction for this expression before repair packet projection",
         "source": "check_typescript_preview",
         "static_limits": [],
-        "suggested_assertion_shape": "Exact-value evidence is present; verify it targets the changed discriminator.",
+        "suggested_assertion_shape": "The related test's check is already strong, but ripr cannot tie it to the changed line. Exercise the changed branch with an input that flips it.",
         "verify": {
           "command": "npx --no-install vitest run test/m.test.ts"
         },
-        "why_not_actionable": "complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)"
-      },
-      "typescript_repair_packet": {
-        "allowed_edit_surface": [
-          "test/m.test.ts"
-        ],
-        "assertion_shape": "expect(ordered([1, 2, 3])).toBe(expected)",
-        "authority_boundary": "preview_advisory_only",
-        "canonical_gap_id": "gap:typescript:typescript_preview:a9512d92",
-        "file": "src/m.ts",
-        "forbidden_files": [
-          "src/m.ts"
-        ],
-        "gap_id": "probe:src_m.ts:typescript_preview:a9512d92",
-        "language": "typescript",
-        "language_status": "preview",
-        "line": 2,
-        "missing_discriminator": "return value == [...xs]",
-        "must_not_change": [
-          "Do not edit production code unless the focused proof exposes a real product defect.",
-          "Do not broaden the change beyond this GapRecord and its repair route.",
-          "Do not treat static evidence as runtime mutation, coverage, or correctness proof.",
-          "Do not generate tests or call external providers from this packet.",
-          "Do not treat preview-language evidence as gate authority."
-        ],
-        "owner": "ordered",
-        "receipt_command": "ripr receipt write --gap gap:typescript:typescript_preview:a9512d92 --verify-command 'npx --no-install vitest run test/m.test.ts' --status not_run --out 'target/ripr/receipts/gap%3Atypescript%3Atypescript_preview%3Aa9512d92.json'",
-        "repair_kind": "AddValueAssertion",
-        "schema_version": "0.5",
-        "source": "typescript_preview_projection",
-        "target_test": "test/m.test.ts::t",
-        "verify_command": "npx --no-install vitest run test/m.test.ts"
+        "why_not_actionable": "TypeScript preview found related test evidence but cannot name a safe target check or observer shape"
       },
       "preview_actionability": {
-        "actionability_category": "complete_repair_packet",
+        "actionability_category": "missing_target_shape",
         "authority_boundary": "preview_advisory_only",
-        "evidence_needed_to_promote": "",
-        "gap_state": "actionable",
-        "missing_actionability_fields": [],
+        "evidence_needed_to_promote": "safe probe discriminator, repair kind, target shape, verify command, receipt command, and edit boundaries",
+        "gap_state": "unknown",
+        "missing_actionability_fields": [
+          "repair_kind",
+          "target_test_shape",
+          "receipt_command",
+          "must_not_change",
+          "allowed_edit_surface",
+          "raw_evidence_refs"
+        ],
         "missing_graph_legs": [],
         "raw_evidence_refs": [
           {
@@ -169,16 +135,16 @@
             "source_id": "probe:src_m.ts:typescript_preview:a9512d92"
           }
         ],
-        "repair_packet_ready": true,
-        "repair_route": "add a focused assertion for the missing check `return value == [...xs]` in the related test, shaped like `expect(ordered([1, 2, 3])).toBe(expected)`",
+        "repair_packet_ready": false,
+        "repair_route": "add probe-specific discriminator extraction for this expression before repair packet projection",
         "unlock_condition": null,
-        "why_not_actionable": "complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)"
+        "why_not_actionable": "TypeScript preview found related test evidence but cannot name a safe target check or observer shape"
       },
       "stop_reasons": [],
       "oracle_kind": "exact_value",
       "oracle_strength": "strong",
-      "recommended_next_step": "TypeScript preview advisory: add or strengthen a focused assertion for the missing check `return value == [...xs]`; the repair packet is complete (advisory: `ripr context --at <finding-id>` prints it; `ripr repair` covers Rust files only).",
-      "suggested_next_action": "TypeScript preview advisory: add or strengthen a focused assertion for the missing check `return value == [...xs]`; the repair packet is complete (advisory: `ripr context --at <finding-id>` prints it; `ripr repair` covers Rust files only).",
+      "recommended_next_step": "TypeScript preview advisory: the related test's check is already strong, but ripr cannot tie it to the changed line; exercise the changed branch with an input that flips it. No actionable repair packet is emitted until the target shape is explicit.",
+      "suggested_next_action": "TypeScript preview advisory: the related test's check is already strong, but ripr cannot tie it to the changed line; exercise the changed branch with an input that flips it. No actionable repair packet is emitted until the target shape is explicit.",
       "language": "typescript",
       "language_status": "preview",
       "owner_kind": "function",
@@ -196,5 +162,5 @@
       "why": "preview adapter; advisory; may be incomplete; empty result is not Rust-grade clean"
     }
   ],
-  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/m.ts","digest":"sha256:ff2d88b771057ee3d71d249b7f995387718f8be3e8355494148cf2ad07d8d3fe"},{"path":"test/m.test.ts","digest":"sha256:2b427cf02ae8423ef3dc375ea5a6d729eae01b236e886aef9f4f191ca894b7d4"}]}
+  "source_subject": {"digest_algorithm":"sha256","files":[{"path":"src/m.ts","digest":"sha256:ff2d88b771057ee3d71d249b7f995387718f8be3e8355494148cf2ad07d8d3fe"}]}
 }

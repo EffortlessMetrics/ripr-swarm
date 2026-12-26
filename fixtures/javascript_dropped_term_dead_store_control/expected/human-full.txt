@@ -36,12 +36,12 @@ Language
 Preview actionability
   authority: preview_advisory_only
   gap state: unknown
-  category: incomplete_repair_packet
+  category: missing_target_shape
   repair packet ready: false
-  why not actionable: JavaScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract
-  repair route: project canonical JavaScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available
-  missing fields: canonical_gap_id, repair_kind, target_test_shape, related_test_or_observer, verify_command, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs
-  evidence needed: canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints
+  why not actionable: JavaScript preview found related test evidence but cannot name a safe target check or observer shape
+  repair route: add probe-specific discriminator extraction for this expression before repair packet projection
+  missing fields: repair_kind, target_test_shape, verify_command, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs
+  evidence needed: safe probe discriminator, repair kind, target shape, verify command, receipt command, and edit boundaries
   raw evidence: src/wrap.js:2 (typescript_preview_probe) source=probe:src_wrap.js:typescript_preview:9db1f9ea owner=wrap
 
 Static exposure
@@ -59,7 +59,6 @@ Evidence
 
 Weakness
   - The change to `wrap` only adds or drops the additive term `b`, which is not shown to reach the asserted value: the changed sum is stored, sits on a path some calls skip, or is passed through another call, so an exact assertion can pass on both versions. Add a case whose input makes `b` non-zero
-  - missing discriminator const unused == a + b + b: changed JavaScript field/object value at line 2 lacks a concrete preview discriminator
 
 JavaScript preview card (advisory)
   card version: typescript_preview_card.v1
@@ -69,11 +68,10 @@ JavaScript preview card (advisory)
   changed behavior: field_construction changed at src/wrap.js:2: `const unused = a + b + b;`
   related test: tests/wrap.test.js:3 adds
   oracle: exact_value (strong)
-  missing discriminator: const unused == a + b + b
-  suggested assertion shape: Exact-value evidence is present; verify it targets the changed discriminator.
+  suggested assertion shape: The related test's check is already strong, but ripr cannot tie it to the changed line. Exercise the changed branch with an input that flips it.
   repair packet ready: false
-  why not actionable: JavaScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract
-  repair route: project canonical JavaScript repair packet fields only after verify, receipt, evidence refs, and edit boundaries are available
+  why not actionable: JavaScript preview found related test evidence but cannot name a safe target check or observer shape
+  repair route: add probe-specific discriminator extraction for this expression before repair packet projection
   limits:
     - Syntax-first TypeScript/JavaScript preview evidence only.
     - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
@@ -81,11 +79,11 @@ JavaScript preview card (advisory)
 
 JavaScript repair packet (advisory)
   status: not actionable
-  limitation: JavaScript preview has owner, related-test, oracle, and probe evidence but lacks a complete repair packet contract
-  next capability needed: canonical gap identity, repair kind, target test shape, related observer, verify command, receipt command, raw evidence refs, and edit constraints
+  limitation: JavaScript preview found related test evidence but cannot name a safe target check or observer shape
+  next capability needed: safe probe discriminator, repair kind, target shape, verify command, receipt command, and edit boundaries
 
 Next step
-  JavaScript preview advisory: add or strengthen a focused assertion for the missing check `const unused == a + b + b`; no actionable repair packet is emitted until verify, receipt, and edit-boundary fields are available
+  JavaScript preview advisory: the related test's check is already strong, but ripr cannot tie it to the changed line; exercise the changed branch with an input that flips it. No actionable repair packet is emitted until the target shape is explicit
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/javascript_dropped_term_dead_store_control/input --diff <cwd>/fixtures/javascript_dropped_term_dead_store_control/diff.patch --mode fast probe:src_wrap.js:typescript_preview:9db1f9ea

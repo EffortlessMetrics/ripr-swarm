@@ -35,11 +35,13 @@ Language
 
 Preview actionability
   authority: preview_advisory_only
-  gap state: actionable
-  category: complete_repair_packet
-  repair packet ready: true
-  why actionable: complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)
-  repair action: add a focused assertion for the missing check `adult == age > 18` in the related test, shaped like `expect(buildProfile('bo', 30)).toBe(expected)`
+  gap state: unknown
+  category: missing_target_shape
+  repair packet ready: false
+  why not actionable: TypeScript preview found related test evidence but cannot name a safe target check or observer shape
+  repair route: add probe-specific discriminator extraction for this expression before repair packet projection
+  missing fields: repair_kind, target_test_shape, receipt_command, must_not_change, allowed_edit_surface, raw_evidence_refs
+  evidence needed: safe probe discriminator, repair kind, target shape, verify command, receipt command, and edit boundaries
   raw evidence: src/profile.ts:4 (typescript_preview_probe) source=probe:src_profile.ts:typescript_preview:d4b164f6 owner=buildProfile
 
 Static exposure
@@ -57,7 +59,6 @@ Evidence
 
 Weakness
   - The change to `buildProfile` only turns the comparison `age >= 18` into `age > 18`, and every tested call passes a `age` the two comparisons treat alike, so the edit is not discriminated. Add a case where `age` is `18`
-  - missing discriminator adult == age > 18: changed TypeScript field/object value at line 4 lacks a concrete preview discriminator
 
 TypeScript preview card (advisory)
   card version: typescript_preview_card.v1
@@ -67,36 +68,23 @@ TypeScript preview card (advisory)
   changed behavior: field_construction changed at src/profile.ts:4: `adult: age > 18,`
   related test: test/profile.test.ts:5 profile records adulthood
   oracle: exact_value (strong)
-  missing discriminator: adult == age > 18
-  suggested assertion shape: Exact-value evidence is present; verify it targets the changed discriminator.
+  suggested assertion shape: The related test's check is already strong, but ripr cannot tie it to the changed line. Exercise the changed branch with an input that flips it.
   verify: npx --no-install vitest run test/profile.test.ts
-  repair packet ready: true
-  why actionable: complete repair packet — package root, runner, owner, oracle target, verify, receipt, and edit cage all resolved; delegatable (advisory)
-  repair action: add a focused assertion for the missing check `adult == age > 18` in the related test, shaped like `expect(buildProfile('bo', 30)).toBe(expected)`
+  repair packet ready: false
+  why not actionable: TypeScript preview found related test evidence but cannot name a safe target check or observer shape
+  repair route: add probe-specific discriminator extraction for this expression before repair packet projection
   limits:
     - Syntax-first TypeScript/JavaScript preview evidence only.
     - No tsc, tsserver, package graph, Jest/Vitest runtime, mutation execution, generated tests, provider calls, source edits, gate authority, or badge authority.
-    - This card is an advisory summary; the complete repair packet is projected separately and is also advisory.
+    - This card is advisory and is not a repair packet.
 
 TypeScript repair packet (advisory)
-  canonical gap: gap:typescript:typescript_preview:d4b164f6
-  source: buildProfile at src/profile.ts:4
-  related test: test/profile.test.ts::profile records adulthood
-  oracle: expect(buildProfile('bo', 30)).toBe(expected)
-  edit surface: test/profile.test.ts
-  verify: npx --no-install vitest run test/profile.test.ts
-  receipt: ripr receipt write --gap gap:typescript:typescript_preview:d4b164f6 --verify-command 'npx --no-install vitest run test/profile.test.ts' --status not_run --out 'target/ripr/receipts/gap%3Atypescript%3Atypescript_preview%3Ad4b164f6.json'
-  must not change:
-    - Do not edit production code unless the focused proof exposes a real product defect.
-    - Do not broaden the change beyond this GapRecord and its repair route.
-    - Do not treat static evidence as runtime mutation, coverage, or correctness proof.
-    - Do not generate tests or call external providers from this packet.
-    - Do not treat preview-language evidence as gate authority.
-  why actionable: complete-contract TypeScript finding — package root, runner, owner, oracle all resolved; no blocking limitation
-  authority: preview_advisory_only
+  status: not actionable
+  limitation: TypeScript preview found related test evidence but cannot name a safe target check or observer shape
+  next capability needed: safe probe discriminator, repair kind, target shape, verify command, receipt command, and edit boundaries
 
 Next step
-  TypeScript preview advisory: add or strengthen a focused assertion for the missing check `adult == age > 18`; the repair packet is complete (advisory: `ripr context --at <finding-id>` prints it; `ripr repair` covers Rust files only)
+  TypeScript preview advisory: the related test's check is already strong, but ripr cannot tie it to the changed line; exercise the changed branch with an input that flips it. No actionable repair packet is emitted until the target shape is explicit
 Drill in:
   (finding id, for explain/context)
   ripr explain --root <cwd>/fixtures/typescript_field_comparison_far_input/input --diff <cwd>/fixtures/typescript_field_comparison_far_input/diff.patch --mode fast probe:src_profile.ts:typescript_preview:d4b164f6

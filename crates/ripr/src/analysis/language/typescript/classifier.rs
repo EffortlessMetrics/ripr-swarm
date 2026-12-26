@@ -12400,6 +12400,7 @@ fn classify_resolved_owner_once(
         None
     };
     let mut alias_gap_ladder_arm = false;
+    let mut ladder_input_not_shown = false;
     // #19531: the generic "strong oracle, cannot tie it" limitation, kept only
     // when no change-specific limitation named a concrete reason.
     let mut generic_boundary_limitation: Option<String> = None;
@@ -12631,6 +12632,14 @@ fn classify_resolved_owner_once(
         // Strong oracle exists but observation guard failed: downgrade to
         // WeaklyExposed with a named limitation (RIPR-SPEC-0098), or the
         // predicate boundary is not witnessed (RIPR-SPEC-0027).
+        // #20858: the readings below that ask for another input, because an
+        // assertion on a tested one passes on both versions. A changed
+        // comparison keeps its discriminator: `n == 100` is that input.
+        ladder_input_not_shown = unwitnessed_input_class.is_some()
+            || (lookup_change.is_some() && !lookup_witnessed)
+            || literal_arm_unpinned.is_some()
+            || (returned_expression_unexercised
+                && !matches!(probe_shape.family, ProbeFamily::Predicate));
         let named_limitation = if let Some(change) = &unwitnessed_input_class {
             change.limitation(&owner.name)
         } else if let Some(change) = lookup_change.as_ref().filter(|_| !lookup_witnessed) {
@@ -12776,7 +12785,8 @@ fn classify_resolved_owner_once(
         discriminate_state,
         missing,
         next_step: None,
-        input_not_shown: false,
+        input_not_shown: ladder_input_not_shown,
+        observed_call_suffices: false,
     };
     let ladder_exposed = matches!(verdict.class, ExposureClass::Exposed);
     // Only the module-entry and unresolved-callback arms yield `static_unknown`
@@ -12855,6 +12865,16 @@ fn classify_resolved_owner_once(
         workspace_root,
     };
     ts_apply_post_ladder_rules(&mut verdict, &mut static_limit, &post_ladder_context);
+    // #20858: a post-ladder rule lowers the finding because the assertions
+    // pass on both versions, so an assertion shape copied from an observed
+    // call would pass on both too. The one exception asks for an independent
+    // expected value on the same call, which does notice the change.
+    if ladder_exposed
+        && matches!(verdict.class, ExposureClass::WeaklyExposed)
+        && !verdict.observed_call_suffices
+    {
+        verdict.input_not_shown = true;
+    }
     // #18936: every related assertion already expects the returned literal. A
     // rule above that names the exact input to add (a collapsed conditional, a
     // dropped operand, an unentered arm) keeps its own text, still without a
@@ -13223,6 +13243,7 @@ fn classify_resolved_owner_once(
         mut missing,
         next_step: post_ladder_next_step,
         input_not_shown,
+        observed_call_suffices: _,
     } = verdict;
     let infection_unknown_class = matches!(class, ExposureClass::InfectionUnknown);
     let static_unknown_by_mock = matches!(class, ExposureClass::StaticUnknown)
@@ -14245,9 +14266,13 @@ struct TsLadderVerdict {
     /// A post-ladder rule's own next step, used when no static limit names
     /// one; `None` keeps the shared selection.
     next_step: Option<String>,
-    /// A post-ladder rule withdrew the credit because no tested input
-    /// activates the change (#17417); no changed-value target shape is safe.
+    /// The credit was withheld or withdrawn because the assertions on the
+    /// tested inputs pass on both versions (#17417, #20858); no changed-value
+    /// target shape is safe.
     input_not_shown: bool,
+    /// The rule's remedy is a stronger assertion on a call a test already
+    /// makes, so that call may be the target shape.
+    observed_call_suffices: bool,
 }
 
 /// What the post-ladder rules read besides the verdict.
@@ -14666,6 +14691,7 @@ fn ts_apply_post_ladder_rules(
         ProbeFamily::ReturnValue | ProbeFamily::FieldConstruction
     ) && ts_assertions_only_relate_owner_calls(context)
     {
+        verdict.observed_call_suffices = true;
         verdict.class = ExposureClass::WeaklyExposed;
         verdict.discriminate_state = StageState::Weak;
         verdict.missing = vec![format!(

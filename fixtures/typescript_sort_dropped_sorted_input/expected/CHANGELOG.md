@@ -24,3 +24,16 @@ Command:
 Updated:
 - `expected/check.json`
 - `expected/human-full.txt`
+
+## Pending — typescript_sort_dropped_sorted_input (3)
+
+Reason:
+RIPR-SPEC-0243: no repair packet from a call that cannot show the change (#20858)
+
+Command:
+`cargo xtask goldens bless typescript_sort_dropped_sorted_input --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
