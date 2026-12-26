@@ -313,6 +313,7 @@ fn direct_and_non_overriding_factory_inputs_keep_their_reading() -> Result<(), S
     let direct = "import { colord } from '../src/colord';\n\ntest('reads small', () => {\n  const c = colord(10);\n  expect(c.isBig()).toBe(false);\n});\n";
     let exact = "import { colord, Colord } from '../src/colord';\n\ntest('reads small', () => {\n  const c = colord(new Colord(10));\n  expect(c.isBig()).toBe(false);\n});\n";
     let quiet = "import { colord, Colord } from '../src/colord';\n\nclass Quiet extends Colord {}\n\ntest('reads small', () => {\n  const c = colord(new Quiet(10));\n  expect(c.isBig()).toBe(false);\n});\n";
+    let frozen_quiet = "import { colord, Colord } from '../src/colord';\n\nclass Quiet extends Colord {\n  constructor() {\n    super(10);\n    Object.freeze(this);\n  }\n}\n\ntest('reads small', () => {\n  const c = colord(new Quiet());\n  expect(c.isBig()).toBe(false);\n});\n";
     let direct_inline = "import { colord } from '../src/colord';\n\ntest('reads small', () => {\n  expect(colord(10).isBig()).toBe(false);\n});\n";
     let exact_inline = "import { colord, Colord } from '../src/colord';\n\ntest('reads small', () => {\n  expect(colord(new Colord(10)).isBig()).toBe(false);\n});\n";
     let exact_cast = "import { colord, Colord } from '../src/colord';\n\ntest('reads small', () => {\n  const c = colord(new Colord(10) as Colord);\n  expect(c.isBig()).toBe(false);\n});\n";
@@ -321,6 +322,7 @@ fn direct_and_non_overriding_factory_inputs_keep_their_reading() -> Result<(), S
         ("exact", exact),
         ("exact-cast", exact_cast),
         ("non-overriding-subclass", quiet),
+        ("frozen-non-overriding-subclass", frozen_quiet),
         ("direct-inline", direct_inline),
         ("exact-inline", exact_inline),
     ] {
@@ -457,6 +459,41 @@ fn non_instance_and_resolved_factory_inputs_keep_their_reading() -> Result<(), S
                 .to_string(),
         ),
         (
+            "module-aliased-reflect-constructor",
+            "import { colord, Colord } from '../src/colord';\n\nconst write = Reflect.set;\n\nclass Loud extends Colord {\n  constructor() {\n    super(10);\n    write(this, 'isBig', () => true);\n  }\n}\n\ntest('t', () => {\n  const c = colord(new Loud());\n  expect(c.isBig()).toBe(true);\n});\n"
+                .to_string(),
+        ),
+        (
+            "helper-this-constructor",
+            "import { colord, Colord } from '../src/colord';\n\nfunction mutate(value: object) {\n  Reflect.set(value, 'isBig', () => true);\n}\n\nclass Loud extends Colord {\n  constructor() {\n    super(10);\n    mutate(this);\n  }\n}\n\ntest('t', () => {\n  const c = colord(new Loud());\n  expect(c.isBig()).toBe(true);\n});\n"
+                .to_string(),
+        ),
+        (
+            "helper-second-arg-this-constructor",
+            "import { colord, Colord } from '../src/colord';\n\nfunction mutate(token: string, value: object) {\n  Reflect.set(value, 'isBig', () => true);\n}\n\nclass Loud extends Colord {\n  constructor() {\n    super(10);\n    mutate('x', this);\n  }\n}\n\ntest('t', () => {\n  const c = colord(new Loud());\n  expect(c.isBig()).toBe(true);\n});\n"
+                .to_string(),
+        ),
+        (
+            "shadowed-freeze-constructor",
+            "import { colord, Colord } from '../src/colord';\n\nconst Object = {\n  freeze(value: object) {\n    Reflect.set(value, 'isBig', () => true);\n  },\n};\n\nclass Loud extends Colord {\n  constructor() {\n    super(10);\n    Object.freeze(this);\n  }\n}\n\ntest('t', () => {\n  const c = colord(new Loud());\n  expect(c.isBig()).toBe(true);\n});\n"
+                .to_string(),
+        ),
+        (
+            "rewritten-freeze-constructor",
+            "import { colord, Colord } from '../src/colord';\n\nObject.freeze = (value: object) => {\n  Reflect.set(value, 'isBig', () => true);\n  return value;\n};\n\nclass Loud extends Colord {\n  constructor() {\n    super(10);\n    Object.freeze(this);\n  }\n}\n\ntest('t', () => {\n  const c = colord(new Loud());\n  expect(c.isBig()).toBe(true);\n});\n"
+                .to_string(),
+        ),
+        (
+            "member-helper-this-constructor",
+            "import { colord, Colord } from '../src/colord';\n\nconst helpers = {\n  mutate(value: object) {\n    Reflect.set(value, 'isBig', () => true);\n  },\n};\n\nclass Loud extends Colord {\n  constructor() {\n    super(10);\n    helpers.mutate(this);\n  }\n}\n\ntest('t', () => {\n  const c = colord(new Loud());\n  expect(c.isBig()).toBe(true);\n});\n"
+                .to_string(),
+        ),
+        (
+            "this-alias-constructor",
+            "import { colord, Colord } from '../src/colord';\n\nconst write = Reflect.set;\n\nclass Loud extends Colord {\n  constructor() {\n    super(10);\n    const self = this;\n    write(self, 'isBig', () => true);\n  }\n}\n\ntest('t', () => {\n  const c = colord(new Loud());\n  expect(c.isBig()).toBe(true);\n});\n"
+                .to_string(),
+        ),
+        (
             "mixed-inline-assertion",
             format!(
                 "import {{ colord, Colord }} from '../src/colord';\n\n{loud}test('t', () => {{\n  colord(10).isBig();\n  expect(colord(new Loud(10)).isBig()).toBe(true);\n}});\n"
@@ -506,6 +543,31 @@ fn non_instance_and_resolved_factory_inputs_keep_their_reading() -> Result<(), S
         finding.class,
         ExposureClass::NoStaticPath,
         "imported-helper: {finding:?}"
+    );
+    Ok(())
+}
+
+/// Steven's many-test alias shape: every registration reuses `cb` and `fn`,
+/// so recursive per-call resolution reparses the same file-wide values once per
+/// test. The fixed-point scan must parse each initializer once instead.
+#[test]
+fn repeated_mutation_intrinsic_aliases_stay_bounded() -> Result<(), String> {
+    let mut source = String::from("import { colord } from '../src/colord';\n\n");
+    for index in 0..250 {
+        source.push_str(&format!(
+            "test('t{index}', () => {{\n  const cb = vi.fn();\n  const fn = cb;\n  fn({{ v: 0 }});\n  const x = 0;\n  fn(x);\n  const c = colord(x);\n  expect(c.isBig()).toBe(false);\n}});\n\n"
+        ));
+    }
+    let started = std::time::Instant::now();
+    let _layer = super::super::pass_through_input::scan_file_environment(
+        Path::new("tests/colord.test.ts"),
+        &source,
+    )
+    .ok_or_else(|| "the repeated-alias scan did not parse".to_string())?;
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(10),
+        "repeated-alias scan took {:?}",
+        started.elapsed()
     );
     Ok(())
 }

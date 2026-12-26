@@ -4503,12 +4503,17 @@ the masker.
     test-file `extends` chain is followed
     under the same member and opacity rules as a source-file subclass, so
     `class Quiet extends Colord {}` keeps credit while `class Loud extends
-    Colord { isBig() { ... } }` refuses. A logical or conditional branch that
-    can yield an overriding or unresolved object refuses; `Object.create`,
-    `Object.assign`, `Object.setPrototypeOf`, a chained construction and a
-    spread that makes the pass-through position uncertain refuse. An
-    unresolved value, opaque helper call, or unresolved import refuses: the
-    test file's visible syntax does not bound the object such a value may be.
+    Colord { isBig() { ... } }` refuses. A constructor that passes `this`,
+    or a small local alias of it, as a call argument is opaque unless
+    the callee is an unshadowed and unrewritten `Object.freeze`, `Object.seal`,
+    `Object.preventExtensions` or `Reflect.preventExtensions`; an unresolved
+    helper can install the member wherever that helper is declared. A logical
+    or conditional branch that can yield an overriding or unresolved object
+    refuses; `Object.create`, `Object.assign`, `Object.setPrototypeOf`, a
+    chained construction and a spread that makes the pass-through position
+    uncertain refuse. An unresolved value, opaque helper call, or unresolved
+    import refuses: the test file's visible syntax does not bound the object
+    such a value may be.
     One safe factory call
     in the test does not credit an assertion whose own factory receiver is
     overriding. The direct input (`colord(10)`) and exact fresh-instance

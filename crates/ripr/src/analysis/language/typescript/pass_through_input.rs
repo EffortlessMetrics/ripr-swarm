@@ -212,7 +212,7 @@ fn input_environment(test: &TypeScriptTest, workspace_root: Option<&Path>) -> In
     InputEnvironment { file, body }
 }
 
-fn scan_file_environment(file: &Path, source: &str) -> Option<EnvironmentLayer> {
+pub(super) fn scan_file_environment(file: &Path, source: &str) -> Option<EnvironmentLayer> {
     let source_owned = source.to_string();
     parse_on_worker(file, source, move |file, source, allocator| {
         let parsed = Parser::new(allocator, source, source_type_for(file)).parse();
@@ -446,11 +446,17 @@ impl BindingScan {
                 )
             })
             .collect();
-        let mut intrinsic_bindings = HashSet::new();
+        let needs_mutation_binding_resolution = !destructured_intrinsic_candidates.is_empty()
+            || potential_intrinsic_mutations
+                .iter()
+                .any(|(callee, _)| binding_expressions.contains_key(callee));
+        let (namespace_bindings, mut intrinsic_bindings) = if needs_mutation_binding_resolution {
+            mutation_binding_sets(&binding_expressions)
+        } else {
+            (HashSet::new(), HashSet::new())
+        };
         for (local, object, method) in destructured_intrinsic_candidates {
-            if mutation_method_name(&method)
-                && binding_can_be_mutation_namespace(&binding_expressions, &object, 0)
-            {
+            if mutation_method_name(&method) && namespace_bindings.contains(&object) {
                 intrinsic_bindings.insert(local);
             }
         }
@@ -472,9 +478,7 @@ impl BindingScan {
         }
         let mut intrinsic_mutations = intrinsic_mutations;
         for (callee, root) in potential_intrinsic_mutations {
-            if intrinsic_bindings.contains(&callee)
-                || binding_can_be_mutation_intrinsic(&binding_expressions, &callee, 0)
-            {
+            if intrinsic_bindings.contains(&callee) {
                 intrinsic_mutations.insert(root);
             }
         }
@@ -675,83 +679,98 @@ fn mutation_method_name(name: &str) -> bool {
         .any(|(_, method)| *method == name)
 }
 
-/// Whether a binding can resolve to the `Object` or `Reflect` namespace.
-/// Deep or cyclic alias chains fail closed as possible namespace values.
-fn binding_can_be_mutation_namespace(
-    binding_expressions: &HashMap<String, Vec<String>>,
-    name: &str,
-    depth: usize,
-) -> bool {
-    if matches!(name, "Object" | "Reflect") {
-        return true;
-    }
-    if depth >= 8 {
-        return true;
-    }
-    let Some(expressions) = binding_expressions.get(name) else {
-        return false;
-    };
-    expressions.iter().any(|text| {
-        let allocator = Allocator::default();
-        let Ok(expression) =
-            Parser::new(&allocator, text.trim(), SourceType::ts()).parse_expression()
-        else {
-            return true;
-        };
-        match transparent_expression(&expression) {
-            Expression::Identifier(identifier) => binding_can_be_mutation_namespace(
-                binding_expressions,
-                identifier.name.as_str(),
-                depth + 1,
-            ),
-            _ => false,
-        }
-    })
+#[derive(Debug)]
+enum BindingValue {
+    Identifier(String),
+    MutationMethod { object: String },
+    Unparseable,
+    Other,
 }
 
-/// Whether any value ever assigned to `name` can be one of the object-mutation
-/// intrinsics. Assignments are treated may-alias rather than ordered: a
-/// mutation call through the binding then fails closed even when a later
-/// reassignment could hold another function.
-fn binding_can_be_mutation_intrinsic(
-    binding_expressions: &HashMap<String, Vec<String>>,
-    name: &str,
-    depth: usize,
-) -> bool {
-    if depth >= 8 {
-        return true;
-    }
-    let Some(expressions) = binding_expressions.get(name) else {
-        return false;
+/// Parse one possible binding value once. Only the shapes needed for
+/// mutation-intrinsic aliasing are retained; everything else is opaque data.
+fn binding_value(text: &str) -> BindingValue {
+    let allocator = Allocator::default();
+    let Ok(expression) = Parser::new(&allocator, text.trim(), SourceType::ts()).parse_expression()
+    else {
+        return BindingValue::Unparseable;
     };
-    expressions.iter().any(|text| {
-        let allocator = Allocator::default();
-        let Ok(expression) =
-            Parser::new(&allocator, text.trim(), SourceType::ts()).parse_expression()
-        else {
-            return true;
-        };
-        match transparent_expression(&expression) {
-            expression if is_mutation_intrinsic_expression(expression) => true,
-            Expression::Identifier(identifier) => binding_can_be_mutation_intrinsic(
-                binding_expressions,
-                identifier.name.as_str(),
-                depth + 1,
-            ),
-            Expression::StaticMemberExpression(member) => {
-                mutation_method_name(member.property.name.as_str())
-                    && match transparent_expression(&member.object) {
-                        Expression::Identifier(object) => binding_can_be_mutation_namespace(
-                            binding_expressions,
-                            object.name.as_str(),
-                            depth + 1,
-                        ),
-                        _ => false,
-                    }
+    match transparent_expression(&expression) {
+        Expression::Identifier(identifier) => BindingValue::Identifier(identifier.name.to_string()),
+        Expression::StaticMemberExpression(member)
+            if mutation_method_name(member.property.name.as_str()) =>
+        {
+            match transparent_expression(&member.object) {
+                Expression::Identifier(object) => BindingValue::MutationMethod {
+                    object: object.name.to_string(),
+                },
+                _ => BindingValue::Other,
             }
-            _ => false,
         }
-    })
+        _ => BindingValue::Other,
+    }
+}
+
+/// Resolve the bindings that may be the `Object`/`Reflect` namespaces or one
+/// of their mutation intrinsics. Every possible initializer is parsed once,
+/// then both answers grow to a fixed point. Repeating one name in many tests
+/// therefore costs once per initializer in the file rather than once per call
+/// times every same-named binding. Unparseable values and shadowed intrinsic
+/// roots stay fail-closed.
+fn mutation_binding_sets(
+    binding_expressions: &HashMap<String, Vec<String>>,
+) -> (HashSet<String>, HashSet<String>) {
+    let parsed: HashMap<&str, Vec<BindingValue>> = binding_expressions
+        .iter()
+        .map(|(name, expressions)| {
+            (
+                name.as_str(),
+                expressions
+                    .iter()
+                    .map(|expression| binding_value(expression))
+                    .collect(),
+            )
+        })
+        .collect();
+    let mut namespace_bindings: HashSet<String> = ["Object".to_string(), "Reflect".to_string()]
+        .into_iter()
+        .collect();
+    let mut intrinsic_bindings = HashSet::new();
+    loop {
+        let new_namespaces: Vec<String> = parsed
+            .iter()
+            .filter(|(name, values)| {
+                !namespace_bindings.contains(**name)
+                    && values.iter().any(|value| match value {
+                        BindingValue::Identifier(target) => namespace_bindings.contains(target),
+                        BindingValue::Unparseable => true,
+                        BindingValue::MutationMethod { .. } | BindingValue::Other => false,
+                    })
+            })
+            .map(|(name, _)| (*name).to_string())
+            .collect();
+        let new_intrinsics: Vec<String> = parsed
+            .iter()
+            .filter(|(name, values)| {
+                !intrinsic_bindings.contains(**name)
+                    && values.iter().any(|value| match value {
+                        BindingValue::Identifier(target) => intrinsic_bindings.contains(target),
+                        BindingValue::MutationMethod { object } => {
+                            namespace_bindings.contains(object)
+                        }
+                        BindingValue::Unparseable => true,
+                        BindingValue::Other => false,
+                    })
+            })
+            .map(|(name, _)| (*name).to_string())
+            .collect();
+        if new_namespaces.is_empty() && new_intrinsics.is_empty() {
+            break;
+        }
+        namespace_bindings.extend(new_namespaces);
+        intrinsic_bindings.extend(new_intrinsics);
+    }
+    (namespace_bindings, intrinsic_bindings)
 }
 
 fn expression_safety(
