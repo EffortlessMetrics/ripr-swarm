@@ -898,10 +898,12 @@ fn boundary_evidence_from_test_calls(
         // new line draws. A call between the bounds (`99.5`) still does.
         .filter(|moved| {
             !moved.same_on_integers()
-                || observed_rows.iter().any(|(row, _)| {
-                    candidates(&moved.variable, row)
-                        .iter()
-                        .any(|value| moved.splits(value) == Some(true))
+                // A call that leaves before the line is no such witness.
+                || observed_rows.iter().any(|(row, unreached)| {
+                    unreached.is_none()
+                        && candidates(&moved.variable, row)
+                            .iter()
+                            .any(|value| moved.splits(value) == Some(true))
                 })
         });
     if let Some(moved) = moved {
@@ -1141,6 +1143,13 @@ fn boundary_evidence_from_test_calls(
                         .any(|value| literals_equal(value, &step.value) == Some(true))
             })
         });
+    // A shifted bound the way to the line already keeps out is no target:
+    // no added test can place that value on the line.
+    let step = step.filter(|step| {
+        !reach
+            .as_ref()
+            .is_some_and(|reach| reach.excludes_value(&step.variable, &step.value))
+    });
     if let Some(step) = step {
         if gaps || rows.iter().any(|row| unresolved(&step.variable, row)) {
             crate::analysis::classify::sort_value_facts(&mut observed_values);

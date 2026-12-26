@@ -2282,14 +2282,26 @@ fn classify_change_for_owner_inner<'a>(
                         | ProbeFamily::ErrorPath
                 )
         })?;
-        super::boundary::condition_reach::earlier_arm_gap(
-            owner,
-            source,
-            line,
-            &related_candidates,
-            &focus,
-            all_tests,
-        )
+        let read = |candidates: &[PythonRelatedCandidate<'_>]| {
+            super::boundary::condition_reach::earlier_arm_gap(
+                owner, source, line, candidates, &focus, all_tests,
+            )
+        };
+        let gap = read(&related_candidates)?;
+        // A strong test that calls a pure forwarder of the owner hands it an
+        // input no row holds (#19203), so the reading is taken again with
+        // those calls as owner rows.
+        let forwarded =
+            super::caller_rows::forwarded_caller_candidates(owner, owners, all_tests, source, &focus);
+        if forwarded.is_empty() {
+            return Some(gap);
+        }
+        let with_forwarded: Vec<PythonRelatedCandidate<'_>> = related_candidates
+            .iter()
+            .copied()
+            .chain(forwarded)
+            .collect();
+        read(&with_forwarded)
     });
     // #19169: a test of an enclosing function can miss the nested call or
     // discard its result. Keep the ordinary guard and observation reporting.
@@ -3705,8 +3717,10 @@ fn classify_change_for_owner_inner<'a>(
             // The guarded-arm downgrade names the guarding condition a call
             // input would need to satisfy, with the reason listing the values
             // the strong related calls actually bind.
+            // A gap that names no condition has no input to ask for.
             guarded_arm_gap
                 .as_ref()
+                .filter(|gap| !gap.discriminator.is_empty())
                 .map(|gap| {
                     MissingDiscriminatorFact::equality_spelled(
                         gap.discriminator.clone(),

@@ -316,6 +316,34 @@ impl<'a> ConditionReach<'a> {
         self.path_blocker(&row).is_some()
     }
 
+    /// The conditions an input must meet to run the changed line, as one
+    /// condition, and whether no number meets them. Earlier exits are left out
+    /// of the text.
+    fn way_in(&self) -> (String, bool) {
+        let required: Vec<(&Atom, bool)> = self
+            .steps
+            .iter()
+            .filter_map(|step| match step {
+                Step::Require {
+                    atom, blocks_when, ..
+                } => Some((atom, !*blocks_when)),
+                Step::ExitChain { .. } => None,
+            })
+            .collect();
+        let text = required
+            .iter()
+            .map(|(atom, wanted)| {
+                if *wanted {
+                    atom.text.clone()
+                } else {
+                    format!("not ({})", atom.text)
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" and ");
+        (text, no_number_meets(&required))
+    }
+
     /// True when the changed line sits in or under an `elif` arm, where an
     /// earlier arm can take a call first.
     pub(in crate::analysis::language::python) fn follows_an_earlier_arm(&self) -> bool {
@@ -468,6 +496,49 @@ impl<'a> ConditionReach<'a> {
         };
         self.holds(&conditions.atom(test)?, row, reads)
     }
+}
+
+/// Whether no number meets every condition, each read as wanted. Only
+/// orderings of one parameter against whole numbers are decided, and one must
+/// be wanted true, which a NaN never is. Between two neighbouring whole
+/// numbers such conditions do not change, so the bounds, their neighbours and
+/// the halves between them stand for every number.
+fn no_number_meets(required: &[(&Atom, bool)]) -> bool {
+    let mut parameter = None;
+    let mut bounds = Vec::new();
+    for (atom, _) in required {
+        let Some((Side::Parameter(name), "<" | "<=" | ">" | ">=", Side::Literal(literal))) =
+            &atom.plain
+        else {
+            return false;
+        };
+        let Ok(bound) = literal.parse::<i64>() else {
+            return false;
+        };
+        if parameter.replace(name).is_some_and(|other| other != name) {
+            return false;
+        }
+        bounds.push(i128::from(bound));
+    }
+    if !required.iter().any(|(_, wanted)| *wanted) {
+        return false;
+    }
+    !bounds.iter().any(|bound| {
+        (2 * bound - 2..=2 * bound + 2).any(|doubled| {
+            let whole = doubled.div_euclid(2);
+            let value = if doubled % 2 == 0 {
+                whole.to_string()
+            } else if whole >= 0 {
+                format!("{whole}.5")
+            } else {
+                format!("-{}.5", -whole - 1)
+            };
+            required.iter().all(|(atom, wanted)| {
+                matches!(&atom.plain, Some((_, op, Side::Literal(literal)))
+                    if compare_literal_values(&value, op, literal) == Some(*wanted))
+            })
+        })
+    })
 }
 
 fn returns(body: &[Stmt]) -> bool {
@@ -635,18 +706,17 @@ pub(in crate::analysis::language::python) fn earlier_arm_gap(
         return None;
     }
     let mut taken = Vec::new();
-    let mut conditions = Vec::new();
     for row in &rows {
         let (kind, condition) = reach.path_blocker(row)?;
         if kind == Kind::EarlierArm {
             taken.push(condition.to_string());
         }
-        conditions.push(format!("not ({condition})"));
     }
     taken.sort();
     taken.dedup();
-    conditions.sort();
-    conditions.dedup();
+    // The whole way in, not only what kept the observed calls out: an input
+    // that gets past the earlier arm must still meet the arm's own condition.
+    let (way_in, no_input_runs) = reach.way_in();
     if taken.is_empty() || !every_use_is_a_row(owner, candidates, tests, &rows) {
         return None;
     }
@@ -667,14 +737,22 @@ pub(in crate::analysis::language::python) fn earlier_arm_gap(
         .collect();
     crate::analysis::classify::sort_value_facts(&mut observed_values);
     Some(GuardedArmGap {
-        discriminator: conditions.join(" and "),
+        // An arm no number enters gives a test nothing to aim at.
+        discriminator: if no_input_runs { String::new() } else { way_in },
         observed_values,
-        reason: format!(
-            "every strong related test input is kept off the changed line, some by an earlier arm (`{}`); the changed line never executes under an observed input",
-            taken.join("`, `")
-        ),
+        reason: if no_input_runs {
+            format!(
+                "an earlier arm (`{}`) takes every number that meets the changed arm's own condition",
+                taken.join("`, `")
+            )
+        } else {
+            format!(
+                "every strong related test input is kept off the changed line, some by an earlier arm (`{}`); the changed line never executes under an observed input",
+                taken.join("`, `")
+            )
+        },
         chained_receiver: false,
-        no_input_runs: false,
+        no_input_runs,
     })
 }
 
@@ -759,7 +837,9 @@ fn owner_function(owner: &PythonOwner, source: &str) -> Option<ast::StmtFunction
         return None;
     };
     let text = SourceText::new(source);
-    let mut found = None;
+    // The match that starts nearest the owner's first line: a function the
+    // owner nests, or one that nests it, may share its name.
+    let mut found: Option<(usize, ast::StmtFunctionDef)> = None;
     visit_statements(&module.body, &mut |stmt| {
         let function = match stmt {
             Stmt::FunctionDef(function) => function.clone(),
@@ -781,11 +861,14 @@ fn owner_function(owner: &PythonOwner, source: &str) -> Option<ast::StmtFunction
             && start <= owner.end_line
             && end >= owner.start_line
             && end <= owner.end_line
+            && found
+                .as_ref()
+                .is_none_or(|(distance, _)| start.abs_diff(owner.start_line) < *distance)
         {
-            found = Some(function);
+            found = Some((start.abs_diff(owner.start_line), function));
         }
     });
-    found
+    found.map(|(_, function)| function)
 }
 
 /// Whether a block that ends like this never runs the statement after it.
