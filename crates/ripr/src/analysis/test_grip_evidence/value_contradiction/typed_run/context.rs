@@ -1,11 +1,11 @@
 //! What the owner's file says of the names an owner uses.
 
 use super::imports::{declared_name, modules_around};
-use super::values::Shape;
+use super::values::{IntType, Shape};
 use crate::analysis::facts::{FunctionImplContext, FunctionSummary};
 use crate::analysis::syntax::parse_clean_source_file_memoized;
 use ra_ap_syntax::ast::{self, HasAttrs, HasModuleItem, HasName};
-use ra_ap_syntax::{AstNode, SourceFile, SyntaxNode, TextRange};
+use ra_ap_syntax::{AstNode, SourceFile, SyntaxKind, SyntaxNode, TextRange};
 use std::rc::Rc;
 
 /// Function attributes that change neither what the function returns nor
@@ -87,7 +87,7 @@ impl<'s> Context<'s> {
     ) -> Option<Self> {
         let file = parse_clean_source_file_memoized(source)?.tree();
         let function = function_in(&file, &owner.name, owner.body.as_str())?;
-        if !plain(&function) {
+        if !plain(&function) || redefines_a_known_name(&file) {
             return None;
         }
         let self_type = match &owner.impl_context {
@@ -406,5 +406,37 @@ fn plain(function: &ast::Fn) -> bool {
             .take_while(|character| character.is_alphanumeric() || *character == '_')
             .collect();
         PLAIN_ATTRIBUTES.contains(&name.as_str())
+    })
+}
+
+/// The names a run gives the meaning they have in every file.
+const KNOWN_NAMES: [&str; 11] = [
+    "bool", "char", "f32", "f64", "Err", "None", "Ok", "Option", "Some", "String", "Vec",
+];
+
+/// Whether the file gives one of the known names, or an integer type's, a
+/// meaning of its own.
+pub(super) fn redefines_a_known_name(file: &SourceFile) -> bool {
+    let known = |name: &str| KNOWN_NAMES.contains(&name) || IntType::named(name).is_some();
+    file.syntax().descendants().any(|node| {
+        if let Some(tree) = ast::UseTree::cast(node.clone()) {
+            let renamed = tree.rename().and_then(|rename| rename.name());
+            let path = tree.path().map(|path| path.syntax().text().to_string());
+            let first = path.as_deref().and_then(|path| path.split("::").next());
+            let own = first.is_some_and(|first| ["std", "core", "alloc"].contains(&first));
+            let last = path.as_deref().and_then(|path| path.rsplit("::").next());
+            return match renamed {
+                Some(name) => known(name.text()),
+                None => !own && tree.use_tree_list().is_none() && last.is_some_and(known),
+            };
+        }
+        let name = match node.kind() {
+            SyntaxKind::STRUCT => ast::Struct::cast(node).and_then(|item| item.name()),
+            SyntaxKind::ENUM => ast::Enum::cast(node).and_then(|item| item.name()),
+            SyntaxKind::TYPE_ALIAS => ast::TypeAlias::cast(node).and_then(|item| item.name()),
+            SyntaxKind::FN => ast::Fn::cast(node).and_then(|item| item.name()),
+            _ => None,
+        };
+        name.is_some_and(|name| known(name.text()))
     })
 }

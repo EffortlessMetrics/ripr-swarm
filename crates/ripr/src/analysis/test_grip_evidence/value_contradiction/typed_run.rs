@@ -1,7 +1,7 @@
 //! A whole test run on both versions of an owner (#21085).
 //!
 //! This evaluates the test body itself, once with each version: integers with
-//! the type Rust gives them, booleans, strings, records, tuples, arrays,
+//! the type Rust gives them, decimal numbers, booleans, characters, strings, records, tuples, arrays,
 //! `Option` and `Result`. When every test that names the owner is evaluated
 //! to its end and passes on both versions, no test tells them apart.
 //!
@@ -12,12 +12,16 @@
 //! arithmetic leaves its type or anything else panics. The reading only
 //! withholds credit, so no answer keeps the reading of the test as it was.
 
+mod characters;
 mod closures;
 mod context;
+mod decimals;
 mod grid;
 mod imports;
+mod inputs;
 mod lists;
 mod machine;
+mod parsing;
 mod reader;
 mod texts;
 mod values;
@@ -26,22 +30,11 @@ use super::{InvisibilityReason, Value, code_name_tokens, owner_name_rebinds_in_t
 use crate::analysis::RustIndex;
 use crate::analysis::facts::{FunctionSummary, TestSummary};
 use context::Context;
-use grid::separation_grid;
 use imports::Imports;
-use lists::example_lists;
+use inputs::versions_differ;
 use machine::Machine;
-use ra_ap_syntax::AstNode;
 use reader::{Program, Type};
-use texts::example_texts;
 use values::Data;
-
-/// The parameters and record parameters' fields whose values are varied to
-/// find a call that tells the versions apart.
-const MAX_INPUTS: usize = 4;
-
-/// Tried beside the grid: a remainder, a shift or a cast may differ only below
-/// zero or above a signed byte.
-const SIGN_AND_WIDTH: [i128; 2] = [-1, 200];
 
 /// A function whose parameters all have one primitive integer type and whose
 /// result is that type or `bool`, read from its own text.
@@ -146,205 +139,6 @@ fn runs_as_written(test: &TestSummary, owner: &FunctionSummary, index: &RustInde
         && !test.attrs.is_empty()
         && test.generated.is_none()
         && !owner_name_rebinds_in_test(test, owner, Some(index))
-}
-
-/// The values to try for one part of an argument that is no record.
-enum Input {
-    /// Only the one it has.
-    Fixed,
-    Integer,
-    Bool,
-    Text,
-    /// One of these lists.
-    List(Vec<Data>),
-}
-
-/// The inputs of an owner with these parameters, in the order in which its
-/// arguments hold them. Where there are too many, those in fields that no
-/// version names keep one value, and so do the last ones.
-fn inputs_of(
-    parameters: &[(Option<String>, Type)],
-    versions: [&str; 2],
-    context: &Context<'_>,
-) -> Option<Vec<Input>> {
-    let mut inputs = Vec::new();
-    for (_, ty) in parameters {
-        add_inputs(ty, true, versions, context, &mut inputs)?;
-    }
-    let vary_all = inputs.len() <= MAX_INPUTS;
-    let mut varied = 0;
-    let inputs = inputs.into_iter().map(|(input, named)| {
-        let varies = (vary_all || named) && varied < MAX_INPUTS;
-        if !varies || matches!(input, Input::Fixed) {
-            return Input::Fixed;
-        }
-        varied += 1;
-        input
-    });
-    Some(inputs.collect())
-}
-
-/// Adds the inputs in a value of the type, each with whether a version names
-/// the parameter or field that holds it.
-fn add_inputs(
-    ty: &Type,
-    named: bool,
-    versions: [&str; 2],
-    context: &Context<'_>,
-    inputs: &mut Vec<(Input, bool)>,
-) -> Option<()> {
-    let input = match ty {
-        Type::Record(name) => {
-            for (field, ty) in context.record(name)?.fields() {
-                let named = versions
-                    .iter()
-                    .any(|version| code_name_tokens(version, field) > 0);
-                let ty = reader::declared(ty, None, context)?;
-                add_inputs(&ty, named, versions, context, inputs)?;
-            }
-            return Some(());
-        }
-        Type::Int(_) => Input::Integer,
-        Type::Bool => Input::Bool,
-        Type::Text => Input::Text,
-        Type::List(part) => {
-            let mut integers = separation_grid(1, versions[0], versions[1]);
-            integers.extend(SIGN_AND_WIDTH);
-            let spelled = spelled_parts(part, &integers, versions);
-            Input::List(example_lists(part, &spelled))
-        }
-        Type::Other => Input::Fixed,
-    };
-    inputs.push((input, named));
-    Some(())
-}
-
-/// Whether the two versions return different values, or leave different ones
-/// in what they may write, at some input.
-fn versions_differ(
-    (current_text, current): &(&str, Program),
-    (baseline_text, baseline): &(&str, Program),
-    context: &Context<'_>,
-) -> bool {
-    let differ = || {
-        let parameters = &current.functions.first()?.parameters;
-        let zeros = parameters
-            .iter()
-            .map(|(_, ty)| example(ty, context, false, MAX_INPUTS))
-            .collect::<Option<Vec<Data>>>()?;
-        let inputs = inputs_of(parameters, [current_text, baseline_text], context)?;
-        let varied = inputs.iter().filter(|input| !matches!(input, Input::Fixed));
-        let varied = varied.count();
-        let mut integers = separation_grid(varied, current_text, baseline_text);
-        integers.extend(SIGN_AND_WIDTH);
-        let texts = example_texts(varied, [current_text, baseline_text]);
-        let sizes: Vec<usize> = inputs
-            .iter()
-            .map(|input| match input {
-                Input::Fixed => 1,
-                Input::Integer => integers.len(),
-                Input::Bool => 2,
-                Input::Text => texts.len(),
-                Input::List(lists) => lists.len(),
-            })
-            .collect();
-        for mut call in 0..sizes.iter().product::<usize>() {
-            let mut chosen = Vec::new();
-            for (input, size) in inputs.iter().zip(&sizes) {
-                chosen.push((input, call % size));
-                call /= size;
-            }
-            let mut chosen = chosen.into_iter();
-            let mut arguments = zeros.clone();
-            for argument in &mut arguments {
-                fill(argument, (&integers, &texts), &mut chosen)?;
-            }
-            let new = Machine::owner_at(current, arguments.clone());
-            let old = Machine::owner_at(baseline, arguments);
-            if let (Some(new), Some(old)) = (new, old)
-                && !new.same(&old)
-            {
-                return Some(());
-            }
-        }
-        None
-    };
-    differ().is_some()
-}
-
-/// The integers that fit the type, or the texts, that the versions spell.
-fn spelled_parts(part: &Type, integers: &[i128], versions: [&str; 2]) -> Vec<Data> {
-    match part {
-        Type::Int(ty) => {
-            let fitting = integers.iter().filter(|value| ty.holds(**value));
-            fitting.map(|value| Data::Int(*value, Some(*ty))).collect()
-        }
-        Type::Text => {
-            let texts = example_texts(1, versions).into_iter();
-            texts.map(Data::Text).collect()
-        }
-        _ => Vec::new(),
-    }
-}
-
-/// A value of the type, with zero, `false` and `""` for its inputs: what
-/// `Default` gives when every record in it derives the trait, as `derived`
-/// asks.
-fn example(ty: &Type, context: &Context<'_>, derived: bool, depth: usize) -> Option<Data> {
-    let depth = depth.checked_sub(1)?;
-    Some(match ty {
-        Type::Int(ty) => Data::Int(0, Some(*ty)),
-        Type::Bool => Data::Bool(false),
-        Type::Text => Data::Text(String::new()),
-        Type::Record(name) => {
-            let record = context
-                .record(name)
-                .filter(|record| !derived || record.derives_default())?;
-            let fields = record.fields().iter().map(|(field, ty)| {
-                let value = match reader::declared(ty, None, context)? {
-                    Type::Other => empty(&ty.syntax().text().to_string())?,
-                    ty => example(&ty, context, derived, depth)?,
-                };
-                Some((field.clone(), value))
-            });
-            Data::Record(record.shape(), fields.collect::<Option<_>>()?)
-        }
-        Type::List(_) => Data::Array(Vec::new()),
-        Type::Other => return None,
-    })
-}
-
-/// `vec![]` and `None`, for a field that no input fills.
-fn empty(ty: &str) -> Option<Data> {
-    if ty.starts_with("Vec<") {
-        return Some(Data::Array(Vec::new()));
-    }
-    ty.starts_with("Option<")
-        .then_some(Data::Variant("None", None))
-}
-
-/// Puts the chosen values into `value`, in the order of [`add_inputs`].
-fn fill<'i>(
-    value: &mut Data,
-    (integers, texts): (&[i128], &[String]),
-    chosen: &mut impl Iterator<Item = (&'i Input, usize)>,
-) -> Option<()> {
-    if let Data::Record(_, fields) = value {
-        for (_, field) in fields {
-            fill(field, (integers, texts), chosen)?;
-        }
-        return Some(());
-    }
-    let (input, at) = chosen.next()?;
-    match (value, input) {
-        (_, Input::Fixed) => {}
-        (Data::Int(number, _), Input::Integer) => *number = *integers.get(at)?,
-        (Data::Bool(truth), Input::Bool) => *truth = at == 1,
-        (Data::Text(text), Input::Text) => *text = texts.get(at)?.clone(),
-        (list, Input::List(lists)) => *list = lists.get(at)?.clone(),
-        _ => return None,
-    }
-    Some(())
 }
 
 #[cfg(test)]

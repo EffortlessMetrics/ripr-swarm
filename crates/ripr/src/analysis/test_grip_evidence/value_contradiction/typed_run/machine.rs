@@ -5,6 +5,7 @@ use super::reader::{
     Arm, Block, Expression, Function, Pattern, Place, Program, Statement, Step, Test, Type,
 };
 use super::values::{self, Data};
+use super::{decimals, parsing};
 use ra_ap_syntax::ast::ArithOp;
 
 /// Expressions and statements one run may evaluate. A longer run gives no
@@ -239,10 +240,11 @@ impl<'p> Machine<'p> {
                 local.1.clone()
             }
             Expression::Typed(ty, inner) => typed(ty, value_of!(self.expression(inner)))?,
-            Expression::Cast(ty, inner) => values::cast(&value_of!(self.expression(inner)), *ty)?,
+            Expression::Cast(ty, inner) => decimals::cast(&value_of!(self.expression(inner)), ty)?,
             Expression::Convert(ty, inner) => {
-                values::convert(&value_of!(self.expression(inner)), *ty)?
+                decimals::convert(&value_of!(self.expression(inner)), ty)?
             }
+            Expression::Parse(ty, inner) => parsing::parse(&value_of!(self.expression(inner)), ty)?,
             Expression::Negate(inner) => {
                 values::negate(&value_of!(self.expression(inner)), unlinked)?
             }
@@ -505,7 +507,12 @@ impl<'p> Machine<'p> {
                 let Data::Array(parts) = value_of!(self.expression(list)) else {
                     return None;
                 };
-                let neutral = Data::Int(i128::from(*op == ArithOp::Mul), None);
+                let neutral = match (ty, parts.first()) {
+                    (Type::Float(_), _) | (_, Some(Data::Float(..))) => {
+                        decimals::literal(if *op == ArithOp::Mul { 1.0 } else { 0.0 }, None)
+                    }
+                    _ => Data::Int(i128::from(*op == ArithOp::Mul), None),
+                };
                 let mut total = typed(ty, neutral)?;
                 for part in &parts {
                     total = values::arithmetic(*op, &total, part, self.program.unlinked)?;
@@ -772,8 +779,22 @@ fn typed(ty: &Type, value: Data) -> Option<Data> {
             let parts = parts.iter().map(|part| typed(ty, part.clone()));
             Some(Data::Array(parts.collect::<Option<_>>()?))
         }
+        (Type::Float(ty), Data::Float(number, known)) => {
+            (known.is_none_or(|known| known == *ty)).then(|| decimals::literal(*number, Some(*ty)))
+        }
+        (Type::Tuple(types), Data::Tuple(parts)) if types.len() == parts.len() => {
+            let parts = types.iter().zip(parts);
+            let parts = parts.map(|(ty, part)| typed(ty, part.clone()));
+            Some(Data::Tuple(parts.collect::<Option<_>>()?))
+        }
+        (Type::Option(_), Data::Variant("None", _)) => Some(value),
+        (Type::Option(ty), Data::Variant("Some", Some(payload))) => {
+            Some(values::optional(Some(typed(ty, (**payload).clone())?)))
+        }
         (Type::Text, Data::Gathered(parts)) => lists::gathered_text(parts).map(Data::Text),
-        (Type::Bool, Data::Bool(_)) | (Type::Text, Data::Text(_)) => Some(value),
+        (Type::Bool, Data::Bool(_)) | (Type::Char, Data::Char(_)) | (Type::Text, Data::Text(_)) => {
+            Some(value)
+        }
         (Type::Record(name), Data::Record(shape, _)) if shape.name == *name => Some(value),
         (Type::Other, _) => value.settled().then_some(value),
         _ => None,
