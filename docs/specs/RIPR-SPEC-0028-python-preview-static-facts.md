@@ -2094,6 +2094,18 @@ an unrebound parameter. An owner with a `match`, `try`, import, `del`, nested
 guard, or a parameter value that is not a readable literal keeps the
 limitation.
 
+A leading constant shift is read only to withhold (#20310): when a plain,
+undecorated, non-recursive module-level function opens (after an optional
+docstring) with `name -= K` or `name += K` for an integer literal `K` and
+binds `name` nowhere else, the compared value on each strong call is the
+call's integer literal plus that constant. When the old and the new line are
+each one `if` comparison of `name` with an integer literal and every call's
+shifted value gives both the same result, no call is placed where the edit
+shows, and the finding fails closed like an unread input, without naming a
+repair target. A call whose shifted value splits the two versions, a
+non-integer argument, a scaled value (`name *= K`), a shift by another name
+or any second binding keeps the limitation.
+
 A rebinding below the changed condition does not count either (#20255): when
 the owner's first statement below any docstring is an `if` and the changed line
 belongs to its condition (`if value <= floor: value = floor`), the comparison
