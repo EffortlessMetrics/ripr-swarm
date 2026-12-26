@@ -5988,6 +5988,12 @@ The reading only downgrades, and it is off when:
 - the replaced line is no constant, or sits in a closure, a nested function,
   or an `async`, `const` or `unsafe` block.
 
+One limit remains. A second test that calls the owner only through a renamed
+re-export (`pub use total::sum as other;` in the test file, then
+`other(&[4])`) is not seen as a use of the owner, so its different expected
+value does not switch the reading off. The finding then stays below `exposed`
+although that test would notice the edit.
+
 #### Receivers, tuple results and other changed syntax (#15272)
 
 Three shapes passed identically on both versions and still read `exposed`.
