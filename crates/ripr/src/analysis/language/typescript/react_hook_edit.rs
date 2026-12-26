@@ -225,6 +225,12 @@ fn argument(
         .iter()
         .enumerate()
         .find(|(_, a)| a.span().contains_inclusive(change))?;
+    // At an argument edge a zero-width edit can be a deletion of the
+    // adjacent argument or its separator, e.g. dropping the dependency list.
+    let span = arg.span();
+    if change.is_empty() && (change.start == span.start || change.end == span.end) {
+        return None;
+    }
     let arg = arg.as_expression()?.get_inner_expression();
     let callback = match arg {
         Expression::ArrowFunctionExpression(f) if !f.r#async => Some(f.body.span),

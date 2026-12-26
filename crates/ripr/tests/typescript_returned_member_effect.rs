@@ -613,6 +613,21 @@ export const useX = () => {
 #[test]
 fn other_imports_and_unsupported_hook_arguments_keep_the_limit() -> Result<(), String> {
     let named = "import { useCallback } from 'react';";
+    let removed_deps = finding(
+        &format!(
+            "{named}\nexport function useX() {{
+  const open = useCallback(() => setIsOpen(true), []);
+  return {{ open }};
+}}"
+        ),
+        ", []",
+        "",
+        HOOK_TEST,
+    )?;
+    assert_eq!(
+        removed_deps["static_limit_kind"], "missing_import_graph",
+        "{removed_deps}"
+    );
     for (imports, statement, symbol) in [
         (
             "import { useCallback } from 'react'; import { save as write } from './api';",
