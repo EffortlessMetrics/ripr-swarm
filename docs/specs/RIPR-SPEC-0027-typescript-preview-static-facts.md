@@ -804,26 +804,49 @@ boundary without changing the guards (#4104 E):
   owner source). An `else` on either line, a brace-less parent, a `case` list,
   template or comment text, a changed condition and a one-line
   `Promise.reject` arm keep their previous reading.
-  The one-line form is stricter than the braced form: it keeps `exposed` only
+  The one-line form is stricter than the braced form. It keeps `exposed` only
   when all of these hold, and otherwise the line keeps its previous reading.
   - Both throws are `throw new X("...")` or `throw X("...")` with exactly one
-    string literal and no other argument. The decoded messages differ, or the
-    messages are equal and the classes are two different built-in error
-    classes. A quote, semicolon, spacing, parenthesis, escape or `new`-only
-    respelling and a `cause` or other argument edit give no credit.
-  - The owner is a declared function or an arrow function, neither `async`
-    nor a generator, and the `if` is a direct statement of its body. Before it
-    there are only `const` / `let` declarations of plain names initialized
-    from literals, parameters or earlier such names, and `else`-less `if`
-    statements that return or throw. Every such condition, and the changed
-    one, is built from literals, those names, one-level member reads and
-    operators other than `in` and `instanceof`: no call, `new`, tagged
-    template, `await`, `yield` or assignment. Parameter defaults are literals.
+    string literal and no other argument.
+  - `X` on both sides is one of `Error`, `TypeError`, `RangeError`,
+    `SyntaxError`, `ReferenceError`, `EvalError`, `URIError`, the built-ins
+    whose first argument is the message. Neither the owner's module nor the
+    test file declares, imports or assigns that name anywhere, and the owner's
+    module does not use `module` or `exports`.
+  - Exactly one of the decoded message and the class differs. A quote,
+    semicolon, spacing, parenthesis, escape or `new`-only respelling, a
+    `cause` or other argument edit, and an edit of both message and class give
+    no credit.
+  - The owner is a declared function or a block-bodied arrow function, neither
+    `async` nor a generator, every parameter is a plain identifier (no
+    destructuring, default, rest or `this`), and no function declaration in
+    the body reuses a parameter name.
+  - The `if` is a direct statement of the body. Before it there are only
+    `const` / `let` declarations of plain names initialized from literals or
+    plain reads of parameters and earlier such names, and `else`-less `if`
+    statements that return or throw.
+  - The changed condition and every earlier one hold only: parameter names;
+    string, number, boolean and `null` literals; `===`, `!==`, `!`, `&&`,
+    `||`, parentheses and `typeof <parameter>`; `<`, `<=`, `>`, `>=` between a
+    number literal and either a parameter whose argument is a number literal or
+    a `.length`; and `<parameter>.length` when its argument is a string or
+    array literal.
   - One related exact error assertion calls the owner, and nothing else, with
-    literal arguments that provably make every needed condition hold and take
-    no earlier exit, and that same assertion's payload tells the two throws
-    apart (a changed message by the message, a changed class only by a payload
-    that observes the class).
+    literal arguments that provably make the changed condition hold and take
+    no earlier exit. The call is wrapped in `() => ...`, or in an `async`
+    arrow for a rejection matcher.
+  - That same assertion passes on exactly one of the old and new errors:
+    - a string payload is a substring of the message;
+    - a class payload names one of the built-ins above and is read as
+      `instanceof`, so it must tell the old class from the new one (`Error`,
+      `Object` and any other class earn nothing);
+    - a chai class and string payload needs both;
+    - a `toThrow` regex is anchored plain text equal to the message;
+    - a `node:assert` regex is plain text tested against `Name: message`;
+    - a `toThrow` object holds `message` alone;
+    - a `node:assert`, AVA or `toMatchObject` expectation is a built-in
+      `new X("...")` or an object with only literal `name`, `message` and
+      `instanceOf` keys.
 
   Receiver calls, methods, `const` function expressions and variable arguments
   are not read. A comment naming the owner does not count as a second use in
