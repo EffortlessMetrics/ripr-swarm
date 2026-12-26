@@ -102,39 +102,56 @@ pub(crate) fn name_paths(paths: &[String], display: impl Fn(&str) -> String) -> 
     }
 }
 
-/// The untracked files that supplied a related test to a finding of this run
-/// (#20437), in the order of `untracked`. A working-tree read walks test
-/// files on disk, so a new test file counts before Git holds it, while a
-/// committed read never sees it. Saying such a file was "not analyzed" beside
-/// a result its test decided would be untrue, so each surface names it apart.
-pub(crate) fn untracked_test_files_read(
+/// How a working-tree read used the untracked files it lists (#20437). The
+/// read walks test files on disk, so a test in a file Git does not hold can
+/// count toward a result, while a committed read never sees it. Saying such
+/// a file was "not analyzed" beside a result its test decided would be
+/// untrue, so each surface names it apart.
+pub(crate) struct UntrackedReading {
+    /// Files a kept related test with a path to the change came from, in the
+    /// order of the untracked list.
+    pub(crate) read: Vec<String>,
+    /// The other untracked files.
+    pub(crate) rest: Vec<String>,
+    /// A finding kept fewer related tests than it matched, so a file in
+    /// `rest` may still hold a test that counts. No surface may then say
+    /// that those files were not read.
+    pub(crate) rest_may_hold_tests: bool,
+}
+
+/// Sort `untracked` by what `findings` show of it. A related row with no
+/// established path to the change (`no_call_path`) is an examined test that
+/// decided nothing, so its file is not called read.
+pub(crate) fn untracked_reading(
     findings: &[crate::domain::Finding],
     untracked: &[String],
-) -> Vec<String> {
-    if untracked.is_empty() {
-        return Vec::new();
-    }
+) -> UntrackedReading {
     let stable = |path: &str| path.replace('\\', "/").trim_start_matches("./").to_string();
     let related = findings
         .iter()
         .flat_map(|finding| finding.related_tests.iter())
+        .filter(|test| test.miss != Some(crate::domain::RelatedTestMiss::NoCallPath))
         .map(|test| stable(&test.file.to_string_lossy()))
         .collect::<std::collections::BTreeSet<_>>();
-    untracked
+    let (read, rest): (Vec<String>, Vec<String>) = untracked
         .iter()
-        .filter(|path| related.contains(&stable(path)))
         .cloned()
-        .collect()
+        .partition(|path| related.contains(&stable(path)));
+    let rest_may_hold_tests = !rest.is_empty()
+        && findings
+            .iter()
+            .any(|finding| finding.related_tests_total() > finding.related_tests.len());
+    UntrackedReading {
+        read,
+        rest,
+        rest_may_hold_tests,
+    }
 }
 
-/// The untracked files no finding's related test came from.
-pub(crate) fn untracked_files_not_read(untracked: &[String], read: &[String]) -> Vec<String> {
-    untracked
-        .iter()
-        .filter(|path| !read.contains(path))
-        .cloned()
-        .collect()
-}
+/// The clause a surface adds about `rest` when the kept related tests are
+/// not all of them.
+pub(crate) const UNTRACKED_MAY_HOLD_TESTS: &str =
+    "a test there may still count toward these results, because not every related test is kept";
 
 /// What to say about untracked files whose tests count toward the results
 /// (#20437): the tests were read, Git does not hold them, and the step that

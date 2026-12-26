@@ -87,14 +87,21 @@ head it analyzed.
   working-tree diff, and give the repair (`git add -N <path>` or stage them).
   The note never suggests `--worktree`, which is already in effect. An
   untracked test file is still read as test evidence on a working-tree run.
-  When a finding's related test comes from such a file, the file is not
-  called "not analyzed" (#20437): the human header prints an
-  `untracked tests read:` line, the GitHub stream a `ripr untracked tests
-  read` warning and the MCP refresh and gap-list answers a sentence that
-  name it, say its tests count toward the results although Git does not hold
-  them, and give the step that keeps the result after a commit (`git add`).
-  The other untracked files keep the disclosure above. A committed read
-  relates no test from an untracked file and keeps one disclosure for all.
+  When a kept related test of a finding comes from such a file, and that
+  test has a path to the change (a `no_call_path` row is an examined test
+  that decided nothing), the file is not called "not analyzed" (#20437): the
+  human header prints an `untracked tests read:` line, the GitHub stream a
+  `ripr untracked tests read` warning and the MCP working-tree refresh and
+  gap-list answers a sentence that name it, say its tests count toward the
+  results although Git does not hold them, and give the step that keeps the
+  result after a commit (`git add`). The other untracked files keep the
+  disclosure above. A finding keeps at most eight related tests; when one
+  matched more than it kept, the crediting file may be one the list dropped,
+  so the disclosure for the other files says "not analyzed as changed code"
+  and that a test there may still count. A committed-history read and a
+  committed MCP refresh read `HEAD` and never use this wording. The agent
+  format is unchanged: it lists the file under `unanalyzed=untracked` and
+  refuses the clean claim (`untracked_source_excluded`).
   The disclosure leaves out an untracked file that neither the adapter's diff
   loop nor its workspace walk would read even when tracked (an installed
   `node_modules/` tree, a generated name, a configured excluded pattern):

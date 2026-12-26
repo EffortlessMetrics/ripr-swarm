@@ -4187,6 +4187,29 @@ fn header_names_untracked_test_files_the_worktree_read_related() {
         "{rendered}"
     );
 
+    // An examined test with no path to the change decided nothing: its file
+    // is not called read.
+    output.findings[0].related_tests[0].miss = Some(crate::domain::RelatedTestMiss::NoCallPath);
+    let rendered = render(&output);
+    assert!(
+        rendered.contains("untracked: 1 file not analyzed (tests/new.rs); run"),
+        "{rendered}"
+    );
+    assert!(!rendered.contains("untracked tests read"), "{rendered}");
+
+    // More related tests matched than were kept: the crediting file may be
+    // one the list dropped, so nothing says the file was left out.
+    output.findings[0].related_tests_matched_total = Some(12);
+    let rendered = render(&output);
+    assert!(
+        rendered.contains(
+            "untracked: 1 file not analyzed as changed code (tests/new.rs); a test there may still count toward these results, because not every related test is kept; run"
+        ),
+        "{rendered}"
+    );
+    output.findings[0].related_tests_matched_total = None;
+    output.findings[0].related_tests[0].miss = None;
+
     // Control: a committed read did not read the file, whatever a finding names.
     if let Some(revisions) = output.analyzed_revisions.as_mut() {
         revisions.working_tree = false;

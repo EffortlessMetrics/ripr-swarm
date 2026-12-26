@@ -630,7 +630,8 @@ pub(crate) fn render_with_config(
     }
     // Additive advisory field: emitted when routed source or test files are
     // untracked in the live repository, on both committed-history and
-    // working-tree reads, since neither read analyzes them (RIPR-SPEC-0112
+    // working-tree reads, since neither read analyzes them as changed code
+    // (a working-tree read still relates their tests, #20437; RIPR-SPEC-0112
     // #5258, RIPR-SPEC-0116 amendment). Absent when the list is empty. This
     // is the machine-readable form of the human/GitHub untracked-files notes;
     // without it a zero-finding JSON report reads as complete while routed

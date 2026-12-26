@@ -625,17 +625,20 @@ pub(crate) fn unanalyzed_state_notes(output: &CheckOutput) -> Vec<UnanalyzedStat
         && crate::output::analyzed_revisions::is_working_tree_read(output)
     {
         // #20437: a file whose tests were read is not "not analyzed".
-        let read = crate::output::analyzed_revisions::untracked_test_files_read(
+        let reading = crate::output::analyzed_revisions::untracked_reading(
             &output.findings,
             &output.untracked_working_tree_source_paths,
         );
-        let rest = crate::output::analyzed_revisions::untracked_files_not_read(
-            &output.untracked_working_tree_source_paths,
-            &read,
-        );
-        if let Some(message) =
+        let (read, rest) = (reading.read, reading.rest);
+        if let Some(mut message) =
             crate::output::analyzed_revisions::working_tree_untracked_message(&rest, str::to_string)
         {
+            if reading.rest_may_hold_tests {
+                message.push_str(&format!(
+                    " Note that {}.",
+                    crate::output::analyzed_revisions::UNTRACKED_MAY_HOLD_TESTS
+                ));
+            }
             warnings.push(UnanalyzedStateNote {
                 title: "untracked files not analyzed",
                 message,

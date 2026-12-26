@@ -9015,6 +9015,17 @@ fn worktree_refresh_names_an_untracked_test_file_that_closes_a_gap() -> Result<(
             "an intent-to-add test file is an ordinary test: {refresh} {list}"
         ));
     }
+
+    // Control: a committed refresh reads `HEAD`, so a test `HEAD` holds is
+    // never named as untracked, even with the file out of the index.
+    commit_fixture(&root, "add the closing test")?;
+    fixture_git_ok(&root, &["rm", "-q", "--cached", "tests/new.rs"])?;
+    let (_, list) = refresh_and_list("out-of-index", "committed")?;
+    if names_the_file(&list) {
+        return Err(format!(
+            "a committed refresh must not name a file HEAD holds: {list}"
+        ));
+    }
     Ok(())
 }
 

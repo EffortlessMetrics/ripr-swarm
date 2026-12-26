@@ -408,7 +408,9 @@ apart: a working-tree refresh reads test files from disk, so a test in an
 untracked file can close a gap. `scope.untracked_edits.remedy` on the refresh
 and a `limitations` line on `ripr_list_gaps` then name the file, say its tests
 count although Git does not hold them, and say to `git add` it before
-committing, because a committed refresh lists the gap again.
+committing, because a committed refresh will not see it. When a finding
+matched more related tests than it keeps, the answers say that a test in an
+untracked file may count. A committed refresh never carries either sentence.
 `ripr check --committed` and `source: "committed"` select committed input;
 `ripr check --worktree --format json` and `source: "worktree"` select staged
 and unstaged tracked edits (RIPR-SPEC-0211, #7357, #13096: repair cards and readiness only with an

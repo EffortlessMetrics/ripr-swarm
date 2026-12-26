@@ -681,22 +681,32 @@ impl ScopeFacts {
 }
 
 impl Snapshot {
-    /// One sentence naming the untracked files whose tests count toward this
-    /// snapshot (#20437), or `None`. A working-tree refresh reads test files
-    /// from disk, so a test in a file Git does not hold can close a gap that
-    /// a committed refresh lists again.
+    /// One sentence about untracked files whose tests count, or may count,
+    /// toward this snapshot (#20437), or `None`. Only a working-tree refresh
+    /// reads test files from disk, so only it can relate a test Git does not
+    /// hold; a committed refresh lists a gap such a test closes.
     fn untracked_tests_read_note(&self) -> Option<String> {
-        let read = crate::output::analyzed_revisions::untracked_test_files_read(
+        if self.source != RefreshSource::Worktree {
+            return None;
+        }
+        let reading = crate::output::analyzed_revisions::untracked_reading(
             &self.findings,
             &self.scope.untracked,
         );
-        if read.is_empty() {
-            return None;
+        if !reading.read.is_empty() {
+            let listing =
+                crate::output::analyzed_revisions::name_paths(&reading.read, str::to_string);
+            return Some(format!(
+                "tests in untracked files ({listing}) were read and count toward this snapshot, so a gap they close is not listed; Git does not hold them: run `git add <paths>` before you commit, or a committed refresh will not see them."
+            ));
         }
-        let listing = crate::output::analyzed_revisions::name_paths(&read, str::to_string);
-        Some(format!(
-            "tests in untracked files ({listing}) were read and count toward this snapshot, so a gap they close is not listed; Git does not hold them: run `git add <paths>` before you commit, or a committed refresh will list the gap again."
-        ))
+        reading.rest_may_hold_tests.then(|| {
+            format!(
+                "untracked files are present and {}; run `git add <paths>` for the test files before you commit, or a committed refresh will not see them.",
+                crate::output::analyzed_revisions::UNTRACKED_MAY_HOLD_TESTS
+                    .replace("these results", "this snapshot")
+            )
+        })
     }
 
     /// The withheld-custody reason when this worktree snapshot's saved source
@@ -1715,7 +1725,7 @@ impl WorkspaceSession {
             outcome["label"] = match snapshot.untracked_tests_read_note() {
                 // #20437: not "existing" tests when Git does not hold them.
                 Some(_) => json!(
-                    "no test gap listed: every finding is gripped by a test, some in untracked files Git does not hold (see limitations)"
+                    "no test gap listed: every finding is gripped by a test, and a test in an untracked file Git does not hold counts or may count (see limitations)"
                 ),
                 None => {
                     json!("no test gap found: every finding is already gripped by existing tests")
