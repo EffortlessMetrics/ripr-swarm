@@ -141,8 +141,15 @@ fn packets_for(label: &str, scope: &[&str]) -> Result<Vec<(String, Value)>, Stri
             .ok_or_else(|| format!("{label}: a check finding has no id"))?;
         let mut args = vec!["context", "--json", "--at", id];
         args.extend_from_slice(scope);
-        let packet = ripr_json(&args)?;
+        // One run serves both readings: the parsed packet and the bytes the
+        // compact form is compared with.
         let pretty = ripr_stdout(&args)?;
+        let packet: Value = serde_json::from_slice(&pretty).map_err(|error| {
+            format!(
+                "ripr {args:?} JSON did not parse: {error}\nstdout:\n{}",
+                String::from_utf8_lossy(&pretty)
+            )
+        })?;
         let mut compact_args = vec!["context", "--format", "json-compact", "--at", id];
         compact_args.extend_from_slice(scope);
         let compact = ripr_stdout(&compact_args)?;
