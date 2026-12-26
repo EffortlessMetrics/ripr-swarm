@@ -138,9 +138,9 @@ After saving the test, use the editor action:
 Verify after test: copy after-snapshot command
 ```
 
-Paste the copied command in a terminal rooted at the open workspace. The command
-uses the editor's configured mode and writes the after snapshot to the shared
-agent-loop artifact path.
+Paste the copied command in any terminal. The command names the workspace
+root, uses the editor's configured mode and writes the after snapshot to the
+shared agent-loop artifact path under that root.
 
 Do not hand-edit the command unless you intentionally changed the workspace
 root, mode, or artifact path.
