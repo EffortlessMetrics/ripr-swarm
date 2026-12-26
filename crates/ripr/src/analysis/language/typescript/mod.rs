@@ -83,6 +83,7 @@ mod boundary_input_tests;
 mod boundary_label_tests;
 mod boundary_selection;
 mod bounded_read;
+mod build_output;
 mod bun_bridge;
 mod call_argument_field;
 mod call_lexer;
@@ -518,6 +519,7 @@ type FanInLimitedOwners = std::collections::HashSet<(PathBuf, String, usize)>;
 struct OwnerReachLimits<'r> {
     fan_in_limited: &'r FanInLimitedOwners,
     computed_load_reach: &'r computed_module_loads::ComputedLoadReach,
+    untied_build_loads: &'r build_output::UntiedBuildLoads,
 }
 
 /// The per-owner line context every changed-line pass (added and deleted)
@@ -534,6 +536,7 @@ fn changed_owner_line_context<'a>(
     let OwnerReachLimits {
         fan_in_limited,
         computed_load_reach,
+        untied_build_loads,
     } = reach_limits;
     let mut context = owner_line_context(
         owner,
@@ -559,6 +562,8 @@ fn changed_owner_line_context<'a>(
                 classifier::computed_module_load_missing(owner, &load.test_file, load.line, module)
             });
     }
+    context.untied_build_output =
+        untied_build_loads.disclosure(workspace_root, &owner.file, &owner.name);
     // #17574: a mock of a module off the owner's path does not limit it.
     context.mock_paths = offpath_mocks::retain_owner_path_mocks(
         owner,
@@ -1508,6 +1513,25 @@ impl TypeScriptAdapter {
                 sources.iter().copied(),
             )
         };
+        // #21707: tests of build output ripr could not tie to its source.
+        let untied_build_loads = {
+            let by_module: std::collections::HashMap<String, (&Path, &str)> = source_cache
+                .iter()
+                .map(|(file, source)| {
+                    (
+                        strip_typescript_module_extension(&normalized_path(file)),
+                        (file.as_path(), source.as_str()),
+                    )
+                })
+                .collect();
+            build_output::UntiedBuildLoads::build(
+                &options.root,
+                all_tests
+                    .iter()
+                    .map(|test| (test.file.as_path(), &test.imports_in_file[..])),
+                |module| by_module.get(module).copied(),
+            )
+        };
         // #13592: an owner of a changed file that no test calls directly is
         // also reached through exports of OTHER modules that call it by an
         // imported binding. Resolved only for changed files, through the
@@ -2028,6 +2052,7 @@ impl TypeScriptAdapter {
                                 OwnerReachLimits {
                                     fan_in_limited: &cross_module_fan_in_limited,
                                     computed_load_reach: &computed_load_reach,
+                                    untied_build_loads: &untied_build_loads,
                                 },
                                 &module_graph,
                             );
@@ -2306,6 +2331,7 @@ impl TypeScriptAdapter {
                             OwnerReachLimits {
                                 fan_in_limited: &cross_module_fan_in_limited,
                                 computed_load_reach: &computed_load_reach,
+                                untied_build_loads: &untied_build_loads,
                             },
                             &module_graph,
                         );

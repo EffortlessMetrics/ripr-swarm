@@ -1,0 +1,14 @@
+[[extend]]
+id = "RIPR-SPEC-0099"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/build_output/tests.rs::unset_root_dir_ties_the_one_possible_source",
+  "crates/ripr/src/analysis/language/typescript/build_output/tests.rs::unset_root_dir_with_two_candidates_or_unknown_inputs_is_not_tied",
+  "crates/ripr/src/analysis/language/typescript/build_output/tests.rs::tshy_output_ties_to_src",
+  "crates/ripr/src/analysis/language/typescript/tests/out_dir_specifier_tests.rs::build_output_without_root_dir_and_under_tshy_relates_to_source",
+  "crates/ripr/src/analysis/language/typescript/tests/out_dir_specifier_tests.rs::untied_build_output_names_its_cause",
+  "crates/ripr/src/analysis/language/typescript/tests/out_dir_specifier_tests.rs::helper_that_pieces_the_build_path_together_is_named",
+]
+code = [
+  "crates/ripr/src/analysis/language/typescript/build_output.rs::BuildOutputLayouts",
+  "crates/ripr/src/analysis/language/typescript/build_output.rs::UntiedBuildLoads",
+]

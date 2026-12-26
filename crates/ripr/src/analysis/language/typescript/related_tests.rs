@@ -1,7 +1,8 @@
 //! Related test candidate discovery for the TypeScript preview adapter.
 
+use super::build_output::{BuildOutput, BuildOutputLayouts};
 use super::call_lexer::has_unclosed_quote_or_template;
-use super::tsconfig::{TsAliasMap, TsOutDirMap, config_file_owns_paths, load_out_dir_map};
+use super::tsconfig::{TsAliasMap, config_file_owns_paths};
 use super::*;
 use std::collections::{BTreeSet, HashMap, HashSet};
 mod default_spy_modules;
@@ -9532,6 +9533,19 @@ fn normalized_relative_import_module_uncached(
         }
         let joined = parts.join("/");
         let module = strip_typescript_module_extension(&joined);
+        // A relative import of build output maps back to its TypeScript
+        // source where the project's configuration establishes it (#4551,
+        // #21707). Any entry the repository keeps at the join wins and keeps
+        // the lexical module (#4800 review); an ignored, untracked emitted
+        // file reads as absent (#17559). Read before the directory module: a
+        // built `dist/types/index.js` is build output too.
+        if let Some(root) = workspace_root
+            && !escaped_root
+            && !absolute
+            && let (_, BuildOutput::Source(source_module)) = build_output_at(root, &joined, &module)
+        {
+            return Some(source_module);
+        }
         // Directory resolution only for an extensionless specifier whose
         // join stayed inside the workspace root; otherwise the historical
         // lexical module is kept.
@@ -9552,25 +9566,6 @@ fn normalized_relative_import_module_uncached(
             if let Some(resolved) = resolve_directory_module(root, &module) {
                 return Some(resolved);
             }
-        }
-        // A relative import of `tsc` build output whose target does not
-        // exist maps back to its TypeScript source through the root
-        // tsconfig.json `outDir`/`rootDir` (#4551). Any entry at the join
-        // wins and keeps the lexical module: a tracked or unignored file, a
-        // directory, or a symlink to something else (#4800 review). An
-        // emitted file the repository ignores and does not track is build
-        // output and reads as absent (#17559).
-        if let Some(root) = workspace_root
-            && !escaped_root
-            && !absolute
-            && let Some(out_dir_map) = out_dir_map_for(root)
-            && out_dir_map.contains(&joined)
-            && ((std::fs::symlink_metadata(root.join(&joined)).is_err()
-                && !file_module_exists(root, &module))
-                || super::ignored_emit::join_holds_only_ignored_emit(root, &joined, &module))
-            && let Some(source_module) = out_dir_map.source_module_for(root, &joined)
-        {
-            return Some(source_module);
         }
         return Some(if absolute {
             format!("/{module}")
@@ -9678,34 +9673,31 @@ fn resolve_directory_module(root: &Path, module: &str) -> Option<String> {
     resolved
 }
 
-/// The root tsconfig.json `outDir` mapping (#4551), read once per analysis
-/// run while a [`DirectoryModuleCacheScope`] is open and on every call
-/// outside one, so a config edit is seen by the next run (#4800 review).
-fn out_dir_map_for(root: &Path) -> Option<TsOutDirMap> {
-    let cached = RUN_RESOLVER_CACHE.with(|cache| {
-        cache.try_borrow().ok().and_then(|cache| {
-            cache
-                .as_ref()
-                .and_then(|cache| cache.out_dir_maps.get(root).cloned())
-        })
+/// What the workspace-relative import target `joined` (`module` without its
+/// extension) says about build output, with the project directory it belongs
+/// to, when nothing the repository keeps exists there. Each project's layouts
+/// are read once per analysis run while a [`DirectoryModuleCacheScope`] is
+/// open and on every call outside one, so a config edit is seen by the next
+/// run (#4800 review).
+pub(super) fn build_output_at(root: &Path, joined: &str, module: &str) -> (String, BuildOutput) {
+    let located = super::build_output::locate_in_workspace(root, joined, |project| {
+        run_memoized(
+            &root.join(project),
+            |cache| &mut cache.build_output_layouts,
+            || std::sync::Arc::new(BuildOutputLayouts::load(root, project)),
+        )
     });
-    if let Some(map) = cached {
-        return map;
+    if located.1 != BuildOutput::NotBuildOutput
+        && !super::ignored_emit::join_is_free_or_ignored_emit(root, joined, module)
+    {
+        return (String::new(), BuildOutput::NotBuildOutput);
     }
-    let map = load_out_dir_map(root);
-    RUN_RESOLVER_CACHE.with(|cache| {
-        if let Ok(mut cache) = cache.try_borrow_mut()
-            && let Some(cache) = cache.as_mut()
-        {
-            cache.out_dir_maps.insert(root.to_path_buf(), map.clone());
-        }
-    });
-    map
+    located
 }
 
 /// Per-run resolver answers, alive only while a [`DirectoryModuleCacheScope`]
 /// is open on this thread: directory-module answers keyed by
-/// `(workspace root, module)` and the outDir mapping keyed by root. Outside
+/// `(workspace root, module)` and the build layouts keyed by project. Outside
 /// a scope nothing is cached, so no answer outlives the run that computed it
 /// (an LSP session sees filesystem changes on its next run).
 #[derive(Default)]
@@ -9714,7 +9706,7 @@ struct RunResolverCache {
     sole_repair_bindings: HashMap<PathBuf, std::sync::Arc<HashSet<String>>>,
     stable_repair_callables: HashMap<PathBuf, std::sync::Arc<HashSet<String>>>,
     directory_modules: HashMap<(PathBuf, String), Option<String>>,
-    out_dir_maps: HashMap<PathBuf, Option<TsOutDirMap>>,
+    build_output_layouts: HashMap<PathBuf, std::sync::Arc<BuildOutputLayouts>>,
     /// Alias-map answers keyed by `(alias-map digest, specifier)` (#10925).
     alias_resolutions: HashMap<((u64, u64), String), Option<PathBuf>>,
     /// The committed-snapshot reader's verdict per config directory

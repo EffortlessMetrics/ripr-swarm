@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- TypeScript: tests that import a package's build output now relate to its source when `tsconfig.json` sets `outDir` without `rootDir` (ajv) and under `tshy` (node-lru-cache), including packages below the workspace root. Where the source is not certain, the finding names the test, the import, why it was not followed and what to change, instead of only saying that no test reaches the change (#21707).

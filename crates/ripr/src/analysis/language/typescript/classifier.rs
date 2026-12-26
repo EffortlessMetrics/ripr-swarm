@@ -11063,6 +11063,9 @@ pub(crate) struct OwnerLineContext<'a> {
     /// imports the owner (#18359): the `missing` line a `no_static_path`
     /// finding reads as unknown instead.
     pub(crate) computed_module_load: Option<String>,
+    /// Test files load build output ripr could not tie to a source file
+    /// (#21707): what a `no_static_path` finding says about it.
+    pub(crate) untied_build_output: Option<super::build_output::UntiedBuildDisclosure>,
     /// Every path the diff changes (#18936). A related test in one of them
     /// may be new or re-expected, so nothing says it held before the edit.
     pub(crate) changed_paths: Vec<PathBuf>,
@@ -11122,6 +11125,7 @@ pub(crate) fn owner_line_context<'a>(
         cross_module_fan_in_limited: false,
         collection_member_scan: CollectionMemberScan::default(),
         computed_module_load: None,
+        untied_build_output: None,
         changed_paths: Vec::new(),
         named_object_sites: Vec::new(),
         unrecognized_runner: None,
@@ -11765,6 +11769,12 @@ fn classify_resolved_owner_once(
             workspace_root,
         )
     };
+    // #21707: build output the tests load may hide a test of this owner. A
+    // method no call can reach keeps its own cause.
+    let untied_build_output = context
+        .untied_build_output
+        .as_ref()
+        .filter(|_| !unreachable_method);
     // Ghost relative import disclosure (#4104-C): when an uncredited test
     // name-calls the owner through a relative specifier that resolves to no
     // workspace file, the exclusion is correct but was silent — name it.
@@ -12620,7 +12630,11 @@ fn classify_resolved_owner_once(
                 StageState::No,
                 StageState::No,
                 StageState::No,
-                vec![no_static_path_missing(owner)],
+                vec![match untied_build_output {
+                    Some(untied) if untied.likely => untied.missing.clone(),
+                    Some(untied) => format!("{} {}", no_static_path_missing(owner), untied.missing),
+                    None => no_static_path_missing(owner),
+                }],
             )
         }
     } else if unresolved_default_object {
@@ -13949,7 +13963,10 @@ fn classify_resolved_owner_once(
         ExposureClass::StaticUnknown if ladder_unresolved_unknown => {
             "TypeScript preview advisory: the related test asserts inside a callback the extractor cannot resolve (a `.then` with a rejection handler or an async `forEach`); that evidence cannot show whether a new assertion is needed, so check it by hand. No repair packet is emitted.".to_string()
         }
-        ExposureClass::NoStaticPath => no_static_path_recommendation(owner),
+        ExposureClass::NoStaticPath => untied_build_output
+            .filter(|untied| untied.likely)
+            .map(|untied| untied.next_step.clone())
+            .unwrap_or_else(|| no_static_path_recommendation(owner)),
         // The Jest form of the broad-error advice offers a class reference,
         // which already failed to separate these messages. The other runners'
         // forms name the exact message, so they keep their own next step.

@@ -372,10 +372,20 @@ pub(crate) fn named_limitations_for_relative_import_unresolved(
                 }) {
                     continue;
                 }
-                format!(
-                    "test `{}` name-calls owner `{}` via relative specifier `{}`, which resolves to no workspace file (module renamed or moved without updating the import?); the test is therefore excluded from trusted relations, so `no_static_path` for this owner can be a false negative",
-                    test.name, owner.name, import.source
-                )
+                if let Some((_, cause)) = base.as_deref().and_then(|path| {
+                    super::build_output::unmapped_at(workspace_root, &normalized_path(path))
+                }) {
+                    let (cause, action) = cause.parts();
+                    format!(
+                        "test `{}` calls `{}` from build output (`{}`) that ripr could not tie to a source file, because {cause}; {action}",
+                        test.name, owner.name, import.source
+                    )
+                } else {
+                    format!(
+                        "test `{}` name-calls owner `{}` via relative specifier `{}`, which resolves to no workspace file (module renamed or moved without updating the import?); the test is therefore excluded from trusted relations, so `no_static_path` for this owner can be a false negative",
+                        test.name, owner.name, import.source
+                    )
+                }
             };
             limitations.push(TypeScriptNamedLimitation {
                 name: "typescript_relative_import_unresolved",
