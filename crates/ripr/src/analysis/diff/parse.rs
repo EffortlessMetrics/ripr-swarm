@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::analysis_outcome::{
@@ -350,6 +351,26 @@ fn hunk_account(remaining: (usize, usize), kind: BodyKind) -> Option<(usize, usi
     Some((remaining.0.checked_sub(old)?, remaining.1.checked_sub(new)?))
 }
 
+/// #18014: new path to old path for each stated rename. A new path that two
+/// sections claim from different old paths names neither.
+pub(crate) fn stated_old_paths(renames: &[(PathBuf, PathBuf)]) -> BTreeMap<PathBuf, PathBuf> {
+    let mut stated: BTreeMap<&PathBuf, Option<&PathBuf>> = BTreeMap::new();
+    for (old, new) in renames {
+        stated
+            .entry(new)
+            .and_modify(|seen| {
+                if *seen != Some(old) {
+                    *seen = None;
+                }
+            })
+            .or_insert(Some(old));
+    }
+    stated
+        .into_iter()
+        .filter_map(|(new, old)| Some((new.clone(), old?.clone())))
+        .collect()
+}
+
 mod parser_state {
     use super::{
         AnalysisLimitation, AnalysisLimitationKind, AnalysisRecovery, AnalysisRecoveryKind,
@@ -378,8 +399,7 @@ mod parser_state {
     }
 
     /// Git conflict markers use at least seven repeated marker characters,
-    /// optionally followed by a space and a label (`<<<<<<< ours`). A bare
-    /// `=======` is deliberately NOT an opener: it appears verbatim in
+    /// optionally followed by a space and a label (`    /// `=======` is deliberately NOT an opener: it appears verbatim in
     /// ordinary source (Markdown rules, comment banners) and treating it as
     /// one would quarantine real changes. Git's `conflict-marker-size` setting
     /// can increase the repeated marker width.
@@ -496,6 +516,7 @@ mod parser_state {
         pure_rename_counted: bool,
         pure_rename_file_count: usize,
         pure_rename_paths: Vec<PathBuf>,
+<<<<<<< HEAD
         renames: Vec<(PathBuf, PathBuf)>,
         copy_from_path: Option<PathBuf>,
         copy_destination_paths: Vec<PathBuf>,

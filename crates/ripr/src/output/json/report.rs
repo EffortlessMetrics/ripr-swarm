@@ -1308,6 +1308,16 @@ fn finding_json_with_config_and_counts(
     if let Some(base_line) = finding.base_line {
         number_field(out, indent + 1, "base_line", base_line, true);
     }
+    // #18014: the old path of a renamed file, beside the line it locates.
+    if let Some(base_file) = &finding.base_file {
+        field(
+            out,
+            indent + 1,
+            "base_file",
+            &crate::analysis::stable_source_path_text(base_file),
+            true,
+        );
+    }
     // Producer-owned source-currentness disposition (#3280): always
     // emitted, with `unresolved_subject` as the explicit unknown for
     // producers that do not resolve it.

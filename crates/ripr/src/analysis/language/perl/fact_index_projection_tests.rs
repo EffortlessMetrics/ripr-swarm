@@ -490,11 +490,13 @@ fn pre_index_debug_normalizes_only_owned_absent_later_fields() {
     let rendered = r#"[
     Finding {
         base_line: None,
+        base_file: None,
         superseded_alignment_reason: None,
         static_limit_kind: None,
         probe: Probe {
             before_condition: None,
             base_line: None,
+            base_file: None,
             detail: OtherRecord {
                 before_condition: None,
             },
@@ -518,6 +520,7 @@ fn pre_index_debug_normalizes_only_owned_absent_later_fields() {
         ],
         other: OtherRecord {
             base_line: None,
+            base_file: None,
             superseded_alignment_reason: None,
         },
     },
@@ -535,6 +538,7 @@ fn pre_index_debug_normalizes_only_owned_absent_later_fields() {
         static_limit_kind: None,
         probe: Probe {
             base_line: None,
+            base_file: None,
             detail: OtherRecord {
                 before_condition: None,
             },
@@ -557,6 +561,7 @@ fn pre_index_debug_normalizes_only_owned_absent_later_fields() {
         ],
         other: OtherRecord {
             base_line: None,
+            base_file: None,
             superseded_alignment_reason: None,
         },
     },

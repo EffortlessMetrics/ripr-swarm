@@ -1644,7 +1644,7 @@ state (`top_gap`, `no_actionable_gap`, `preview_limited`, `static_limited`, or
 count, and pointers to `--format human-full` and `--format json`.
 When every finding is on removed code, the block also prints a
 `Removed code` list of up to three rows (file with `(old line N)` from
-`base_line`, or `(current line N)` when the finding has none, removed code,
+`base_line`, ``(old line N of `old/path`)`` in a renamed file, or `(current line N)` when the finding has none, removed code,
 probe kind and what the class says about the old line), then an
 `N more: rerun with --format human-full` row for the rest.
 Each listed hidden finding includes its probe kind and bounded explanatory
@@ -3413,12 +3413,23 @@ The evidence-first fields are additive in schema `0.2`:
   and stays the current-file position, because editor, SARIF and `--at`
   consumers need a line that exists in the candidate. `probe.file` is the
   candidate path; in a renamed file `base_line` counts lines in the base
-  revision at its old path, which the report does not carry. Example:
+  revision at its old path, which `base_file` (next) carries. Example:
   `"base_line": 15, "source_currentness": "base_deleted"`.
+- `base_file` is an additive optional per-finding string (#18014) that does
+  **not** bump `schema_version`. It is the old path of a renamed file, emitted
+  directly after `base_line` and only beside it, and only when the diff states
+  the rename (`rename from`/`rename to` lines that agree with the section
+  header). It is relative to the analysis root, spelled as the diff spells it
+  with no leading `./`, with the same escapes as `probe.file`. It is absent
+  for a file that kept its path, and for a
+  diff that carries different `---` and `+++` paths without stating a rename,
+  where `base_line` still counts in the old file but the path is not guessed.
+  Example: `"base_line": 15, "base_file": "src/old_name.rs"`.
   The detail surfaces print the same value: the `source:` line of
   `--format human-full`, LSP hover and the agent format's `stop=` reason end
-  with `(old line N)`, and the MCP gap document carries `base_line` beside
-  its `location` ([MCP brief](interop/mcp.md)).
+  with `(old line N)`, or ``(old line N of `old/path`)`` when the finding
+  carries `base_file`, and the MCP gap document carries `base_line` and
+  `base_file` beside its `location` ([MCP brief](interop/mcp.md)).
   For Rust diff findings the disposition is resolved from the diff evidence
   that seeded the probe. A Perl fact-packet finding is `candidate_current`
   only when its source is on disk under the root after resolving symlinks
@@ -6078,7 +6089,9 @@ version stays `1.1`) directly after `source_currentness`: the old-file line of
 a finding on removed code, with the value and the presence rule of the check
 finding's `base_line` (see `ripr check --json` above). It is absent for a
 `candidate_current` finding and whenever the producer did not name exactly
-one removed line. `probe.line` is unchanged and stays the current-file
+one removed line. `base_file` (#18014, additive, optional) follows it with the
+old path of a file the diff states as renamed, equal to the check finding's
+`base_file`. `probe.line` is unchanged and stays the current-file
 position. The agent gap packet is built from the gap decision ledger, which never
 projects a `base_deleted` or `moved_or_renamed` finding into an agent packet:
 the findings path forms no record for one

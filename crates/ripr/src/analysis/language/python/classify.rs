@@ -5265,6 +5265,7 @@ fn classify_change_for_owner_inner<'a>(
         // Resolved above, before the probe moved into the finding (#3281).
         source_currentness,
         base_line: None,
+        base_file: None,
     };
     if focus.feeds_only_a_raise() && finding.canonical_gap.is_some() {
         // One name whether or not a check is missing. A gap that changes its

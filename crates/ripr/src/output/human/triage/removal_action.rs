@@ -71,8 +71,8 @@ pub(super) fn removal_only_rows(
         // #15335: the old-file line when the producer named one. A finding
         // without it keeps the current-file position, labelled as such, so a
         // reader never takes a projected line for an old one.
-        let line = match finding.base_line {
-            Some(old) => format!(" (old line {old})"),
+        let line = match finding.old_line_text() {
+            Some(old) => format!(" ({old})"),
             None => format!(" (current line {})", finding.probe.location.line),
         };
         let row = format!(
