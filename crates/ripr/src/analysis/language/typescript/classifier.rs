@@ -13244,6 +13244,22 @@ fn classify_resolved_owner_once(
                     "Only heuristic TypeScript test links were found for the component `{}`; verify the suggested test location or render `<{} .../>` in a Jest/Vitest test with an exact-value assertion on the rendered output.",
                     owner.name, owner.name
                 )
+            } else if let Some(limitation) = workspace_root.and_then(|root| {
+                // #15342: a linked test does call the owner; its import lands
+                // on build output, so direct-call advice would be wrong. Only
+                // the linked tests are read: another test's stale specifier
+                // does not explain this link.
+                build_output_import_limitation(
+                    owner,
+                    related_candidates.iter().map(|candidate| candidate.test),
+                    root,
+                    alias_map,
+                )
+            }) {
+                format!(
+                    "Only heuristic TypeScript test links were found for `{}`: {}. A test that imports the tracked source file directly would let ripr relate it.",
+                    owner.name, limitation.why_not_actionable
+                )
             } else {
                 format!(
                     "Only heuristic TypeScript test links were found for `{}`; verify the suggested test location or add a direct Jest/Vitest owner call with an exact-value assertion.",
