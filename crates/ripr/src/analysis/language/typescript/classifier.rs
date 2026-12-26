@@ -18959,12 +18959,18 @@ fn ts_entry_result_is_asserted(candidates: &[TypeScriptRelatedCandidate<'_>]) ->
 /// How the reach summary names one entry. An entry exported as default
 /// carries only the name `default`, whatever the function is called in its
 /// file, and two of them in one sentence cannot be told apart (#18993), so
-/// it is named by the file that exports it.
+/// it is named by the file that exports it. A member a test calls on an
+/// imported receiver (a static method named `default`) is not the file's
+/// default export and keeps its name.
 fn module_entry_summary_name(
     entry: &TypeScriptModuleEntry,
     workspace_root: Option<&Path>,
 ) -> String {
     let unnamed_default = entry.name == "default"
+        && entry
+            .cross_module
+            .as_ref()
+            .is_none_or(|link| link.receiver.is_none())
         && entry.exported_class.is_none()
         && entry.object_property.is_none()
         && entry.class_member.is_none()

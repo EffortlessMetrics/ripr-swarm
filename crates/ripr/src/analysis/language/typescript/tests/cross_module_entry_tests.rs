@@ -1273,5 +1273,41 @@ fn default_export_callers_are_named_by_their_file() -> Result<(), String> {
         "{:?}",
         named.missing
     );
+
+    // A static method named `default` on an exported class is called on the
+    // class, not as the file's default export: it keeps its name.
+    let static_member = finding_at(
+        "static-method-named-default",
+        &with(
+            with(
+                base(),
+                "src/b.ts",
+                "import { decodeThing as decode } from './a';\nexport class Codec {\n  static default(p: string) { return decode(p); }\n}\n"
+                    .to_string(),
+            ),
+            "tests/b.test.ts",
+            "import { test, expect } from 'vitest';\nimport { Codec as C } from '../src/b';\ntest('decode', () => { expect(C.default('a%252Fb')).toBe('a/b'); });\n"
+                .to_string(),
+        ),
+        "src/a.ts",
+        A_LINE,
+        "decodeThing",
+    )?;
+    assert!(
+        static_member
+            .missing
+            .iter()
+            .any(|line| line.contains("only through cross-module callers (`default`)")),
+        "{:?}",
+        static_member.missing
+    );
+    assert!(
+        !static_member
+            .missing
+            .iter()
+            .any(|line| line.contains("default export")),
+        "{:?}",
+        static_member.missing
+    );
     Ok(())
 }
