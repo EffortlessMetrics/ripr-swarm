@@ -120,6 +120,7 @@ pub(crate) use parent_module_cfg_gate::owner_gated_by_parent_mod_declarations;
 pub(crate) use ra::cfg_gated_statement_lines;
 pub(crate) use ra::drop_in_assertion_leaf;
 pub(crate) use ra::fn_name_binding_count_before;
+pub(in crate::analysis) use ra::module_attributes_require_test;
 #[cfg(test)]
 pub(crate) use ra::production_owner_module_path;
 pub(crate) use ra::rust_include_directives;
@@ -132,7 +133,7 @@ pub(crate) use ra::{
     invoked_callback_params_many, lendable_names, macro_call_columns, module_item_scopes,
     module_path_targets, module_statics_by_fn, opaque_callable_param_names, param_never_mentioned,
     passes_call_making_closure, passes_call_making_closure_many,
-    unconditionally_invoked_param_positions,
+    unconditionally_invoked_param_positions, unresolved_module_path_literals,
 };
 pub(crate) use ra::{parser_oracles_for_function, parser_oracles_for_functions_many};
 pub(crate) use source_snapshot::{

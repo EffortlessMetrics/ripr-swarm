@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: a FastAPI test that compares the whole response body with a dict literal holding the changed key at its old value (`assert response.json() == {"total": 190, "count": 3}`), or that reads the owner's route inline (`client.get("/price").json()["total"] == 190`), now reads `exposed` instead of `weakly_exposed`. A whole-body literal without the changed key, with another value, with a repeated key or a `**` unpack, and an inline request with extra arguments, still get no credit (#14149).

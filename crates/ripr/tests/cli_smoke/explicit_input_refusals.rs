@@ -180,6 +180,116 @@ fn policy_reports_refuse_unreadable_supplied_inputs() -> Result<(), String> {
 }
 
 #[test]
+fn json_inputs_that_do_not_parse_are_refused_like_missing_ones() -> Result<(), String> {
+    // #15254: a supplied input that exists but is not JSON was read as
+    // `malformed` inside the report while the command exited 0.
+    let root = fixture("malformed-json-inputs-refusal")?;
+    std::fs::write(root.join("ok.json"), "{}").map_err(|error| error.to_string())?;
+    let cases: &[(&[&str], &str)] = &[
+        (
+            &["policy", "operations", "--policy-readiness", "bad.json"],
+            "--policy-readiness",
+        ),
+        (
+            &[
+                "policy",
+                "promote",
+                "--to",
+                "visible-only",
+                "--operations",
+                "bad.json",
+            ],
+            "--operations",
+        ),
+        (
+            &[
+                "policy",
+                "promote",
+                "--to",
+                "visible-only",
+                "--operations",
+                "ok.json",
+                "--history",
+                "bad.json",
+            ],
+            "--history",
+        ),
+        (
+            &["policy", "waiver-aging", "--ledger", "bad.json"],
+            "--ledger",
+        ),
+        (&["policy", "history", "--current", "bad.json"], "--current"),
+        (
+            &[
+                "policy",
+                "preview-promote",
+                "--language",
+                "typescript",
+                "--class",
+                "x",
+                "--evidence",
+                "bad.json",
+            ],
+            "--evidence",
+        ),
+        (
+            &["assistant-loop", "proof", "--pr-guidance", "bad.json"],
+            "--pr-guidance",
+        ),
+        (
+            &["assistant-loop", "proof", "--agent-packet", "bad.json"],
+            "--agent-packet",
+        ),
+        (
+            &["assistant-loop", "proof", "--before", "bad.json"],
+            "--before",
+        ),
+    ];
+    for (args, flag) in cases {
+        assert_refusal(
+            &root,
+            args,
+            &[
+                &format!("{flag}: "),
+                "bad.json is not valid JSON",
+                "Pass an existing file",
+            ],
+        )?;
+        // The same flag with a missing file keeps its existing refusal.
+        let missing: Vec<&str> = args
+            .iter()
+            .map(|arg| if *arg == "bad.json" { "nope.json" } else { arg })
+            .collect();
+        assert_refusal(
+            &root,
+            &missing,
+            &[flag, "nope.json", "Pass an existing file"],
+        )?;
+    }
+    // A parseable input stays a clean run.
+    let output = run(
+        &root,
+        &[
+            "policy",
+            "promote",
+            "--to",
+            "visible-only",
+            "--operations",
+            "ok.json",
+        ],
+    )?;
+    if output.status.code() != Some(0) {
+        return Err(format!(
+            "parseable input must stay exit 0, got {:?}: {}",
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    ignore_remove_dir_all(&root);
+    Ok(())
+}
+
+#[test]
 fn annotations_refuse_explicit_missing_comments_but_skip_the_default() -> Result<(), String> {
     let root = fixture("annotations-refusal")?;
     assert_refusal(

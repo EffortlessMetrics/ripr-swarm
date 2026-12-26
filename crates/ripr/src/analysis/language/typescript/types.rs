@@ -490,13 +490,13 @@ impl TypeScriptTest {
 }
 
 impl TypeScriptTest {
-    /// Use the same call spelling for relation discovery and for confirming
-    /// an imported alias or reading call arguments after that discovery.
     /// The body text as it occurs in the test file.
     pub(crate) fn file_body(&self) -> &str {
         self.file_body_text.as_deref().unwrap_or(&self.body_text)
     }
 
+    /// Use the same call spelling for relation discovery and for confirming
+    /// an imported alias or reading call arguments after that discovery.
     pub(crate) fn execution_body(&self) -> &str {
         self.reach_body_text.as_deref().unwrap_or(&self.body_text)
     }
@@ -926,6 +926,7 @@ pub(crate) struct TypeScriptOwnerExtractionGap {
     pub(crate) file: PathBuf,
     pub(crate) sample_line: usize,
     /// Detected shape, one of `arrow-function class field`,
+    /// `class field initializer`,
     /// `class method with unsupported key`, `class static block`,
     /// `accessor auto-accessor`, `enum declaration`,
     /// `module/namespace declaration`, or `module-scope loop or branch`.
