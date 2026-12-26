@@ -663,7 +663,7 @@ fn another_type_whose_name_ends_like_the_owner_does_not_spell_its_from_str() -> 
 }
 
 #[test]
-fn an_operand_not_proven_parse_free_keeps_a_parse_unconfirmed() -> Result<(), String> {
+fn an_operand_not_shown_parse_free_keeps_a_parse_unconfirmed() -> Result<(), String> {
     const P: &str = "\"7\".parse::<Size>().unwrap()";
     let body = |text: &str| integration_test("", &text.replace('P', P));
     let taking = |signature: &str, inside: &str, call: &str| {

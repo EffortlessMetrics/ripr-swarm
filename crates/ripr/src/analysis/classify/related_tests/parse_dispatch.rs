@@ -38,7 +38,7 @@
 //! assertion holds its result. [`assertion_misses_parse_result`] therefore
 //! admits an assertion only when a compared operand is the parse result
 //! itself (or a local bound once to it) and the other compared operand is
-//! provably parse-free ([`ParseFree`]); any other assertion of such a test
+//! shown to be parse-free ([`ParseFree`]); any other assertion of such a test
 //! says nothing about the owner.
 //!
 //! This only relates the test to the owner. Whether its assertion reveals a
@@ -800,7 +800,7 @@ fn path_segments<'a>(tokens: &[&'a str]) -> Vec<&'a str> {
 }
 
 /// Whether one compared operand of `assertion_text` is the value of a linked
-/// parse in `scope` and the other is provably parse-free.
+/// parse in `scope` and the other is shown to be parse-free.
 fn compares_parse_result(
     index: &RustIndex,
     test: &TestSummary,
@@ -848,12 +848,12 @@ fn compares_parse_result(
     results == 1 && others_parse_free
 }
 
-/// The values of one body that are provably built without a parse: literals,
+/// The values of one body that are shown to be built without a parse: literals,
 /// tuple-struct and variant constructors and paths that are no local, a
 /// non-`mut` local bound once to such a value, and a lending helper's
 /// parameter that every call in the test body fills with one. Anything else (a
 /// call, a macro, a pattern or loop binding, a closure parameter, a `mut`,
-/// rebound or deferred local) is not proven, so it keeps the admission off.
+/// rebound or deferred local) is not established, so it keeps the admission off.
 struct ParseFree<'a> {
     index: &'a RustIndex,
     test: &'a TestSummary,
@@ -905,7 +905,7 @@ impl<'a> ParseFree<'a> {
             }),
             ast::Expr::MethodCallExpr(call) => {
                 call.name_ref()
-                    .is_some_and(|name| matches!(&*name.text(), "to_string" | "to_owned" | "clone"))
+                    .is_some_and(|name| matches!(name.text(), "to_string" | "to_owned" | "clone"))
                     && call.generic_arg_list().is_none()
                     && call
                         .arg_list()

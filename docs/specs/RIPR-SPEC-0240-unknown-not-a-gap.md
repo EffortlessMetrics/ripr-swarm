@@ -1234,7 +1234,7 @@ result itself (possibly unwrapped, expected to fail, converted with
 `assert!` also `matches!`, `is_ok`, `is_err`), its receiver's value is spelled
 in the source (a literal, or a non-`mut` binding or helper parameter a literal
 fills),
-and the other operand is provably parse-free. That rule fails closed. A
+and the other operand is shown to be parse-free. That rule fails closed. A
 parse-free value is a literal; a tuple-struct or variant constructor (by its
 upper-case name, with no workspace function so named), a record expression or
 `String::from` of parse-free values; a path that is no local binding
