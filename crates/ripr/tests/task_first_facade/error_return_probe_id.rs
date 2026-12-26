@@ -107,3 +107,36 @@ fn repair_resolves_the_error_path_id_check_prints_for_a_return_in_a_closure() ->
     );
     Ok(())
 }
+
+/// The changed return sits in macro arguments, where it has no gap of its own.
+/// Its ID must not start a repair on the identical return below, which the
+/// diff did not touch.
+#[test]
+fn repair_refuses_an_id_whose_only_match_is_an_unchanged_return() -> Result<(), String> {
+    let body = |changed: &str, x: &str| {
+        format!(
+            "    println!(\"{{}}\", if x.len() == 2 {{\n        return Err({changed})\n    }} else {{ x.len() }});\n    if {x} {{\n        return Err(E::Empty);\n    }}\n"
+        )
+    };
+    let guard = body("E::Odd", "x.is_empty()");
+    let fixture = fixture("error-return-unchanged-twin", &guard)?;
+    let root = &fixture.root;
+    let path = root.join("src/lib.rs");
+    let source = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+    let edited = source.replacen(&guard, &body("E::Empty", "x.is_empty()"), 1);
+    assert_ne!(edited, source, "the fixture edit must apply");
+    std::fs::write(&path, edited).map_err(|e| e.to_string())?;
+    run_git(root, &["add", "src"])?;
+    git_commit(root, "return another error from the macro arguments")?;
+
+    let root_arg = root.to_string_lossy().into_owned();
+    let id = printed_error_path_id(&fixture, "return Err(E::Empty)")?;
+    let repair = run_ripr(root, &["repair", &id, "--root", &root_arg])?;
+    assert_exit(&repair, 3, "repair with an ID of a line that has no gap");
+    let stderr = stderr_text(&repair);
+    assert!(
+        stderr.contains("names no gap") && stderr.contains("item_names_no_seam"),
+        "the ID must not name the unchanged return:\n{stderr}"
+    );
+    Ok(())
+}

@@ -2700,18 +2700,48 @@ pub(crate) fn resolve_repair_subject_outcome(
         RefusalRoot::named(root),
     );
     // #18062: a `probe:` id `ripr check` printed names the seam on the
-    // change; read the same diff a bare check reads to pick it.
+    // change; read the same diff a bare check reads to pick it. A match in a
+    // file that diff does not hold keeps its reading: the id then comes from
+    // a check of another diff (`--base`), which this command cannot see.
+    let in_changed_file = |change: &RepairChange| match &outcome {
+        RepairSubjectOutcome::Seam(seam_id) | RepairSubjectOutcome::Ineligible { seam_id, .. } => {
+            classified
+                .iter()
+                .find(|entry| entry.seam.id().as_str() == seam_id)
+                .is_some_and(|entry| {
+                    let file = normalized_relative_path(entry.seam.file());
+                    change
+                        .files
+                        .iter()
+                        .any(|changed| normalized_relative_path(&changed.path) == file)
+                })
+        }
+        _ => true,
+    };
     let outcome = match &outcome {
-        RepairSubjectOutcome::Ambiguous { .. } if item.starts_with("probe:") => {
-            match live_check_diff(root, None, None) {
-                Some(change) => narrow_probe_ambiguity_to_change(
-                    outcome,
-                    item,
-                    &classified,
-                    AgentBriefPolicy::from_config(&config),
-                    RefusalRoot::named(root),
-                    |entry| seam_touches_change(entry, &change.files),
-                ),
+        RepairSubjectOutcome::Unknown => outcome,
+        _ if item.starts_with("probe:") => {
+            match live_check_diff(root, None, None).filter(|change| in_changed_file(change)) {
+                Some(change) => {
+                    // #11400: check also prints the returned expression a
+                    // changed `const` reaches, on a line the diff leaves alone.
+                    let const_readers = crate::analysis::changed_const_reader_return_lines(
+                        root,
+                        &change.files,
+                        config.analysis().test_harnesses(),
+                    );
+                    narrow_probe_id_to_change(
+                        outcome,
+                        item,
+                        &classified,
+                        AgentBriefPolicy::from_config(&config),
+                        RefusalRoot::named(root),
+                        |entry| {
+                            seam_touches_change(entry, &change.files)
+                                || seam_reads_changed_const(entry, &const_readers)
+                        },
+                    )
+                }
                 None => outcome,
             }
         }
@@ -3046,9 +3076,13 @@ fn unique_innermost_seam<'a>(
 /// producer minted that id for a changed line, so when exactly one of the
 /// ambiguous candidates is on the change (`on_change`), it is the seam the
 /// id names. Several candidates on the change, or none, keep the ambiguity.
+/// A single candidate off the change is not the one the id names either: the
+/// changed code has no gap of its own (it sits in macro arguments, say) and
+/// the match is an identical line the diff did not touch (#20497), so the id
+/// names no gap.
 /// Other selectors and `repo-probe:` ids (minted over the whole repo, not a
 /// diff) are left as they are.
-pub(crate) fn narrow_probe_ambiguity_to_change(
+pub(crate) fn narrow_probe_id_to_change(
     outcome: RepairSubjectOutcome,
     item: &str,
     classified: &[crate::analysis::ClassifiedSeam],
@@ -3056,18 +3090,25 @@ pub(crate) fn narrow_probe_ambiguity_to_change(
     root: RefusalRoot<'_>,
     on_change: impl Fn(&crate::analysis::ClassifiedSeam) -> bool,
 ) -> RepairSubjectOutcome {
-    let RepairSubjectOutcome::Ambiguous { seam_ids, .. } = &outcome else {
-        return outcome;
-    };
     if !item.starts_with("probe:") {
         return outcome;
     }
-    let mut changed = seam_ids.iter().filter(|seam_id| {
+    let changed_seam = |seam_id: &str| {
         classified
             .iter()
-            .find(|entry| entry.seam.id().as_str() == seam_id.as_str())
+            .find(|entry| entry.seam.id().as_str() == seam_id)
             .is_some_and(&on_change)
-    });
+    };
+    let seam_ids = match &outcome {
+        RepairSubjectOutcome::Ambiguous { seam_ids, .. } => seam_ids,
+        RepairSubjectOutcome::Seam(seam_id) | RepairSubjectOutcome::Ineligible { seam_id, .. }
+            if !changed_seam(seam_id) =>
+        {
+            return RepairSubjectOutcome::Unknown;
+        }
+        _ => return outcome,
+    };
+    let mut changed = seam_ids.iter().filter(|seam_id| changed_seam(seam_id));
     match (changed.next(), changed.next()) {
         (Some(only), None) => resolve_repair_subject_in(classified, policy, only, root),
         _ => outcome,
