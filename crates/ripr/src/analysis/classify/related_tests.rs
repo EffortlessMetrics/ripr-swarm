@@ -10871,14 +10871,22 @@ fn body_parent_glob_adds_nothing(
             })
         })
     };
-    // A called name (a factory head) may also be the parent's own `fn`.
+    // A called name (a factory head) is read in the value namespace: the
+    // parent's own `fn`, or a tuple struct, whose constructor it is. A record
+    // struct leaves the call to a same-named constant.
     let declares_type = |child: &SyntaxNode| {
-        (ast::Struct::can_cast(child.kind())
-            || ast::Enum::can_cast(child.kind())
-            || ast::Union::can_cast(child.kind())
-            || (called && ast::Fn::can_cast(child.kind())))
-            && !gated(child)
-            && declares(child)
+        let fits = if called {
+            ast::Fn::can_cast(child.kind())
+                || (ast::Struct::can_cast(child.kind())
+                    && child
+                        .children()
+                        .any(|part| ast::TupleFieldList::can_cast(part.kind())))
+        } else {
+            ast::Struct::can_cast(child.kind())
+                || ast::Enum::can_cast(child.kind())
+                || ast::Union::can_cast(child.kind())
+        };
+        fits && !gated(child) && declares(child)
     };
     // The parent must also hold the inherent `impl` the probed method is in,
     // so the type it declares is the owner's and not a namesake.
@@ -11250,20 +11258,28 @@ fn visible_receiver_binding_names_type(
             // supplies; the glob can still respell the owner's type name, so
             // it is passed over only when it cannot (`use super::*;` in a
             // test body, the shape `ripr agent stub` writes).
-            let let_bound_here = list
+            // A `let` of the name under an attribute (`#[cfg(windows)]`) may
+            // not be the one that compiles, so it leaves the glob unread.
+            let lets_here: Vec<ast::LetStmt> = list
                 .syntax()
                 .children()
                 .filter_map(ast::LetStmt::cast)
                 .filter(|binding| binding.syntax().text_range().end() <= call.text_range().start())
-                .filter_map(|binding| binding.pat())
-                .any(|pattern| {
-                    pattern
-                        .syntax()
-                        .descendants()
-                        .filter_map(ast::IdentPat::cast)
-                        .filter_map(|pattern| pattern.name())
-                        .any(|bound| bound.text().trim_start_matches("r#") == name)
-                });
+                .filter(|binding| {
+                    binding.pat().is_some_and(|pattern| {
+                        pattern
+                            .syntax()
+                            .descendants()
+                            .filter_map(ast::IdentPat::cast)
+                            .filter_map(|pattern| pattern.name())
+                            .any(|bound| bound.text().trim_start_matches("r#") == name)
+                    })
+                })
+                .collect();
+            let let_bound_here = !lets_here.is_empty()
+                && lets_here
+                    .iter()
+                    .all(|binding| ast::HasAttrs::attrs(binding).next().is_none());
             // Scope-wide items can shadow an outer value even when their
             // declaration follows the call. Imports/globs remain unresolved.
             if list.syntax().children().any(|node| {

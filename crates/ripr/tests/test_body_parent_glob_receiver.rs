@@ -440,3 +440,20 @@ fn ordinary_spellings_around_a_body_parent_glob_keep_the_call() -> Result<(), St
     assert!(calls_owner(&found), "{found:?}");
     Ok(())
 }
+
+#[test]
+fn a_gated_receiver_or_a_callable_constant_stays_unestablished() -> Result<(), String> {
+    // The `let` that compiles here is the `String`.
+    let gated = format!(
+        "{GLOB}        let subject = String::new();\n        #[cfg(windows)]\n        let subject: Set = Set::empty();\n{CALL}"
+    );
+    let found = findings(&lib("", "", &gated))?;
+    assert!(!calls_owner(&found), "{gated}{found:?}");
+    // `Set()` calls the constant: a record struct has no constructor call.
+    let constant =
+        "#[allow(non_upper_case_globals)]\npub const Set: fn() -> String = String::new;\n";
+    let body = format!("{GLOB}        let subject = Set();\n{CALL}");
+    let found = findings(&lib(constant, "", &body))?;
+    assert!(!calls_owner(&found), "{body}{found:?}");
+    Ok(())
+}

@@ -6500,12 +6500,14 @@ now passed over, and the call is read as it is with the import at the top of
 the test module, only when all of these hold:
 
 - The import is exactly `use super::*;` with no attribute and no visibility,
-  and a `let` in the same block binds the receiver.
+  and a `let` in the same block binds the receiver. A `let` of that name
+  under an attribute (`#[cfg(windows)]`) leaves the import unread.
 - The test sits in an inline module, and the module's parent, in the same
   file, declares the owner type as a struct, enum or union under no `cfg`
   and holds the inherent `impl` of that bare type name that the changed
-  method is in. For a receiver a called function returns, the parent may
-  declare that function instead.
+  method is in. A name the test calls (`make()`, `Set(0)`) is read in the
+  value namespace: the parent must declare it as a function or a tuple
+  struct, since a record struct leaves the call to a same-named constant.
 - The test module has no other import or item that may bind the name, no
   macro call in item position and no `extern crate`.
 - The body has no other import that may bind the name (an import the reader
