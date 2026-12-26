@@ -116,3 +116,8 @@ crates/ripr/tests/mcp_stdio.rs::window_sized_envelope_refuses_typed_instead_of_d
 crates/ripr/tests/sibling_effect_oracle.rs::a_shared_cell_assertion_never_credits_a_destructor
 crates/ripr/tests/typescript_operand_comparison_far_input.rs::a_comparison_that_opens_a_continuation_line_is_not_read_as_an_operand
 xtask/src/main.rs::report_index_json_includes_repo_ops_packet_queue
+# Named by PRs that were already in the merge queue when this check arrived
+# (#21384, #16902 and #18729). Repair the reference once they are on main.
+crates/ripr/src/analysis/classifier/evidence/side_flip/refusal_tests.rs::t
+crates/ripr/src/analysis/language/typescript/actionability_proptest_tests.rs::static_limit_kind_list_is_complete_and_ordered
+crates/ripr/src/analysis/language/typescript/rtl_screen_query_tests.rs::unawaited_find_by_text_does_not_read_exposed
