@@ -2079,17 +2079,9 @@ impl ClassifiedProbeEvidence {
         let bool_field_pin_admitted = |test: &TestSummary, assertion: &OracleFact| {
             !test.attrs.iter().any(|attr| attr.contains("should_panic"))
                 && pin_syntax.admits(test, assertion, context.index)
-                && context.owner_fn.is_some_and(|owner| {
-                    context.index.files().get(&test.file).is_some_and(|facts| {
-                        !use_may_rebind_owner(
-                            &facts.source,
-                            &owner.name,
-                            &owner.file,
-                            owner.start_line,
-                            &test.file,
-                        )
-                    })
-                })
+                && context
+                    .owner_fn
+                    .is_some_and(|owner| !use_may_rebind_owner(&test.file, owner, context.index))
         };
         // #14701: the record field a predicate probe sets, for the same-test
         // pairing's bool-field pin.
