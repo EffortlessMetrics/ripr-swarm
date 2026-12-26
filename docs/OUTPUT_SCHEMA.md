@@ -1888,8 +1888,9 @@ findings. Empty input remains complete `no_scope`, rather than analyzed coverage
 `ripr diff` applies the same exit mapping to its original `ripr_diff` report
 (schema version `0.1`); its diagnostic prose stays on stderr.
 
-`identity.config_identity` (#5988) is the fingerprint of the exact
-`ripr.toml` text loaded for the run. It is non-null exactly when a config
+`identity.config_identity` (#5988) is the fingerprint of the `ripr.toml`
+text loaded for the run, with CRLF line endings read as LF, so a Windows
+checkout and a Linux checkout of one committed config agree. It is non-null exactly when a config
 file was actually loaded; a defaults-only run (no config file, or a bound
 `--candidate-tree` subject that must ignore the worktree config) keeps it
 `null`. Any change to the loaded config content therefore moves the identity
@@ -3411,9 +3412,10 @@ The evidence-first fields are additive in schema `0.2`:
   `typescript_repair_packet.verify_cwd` and the gap-ledger `verify_cwd` name
   that directory while the command stays package-relative, and the human
   `verify:` lines and Safe next action print `(cd -- <dir> && <command>)`.
-  A root-level package omits the field and its output is unchanged. On
-  Windows the route stays root-relative and no TypeScript `cwd` or
-  `verify_cwd` is emitted, as for Python.
+  A root-level package omits the field and its output is unchanged. Windows
+  carries the same fields and prints the same form, which runs in Git Bash and
+  PowerShell 7; from Windows PowerShell 5.1 or `cmd`, change to that directory
+  first (#20838).
   In raw `ripr check` output, `receipt.command` may still be `null` because the
   renderer does not know where the caller will save before/after check
   snapshots. Raw check cards include `receipt.guidance`, and pilot projections
@@ -11992,6 +11994,12 @@ Field contract:
   changed line and no retention overflow happened; the PR summary comment and
   job-summary headline then do not call the list incomplete), the optional `static_limited_omitted_seams` (present only when
   nonzero; #14082) counts the static-limitation part of `omitted_by_policy`,
+  the optional `fully_judged_changed_functions` (present only beside that
+  count; #20321) lists the changed production functions, each as `file`,
+  `owner`, `start_line` and `end_line`, whose span holds none of those seams
+  and overlaps no function that holds one, so the inline-comment plan can tell
+  whether an unjudged seam may sit in a comment's own function (a missing list
+  establishes nothing),
   the optional `strongly_gripped_omitted_seams` (present only when nonzero;
   #18050) counts its `strongly_gripped` part, which ripr evaluated and which
   baseline diff therefore does not count as dropped,
@@ -12331,6 +12339,12 @@ Field contract:
 - `limits.comments_default` is `off`.
 - `summary.guidance_comments`, `summary.summary_only`, and
   `summary.suppressed` mirror the input collections when available.
+- `summary.cap_omitted_seams` (optional, present only when nonzero; #20325) is
+  the guidance's `analysis_scope.cap_omitted_seams`: findings `review-comments`
+  left out of its report at the item limit, which no other count here includes.
+  `summary.unevaluated_seams` (optional, present only when nonzero) is its
+  `unevaluated_seams` plus `budget_stopped_seams`. The published review text
+  states both.
 - `summary.publishable` counts only `comments[]` items eligible under placement,
   cap, permission, and dedupe rules.
 - `summary.safe_to_publish` is `true` only when mode is `inline` and every
@@ -12347,8 +12361,9 @@ Field contract:
   `dedupe_key` or its path, line and side, and the guidance `analysis_scope`
   lets absence be read as resolved for the comment's file (the baseline
   delta's rule in its form for a reported gap: `cap_omitted_seams` disclosed
-  as 0, `omitted_by_policy` disclosed, no `static_limited_omitted_seams`,
-  `unevaluated_seams` or `budget_stopped_seams`, the file in
+  as 0, `omitted_by_policy` disclosed, no `unevaluated_seams` or
+  `budget_stopped_seams`, either no `static_limited_omitted_seams` or the
+  comment's line inside a `fully_judged_changed_functions` entry, the file in
   `changed_production_files` and neither parser-declined nor absent);
   otherwise the comment stays a `delete`. A comment already rewritten (`resolved: true` in the
   existing-comment metadata, set when the comment's last line is the
