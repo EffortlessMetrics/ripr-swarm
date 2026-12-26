@@ -15972,6 +15972,15 @@ fn generic_client_analysis_failure_is_shown_once_and_only_to_generic_clients() -
                 "the missing-base failure must carry failure.kind=base_unresolvable on the wire: {statuses:?}"
             ));
         }
+        // #21109: the same payload names a step that can work here.
+        if !statuses
+            .iter()
+            .any(|status| status["state"] == "failed" && status["failure"]["next_step"].is_string())
+        {
+            return Err(format!(
+                "the missing-base failure must carry failure.next_step on the wire: {statuses:?}"
+            ));
+        }
         if shown.len() != 1 {
             return Err(format!(
                 "an unchanged failure must be shown exactly once to a generic client: {shown:?}"
@@ -21541,9 +21550,11 @@ fn failed_refresh_retains_last_snapshot_and_reports_stale_health() -> Result<(),
         backend
             .report_refresh_failure_after(
                 &request,
-                "temporary analysis timeout at /workspace/src/pricing.rs".to_string(),
+                crate::lsp::diagnostics::WorkspaceAnalysisFailure::new(
+                    AnalysisFailureKind::AnalysisError,
+                    "temporary analysis timeout at /workspace/src/pricing.rs",
+                ),
                 Duration::from_millis(25),
-                AnalysisFailureKind::AnalysisError,
             )
             .await;
 
@@ -25574,9 +25585,11 @@ fn work_done_progress_failed_end_carries_kind_not_paths() -> Result<(), String> 
         backend
             .report_refresh_failure_after(
                 &request,
-                "analysis blew up at /workspace/src/pricing.rs".to_string(),
+                crate::lsp::diagnostics::WorkspaceAnalysisFailure::new(
+                    AnalysisFailureKind::AnalysisError,
+                    "analysis blew up at /workspace/src/pricing.rs",
+                ),
                 Duration::from_millis(3),
-                AnalysisFailureKind::AnalysisError,
             )
             .await;
         backend
@@ -30450,6 +30463,16 @@ fn framed_push_client_pending_marker_names_the_failure_after_a_failed_first_anal
         let file = root.path().join("lib.rs");
         std::fs::write(&file, "fn same() {}\n")
             .map_err(|error| format!("write fixture: {error}"))?;
+        // Its own repository: outside one, the failure is another one.
+        for args in [
+            &["init", "-q"][..],
+            &["config", "user.email", "ripr@example.invalid"],
+            &["config", "user.name", "ripr test"],
+            &["add", "."],
+            &["commit", "-q", "-m", "base"],
+        ] {
+            run_lsp_scope_git(root.path(), args)?;
+        }
         let uri = file_uri_for_path(&file)?.as_str().to_string();
         let (client_io, server_io) = tokio::io::duplex(64 * 1024);
         let (mut client_read, mut client_write) = tokio::io::split(client_io);
@@ -30542,7 +30565,10 @@ fn framed_push_client_pending_marker_names_the_failure_after_a_failed_first_anal
             ));
         }
         if !failed_message.contains("The last analysis attempt failed:")
-            || !failed_message.contains("Fix that cause")
+            // #21109: the bounded detail can lose its remedy, so the marker
+            // names the step that works in this repository.
+            || !failed_message.contains("`ripr.baseRef`")
+            || !failed_message.contains("Then save a file or run `ripr.refresh`")
             || failed_message.contains("has not analyzed this workspace yet")
         {
             return Err(format!(

@@ -1254,6 +1254,7 @@ pub(super) enum AnalysisPendingRecovery {
     AnalysisFailed {
         kind: AnalysisFailureKind,
         detail: String,
+        next_step: Option<String>,
     },
 }
 
@@ -1273,12 +1274,20 @@ impl AnalysisPendingRecovery {
     /// instead of answering `unchanged` with stale reason text.
     pub(super) fn payload_identity(&self) -> String {
         match self {
-            Self::AnalysisFailed { kind, detail } => format!(
+            Self::AnalysisFailed {
+                kind,
+                detail,
+                next_step,
+            } => format!(
                 "{}:{}",
                 self.recovery_id(),
                 stable_diagnostic_id(
                     "ripr-analysis-failed-marker-v1",
-                    [kind.as_str(), detail.as_str()]
+                    [
+                        kind.as_str(),
+                        detail.as_str(),
+                        next_step.as_deref().unwrap_or_default()
+                    ]
                 )
             ),
             _ => self.recovery_id().to_string(),
@@ -1296,16 +1305,25 @@ impl AnalysisPendingRecovery {
             Self::RootBlocked(_) => {
                 "Select a single workspace root and restart the language server."
             }
-            Self::AnalysisFailed { detail, .. } => {
+            Self::AnalysisFailed {
+                detail, next_step, ..
+            } => {
                 let detail = detail.trim_end();
                 let separator = if detail.ends_with(['.', '!', '?']) {
                     " "
                 } else {
                     ". "
                 };
-                return format!(
-                    "The last analysis attempt failed: {detail}{separator}Fix that cause, then save a file or run `ripr.refresh` to analyze again."
-                );
+                // The bounded detail can end before its remedy, so a step the
+                // server knows works here replaces "that cause" (#21109).
+                return match next_step {
+                    Some(step) => format!(
+                        "The last analysis attempt failed: {detail}{separator}{step} Then save a file or run `ripr.refresh` to analyze again."
+                    ),
+                    None => format!(
+                        "The last analysis attempt failed: {detail}{separator}Fix that cause, then save a file or run `ripr.refresh` to analyze again."
+                    ),
+                };
             }
         };
         route.to_string()
@@ -3052,12 +3070,23 @@ fn workspace_analysis_error_diagnostics(
     } else {
         AnalysisFailureKind::AnalysisError
     };
+    let git_timeout = Some(config.git_timeout);
+    let next_step = if kind == AnalysisFailureKind::BaseUnresolvable {
+        crate::analysis::editor_next_step_for_unresolved_base(
+            root,
+            config.base_ref.as_deref(),
+            git_timeout,
+        )
+    } else {
+        crate::analysis::editor_next_step_outside_git(root, git_timeout)
+    };
     // `ripr lsp` takes its root from `initialize`, so a root remedy names
     // the editor workspace instead of the CLI `--root` flag (#16964).
     let message: String = error.with_context("workspace analysis failed").into();
     Err(WorkspaceAnalysisFailure {
         message: crate::analysis::editor_root_remedies(&message),
         kind,
+        next_step,
     })
 }
 
@@ -3068,6 +3097,18 @@ fn workspace_analysis_error_diagnostics(
 pub(super) struct WorkspaceAnalysisFailure {
     pub(super) message: String,
     pub(super) kind: AnalysisFailureKind,
+    pub(super) next_step: Option<String>,
+}
+
+impl WorkspaceAnalysisFailure {
+    /// A failure whose cause no Git fact explains, so it names no step.
+    pub(super) fn new(kind: AnalysisFailureKind, message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            kind,
+            next_step: None,
+        }
+    }
 }
 
 impl std::fmt::Display for WorkspaceAnalysisFailure {
@@ -3078,10 +3119,7 @@ impl std::fmt::Display for WorkspaceAnalysisFailure {
 
 impl From<String> for WorkspaceAnalysisFailure {
     fn from(message: String) -> Self {
-        Self {
-            message,
-            kind: AnalysisFailureKind::AnalysisError,
-        }
+        Self::new(AnalysisFailureKind::AnalysisError, message)
     }
 }
 

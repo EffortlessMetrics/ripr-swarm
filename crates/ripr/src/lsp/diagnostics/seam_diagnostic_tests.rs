@@ -557,6 +557,7 @@ fn emitted_named_family_codes_keep_catalog_metadata() -> Result<(), String> {
     let failed = || AnalysisPendingRecovery::AnalysisFailed {
         kind: AnalysisFailureKind::AnalysisError,
         detail: "not inside a Git work tree".to_string(),
+        next_step: None,
     };
     for (label, diagnostic, expected) in [
         (
