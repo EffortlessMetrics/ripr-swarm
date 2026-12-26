@@ -1556,3 +1556,97 @@ fn a_test_that_checks_nothing_gives_no_credit() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Whether `price` reads `exposed` when one test calls it where both versions
+/// agree and a second one, `seen`, tells them apart.
+fn told_apart(beside: &str, top: &str, seen: &str) -> Result<bool, String> {
+    let lib = format!("pub fn price(n: i32) -> i32 {{\n    n * 3\n}}\n{beside}");
+    let test = format!("assert_eq!(price(0), 0);\n}}\n{top}\n#[test]\nfn seen() {{\n    {seen}");
+    exposed(&lib, ("n * 2", "n * 3"), &test)
+}
+
+// #21754: a `return` in the closure of `catch_unwind` ends the closure.
+#[test]
+fn a_return_in_catch_unwind_does_not_end_the_test() -> Result<(), String> {
+    for run in [
+        "|| { return price(0); }",
+        "|| { let n: Option<i32> = None; let k = n?; Some(price(k)) }",
+        "std::panic::AssertUnwindSafe(|| { if price(0) == 0 { return; } price(0); })",
+    ] {
+        for (check, seen) in [("price(2), 6", true), ("price(0), 0", false)] {
+            let test = format!("let _ = std::panic::catch_unwind({run}); assert_eq!({check});");
+            assert_eq!(told_apart("", "", &test)?, seen, "{test}");
+        }
+    }
+    Ok(())
+}
+
+// #21754: a `drop` or `black_box` that checks the value.
+#[test]
+fn a_drop_with_another_meaning_keeps_the_credit() -> Result<(), String> {
+    let guard = "pub struct Want(pub i32);\nimpl Drop for Want {\n    fn drop(&mut self) {\n        assert_eq!(self.0, 6);\n    }\n}\n";
+    let library =
+        "pub mod check {\n    pub fn drop(got: i32) {\n        assert_eq!(got, 6);\n    }\n}\n";
+    let own_std = "mod std {\n    pub mod hint {\n        pub fn black_box(got: i32) {\n            assert_eq!(got, 6);\n        }\n    }\n}";
+    for (beside, top, seen) in [
+        (
+            "",
+            "",
+            "let drop = |got: i32| assert_eq!(got, 6); drop(price(2));",
+        ),
+        (guard, "", "drop(Want(price(2)));"),
+        (guard, "", "let _want = Want(price(2));"),
+        (library, "use app::check::*;", "drop(price(2));"),
+        ("", own_std, "std::hint::black_box(price(2));"),
+        (
+            "",
+            "macro_rules! check {\n    ($name:ident) => {\n        fn $name(got: i32) {\n            assert_eq!(got, 6);\n        }\n    };\n}\ncheck!(drop);",
+            "drop(price(2));",
+        ),
+    ] {
+        assert!(told_apart(beside, top, seen)?, "{beside}{top}{seen}");
+    }
+    assert!(!told_apart("", "", "drop(price(2));")?);
+    Ok(())
+}
+
+// #21686: a comparison that never says `Equal` leaves equal keys in an order
+// that depends on the sort.
+#[test]
+fn a_sort_without_equal_gives_no_answer() -> Result<(), String> {
+    let less = "if a.0 < b.0 { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater }";
+    let lib = format!(
+        "pub fn first(mut v: Vec<(i32, i32)>) -> i32 {{\n    v.sort_by(|a, b| {less});\n    v[0].1 * 3\n}}\n"
+    );
+    let change = ("v[0].1 * 2", "v[0].1 * 3");
+    let equal = "assert_eq!(first(vec![(1, 1), (1, 5)]), 3);";
+    assert!(exposed(&lib, change, equal)?);
+    assert!(!exposed(
+        &lib,
+        change,
+        "assert_eq!(first(vec![(2, 7), (1, 0)]), 0);"
+    )?);
+    Ok(())
+}
+
+// #21691: an array keeps its length when its values are taken, and `mem` may
+// be a module of the file.
+#[test]
+fn a_take_that_is_not_read_gives_no_answer() -> Result<(), String> {
+    let array = "pub fn len(n: usize) -> usize {\n    let mut a = [n, n];\n    let old = std::mem::take(&mut a);\n    a.len() * old[0]\n}\n";
+    let change = ("a.len() + old[0]", "a.len() * old[0]");
+    assert!(exposed(array, change, "assert_eq!(len(3), 6);")?);
+    let own = "pub mod mem {\n    pub fn take(n: &mut i32) -> i32 {\n        *n += 1;\n        *n\n    }\n}\npub fn next(mut n: i32) -> i32 {\n    let old = mem::take(&mut n);\n    old * 3\n}\n";
+    let change = ("old * 2", "old * 3");
+    assert!(exposed(own, change, "assert_eq!(next(0), 3);")?);
+    Ok(())
+}
+
+// #21686: an operator written for a type and for a reference to it.
+#[test]
+fn an_operator_of_a_reference_gives_no_answer() -> Result<(), String> {
+    let lib = "#[derive(Clone, Copy)]\npub struct M(pub i32);\nimpl std::ops::Add for M {\n    type Output = i32;\n    fn add(self, _o: M) -> i32 {\n        0\n    }\n}\nimpl std::ops::Add for &M {\n    type Output = i32;\n    fn add(self, o: &M) -> i32 {\n        self.0 + o.0\n    }\n}\npub fn sum(a: M, b: M) -> i32 {\n    (&a + &b) * 3\n}\n";
+    let change = ("(&a + &b) * 2", "(&a + &b) * 3");
+    assert!(exposed(lib, change, "assert_eq!(sum(M(1), M(2)), 9);")?);
+    Ok(())
+}

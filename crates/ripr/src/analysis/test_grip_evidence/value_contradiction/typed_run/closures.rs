@@ -132,7 +132,14 @@ impl<'p> Machine<'p> {
                 let found = if by_key {
                     order(other_key, &key)??
                 } else {
-                    ordered(&self.apply(closure, vec![other.clone(), part.clone()])?)?
+                    let found = ordered(&self.apply(closure, vec![other.clone(), part.clone()])?)?;
+                    let back = ordered(&self.apply(closure, vec![part.clone(), other.clone()])?)?;
+                    // `if a < b { Less } else { Greater }` puts equal ones in
+                    // an order that depends on how the sort compares them.
+                    if back != found.reverse() {
+                        return None;
+                    }
+                    found
                 };
                 // How an unstable sort leaves equal ones is not said.
                 if found.is_eq() && name.contains("unstable") && !other.same(&part) {

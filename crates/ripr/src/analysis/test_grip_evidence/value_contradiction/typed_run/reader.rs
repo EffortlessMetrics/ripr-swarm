@@ -5,7 +5,7 @@ use super::closures;
 use super::context::{Context, Record, function_in, without_lifetimes};
 use super::decimals::{self, FloatType};
 use super::durations;
-use super::imports::{Imports, declared_name, imported_in_a_block, of_the_library};
+use super::imports::{Imports, declared_name, imported_in_a_block, means_another, of_the_library};
 use super::inputs::default_value;
 use super::lists;
 use super::locals;
@@ -1090,6 +1090,15 @@ impl Reader<'_, '_> {
             BinaryOp::CmpOp(op) => Expression::Compare(op, left, right),
             BinaryOp::ArithOp(op) => {
                 let places = self.places(operator_method(op), depth);
+                // `&a + &b` calls another function than `a + b`, and a value
+                // here does not say whether it is behind a reference.
+                let by_reference = |(ty, _): &(String, Option<usize>)| {
+                    ty.strip_prefix('&')
+                        .is_some_and(|ty| places.iter().any(|(other, _)| other == ty.trim()))
+                };
+                if places.iter().any(by_reference) {
+                    return None;
+                }
                 if places.is_empty() {
                     Expression::Arithmetic(op, left, right)
                 } else {
@@ -1292,6 +1301,12 @@ impl Reader<'_, '_> {
             if ["std::mem", "core::mem", "mem"].contains(&pointer)
                 && matches!(name.as_str(), "take" | "replace")
             {
+                // An array keeps its length, which a list here does not say.
+                if self.is_shadowed(qualifier)
+                    || name == "take" && self.context.may_hold_an_array(&self.function)
+                {
+                    return None;
+                }
                 let mut arguments = arguments.into_iter();
                 let Expression::Lent(place) = arguments.next()? else {
                     return None;
@@ -1301,6 +1316,9 @@ impl Reader<'_, '_> {
             if ["std::cmp", "core::cmp", "cmp"].contains(&pointer)
                 && matches!(name.as_str(), "max" | "min")
             {
+                if self.is_shadowed(qualifier) {
+                    return None;
+                }
                 let other = arguments.pop()?;
                 let receiver = argument(&mut arguments)?;
                 return Some(Expression::Method(
@@ -1369,17 +1387,23 @@ impl Reader<'_, '_> {
         call: &ast::CallExpr,
         depth: usize,
     ) -> Option<Expression> {
+        if let Some(name) = path.as_single_name_ref()
+            && bound_names(&self.function)
+                .1
+                .iter()
+                .any(|bound| bound == name.text())
+        {
+            return None;
+        }
         let meant = of_the_library(path, &self.function)?;
         let mut arguments = call.arg_list()?.args();
         let (argument, None) = (arguments.next()?, arguments.next()) else {
             return None;
         };
         match meant.as_str() {
-            "mem::drop" if self.context.function("drop").is_none() => {
-                Some(Expression::Dropped(vec![
-                    self.expression(&argument, depth)?,
-                ]))
-            }
+            "mem::drop" if !self.context.has_a_function("drop") => Some(Expression::Dropped(vec![
+                self.expression(&argument, depth)?,
+            ])),
             "hint::black_box" => self.expression(&argument, depth),
             "panic::catch_unwind" => {
                 let run = match &argument {
@@ -1396,12 +1420,12 @@ impl Reader<'_, '_> {
                 let ast::Expr::ClosureExpr(run) = run else {
                     return None;
                 };
-                let Expression::Closure(parameters, value) = self.closure(&run, depth)? else {
-                    return None;
-                };
-                parameters
-                    .is_empty()
-                    .then_some(Expression::Variant("Ok", Some(value)))
+                let closure = self.closure(&run, depth)?;
+                // A `return` in it leaves the closure, not the test.
+                run.param_list()?.params().next().is_none().then(|| {
+                    let run = Expression::Apply(Rc::new(closure), Vec::new());
+                    Expression::Variant("Ok", Some(Box::new(run)))
+                })
             }
             _ => None,
         }
@@ -1642,6 +1666,14 @@ impl Reader<'_, '_> {
             });
         }
         Some(arguments)
+    }
+
+    /// Whether the first name of `path` means something else than the module of
+    /// the standard library.
+    fn is_shadowed(&self, path: &str) -> bool {
+        let first = path.split("::").next().unwrap_or(path);
+        let file = self.function.ancestors().last();
+        file.is_some_and(|file| means_another(&file, first)) || self.context.means_another(first)
     }
 
     /// The places of the functions called `name`, by the type of the file that
