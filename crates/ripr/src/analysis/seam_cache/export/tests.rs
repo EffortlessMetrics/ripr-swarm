@@ -379,3 +379,53 @@ fn changed_inputs_names_only_the_inputs_that_moved() -> Result<(), String> {
     fs::remove_dir_all(root).map_err(|error| error.to_string())?;
     Ok(())
 }
+
+#[test]
+fn an_export_without_a_classified_entry_names_the_command_that_makes_one() -> Result<(), String> {
+    let mut fixture = Fixture::new("export-unclassified")?;
+    fixture.key.files_content_hash = "edited since".to_owned();
+    let error = fixture
+        .export()
+        .err()
+        .ok_or("file facts alone are not an export")?;
+    assert!(
+        error.contains("ripr check --format repo-exposure-summary-json"),
+        "{error}"
+    );
+    fs::remove_dir_all(fixture.root).map_err(|error| error.to_string())
+}
+
+/// A link inside the cache could make the export copy a file from anywhere.
+#[cfg(unix)]
+#[test]
+fn an_export_refuses_linked_and_non_file_entries() -> Result<(), String> {
+    for case in ["linked entry", "linked parent", "directory"] {
+        let fixture = Fixture::new("export-links")?;
+        let entry = fixture.facts.entry_path(&fixture.file);
+        let moved = fixture.root.join("moved");
+        let link = |link: &Path| -> Result<(), String> {
+            fs::rename(link, &moved).map_err(|error| error.to_string())?;
+            std::os::unix::fs::symlink(&moved, link).map_err(|error| error.to_string())
+        };
+        let refusal = match case {
+            "linked entry" => {
+                link(&entry)?;
+                "refuses linked path"
+            }
+            "linked parent" => {
+                link(entry.parent().ok_or("entry has a parent")?)?;
+                "refuses linked path"
+            }
+            _ => {
+                fs::remove_file(&entry).map_err(|error| error.to_string())?;
+                fs::create_dir(&entry).map_err(|error| error.to_string())?;
+                "requires regular entry"
+            }
+        };
+        let result = fixture.export();
+        fs::remove_dir_all(&fixture.root).map_err(|error| error.to_string())?;
+        let error = result.err().ok_or(format!("{case}: exported"))?;
+        assert!(error.contains(refusal), "{case}: {error}");
+    }
+    Ok(())
+}

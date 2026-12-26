@@ -162,3 +162,109 @@ fn reclaimable_counts_exactly_what_the_next_prune_removes() -> Result<(), String
     assert!(mine_kept, "reclaimable is read-only");
     Ok(())
 }
+
+/// Use markers keep a build only while they are recent and honest, and the
+/// prune removes the ones that no longer say anything.
+#[test]
+fn prune_removes_only_expired_markers_that_name_another_build() -> Result<(), String> {
+    let base = scratch("markers")?;
+    let layer = base.join("typescript-file-facts");
+    let current = layer.join("8");
+    let markers = layer.join(BUILD_USE_DIR);
+    for dir in [&current, &markers] {
+        std::fs::create_dir_all(dir).map_err(|err| err.to_string())?;
+    }
+    let hour = Duration::from_hours(1);
+    let expired = RECENT_BUILD_GRACE + hour;
+    let plant = |path: PathBuf, body: &str, by: Duration| -> Result<PathBuf, String> {
+        std::fs::write(&path, body).map_err(|err| err.to_string())?;
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .and_then(|file| file.set_modified(SystemTime::now() - by))
+            .map_err(|err| err.to_string())?;
+        Ok(path)
+    };
+    let mark =
+        |build: &str, by: Duration| plant(markers.join(build_use_marker_name(build)), build, by);
+    let entry = |build: &str, by: Duration| {
+        plant(
+            current.join(format!("{build}.json")),
+            &format!(r#"{{"schema_version":"8","analyzer_version":"{build}"}}"#),
+            by,
+        )
+    };
+    let identity = crate::build_identity::cache_identity();
+    let oversized = "b".repeat(4097);
+    let kept = [
+        ("this build's marker", mark(identity, expired)?),
+        (
+            "a recent marker without entries",
+            mark("fresh-build", hour)?,
+        ),
+        (
+            "a marker whose name is not its build's",
+            plant(markers.join("renamed"), "renamed-build", expired)?,
+        ),
+        (
+            "a file too large to be a marker",
+            mark(&oversized, expired)?,
+        ),
+        ("the newest other build", entry("build-a", hour)?),
+        ("the second newest other build", entry("build-b", hour * 2)?),
+    ];
+    let removed = [
+        (
+            "an expired marker without entries",
+            mark("gone-build", expired)?,
+        ),
+        ("an old build", entry("build-old", expired * 2)?),
+        (
+            "the old build's expired marker",
+            mark("build-old", expired)?,
+        ),
+    ];
+    let read = |path: &Path| analyzer_version_from_entry_prefix(path);
+    BuildRetention::new(&base, layer.clone(), "8", integer_schema_rank, &read).prune_stale_builds();
+    let present = |files: &[(&'static str, PathBuf)]| -> Vec<&'static str> {
+        files
+            .iter()
+            .filter(|(_, path)| path.exists())
+            .map(|(name, _)| *name)
+            .collect()
+    };
+    let (still_there, not_removed) = (present(&kept), present(&removed));
+    let _ = std::fs::remove_dir_all(&base);
+    assert_eq!(still_there, kept.each_ref().map(|(name, _)| *name));
+    assert!(not_removed.is_empty(), "not removed: {not_removed:?}");
+    Ok(())
+}
+
+/// An older schema can hold generation directories, so what the next prune
+/// frees counts nested files too, and never a file a symlink points at.
+#[cfg(unix)]
+#[test]
+fn reclaimable_counts_nested_files_and_not_symlinks() -> Result<(), String> {
+    let base = scratch("nested")?;
+    let layer = base.join("typescript-file-facts");
+    let nested = layer.join("7").join("generation");
+    std::fs::create_dir_all(&nested).map_err(|err| err.to_string())?;
+    std::fs::create_dir_all(layer.join("8")).map_err(|err| err.to_string())?;
+    std::fs::write(nested.join("shard.json"), b"12345").map_err(|err| err.to_string())?;
+    let outside = base.join("outside.json");
+    std::fs::write(&outside, b"1234567").map_err(|err| err.to_string())?;
+    std::os::unix::fs::symlink(&outside, nested.join("link.json"))
+        .map_err(|err| err.to_string())?;
+    let read = |path: &Path| analyzer_version_from_entry_prefix(path);
+    let reclaimable =
+        BuildRetention::new(&base, layer, "8", integer_schema_rank, &read).reclaimable();
+    let _ = std::fs::remove_dir_all(&base);
+    assert_eq!(
+        reclaimable,
+        Reclaimable {
+            entry_count: 1,
+            size_bytes: 5,
+        }
+    );
+    Ok(())
+}

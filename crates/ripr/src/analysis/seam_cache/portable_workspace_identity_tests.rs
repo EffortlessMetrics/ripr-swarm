@@ -206,6 +206,18 @@ fn the_target_selection_flag_moves_the_identity() -> Result<(), String> {
     Ok(())
 }
 
+/// A symlink walk that gave up knows nothing about where the links lead.
+#[test]
+fn an_incomplete_symlink_listing_withholds_the_identity() -> Result<(), String> {
+    let root = scratch("incomplete-symlinks")?;
+    write_tree(&root)?;
+    let mut inputs = PortableKeyInputs::read(&root, &RustLanguageConfig::default());
+    assert!(inputs.fold(&root).is_some(), "control");
+    inputs.symlinks = Some("incomplete".to_string());
+    assert_eq!(inputs.fold(&root), None);
+    Ok(())
+}
+
 #[test]
 fn producer_fold_equals_the_standalone_identity() -> Result<(), String> {
     // The producer folds the identity from the values its cache key computed;
@@ -535,6 +547,36 @@ fn a_path_leaving_the_root_withholds_the_identity() -> Result<(), String> {
                 "edition = \"2024\"\nbuild = [\"build.rs\", \"../gen.rs\"]\n",
             ),
             false,
+        ),
+        (
+            "build script array inside",
+            "Cargo.toml",
+            ROOT_MANIFEST.replace(
+                "edition = \"2024\"\n",
+                "edition = \"2024\"\nbuild = [\"build.rs\", \"gen/build.rs\"]\n",
+            ),
+            true,
+        ),
+        (
+            "manifest text that is not a path",
+            "Cargo.toml",
+            ROOT_MANIFEST.replace(
+                "edition = \"2024\"\n",
+                "edition = \"2024\"\ndescription = \"/usr/share or ../elsewhere\"\n",
+            ),
+            true,
+        ),
+        (
+            "configuration path overrides inside",
+            ".cargo/config.toml",
+            "paths = [\"crates/a\", \"crates/b\"]\n".to_string(),
+            true,
+        ),
+        (
+            "configuration variable holding a file URL",
+            ".cargo/config.toml",
+            "[env]\nDOCS = \"file:///srv/docs\"\n".to_string(),
+            true,
         ),
         (
             "configuration include outside",

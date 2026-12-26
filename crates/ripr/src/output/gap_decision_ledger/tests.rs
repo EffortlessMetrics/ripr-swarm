@@ -5629,6 +5629,73 @@ fn record_with_id(id: &str) -> GapRecord {
     }
 }
 
+/// One canonical gap may carry one producer identity on one record. Anything
+/// else would leave the gate to guess which row it speaks for.
+#[test]
+fn records_of_one_gap_must_agree_on_one_seam_identity() {
+    let record = |gap: &str, seam: Option<&str>| {
+        let mut record = record_with_id(gap);
+        record.canonical_gap_id = gap.to_string();
+        record.seam_id = seam.map(ToOwned::to_owned);
+        record
+    };
+    let check = |seams: &[Option<&str>]| {
+        let records: Vec<GapRecord> = seams.iter().map(|seam| record("gap:a", *seam)).collect();
+        validate_gap_record_seam_identities(&records)
+    };
+    for readable in [
+        &[Some("s1")][..],
+        &[None],
+        &[None, None],
+        &[None, Some("  ")],
+    ] {
+        assert_eq!(check(readable), Ok(()), "{readable:?}");
+    }
+    let conflicting = Err(vec![
+        "conflicting seam identities for canonical gap gap:a".to_string(),
+    ]);
+    for ambiguous in [
+        [Some("s1"), Some("s2")],
+        [Some("s1"), None],
+        [Some("s1"), Some(" ")],
+    ] {
+        assert_eq!(check(&ambiguous), conflicting, "{ambiguous:?}");
+    }
+    assert_eq!(
+        check(&[Some("s1"), Some(" s1 ")]),
+        Err(vec![
+            "duplicate gap-ledger records with seam identity for canonical gap gap:a".to_string()
+        ])
+    );
+    // Rows without a canonical gap are not one another's duplicates.
+    assert_eq!(
+        validate_gap_record_seam_identities(&[record(" ", Some("s1")), record(" ", Some("s2"))]),
+        Ok(())
+    );
+}
+
+/// The route shown for a refused source is the refusal's own, not one that a
+/// consumable limitation happens to carry.
+#[test]
+fn a_refused_source_shows_the_route_of_the_refusal() {
+    let limitations = serde_json::json!([
+        {"repair_route": "consumable without the marker"},
+        {"downstream_consumable": true, "repair_route": "consumable"},
+        {"downstream_consumable": false, "repair_route": "  "},
+        {"downstream_consumable": false, "repair_route": " fix the workspace "},
+    ]);
+    let route = |scope: Value| {
+        recorded_refusal_repair_route(&serde_json::json!({
+            "analysis_scope": {"repair_route": scope},
+            "run_limitations": limitations,
+        }))
+    };
+    assert_eq!(route(serde_json::json!("widen")).as_deref(), Some("widen"));
+    for silent in [Value::Null, serde_json::json!(" ")] {
+        assert_eq!(route(silent).as_deref(), Some("fix the workspace"));
+    }
+}
+
 const SCHEMA: &str = crate::analysis::seam_cache::CACHE_SCHEMA_VERSION;
 
 fn test_corpus() -> Value {
@@ -5650,6 +5717,19 @@ fn test_coverage_corpus() -> Value {
     let mut corpus = test_corpus();
     corpus["analysis_inputs"] = test_inputs();
     corpus
+}
+
+/// Members the producer never stamps on a corpus, each wrong on its own.
+fn foreign_corpus_members() -> [(&'static str, Value); 7] {
+    [
+        ("scope", serde_json::json!("other")),
+        ("unavailable", serde_json::json!("x")),
+        ("cache_schema_version", Value::Null),
+        ("cache_schema_version", serde_json::json!("0.0")),
+        ("files_content_hash", Value::Null),
+        ("files_content_hash", serde_json::json!("deadbeef")),
+        ("files_content_hash", serde_json::json!("0123456789ABCDEF")),
+    ]
 }
 
 #[test]
@@ -5691,16 +5771,15 @@ fn analysis_coverage_is_verified_against_the_exact_record_set() {
     let mut wrong_total = coverage(&records);
     wrong_total["analysis_coverage"]["records_total"] = serde_json::json!(99);
     assert!(verified_analysis_coverage(&wrong_total, &records).is_none());
-    // A corpus identity the producer could not have stamped is rejected.
-    for corpus in [
-        serde_json::json!({"scope": "rust_workspace", "files_content_hash": "0123456789abcdef"}),
-        serde_json::json!({"scope": "rust_workspace", "cache_schema_version": "0.0", "files_content_hash": "0123456789abcdef"}),
-        serde_json::json!({"scope": "rust_workspace", "cache_schema_version": SCHEMA, "files_content_hash": "deadbeef"}),
-        serde_json::json!({"scope": "rust_workspace", "cache_schema_version": SCHEMA, "files_content_hash": "0123456789ABCDEF"}),
-    ] {
+    // A corpus identity the producer could not have stamped is rejected, for
+    // that one member: everything else in the document stays valid.
+    for (member, value) in foreign_corpus_members() {
         let mut forged = coverage(&records);
-        forged["analysis_coverage"]["corpus"] = corpus;
-        assert!(verified_analysis_coverage(&forged, &records).is_none());
+        forged["analysis_coverage"]["corpus"][member] = value;
+        assert!(
+            verified_analysis_coverage(&forged, &records).is_none(),
+            "{forged}"
+        );
     }
 
     for files in [
@@ -5774,22 +5853,19 @@ fn repo_exposure_coverage_requires_a_complete_run_with_a_corpus_identity() {
         ),
         with(serde_json::json!({"artifact": {"kind": "repo_exposure"}})),
         with(serde_json::json!({"seams": "none"})),
-        with(
-            serde_json::json!({"source_subject": {"corpus": {"unavailable": "x", "scope": "rust_workspace", "cache_schema_version": SCHEMA, "files_content_hash": "0123456789abcdef"}}}),
-        ),
-        with(
-            serde_json::json!({"source_subject": {"corpus": {"scope": "other", "cache_schema_version": SCHEMA, "files_content_hash": "0123456789abcdef"}}}),
-        ),
-        with(
-            serde_json::json!({"source_subject": {"corpus": {"scope": "rust_workspace", "files_content_hash": "0123456789abcdef"}}}),
-        ),
-        with(
-            serde_json::json!({"source_subject": {"corpus": {"scope": "rust_workspace", "cache_schema_version": SCHEMA, "files_content_hash": "deadbeef"}}}),
-        ),
+        with(serde_json::json!({"analysis_inputs": {}})),
     ] {
         assert!(
             repo_exposure_analysis_coverage(Some(&limited), true, &records).is_none(),
             "{limited}"
+        );
+    }
+    for (member, value) in foreign_corpus_members() {
+        let mut foreign = complete.clone();
+        foreign["source_subject"]["corpus"][member] = value;
+        assert!(
+            repo_exposure_analysis_coverage(Some(&foreign), true, &records).is_none(),
+            "{foreign}"
         );
     }
 
@@ -5820,6 +5896,24 @@ fn repo_exposure_coverage_requires_a_complete_run_with_a_corpus_identity() {
         with_inputs.and_then(|coverage| coverage.pointer("/corpus/analysis_inputs").cloned()),
         Some(test_inputs())
     );
+    // The checkout-independent identity is carried only when it says something.
+    for (identity, carried) in [
+        (serde_json::json!("abc"), true),
+        (serde_json::json!(""), false),
+        (serde_json::json!(7), false),
+    ] {
+        let source = with(serde_json::json!({"portable_workspace_identity": identity}));
+        let coverage = repo_exposure_analysis_coverage(Some(&source), true, &records);
+        assert!(coverage.is_some(), "{identity}");
+        assert_eq!(
+            coverage
+                .and_then(|it| it.pointer("/corpus/portable_workspace_identity").cloned())
+                .as_ref(),
+            carried.then_some(&identity)
+        );
+    }
+    let outcome = with(serde_json::json!({"analysis_outcome": {"analysis_complete": true}}));
+    assert!(repo_exposure_analysis_coverage(Some(&outcome), true, &records).is_some());
     // Language guidance entries do not narrow Rust coverage.
     let guided = with(serde_json::json!({"limitations": [{"category": "python_diff_first"}]}));
     assert!(repo_exposure_analysis_coverage(Some(&guided), true, &records).is_some());

@@ -306,3 +306,32 @@ fn tied_modification_times_never_drop_the_entry_just_written() -> Result<(), Str
     );
     Ok(())
 }
+
+/// An intact entry in another on-disk shape is a miss, not a hit that happens
+/// to decode.
+#[test]
+fn an_intact_entry_of_another_shape_version_misses() -> Result<(), String> {
+    let dir = scratch("shape-version")?;
+    let cache = RepoScopedInventoryCache::at_dir(dir.clone());
+    let plant = |version: &str| -> Result<CacheLoad<PersistedScopedInventory>, String> {
+        let envelope = ScopedInventoryEnvelope {
+            payload_digest: None,
+            scoped_inventory_cache_schema_version: version.to_owned(),
+            key: key(),
+            reuse_identity_hex: hex(b"identity"),
+            inventory: inventory(),
+        };
+        let digest = envelope.expected_digest()?;
+        let bytes = serde_json::to_vec(&checksummed_body(&envelope, digest))
+            .map_err(|error| error.to_string())?;
+        std::fs::write(cache.entry_path(&key(), b"identity"), bytes)
+            .map_err(|error| error.to_string())?;
+        Ok(cache.load(&key(), b"identity"))
+    };
+    let current = plant(SCOPED_INVENTORY_CACHE_SCHEMA_VERSION)?;
+    let other = plant("0.0")?;
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(matches!(current, CacheLoad::Hit(_)), "control: {current:?}");
+    assert!(matches!(other, CacheLoad::Miss), "{other:?}");
+    Ok(())
+}
