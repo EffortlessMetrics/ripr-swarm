@@ -36,6 +36,9 @@ pub(super) struct ValidatedGapArtifactCommon {
     /// Root-relative directory the first verify command runs from for a
     /// nested project (#18020); absent when it runs from the selected root.
     pub(super) verify_cwd: Option<String>,
+    /// The repair kind of the gap `identities().first()` names, when the
+    /// report carries one per gap (#20523).
+    pub(super) repair_kind: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -183,6 +186,10 @@ impl ValidatedGapArtifact {
 
     pub(super) fn gap_state(&self) -> Option<&str> {
         self.common().gap_state.as_deref()
+    }
+
+    pub(super) fn repair_kind(&self) -> Option<&str> {
+        self.common().repair_kind.as_deref()
     }
 
     pub(super) fn related_paths(&self) -> &[String] {
@@ -808,6 +815,7 @@ fn validate_first_useful_action(
     Ok(PendingGapArtifact::FirstUsefulAction(
         ValidatedFirstUsefulActionArtifact {
             common: ValidatedGapArtifactCommon {
+                repair_kind: None,
                 root: report_root.map(ToOwned::to_owned),
                 language: language_from_value(artifact)?,
                 language_status: language_status_from_value(artifact)?,
@@ -827,6 +835,21 @@ fn validate_first_useful_action(
             receipt_command_specs,
         },
     ))
+}
+
+/// The rows with the first one that offers a repair moved to the front. The
+/// editor's status reads the first identity, repair kind, file and commands
+/// of a report as one gap, but a row with nothing to repair carries no
+/// receipt command, so in file order those firsts could name different gaps
+/// (#20523). The other rows keep their order.
+fn offered_first(rows: &[Value], offers: impl Fn(&Value) -> bool) -> impl Iterator<Item = &Value> {
+    let lead = rows.iter().position(offers);
+    lead.and_then(|lead| rows.get(lead)).into_iter().chain(
+        rows.iter()
+            .enumerate()
+            .filter(move |(index, _)| Some(*index) != lead)
+            .map(|(_, row)| row),
+    )
 }
 
 fn validate_gap_decision_ledger(
@@ -851,7 +874,23 @@ fn validate_gap_decision_ledger(
     let mut has_actionable_record = false;
     let mut no_action_records = 0usize;
     let mut verify_cwd = None;
-    for record in records {
+    let mut repair_kind = None;
+    for record in offered_first(records, |record| {
+        record_is_actionable_for_editor(record)
+            && record
+                .get("receipt_command")
+                .and_then(Value::as_str)
+                .is_some()
+            && record
+                .get("verification_commands")
+                .and_then(Value::as_array)
+                .is_some_and(|commands| commands.iter().any(Value::is_string))
+    }) {
+        if identities.is_empty() {
+            repair_kind = path_value(Some(record), &["repair_route", "route_kind"])
+                .and_then(Value::as_str)
+                .and_then(non_empty);
+        }
         identities.push(
             identity_from_sources(&[Some(record)]).ok_or(GapArtifactRejection::MissingIdentity)?,
         );
@@ -916,6 +955,7 @@ fn validate_gap_decision_ledger(
     };
     Ok(PendingGapArtifact::GapDecisionLedger {
         common: ValidatedGapArtifactCommon {
+            repair_kind,
             root: report_root.map(ToOwned::to_owned),
             language,
             language_status,
@@ -963,7 +1003,24 @@ fn validate_actionable_gaps(
     let mut no_action_packets = 0usize;
     let mut verify_cwd = None;
 
-    for packet in packets {
+    let mut repair_kind = None;
+
+    for packet in offered_first(packets, |packet| {
+        packet_is_actionable(packet)
+            && packet
+                .get("verify_command")
+                .and_then(Value::as_str)
+                .is_some()
+            && packet
+                .get("receipt_command_or_path")
+                .and_then(Value::as_str)
+                .is_some_and(looks_like_command_payload)
+    }) {
+        if identities.is_empty() {
+            repair_kind = path_value(Some(packet), &["repair_kind"])
+                .and_then(Value::as_str)
+                .and_then(non_empty);
+        }
         let packet_language = language_from_actionable_packet(packet)?;
         let packet_language_status = language_status_from_actionable_packet(packet)?;
         validate_actionable_packet_languages(context, packet)?;
@@ -1072,6 +1129,7 @@ fn validate_actionable_gaps(
 
     Ok(PendingGapArtifact::ActionableGaps {
         common: ValidatedGapArtifactCommon {
+            repair_kind,
             root: report_root.map(ToOwned::to_owned),
             language,
             language_status,
@@ -1512,6 +1570,7 @@ fn validate_evidence_record(
     Ok(PendingGapArtifact::EvidenceRecord(
         ValidatedEvidenceRecordArtifact {
             common: ValidatedGapArtifactCommon {
+                repair_kind: None,
                 root: report_root.map(ToOwned::to_owned),
                 language: language_from_value(artifact)?,
                 language_status: language_status_from_value(artifact)?,
@@ -1546,6 +1605,7 @@ fn validate_agent_receipt(
     Ok(PendingGapArtifact::AgentReceipt(
         ValidatedAgentReceiptArtifact {
             common: ValidatedGapArtifactCommon {
+                repair_kind: None,
                 root: report_root.map(ToOwned::to_owned),
                 language: language_from_value(artifact)?,
                 language_status: language_status_from_value(artifact)?,

@@ -199,6 +199,10 @@ Complete packet (when actionable and complete):
 }
 ```
 
+When `receipt_command` is a `ripr receipt write` that records
+`--status not_run`, the packet also carries `receipt_status_step`: how to change
+the status to the outcome of the verify command before running it.
+
 Not-actionable / incomplete sentinel:
 
 ```json

@@ -66,8 +66,9 @@ pub(super) enum NoEvidenceState {
         kind: crate::analysis_outcome::AnalysisOutcomeKind,
         requested_base: Option<String>,
         /// The whole disclosure when the cause is known and a base retry
-        /// cannot help: the saved diff only deleted files (#16992), or
-        /// untracked routed files are the unread input (#20388).
+        /// cannot help: the saved diff only deleted files (#16992) or changed
+        /// only test evidence (#20489), or untracked routed files are the
+        /// unread input (#20388).
         definite_cause: Option<String>,
     },
     /// A snapshot committed; this position simply has no evidence.
