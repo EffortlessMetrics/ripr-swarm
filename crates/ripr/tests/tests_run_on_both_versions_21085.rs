@@ -85,7 +85,9 @@ fn imports(lib: &str) -> String {
         .filter_map(|line| {
             let item = line
                 .strip_prefix("pub struct ")
-                .or_else(|| line.strip_prefix("pub fn "))?;
+                .or_else(|| line.strip_prefix("pub fn "))
+                .or_else(|| line.strip_prefix("pub const "))
+                .or_else(|| line.strip_prefix("pub mod "))?;
             let name: String = item
                 .chars()
                 .take_while(|character| character.is_alphanumeric() || *character == '_')
@@ -374,6 +376,67 @@ fn a_constructor_the_file_leaves_open_is_not_read() -> Result<(), String> {
         let lib = SET.replace(from, to);
         assert_ne!(lib, SET);
         assert!(exposed(&lib, change, test)?, "{lib}");
+    }
+    Ok(())
+}
+
+// #21596: a test that passes a constant it imports.
+
+const CUT: &str = "pub fn cut(x: u32) -> u32 {
+    x / 3
+}
+
+pub const LOW: u32 = 0;
+pub const HIGH: u32 = LOW + 6;
+
+pub mod limits {
+    pub const LEAST: u32 = 0;
+    pub const MOST: u32 = 6;
+}
+";
+
+/// Each spelling of the argument beside the constant on which the versions
+/// agree and the one that tells them apart.
+#[test]
+fn an_imported_constant_is_read() -> Result<(), String> {
+    for (test, agrees, separates) in [
+        ("assert_eq!(cut(NAME), WANT);", "LOW", "HIGH"),
+        ("assert_eq!(cut(NAME), WANT);", "app::LOW", "app::HIGH"),
+        (
+            "assert_eq!(cut(NAME), WANT);",
+            "limits::LEAST",
+            "limits::MOST",
+        ),
+        (
+            "{ use limits::NAME as x; assert_eq!(cut(x), WANT); }",
+            "LEAST",
+            "MOST",
+        ),
+        (
+            "{ use app::limits::{NAME}; assert_eq!(cut(NAME), WANT); }",
+            "LEAST",
+            "MOST",
+        ),
+    ] {
+        let test_of = |name: &str, want: &str| test.replace("NAME", name).replace("WANT", want);
+        let change = ("x / 2", "x / 3");
+        let (agreeing, separating) = (test_of(agrees, "0"), test_of(separates, "2"));
+        assert!(!exposed(CUT, change, &agreeing)?, "{agreeing}");
+        assert!(exposed(CUT, change, &separating)?, "{separating}");
+    }
+    Ok(())
+}
+
+/// The name means something the owner's file does not hold, or more than one
+/// thing.
+#[test]
+fn a_constant_that_the_imports_leave_open_is_not_read() -> Result<(), String> {
+    for test in [
+        "mod q { pub const LEAST: u32 = 0; }\n    use q::LEAST;\n    assert_eq!(cut(LEAST), 0);",
+        "#[cfg(all())]\n    use app::limits::LEAST;\n    assert_eq!(cut(LEAST), 0);",
+        "assert_eq!(cut(std::primitive::u32::MIN), 0);",
+    ] {
+        assert!(exposed(CUT, ("x / 2", "x / 3"), test)?, "{test}");
     }
     Ok(())
 }
