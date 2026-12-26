@@ -311,7 +311,7 @@ removes reach; it never raises a class.
 
 - `crates/ripr/tests/fmt_dispatch_live_reach.rs`: public-API controls for
   dropped, conditional and provably dead formatting calls.
-- `crates/ripr/src/analysis/classify/related_tests/fmt_live.rs`: the `tests`
+- `crates/ripr/src/analysis/classify/related_tests/fmt_live/tests.rs`: the `tests`
   module, one test per dead-code shape and its live counterpart.
 - `crates/ripr/tests/fmt_body_dead_flow.rs`: public-API controls for dead
   control flow inside the `fmt` body, direct and helper-entry routes.
@@ -326,10 +326,10 @@ removes reach; it never raises a class.
   workspaces for the in-package rule.
 - `crates/ripr/tests/fmt_helper_entry_dispatch.rs`: public-API controls for
   the helper-entry route, asserting the rendered `propagation_unknown` class.
-- `crates/ripr/src/analysis/classify/related_tests/fmt_dispatch.rs`: the
+- `crates/ripr/src/analysis/classify/related_tests/fmt_dispatch/tests.rs`: the
   `tests` module, one test per Required Evidence bullet, plus the Display
   string pin tests.
-- `crates/ripr/src/analysis/classify/propagation_witness.rs`:
+- `crates/ripr/src/analysis/classify/propagation_witness/tests.rs`:
   `fmt_owner_tail_line_reads_only_a_write_into_the_formatter_parameter`.
 - `fixtures/rust-verdict-corpus` case `spec0236-seam-boundary-via-display-impl`
   (helper `suffix` called only by `Display::fmt`; verdict `gap` -> `limited`,
