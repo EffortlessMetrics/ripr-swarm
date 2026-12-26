@@ -242,7 +242,8 @@ the branch `ripr-badge-refresh` when `badges/ripr.json` differs from the
 default branch. This job can push a branch and open a pull request, so pin
 both actions to full commit SHAs rather than tags. For `ripr-check`, use the
 commit of a release tag that carries `.github/actions/ripr-check/action.yml`
-with the `install-only` input; an older tag without it cannot run this job.
+with the `install-only` input (`v0.11.0` or later, once published); an older
+tag without it cannot run this job.
 
 ```yaml
 name: ripr badge refresh
