@@ -5,7 +5,7 @@ const NOW: &str = "2026-12-26T12:00:00Z";
 const BASE_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const BASE_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
-fn expect(report: &Value, pointer: &str, want: Value) -> Result<(), String> {
+fn check(report: &Value, pointer: &str, want: Value) -> Result<(), String> {
     let got = report.pointer(pointer);
     if got == Some(&want) {
         Ok(())
@@ -15,7 +15,7 @@ fn expect(report: &Value, pointer: &str, want: Value) -> Result<(), String> {
 }
 
 fn expect_gap(health: &summary::Health, pointer: &str, reason: &str) -> Result<(), String> {
-    expect(&health.json, pointer, Value::Null)?;
+    check(&health.json, pointer, Value::Null)?;
     let reasons = health.json["completeness"]["reasons"].to_string();
     if reasons.contains(reason) {
         Ok(())
@@ -140,10 +140,10 @@ fn an_empty_complete_window_is_zero() -> Result<(), String> {
         "/restarts/count",
         "/run_time_seconds/success/n",
     ] {
-        expect(&health.json, pointer, json!(0))?;
+        check(&health.json, pointer, json!(0))?;
     }
-    expect(&health.json, "/completeness/reasons", json!([]))?;
-    expect(
+    check(&health.json, "/completeness/reasons", json!([]))?;
+    check(
         &health.json,
         "/run_time_seconds/success/median",
         Value::Null,
@@ -179,26 +179,26 @@ fn a_merge_is_not_an_ejection_and_removals_split_by_actor() -> Result<(), String
         ),
         pull(3, Some("2026-12-26T11:00:00Z"), &[]),
     ]))?;
-    expect(&health.json, "/merges/count", json!(2))?;
-    expect(&health.json, "/merges/merged_removals", json!(1))?;
-    expect(
+    check(&health.json, "/merges/count", json!(2))?;
+    check(&health.json, "/merges/merged_removals", json!(1))?;
+    check(
         &health.json,
         "/merges/prs_merged_without_removal_event",
         json!([3]),
     )?;
-    expect(&health.json, "/ejections/count", json!(5))?;
-    expect(
+    check(&health.json, "/ejections/count", json!(5))?;
+    check(
         &health.json,
         "/ejections/by_reason",
         json!({"manual": 3, "A new reason": 1, "unknown": 1}),
     )?;
-    expect(&health.json, "/ejections/manual_by_queue_bot", json!(1))?;
-    expect(&health.json, "/ejections/manual_by_person", json!(1))?;
-    expect(&health.json, "/ejections/manual_by_unknown", json!(1))?;
+    check(&health.json, "/ejections/manual_by_queue_bot", json!(1))?;
+    check(&health.json, "/ejections/manual_by_person", json!(1))?;
+    check(&health.json, "/ejections/manual_by_unknown", json!(1))?;
     // One addition, two merges and five ejections over 24 hours.
-    expect(&health.json, "/net_flow_per_hour", json!(-0.25))?;
-    expect(&health.json, "/hourly/23/merges", json!(2))?;
-    expect(&health.json, "/hourly/22/ejections", json!(5))
+    check(&health.json, "/net_flow_per_hour", json!(-0.25))?;
+    check(&health.json, "/hourly/23/merges", json!(2))?;
+    check(&health.json, "/hourly/22/ejections", json!(5))
 }
 
 #[test]
@@ -214,9 +214,9 @@ fn the_window_start_is_included_and_a_repeated_event_counts_once() -> Result<(),
     let mut capture = with_pulls(std::slice::from_ref(&row));
     capture.event_recheck = Some(events_page(false, &[row]));
     let health = summary::summarize(&capture)?;
-    expect(&health.json, "/additions/events", json!(1))?;
-    expect(&health.json, "/hourly/0/additions", json!(1))?;
-    expect(&health.json, "/merges/count", json!(0))
+    check(&health.json, "/additions/events", json!(1))?;
+    check(&health.json, "/hourly/0/additions", json!(1))?;
+    check(&health.json, "/merges/count", json!(0))
 }
 
 #[test]
@@ -240,7 +240,7 @@ fn incomplete_events_are_null_and_not_zero() -> Result<(), String> {
     // The same truncation is harmless once the read events predate the window.
     truncated["timelineItems"]["nodes"][0]["createdAt"] = json!("2026-12-24T10:00:00Z");
     let health = summary::summarize(&with_pulls(&[truncated]))?;
-    expect(&health.json, "/additions/events", json!(0))?;
+    check(&health.json, "/additions/events", json!(0))?;
 
     let mut capped = capture();
     capped.event_pages = vec![events_page(true, &[pull(1, None, &[])])];
@@ -298,8 +298,8 @@ fn a_queue_that_moved_or_was_cut_short_has_no_length() -> Result<(), String> {
         queue_page(2, false, &[(2, "AWAITING_CHECKS")]),
     ];
     let health = summary::summarize(&whole)?;
-    expect(&health.json, "/queue/length", json!(2))?;
-    expect(
+    check(&health.json, "/queue/length", json!(2))?;
+    check(
         &health.json,
         "/queue/by_state",
         json!({"QUEUED": 1, "AWAITING_CHECKS": 1}),
@@ -365,19 +365,19 @@ fn a_failed_group_is_told_apart_from_a_superseded_one() -> Result<(), String> {
         ),
     ];
     let health = summary::summarize(&with_runs(capture(), &runs, &jobs))?;
-    expect(&health.json, "/groups/failed_then_cancelled", json!(2))?;
-    expect(&health.json, "/groups/superseded", json!(2))?;
-    expect(&health.json, "/groups/cancelled_unknown", json!(1))?;
-    expect(&health.json, "/groups/failure", json!(1))?;
-    expect(&health.json, "/groups/success", json!(1))?;
-    expect(&health.json, "/groups/in_progress", json!(1))?;
+    check(&health.json, "/groups/failed_then_cancelled", json!(2))?;
+    check(&health.json, "/groups/superseded", json!(2))?;
+    check(&health.json, "/groups/cancelled_unknown", json!(1))?;
+    check(&health.json, "/groups/failure", json!(1))?;
+    check(&health.json, "/groups/success", json!(1))?;
+    check(&health.json, "/groups/in_progress", json!(1))?;
     // The running group and the cancelled groups stay out of the passing times.
-    expect(
+    check(
         &health.json,
         "/run_time_seconds/success",
         json!({"n": 1, "min": 600, "median": 600, "max": 600}),
     )?;
-    expect(&health.json, "/run_time_seconds/failed/n", json!(3))
+    check(&health.json, "/run_time_seconds/failed/n", json!(3))
 }
 
 #[test]
@@ -399,9 +399,9 @@ fn uninspected_cancelled_runs_leave_the_split_null() -> Result<(), String> {
             "1 failed or cancelled runs",
         )?;
     }
-    expect(&health.json, "/groups/not_inspected", json!(1))?;
-    expect(&health.json, "/groups/success", json!(1))?;
-    expect(&health.json, "/run_time_seconds/failed", Value::Null)?;
+    check(&health.json, "/groups/not_inspected", json!(1))?;
+    check(&health.json, "/groups/success", json!(1))?;
+    check(&health.json, "/run_time_seconds/failed", Value::Null)?;
 
     let mut short = with_runs(capture(), &runs, &[]);
     short.run_pages[0]["total_count"] = json!(1_200);
@@ -425,10 +425,10 @@ fn a_rebuild_is_a_new_base_within_one_stay() -> Result<(), String> {
             &[first.clone(), second.clone()],
             &jobs,
         ))?;
-        expect(&health.json, "/restarts/count", json!(restarts))?;
-        expect(&health.json, "/restarts/prs_affected", json!(restarts))?;
-        expect(&health.json, "/groups/superseded", json!(superseded))?;
-        expect(
+        check(&health.json, "/restarts/count", json!(restarts))?;
+        check(&health.json, "/restarts/prs_affected", json!(restarts))?;
+        check(&health.json, "/groups/superseded", json!(superseded))?;
+        check(
             &health.json,
             "/groups/cancelled_unknown",
             json!(1 - superseded),
@@ -485,9 +485,9 @@ fn collecting_pages_reads_only_and_replays_the_same_report() -> Result<(), Strin
         ));
     }
     let health = summary::summarize(&live)?;
-    expect(&health.json, "/completeness/reasons", json!([]))?;
-    expect(&health.json, "/additions/events", json!(1))?;
-    expect(&health.json, "/api/graphql_cost", json!(3))?;
+    check(&health.json, "/completeness/reasons", json!([]))?;
+    check(&health.json, "/additions/events", json!(1))?;
+    check(&health.json, "/api/graphql_cost", json!(3))?;
 
     let saved = serde_json::to_string(&live).map_err(|err| err.to_string())?;
     if saved.contains("someone@example.invalid") {
@@ -497,7 +497,7 @@ fn collecting_pages_reads_only_and_replays_the_same_report() -> Result<(), Strin
     if replay.json != health.json {
         return Err("a replay gives another report".to_string());
     }
-    expect(
+    check(
         &summary::summarize(&load_capture(&saved, Some(1))?)?.json,
         "/additions/events",
         json!(0),
@@ -526,7 +526,7 @@ fn refused_reads_are_recorded_and_end_only_their_section() -> Result<(), String>
     expect_gap(&refused, "/queue", "rate limit exceeded")?;
     expect_gap(&refused, "/merges", "rate limit exceeded")?;
     expect_gap(&refused, "/groups", "other than JSON")?;
-    expect(&refused.json, "/api/graphql_cost", Value::Null)?;
+    check(&refused.json, "/api/graphql_cost", Value::Null)?;
     if refused.unreadable.len() != 3 {
         return Err(format!("refusals were lost: {:?}", refused.unreadable));
     }
@@ -542,7 +542,7 @@ fn refused_reads_are_recorded_and_end_only_their_section() -> Result<(), String>
         })
     }))?;
     expect_gap(&repeated, "/queue", "repeated a pagination cursor")?;
-    expect(&repeated.json, "/merges/count", json!(0))?;
+    check(&repeated.json, "/merges/count", json!(0))?;
 
     // Refused job reads hide the split but keep the run counts.
     let no_jobs = summary::summarize(&collect(now, 24, &mut |args| {
@@ -560,7 +560,7 @@ fn refused_reads_are_recorded_and_end_only_their_section() -> Result<(), String>
         })
     }))?;
     expect_gap(&no_jobs, "/groups/superseded", "HTTP 403")?;
-    expect(&no_jobs.json, "/groups/runs", json!(1))
+    check(&no_jobs.json, "/groups/runs", json!(1))
 }
 
 #[test]
