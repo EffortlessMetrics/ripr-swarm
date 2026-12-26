@@ -262,6 +262,74 @@ impl ClassifiedProbeEvidence {
         self.assertion_refusal = None;
         ExposureClass::Exposed
     }
+
+    /// #5334: replace the stage evidence of a changed `Display` text with the
+    /// assertion that pins it whole.
+    pub(in crate::analysis) fn apply_display_text_flow(
+        &mut self,
+        flow: &crate::analysis::classify::DisplayTextFlow,
+    ) -> ExposureClass {
+        let stage =
+            |summary: String| StageEvidence::new(StageState::Yes, Confidence::Medium, summary);
+        self.reach = stage(format!(
+            "`{}` formats the `{}` that `{}` returns",
+            flow.test, flow.error_type, flow.producer
+        ));
+        self.infect = stage(if flow.expects_new {
+            format!("Only the changed line can write {:?}", flow.text)
+        } else {
+            format!("Only the replaced line could write {:?}", flow.text)
+        });
+        self.propagate = stage("`Display` output is the whole text the test reads".to_string());
+        self.observe = stage(format!("`{}` compares the whole text", flow.assertion));
+        self.discriminate = stage(format!(
+            "`{}` {}",
+            flow.assertion,
+            if flow.expects_new {
+                "fails with the old text"
+            } else {
+                "fails with the new text"
+            }
+        ));
+        for row in self
+            .related_tests
+            .iter_mut()
+            .chain(self.direct_rows.iter_mut())
+            .filter(|row| row.name == flow.test && row.file == flow.file && row.line == flow.line)
+        {
+            if row
+                .oracle
+                .as_deref()
+                .is_none_or(|oracle| oracle == flow.assertion)
+            {
+                row.oracle = Some(flow.assertion.clone());
+                row.oracle_kind = OracleKind::ExactValue;
+                row.oracle_strength = OracleStrength::Strong;
+                row.miss = None;
+                row.miss_support = None;
+                row.role = RelatedTestRole::Contributing;
+            }
+        }
+        self.ripr = RiprEvidence {
+            reach: self.reach.clone(),
+            infect: self.infect.clone(),
+            propagate: self.propagate.clone(),
+            reveal: RevealEvidence {
+                observe: self.observe.clone(),
+                discriminate: self.discriminate.clone(),
+            },
+        };
+        self.evidence = evidence_summaries([
+            &self.reach,
+            &self.infect,
+            &self.propagate,
+            &self.observe,
+            &self.discriminate,
+        ]);
+        self.assertion_refusal = None;
+        ExposureClass::Exposed
+    }
+
     pub(in crate::analysis) fn gather(
         context: &ProbeContext<'_>,
         reveal_expression: &str,

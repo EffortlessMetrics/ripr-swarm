@@ -27,6 +27,8 @@ mod custom_eq;
 mod decision;
 mod diff_touched;
 mod discarded_owner_value;
+mod display_text_flow;
+pub(in crate::analysis) use display_text_flow::{DisplayTextFlow, evaluate_display_text_flow};
 mod disjunction_boundary;
 pub(in crate::analysis) mod drafted_boundary;
 mod effect_carrier;
@@ -141,6 +143,7 @@ pub(in crate::analysis) use builder_override::{
     getter_plainly_reads_key, method_cannot_store, owner_touches_field_only_at, parameter_rebound,
     setter_plainly_writes,
 };
+pub(in crate::analysis) use call_identity::path_qualified_call_types;
 pub(in crate::analysis) use call_identity::{
     CallIdentityMemos, CallTarget, OwnerCallIdentity, SpelledPathIdentities, TestFileRootBinding,
     bare_owner_call_settles_on_owner, bound_free_owner_calls, calls_only_a_module_function,
@@ -197,6 +200,7 @@ pub(in crate::analysis) use gap_admission::{
     withhold_read_limited_workspace_gap, withhold_truncated_discovery_gap,
 };
 pub(in crate::analysis) use gated_doctest::withhold_gated_doctest_gap;
+pub(in crate::analysis) use helper_transfer::receivers_are_entry_type;
 #[cfg(test)]
 pub(in crate::analysis) use helper_transfer::resolve_chain;
 pub(in crate::analysis) use helper_transfer::{FieldProjectionReceipt, field_projection_receipt};
@@ -365,5 +369,6 @@ pub(in crate::analysis) use transitive_reach::{
 pub(in crate::analysis) use targeted_calls::{TargetedCallShape, TargetedCallSyntax};
 
 pub(in crate::analysis) use call_identity::{call_sits_in_an_unsettled_macro, cfg_predicate};
+pub(in crate::analysis) use related_tests::call_text_only_calls_free_function;
 pub(in crate::analysis) use related_tests::call_text_spells_bare_free_call;
 pub(in crate::analysis) use related_tests::free_function_call_text;

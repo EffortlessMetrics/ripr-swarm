@@ -36,7 +36,7 @@ env:
 
 jobs:
   detect-docs-only:
-    if: github.event_name != 'pull_request' || github.event.label.name == 'merge-ready'
+    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (github.event_name != 'pull_request' || github.event.label.name == 'merge-ready')
     name: Detect Docs-Only Surface
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -145,7 +145,7 @@ jobs:
   admission:
     name: Admit PR Candidate
     needs: [detect-docs-only]
-    if: always() && (github.event_name != 'pull_request' || github.event.label.name == 'merge-ready')
+    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (always() && (github.event_name != 'pull_request' || github.event.label.name == 'merge-ready'))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -782,11 +782,13 @@ jobs:
     name: Remove merge-ready after an admission refusal
     needs: [admission]
     if: >-
+      github.repository == 'EffortlessMetrics/ripr-swarm' && (
       !cancelled() &&
       github.event_name == 'pull_request' &&
       github.event.label.name == 'merge-ready' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       needs.admission.result == 'failure'
+      )
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -856,12 +858,14 @@ jobs:
     name: Repository policy preflight for the admitted head
     needs: [admission]
     if: >-
+      github.repository == 'EffortlessMetrics/ripr-swarm' && (
       !cancelled() &&
       github.event_name == 'pull_request' &&
       github.event.label.name == 'merge-ready' &&
       needs.admission.result == 'success' &&
       needs.admission.outputs.status == 'admitted' &&
       needs.admission.outputs.proof_phase == 'admission'
+      )
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -917,11 +921,13 @@ jobs:
     # Hosted execution is the qualification route. H admission allocates no
     # product jobs; cancellation still revokes obsolete work (#6729, #14200).
     if: >-
+      github.repository == 'EffortlessMetrics/ripr-swarm' && (
       !cancelled() &&
       needs.admission.result == 'success' &&
       needs.admission.outputs.proof_phase == 'qualification' &&
       needs.detect-docs-only.result == 'success' &&
       needs.admission.outputs.docs_only != 'true'
+      )
     uses: ./.github/workflows/rust-gates.yml
     permissions:
       contents: read
@@ -961,11 +967,13 @@ jobs:
     name: Ripr Rust Small tests on GitHub Hosted
     needs: [admission, detect-docs-only]
     if: >-
+      github.repository == 'EffortlessMetrics/ripr-swarm' && (
       !cancelled() &&
       needs.admission.result == 'success' &&
       needs.admission.outputs.proof_phase == 'qualification' &&
       needs.detect-docs-only.result == 'success' &&
       needs.admission.outputs.docs_only != 'true'
+      )
     uses: ./.github/workflows/rust-test-shards.yml
     permissions:
       contents: read
@@ -986,7 +994,7 @@ jobs:
   stop-group-after-gate-failure:
     name: Stop the merge group after a hosted gate failure
     needs: [rust-github]
-    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.rust-github.result == 'failure' }}
+    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (!cancelled() && github.event_name == 'merge_group' && needs.rust-github.result == 'failure')
     runs-on: ubuntu-latest
     timeout-minutes: 2
     permissions:
@@ -1002,7 +1010,7 @@ jobs:
   stop-group-after-test-failure:
     name: Stop the merge group after a hosted test failure
     needs: [rust-github-tests]
-    if: ${{ !cancelled() && github.event_name == 'merge_group' && needs.rust-github-tests.result == 'failure' }}
+    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (!cancelled() && github.event_name == 'merge_group' && needs.rust-github-tests.result == 'failure')
     runs-on: ubuntu-latest
     timeout-minutes: 2
     permissions:
@@ -1031,7 +1039,7 @@ jobs:
   # succeeds.
   cancel-superseded-queue-runs:
     name: Cancel superseded merge-group runs
-    if: ${{ github.event_name == 'merge_group' }}
+    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (github.event_name == 'merge_group')
     runs-on: ubuntu-latest
     timeout-minutes: 3
     permissions:
@@ -1118,7 +1126,7 @@ jobs:
   vscode-select:
     name: vscode surface
     needs: [admission]
-    if: needs.admission.result == 'success' && needs.admission.outputs.proof_phase == 'qualification' && needs.admission.outputs.status == 'admitted' && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.label.name == 'merge-ready'))
+    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (needs.admission.result == 'success' && needs.admission.outputs.proof_phase == 'qualification' && needs.admission.outputs.status == 'admitted' && (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && github.event.label.name == 'merge-ready')))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -1229,7 +1237,7 @@ jobs:
   vscode-e2e:
     name: vscode extension e2e
     needs: [vscode-select]
-    if: ${{ !cancelled() && needs.vscode-select.result == 'success' && needs.vscode-select.outputs.selected == 'true' }}
+    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (!cancelled() && needs.vscode-select.result == 'success' && needs.vscode-select.outputs.selected == 'true')
     uses: ./.github/workflows/vscode-e2e.yml
     with:
       # On merge_group this is G, the composition already bound by admission.
@@ -1239,7 +1247,7 @@ jobs:
   docs-gate:
     name: Ripr Docs Gate
     needs: [admission, detect-docs-only]
-    if: needs.admission.result == 'success' && needs.admission.outputs.proof_phase == 'qualification' && (github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.admission.outputs.docs_only == 'true'
+    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (needs.admission.result == 'success' && needs.admission.outputs.proof_phase == 'qualification' && (github.event_name == 'pull_request' || github.event_name == 'merge_group') && needs.admission.outputs.docs_only == 'true')
     runs-on: ubuntu-latest
     # 45min: the full precommit table on a cold merge_group cache builds the
     # covered_by test binaries and runs workspace Clippy, which does not fit the
@@ -1429,7 +1437,7 @@ jobs:
       issues: read
       pull-requests: read
     needs: [admission, admission-policy, detect-docs-only, rust-github, rust-github-tests, docs-gate, vscode-select, vscode-e2e]
-    if: always()
+    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (always())
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
