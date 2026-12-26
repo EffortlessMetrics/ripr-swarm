@@ -2541,6 +2541,11 @@ for example `human`, `json`, `sarif` or `github` for file annotations), `base`
 and `cache`. An empty `base` uses the pull request base branch on
 `pull_request` events, the bases above on other events, and ripr's own
 default-branch detection where the event names no default branch.
+`working-directory` (default `.`) is the directory of the repository to check,
+relative to the workspace: set it to the `path:` given to `actions/checkout`,
+or to a project directory inside the checkout. The base is picked and fetched
+there and `ripr check` runs there; without it a checkout made with `path:`
+fails, because the workspace itself is not a repository (#20398).
 `cache` (default `true`) restores and saves ripr's analysis cache under the
 runner's temp directory with `actions/cache` pinned to a commit SHA, so later
 pushes re-analyze only changed files. ripr checks each entry against file

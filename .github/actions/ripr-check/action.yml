@@ -58,6 +58,14 @@ inputs:
       fetched with the job token, passed to Git for that step only.
     required: false
     default: 'false'
+  working-directory:
+    description: >-
+      Directory of the repository to check, relative to the workspace. Set it
+      to the `path:` given to `actions/checkout` (or to a project directory
+      inside the checkout). The base is picked and fetched there and `ripr
+      check` runs there. Default: the workspace itself.
+    required: false
+    default: '.'
 
 outputs:
   exit-code:
@@ -173,6 +181,8 @@ runs:
       id: base
       if: inputs.install-only != 'true' || inputs.fetch-base == 'true'
       shell: bash
+      # A checkout made with `path:` is not the workspace (#20398).
+      working-directory: ${{ inputs.working-directory }}
       env:
         RIPR_FETCH_BASE: ${{ inputs.fetch-base }}
         RIPR_FETCH_TOKEN: ${{ inputs.fetch-base == 'true' && github.token || '' }}
@@ -253,6 +263,7 @@ runs:
       id: check
       if: inputs.install-only != 'true'
       shell: bash
+      working-directory: ${{ inputs.working-directory }}
       env:
         RIPR_BASE: ${{ steps.base.outputs.base }}
         RIPR_INPUT_MODE: ${{ inputs.mode }}
