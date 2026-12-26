@@ -23,6 +23,10 @@ const GATE_JSON: &str = "target/ripr/reports/gate-decision.json";
 /// One predicate whose only test stays far from the boundary.
 const SOURCE: &str = "pub fn discount(amount: u32, threshold: u32) -> u32 {\n    if amount >= threshold {\n        10\n    } else {\n        0\n    }\n}\n";
 const FAR_TEST: &str = "#[test]\nfn far_from_the_boundary() {\n    assert_eq!(pricing::discount(500, 100), 10);\n    assert_eq!(pricing::discount(5, 100), 0);\n}\n";
+/// A second predicate (line 10 once appended to `SOURCE`) and its far test,
+/// for the case where main changes a boundary of its own.
+const SURCHARGE: &str = "\npub fn surcharge(amount: u32, limit: u32) -> u32 {\n    if amount >= limit {\n        5\n    } else {\n        0\n    }\n}\n";
+const SURCHARGE_FAR_TEST: &str = "\n#[test]\nfn surcharge_far_from_the_boundary() {\n    assert_eq!(pricing::surcharge(500, 100), 5);\n    assert_eq!(pricing::surcharge(5, 100), 0);\n}\n";
 const BOUNDARY_TEST: &str = "\n#[test]\nfn at_the_boundary() {\n    assert_eq!(pricing::discount(100, 100), 0);\n    assert_eq!(pricing::discount(101, 100), 10);\n}\n";
 
 struct Fixture(PathBuf);
@@ -96,22 +100,29 @@ fn base_repo(label: &str) -> Result<Fixture, String> {
 
 /// Commits the boundary change (`>=` to `>`) that the far test does not see.
 fn commit_gap(root: &Path) -> Result<(), String> {
-    write(
-        root,
-        "src/lib.rs",
-        &SOURCE.replace("amount >= threshold", "amount > threshold"),
-    )?;
+    let path = root.join("src/lib.rs");
+    let source = std::fs::read_to_string(&path)
+        .map_err(|error| format!("read {}: {error}", path.display()))?;
+    let changed = source.replace("amount >= threshold", "amount > threshold");
+    if changed == source {
+        return Err("fixture: src/lib.rs has no `amount >= threshold`".to_string());
+    }
+    write(root, "src/lib.rs", &changed)?;
     commit_all(root, "change the boundary")
+}
+
+fn ripr(root: &Path, command: &[&str], args: &[&str]) -> Result<Output, String> {
+    Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(root)
+        .args(command)
+        .args(args)
+        .output()
+        .map_err(|error| format!("spawn ripr {command:?} {args:?}: {error}"))
 }
 
 fn gate_check(root: &Path, args: &[&str]) -> Result<Output, String> {
     let _ = std::fs::remove_file(root.join(GATE_JSON));
-    Command::new(env!("CARGO_BIN_EXE_ripr"))
-        .current_dir(root)
-        .args(["gate", "check"])
-        .args(args)
-        .output()
-        .map_err(|error| format!("spawn ripr gate check {args:?}: {error}"))
+    ripr(root, &["gate", "check"], args)
 }
 
 fn diagnose(label: &str, output: &Output) -> String {
@@ -215,6 +226,8 @@ fn a_gap_closed_in_the_same_change_and_an_empty_diff_pass() -> Result<(), String
         3,
         "blocked",
     )?;
+    // The exact `pass` status matters: a change that only touches a reaching
+    // test also exits 0, but reads `advisory`, not `pass`.
     expect(root, "empty diff", &["--base", "HEAD"], 0, "pass")?;
     write(
         root,
@@ -236,16 +249,40 @@ fn a_gap_closed_in_the_same_change_and_an_empty_diff_pass() -> Result<(), String
 fn a_base_that_moved_does_not_hide_or_add_gaps() -> Result<(), String> {
     let fixture = base_repo("moved-base")?;
     let root = fixture.0.as_path();
+    // The fork point holds a second predicate with its own far test.
+    let two = format!("{SOURCE}{SURCHARGE}");
+    write(root, "src/lib.rs", &two)?;
+    write(
+        root,
+        "tests/pricing.rs",
+        &format!("{FAR_TEST}{SURCHARGE_FAR_TEST}"),
+    )?;
+    commit_all(root, "fork point")?;
+    fixture_git_ok(root, &["branch", "-f", "main", "pr"])?;
     commit_gap(root)?;
-    // main gains an unrelated commit and a gap of its own; the branch stays
-    // behind. Only the branch's gap is the branch's to answer for.
+    // main changes the other boundary, a gap of its own; the branch stays
+    // behind. Only the branch's gap is the branch's to answer for. A diff
+    // against main's tip instead of the fork point would show main's edit
+    // reversed, as a second changed boundary on the branch.
     fixture_git_ok(root, &["checkout", "-q", "main"])?;
     write(
         root,
         "src/lib.rs",
-        &format!("{SOURCE}\npub fn other(a: u32) -> bool {{\n    a > 3\n}}\n"),
+        &two.replace("amount >= limit", "amount > limit"),
     )?;
     commit_all(root, "a gap on main")?;
+    let main_alone = expect(
+        root,
+        "control: main's own gap",
+        &["--base", "HEAD~1"],
+        3,
+        "blocked",
+    )?;
+    if blocking_places(&main_alone) != [("src/lib.rs".to_string(), 10)] {
+        return Err(format!(
+            "fixture: main's change is a blocking gap at src/lib.rs:10: {main_alone:#}"
+        ));
+    }
     fixture_git_ok(root, &["checkout", "-q", "pr"])?;
     let behind = expect(
         root,
@@ -381,6 +418,31 @@ fn an_unreadable_baseline_is_a_config_error_not_a_pass() -> Result<(), String> {
     let fixture = base_repo("baseline")?;
     let root = fixture.0.as_path();
     commit_gap(root)?;
+    // Control: a readable baseline that does not list the gap is read, and
+    // the gap blocks. Only the unreadable ones below are a config_error.
+    expect(root, "no changes", &["--base", "HEAD"], 0, "pass")?;
+    let created = ripr(
+        root,
+        &["baseline", "create"],
+        &["--from", GATE_JSON, "--out", "empty.json"],
+    )?;
+    if !created.status.success() {
+        return Err(diagnose("baseline create", &created));
+    }
+    expect(
+        root,
+        "readable baseline without the gap",
+        &[
+            "--base",
+            "main",
+            "--mode",
+            "baseline-check",
+            "--baseline",
+            "empty.json",
+        ],
+        3,
+        "blocked",
+    )?;
     write(root, "broken.json", "{not json")?;
     for (baseline, needle) in [
         ("broken.json", "required baseline broken.json is invalid"),
@@ -421,6 +483,14 @@ fn a_rust_gap_still_blocks_beside_a_python_change() -> Result<(), String> {
         3,
         "blocked",
     )?;
+    let saw_python = report["analysis_scope"]["changed_files"]
+        .as_array()
+        .is_some_and(|files| files.iter().any(|file| file == "py/m.py"));
+    if !saw_python {
+        return Err(format!(
+            "fixture: py/m.py is one of the changed files: {report:#}"
+        ));
+    }
     if blocking_places(&report) != [("src/lib.rs".to_string(), 2)] {
         return Err(format!("mixed change: the Rust gap blocks: {report:#}"));
     }
