@@ -1942,7 +1942,7 @@ suite('Extension Smoke', () => {
   }
 
   for (const { mode, title } of [
-    { mode: 'opens', title: 'opens the related test and runs the copy action when the settings offer no guided start (#21633)' },
+    { mode: 'opens', title: 'opens the fix-site test of the finding and copies its context when the settings offer no guided start (#21633)' },
     { mode: 'refused', title: 'keeps the settings reason when the related test cannot be opened (#21633)' },
     { mode: 'deferred', title: 'does not use the settings fallback for a deferred start (#21633)' },
   ]) {
@@ -1983,23 +1983,44 @@ suite('Extension Smoke', () => {
         diagnostic.code = 'weakly_exposed';
         (diagnostic as vscode.Diagnostic & { data?: unknown }).data = { finding_id: 'probe:near:1:predicate' };
         collection.set(uri, [diagnostic]);
+        // The finding names its own fix site; the examined-test row listed
+        // first is not one.
+        diagnostic.relatedInformation = [
+          new vscode.DiagnosticRelatedInformation(
+            new vscode.Location(workspaceFileUri(relativePath), new vscode.Position(0, 0)),
+            'Related test `other` asserts, but no assertion observes the change'
+          ),
+          new vscode.DiagnosticRelatedInformation(
+            new vscode.Location(testUri, new vscode.Position(1, 0)),
+            'Fix site: related test `big_order` has a strong exact value oracle: assert_eq!(near(), 1);'
+          ),
+        ];
+        collection.set(uri, [diagnostic]);
         const selector = { language: 'rust', scheme: 'file' };
+        // A lens for another finding on the same row must not be followed.
         disposables.push(vscode.languages.registerCodeLensProvider(selector, {
           provideCodeLenses: () => [new vscode.CodeLens(new vscode.Range(0, 0, 0, 0), {
-            title: 'ripr: 2 related tests',
+            title: 'ripr: 1 related test',
             command: 'ripr.openRelatedTest',
-            arguments: [{ uri: testUri.toString(), line: 2, test_name: 'big_order' }],
+            arguments: [{ uri: uri.toString(), line: 1, test_name: 'other_finding_test' }],
           })],
         }));
         disposables.push(vscode.languages.registerCodeActionsProvider(selector, {
           provideCodeActions() {
-            const inspect = new vscode.CodeAction('Inspect finding: copy context packet', vscode.CodeActionKind.QuickFix);
-            inspect.command = {
-              title: 'Inspect finding: copy context packet',
-              command: 'ripr.copyContext',
-              arguments: [{ label: 'repair_card', packet: 'settings fallback context' }],
+            const inspect = (findingId: string, packet: string) => {
+              const action = new vscode.CodeAction('Inspect finding: copy context packet', vscode.CodeActionKind.QuickFix);
+              action.command = {
+                title: 'Inspect finding: copy context packet',
+                command: 'ripr.copyContext',
+                arguments: [{ label: 'repair_card', packet, finding_id: findingId }],
+              };
+              return action;
             };
-            return [inspect];
+            // Another finding's copy action is listed first.
+            return [
+              inspect('probe:other:1:predicate', 'another finding context'),
+              inspect('probe:near:1:predicate', 'settings fallback context'),
+            ];
           },
         }));
 
@@ -2035,9 +2056,8 @@ suite('Extension Smoke', () => {
             !context.infoMessages.some((message) => message.startsWith('ripr opened the related test')),
             context.infoMessages.join(' | ')
           );
-          if (mode === 'deferred') {
-            assert.strictEqual(await vscode.env.clipboard.readText(), 'settings-fallback-sentinel');
-          }
+          // Nothing is copied unless the test opened.
+          assert.strictEqual(await vscode.env.clipboard.readText(), 'settings-fallback-sentinel');
         }
       } finally {
         for (const disposable of disposables) {

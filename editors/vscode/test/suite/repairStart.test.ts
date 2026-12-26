@@ -5,6 +5,7 @@ import {
   buildAgentRepairBeforeArgs,
   extractAgentRepairLoopTarget,
   findLiveRepairAttemptForSeam,
+  fixSiteTestName,
   parseBeforePhaseRepairStart,
   REPAIR_START_NEEDS_SETTINGS_REASON,
   settingsFallbackStartMessage,
@@ -18,6 +19,18 @@ suite('repairStart (#4645)', () => {
       buildAgentRepairBeforeArgs('/workspace', '67fc764ba37d77bd'),
       ['agent', 'repair', '--root', '/workspace', '--seam-id', '67fc764ba37d77bd', '--phase', 'before', '--json']
     );
+  });
+
+  test('fixSiteTestName reads only the fix-site row (#21633)', () => {
+    assert.strictEqual(
+      fixSiteTestName('Fix site: related test `big_order_gets_discount` has a strong exact value oracle: assert_eq!(a, b);'),
+      'big_order_gets_discount'
+    );
+    assert.strictEqual(fixSiteTestName('Fix site: related test `discount leaves small totals` has no oracle'), 'discount leaves small totals');
+    assert.strictEqual(fixSiteTestName('Related test `other` asserts, but no assertion observes the change'), undefined);
+    assert.strictEqual(fixSiteTestName('Fix site: related test `` has no oracle'), undefined);
+    assert.strictEqual(fixSiteTestName('Fix site: related test `unterminated'), undefined);
+    assert.strictEqual(fixSiteTestName(''), undefined);
   });
 
   test('settingsFallbackStartMessage says what was opened (#21633)', () => {
