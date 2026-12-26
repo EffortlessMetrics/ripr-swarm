@@ -1254,6 +1254,48 @@ fn a_fixture_that_can_patch_the_module_client_withholds_it() -> Result<(), Strin
     ] {
         assert_ne!(module_relation(&test, conftest)?, IDENTIFIED, "{conftest}");
     }
+    let requested = test.replace("def test_items():", "def test_items(patched):");
+    let conftest = "import pytest\nfrom app.a import app\n\n@pytest.fixture\ndef patched():\n    app.router.routes.clear()\n";
+    assert_ne!(module_relation(&requested, conftest)?, IDENTIFIED);
+    // A fixture that only sends requests changes neither.
+    let login = "import pytest\n\n@pytest.fixture(autouse=True)\ndef login():\n    client.post(\"/login\")\n";
+    assert_eq!(module_relation(&test, login)?, IDENTIFIED);
+    Ok(())
+}
+
+/// `module_relation` with the writes and imports other workspace files make
+/// applied, as the production index does after reading every file.
+fn module_relation_across_files(
+    test: &str,
+    conftest: &str,
+) -> Result<Option<PythonRelationKind>, String> {
+    let files = [
+        ("app/a.py", OWN_APP),
+        ("tests/conftest.py", conftest),
+        ("tests/test_items.py", test),
+    ];
+    let (owners, mut tests) = super::fixtures_tests::workspace(&files);
+    let writes: Vec<_> = files
+        .iter()
+        .map(|(path, source)| {
+            let path = std::path::PathBuf::from(path);
+            let facts = super::source_facts::extract_source_facts(&path, source);
+            (path, facts.module_attribute_writes)
+        })
+        .collect();
+    super::module_constants::apply_foreign_module_attribute_writes(&mut tests, &writes);
+    let owner = owners
+        .iter()
+        .find(|owner| owner.name == "items")
+        .ok_or_else(|| "expected items owner".to_string())?;
+    Ok(related_test_candidates(owner, &tests)
+        .first()
+        .map(|candidate| candidate.relation))
+}
+
+#[test]
+fn a_module_client_another_file_imports_stays_unidentified() -> Result<(), String> {
+    let test = module_client("client = TestClient(app)");
     // #20397 review: a file that imports the test module holds the client
     // object itself and can change it without naming an attribute.
     for conftest in [
@@ -1262,19 +1304,17 @@ fn a_fixture_that_can_patch_the_module_client_withholds_it() -> Result<(), Strin
         "from tests import test_items\n",
         "import test_items as shared\n",
     ] {
-        assert_ne!(module_relation(&test, conftest)?, IDENTIFIED, "{conftest}");
+        assert_ne!(
+            module_relation_across_files(&test, conftest)?,
+            IDENTIFIED,
+            "{conftest}"
+        );
     }
     // An import of some other module is not one of this test module.
     assert_eq!(
-        module_relation(&test, "from tests import helpers\nimport tests\n")?,
+        module_relation_across_files(&test, "from tests import helpers\nimport tests\n")?,
         IDENTIFIED
     );
-    let requested = test.replace("def test_items():", "def test_items(patched):");
-    let conftest = "import pytest\nfrom app.a import app\n\n@pytest.fixture\ndef patched():\n    app.router.routes.clear()\n";
-    assert_ne!(module_relation(&requested, conftest)?, IDENTIFIED);
-    // A fixture that only sends requests changes neither.
-    let login = "import pytest\n\n@pytest.fixture(autouse=True)\ndef login():\n    client.post(\"/login\")\n";
-    assert_eq!(module_relation(&test, login)?, IDENTIFIED);
     Ok(())
 }
 
