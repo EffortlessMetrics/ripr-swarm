@@ -5793,3 +5793,161 @@ fn free_function_copy_refuses_a_leading_double_colon_call() -> Result<(), String
     }
     Ok(())
 }
+
+/// #21745: the receiver's constructor call is copied only from a test that
+/// runs it on every pass. Each refusal sits next to a twin that copies.
+#[test]
+fn receiver_reuse_needs_a_call_the_test_runs() -> Result<(), String> {
+    let owner = "pub struct Bucket { tokens: u32 }
+impl Bucket {
+    pub fn new(capacity: u32) -> Self { Bucket { tokens: capacity } }
+    pub fn allow(&mut self, n: u32) -> bool {
+        if self.tokens > n { self.tokens -= n; true } else { false }
+    }
+}
+";
+    let donor = |attributes: &str, body: &str| {
+        format!(
+            "{owner}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n{attributes}    #[test]\n    fn donor() {{\n{body}    }}\n}}\n"
+        )
+    };
+    let cases = [
+        // The twins: a statement, a `let`, and a call another call runs on.
+        (
+            "",
+            "        let mut b = Bucket::new(777);\n        assert!(b.allow(1));\n",
+            true,
+        ),
+        ("", "        Bucket::new(777).allow(1);\n", true),
+        (
+            "    #[warn(unused)]\n",
+            "        let _b = Bucket::new(777);\n",
+            true,
+        ),
+        // After an early return or a `?`, also inside a macro's tokens.
+        (
+            "",
+            "        if true { return; }\n        let _b = Bucket::new(777);\n",
+            false,
+        ),
+        (
+            "",
+            "        assert!(\"1\".parse::<u8>().ok()? > 0);\n        let _b = Bucket::new(777);\n",
+            false,
+        ),
+        // Under a branch, a loop or a short-circuit operator.
+        (
+            "",
+            "        if false { let _b = Bucket::new(777); }\n",
+            false,
+        ),
+        (
+            "",
+            "        match 1 { 2 => { let _b = Bucket::new(777); } _ => {} }\n",
+            false,
+        ),
+        (
+            "",
+            "        for _ in 0..0 { let _b = Bucket::new(777); }\n",
+            false,
+        ),
+        (
+            "",
+            "        let _ = false && Bucket::new(777).allow(1);\n",
+            false,
+        ),
+        (
+            "",
+            "        while false { let _b = Bucket::new(777); }\n",
+            false,
+        ),
+        (
+            "",
+            "        loop { let _b = Bucket::new(777); break; }\n",
+            false,
+        ),
+        (
+            "",
+            "        let _ = true || Bucket::new(777).allow(1);\n",
+            false,
+        ),
+        (
+            "",
+            "        if let Some(_) = Some(1) { let _b = Bucket::new(777); }\n",
+            false,
+        ),
+        // In a `let .. else` block, or after one that may return; the
+        // initializer of one always runs.
+        (
+            "",
+            "        let Some(_x) = Some(1) else { let _b = Bucket::new(777); return; };\n",
+            false,
+        ),
+        (
+            "",
+            "        let Some(_x) = Some(1) else { return; };\n        let _b = Bucket::new(777);\n",
+            false,
+        ),
+        (
+            "",
+            "        let true = Bucket::new(777).allow(1) else { panic!() };\n",
+            true,
+        ),
+        // After a `break` out of a labeled block, or a macro defined
+        // elsewhere that may return; a standard macro before it is fine.
+        (
+            "",
+            "        'skip: { break 'skip; }\n        let _b = Bucket::new(777);\n",
+            false,
+        ),
+        (
+            "",
+            "        skip_unless_online!();\n        let _b = Bucket::new(777);\n",
+            false,
+        ),
+        (
+            "",
+            "        println!(\"start\");\n        let _b = Bucket::new(777);\n",
+            true,
+        ),
+        // An ignored test is collected but not run; an attribute macro may
+        // rewrite the body.
+        (
+            "    #[tokio::test]\n",
+            "        let _b = Bucket::new(777);\n",
+            false,
+        ),
+        (
+            "    #[ignore]\n",
+            "        let _b = Bucket::new(777);\n",
+            false,
+        ),
+        (
+            "    #[rewrite]\n",
+            "        let _b = Bucket::new(777);\n",
+            false,
+        ),
+    ];
+    for (attributes, body, expected) in cases {
+        let source = donor(attributes, body);
+        let seam = seam_at(
+            "src/lib.rs",
+            &source,
+            "self.tokens > n",
+            SeamKind::PredicateBoundary,
+            boundary("self.tokens == n"),
+        )?;
+        let stub =
+            rust_test_stub(&seam, None, &source, None).map_err(|r| r.reason().to_string())?;
+        assert_eq!(
+            stub.text.contains("Bucket = Bucket::new(777);"),
+            expected,
+            "{attributes}{body}\n{}",
+            stub.text
+        );
+        if !expected {
+            assert!(!stub.text.contains("777"), "{body}\n{}", stub.text);
+        }
+    }
+    Ok(())
+}

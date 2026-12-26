@@ -731,7 +731,15 @@ In order:
    arguments are all literals with no control characters, written directly in
    a `#[test]` function body (not inside a closure or `async` block) that is not `should_panic`
    and is not a ripr stub, and not under `cfg` or `cfg_attr` on the test, a
-   statement or a nested module; the test function is an item of the test
+   statement or a nested module; the test runs the call on every pass
+   (#21745): it carries only `test`, `allow`, `expect`, `warn`, `deny` or
+   `doc` attributes (not `ignore`, which is collected but not run, and not a
+   path attribute such as `#[tokio::test]`), the call sits under no `if`,
+   `match`, loop, `let .. else` block or `&&`/`||`, and before it in the
+   test comes no `return`, `?` or `break` (an earlier macro's tokens
+   included) and no macro other than a standard one, which may expand to a
+   `return` (an earlier `panic!()` or `process::exit` is not read); the
+   test function is an item of the test
    module itself (not of a module nested in it, and not declared inside
    another function, a `const` block or an impl), and
    the module imports the owner's module or type as a plain unattributed

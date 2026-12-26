@@ -13,7 +13,11 @@
 //!    collected), the call sits in no module nested in the scope, and the
 //!    scope or the calling test's own body imports the owner's module or
 //!    type from `super` as a plain unattributed `use`, since without it the
-//!    bare name may be a prelude type such as `Vec` (#21677);
+//!    bare name may be a prelude type such as `Vec` (#21677). The test
+//!    runs the call on every pass: it carries only plain attributes (not
+//!    `ignore`), and the call sits under no branch, loop or short-circuit
+//!    operator and after no `return`, `?`, `break` or non-standard macro
+//!    (#21745);
 //! 2. a no-argument constructor named `new`, `empty` or `default`, in that
 //!    order;
 //! 3. `<T as ::core::default::Default>::default()` when `T`, spelled without
@@ -287,12 +291,78 @@ fn reused_call(
                 .iter()
                 .find(|candidate| candidate.name == name && candidate.params == arguments.len())?;
             let test = proven_test_call(call.syntax(), start, end)?;
+            if !donor_runs_call(call.syntax()) {
+                return None;
+            }
             Some(Reused {
                 constructor: name,
                 arguments,
                 test,
             })
         })
+}
+
+/// Attributes a donor test may carry: none skips or rewrites its body.
+/// `ignore` is left out, since an ignored test is collected but not run.
+const DONOR_ATTRIBUTES: [&str; 6] = ["test", "allow", "expect", "warn", "deny", "doc"];
+
+/// Whether the test around `call` runs it on every pass (#21745): the test
+/// carries only plain attributes (so a harness attribute such as
+/// `#[tokio::test]` takes no copy either), the call sits under no `if`,
+/// `match`, loop, `let .. else` block or short-circuit operator, and no
+/// `return`, `?` or `break` (one inside a macro's tokens counts too) and no
+/// macro other than a standard one comes before it.
+fn donor_runs_call(call: &ra_ap_syntax::SyntaxNode) -> bool {
+    use ra_ap_syntax::SyntaxKind;
+    let Some(function) = call.ancestors().find_map(ast::Fn::cast) else {
+        return false;
+    };
+    let plain = function
+        .attrs()
+        .all(|attr| attr_named(&attr, &DONOR_ATTRIBUTES));
+    let conditional = call
+        .ancestors()
+        .take_while(|ancestor| !ast::Fn::can_cast(ancestor.kind()))
+        .any(|ancestor| {
+            matches!(
+                ancestor.kind(),
+                SyntaxKind::IF_EXPR
+                    | SyntaxKind::MATCH_EXPR
+                    | SyntaxKind::WHILE_EXPR
+                    | SyntaxKind::FOR_EXPR
+                    | SyntaxKind::LOOP_EXPR
+                    | SyntaxKind::LET_ELSE
+            ) || ast::BinExpr::cast(ancestor)
+                .is_some_and(|binary| matches!(binary.op_kind(), Some(ast::BinaryOp::LogicOp(_))))
+        });
+    let leaves_first = function.syntax().descendants_with_tokens().any(|inner| {
+        matches!(
+            inner.kind(),
+            SyntaxKind::RETURN_EXPR
+                | SyntaxKind::TRY_EXPR
+                | SyntaxKind::QUESTION
+                | SyntaxKind::RETURN_KW
+                | SyntaxKind::BREAK_EXPR
+        ) && inner.text_range().end() <= call.text_range().start()
+    });
+    // A macro defined elsewhere may expand to an early `return`.
+    let opaque_macro_first = function
+        .syntax()
+        .descendants()
+        .filter_map(ast::MacroCall::cast)
+        .filter(|earlier| earlier.syntax().text_range().end() <= call.text_range().start())
+        .any(|earlier| {
+            !earlier.path().is_some_and(|path| {
+                path.qualifier().is_none()
+                    && path
+                        .segment()
+                        .and_then(|segment| segment.name_ref())
+                        .is_some_and(|name| {
+                            super::reused_inputs::STANDARD_MACROS.contains(&name.text())
+                        })
+            })
+        });
+    plain && !conditional && !leaves_first && !opaque_macro_first
 }
 
 /// The name of the `#[test]` function whose own body runs `node` to
