@@ -753,7 +753,7 @@ fn ambient_relative_keeps_the_packet_whole_and_diff_scoped() -> TestResult {
         } else {
             assert!(!routed.status.success(), "{routed:?}");
             assert!(String::from_utf8_lossy(&routed.stderr).contains("incomplete"));
-            assert!(!route.exists(), "stale routing survived the refusal");
+            assert!(!route.exists(), "stale routing remained after the refusal");
         }
 
         let diff = super::run_pr_evidence_in_fixture(
