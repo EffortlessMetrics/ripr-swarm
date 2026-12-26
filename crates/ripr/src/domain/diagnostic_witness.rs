@@ -182,8 +182,6 @@ impl DiagnosticWitness {
         })
     }
 
-    /// Keep typed oracle metadata bound to the same test as the public witness.
-    /// Renderers must not reconstruct this selection from its string DTO fields.
     /// Whether the fix-site picker could choose this row: any relation
     /// except proximity alone (#5354). Shared so other owners that name a
     /// test apply the same floor.
@@ -191,6 +189,8 @@ impl DiagnosticWitness {
         is_call_bearing(test)
     }
 
+    /// Keep typed oracle metadata bound to the same test as the public witness.
+    /// Renderers must not reconstruct this selection from its string DTO fields.
     pub(crate) fn selected_related_test(finding: &Finding) -> Option<&RelatedTest> {
         // The analyzer's suggested repair test, when it is one of the
         // related tests, is the fix site: `check`, `explain` and the repair

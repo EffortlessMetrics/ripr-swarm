@@ -22205,6 +22205,35 @@ fn resolved_findings_name_only_a_new_or_changed_test() -> Result<(), String> {
         Some("leaves small totals")
     );
 
+    // The producer sets `miss` from the finding's class, so it clears on
+    // untouched tests when the finding becomes exposed. That alone names
+    // nothing; and when the second test was strengthened while the witness
+    // picks the untouched first one, the strengthened test is named.
+    let mut missed = gap.clone();
+    missed.related_tests[0].miss = Some(crate::domain::RelatedTestMiss::NoAssertion);
+    let mut other = related("keeps price at the boundary", 11);
+    other.oracle_strength = OracleStrength::Weak;
+    other.miss = Some(crate::domain::RelatedTestMiss::NoAssertion);
+    missed.related_tests.push(other);
+    let mut cleared = missed.clone();
+    cleared.class = ExposureClass::Exposed;
+    for row in &mut cleared.related_tests {
+        row.miss = None;
+    }
+    assert_eq!(named(&missed, &cleared)?, None);
+    let mut strengthened = cleared.clone();
+    strengthened.related_tests[1].oracle_strength = OracleStrength::Strong;
+    assert_eq!(
+        crate::domain::DiagnosticWitness::selected_related_test(&strengthened)
+            .map(|test| test.name.as_str()),
+        Some("leaves small totals"),
+        "the fixture must have the witness pick the untouched test"
+    );
+    assert_eq!(
+        named(&missed, &strengthened)?.as_deref(),
+        Some("keeps price at the boundary")
+    );
+
     // A bounded row list can hide a test, so "new" is not provable.
     let mut bounded = one_added.clone();
     bounded.related_tests_matched_total = Some(9);

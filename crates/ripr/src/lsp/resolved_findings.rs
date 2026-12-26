@@ -91,14 +91,17 @@ pub(super) fn resolved_since(
 /// The witness picker chooses a fix site, which for an exposed finding can be
 /// a test whose rows read the same as while the gap was open. Naming that
 /// test credits it with closing the gap. Rows are compared per test (file
-/// and name), as sets that ignore the line, because one test can carry
-/// several rows. A name is given only when:
+/// and name), as sets of oracle text, kind, strength and role. The line is
+/// ignored, and so is `miss`: the producer derives it from the finding's
+/// class, so it moves on untouched tests when the class moves.
+///
+/// A candidate is a test whose row set differs from `before` (a test with
+/// no rows there is new) and that has a row the fix-site picker could choose
+/// (not proximity-only) recording no miss. A name is given only when:
 /// - neither snapshot's row list is bounded below its matched total (a
 ///   hidden row could make an old test look new); and
-/// - exactly one test with no rows in `before` has a row the fix-site
-///   picker could choose (not proximity-only) that records no miss; or
-/// - the witness-selected test's rows differ from `before` and no other
-///   such new test competes with it.
+/// - there is exactly one candidate; or
+/// - there are several and the witness-selected test is one of them.
 ///
 /// Otherwise the row carries no test name. Rows are static evidence, so a
 /// renamed test reads as new here.
@@ -118,7 +121,6 @@ fn closing_test_name(before: &Finding, after: &Finding) -> Option<String> {
         left.oracle == right.oracle
             && left.oracle_kind == right.oracle_kind
             && left.oracle_strength == right.oracle_strength
-            && left.miss == right.miss
             && left.role == right.role
     };
     let rows = |finding: &'_ Finding, test: &RelatedTest| -> Vec<RelatedTest> {
@@ -129,9 +131,6 @@ fn closing_test_name(before: &Finding, after: &Finding) -> Option<String> {
             .cloned()
             .collect()
     };
-    // New when `before` has no row for the test; changed when the two row
-    // sets differ in either direction.
-    let is_new = |test: &RelatedTest| rows(before, test).is_empty();
     let changed = |test: &RelatedTest| {
         let (earlier, later) = (rows(before, test), rows(after, test));
         let covered = |from: &[RelatedTest], by: &[RelatedTest]| {
@@ -140,20 +139,22 @@ fn closing_test_name(before: &Finding, after: &Finding) -> Option<String> {
         };
         earlier.len() != later.len() || !covered(&earlier, &later) || !covered(&later, &earlier)
     };
-    let mut added: Vec<&RelatedTest> = Vec::new();
+    let mut candidates: Vec<&RelatedTest> = Vec::new();
     for test in after.oracle_related_tests().filter(|test| {
-        DiagnosticWitness::may_be_fix_site(test) && test.miss.is_none() && is_new(test)
+        DiagnosticWitness::may_be_fix_site(test) && test.miss.is_none() && changed(test)
     }) {
-        if !added.iter().any(|known| same_test(known, test)) {
-            added.push(test);
+        if !candidates.iter().any(|known| same_test(known, test)) {
+            candidates.push(test);
         }
     }
-    if let [only] = added.as_slice() {
+    if let [only] = candidates.as_slice() {
         return Some(only.name.clone());
     }
     let selected = DiagnosticWitness::selected_related_test(after)?;
-    let competes = !added.is_empty() && !added.iter().any(|test| same_test(test, selected));
-    (changed(selected) && !competes).then(|| selected.name.clone())
+    candidates
+        .iter()
+        .any(|test| same_test(test, selected))
+        .then(|| selected.name.clone())
 }
 
 fn was_open_gap(finding: &Finding) -> bool {

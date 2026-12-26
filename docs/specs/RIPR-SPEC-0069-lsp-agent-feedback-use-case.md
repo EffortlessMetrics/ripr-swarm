@@ -452,14 +452,14 @@ the only word about a live finding:
   guard as the snapshot, so a later commit with nothing moved reports
   `count` 0. `test` is set only when the two snapshots show that test is
   new or changed for the finding (#21624). Rows are compared per test (file
-  and name) as sets that ignore the line. A name is given when exactly one
-  test with no rows in the previous snapshot has a row that is not
-  proximity-only and records no miss; or when the witness-selected test's
-  rows (oracle, kind, strength, miss, role) differ from the previous
-  snapshot and no other such new test competes with it. No name is given
-  when either snapshot lists fewer rows than its matched total. A test
-  whose rows read the same in both snapshots is not named; a renamed test
-  reads as new. It is static evidence, not a runtime mutation outcome. The VS
+  and name) as sets of oracle text, kind, strength and role; the line and
+  the class-derived `miss` are ignored. A candidate is a test whose row set
+  differs from the previous snapshot (a test with no rows there is new) and
+  that has a row that is not proximity-only and records no miss. A name is
+  given when there is exactly one candidate, or when there are several and
+  the witness-selected test is one of them. No name is given when either
+  snapshot lists fewer rows than its matched total. A test whose rows read
+  the same in both snapshots is not named; a renamed test reads as new. It is static evidence, not a runtime mutation outcome. The VS
   Code client shows one information message per row set and adds the rows to the status
   detail, so a diagnostic that stops after a saved test reads as progress,
   not a silent failure.
