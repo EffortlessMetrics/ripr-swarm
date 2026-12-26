@@ -189,6 +189,9 @@ pub(super) struct PythonNoBehaviorContext<'a> {
     pub(super) sole_line_replacement: bool,
     /// The only changed line in this file was inserted or deleted.
     pub(super) sole_unpaired_line: bool,
+    /// The changed line is a one-line `if X:` header with no further arm
+    /// whose whole body this diff added (`added_condition.rs`, #21599).
+    pub(super) added_if_arm_all_new: bool,
     /// The complete unpaired literal case that contains this probe, on its own side.
     pub(super) whole_match_arm: Option<super::match_alternatives::WholeArmEdit>,
     /// The current per-file import check used the raw workspace write view
@@ -2157,6 +2160,24 @@ fn classify_change_for_owner_inner<'a>(
                     related_candidates,
                     &focus,
                 )
+                .or_else(|| {
+                    // #21599: an added `if` header whose condition no
+                    // observed input makes true runs the old code for each
+                    // of them.
+                    (matches!(family, ProbeFamily::Predicate)
+                        && old_line_text.is_none()
+                        && no_behavior.added_if_arm_all_new)
+                        .then(|| {
+                            super::added_condition::python_added_condition_gap(
+                                owner,
+                                source,
+                                statement_line,
+                                related_candidates,
+                                &focus,
+                            )
+                        })
+                        .flatten()
+                })
                 .or_else(|| {
                     // #9429: a `match` arm or a `.get` default that no
                     // observed input reaches reads the same way.
