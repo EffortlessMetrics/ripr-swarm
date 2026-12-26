@@ -373,7 +373,7 @@ On a clean checkout of the base branch, the diff against that base is empty.
 A plain human-format `ripr check` there analyzes the last commit instead
 (`--base HEAD~1`) when HEAD has a parent and that commit changes files, and
 prints `ripr: analyzed the last commit (--base HEAD~1)` on stderr.
-Explicit `--base`, `--diff` or `--worktree` runs, output formats
+Explicit `--base`, `--diff`, `--worktree` or `--scope` runs, output formats
 other than `human`, and `--output-dir` or `--write-artifact` runs keep the
 empty result. To analyze a saved patch,
 use `ripr check --diff PATH`, replacing `PATH` with your patch file. The common
@@ -645,7 +645,9 @@ ripr does not apply it.
 The development extension can start a supported Rust attempt from the Command
 Palette with `ripr: Start or Continue Repair`; run the same command again after
 your test edit. A start needs `ripr.diagnosticProfile` set to `full`, a
-committed production change and a finished `ripr: Refresh Full Analysis`.
+committed production change and a finished `ripr: Refresh Full Analysis`. An
+attempt that follows a new-test proposal cannot be finished this way: run the
+`--test-result` command its start printed in a terminal.
 
 A source-built extension needs a compatible server; do not assume an unreleased
 matching server is downloadable. Follow

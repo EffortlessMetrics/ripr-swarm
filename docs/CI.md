@@ -2556,8 +2556,8 @@ the step writes a short summary saying so and pointing at the install step's
 log instead of leaving the summary empty. When `target/ripr/review/comments.json`
 exists, the summary opens with "What RIPR found in this pull request": the count
 of changed-behavior spots where the tests may not notice a wrong result, the first
-spot with its missing check, and its `ripr repair <seam-id> --root .` start when
-the guidance carries a plain repair command (an unfinished analysis is never reported as clean).
+spot with its missing check, and the `ripr agent repair` start when it is a plain
+`ripr agent repair ...` command (an unfinished analysis is never reported as clean).
 A changed line RIPR has no test to suggest for (a card whose `gap_state` is
 present and not `actionable`) is not one of those spots: the summary and the
 pull request summary comment count such lines apart, name the first, and do not
