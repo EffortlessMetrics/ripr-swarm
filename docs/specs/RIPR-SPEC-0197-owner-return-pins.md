@@ -6107,24 +6107,72 @@ read only when it derives `PartialEq`, and `clone()` only when it derives
 The run reads `let`, assignments to a local or a part of it, `if`, `if let`,
 `match`, `while`, `loop`, `for` over a range or list, unlabelled `break` and
 `continue`, `return`, `?` except on an error, integer casts and `from`,
-the operators, shared references, and a short list of standard methods. It
+the operators, shared references, a short list of standard methods, and for a
+text the methods that search, cut, split or recase it (#21639). For a list it
+reads the methods that pick, reorder, map, filter or total its parts, `collect`
+into a `Vec` or a `String`, and `push`, `sort` and the like on a local
+(#21646). Decimal numbers, characters, tuples and `parse()` are read as well
+(#21656), a `parse()` without a type only where a `let` or the return type
+gives it. A decimal function whose result depends on the platform, such as
+`sin` or `powf`, is not. An enum of the owner's file is read like a struct, in
+a pattern and in `matches!` too, and `Box`, `Rc` and `Arc` as the value they
+hold (#21660). `println!` and the macros of `log` and `tracing` count for the
+values they take, `panic!` gives no answer where it is reached, and a cut
+`[a..b]` and `std::time::Duration` are read (#21662). So are the `from` of a `From`, unless
+some file of the crate or its tests may call it without its name (`into`, a
+bound such as `T: From<i32>`, or a `?` where the returned error may be of the
+type), a type with lifetimes, a constant of the body,
+`let .. else` and a `Cow` text (#21671), and `mut self`, a constant of the
+type's own `impl`, an `into()` inside `Ok`, `Err` or `Some`, and an
+integer's `try_from` (#21675), `cmp` and `Ordering`, `try_into`, `splitn`,
+`split_at`, `windows` and `chunks`, and a function named where a closure can
+stand, as in `map(ToString::to_string)` (#21680). It
 calls the owner, a method of its own type included, and in the owner the
-functions of its module. A constant, function or struct counts only when the
+functions of its module, and in both an associated function that the owner's
+file declares, such as a constructor (#21580). A constant, function or struct
+counts only when the
 file declares the name once, no `cfg` stands on it, and the diff touches
 neither its lines nor the ones beside them.
 
-It gives no answer for a `use` in the test that imports a constant or function,
-any other call, method or macro, `&mut`, a closure, an
+A constant that the test imports from the owner's file is read too (#21596).
+It gives no answer for another imported constant or function,
+any other call, method or macro, a `&mut` that is kept in a local or returned,
+a closure that assigns, an
 attribute in a body, a valued or labelled `break`, a panic, a failing
 assertion, more than 1,024 steps, or a test with parameters or with an
 attribute other than `#[test]`. No answer keeps the reading the change had. An
 equivalent rewrite keeps it too: the versions must differ at one of a grid of
-at most four integer, `bool` or string inputs.
+at most four integer, decimal, `bool`, character, string, `Option` or list
+inputs, arrays and enums included. Two decimal results that differ by rounding alone count as the same
+there. A file that gives a name such as `f64`, `Option` or `Vec` a meaning of
+its own is not read.
+
+The run takes a name for what it means in the owner's file or in the standard
+library, and gives no answer where another file may give it another meaning: a
+type of the same name that an import, a path or a test may mean, a trait of the
+workspace whose method a library type has, a second `impl` of the type, the
+project's own `Duration`, `cmp` or `Box`, or a type that has its own `Drop`. An
+alias from another file bounds the values like the type it stands for. Nor does
+it follow a second name for a `&mut` value, `any`, `all`, `find` or `position`
+on an iterator that a local holds, a list copied by a hand-written `Clone`, an
+index that does more than read, the decimal sum of an empty list, or a literal
+halfway between two `f32` values. A type alias from outside the workspace is
+not seen.
 
 This run and the statement run above give no answer when an item outside the
 functions uses the owner or renames it (a `static` table, a `const` value, an
 attribute, `use f as g`), or a file of the package names a module file or an
 `include!` that is not indexed: a test may reach the owner there unseen.
+
+What a function leaves in `&mut self` or a `&mut` argument goes back to the
+test and is compared with the returned value (#21653), so a changed call that
+writes an object is run too. Where a call is still made with other arguments
+and another finding asks what it writes, the finding that asks whether the call
+is made keeps its reading (RIPR-SPEC-0351).
+
+A changed condition is run the same way as a returned value (#21597), and so
+is a changed match arm or error path (#21660). Another
+type's method of the owner's name counts as no caller of the owner.
 
 Each changed line is compared with the rest of the change in place. When one
 diff edits two lines of a function and a test notices only one of them, the

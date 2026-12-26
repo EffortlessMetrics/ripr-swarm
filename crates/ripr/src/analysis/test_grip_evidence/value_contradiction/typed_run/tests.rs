@@ -2,9 +2,10 @@
 //! Each function beside the same code compiled here, over the same inputs.
 
 use super::context::Context;
+use super::decimals::{self, FloatType};
 use super::machine::Machine;
 use super::reader::Program;
-use super::values::Data;
+use super::values::{Data, IntType, optional};
 
 fn run(text: &str, arguments: &[i128]) -> Option<Data> {
     let program = Program::read(text, &Context::alone(), &[])?;
@@ -125,6 +126,7 @@ fn a_run_takes_values_apart() {
         fn emptied(a: u8, b: u8) -> u8 { let mut n = b; while let Some(m) = n.checked_sub(1) { n = m; } n + a }
         fn repeated(a: i32, b: i32) -> i32 { let mut n = 0; while n < b && n < 9 { n += 2; } n + a }
         fn defaulted(a: u8, b: u8) -> u8 { a.checked_add(b).unwrap_or(7) }
+        fn limited(a: i32, b: i32) -> i32 { let c = if a > b { 4 } else { 5 }; c.min(3) + c.max(a) }
     }
 }
 
@@ -182,10 +184,7 @@ fn what_the_text_does_not_decide_gives_no_answer() {
         "fn f(a: i32) -> i32 { let mut b = a; let c = &mut b; *c += 1; b }",
         "fn f<T>(a: T) -> T { a }",
         "fn f(a: u128) -> u128 { a }",
-        "fn f(a: i32) -> i32 { println!(); a }",
-        "fn f(a: i32) -> i32 { assert!(a > 0); a }",
         "fn f(a: i32) -> i32 { if a > 0 { panic!() } a }",
-        "fn f(a: i32) -> i32 { (a as f64) as i32 }",
         "fn f(a: usize) -> usize { usize::MAX - a }",
         "fn f(a: usize) -> usize { (0 - a as i64) as usize }",
         "fn f(a: i32) -> i32 { unsafe { a } }",
@@ -223,7 +222,7 @@ fn the_deepest_read_and_run_fit_a_small_stack() -> Result<(), String> {
 
 /// `use m::x;` in a block hides the `x` of the block around it.
 #[test]
-fn an_import_in_a_test_is_read_only_for_types() -> Result<(), String> {
+fn an_imported_name_is_not_read_as_a_local() -> Result<(), String> {
     let context = Context::alone();
     let program = Program::read("fn f() -> i32 { 1 }", &context, &[]).ok_or("the owner is read")?;
     for (import, read) in [
@@ -233,11 +232,11 @@ fn an_import_in_a_test_is_read_only_for_types() -> Result<(), String> {
         ("use m::{Row, x};", false),
         ("use m::Row as x;", false),
         ("use m::*;", false),
-        ("use m::{self};", false),
+        ("use m::{self};", true),
         ("#[cfg(any())] use m::Row;", false),
     ] {
         let test = format!("fn t() {{ let x = 1; {{ {import} assert_eq!(x, 1); }} }}");
-        let found = program.read_test(&test, &context).is_some();
+        let found = program.read_test(("t", &test), None, &context).is_some();
         assert_eq!(found, read, "{import}");
     }
     Ok(())
@@ -247,9 +246,9 @@ fn an_import_in_a_test_is_read_only_for_types() -> Result<(), String> {
 fn the_values_that_the_versions_spell_are_tried_too() {
     let owner = |limit: &str| format!("fn f(a: i32) -> i32 {{ let b = a; b.min({limit}) }}");
     let (new, old) = (owner("50"), owner("-20"));
-    let tried = super::separation_grid(2, &new, &old);
+    let tried = super::grid::separation_grid(2, &new, &old);
     assert_eq!(tried[8..], [50, -20, 20, 51, -19, 21, 49, -21]);
-    assert_eq!(super::separation_grid(4, &new, &old).len(), 8);
+    assert_eq!(super::grid::separation_grid(4, &new, &old).len(), 8);
 }
 
 /// Both panic in the least value by -1, where a wider reading finds 0, and a
@@ -274,4 +273,692 @@ fn a_value_past_its_type_gives_no_answer() {
     let checked = "fn f(a: i32, b: i32) -> Option<i32> { a.checked_rem(b) }";
     let none = i32::MIN.checked_rem(-1).held();
     assert!(run(checked, &[least, -1]).is_some_and(|found| found.same(&none)));
+}
+
+/// Each text method beside the standard library's, with the pattern as a text
+/// and as a character.
+#[test]
+fn a_text_method_gives_what_the_standard_library_gives() {
+    let text = |text: &str| Data::Text(text.to_string());
+    let some = |data: Data| Data::Variant("Some", Some(Box::new(data)));
+    let source = "--a-B--";
+    for (body, expected) in [
+        (
+            "s.trim_matches('-').to_string()",
+            text(source.trim_matches('-')),
+        ),
+        (
+            "s.trim_start_matches('-').to_string()",
+            text(source.trim_start_matches('-')),
+        ),
+        (
+            "s.trim_end_matches(\"-\").to_string()",
+            text(source.trim_end_matches("-")),
+        ),
+        ("s.replace('-', \"+\")", text(&source.replace('-', "+"))),
+        ("s.to_ascii_uppercase() + \"!\"", text("--A-B--!")),
+        ("s.strip_prefix(\"--\")", some(text("a-B--"))),
+        ("s.strip_suffix('x')", Data::Variant("None", None)),
+        ("s.split('-').nth(2)", some(text("a"))),
+        ("s.rsplit(\"-\").nth(2)", some(text("B"))),
+        ("s.chars().rev().last()", some(Data::Char('-'))),
+        (
+            "s.split_once(\"-B\")",
+            some(Data::Tuple(vec![text("--a"), text("--")])),
+        ),
+        ("s.repeat(400)", Data::Unit),
+        ("{ let mut parts = s.split('-'); parts.next() }", Data::Unit),
+        ("s.split(['-', 'a']).next()", Data::Unit),
+    ] {
+        let owner = format!("fn f(s: &str) -> T {{ {body} }}");
+        let found = Program::read(&owner, &Context::alone(), &[])
+            .and_then(|program| Machine::owner_at(&program, vec![text(source)]));
+        // `Unit` stands for no answer.
+        assert_eq!(found.unwrap_or(Data::Unit), expected, "{body}");
+    }
+}
+
+/// Each list method beside the standard library's.
+#[test]
+fn a_list_method_gives_what_the_standard_library_gives() {
+    let source = [3, 1, 2, 2];
+    let list = |parts: Vec<i32>| {
+        let parts = parts.into_iter();
+        Data::Array(
+            parts
+                .map(|part| Data::Int(i128::from(part), None))
+                .collect(),
+        )
+    };
+    let some = |data: Data| Data::Variant("Some", Some(Box::new(data)));
+    let mut sorted = source.to_vec();
+    sorted.sort();
+    sorted.dedup();
+    let all = source.iter();
+    for (returns, body, expected) in [
+        (
+            "Vec<i32>",
+            "v.iter().map(|x| x * 2).collect()",
+            list(all.clone().map(|x| x * 2).collect()),
+        ),
+        (
+            "Vec<i32>",
+            "v.iter().filter(|x| **x > 1).copied().collect()",
+            list(all.clone().filter(|x| **x > 1).copied().collect()),
+        ),
+        (
+            "Vec<i32>",
+            "v.iter().skip(1).step_by(2).copied().collect()",
+            list(all.clone().skip(1).step_by(2).copied().collect()),
+        ),
+        (
+            "Vec<i32>",
+            "v.iter().take_while(|x| **x != 1).copied().collect()",
+            list(all.clone().take_while(|x| **x != 1).copied().collect()),
+        ),
+        (
+            "Vec<i32>",
+            "v.iter().skip_while(|x| **x != 1).copied().collect()",
+            list(all.clone().skip_while(|x| **x != 1).copied().collect()),
+        ),
+        (
+            "Vec<i32>",
+            "{ let mut w = v.to_vec(); w.sort(); w.dedup(); w }",
+            list(sorted),
+        ),
+        (
+            "Vec<i32>",
+            "{ let mut w = Vec::new(); w.push(7); w.insert(0, 8); w }",
+            list(vec![8, 7]),
+        ),
+        ("i32", "v.iter().sum()", all.clone().sum::<i32>().held()),
+        (
+            "i32",
+            "v.iter().product::<i32>()",
+            all.clone().product::<i32>().held(),
+        ),
+        (
+            "i32",
+            "v.iter().fold(9, |a, x| a - x)",
+            all.clone().fold(9, |a, x| a - x).held(),
+        ),
+        ("Option<&i32>", "v.iter().max()", some(3i32.held())),
+        (
+            "Option<&i32>",
+            "v.iter().find(|x| **x < 3)",
+            some(1i32.held()),
+        ),
+        (
+            "Option<usize>",
+            "v.iter().position(|x| *x == 2)",
+            some(2i32.held()),
+        ),
+        (
+            "bool",
+            "v.contains(&2) && v.iter().any(|x| *x > 2)",
+            Data::Bool(true),
+        ),
+        ("bool", "v.iter().all(|x| *x > 2)", Data::Bool(false)),
+        ("i32", "(1..=4).sum()", 10i32.held()),
+        // No answer: a set, a closure that assigns, a local iterator.
+        ("BTreeSet<i32>", "v.iter().copied().collect()", Data::Unit),
+        (
+            "i32",
+            "{ let mut n = 0; v.iter().for_each(|x| n += x); n }",
+            Data::Unit,
+        ),
+        (
+            "Option<&i32>",
+            "{ let mut all = v.iter(); all.next() }",
+            Data::Unit,
+        ),
+    ] {
+        let owner = format!("fn f(v: &[i32]) -> {returns} {{ {body} }}");
+        let found = Program::read(&owner, &Context::alone(), &[])
+            .and_then(|program| Machine::owner_at(&program, vec![list(source.to_vec())]))
+            .unwrap_or(Data::Unit);
+        // `Unit` stands for no answer.
+        assert!(found.same(&expected), "{body}: {found:?}");
+    }
+}
+
+/// What a function leaves in a `&mut` parameter, and the shapes in which a
+/// name could stand for something the run does not write.
+#[test]
+fn a_mutable_parameter_keeps_what_was_written() {
+    let number = |value: i128| Data::Int(value, None);
+    for (body, left) in [
+        ("*a += 1; *a *= 2;", Some(8)),
+        ("if *a > 2 { *a = 0; return; } *a = 9;", Some(0)),
+        ("let a = 5; *a = a;", None),
+        ("let b = &mut *a; *b = 1;", None),
+        ("let b = a; *b = 1;", None),
+        ("a = a;", None),
+    ] {
+        let owner = format!("fn f(a: &mut i32) {{ {body} }}");
+        let found = Program::read(&owner, &Context::alone(), &[])
+            .and_then(|program| Machine::owner_at(&program, vec![number(3)]));
+        let same = match (&found, left) {
+            (Some(found), Some(left)) => found.same(&Data::Tuple(vec![Data::Unit, number(left)])),
+            (found, left) => found.is_none() && left.is_none(),
+        };
+        assert!(same, "{body}: {found:?}");
+    }
+}
+
+/// `Unit` stands for no answer.
+fn answer(owner: &str, argument: Data) -> Data {
+    Program::read(owner, &Context::alone(), &[])
+        .and_then(|program| Machine::owner_at(&program, vec![argument]))
+        .unwrap_or(Data::Unit)
+}
+
+/// The expected values are computed by Rust itself.
+#[test]
+fn a_decimal_number_is_computed_as_rust_computes_it() {
+    let (a, b) = (2.5f64, 2.5f32);
+    let double = |value| decimals::literal(value, Some(FloatType::Double));
+    let single = |value: f32| decimals::literal(f64::from(value), Some(FloatType::Single));
+    let int = |value: i32| Data::Int(i128::from(value), None);
+    let text = |value: String| Data::Text(value);
+    for (returns, body, expected) in [
+        ("f64", "a * 1.1 + 0.1", double(a * 1.1 + 0.1)),
+        (
+            "f64",
+            "{ let k = 0.1 + 0.2; a - k }",
+            double(a - (0.1 + 0.2)),
+        ),
+        ("f64", "-a % 2.0", double(-a % 2.0)),
+        ("f64", "a.round()", double(a.round())),
+        ("f64", "(-a).round()", double((-a).round())),
+        ("f64", "a.sqrt()", double(a.sqrt())),
+        ("f64", "a.max(3.0).min(f64::MAX)", double(3.0)),
+        ("f64", "f64::from(7u8) / a", double(7.0 / a)),
+        ("f64", "7i64 as f64 / 1_0.0", double(0.7)),
+        ("i32", "(a * 1e3) as i32", int(2_500)),
+        ("u8", "(a * 1e3) as u8", int(255)),
+        ("i32", "-a as i32", int(-2)),
+        ("i32", "(a / 0.0) as i32", int(i32::MAX)),
+        ("i32", "((a - a) / 0.0) as i32", int(0)),
+        ("bool", "(a - a) / 0.0 == (a - a) / 0.0", Data::Bool(false)),
+        ("bool", "f64::NAN > a", Data::Bool(false)),
+        ("bool", "a >= 2.5", Data::Bool(true)),
+        ("String", "a.to_string()", text(a.to_string())),
+        // The size of the type, the platform, and another type decide.
+        ("usize", "(a * 1e12) as usize", Data::Unit),
+        ("f64", "a.powf(2.0)", Data::Unit),
+        ("f64", "a.sin()", Data::Unit),
+        ("f64", "a.clamp(3.0, 1.0)", Data::Unit),
+        ("f64", "a as f32", Data::Unit),
+    ] {
+        let found = answer(
+            &format!("fn f(a: f64) -> {returns} {{ {body} }}"),
+            double(a),
+        );
+        assert!(found.same(&expected), "{body}: {found:?}");
+    }
+    for (returns, body, expected) in [
+        ("f32", "a * 1.1 + 0.1", single(b * 1.1 + 0.1)),
+        ("f32", "a / 3.0", single(b / 3.0)),
+        (
+            "String",
+            "(a / 3.0).to_string()",
+            text((b / 3.0).to_string()),
+        ),
+        ("f64", "a as f64", double(2.5)),
+        ("f64", "f64::from(a / 3.0)", double(f64::from(b / 3.0))),
+        // Two literals round as `f32` here, which is not known where they meet.
+        ("f32", "{ let k = 0.1 + 0.2; a - k }", Data::Unit),
+    ] {
+        let found = answer(
+            &format!("fn f(a: f32) -> {returns} {{ {body} }}"),
+            single(b),
+        );
+        assert!(found.same(&expected), "{body}: {found:?}");
+    }
+    // Another order of the same sum differs in the last digit alone.
+    assert!(double((0.1 + 0.2) + 0.3).same(&double(0.1 + (0.2 + 0.3))));
+    assert!(double((0.1 + 0.2) + 0.3).equals(&double(0.1 + (0.2 + 0.3))) == Some(false));
+    assert!(!double(f64::INFINITY).same(&double(1.0)));
+}
+
+#[test]
+fn a_character_method_and_a_parse_give_what_the_standard_library_gives() {
+    let int = |value: i32| Data::Int(i128::from(value), None);
+    let some = |value| optional(Some(value));
+    for (returns, body, expected) in [
+        ("char", "c.to_ascii_uppercase()", Data::Char('F')),
+        ("Option<u32>", "c.to_digit(16)", some(int(15))),
+        ("Option<u32>", "c.to_digit(10)", optional(None)),
+        ("u32", "c as u32", int(102)),
+        ("u8", "c as u8 - b'a'", int(5)),
+        ("u8", "(c as u8).to_ascii_uppercase()", int(70)),
+        ("char", "(c as u8 + 1) as char", Data::Char('g')),
+        ("bool", "c.is_ascii_digit()", Data::Bool(false)),
+        (
+            "bool",
+            "c.is_alphabetic() && !(c as u8).is_ascii_uppercase()",
+            Data::Bool(true),
+        ),
+        ("bool", "matches(c)", Data::Unit),
+    ] {
+        let found = answer(
+            &format!("fn f(c: char) -> {returns} {{ {body} }}"),
+            Data::Char('f'),
+        );
+        assert!(found.same(&expected), "{body}: {found:?}");
+    }
+    let double = |value| decimals::literal(value, Some(FloatType::Double));
+    for (text, returns, body, expected) in [
+        (" 7", "Option<i32>", "s.trim().parse().ok()", some(int(7))),
+        (" 7", "Option<i32>", "s.parse().ok()", optional(None)),
+        ("300", "u8", "s.parse().unwrap_or(9)", int(9)),
+        ("x", "i64", "s.parse::<i64>().unwrap_or_default()", int(0)),
+        (
+            "1.5",
+            "f64",
+            "{ let n: f64 = s.parse().unwrap(); n * 2.0 }",
+            double(3.0),
+        ),
+        (
+            "true",
+            "bool",
+            "s.parse().unwrap_or(false)",
+            Data::Bool(true),
+        ),
+        (
+            "7",
+            "bool",
+            "s.parse::<u8>().is_ok_and(|n| n > 6)",
+            Data::Bool(true),
+        ),
+        (
+            "7",
+            "Result<i32, String>",
+            "{ let n: i32 = s.parse().map_err(|_| \"no\".to_string())?; Ok(n + 1) }",
+            Data::Variant("Ok", Some(Box::new(int(8)))),
+        ),
+        // Nothing says the type, the target decides, or it panics.
+        ("7", "bool", "{ let n = s.parse(); n == Ok(7) }", Data::Unit),
+        ("5000000000", "Option<usize>", "s.parse().ok()", Data::Unit),
+        ("x", "i32", "s.parse().unwrap()", Data::Unit),
+    ] {
+        let owner = format!("fn f(s: &str) -> {returns} {{ {body} }}");
+        let found = answer(&owner, Data::Text(text.to_string()));
+        assert!(found.same(&expected), "{body}: {found:?}");
+    }
+}
+
+/// A file may give a known name another meaning.
+#[test]
+fn a_file_with_its_own_option_or_f64_is_not_read() {
+    use crate::analysis::syntax::parse_clean_source_file;
+    for (source, own) in [
+        ("type f64 = f32;", true),
+        ("enum Option<T> { None, Some(T) }", true),
+        ("use crate::small::Vec;", true),
+        ("use half::f16 as f32;", true),
+        (
+            "use std::option::Option; use std::fmt; struct Options;",
+            false,
+        ),
+    ] {
+        let tree = parse_clean_source_file(source).map(|parse| parse.tree());
+        let found = tree.map(|file| super::context::redefines_a_known_name(&file));
+        assert_eq!(found, Some(own), "{source}");
+    }
+}
+
+#[test]
+fn a_conversion_takes_the_type_that_its_value_goes_to() {
+    let int = |value: i32| Data::Int(i128::from(value), None);
+    let argument = Data::Int(3, IntType::named("i32"));
+    for (owner, expected) in [
+        ("fn f(a: i32) -> i64 { (a + 1).into() }", int(4)),
+        (
+            "fn f(a: i32) -> f64 { let b: f64 = a.into(); b / 2.0 }",
+            decimals::literal(1.5, Some(FloatType::Double)),
+        ),
+        ("fn f(a: Box<i32>) -> i32 { *Box::new(*a) }", int(3)),
+        (
+            "fn f(a: std::rc::Rc<i32>) -> i32 { *std::rc::Rc::new(*a) }",
+            int(3),
+        ),
+        (
+            "fn f(a: i32) -> Vec<i32> { vec![a; 2] }",
+            Data::Array(vec![int(3), int(3)]),
+        ),
+        (
+            "fn f(a: i32) -> bool { matches!(a, 1..=5 if a > 2) }",
+            Data::Bool(true),
+        ),
+        (
+            "fn f(a: i32) -> bool { matches!(a, 1 | 2) }",
+            Data::Bool(false),
+        ),
+        // Nothing says the type, or the type is not one that a run holds.
+        (
+            "fn f(a: i32) -> bool { let b = a.into(); b == 3i64 }",
+            Data::Unit,
+        ),
+        ("fn f(a: i32) -> Cents { a.into() }", Data::Unit),
+        ("fn f(a: i32) -> i32 { *mine::Box::new(a) }", Data::Unit),
+    ] {
+        let found = answer(owner, argument.clone());
+        assert!(found.same(&expected), "{owner}: {found:?}");
+    }
+}
+
+/// The expected values are computed by the standard library.
+#[test]
+fn an_integer_a_cut_or_a_duration_gives_what_rust_gives() {
+    let int = |value: i64| Data::Int(i128::from(value), None);
+    for value in [-128i8, -7, -1, 0, 1, 5, 127] {
+        for (body, expected) in [
+            ("a.count_ones()", int(value.count_ones().into())),
+            ("a.count_zeros()", int(value.count_zeros().into())),
+            ("a.leading_zeros()", int(value.leading_zeros().into())),
+            ("a.trailing_zeros()", int(value.trailing_zeros().into())),
+            ("a.unsigned_abs() as u32", int(value.unsigned_abs().into())),
+            (
+                "a.signum() as u32",
+                int(i64::from(i32::from(value.signum()).cast_unsigned())),
+            ),
+            ("a.rem_euclid(3) as u32", int(value.rem_euclid(3).into())),
+            (
+                "a.div_euclid(-1) as u32",
+                match value.checked_div_euclid(-1) {
+                    Some(found) => int(i64::from(i32::from(found).cast_unsigned())),
+                    None => Data::Unit,
+                },
+            ),
+        ] {
+            let owner = format!("fn f(a: i8) -> u32 {{ {body} }}");
+            let found = answer(&owner, Data::Int(value.into(), IntType::named("i8")));
+            assert!(found.same(&expected), "{body} at {value}: {found:?}");
+        }
+    }
+    let number = Data::Int(1_500, IntType::named("u64"));
+    for (returns, body, expected) in [
+        ("u64", "Duration::from_millis(a).as_secs()", int(1)),
+        (
+            "u64",
+            "Duration::from_millis(a).as_millis() as u64",
+            int(1_500),
+        ),
+        (
+            "bool",
+            "std::time::Duration::from_secs(a) > Duration::ZERO",
+            Data::Bool(true),
+        ),
+        (
+            "Duration",
+            "Duration::from_secs(1) - Duration::from_secs(a)",
+            Data::Unit,
+        ),
+        ("u64", "a.div_ceil(1_000)", int(2)),
+        ("u64", "a.abs_diff(2_000)", int(500)),
+        ("u64", "std::cmp::min(a, 7)", int(7)),
+        ("u64", "{ assert!(a > 5, \"{a}\"); a }", int(1_500)),
+        ("u64", "{ assert!(a < 5); a }", Data::Unit),
+        (
+            "u64",
+            "if a > 5 { a } else { panic!(\"small {a}\") }",
+            int(1_500),
+        ),
+        ("u64", "if a < 5 { a } else { unreachable!() }", Data::Unit),
+        (
+            "u64",
+            "{ println!(\"{a} {}\", a + 1); log::debug!(\"x\"); a }",
+            int(1_500),
+        ),
+        ("u64", "{ println!(\"{}\", other(a)); a }", Data::Unit),
+        ("u64", "{ mine::info!(\"{a}\"); a }", Data::Unit),
+    ] {
+        let found = answer(
+            &format!("fn f(a: u64) -> {returns} {{ {body} }}"),
+            number.clone(),
+        );
+        assert!(found.same(&expected), "{body}: {found:?}");
+    }
+    for (character, expected) in [('b', true), ('g', false), ('Z', false)] {
+        let body = "matches!(c, 'a'..='f')";
+        let found = answer(
+            &format!("fn f(c: char) -> bool {{ {body} }}"),
+            Data::Char(character),
+        );
+        assert!(found.same(&Data::Bool(expected)), "{character}: {found:?}");
+    }
+    let text = |text: &str| Data::Text(text.to_string());
+    for (body, expected) in [
+        ("&s[1..]", text("b\u{e9}")),
+        ("&s[..=1]", text("ab")),
+        ("&s[..]", text("ab\u{e9}")),
+        // Inside a character, past the end, and a start behind the end.
+        ("&s[3..]", Data::Unit),
+        ("&s[..9]", Data::Unit),
+        ("&s[2..1]", Data::Unit),
+    ] {
+        let found = answer(
+            &format!("fn f(s: &str) -> &str {{ {body} }}"),
+            text("ab\u{e9}"),
+        );
+        assert!(found.same(&expected), "{body}: {found:?}");
+    }
+}
+
+#[test]
+fn a_constant_of_the_body_and_a_let_else_run_as_written() {
+    let int = |value: i128| Data::Int(value, None);
+    for (body, at, expected) in [
+        ("const STEP: i32 = 2; a * STEP", 3, int(6)),
+        ("let b = a * STEP; const STEP: i32 = -1 + 3; b", 3, int(6)),
+        (
+            "const TWO: i32 = 2; const FOUR: i32 = TWO * TWO; a + FOUR",
+            3,
+            int(7),
+        ),
+        // Which `STEP` is meant, and what a local's name says, is not read.
+        (
+            "const STEP: i32 = 2; { const STEP: i32 = 3; a * STEP }",
+            3,
+            Data::Unit,
+        ),
+        ("const STEP: i32 = STEP; a * STEP", 3, Data::Unit),
+        ("{ const STEP: i32 = 2; } a", 3, Data::Unit),
+        ("let Some(b) = Some(a) else { return 0 }; b", 3, int(3)),
+        (
+            "let (a, Some(_)) = (9, None::<i32>) else { return a }; a",
+            3,
+            int(3),
+        ),
+        ("let (a, 1) = (9, a) else { return a }; a", 3, int(3)),
+        ("let (a, 1) = (9, a) else { return a }; a", 1, int(9)),
+        ("let 1..=5 = a else { panic!() }; a", 3, int(3)),
+        ("let 1..=5 = a else { panic!() }; a", 7, Data::Unit),
+        (
+            "let mut n = a; loop { let 1.. = n else { break }; n -= 2; } n",
+            3,
+            int(-1),
+        ),
+    ] {
+        let found = answer(
+            &format!("fn f(a: i32) -> i32 {{ {body} }}"),
+            Data::Int(at, IntType::named("i32")),
+        );
+        assert!(found.same(&expected), "{body} at {at}: {found:?}");
+    }
+}
+
+#[test]
+fn only_a_list_of_lifetimes_leaves_the_name_of_a_type() {
+    use super::context::without_lifetimes;
+    for (spelled, name) in [
+        ("Row<'a>", "Row"),
+        ("Row<'a, '_>", "Row"),
+        ("Row<'a, i32>", "Row<'a, i32>"),
+        ("Row<i32>", "Row<i32>"),
+        ("Row", "Row"),
+        ("&Row<'a>", "&Row"),
+    ] {
+        assert_eq!(without_lifetimes(spelled), name);
+    }
+}
+
+#[test]
+fn a_conversion_that_may_fail_and_a_flat_list_give_what_rust_gives() {
+    for value in [-1i64, 0, 127, 255, 256, i64::MAX] {
+        let at = || Data::Int(value.into(), IntType::named("i64"));
+        for (body, expected) in [
+            ("u8::try_from(a).is_ok()", Some(u8::try_from(value).is_ok())),
+            (
+                "i8::try_from(a) == Ok(127)",
+                Some(i8::try_from(value) == Ok(127)),
+            ),
+            (
+                "u8::try_from(a).ok() == None",
+                Some(u8::try_from(value).is_err()),
+            ),
+            // Past 32 bits it depends on the target.
+            (
+                "usize::try_from(a).is_err()",
+                (value != i64::MAX).then_some(value < 0),
+            ),
+        ] {
+            let found = answer(&format!("fn f(a: i64) -> bool {{ {body} }}"), at());
+            let expected = expected.map_or(Data::Unit, Data::Bool);
+            assert!(found.same(&expected), "{body} at {value}: {found:?}");
+        }
+    }
+    for (body, expected) in [
+        ("[Some(a), None, Some(3)].iter().flatten().sum()", 5),
+        ("vec![vec![a, 1], vec![4]].into_iter().flatten().sum()", 7),
+    ] {
+        let at = Data::Int(2, IntType::named("i32"));
+        let found = answer(&format!("fn f(a: i32) -> i32 {{ {body} }}"), at);
+        assert!(found.same(&Data::Int(expected, None)), "{body}: {found:?}");
+    }
+}
+
+/// The expected values are computed by the standard library.
+#[test]
+fn an_order_and_the_parts_of_a_text_or_a_list_are_those_rust_gives() {
+    use std::cmp::Ordering;
+    let ordering = |found: Ordering| match found {
+        Ordering::Less => Data::Variant("Less", None),
+        Ordering::Equal => Data::Variant("Equal", None),
+        Ordering::Greater => Data::Variant("Greater", None),
+    };
+    for value in [-1i32, 2, 5] {
+        for (body, expected) in [
+            ("a.cmp(&2)", ordering(value.cmp(&2))),
+            ("2.cmp(&a)", ordering(2.cmp(&value))),
+            ("a.cmp(&2).reverse()", ordering(value.cmp(&2).reverse())),
+            (
+                "a.cmp(&2).then(std::cmp::Ordering::Less)",
+                ordering(value.cmp(&2).then(Ordering::Less)),
+            ),
+            ("a.partial_cmp(&2).unwrap()", ordering(value.cmp(&2))),
+            (
+                "match a.cmp(&2) { Ordering::Less => Ordering::Equal, other => other }",
+                ordering(value.max(2).cmp(&2)),
+            ),
+            // Some other `Ordering`, or a type whose order is not read.
+            ("mine::Ordering::Less", Data::Unit),
+            ("(a, 1).cmp(&(2, 1))", Data::Unit),
+        ] {
+            let found = answer(
+                &format!("fn f(a: i32) -> Ordering {{ {body} }}"),
+                Data::Int(value.into(), IntType::named("i32")),
+            );
+            assert!(found.same(&expected), "{body} at {value}: {found:?}");
+        }
+    }
+    let text = |text: &str| Data::Text(text.to_string());
+    for (body, expected) in [
+        (
+            "s.splitn(2, ',').collect()",
+            "a,b\u{e9},c".splitn(2, ',').collect::<Vec<_>>(),
+        ),
+        ("s.splitn(0, ',').collect()", Vec::new()),
+        (
+            "s.rsplitn(2, \",\").collect()",
+            "a,b\u{e9},c".rsplitn(2, ',').collect(),
+        ),
+        (
+            "{ let (a, b) = s.split_at(2); vec![b, a] }",
+            vec!["b\u{e9},c", "a,"],
+        ),
+        (
+            "s.char_indices().filter(|(at, _)| *at == 5).map(|(_, c)| c.to_string()).collect()",
+            vec![","],
+        ),
+    ] {
+        let found = answer(
+            &format!("fn f(s: &str) -> Vec<String> {{ {body} }}"),
+            text("a,b\u{e9},c"),
+        );
+        let expected = Data::Array(expected.into_iter().map(text).collect());
+        assert!(found.same(&expected), "{body}: {found:?}");
+    }
+    // Inside a character it panics.
+    let found = answer(
+        "fn f(s: &str) -> usize { s.split_at(4).0.len() }",
+        text("a,b\u{e9},c"),
+    );
+    assert!(found.same(&Data::Unit), "{found:?}");
+}
+
+#[test]
+fn a_function_named_for_a_closure_is_called_with_each_part() {
+    let int = |value: i128| Data::Int(value, None);
+    for (body, expected) in [
+        (
+            "[\"ab\", \"c\"].iter().map(str::len).sum::<usize>() as i32 + a",
+            int(6),
+        ),
+        ("[a, 5].iter().copied().fold(0, i32::max)", int(5)),
+        ("[a, 5].iter().copied().fold(1, i32::wrapping_mul)", int(15)),
+        (
+            "[a, 5, 2].iter().copied().reduce(|x, y| x * y).unwrap()",
+            int(30),
+        ),
+        (
+            "Vec::<i32>::new().into_iter().reduce(i32::max).map_or(a, |b| b)",
+            Data::Unit,
+        ),
+        (
+            "[a, 5].iter().take(0).copied().reduce(i32::max).unwrap_or(9)",
+            int(9),
+        ),
+        (
+            "[a].iter().map(ToString::to_string).collect::<Vec<String>>().len() as i32",
+            int(1),
+        ),
+        (
+            "[-a].iter().copied().map(i32::abs).map(Some).flatten().sum()",
+            int(3),
+        ),
+        (
+            "[a, 5, 9].windows(2).map(|w| w[1] - w[0]).product()",
+            int(8),
+        ),
+        ("[a, 5, 9].chunks(2).map(|c| c[0]).sum()", int(12)),
+        (
+            "{ let v = [a, 5, 9]; let (x, y) = v.split_at(1); x[0] * y[1] }",
+            int(27),
+        ),
+        ("[a, 5].split_first().map_or(0, |(h, t)| h * t[0])", int(15)),
+        // No such function, one that panics, and one with other arguments.
+        ("[a].iter().map(other).sum()", Data::Unit),
+        ("[a, 5].chunks(0).map(|c| c[0]).sum()", Data::Unit),
+        ("{ let v = [a]; v.split_at(2).0[0] }", Data::Unit),
+        ("[a].iter().copied().map(i32::max).sum()", Data::Unit),
+    ] {
+        let found = answer(
+            &format!("fn f(a: i32) -> i32 {{ {body} }}"),
+            Data::Int(3, IntType::named("i32")),
+        );
+        assert!(found.same(&expected), "{body}: {found:?}");
+    }
 }

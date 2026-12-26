@@ -1,7 +1,11 @@
 //! Runs what the reader read.
 
-use super::reader::{Arm, Block, Expression, Function, Pattern, Program, Statement, Step, Type};
+use super::lists::{self, MAX_PARTS};
+use super::reader::{
+    Arm, Block, Expression, Function, Pattern, Place, Program, Statement, Step, Test, Type,
+};
 use super::values::{self, Data};
+use super::{decimals, durations, integers, parsing};
 use ra_ap_syntax::ast::ArithOp;
 
 /// Expressions and statements one run may evaluate. A longer run gives no
@@ -10,9 +14,6 @@ const MAX_STEPS: usize = 1_024;
 
 /// How deep expressions nest, over every function that is running.
 const MAX_NESTING: usize = 64;
-
-/// The parts of one array.
-const MAX_PARTS: usize = 256;
 
 /// What evaluating an expression did, when it is known.
 enum Outcome {
@@ -36,6 +37,8 @@ macro_rules! value_of {
 /// One run of a program.
 pub(super) struct Machine<'p> {
     program: &'p Program,
+    /// Those the test calls beside the program's.
+    functions: &'p [Function],
     /// Every live local of the running function, the innermost last.
     locals: Vec<(String, Data)>,
     /// The functions running below the test.
@@ -48,18 +51,21 @@ pub(super) struct Machine<'p> {
 }
 
 impl<'p> Machine<'p> {
-    /// The owner's result at `arguments`.
+    /// What the owner returns, and leaves in what it may write, at
+    /// `arguments`.
     pub(super) fn owner_at(program: &'p Program, arguments: Vec<Data>) -> Option<Data> {
-        Self::new(program).call(program.functions.first()?, arguments)
+        let (value, written) = Self::new(program).call(program.functions.first()?, arguments)?;
+        Some(result(value, written))
     }
 
     /// What the owner returned to the test, call by call, and whether an
     /// assertion ran, when every assertion holds and the test ends without an
     /// error. `None` when an assertion fails, code panics, or anything is not
     /// decided.
-    pub(super) fn passing_test(program: &'p Program, test: &Block) -> Option<(Vec<Data>, bool)> {
+    pub(super) fn passing_test(program: &'p Program, test: &'p Test) -> Option<(Vec<Data>, bool)> {
         let mut machine = Self::new(program);
-        match machine.block(test)? {
+        machine.functions = &test.functions;
+        match machine.block(&test.body)? {
             Outcome::Value(value) | Outcome::Return(value) => {
                 // `Ok(Err(..))` fails too, and another type may.
                 let passes = match &value {
@@ -75,6 +81,7 @@ impl<'p> Machine<'p> {
     fn new(program: &'p Program) -> Self {
         Self {
             program,
+            functions: &[],
             locals: Vec::new(),
             calls: 0,
             nesting: 0,
@@ -84,36 +91,76 @@ impl<'p> Machine<'p> {
         }
     }
 
-    fn call(&mut self, function: &Function, arguments: Vec<Data>) -> Option<Data> {
+    /// What the function returns, and what it leaves in each parameter it may
+    /// write.
+    fn call(&mut self, function: &Function, arguments: Vec<Data>) -> Option<(Data, Vec<Data>)> {
         if arguments.len() != function.parameters.len() {
             return None;
         }
         let mut locals = Vec::new();
         for ((name, ty), argument) in function.parameters.iter().zip(arguments) {
-            let argument = typed(ty, argument)?;
-            if let Some(name) = name {
-                locals.push((name.clone(), argument));
-            }
+            // No name of a source is empty.
+            let name = name.clone().unwrap_or_default();
+            locals.push((name, typed(ty, argument)?));
         }
         let callers = std::mem::replace(&mut self.locals, locals);
         self.calls += 1;
         let outcome = self.block(&function.body);
         self.calls -= 1;
-        self.locals = callers;
-        match outcome? {
-            Outcome::Value(value) | Outcome::Return(value) => typed(&function.returns, value),
-            Outcome::Break | Outcome::Continue => None,
+        let left = std::mem::replace(&mut self.locals, callers);
+        let value = match outcome? {
+            Outcome::Value(value) | Outcome::Return(value) => typed(&function.returns, value)?,
+            Outcome::Break | Outcome::Continue => return None,
+        };
+        let mut written = Vec::new();
+        for ((writes, (_, ty)), (_, left)) in
+            function.writes.iter().zip(&function.parameters).zip(left)
+        {
+            if *writes {
+                written.push(typed(ty, left)?);
+            }
         }
+        Some((value, written))
     }
 
-    fn owner(&mut self, arguments: Vec<Data>) -> Option<Data> {
+    /// The function at `place`, of the program or of the test. `lent` says
+    /// where the arguments that it may write stand.
+    fn at(&mut self, place: usize, arguments: Vec<Data>, lent: &[Option<&Place>]) -> Option<Data> {
         let program = self.program;
+        let own = &program.functions;
+        let function = match own.get(place) {
+            Some(function) => function,
+            None => self.functions.get(place.checked_sub(own.len())?)?,
+        };
         let from_the_test = self.calls == 0;
-        let value = self.call(program.functions.first()?, arguments)?;
-        if from_the_test {
-            self.returned.push(value.clone());
+        let (value, written) = self.call(function, arguments)?;
+        if place == 0 && from_the_test {
+            self.returned.push(result(value.clone(), written.clone()));
+        }
+        let mut written = written.into_iter();
+        for (writes, lent) in function.writes.iter().zip(lent) {
+            if *writes {
+                let lent = (*lent)?;
+                let path = self.path_to(lent)?;
+                *self.at_place(&lent.local, &path)? = written.next()?;
+            }
         }
         Some(value)
+    }
+
+    /// The path to a place, with the indices in it evaluated.
+    fn path_to<'e>(&mut self, place: &'e Place) -> Option<Vec<PathStep<'e>>> {
+        let mut path = Vec::new();
+        for step in &place.steps {
+            path.push(match step {
+                Step::Field(field) => PathStep::Field(field),
+                Step::Index(index) => match self.expression(index)? {
+                    Outcome::Value(index) => PathStep::Index(index.index()?),
+                    _ => return None,
+                },
+            });
+        }
+        Some(path)
     }
 
     fn block(&mut self, block: &Block) -> Option<Outcome> {
@@ -126,10 +173,16 @@ impl<'p> Machine<'p> {
     fn statements(&mut self, block: &Block) -> Option<Outcome> {
         for statement in &block.statements {
             match statement {
-                Statement::Let(pattern, ty, value) => {
+                Statement::Let(pattern, ty, value, otherwise) => {
                     let value = typed(ty, value_of!(self.expression(value)))?;
+                    let outer = self.locals.len();
                     if !self.binds(pattern, &value)? {
-                        return None;
+                        self.locals.truncate(outer);
+                        // The block of a `let .. else` leaves this one.
+                        return match self.block(otherwise.as_ref()?)? {
+                            Outcome::Value(_) => None,
+                            left => Some(left),
+                        };
                     }
                 }
                 Statement::Expression(expression) => {
@@ -172,10 +225,14 @@ impl<'p> Machine<'p> {
             Expression::Record(..)
             | Expression::Tuple(_)
             | Expression::Array(_)
+            | Expression::Repeat(..)
+            | Expression::Range(..)
             | Expression::Variant(..) => self.composite(expression),
-            Expression::Call(..) | Expression::OwnerMethod(..) | Expression::Method(..) => {
-                self.invocation(expression)
-            }
+            Expression::Call(..)
+            | Expression::Method(..)
+            | Expression::Total(..)
+            | Expression::Lent(_)
+            | Expression::Change(..) => self.invocation(expression),
             _ => self.value(expression),
         }
     }
@@ -190,17 +247,20 @@ impl<'p> Machine<'p> {
                 local.1.clone()
             }
             Expression::Typed(ty, inner) => typed(ty, value_of!(self.expression(inner)))?,
-            Expression::Cast(ty, inner) => values::cast(&value_of!(self.expression(inner)), *ty)?,
+            Expression::Cast(ty, inner) => decimals::cast(&value_of!(self.expression(inner)), ty)?,
             Expression::Convert(ty, inner) => {
-                values::convert(&value_of!(self.expression(inner)), *ty)?
+                decimals::convert(&value_of!(self.expression(inner)), ty)?
             }
+            Expression::Fit(ty, inner) => {
+                integers::fitted(&value_of!(self.expression(inner)), *ty)?
+            }
+            Expression::Parse(ty, inner) => parsing::parse(&value_of!(self.expression(inner)), ty)?,
             Expression::Negate(inner) => {
                 values::negate(&value_of!(self.expression(inner)), unlinked)?
             }
             Expression::Not(inner) => values::not(&value_of!(self.expression(inner)))?,
             // A pattern in a condition binds for the branch it guards.
             Expression::Matches(..) => return None,
-            Expression::Range(..) => return None,
             Expression::Return(value) => {
                 return Some(Outcome::Return(match value {
                     Some(value) => value_of!(self.expression(value)),
@@ -225,8 +285,29 @@ impl<'p> Machine<'p> {
                 };
                 part(&mut whole, &step)?.clone()
             }
+            Expression::Dropped(values) => {
+                for value in values {
+                    value_of!(self.expression(value));
+                }
+                Data::Unit
+            }
+            // A panic that a run reaches ends it without an answer.
+            Expression::Panic => return None,
+            Expression::Cut(whole, bounds, inclusive) => {
+                let whole = value_of!(self.expression(whole));
+                let mut found = [None, None];
+                for (bound, found) in bounds.iter().zip(&mut found) {
+                    if let Some(bound) = bound {
+                        *found = Some(value_of!(self.expression(bound)).index()?);
+                    }
+                }
+                cut(&whole, found, *inclusive)?
+            }
+            Expression::Duration(unit, amount) => {
+                durations::from_units(unit, &value_of!(self.expression(amount)))?
+            }
             Expression::Assert(claim) => {
-                self.asserted = true;
+                self.asserted |= self.calls == 0;
                 if !value_of!(self.expression(claim)).truth()? {
                     return None;
                 }
@@ -268,18 +349,10 @@ impl<'p> Machine<'p> {
                 let right = value_of!(self.expression(right));
                 values::arithmetic(*op, &left, &right, unlinked)?
             }
-            Expression::Assign(name, steps, op, right) => {
+            Expression::Assign(place, op, right) => {
                 let right = value_of!(self.expression(right));
-                let mut path = Vec::new();
-                for step in steps {
-                    path.push(match step {
-                        Step::Field(field) => PathStep::Field(field),
-                        Step::Index(index) => {
-                            PathStep::Index(value_of!(self.expression(index)).index()?)
-                        }
-                    });
-                }
-                self.assign(name, &path, *op, right)?;
+                let path = self.path_to(place)?;
+                self.assign(&place.local, &path, *op, right)?;
                 Data::Unit
             }
             _ => return None,
@@ -397,6 +470,18 @@ impl<'p> Machine<'p> {
                 }
                 Data::Array(found)
             }
+            Expression::Repeat(part, count) => {
+                let part = value_of!(self.expression(part));
+                let count = value_of!(self.expression(count)).index()?;
+                (count <= MAX_PARTS && part.clones_by_part())
+                    .then(|| Data::Array(vec![part; count]))?
+            }
+            // As the iterator that a method is called on.
+            Expression::Range(start, end, inclusive) => {
+                let start = value_of!(self.expression(start));
+                let end = value_of!(self.expression(end));
+                numbers(&start, &end, *inclusive)?
+            }
             Expression::Variant(name, payload) => Data::Variant(
                 name,
                 match payload {
@@ -416,35 +501,102 @@ impl<'p> Machine<'p> {
                 for argument in arguments {
                     found.push(value_of!(self.expression(argument)));
                 }
-                if *place == 0 {
-                    self.owner(found)?
-                } else {
-                    let program = self.program;
-                    self.call(program.functions.get(*place)?, found)?
+                let lent = arguments.iter().map(lent_place).collect::<Vec<_>>();
+                self.at(*place, found, &lent)?
+            }
+            Expression::Lent(place) => {
+                let path = self.path_to(place)?;
+                self.at_place(&place.local, &path)?.clone()
+            }
+            Expression::Method(name, receiver, arguments, places, stands) => {
+                let mut found = vec![value_of!(self.expression(receiver))];
+                // On an iterator that a local holds it takes parts out of it.
+                if lists::stops_early(name)
+                    && matches!(found.first(), Some(Data::Array(_)))
+                    && !matches!(**receiver, Expression::Method(..))
+                {
+                    return None;
+                }
+                let (closure, arguments) = match arguments.split_last() {
+                    Some((closure @ Expression::Closure(..), before)) => (Some(closure), before),
+                    _ => (None, arguments.as_slice()),
+                };
+                for argument in arguments {
+                    found.push(value_of!(self.expression(argument)));
+                }
+                let place = match found.first()? {
+                    Data::Record(shape, _) => places.iter().find(|(ty, _)| shape.ty() == ty),
+                    _ if places.iter().any(|(ty, _)| ty.is_empty()) => return None,
+                    _ => None,
+                };
+                match (place, closure) {
+                    (Some(_), Some(_)) => return None,
+                    (Some((_, place)), None) => {
+                        let mut lent = vec![stands.as_ref()];
+                        lent.extend(arguments.iter().map(lent_place));
+                        self.at((*place)?, found, &lent)?
+                    }
+                    // What the standard library would write is not read.
+                    (None, _) if arguments.iter().any(|lent| lent_place(lent).is_some()) => {
+                        return None;
+                    }
+                    (None, Some(closure)) => {
+                        self.adapted(name, found.first()?, found.get(1..)?, closure)?
+                    }
+                    (None, None) => values::method(name, found.first()?, found.get(1..)?)?,
                 }
             }
-            Expression::OwnerMethod(ty, arguments) => {
+            // An empty list has no part to take the type from.
+            Expression::Total(op, ty, list) => {
+                let Data::Array(parts) = value_of!(self.expression(list)) else {
+                    return None;
+                };
+                let neutral = match (ty, parts.first()) {
+                    // 0.0 or -0.0, by the version of the standard library.
+                    (Type::Float(_), None) if *op != ArithOp::Mul => return None,
+                    (Type::Float(_), _) | (_, Some(Data::Float(..))) => {
+                        decimals::literal(if *op == ArithOp::Mul { 1.0 } else { -0.0 }, None)
+                    }
+                    _ => Data::Int(i128::from(*op == ArithOp::Mul), None),
+                };
+                let mut total = typed(ty, neutral)?;
+                for part in &parts {
+                    total = values::arithmetic(*op, &total, part, self.program.unlinked)?;
+                }
+                total
+            }
+            Expression::Change(place, method, arguments) => {
+                let path = self.path_to(place)?;
                 let mut found = Vec::new();
                 for argument in arguments {
                     found.push(value_of!(self.expression(argument)));
                 }
-                // Another type may have a method of the name.
-                match found.first()? {
-                    Data::Record(shape, _) if shape.name == *ty => {}
-                    _ => return None,
-                }
-                self.owner(found)?
-            }
-            Expression::Method(name, receiver, arguments) => {
-                let receiver = value_of!(self.expression(receiver));
-                let mut found = Vec::new();
-                for argument in arguments {
-                    found.push(value_of!(self.expression(argument)));
-                }
-                values::method(name, &receiver, &found)?
+                lists::change(method, self.at_place(&place.local, &path)?, found)?
             }
             _ => return None,
         }))
+    }
+
+    /// What `closure` gives for `arguments`.
+    pub(super) fn apply(&mut self, closure: &Expression, arguments: Vec<Data>) -> Option<Data> {
+        let Expression::Closure(parameters, body) = closure else {
+            return None;
+        };
+        if parameters.len() != arguments.len() {
+            return None;
+        }
+        let outer = self.locals.len();
+        for ((pattern, ty), argument) in parameters.iter().zip(arguments) {
+            if !self.binds(pattern, &typed(ty, argument)?)? {
+                return None;
+            }
+        }
+        let outcome = self.expression(body);
+        self.locals.truncate(outer);
+        match outcome? {
+            Outcome::Value(value) | Outcome::Return(value) => Some(value),
+            Outcome::Break | Outcome::Continue => None,
+        }
     }
 
     /// A condition, whose `let` patterns bind what follows them.
@@ -517,14 +669,8 @@ impl<'p> Machine<'p> {
         })
     }
 
-    fn assign(
-        &mut self,
-        name: &str,
-        path: &[PathStep<'_>],
-        op: Option<ArithOp>,
-        right: Data,
-    ) -> Option<()> {
-        let unlinked = self.program.unlinked;
+    /// The part of a local that `path` names.
+    fn at_place(&mut self, name: &str, path: &[PathStep<'_>]) -> Option<&mut Data> {
         let (_, mut place) = self
             .locals
             .iter_mut()
@@ -533,6 +679,18 @@ impl<'p> Machine<'p> {
         for step in path {
             place = part(place, step)?;
         }
+        Some(place)
+    }
+
+    fn assign(
+        &mut self,
+        name: &str,
+        path: &[PathStep<'_>],
+        op: Option<ArithOp>,
+        right: Data,
+    ) -> Option<()> {
+        let unlinked = self.program.unlinked;
+        let place = self.at_place(name, path)?;
         let value = match op {
             Some(op) => values::arithmetic(op, place, &right, unlinked)?,
             // The place keeps the type its value had.
@@ -554,6 +712,9 @@ impl<'p> Machine<'p> {
             (Pattern::Name(name), value) => {
                 self.locals.push((name.clone(), value.clone()));
                 true
+            }
+            (Pattern::Range(low, high), Data::Char(character)) => {
+                (*low..=*high).contains(&i128::from(u32::from(*character)))
             }
             (Pattern::Range(low, high), Data::Int(value, ty)) => {
                 // A bound past the type wraps under `allow(overflowing_literals)`.
@@ -595,6 +756,13 @@ impl<'p> Machine<'p> {
                 }
                 true
             }
+            // Another variant of the enum.
+            (Pattern::Record(name, _), Data::Record(shape, _))
+                if name.split_once("::").map(|(ty, _)| ty) == shape.variant_of.as_deref()
+                    && shape.variant_of.is_some() =>
+            {
+                false
+            }
             (Pattern::Variant(name, pattern), Data::Variant(variant, payload)) => {
                 match (name == variant, pattern, payload) {
                     (true, Some(pattern), Some(payload)) => self.binds(pattern, payload)?,
@@ -605,6 +773,23 @@ impl<'p> Machine<'p> {
             }
             _ => return None,
         })
+    }
+}
+
+/// All that a call gives its caller.
+fn result(value: Data, written: Vec<Data>) -> Data {
+    if written.is_empty() {
+        return value;
+    }
+    let mut parts = vec![value];
+    parts.extend(written);
+    Data::Tuple(parts)
+}
+
+fn lent_place(argument: &Expression) -> Option<&Place> {
+    match argument {
+        Expression::Lent(place) => Some(place),
+        _ => None,
     }
 }
 
@@ -622,6 +807,42 @@ fn part<'d>(whole: &'d mut Data, step: &PathStep<'_>) -> Option<&'d mut Data> {
     }
 }
 
+/// `whole[start..end]`. A cut outside the whole or inside a character panics.
+fn cut(whole: &Data, [start, end]: [Option<usize>; 2], inclusive: bool) -> Option<Data> {
+    let start = start.unwrap_or(0);
+    let until = |length: usize| match end {
+        Some(end) if inclusive => end.checked_add(1),
+        Some(end) => Some(end),
+        None => Some(length),
+    };
+    match whole {
+        Data::Array(parts) => {
+            let parts = parts.get(start..until(parts.len())?)?;
+            Some(Data::Array(parts.to_vec()))
+        }
+        Data::Text(text) => {
+            let part = text.get(start..until(text.len())?)?;
+            Some(Data::Text(part.to_string()))
+        }
+        _ => None,
+    }
+}
+
+/// The integers from `start` to `end`.
+fn numbers(start: &Data, end: &Data, inclusive: bool) -> Option<Data> {
+    let (Data::Int(from, from_type), Data::Int(to, to_type)) = (start, end) else {
+        return None;
+    };
+    let ty = from_type.or(*to_type);
+    let end = if inclusive { to.checked_add(1)? } else { *to };
+    if end.checked_sub(*from)? > i128::try_from(MAX_PARTS).ok()? {
+        return None;
+    }
+    Some(Data::Array(
+        (*from..end).map(|value| Data::Int(value, ty)).collect(),
+    ))
+}
+
 /// `value` as a value of the declared type.
 fn typed(ty: &Type, value: Data) -> Option<Data> {
     match (ty, &value) {
@@ -631,9 +852,32 @@ fn typed(ty: &Type, value: Data) -> Option<Data> {
             }
             Some(Data::Int(*number, Some(*ty)))
         }
-        (Type::Bool, Data::Bool(_)) | (Type::Text, Data::Text(_)) => Some(value),
+        (Type::List(ty), Data::Array(parts) | Data::Gathered(parts)) => {
+            let parts = parts.iter().map(|part| typed(ty, part.clone()));
+            Some(Data::Array(parts.collect::<Option<_>>()?))
+        }
+        (Type::Float(ty), Data::Float(number, known)) => decimals::held(*number, *known, Some(*ty)),
+        (Type::Tuple(types), Data::Tuple(parts)) if types.len() == parts.len() => {
+            let parts = types.iter().zip(parts);
+            let parts = parts.map(|(ty, part)| typed(ty, part.clone()));
+            Some(Data::Tuple(parts.collect::<Option<_>>()?))
+        }
+        (Type::Option(_), Data::Variant("None", _)) => Some(value),
+        (Type::Option(ty), Data::Variant("Some", Some(payload))) => {
+            Some(values::optional(Some(typed(ty, (**payload).clone())?)))
+        }
+        (Type::Text, Data::Gathered(parts)) => lists::gathered_text(parts).map(Data::Text),
+        (Type::Duration, Data::Duration(_))
+        | (Type::Bool, Data::Bool(_))
+        | (Type::Char, Data::Char(_))
+        | (Type::Text, Data::Text(_)) => Some(value),
         (Type::Record(name), Data::Record(shape, _)) if shape.name == *name => Some(value),
-        (Type::Other, _) => Some(value),
+        (Type::Enum(name), Data::Record(shape, _)) if shape.ty() == name => Some(value),
+        (Type::Array(ty, length), Data::Array(parts)) if parts.len() == *length => {
+            let parts = parts.iter().map(|part| typed(ty, part.clone()));
+            Some(Data::Array(parts.collect::<Option<_>>()?))
+        }
+        (Type::Other, _) => value.settled().then_some(value),
         _ => None,
     }
 }

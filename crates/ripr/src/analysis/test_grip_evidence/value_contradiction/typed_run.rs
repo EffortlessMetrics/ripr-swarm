@@ -1,38 +1,45 @@
 //! A whole test run on both versions of an owner (#21085).
 //!
 //! This evaluates the test body itself, once with each version: integers with
-//! the type Rust gives them, booleans, strings, records, tuples, arrays,
+//! the type Rust gives them, decimal numbers, booleans, characters, strings, records, tuples, arrays,
 //! `Option` and `Result`. When every test that names the owner is evaluated
 //! to its end and passes on both versions, no test tells them apart.
 //!
 //! Everything a run could do that the sources do not decide gives no answer: a
 //! function outside the owner's module, a method beyond a short list, another
-//! macro, a mutable reference, an attribute, a closure, and an input where the
+//! macro, a mutable reference that is kept or returned, an attribute, a closure that assigns, a `collect`
+//! into anything but a list or a text, and an input where the
 //! arithmetic leaves its type or anything else panics. The reading only
 //! withholds credit, so no answer keeps the reading of the test as it was.
 
+mod callers;
+mod characters;
+mod closures;
 mod context;
+mod decimals;
+mod durations;
 mod grid;
+mod imports;
+mod inputs;
+mod integers;
+mod lists;
 mod machine;
+mod names;
+mod parsing;
 mod reader;
+mod texts;
 mod values;
 
 use super::{InvisibilityReason, Value, code_name_tokens, owner_name_rebinds_in_test};
 use crate::analysis::RustIndex;
 use crate::analysis::facts::{FunctionSummary, TestSummary};
 use context::Context;
-use grid::separation_grid;
+use imports::Imports;
+use inputs::versions_differ;
 use machine::Machine;
+use names::Names;
 use reader::{Program, Type};
 use values::Data;
-
-/// The parameters and record parameters' fields whose values are varied to
-/// find a call that tells the versions apart.
-const MAX_INPUTS: usize = 4;
-
-/// Tried beside the grid: a remainder, a shift or a cast may differ only below
-/// zero or above a signed byte.
-const SIGN_AND_WIDTH: [i128; 2] = [-1, 200];
 
 /// A function whose parameters all have one primitive integer type and whose
 /// result is that type or `bool`, read from its own text.
@@ -40,6 +47,9 @@ pub(super) struct IntegerFunction(Program);
 
 impl IntegerFunction {
     pub(super) fn read(text: &str) -> Option<Self> {
+        if names::needs_its_file(text) {
+            return None;
+        }
         let program = Program::read(text, &Context::alone(), &[])?;
         let function = program.functions.first()?;
         let (_, integer) = function.parameters.first()?;
@@ -78,24 +88,49 @@ pub(in crate::analysis) fn tests_pass_on_both_versions(
     let tests: Vec<&&TestSummary> = tests
         .iter()
         .filter(|test| code_name_tokens(test.body.as_str(), &owner.name) > 0)
+        .filter(|test| !callers::names_only_others(test, owner, index))
         .collect();
     if tests.is_empty() || !tests.iter().all(|test| runs_as_written(test, owner, index)) {
         return None;
     }
     let baseline = current.replacen(after, before, 1);
     let context = Context::of(owner, source, changed_lines)?;
+    // Other code may convert without the owner's name, which is not followed.
+    if context.converts()
+        && context
+            .self_type()
+            .is_none_or(|ty| callers::converts_unnamed(ty, index))
+    {
+        return None;
+    }
+    let names = Names::of(owner, &context, &tests, index)?;
+    let context = context.beside(names);
     let bodies: Vec<&str> = tests.iter().map(|test| test.body.as_str()).collect();
     let current = (current, Program::read(current, &context, &bodies)?);
     let baseline = (
         baseline.as_str(),
         Program::read(&baseline, &context, &bodies)?,
     );
+    // Another file may hold a second `From`, for an argument of another type.
+    let of_a_known_type = |function: &reader::Function| {
+        let mut parameters = function.parameters.iter();
+        parameters.all(|(_, ty)| *ty != Type::Other)
+    };
+    if context.converts() && !current.1.functions.first().is_some_and(of_a_known_type) {
+        return None;
+    }
     let mut called = false;
     let mut asserted = false;
     let mut same_values = true;
-    for body in bodies {
+    for (test, body) in tests.iter().zip(bodies) {
+        let imports = Imports::of(test, owner, &context, index);
+        let file = index.files().get(&test.file).map(|file| file.data());
+        let file = file
+            .as_ref()
+            .zip(imports.as_ref())
+            .map(|(file, imports)| (&*file.source, imports));
         let returned = |program: &Program| {
-            let test = program.read_test(body, &context)?;
+            let test = program.read_test((&test.name, body), file, &context)?;
             Machine::passing_test(program, &test)
         };
         let ((new, asserts), (old, _)) = (returned(&current.1)?, returned(&baseline.1)?);
@@ -131,115 +166,6 @@ fn runs_as_written(test: &TestSummary, owner: &FunctionSummary, index: &RustInde
         && !test.attrs.is_empty()
         && test.generated.is_none()
         && !owner_name_rebinds_in_test(test, owner, Some(index))
-}
-
-/// What one input of the owner can hold.
-enum Input {
-    Integer,
-    Bool,
-    Text,
-}
-
-/// Whether the two versions return different values at some input.
-fn versions_differ(
-    (current_text, current): &(&str, Program),
-    (baseline_text, baseline): &(&str, Program),
-    context: &Context<'_>,
-) -> bool {
-    let differ = || {
-        let parameters = &current.functions.first()?.parameters;
-        let types = parameters.iter().map(|(_, ty)| ty);
-        let zeros = types
-            .clone()
-            .map(|ty| example(ty, context, MAX_INPUTS))
-            .collect::<Option<Vec<Data>>>()?;
-        let mut inputs = Vec::new();
-        for zero in &zeros {
-            collect_inputs(zero, &mut inputs);
-        }
-        if inputs.len() > MAX_INPUTS {
-            return None;
-        }
-        let mut integers = separation_grid(inputs.len(), current_text, baseline_text);
-        integers.extend(SIGN_AND_WIDTH);
-        let sizes: Vec<usize> = inputs
-            .iter()
-            .map(|input| match input {
-                Input::Integer => integers.len(),
-                Input::Bool | Input::Text => 2,
-            })
-            .collect();
-        for mut call in 0..sizes.iter().product::<usize>() {
-            let mut chosen = Vec::new();
-            for size in &sizes {
-                chosen.push(call % size);
-                call /= size;
-            }
-            let mut chosen = chosen.into_iter();
-            let mut arguments = zeros.clone();
-            for argument in &mut arguments {
-                fill(argument, &integers, &mut chosen)?;
-            }
-            let new = Machine::owner_at(current, arguments.clone());
-            let old = Machine::owner_at(baseline, arguments);
-            if let (Some(new), Some(old)) = (new, old)
-                && !new.same(&old)
-            {
-                return Some(());
-            }
-        }
-        None
-    };
-    differ().is_some()
-}
-
-/// A value of the type, with zero, `false` and `""` for its inputs.
-fn example(ty: &Type, context: &Context<'_>, depth: usize) -> Option<Data> {
-    let depth = depth.checked_sub(1)?;
-    Some(match ty {
-        Type::Int(ty) => Data::Int(0, Some(*ty)),
-        Type::Bool => Data::Bool(false),
-        Type::Text => Data::Text(String::new()),
-        Type::Record(name) => {
-            let record = context.record(name)?;
-            let fields = record.fields().iter().map(|(field, ty)| {
-                let ty = reader::declared(ty, context)?;
-                Some((field.clone(), example(&ty, context, depth)?))
-            });
-            Data::Record(record.shape(), fields.collect::<Option<_>>()?)
-        }
-        Type::Other => return None,
-    })
-}
-
-fn collect_inputs(value: &Data, inputs: &mut Vec<Input>) {
-    match value {
-        Data::Int(..) => inputs.push(Input::Integer),
-        Data::Bool(_) => inputs.push(Input::Bool),
-        Data::Text(_) => inputs.push(Input::Text),
-        Data::Record(_, fields) => {
-            for (_, field) in fields {
-                collect_inputs(field, inputs);
-            }
-        }
-        _ => {}
-    }
-}
-
-/// Puts the chosen values into `value`, in the order of [`collect_inputs`].
-fn fill(value: &mut Data, integers: &[i128], chosen: &mut std::vec::IntoIter<usize>) -> Option<()> {
-    match value {
-        Data::Int(number, _) => *number = *integers.get(chosen.next()?)?,
-        Data::Bool(truth) => *truth = chosen.next()? == 1,
-        Data::Text(text) => *text = ["", "a"].get(chosen.next()?)?.to_string(),
-        Data::Record(_, fields) => {
-            for (_, field) in fields {
-                fill(field, integers, chosen)?;
-            }
-        }
-        _ => {}
-    }
-    Some(())
 }
 
 #[cfg(test)]

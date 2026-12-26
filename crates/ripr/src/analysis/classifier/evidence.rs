@@ -32,6 +32,7 @@ use crate::analysis::extract::{
     PlaceholderScope, assertion_reads_placeholder, mask_comments_and_strings,
 };
 use crate::analysis::facts::{FunctionSummary, OracleFact, RustIndex, TestSummary};
+use crate::analysis::facts::{ProbeShapeFact, ProbeShapeKind};
 use crate::analysis::sync_memo::SyncMemo;
 use crate::domain::*;
 use crate::value_origins::LocatedActivationEvidence as ActivationEvidence;
@@ -802,13 +803,9 @@ impl ClassifiedProbeEvidence {
                 || (matches!(
                     context.probe.family,
                     ProbeFamily::Predicate | ProbeFamily::ReturnValue
-                ) && (context.index.files().values().any(|file| {
-                    macro_rules_bodies(&file.source)
-                        .iter()
-                        .any(|body| mentions_identifier(body, &owner.name))
-                }) || crate::analysis::test_grip_evidence::is_statement_body(
-                    &owner.body,
-                ) && a_test_may_go_unseen(context.index, owner)))
+                ) && (macro_names_owner(context.index, owner)
+                    || crate::analysis::test_grip_evidence::is_statement_body(&owner.body)
+                        && a_test_may_go_unseen(context.index, owner)))
         });
         // A rebound assertion can discard its owner call or check a value
         // hidden in its expansion. Only readings that withhold credit follow
@@ -3527,6 +3524,49 @@ impl ClassifiedProbeEvidence {
             (observe, discriminate)
         };
 
+        // #21597: the assertions of a test that passes on both versions of a
+        // changed condition read something else, such as a method of the same
+        // name on another type, or an input on which the versions agree.
+        let (infect, discriminate) = match both_versions {
+            // #21653: so do those of a call that changes an object.
+            Some(reason)
+                if matches!(
+                    context.probe.family,
+                    ProbeFamily::Predicate
+                        | ProbeFamily::SideEffect
+                        | ProbeFamily::CallDeletion
+                        | ProbeFamily::MatchArm
+                        | ProbeFamily::ErrorPath
+                ) =>
+            {
+                use crate::analysis::test_grip_evidence::InvisibilityReason;
+                let weak = |summary: &str| {
+                    StageEvidence::new(StageState::Weak, Confidence::Medium, summary)
+                };
+                match reason {
+                    InvisibilityReason::SameValueAtEveryAssertedInput => (
+                        weak(
+                            if matches!(
+                                context.probe.family,
+                                ProbeFamily::SideEffect | ProbeFamily::CallDeletion
+                            ) {
+                                "Every related test calls the owner with inputs at which both versions return and leave the same values, so no test input reaches a difference"
+                            } else {
+                                "Every related test calls the owner with inputs at which both versions return the same value, so no test input reaches a difference"
+                            },
+                        ),
+                        discriminate,
+                    ),
+                    _ => (
+                        infect,
+                        weak(
+                            "Every related test's assertions hold on the baseline and on the change, so no assertion tells the versions apart",
+                        ),
+                    ),
+                }
+            }
+            _ => (infect, discriminate),
+        };
         // #16609: the generic "no assertion" summary is false when a retained
         // related-test row carries assertion text that is not established as
         // observing the change (a name-only link, for example). Only the
@@ -3915,21 +3955,17 @@ impl ClassifiedProbeEvidence {
             related_call_budget_saturated,
         };
         if both_versions.is_none()
-            && matches!(
-                context.probe.family,
-                ProbeFamily::ReturnValue | ProbeFamily::FieldConstruction
-            )
-            && !owner_has_other_callers
             && !assertion_rebinding.after_module_resolution
             && classified.classify(context.probe) == ExposureClass::Exposed
             && let Some(owner) = context.owner_fn
+            && only_tests_call_owner(context.index, owner, &test_summaries)
             && !a_test_may_go_unseen(context.index, owner)
-            && let Some(before) = context.probe.before.as_deref()
+            && let Some(change) = replaced_text(context, owner)
             && let Some(changed_lines) = context.owner_file_changed_lines.as_deref()
             && let Some(file) = context.index.files().get(&owner.file)
             && let Some(reason) = crate::analysis::test_grip_evidence::tests_pass_on_both_versions(
                 owner,
-                (before, &context.probe.expression),
+                (&change.0, &change.1),
                 &reached_tests,
                 &file.data().source,
                 changed_lines,
@@ -4214,6 +4250,75 @@ impl ClassifiedProbeEvidence {
     pub(in crate::analysis) fn propagation_witness(&self) -> Option<&PropagationWitnessDiagnostic> {
         self.propagation_witness.as_ref()
     }
+}
+
+/// What the diff replaced in `owner` and what it put there: the expression of
+/// a returned value, and the whole line of a condition or a call, whose old
+/// expression is not split from its line.
+fn replaced_text(context: &ProbeContext<'_>, owner: &FunctionSummary) -> Option<(String, String)> {
+    let probe = context.probe;
+    let once = |text: &str| owner.body.matches(text).count() == 1;
+    let of_a_value = matches!(
+        probe.family,
+        ProbeFamily::ReturnValue | ProbeFamily::FieldConstruction
+    );
+    if of_a_value && once(&probe.expression) {
+        return Some((probe.before.clone()?, probe.expression.clone()));
+    }
+    match probe.family {
+        ProbeFamily::ReturnValue
+        | ProbeFamily::FieldConstruction
+        | ProbeFamily::Predicate
+        | ProbeFamily::SideEffect
+        | ProbeFamily::CallDeletion
+        | ProbeFamily::MatchArm
+        | ProbeFamily::ErrorPath => {
+            let old = context.owner_sole_change.as_deref()?.trim();
+            let line = probe.location.line.checked_sub(owner.start_line)?;
+            let new = owner.body.lines().nth(line)?;
+            // A removed call has a finding of its own, which holds the old line.
+            let changed = context.owner_file_changed_lines.as_deref()?;
+            let removed = matches!(
+                probe.family,
+                ProbeFamily::SideEffect | ProbeFamily::CallDeletion
+            ) && old == probe.expression.trim()
+                && changed.contains(&probe.location.line);
+            if !removed
+                && (still_made(context, owner, old) || !new.contains(probe.expression.trim()))
+            {
+                return None;
+            }
+            // A line such as `c` stands nowhere else as a line.
+            Some(if once(new.trim()) {
+                (old.to_string(), new.trim().to_string())
+            } else {
+                (format!("\n{old}\n"), format!("\n{new}\n"))
+            })
+        }
+        _ => None,
+    }
+}
+
+/// Whether the finding asks about a call that the `old` line makes too, with
+/// other arguments. The tests would notice it gone, and the finding on what
+/// the call writes asks about the arguments (RIPR-SPEC-0351).
+fn still_made(context: &ProbeContext<'_>, owner: &FunctionSummary, old: &str) -> bool {
+    let probe = context.probe;
+    let called = |line: &str| {
+        line.split_once('(')
+            .map(|(called, _)| called.trim().to_string())
+    };
+    let writes = |shape: &ProbeShapeFact| {
+        shape.kind == ProbeShapeKind::SideEffect
+            && usize::try_from(shape.start_line) == Ok(probe.location.line)
+    };
+    probe.family == ProbeFamily::CallDeletion
+        && called(old).is_some_and(|before| called(&probe.expression) == Some(before))
+        && context
+            .index
+            .files()
+            .get(&owner.file)
+            .is_some_and(|file| file.data().probe_shapes.iter().any(writes))
 }
 
 pub(in crate::analysis) enum PropagationWitnessDiagnostic {
@@ -4702,7 +4807,18 @@ fn other_function_holds_owner(
     owner: &FunctionSummary,
     test_summaries: &[&TestSummary],
 ) -> bool {
-    index.functions().iter().any(|function| {
+    functions_holding_owner(index, owner, test_summaries)
+        .next()
+        .is_some()
+}
+
+/// The functions that [`other_function_holds_owner`] asks for.
+fn functions_holding_owner<'a>(
+    index: &'a RustIndex,
+    owner: &'a FunctionSummary,
+    test_summaries: &'a [&TestSummary],
+) -> impl Iterator<Item = &'a FunctionSummary> {
+    index.functions().iter().filter(|function| {
         function.id != owner.id
             && (function.calls.iter().any(|call| call.name == owner.name)
                 || mentions_identifier(function.body.as_str(), &owner.name))
@@ -4713,6 +4829,28 @@ fn other_function_holds_owner(
                     .iter()
                     .any(|test| test.file == function.file && test.name == function.name)
             }
+    })
+}
+
+/// #21597: whether no function but the related tests, and no macro, calls or
+/// names `owner`. Another type's method of the same name has the name where it
+/// is declared, which calls nothing.
+fn only_tests_call_owner(
+    index: &RustIndex,
+    owner: &FunctionSummary,
+    test_summaries: &[&TestSummary],
+) -> bool {
+    functions_holding_owner(index, owner, test_summaries).all(|function| {
+        function.name == owner.name && identifier_count(function.body.as_str(), &owner.name) <= 1
+    }) && !macro_names_owner(index, owner)
+}
+
+/// Whether a `macro_rules!` body of the workspace has the owner's name.
+fn macro_names_owner(index: &RustIndex, owner: &FunctionSummary) -> bool {
+    index.files().values().any(|file| {
+        macro_rules_bodies(&file.source)
+            .iter()
+            .any(|body| mentions_identifier(body, &owner.name))
     })
 }
 
@@ -5242,12 +5380,17 @@ fn identifier_spellings<'t>(
 /// True when `name` occurs as a whole identifier in the code of `text`,
 /// ignoring comments and string contents.
 fn mentions_identifier(text: &str, name: &str) -> bool {
+    identifier_count(text, name) > 0
+}
+
+fn identifier_count(text: &str, name: &str) -> usize {
     if name.is_empty() || !text.contains(name) {
-        return false;
+        return 0;
     }
     mask_comments_and_strings(text)
         .split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
-        .any(|token| token == name)
+        .filter(|token| *token == name)
+        .count()
 }
 
 /// Whether a test can reach `owner` without being among the related ones.

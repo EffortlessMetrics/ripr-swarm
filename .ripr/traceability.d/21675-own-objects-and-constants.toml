@@ -1,0 +1,7 @@
+# Own objects and constants in a whole test run (#21675).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/tests_run_on_both_versions_21085.rs::a_method_with_its_own_constant_or_object_is_evaluated",
+  "crates/ripr/tests/tests_run_on_both_versions_21085.rs::a_conversion_that_may_fail_or_an_uneven_text_is_evaluated",
+]
