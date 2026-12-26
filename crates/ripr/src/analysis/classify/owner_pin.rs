@@ -63,6 +63,7 @@ pub(super) mod float_tail;
 mod helper_arguments;
 pub(in crate::analysis::classify) mod path_value;
 mod persisted_macro_scan;
+pub(super) use persisted_macro_scan::stored_macro_binding_sites;
 mod refusal_memo;
 pub(super) mod result_map;
 pub(super) mod returned_closure;
@@ -5770,6 +5771,17 @@ fn is_uncompiled_lexical_source(facts: FileFactsView<'_>) -> bool {
     facts.used_lexical_fallback && facts.role_provenance.outside_module_tree
 }
 
+/// The stored macro-site scans of `index`'s workspace (#11613); `None` for an
+/// index built without a workspace root.
+pub(super) fn stored_macro_scans(
+    index: &RustIndex,
+) -> Option<Arc<crate::analysis::seam_cache::RepoMacroSiteScanCache>> {
+    index
+        .drop_in_manifests
+        .root()
+        .map(persisted_macro_scan::macro_site_scan_cache)
+}
+
 /// One parse per candidate file in the bounded pass. Singleton queries share
 /// that tree/index, and stored candidates prune impossible names.
 fn scan_macro_sites(
@@ -5793,10 +5805,7 @@ fn scan_macro_sites(
     }
     let names = assertion_context_macros();
     // #11613: a stored scan of the same text replays instead of reparsing.
-    let reuse = index
-        .drop_in_manifests
-        .root()
-        .map(persisted_macro_scan::macro_site_scan_cache);
+    let reuse = stored_macro_scans(index);
     let scan_file = |(path, source, candidates): &MacroScanFile<'_>| {
         // Composition established that this parser-refused text cannot be
         // compiled. Its fallback cannot make a real test's macro ambiguous.
@@ -13895,6 +13904,7 @@ fn owner_macro_binding_sites(index: &RustIndex) -> &[OwnerMacroBindingSite] {
             let resolved = resolved_module_edges(index);
             let files: Vec<(&PathBuf, crate::analysis::rust_index::FileFactsView<'_>)> =
                 index.files().iter().collect();
+            let reuse = stored_macro_scans(index);
             map_scans(&files, |(file, facts)| {
                 if facts.macro_candidates.as_deref().is_some_and(|candidates| {
                     !NON_RETURNING_MACROS
@@ -13906,7 +13916,8 @@ fn owner_macro_binding_sites(index: &RustIndex) -> &[OwnerMacroBindingSite] {
                 let module_resolved = |line: usize, declaration: &str| {
                     module_declaration_resolved(&resolved, index, file, line, declaration)
                 };
-                trusted_macro_binding_sites(
+                stored_macro_binding_sites(
+                    reuse.as_deref(),
                     &facts.source,
                     index.macro_scope_crates(),
                     NON_RETURNING_MACROS,

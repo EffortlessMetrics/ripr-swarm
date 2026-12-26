@@ -482,6 +482,8 @@ fn drop_unreached_test_files(
             }
         }
     }
+    // The mentions above scanned every loaded file.
+    workspace::keep_module_tree_scans(root);
     if orphans.is_empty() {
         return loaded_files;
     }
@@ -754,10 +756,10 @@ struct FileMentions {
     targets: Vec<PathBuf>,
 }
 
-/// Reads one file's [`FileMentions`]. A pure function of `path` and `bytes`
-/// (no file system, no run state), so the files of one run can be read on
-/// any thread in any order.
-fn file_mentions(path: &Path, bytes: &[u8]) -> FileMentions {
+/// Reads one file's [`FileMentions`]. The answer depends on `path` and `bytes`
+/// alone, so the files of one run can be read on any thread in any order;
+/// `root` only names the stored scans that may spare a parse (#11613).
+fn file_mentions(root: &Path, path: &Path, bytes: &[u8]) -> FileMentions {
     let is_ident = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
     let mut declared = Vec::new();
     let mut path_stems = Vec::new();
@@ -808,7 +810,7 @@ fn file_mentions(path: &Path, bytes: &[u8]) -> FileMentions {
     // The exact files this file's module edges resolve to (#19984), so
     // the spare above can compare resolved targets instead of names.
     let directory = path.parent().unwrap_or_else(|| Path::new(""));
-    let edges = crate::analysis::syntax::rust_module_tree_edges(&String::from_utf8_lossy(bytes));
+    let edges = workspace::stored_module_tree_edges(root, &String::from_utf8_lossy(bytes));
     // The directory this file's modules resolve below: its own
     // directory, plus its stem when it is not a root or `mod.rs`
     // (#19984; the landed scan carries the inline prefix on the edge,
@@ -894,16 +896,20 @@ fn file_mentions(path: &Path, bytes: &[u8]) -> FileMentions {
 /// reads were the longest single-threaded stretch of a warm `check`
 /// (#13738). `parallel` maps them over the rayon pool; the result is the
 /// same vector either way.
-fn read_file_mentions(files: &[&(PathBuf, Vec<u8>)], parallel: bool) -> Vec<FileMentions> {
+fn read_file_mentions(
+    root: &Path,
+    files: &[&(PathBuf, Vec<u8>)],
+    parallel: bool,
+) -> Vec<FileMentions> {
     if parallel {
         files
             .par_iter()
-            .map(|(path, bytes)| file_mentions(path, bytes))
+            .map(|(path, bytes)| file_mentions(root, path, bytes))
             .collect()
     } else {
         files
             .iter()
-            .map(|(path, bytes)| file_mentions(path, bytes))
+            .map(|(path, bytes)| file_mentions(root, path, bytes))
             .collect()
     }
 }
@@ -918,7 +924,7 @@ fn mentioned_module_names<'a>(
     // siblings, and a nested fan-out would steal their work onto its stack.
     let parallel =
         files.len() >= MENTION_FAN_OUT_MIN_FILES && rayon::current_thread_index().is_none();
-    let parts = read_file_mentions(&files, parallel);
+    let parts = read_file_mentions(root, &files, parallel);
     let mut mentioned = MentionedModules::default();
     for ((path, _), part) in files.iter().zip(parts) {
         let package = owning_manifest_dir(root, path, manifests);

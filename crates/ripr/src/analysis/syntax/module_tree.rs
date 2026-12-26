@@ -196,13 +196,16 @@ pub(crate) fn rust_module_tree_scan(text: &str) -> RustModuleTreeScan {
 /// Every edge comes from a `mod` item or an `include!` call written in the
 /// file, so a text that spells neither the word `mod` nor `include` has no
 /// edge and is answered without a parse (about half the files of a large
-/// workspace, #13738). Any other text is scanned as
-/// [`rust_module_tree_scan`] scans it.
-pub(crate) fn rust_module_tree_edges(text: &str) -> Vec<RustModuleTreeEdge> {
+/// workspace, #13738). Any other text is read by
+/// `scan`, which answers as [`rust_module_tree_scan`] does.
+pub(crate) fn rust_module_tree_edges(
+    text: &str,
+    scan: impl FnOnce(&str) -> RustModuleTreeScan,
+) -> Vec<RustModuleTreeEdge> {
     if !may_spell_module_tree_edge(text) {
         return Vec::new();
     }
-    rust_module_tree_scan(text).edges
+    scan(text).edges
 }
 
 /// Whether `text` spells `include` anywhere, or `mod` with no ASCII
