@@ -3,12 +3,12 @@ mode: fast
 root: fixtures/typescript_rtl_screen_query_owner_shapes/input
 config: <cwd>/fixtures/typescript_rtl_screen_query_owner_shapes/input/ripr.toml
 
-Summary: 6 changed behaviors checked: 0 appear noticed by tests, 6 partly noticed, 0 reached but not noticed, 0 no test path. 6 found, 0 suppressed by your settings
+Summary: 9 changed behaviors checked: 0 appear noticed by tests, 9 partly noticed, 0 reached but not noticed, 0 no test path. 9 found, 0 suppressed by your settings
 
 Changed file(s) by language: typescript = 1
 
 Analysis outcome: findings below (analysis complete)
-  Counts: 1 changed file(s), 12 changed line(s), 6 candidate line(s), 6 changed behavior(s) checked, 6 finding(s)
+  Counts: 1 changed file(s), 18 changed line(s), 9 candidate line(s), 9 changed behavior(s) checked, 9 finding(s)
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
@@ -53,12 +53,15 @@ Next: drill into the top finding:
   no repair start offered: ripr has no complete repair packet for this TypeScript finding (TypeScript preview has owner, related-test, oracle, and changed-behavior evidence but lacks a complete repair packet contract); add or strengthen the test by hand as the Next step above says, then rerun `ripr check`
 
 Hidden:
-  5 lower-priority finding(s) omitted from default human output (TypeScript preview: 5).
+  8 lower-priority finding(s) omitted from default human output (TypeScript preview: 8).
     - src/Badges.tsx:9 (weak); kind: return_value; reason: Related test reaches `Early` but the strongest extracted oracle is `unknown`; upgrade by adding an exact-value (`toBe` / `toEqual` / `toStrictEqual`) assertion or a `toThrow` form…
     - src/Badges.tsx:13 (weak); kind: return_value; reason: Related test reaches `Code` but the strongest extracted oracle is `unknown`; upgrade by adding an exact-value (`toBe` / `toEqual` / `toStrictEqual`) assertion or a `toThrow` form…
     - src/Badges.tsx:17 (weak); kind: return_value; reason: Related test reaches `Join` but the strongest extracted oracle is `unknown`; upgrade by adding an exact-value (`toBe` / `toEqual` / `toStrictEqual`) assertion or a `toThrow` form…
     - src/Badges.tsx:21 (weak); kind: return_value; reason: Related test reaches `Named` but the strongest extracted oracle is `unknown`; upgrade by adding an exact-value (`toBe` / `toEqual` / `toStrictEqual`) assertion or a `toThrow` form…
     - src/Badges.tsx:25 (weak); kind: return_value; reason: Related test reaches `Hidden` but the strongest extracted oracle is `unknown`; upgrade by adding an exact-value (`toBe` / `toEqual` / `toStrictEqual`) assertion or a `toThrow`…
+    - src/Badges.tsx:30 (weak); kind: return_value; reason: Related test reaches `Helper` but the strongest extracted oracle is `unknown`; upgrade by adding an exact-value (`toBe` / `toEqual` / `toStrictEqual`) assertion or a `toThrow`…
+    - src/Badges.tsx:34 (weak); kind: return_value; reason: Related test reaches `Entity` but the strongest extracted oracle is `unknown`; upgrade by adding an exact-value (`toBe` / `toEqual` / `toStrictEqual`) assertion or a `toThrow`…
+    - src/Badges.tsx:39 (weak); kind: return_value; reason: Related test reaches `Nested` but the strongest extracted oracle is `unknown`; upgrade by adding an exact-value (`toBe` / `toEqual` / `toStrictEqual`) assertion or a `toThrow`…
   Hidden classes:
     weak = linked to a test, with only weak evidence of a check
   Full evidence: rerun with --format human-full
