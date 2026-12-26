@@ -467,7 +467,11 @@ fn extract_tests_expanding_suite_factories(
             }
         }
         let mut member_only = default_member_only_locals(&imports, &code);
-        member_only.extend(namespace_member_call_locals(&imports, &code));
+        member_only.extend(namespace_member_call_locals(
+            &imports,
+            &code,
+            source_type_for(file).is_jsx(),
+        ));
         let named_imports = || {
             imports.iter().filter(|import| {
                 !import.namespace
@@ -2659,12 +2663,59 @@ fn dynamic_load_specifiers(source: &str) -> Vec<String> {
                         .is_some_and(|tail| tail.starts_with([')', ',']))
                 })
                 .unwrap_or_else(|| NON_LITERAL_LOAD.to_string());
-            if !specifiers.contains(&specifier) {
-                specifiers.push(specifier);
+            if specifiers.contains(&specifier) {
+                continue;
             }
+            if callee == "require"
+                && specifier == NON_LITERAL_LOAD
+                && ordinary_require_statement(source, at, open)
+            {
+                continue;
+            }
+            specifiers.push(specifier);
         }
     }
     specifiers
+}
+
+/// `logger.require(message);` uses a method unrelated to module loading
+/// (#18679). Recognize only a discarded direct call with one identifier.
+/// Keep literal loads, used results, opaque receivers and spread calls.
+fn ordinary_require_statement(source: &str, at: usize, open: usize) -> bool {
+    let Some(receiver) = source[..at].trim_end().strip_suffix('.') else {
+        return false;
+    };
+    let receiver = receiver.strip_suffix('?').unwrap_or(receiver).trim_end();
+    let name = receiver
+        .rsplit(|c| !is_javascript_identifier_char(c))
+        .next()
+        .unwrap_or_default();
+    if matches!(
+        name,
+        "" | "this" | "module" | "global" | "globalThis" | "window" | "self"
+    ) {
+        return false;
+    }
+    let head = receiver[..receiver.len() - name.len()].trim_end();
+    if !head.is_empty() && !head.ends_with([';', '{', '}']) {
+        return false;
+    }
+    // A binding or import may alias a real loader (`const loader =
+    // import.meta;`). Only exempt an ambient receiver used once. With a
+    // second require site retain the file's conservative load reading.
+    if source.contains("\\u")
+        || word_occurrences(source, "require").nth(1).is_some()
+        || word_occurrences(source, name).nth(1).is_some()
+    {
+        return false;
+    }
+    let Some((argument, rest)) = source[open..].split_once(')') else {
+        return false;
+    };
+    let argument = argument.trim();
+    !argument.is_empty()
+        && argument.chars().all(is_javascript_identifier_char)
+        && (rest.trim_start().starts_with([';', '}']) || rest.trim().is_empty())
 }
 
 /// The entry `dynamic_load_specifiers` records for a load whose argument is
@@ -2739,10 +2790,27 @@ fn default_member_only_locals(imports: &[TypeScriptImport], code: &str) -> Vec<(
 /// destructure, a shadowing declaration or parameter), an index access, a
 /// member assignment, update or `delete`, and a member of another object
 /// spelled the same.
-fn namespace_member_call_locals(imports: &[TypeScriptImport], code: &str) -> Vec<(String, String)> {
+///
+/// A string literal that spells the local is text, not a use of the binding
+/// (#20570: radash tests hold `assert.include(id, '_')` beside
+/// `import * as _`), so literal contents are masked before the search; a
+/// template `${...}` interpolation stays code. A JSX file is searched
+/// unmasked, because the masker does not read JSX text and an apostrophe
+/// there could hide real code.
+fn namespace_member_call_locals(
+    imports: &[TypeScriptImport],
+    code: &str,
+    jsx: bool,
+) -> Vec<(String, String)> {
     if file_is_opaque(code) {
         return Vec::new();
     }
+    let unquoted = if jsx {
+        None
+    } else {
+        byte_preserving_code_mask(code)
+    };
+    let code = unquoted.as_deref().unwrap_or(code);
     const WRITES: [&str; 17] = [
         "++", "--", "+=", "-=", "*=", "/=", "%=", "**=", "<<=", ">>=", ">>>=", "&=", "|=", "^=",
         "&&=", "||=", "??=",

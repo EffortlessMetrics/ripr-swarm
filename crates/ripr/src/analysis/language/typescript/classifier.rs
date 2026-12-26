@@ -3662,6 +3662,23 @@ pub(crate) fn ts_returned_expression_unexercised(
     {
         return false;
     }
+    // Only this additional probe requires the isolated module. For other
+    // contexts retain rule 18's existing literal grid and its verdict.
+    let floor_separates = single_line_replacement
+        && state_operands.is_none()
+        && old_line_text.and_then(returned_line_expression) == Some(old_expression.as_str())
+        && returned_line_expression(line_text) == Some(new_expression.as_str())
+        && literal_eval::separating_floor_parameter(
+            &owner.file,
+            &old_expression,
+            &new_expression,
+            &owner.params,
+        )
+        .is_some_and(|param| {
+            workspace_root.is_some_and(|root| {
+                literal_eval::isolated_floor_return(root, owner, param, line_text, candidates)
+            })
+        });
     let mut evaluated = false;
     for candidate in candidates {
         if !candidate.relation.uses_oracle() {
@@ -3720,6 +3737,24 @@ pub(crate) fn ts_returned_expression_unexercised(
             // other call (`g(2)` that itself calls the owner) is opaque.
             if observed_has_other_call(observed, &owner.name) {
                 return false;
+            }
+            if floor_separates
+                && let [arguments] = argument_lists.as_slice()
+                && observed_is_one_owner_call_spelling(observed, &owner.name, &receivers)
+            {
+                if !literal_eval::return_expression_numbers(
+                    &owner.file,
+                    &old_expression,
+                    &new_expression,
+                    &owner.params,
+                    arguments,
+                )
+                .is_some_and(|(old, new)| old.to_bits() == new.to_bits())
+                {
+                    return false;
+                }
+                evaluated = true;
+                continue;
             }
             if state_operands.is_some() {
                 let masked_body = ts_mask_literals_and_comments(&candidate.test.body_text);
@@ -6530,14 +6565,7 @@ pub(crate) fn is_test_framework_source(source: &str) -> bool {
 /// statement that only exports the owner under its own name
 /// (`module.exports = { price }`, `export { price }`) is not counted (#17977).
 pub(crate) fn owner_module_names_owner_once(owner: &TypeScriptOwner, root: &Path) -> bool {
-    // Read the analyzed snapshot (HEAD under a committed-history diff), the
-    // same text `owner.source_text` came from.
-    let Some(source) = crate::analysis::committed_source::read_source_bytes(root, &owner.file)
-        .ok()
-        .flatten()
-        .and_then(super::decode_source_bytes)
-        .map(super::bounded_read::normalize_crlf)
-    else {
+    let Some(source) = owner_module_source(owner, root) else {
         return false;
     };
     // #17977: a file-level statement that only exports the owner under its
@@ -6557,12 +6585,7 @@ fn owner_module_names_owner_once_beside_properties(
     root: &Path,
     params: &[String],
 ) -> bool {
-    let Some(source) = crate::analysis::committed_source::read_source_bytes(root, &owner.file)
-        .ok()
-        .flatten()
-        .and_then(super::decode_source_bytes)
-        .map(super::bounded_read::normalize_crlf)
-    else {
+    let Some(source) = owner_module_source(owner, root) else {
         return false;
     };
     let Some(owner_source) = owner.source_text.as_deref() else {
@@ -6595,6 +6618,13 @@ fn owner_module_names_owner_once_beside_properties(
         .saturating_sub(word_occurrences(&without_properties, &owner.name));
     let exported = super::owner_export_line::owner_export_line_mentions(&source, &owner.name);
     properties > 0 && word_occurrences(&source, &owner.name) == 1 + exported + properties
+}
+
+/// Read the analyzed snapshot (HEAD under a committed-history diff), the
+/// same text `owner.source_text` came from.
+pub(super) fn owner_module_source(owner: &TypeScriptOwner, root: &Path) -> Option<String> {
+    let bytes = crate::analysis::committed_source::read_source_bytes(root, &owner.file).ok()??;
+    super::decode_source_bytes(bytes).map(super::bounded_read::normalize_crlf)
 }
 
 /// Count of word-bounded occurrences of `name` in `text`.
@@ -7051,7 +7081,7 @@ fn closed_test_body_constants(
 
 /// The text inside a test callback's braces (`() => { ... }`, `async () =>
 /// { ... }`, `function () { ... }`), or `None` for any other shape.
-fn test_callback_block(body: &str) -> Option<&str> {
+pub(super) fn test_callback_block(body: &str) -> Option<&str> {
     let arrow = body.find("=>");
     let open = match arrow {
         Some(arrow) => {
@@ -14888,6 +14918,14 @@ fn ts_apply_post_ladder_rules(
         )];
         return;
     }
+    // #20694: an edit whose only effect is a member of the owner's result
+    // that no related test with an exact assertion names.
+    if let Some(scope) = ts_unread_returned_member(context) {
+        verdict.class = ExposureClass::WeaklyExposed;
+        verdict.discriminate_state = StageState::Weak;
+        verdict.missing = vec![scope.missing(&context.owner.name)];
+        return;
+    }
     // A value seam only: an error message, a mock payload or a state write
     // is observed by matchers the fold cannot read, and demoting it would
     // ask for a repair the test does not need.
@@ -15381,6 +15419,118 @@ fn ts_passed_closure(
         context.line,
         context.line_text,
     )
+}
+
+/// #20694: where the changed line's effect stays, when the owner only returns
+/// it and every related test that could witness it demonstrably leaves it
+/// unread (`returned_member_effect`). A test whose use of the owner's result
+/// cannot be read keeps the verdict.
+fn ts_unread_returned_member(
+    context: &TsPostLadderContext<'_>,
+) -> Option<super::returned_member_effect::EffectScope> {
+    use super::returned_member_effect::{
+        ChangedText, EffectScope, OwnerPlace, effect_scopes, may_observe_teardown, tested_members,
+    };
+    let owner = context.owner;
+    let root = context.workspace_root?;
+    let read = |file: &Path| {
+        super::read_source_text(&root.join(file)).map(super::bounded_read::normalize_crlf)
+    };
+    if owner.owner_kind == OwnerKind::Method {
+        return None;
+    }
+    let witnesses: Vec<_> = context
+        .candidates
+        .iter()
+        .filter(|candidate| {
+            candidate.relation.uses_oracle()
+                && candidate.test.assertions.iter().any(|assertion| {
+                    assertion.oracle_strength.rank() >= OracleStrength::Strong.rank()
+                        || matches!(
+                            assertion.oracle_kind,
+                            OracleKind::MockExpectation | OracleKind::Snapshot
+                        )
+                })
+        })
+        .collect();
+    if witnesses.is_empty() {
+        return None;
+    }
+    let source = read(&owner.file)?;
+    let scopes = effect_scopes(
+        OwnerPlace {
+            file: &owner.file,
+            source: &source,
+            start_line: owner.start_line,
+            end_line: owner.end_line,
+            imports: &owner.imports,
+        },
+        ChangedText {
+            line: context.line,
+            text: context.line_text,
+            old: context.old_line_text,
+        },
+    );
+    let unread_by = |scope: &EffectScope, candidate: &TypeScriptRelatedCandidate<'_>| {
+        let test = candidate.test;
+        let Some(test_source) = read(&test.file) else {
+            return false;
+        };
+        let mut owner_names = vec![owner.name.as_str()];
+        owner_names.extend(import_alias_owner_locals(
+            test,
+            owner,
+            context.alias_map,
+            context.workspace_root,
+        ));
+        owner_names.extend(default_import_owner_locals(
+            test,
+            owner,
+            context.alias_map,
+            context.workspace_root,
+        ));
+        let (keys, renders) = match scope {
+            EffectScope::Teardown { .. } => {
+                return !may_observe_teardown(&test_source)
+                    && test.imports_in_file.iter().all(|import| {
+                        super::returned_member_effect::is_test_library(&import.source)
+                            || owner_names.contains(&import.local.as_str())
+                    });
+            }
+            EffectScope::ReturnedClosure { keys, .. } => (keys, false),
+            EffectScope::ReturnedValue { keys, renders, .. } => (keys, *renders),
+        };
+        let Some(members) = tested_members(&test.file, &test.body_text, &owner_names) else {
+            return false;
+        };
+        // Another owner instance, built by a helper or a setup hook, could
+        // run the closure or read the value where this test cannot be seen to.
+        let reaches_other_code = members.outer_names.iter().any(|name| {
+            test.scope_bindings
+                .iter()
+                .any(|binding| binding.name == *name)
+                || test.imports_in_file.iter().any(|import| {
+                    import.local == *name
+                        && !super::returned_member_effect::is_test_library(&import.source)
+                })
+        });
+        let steady = !renders
+            || (members.steady_renders
+                && !members.outer_names.contains("console")
+                && !test
+                    .mocks_in_file
+                    .iter()
+                    .any(|mock| mock.specifier.contains("react")));
+        keys.is_disjoint(&members.keys)
+            && !reaches_other_code
+            && steady
+            && !super::returned_member_effect::setup_hook_names(&test_source, &owner_names)
+    };
+    scopes.into_iter().find(|scope| {
+        witnesses
+            .iter()
+            .all(|candidate| unread_by(scope, candidate))
+    })
 }
 
 /// RIPR-SPEC-0246 rule 6: `true` only when the changed line is located in a

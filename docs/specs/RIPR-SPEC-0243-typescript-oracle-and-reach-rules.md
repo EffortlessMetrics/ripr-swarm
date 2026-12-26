@@ -2338,6 +2338,12 @@ namespace import, `import { default as u2 }`, a `require()`, or a dynamic `impor
 the relation, since it could reach the sibling outside `local.member(` calls
 (`u2.extend()`, `ns.default.extend()`, `extend()`); this is a blanket
 fail-closed rule, not a check of which names the second binding uses (#13750).
+A discarded method call such as `logger.require(message);` is not by
+itself evidence of a dynamic module load (#18679). This exception requires
+an ambient receiver and one identifier argument, with no other mention of
+the receiver or `require` in the file. A bare `require(message)`,
+a module receiver, signs of a loader alias, a literal specifier or a call
+whose result is used keeps the previous load check.
 A second binding that names a barrel counts too (#14083 A4): a named import
 whose name the barrel's re-exports resolve to the owner's module
 (`import { extend } from '../src/index'` where the index has
@@ -3053,7 +3059,8 @@ the rule only withdraws credit and never adds any. The changed return must
 be at the owner's own function level (no earlier arrow, `function` or
 method head, since a nested parameter can shadow the owner's), the observed
 value may call nothing but the owner directly, and `0` versus `-0` counts
-as different values.
+as different values. An additional mixed-case probe can distinguish case conversions
+when the asserted printable ASCII inputs contain no letters (#18256).
 
 A changed line inside a multi-line `return` (#12380) is judged on the
 enclosing expression, never on the line alone: the continuation line of a
@@ -3077,9 +3084,31 @@ the multiplier's spelling alone reads `infection_unknown` (#11034).
 The adapter makes no assumption about the binding of `Math`. Rounding can
 leave a tested result unchanged. For example, multiplying 2 by either
 0.9 or 0.8 and rounding down gives 1. This rule requires the same bare
-identifier and one unsigned decimal multiplier. It leaves exact assertions
-and arithmetic outside the call, such as `amount - 10`, on their existing
-paths. A proven unentered branch still takes precedence.
+identifier and one unsigned decimal multiplier. A proven unentered branch
+still takes precedence. Arithmetic outside the call, such as `amount - 10`,
+keeps its existing reading.
+
+An exact assertion can also miss the edit. At 2 the usual nearby inputs
+all yield the same rounded result in both versions. For this one change,
+try the ceiling of the reciprocal of the absolute
+difference between the factors, capped at `Number.MAX_SAFE_INTEGER`.
+For example, multiplying 2 by either 0.9 or 0.9000000000000001 and
+rounding down gives 1. At the cap, the two rounded results differ by 1.
+If the estimate exceeds the cap and the results still agree there, try
+`2^52`, the largest safe power of two. For 0.3 and 0.30000000000000004,
+the products round down alike at the cap but differ at `2^52`.
+Use a probe only if the evaluator confirms different results. A probe
+establishes that some input separates the versions. Only the actual
+asserted inputs determine whether the tests do. When all such results
+agree, the finding reads `infection_unknown` without an assertion repair.
+An exact check at 20 still distinguishes 18 from 16.
+
+This check requires a single-line replacement in a module containing
+only one exported function, its one parameter and the returned expression.
+It requires a direct owner call and declines a shadowed `Math`, parameter
+writes and references in the oracle files that could replace the global.
+It does not inspect external runtime setup. The existing literal grid
+remains available outside this case.
 
 The `String` / `JSON.stringify` fold holds only for the built-in globals. It
 is refused, and the existing verdict kept, when an owner parameter is named
@@ -3313,8 +3342,10 @@ operator (`a + true ? ...`) and an `&&` / `||` operand in a value position
 (`return name || fallback.label`, which returns the operand's value rather
 than its truth, so `name || true` changes the result for any input where the
 operand is not exactly `true`) are not read (#18632 review). Nor is a
-condition that may have a side effect: an increment or decrement, `new`,
-`await`, `yield`, `delete`, a call or a tagged template (`++count ? ...` or
+condition that may have a side effect. This includes ordinary and compound
+assignments at any depth, optional calls such as `next?.()` (#18679),
+increments and decrements, `new`, `await`, `yield`, `delete`, calls and tagged
+templates (`++count ? ...` or
 `if (it.next().done)` becoming `true` also drops the effect, so every input
 can tell the versions apart); `typeof (x)` and `void (x)` are not calls.
 A getter owner is not read: its inputs are receiver state, and a getter call
