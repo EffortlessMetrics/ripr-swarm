@@ -118,7 +118,7 @@ const BODIES: &[&str] = &[
     "fn narrow_compare(a: u8) -> i32 { if a + 250 > 5 { 1 } else { 0 } }",
     "fn mixed_compare(a: u8, b: u32) -> u32 { if a + 1 > 5 { b } else { 0 } }",
     "fn commented(x: u32) -> u32 { /* } */ x + 1 // { \n }",
-    "fn text(x: u32) -> u32 { let _s = ['}', '{']; x + 2 }",
+    "fn text(x: u32) -> u32 { let _s = b\"}{\"; x + 2 }",
     "fn none() -> u32 { 41 + 1 }",
     "fn pattern((a, b): (u32, u32)) -> u32 { a + b }",
     "fn bound(x @ 1..=9: u32) -> u32 { x }",
@@ -191,6 +191,14 @@ fn planned_fold_equals_the_replaced_fold_on_every_body_and_argument_list() {
     // The comparison is only worth having if both answers occur often.
     assert!(evaluated > 100, "evaluated {evaluated}");
     assert!(withheld > 100, "withheld {withheld}");
+}
+
+/// #21639: the replaced fold read no body with a character in it.
+#[test]
+fn a_brace_in_a_character_is_no_brace_of_the_body() {
+    let body = "fn text(x: u32) -> u32 { let _s = ['}', '{']; x + 2 }";
+    assert_eq!(fold_function_value(body, &[5]), Some(Value::Int(7)));
+    assert_eq!(reference_fold_function_value(body, &[5]), None);
 }
 
 #[test]

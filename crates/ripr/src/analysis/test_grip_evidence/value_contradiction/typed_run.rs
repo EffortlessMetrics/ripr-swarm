@@ -16,6 +16,7 @@ mod grid;
 mod imports;
 mod machine;
 mod reader;
+mod texts;
 mod values;
 
 use super::{InvisibilityReason, Value, code_name_tokens, owner_name_rebinds_in_test};
@@ -27,6 +28,7 @@ use imports::Imports;
 use machine::Machine;
 use ra_ap_syntax::AstNode;
 use reader::{Program, Type};
+use texts::example_texts;
 use values::Data;
 
 /// The parameters and record parameters' fields whose values are varied to
@@ -171,11 +173,13 @@ fn versions_differ(
         }
         let mut integers = separation_grid(inputs.len(), current_text, baseline_text);
         integers.extend(SIGN_AND_WIDTH);
+        let texts = example_texts(inputs.len(), [current_text, baseline_text]);
         let sizes: Vec<usize> = inputs
             .iter()
             .map(|input| match input {
                 Input::Integer => integers.len(),
-                Input::Bool | Input::Text => 2,
+                Input::Bool => 2,
+                Input::Text => texts.len(),
             })
             .collect();
         for mut call in 0..sizes.iter().product::<usize>() {
@@ -187,7 +191,7 @@ fn versions_differ(
             let mut chosen = chosen.into_iter();
             let mut arguments = zeros.clone();
             for argument in &mut arguments {
-                fill(argument, &integers, &mut chosen)?;
+                fill(argument, (&integers, &texts), &mut chosen)?;
             }
             let new = Machine::owner_at(current, arguments.clone());
             let old = Machine::owner_at(baseline, arguments);
@@ -252,14 +256,18 @@ fn collect_inputs(value: &Data, inputs: &mut Vec<Input>) {
 }
 
 /// Puts the chosen values into `value`, in the order of [`collect_inputs`].
-fn fill(value: &mut Data, integers: &[i128], chosen: &mut std::vec::IntoIter<usize>) -> Option<()> {
+fn fill(
+    value: &mut Data,
+    (integers, texts): (&[i128], &[String]),
+    chosen: &mut std::vec::IntoIter<usize>,
+) -> Option<()> {
     match value {
         Data::Int(number, _) => *number = *integers.get(chosen.next()?)?,
         Data::Bool(truth) => *truth = chosen.next()? == 1,
-        Data::Text(text) => *text = ["", "a"].get(chosen.next()?)?.to_string(),
+        Data::Text(text) => *text = texts.get(chosen.next()?)?.clone(),
         Data::Record(_, fields) => {
             for (_, field) in fields {
-                fill(field, integers, chosen)?;
+                fill(field, (integers, texts), chosen)?;
             }
         }
         _ => {}
