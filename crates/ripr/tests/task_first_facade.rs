@@ -2594,8 +2594,9 @@ fn explain_names_truncation_when_seam_reverse_cannot_check() -> Result<(), Strin
     Ok(())
 }
 
-/// #15269: use the real diff and replay its scoped navigation. The return
-/// expression on line six must never become a repair for the loop on line three.
+/// #15269 / RIPR-SPEC-0370: use the real diff and replay its scoped navigation.
+/// The loop-header range is modeled as a `return_value` probe; the return on
+/// line six must never become a repair for the loop on line three.
 #[test]
 fn static_unknown_range_id_routes_to_inspection() -> Result<(), String> {
     let fixture = Fixture::empty("static-unknown-range")?;
@@ -2624,7 +2625,7 @@ fn static_unknown_range_id_routes_to_inspection() -> Result<(), String> {
         .find(|line| line.starts_with("no_static_path|src/lib.rs:3|"))
         .ok_or_else(|| format!("missing changed range row:\n{report}"))?;
     let (_, id) = row.rsplit_once("|id=").ok_or("missing range id")?;
-    assert_eq!(id, "probe:src_lib.rs:static_unknown:af53f993");
+    assert_eq!(id, "probe:src_lib.rs:return_value:6ce4b3e6");
     assert!(
         !report.contains("ripr repair ") && !report.contains("repairable=1"),
         "{report}"
@@ -2644,7 +2645,7 @@ fn static_unknown_range_id_routes_to_inspection() -> Result<(), String> {
     assert!(
         stdout_text(&explain)
             .lines()
-            .any(|line| line.contains("|src/lib.rs:3|for i in 0..=n {") && line.ends_with(id)),
+            .any(|line| line.contains("|src/lib.rs:3|0..=n|") && line.ends_with(id)),
         "{}",
         stdout_text(&explain)
     );
@@ -2654,20 +2655,25 @@ fn static_unknown_range_id_routes_to_inspection() -> Result<(), String> {
         vec!["agent", "repair", "--seam-id", id, "--phase", "before"],
     ] {
         let refused = run_ripr(root, &args)?;
-        assert_exit(&refused, 3, "static_unknown cannot start a repair");
+        assert_exit(
+            &refused,
+            3,
+            "unready return_value gap cannot start a repair",
+        );
         let message = stderr_text(&refused);
         assert!(
-            message.contains("static_unknown finding ID has no repair seam")
-                && message.contains("ripr explain")
-                && !message.contains("stale")
-                && !message.contains("ripr pilot"),
+            message.contains("not repair-eligible")
+                || message.contains("not ready for an automatic repair"),
             "{message}"
+        );
+        assert!(
+            !message.contains("stale"),
+            "refusal must not call the current ID stale:\n{message}"
         );
     }
     // #17156: the canonical gap ID `ripr check` prints for the same finding
-    // carries the static_unknown family too. Every surface names the
-    // terminal state and the inspection route instead of calling the
-    // current ID stale and pointing at the pilot listing.
+    // carries the return_value family too. Every surface names the terminal
+    // state and a recovery route instead of calling the current ID stale.
     let json = run_ripr(
         root,
         &["check", "--quiet", "--base", "HEAD~1", "--format", "json"],
@@ -2684,7 +2690,7 @@ fn static_unknown_range_id_routes_to_inspection() -> Result<(), String> {
         .ok_or_else(|| format!("missing canonical gap ID: {json}"))?
         .to_string();
     assert!(
-        gap.starts_with("gap:rust:src/lib.rs:sum_to:static_unknown:static_unknown:"),
+        gap.starts_with("gap:rust:src/lib.rs:sum_to:return_value:return_value:"),
         "{gap}"
     );
     for args in [
@@ -2697,14 +2703,15 @@ fn static_unknown_range_id_routes_to_inspection() -> Result<(), String> {
         let message = stderr_text(&refused);
         assert!(
             !refused.status.success()
-                && message.contains("static_unknown gap ID has no repair seam")
-                && message.contains("ripr explain")
-                && !message.contains("stale")
-                && !message.contains("ripr pilot"),
+                && (message.contains("not repair-eligible")
+                    || message.contains("not ready for an automatic repair"))
+                && message.contains("ripr pilot")
+                && !message.contains("stale"),
             "{args:?}: {message}"
         );
-        // The structured remedy on the JSON surfaces is the inspection
-        // command, not the pilot listing.
+        // Structured JSON refusals route this gap to the stub, since the
+        // crate has no tests layout and `ripr agent stub` adds the inline
+        // module (#15279); the pilot listing stays an alternative.
         if args.contains(&"--json") {
             let document: serde_json::Value =
                 serde_json::from_str(&stdout_text(&refused)).map_err(|e| e.to_string())?;
@@ -2712,10 +2719,24 @@ fn static_unknown_range_id_routes_to_inspection() -> Result<(), String> {
                 .as_object()
                 .or_else(|| document["run_limitations"][0]["remedy"].as_object())
                 .ok_or_else(|| format!("{args:?}: missing remedy: {document}"))?;
-            assert_eq!(remedy["command"], "ripr explain", "{args:?}: {document}");
-            assert_eq!(
-                remedy["alternatives"],
-                serde_json::json!([]),
+            let command = remedy["command"]
+                .as_str()
+                .ok_or_else(|| format!("{args:?}: missing remedy command: {document}"))?;
+            assert!(
+                command.starts_with("ripr agent stub --root ")
+                    && command.ends_with("--at src/lib.rs:3 --kind return_value"),
+                "{args:?}: {document}"
+            );
+            assert!(
+                remedy["alternatives"]
+                    .as_array()
+                    .is_some_and(|alternatives| {
+                        alternatives.iter().any(|alternative| {
+                            alternative
+                                .as_str()
+                                .is_some_and(|text| text.starts_with("ripr pilot --root "))
+                        })
+                    }),
                 "{args:?}: {document}"
             );
         }
@@ -4520,6 +4541,9 @@ fn unchanged_continue_withholds_the_restart_the_gate_refuses() -> Result<(), Str
         status_text
             .contains("strengthening the assertion of the test you added (`tests/pricing.rs`)")
             && status_text.contains("leaving the existing tests unchanged")
+            // #20247: the intended value, and a report on a mismatch.
+            && status_text.contains("the exact value the change is meant to produce")
+            && status_text.contains("report it instead of asserting it")
             && status_text.contains("--base <commit before your source change>")
             && !status_text.contains("the oracle of the related test"),
         "{status_text}"
@@ -7942,6 +7966,8 @@ fn member_context_selector_shadowed_by_a_root_package_file_is_refused() -> Resul
 mod brief_diff_status;
 #[path = "task_first_facade/field_snapshot.rs"]
 mod field_snapshot;
+#[path = "task_first_facade/no_tests_layout_stub_route.rs"]
+mod no_tests_layout_stub_route;
 #[path = "task_first_facade/panic_marker.rs"]
 mod panic_marker;
 

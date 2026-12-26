@@ -191,7 +191,7 @@ pub(super) fn cap_omitted_findings(report: &Value) -> Option<(u64, bool)> {
 /// when a dropped seam can sit on a changed line (#17806). The producer says
 /// so explicitly; a document without that statement keeps the conservative
 /// reading that any cap omission may.
-fn cap_may_hide_changed_lines(scope: &Value) -> bool {
+pub(crate) fn cap_may_hide_changed_lines(scope: &Value) -> bool {
     scope
         .get("cap_omitted_seams")
         .is_some_and(|v| v.as_u64() != Some(0))

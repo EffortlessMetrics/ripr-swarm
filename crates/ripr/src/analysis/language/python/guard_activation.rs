@@ -533,12 +533,31 @@ pub(super) fn python_guard_entered_by_every_call(
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
 ) -> bool {
+    guarded_channel_retained(owner, owner_source, changed_line, related_candidates, focus)
+        && python_line_entered_by_every_call(
+            owner,
+            owner_source,
+            changed_line,
+            related_candidates,
+            focus,
+        )
+}
+
+/// Whether every strong related call provably enters every plain `if` guard
+/// around a changed line, without the effect-channel retention requirement of
+/// [`python_guard_entered_by_every_call`]. This answers only line reach; it is
+/// strict in the same way and returns `false` for unguarded, unreadable or
+/// potentially intercepted control flow.
+pub(super) fn python_line_entered_by_every_call(
+    owner: &PythonOwner,
+    owner_source: &str,
+    changed_line: usize,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    focus: &PythonAssertionFocus,
+) -> bool {
     let Some(conditions) = entered_if_conditions(owner, owner_source, changed_line) else {
         return false;
     };
-    if !guarded_channel_retained(owner, owner_source, changed_line, related_candidates, focus) {
-        return false;
-    }
     let constants = unrebound_constants(owner, related_candidates);
     // A credit on rows that enter the guard: a second run of the owner
     // takes none of those rows away (#19548).
@@ -1222,8 +1241,15 @@ fn callee_precedes(before: &str) -> bool {
 /// Whether a conjunct can rebind or mutate a parameter another conjunct
 /// reads. The `isinstance(` and `len(` atoms the guard reader evaluates
 /// itself are not such a call; anything called inside or after them is.
+/// Neither is a `NAME.startswith(..)` / `NAME.endswith(..)` atom over string
+/// literals.
 pub(super) fn conjunct_can_rebind(conjunct: &str) -> bool {
     let conjunct = conjunct.trim();
+    // `NAME.startswith("lit")` calls a builtin `str` method on literals, or
+    // is left unread (`str_affix_guard.rs`).
+    if super::str_affix_guard::is_affix_conjunct(conjunct) {
+        return false;
+    }
     let rest = conjunct
         .strip_prefix("isinstance(")
         .or_else(|| conjunct.strip_prefix("len("))

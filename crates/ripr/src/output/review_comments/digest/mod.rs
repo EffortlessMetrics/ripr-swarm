@@ -2,10 +2,10 @@
 mod classification;
 
 pub(crate) use classification::{
-    PREVIEW_NOT_PROJECTED, PREVIEW_UNLISTED_NOTE, bounded_report, changed_limitations,
-    exact_changed_line, gap_ledger_report, has_unplaced_limitation, limitation_label,
-    limitation_message, outside_changed_lines, preview_files_unlisted, row_behavior, row_location,
-    unlisted_count,
+    PREVIEW_NOT_PROJECTED, PREVIEW_UNLISTED_NOTE, bounded_report, cap_may_hide_changed_lines,
+    changed_limitations, exact_changed_line, gap_ledger_report, has_unplaced_limitation,
+    limitation_label, limitation_message, outside_changed_lines, preview_files_unlisted,
+    row_behavior, row_location, unlisted_count,
 };
 
 use classification::{

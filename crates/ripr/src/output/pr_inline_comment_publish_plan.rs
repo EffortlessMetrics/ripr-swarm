@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::baseline_delta::{PreparedAnalysisScope, reported_gap_absence_not_evaluated_reason};
 use super::markdown::{code_span, code_span_content, inline_prose, inline_prose_literal, prose};
 use super::review_comments::SUMMARY_REASON_INLINE_CAP_REACHED;
+use super::review_comments::digest::cap_may_hide_changed_lines;
 
 const SCHEMA_VERSION: &str = "0.1";
 const REPORT_KIND: &str = "pr_inline_comment_publish_plan";
@@ -170,7 +171,8 @@ struct PlanSummary {
     summary_only: usize,
     suppressed: usize,
     /// Findings `review-comments` left out of its report at the item limit
-    /// (`analysis_scope.cap_omitted_seams`, #20325). Omitted when zero.
+    /// (`analysis_scope.cap_omitted_seams`, #20325). Omitted when zero, and
+    /// when the report says none of them can sit on a changed line.
     #[serde(skip_serializing_if = "is_zero")]
     cap_omitted_seams: u64,
     /// Code points it did not evaluate at all (`unevaluated_seams` plus
@@ -314,7 +316,11 @@ pub(crate) fn build_comment_publish_plan_report(
     report.summary.summary_only = summary_only.len();
     report.summary.suppressed = suppressed.len();
     let scope_count = |key: &str| guidance["analysis_scope"][key].as_u64().unwrap_or(0);
-    report.summary.cap_omitted_seams = scope_count("cap_omitted_seams");
+    // A cap that dropped only unchanged code hides nothing from this pull
+    // request, as the summary comment already reads it.
+    if cap_may_hide_changed_lines(&guidance["analysis_scope"]) {
+        report.summary.cap_omitted_seams = scope_count("cap_omitted_seams");
+    }
     report.summary.unevaluated_seams =
         scope_count("unevaluated_seams").saturating_add(scope_count("budget_stopped_seams"));
 
@@ -1006,7 +1012,7 @@ fn existing_comment_at_same_line<'a>(
 fn projected_published_body_bytes(body: &str, dedupe_key: &str) -> usize {
     body.len()
         .saturating_mul(2)
-        .saturating_add(dedupe_key.len())
+        .saturating_add(super::pr_inline_comment_github::encode_marker_key(dedupe_key).len())
         .saturating_add(PUBLISHED_BODY_WRAPPER_BYTES)
 }
 

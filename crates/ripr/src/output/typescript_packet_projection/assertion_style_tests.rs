@@ -2,7 +2,7 @@
 //! assertion style (#17346).
 
 use super::AssertionStyle::{Ava, Chai, Matcher, NodeAssert, NodeTestContext};
-use super::{respell, style_of_assertion};
+use super::{is_rejection_assertion, respell, respell_rejection, style_of_assertion};
 
 #[test]
 fn node_assert_spells_the_value_and_throw_shapes() {
@@ -49,15 +49,32 @@ fn a_pinned_throw_message_stays_a_matcher_in_node_assert() {
         respell("expect(f(x)).toThrow(\"it's bad\")", NodeTestContext),
         "t.assert.throws(() => f(x), { message: \"it's bad\" })"
     );
-    // A RegExp or an error class is already a valid matcher.
+    // A bare RegExp is matched against `Error: boom`, so an anchored pattern
+    // that passes in Jest would fail.
     assert_eq!(
-        respell("expect(f(x)).toThrow(/boom/)", NodeAssert),
-        "assert.throws(() => f(x), /boom/)"
+        respell("expect(f(x)).toThrow(/^boom$/)", NodeAssert),
+        "assert.throws(() => f(x), { message: /^boom$/ })"
     );
+    // An error class is already a valid matcher.
     assert_eq!(
-        respell("expect(f(x)).toThrow('a' + b)", NodeAssert),
-        "assert.throws(() => f(x), 'a' + b)"
+        respell("expect(f(x)).toThrow(errors.ParseError)", NodeTestContext),
+        "t.assert.throws(() => f(x), errors.ParseError)"
     );
+}
+
+#[test]
+fn node_assert_throw_leaves_an_argument_that_may_be_a_message() {
+    // Either may be a string at run time, which `assert.throws` would read as
+    // the failure message and so accept any thrown error.
+    for style in [NodeAssert, NodeTestContext] {
+        for kept in [
+            "expect(f(x)).toThrow('a' + b)",
+            "expect(f(x)).toThrow(expectedError)",
+            "expect(f(x)).toThrow(EXPECTED_MESSAGE)",
+        ] {
+            assert_eq!(respell(kept, style), kept, "{style:?} {kept}");
+        }
+    }
 }
 
 #[test]
@@ -69,10 +86,34 @@ fn ava_and_chai_spell_their_own_forms() {
         ),
         "t.is(clamp(/* boundary input for x == 10 */), expected)"
     );
+    // The expected error type survives: a bare `t.throws` would pass for a
+    // RangeError as well as a TypeError.
     assert_eq!(
         respell("expect(parse(x)).toThrow(TypeError)", Ava),
+        "t.throws(() => parse(x), { instanceOf: TypeError })"
+    );
+    assert_eq!(
+        respell("expect(parse(x)).toThrow(errors.ParseError)", Ava),
+        "t.throws(() => parse(x), { instanceOf: errors.ParseError })"
+    );
+    assert_eq!(
+        respell("expect(parse(x)).toThrow(/bad input/i)", Ava),
+        "t.throws(() => parse(x), { message: /bad input/i })"
+    );
+    assert_eq!(
+        respell("expect(parse(x)).toThrow()", Ava),
         "t.throws(() => parse(x))"
     );
+    // A string is a substring check in Jest but exact in AVA, and other
+    // arguments have no AVA spelling here: left unchanged, never weakened.
+    for kept in [
+        "expect(parse(x)).toThrow('bad input')",
+        "expect(parse(x)).toThrow(new TypeError('x'))",
+        "expect(parse(x)).toThrow(expectedError)",
+        "expect(parse(x)).toThrow(EXPECTED_MESSAGE)",
+    ] {
+        assert_eq!(respell(kept, Ava), kept, "{kept}");
+    }
     assert_eq!(
         respell("expect(f([1, 2])).toBe(expected)", Chai),
         "expect(f([1, 2])).to.equal(expected)"
@@ -129,4 +170,127 @@ fn the_related_assertion_names_its_style() {
         Some(Matcher)
     );
     assert_eq!(style_of_assertion("strictEqual(x, 1)"), None);
+}
+
+#[test]
+fn an_observed_function_is_not_wrapped_again() {
+    // `() => () => parse(-1)` returns a function and never throws.
+    for function in [
+        "() => parse(-1)",
+        "async () => parse(-1)",
+        "async() => parse(-1)",
+        "x => parse(x)",
+        "(a, b = f(1)) => parse(a)",
+        "function () { parse(-1); }",
+        "async function run() { parse(-1); }",
+        "(() => parse(-1))",
+    ] {
+        let shape = format!("expect({function}).toThrow(TypeError)");
+        for (style, spelled) in [
+            (NodeAssert, format!("assert.throws({function}, TypeError)")),
+            (
+                NodeTestContext,
+                format!("t.assert.throws({function}, TypeError)"),
+            ),
+            (
+                Ava,
+                format!("t.throws({function}, {{ instanceOf: TypeError }})"),
+            ),
+            (Chai, format!("expect({function}).to.throw(TypeError)")),
+        ] {
+            assert_eq!(respell(&shape, style), spelled);
+        }
+        let bare = format!("expect({function}).toThrow()");
+        assert_eq!(respell(&bare, Ava), format!("t.throws({function})"));
+    }
+    // A call that only takes or names a function still needs the wrapper.
+    for call in [
+        "parse(x => x)",
+        "functionOf(1)",
+        "asyncParse(1)",
+        "(parse(x => x))",
+        "(() => f)()",
+    ] {
+        let shape = format!("expect({call}).toThrow()");
+        assert_eq!(respell(&shape, Ava), format!("t.throws(() => {call})"));
+    }
+}
+
+#[test]
+fn the_expected_placeholder_is_spelled_in_the_tests_own_style() {
+    let shape = "expect(() => parse(-1)).toThrow(expected)";
+    for (style, spelled) in [
+        (NodeAssert, "assert.throws(() => parse(-1), expected)"),
+        (
+            NodeTestContext,
+            "t.assert.throws(() => parse(-1), expected)",
+        ),
+        (Ava, "t.throws(() => parse(-1), expected)"),
+        (Chai, "expect(() => parse(-1)).to.throw(expected)"),
+    ] {
+        assert_eq!(respell(shape, style), spelled);
+    }
+}
+
+#[test]
+fn a_rejection_test_gets_the_form_that_waits_for_the_promise() {
+    let shape = "expect(parse(-1)).toThrow(TypeError)";
+    for (style, spelled) in [
+        (
+            Ava,
+            "await t.throwsAsync(() => parse(-1), { instanceOf: TypeError })",
+        ),
+        (
+            NodeAssert,
+            "await assert.rejects(() => parse(-1), TypeError)",
+        ),
+        (
+            NodeTestContext,
+            "await t.assert.rejects(() => parse(-1), TypeError)",
+        ),
+        (
+            Matcher,
+            "await expect(parse(-1)).rejects.toThrow(TypeError)",
+        ),
+        (Chai, "expect(() => parse(-1)).to.throw(TypeError)"),
+    ] {
+        assert_eq!(respell_rejection(shape, style), spelled);
+    }
+    assert_eq!(
+        respell_rejection("expect(async () => parse(-1)).toThrow()", Ava),
+        "await t.throwsAsync(async () => parse(-1))"
+    );
+    // An argument AVA cannot spell keeps the matcher, still waiting.
+    assert_eq!(
+        respell_rejection("expect(parse(-1)).toThrow('neg')", Ava),
+        "await expect(parse(-1)).rejects.toThrow('neg')"
+    );
+    // Only a throw shape waits for a rejection.
+    assert_eq!(
+        respell_rejection("expect(f(1)).toBe(expected)", Ava),
+        "t.is(f(1), expected)"
+    );
+}
+
+#[test]
+fn only_a_rejection_assertion_waits() {
+    for waited in [
+        "t.throwsAsync(...)",
+        "await t.throwsAsync(() => parse(-1), { message: \"neg\" })",
+        "assert.rejects(...)",
+        "await t.assert.rejects(parse(-1))",
+        "expect(...).rejects.toBe(...)",
+        "await expect(...).rejects.toThrow(\"neg\")",
+    ] {
+        assert!(is_rejection_assertion(waited), "{waited}");
+    }
+    for sync in [
+        "t.throws(() => parse(-1))",
+        "t.notThrowsAsync(...)",
+        "assert.throws(() => parse(-1), TypeError)",
+        "expect(...).toThrow()",
+        "await expect(parse(1)).resolves.toBe(1)",
+    ] {
+        assert!(!is_rejection_assertion(sync), "{sync}");
+    }
 }

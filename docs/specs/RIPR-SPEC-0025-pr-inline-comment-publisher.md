@@ -363,7 +363,9 @@ Field contract:
 - `summary.cap_omitted_seams` and `summary.unevaluated_seams` are present only
   when nonzero. They carry the guidance's findings left out at the item limit
   (`analysis_scope.cap_omitted_seams`) and the seams it never evaluated
-  (`unevaluated_seams` plus `budget_stopped_seams`). The review text must state
+  (`unevaluated_seams` plus `budget_stopped_seams`). A cap that dropped only
+  unchanged code (`cap_omitted_seams_may_include_changed_lines: false`) is not
+  carried, as in the summary comment. The review text must state
   the left-out findings apart from the recommendations that remain in the
   report, because no report lists them (#20325). It names the report files by
   their path in the `ripr-reports` artifact, not by the runner's `target/` path.
