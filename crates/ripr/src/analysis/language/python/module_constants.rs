@@ -1032,7 +1032,7 @@ fn identifier_mentions(text: &str, name: &str) -> usize {
 ///   real`), the owner's module, a helper or a decorator, and no name that
 ///   looks one up at run time (`globals`, `getattr`, `__import__`). A `Mock`
 ///   or `MagicMock` imported from `unittest.mock` is the one module name it
-///   may spell;
+///   may spell, and it holds no `import` of its own;
 /// - the module assigns no attribute of that name (`m.fee = core.fee` in a
 ///   `setup_module`) and spells it in no string (`setattr(m, "fee", ...)`).
 fn module_stand_in_names(
@@ -1077,7 +1077,12 @@ fn module_stand_in_names(
         text.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
             .filter(|word| !word.is_empty() && *word != name)
             .all(|word| {
-                !LOOKUPS.contains(&word) && (!counts.contains_key(word) || mocks.contains(&word))
+                // An `import` inside the replacement binds a name no module
+                // count holds; a `global` of any function may bind one too.
+                word != "import"
+                    && !LOOKUPS.contains(&word)
+                    && !globals.iter().any(|global| global == word)
+                    && (!counts.contains_key(word) || mocks.contains(&word))
             })
     };
     #[derive(Clone, Copy, PartialEq)]

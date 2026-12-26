@@ -252,6 +252,32 @@ fn tests_that_reach_the_imported_owner_keep_credit() -> Result<(), String> {
             "`real` behind a `#` in a string is the owner: {class}"
         ));
     }
+    // The replacement imports its own way to the owner, or a setup hook
+    // binds one through `global`.
+    for module in [
+        format!(
+            "from size import f{two}def f(amount):\n    from size import f as real\n    return real(amount){two}{BOUND}"
+        ),
+        format!(
+            "from size import f{two}def setup_module():\n    global _impl\n    from size import f as _impl{two}def f(amount):\n    return _impl(amount){two}{BOUND}"
+        ),
+    ] {
+        let class = class_of(FEE, "amount * 3", &module)?;
+        if class != "exposed" {
+            return Err(format!(
+                "the replacement runs the owner: {class} for {module:?}"
+            ));
+        }
+    }
+    // Another call of the test reaches the owner, and the captured output
+    // observes it.
+    let greet = "\n\ndef greet(name):\n    f(name)\n";
+    let module = "from size import f, greet\n\n\ndef f(name):\n    return name\n\n\ndef test_f(capsys):\n    f('x')\n    greet('x')\n    assert capsys.readouterr().out == 'hey x\\n'\n";
+    let sources = (format!("{}{greet}", SAY.0), format!("{}{greet}", SAY.1));
+    let class = class_of((&sources.0, &sources.1), "'hey '", module)?;
+    if class != "exposed" {
+        return Err(format!("`greet` prints through the owner: {class}"));
+    }
     // A mock from `unittest.mock` that wraps nothing is a stand-in.
     let module = format!(
         "from unittest.mock import Mock\nfrom size import f\n\nf = Mock(return_value=30){two}{BOUND}"

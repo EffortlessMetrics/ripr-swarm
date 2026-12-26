@@ -1973,6 +1973,23 @@ pub(super) fn sink_alignment_and_rows(
     // bound once to such a call (`result = utils.sign(0)`, `assert result == 0`).
     // The call or local must be an asserted operand: nested in another call
     // (`always_true(utils.sign(0))`) it is not the value the oracle compares.
+    // The owner-result locals of one test are the same for each of its
+    // assertions; a test whose assertions all miss would read them once per
+    // assertion (#21626: 100 indirect assertions took 46 s).
+    let result_locals_memo: std::cell::RefCell<
+        std::collections::HashMap<usize, std::rc::Rc<Vec<String>>>,
+    > = std::cell::RefCell::new(std::collections::HashMap::new());
+    let result_locals = |test: &PythonTest, callees: &[String]| {
+        let key = std::ptr::from_ref(test) as usize;
+        if let Some(found) = result_locals_memo.borrow().get(&key) {
+            return std::rc::Rc::clone(found);
+        }
+        let found = std::rc::Rc::new(owner_result_locals(test, callees, owner_is_coroutine));
+        result_locals_memo
+            .borrow_mut()
+            .insert(key, std::rc::Rc::clone(&found));
+        found
+    };
     let module_call_observed = |unit: &AlignmentUnit<'_>| {
         !is_method_owner
             && unit.test.is_some_and(|test| {
@@ -1996,7 +2013,7 @@ pub(super) fn sink_alignment_and_rows(
                 };
                 callees.iter().any(|callee| {
                     oracle_operand_calls(&unit.text, callee) || raised_in_body(callee)
-                }) || owner_result_locals(test, &callees, owner_is_coroutine)
+                }) || result_locals(test, &callees)
                     .iter()
                     .any(|local| oracle_operand_names(&unit.text, local))
             })
@@ -2742,8 +2759,9 @@ fn module_stand_in_takes_the_calls(test: &PythonTest, owner: &PythonOwner) -> bo
         })
         .map(|import| import.alias.as_str())
         .collect();
-    // A name of the owner that is not replaced reaches it however the test
-    // spells it (passed to the stand-in, kept in a local). A replaced name
+    // A name of the owner that is not replaced reaches it wherever the
+    // module spells it (passed to the stand-in, kept in a local, called by a
+    // setup hook). A replaced name
     // the test spells without calling may be bound again inside the test
     // (`fee, n = core.fee, 10`, `for _, fee in ...`, a parameter).
     if owner_aliases.iter().any(|alias| {
@@ -2751,9 +2769,73 @@ fn module_stand_in_takes_the_calls(test: &PythonTest, owner: &PythonOwner) -> bo
         if is_stand_in(alias) {
             found.iter().any(|call| !call)
         } else {
-            !found.is_empty()
+            // Also when only a setup hook or a helper of the module uses it.
+            true
         }
     }) {
+        return false;
+    }
+    // Another call of the test may reach the owner by a route of its own (a
+    // production function that calls it, a helper of the module), and a
+    // captured-output or raised-error assertion then observes the owner. Only
+    // calls that cannot do so are let through; any other import the test
+    // spells may be handed to the stand-in.
+    const INERT_CALLS: [&str; 19] = [
+        "bool",
+        "capfd.readouterr",
+        "capsys.readouterr",
+        "dict",
+        "float",
+        "int",
+        "isinstance",
+        "len",
+        "list",
+        "print",
+        "pytest.approx",
+        "pytest.raises",
+        "range",
+        "repr",
+        "set",
+        "sorted",
+        "str",
+        "tuple",
+        "type",
+    ];
+    const KEYWORDS: [&str; 14] = [
+        "and", "assert", "elif", "else", "for", "if", "in", "is", "not", "or", "return", "while",
+        "with", "yield",
+    ];
+    let text = test.body_text.as_str();
+    let is_path = |ch: char| is_ident(ch) || ch == '.';
+    let other_call = text.match_indices('(').any(|(idx, _)| {
+        let head = text[..idx].trim_end();
+        let start = head
+            .char_indices()
+            .rev()
+            .take_while(|(_, ch)| is_path(*ch))
+            .last()
+            .map_or(head.len(), |(at, _)| at);
+        let callee = &head[start..];
+        let defines = head[..start].trim_end().ends_with("def");
+        // `capsys.readouterr().out.strip()`: a chained call of the result.
+        let chained = callee
+            .strip_prefix('.')
+            .is_some_and(|rest| matches!(rest, "out.strip" | "out.splitlines" | "err.strip"));
+        !(callee.is_empty()
+            || defines
+            || chained
+            || is_stand_in(callee)
+            || INERT_CALLS.contains(&callee)
+            || KEYWORDS.contains(&callee))
+    });
+    let other_import = test.imports.iter().any(|import| {
+        let alias = import.alias.split('.').next().unwrap_or("");
+        alias != "pytest"
+            && !is_stand_in(alias)
+            && !alias.is_empty()
+            && !spellings(alias).is_empty()
+    });
+    if other_call || other_import {
         return false;
     }
     let mut called_aliases = owner_aliases
