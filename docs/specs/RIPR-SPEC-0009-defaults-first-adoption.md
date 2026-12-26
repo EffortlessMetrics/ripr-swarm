@@ -67,6 +67,10 @@ The default contract is:
   job artifacts. Blocking gates remain opt-in through the
   `RIPR_GATE_MODE` repository variable on GitHub only. Config-only and dry-run output must
   not imply that a workflow was adopted.
+- The generated `.gitlab-ci.yml` passes `ripr review-comments --check-output`
+  only when it installs the generating version (#20374). When it pins an earlier
+  release it omits the flag, which ripr 0.10.0 rejects, and the `init --ci
+  gitlab` note, including under `--dry-run`, names the omission.
 - Successful `ripr init` follow-up commands for `doctor` and `check` bind
   the selected root, including a relative or implicit root, so copying them
   from another directory still inspects the repository that was configured.

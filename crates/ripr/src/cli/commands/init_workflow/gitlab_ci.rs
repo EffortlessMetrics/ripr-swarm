@@ -6,6 +6,8 @@
 
 use super::workflow_install_version;
 
+const CHECK_OUTPUT_ARG: &str = " --check-output target/ripr/pr/check.json";
+
 /// How a pipeline `ripr init --ci gitlab` wrote begins, whatever version wrote
 /// it.
 const GENERATED_MARKER: &str =
@@ -75,7 +77,7 @@ ripr-advisory:
       fi
       mkdir -p target/ripr/pr target/ripr/review
       ripr check --root . --base "$base_ref" --format json > target/ripr/pr/check.json
-      ripr review-comments --root . --base "$base_ref" --head "$CI_COMMIT_SHA" --check-output target/ripr/pr/check.json --out target/ripr/review/comments.json
+      ripr review-comments --root . --base "$base_ref" --head "$CI_COMMIT_SHA"@RIPR_CHECK_OUTPUT_ARG@ --out target/ripr/review/comments.json
   artifacts:
     when: always
     paths:
@@ -89,7 +91,18 @@ pub(super) fn generated_gitlab_ci_yaml() -> String {
 
 pub(super) fn generated_gitlab_ci_for_version(version: &str) -> String {
     let pinned = workflow_install_version(version);
+    // #20374: the job can only use flags of the ripr it installs. This
+    // template's flags are known to exist only in the generator's own
+    // version, so a fallback pin (the same condition `init` warns on) drops
+    // `--check-output`, which ripr 0.10.0 rejects. `review-comments` then
+    // derives the diff analysis itself.
+    let check_output_arg = if pinned == version {
+        CHECK_OUTPUT_ARG
+    } else {
+        ""
+    };
     GITLAB_CI_TEMPLATE
+        .replace("@RIPR_CHECK_OUTPUT_ARG@", check_output_arg)
         .replace("@RIPR_VERSION@", &pinned)
         .replace("@RIPR_PIN_COMMENT@", &gitlab_pin_comment(version, &pinned))
 }

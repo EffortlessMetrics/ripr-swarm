@@ -296,7 +296,13 @@ runs `ripr check` and `ripr review-comments` and keeps `target/ripr/` as a job
 artifact for 14 days. If the repository already has its own `.gitlab-ci.yml`,
 init writes nothing and tells you how to add the job from a separate file with
 `include:`; `--force` would replace your whole pipeline. It does not post merge-request comments, render SARIF, or
-configure gate modes. For a merge request from a fork, it fetches the target
+configure gate modes. A development build of ripr pins the latest published
+release, and then leaves `--check-output` off `ripr review-comments` because that
+release may not accept it (ripr 0.10.0 rejects it), so the command analyzes the
+diff again itself. The `init` note says so; regenerate the file once the newer
+release is published. A `.gitlab-ci.yml` that pins 0.10.0 and passes
+`--check-output` fails at that line without failing the pipeline: remove the flag
+and its path from the line. For a merge request from a fork, it fetches the target
 project's branch as the diff base. It needs no secrets (only public release downloads), so
 keep protected CI/CD variables out of merge-request pipelines. To turn it off, delete
 the `ripr-advisory` job (or its `include:` entry) from `.gitlab-ci.yml`; "Rolling back" below is GitHub-only.
