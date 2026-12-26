@@ -3266,10 +3266,12 @@ exec sleep 60
         permissions.set_mode(0o755);
         fs::set_permissions(&stub, permissions)
             .map_err(|err| format!("chmod held probe stub: {err}"))?;
+        let started = std::time::Instant::now();
         let outcome = probe_ripr_mcp(muse_command(
             &stub,
             &["mcp".to_string(), "--stdio".to_string()],
         ))?;
+        let elapsed = started.elapsed();
         assert!(
             outcome.got_initialize_reply,
             "retained lines: {:?}",
@@ -3280,9 +3282,17 @@ exec sleep 60
             String::from_utf8_lossy(&retained).contains("protocolVersion"),
             "the reply line stays in the retained probe stdout: {retained:?}"
         );
-        // A peer left running would instead reach the probe deadline and be
-        // recorded as "timeout".
+        // A probe that kept waiting after the reply would instead reach its
+        // deadline and record "timeout".
         assert_eq!(outcome.terminated.as_deref(), Some("handshake complete"));
+        // The peer holds its stdout open for 60 seconds, and the probe joins
+        // its stdout reader before it returns. Returning well inside that
+        // hold is the observation that the peer was really terminated: a
+        // probe that only recorded the note would return after the full hold.
+        assert!(
+            elapsed < Duration::from_secs(30),
+            "the probe returned only after {elapsed:?}; the replying peer was left running"
+        );
         let _ = fs::remove_dir_all(&root);
         Ok(())
     }
