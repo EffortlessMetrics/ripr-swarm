@@ -454,6 +454,7 @@ fn classify_with_owner(
                         return None;
                     }
                     let syntax = candidate_index.owner_pin_syntax();
+                    let items_admit = std::cell::OnceCell::new();
                     evaluate_const_flow(
                         change,
                         &const_readers,
@@ -474,17 +475,19 @@ fn classify_with_owner(
                             })
                         },
                         &|test| {
-                            probe.changed_const_name().is_some_and(|name| {
-                                super::classify::readers_are_unedited(
-                                    name,
-                                    &const_readers,
-                                    changed_file,
-                                    &facts.source,
-                                ) && super::classify::const_items_are_plain(
-                                    &facts.source,
-                                    name,
-                                    &const_readers,
-                                )
+                            *items_admit.get_or_init(|| {
+                                probe.changed_const_name().is_some_and(|name| {
+                                    super::classify::const_items_are_plain(
+                                        &facts.source,
+                                        name,
+                                        &const_readers,
+                                    ) && super::classify::readers_are_unedited(
+                                        &facts.source,
+                                        changed_file,
+                                        name,
+                                        &const_readers,
+                                    )
+                                })
                             }) && super::classify::test_calls_the_readers(
                                 test,
                                 &const_readers,

@@ -1058,19 +1058,36 @@ fn a_reader_the_diff_also_edits_does_not_clear_the_constant() -> Result<(), Stri
             source(5, read, "").replace("pub fn", "/// Times 5.\npub fn"),
             true,
         ),
+        (
+            source(3, "    n * FACTOR // three\n", ""),
+            source(5, "    n * FACTOR // five\n", ""),
+            true,
+        ),
         // The name may have been the imported constant before.
         (
             format!(
-                "mod two {{\n    pub const FACTOR: u32 = 5;\n}}\n{}",
+                "mod two {{\n    pub const FIVE: u32 = 5;\n}}\n#[cfg(not(windows))]\nuse two::FIVE as FACTOR;\n#[cfg(windows)]\n{}",
                 source(3, read, "")
-                    .replace("pub const", "#[cfg(windows)]\npub const")
-                    .replace("pub fn", "#[cfg(not(windows))]\nuse two::FACTOR;\n\npub fn")
             ),
             format!(
-                "mod two {{\n    pub const OTHER: u32 = 5;\n}}\n{}",
+                "mod two {{\n    pub const FIVE: u32 = 5;\n}}\n{}",
                 source(5, read, "")
             ),
             false,
+        ),
+        (
+            format!(
+                "mod two {{\n    pub const FACTOR: u32 = 3;\n}}\nmod five;\nuse five::FACTOR;\n{}",
+                source(3, read, "").replace("pub const FACTOR: u32 = 3;\n", "")
+            ),
+            format!("mod two {{}}\nmod five;\n{}", source(5, read, "")),
+            false,
+        ),
+        // The same name removed elsewhere is no edit of the reader.
+        (
+            source(3, read, "\npub const TWICE: u32 = FACTOR * 2;\n"),
+            source(5, read, "\npub const TWICE: u32 = 2 * FACTOR;\n"),
+            true,
         ),
     ] {
         let repo = Repo::create(&old, &new, test)?;
@@ -1079,6 +1096,29 @@ fn a_reader_the_diff_also_edits_does_not_clear_the_constant() -> Result<(), Stri
             check.contains("holds with FACTOR = 5 and fails with 3"),
             cleared,
             "{new}\n{check}"
+        );
+    }
+    Ok(())
+}
+
+/// #21255: an unedited `format!` in the reader may have been the file's own
+/// macro, which gave the same text for the old value.
+#[test]
+fn a_macro_the_diff_removes_does_not_clear_the_constant() -> Result<(), String> {
+    let test =
+        "use fx::greet;\n\n#[test]\nfn greets() {\n    assert_eq!(greet(\"Al\"), \"hi, Al\");\n}\n";
+    let new = GREET_OLD.replace("hello", "hi");
+    let shadow = "macro_rules! format {\n    ($t:tt) => { String::from(\"hi, Al\") };\n}\n";
+    for (old, cleared) in [
+        (GREET_OLD.to_string(), true),
+        (format!("{shadow}{GREET_OLD}"), false),
+    ] {
+        let repo = Repo::create(&old, &new, test)?;
+        let check = text(&repo.ripr(&["check", "--base", "main", "--format", "human-full"])?);
+        assert_eq!(
+            check.contains("1 changed behavior(s) checked: 1 exposed"),
+            cleared,
+            "{old}\n{check}"
         );
     }
     Ok(())

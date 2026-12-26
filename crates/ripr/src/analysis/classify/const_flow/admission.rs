@@ -7,7 +7,7 @@ use super::mentions_call;
 use crate::analysis::classify::OwnerPinSyntax;
 use crate::analysis::classify::operand_pin::whole_word_count;
 use crate::analysis::classify::owner_pin::targeted_free_call_reaches_owner;
-use crate::analysis::diff::ChangedFile;
+use crate::analysis::diff::{ChangedFile, reconstruct_old_source};
 use crate::analysis::extract::mask_comments_and_strings;
 use crate::analysis::facts::{FunctionSummary, RustIndex, TestSummary};
 use crate::analysis::syntax::parse_clean_source_file_memoized;
@@ -58,21 +58,23 @@ pub(in crate::analysis) fn const_items_are_plain(
             (Some((_, attributes)), None) if attributes.iter().all(is_inert)
         )
     };
-    let declared = |node: &SyntaxNode| {
-        ast::Const::cast(node.clone())
-            .and_then(|item| Some((item.name()?, item.attrs().collect())))
-            .or_else(|| {
-                ast::Static::cast(node.clone())
-                    .and_then(|item| Some((item.name()?, item.attrs().collect())))
-            })
-    };
-    plain(constant, declared)
-        && readers.iter().all(|reader| {
-            plain(&reader.name, |node| {
-                let function = ast::Fn::cast(node.clone())?;
-                Some((function.name()?, function.attrs().collect()))
-            })
-        })
+    plain(constant, declared_constant)
+        && readers
+            .iter()
+            .all(|reader| plain(&reader.name, declared_function))
+}
+
+fn declared_constant(node: &SyntaxNode) -> Option<Declared> {
+    if let Some(item) = ast::Const::cast(node.clone()) {
+        return Some((item.name()?, item.attrs().collect()));
+    }
+    let item = ast::Static::cast(node.clone())?;
+    Some((item.name()?, item.attrs().collect()))
+}
+
+fn declared_function(node: &SyntaxNode) -> Option<Declared> {
+    let function = ast::Fn::cast(node.clone())?;
+    Some((function.name()?, function.attrs().collect()))
 }
 
 fn is_inert(attribute: &ast::Attr) -> bool {
@@ -81,88 +83,84 @@ fn is_inert(attribute: &ast::Attr) -> bool {
         .is_some_and(|name| INERT.contains(&name.as_str()))
 }
 
-/// Whether the diff leaves `readers` as they were, and `name` in them the
-/// constant it was. The old value is evaluated through the new text of each
-/// reader, so with `n <= 12` rewritten to `n <= LIMIT` beside `LIMIT` 10 to 12
-/// it answers for a function no version has. A removed `fn` of a reader's name
-/// (its `cfg` twin, or the function a rename replaces) counts as an edit too.
-/// A comment does not.
+/// Whether the file before the diff had the same `readers` of the same
+/// `constant`. The old value is evaluated through the new text of each reader,
+/// so with `n <= 12` rewritten to `n <= LIMIT` beside `LIMIT` 10 to 12 it
+/// answers for a function no version has. Comments and layout may differ. The
+/// constant and the readers stand in the modules they stood in, so an unedited
+/// `LIMIT` in a reader is not one that the diff stops importing.
 ///
 /// `changed` is the diff of the file that holds the constant and its readers.
 pub(in crate::analysis) fn readers_are_unedited(
-    name: &str,
-    readers: &[&FunctionSummary],
-    changed: Option<&ChangedFile>,
     source: &str,
+    changed: Option<&ChangedFile>,
+    constant: &str,
+    readers: &[&FunctionSummary],
 ) -> bool {
-    let Some(changed) = changed else {
+    let Some(before) = changed.and_then(|changed| reconstruct_old_source(source, changed)) else {
         return false;
     };
-    if removes_another_meaning(name, changed) {
+    if !const_items_are_plain(&before, constant, readers) {
         return false;
     }
-    let lines: Vec<&str> = source.lines().collect();
-    let is_comment = |text: &str| text.trim().is_empty() || text.trim().starts_with("//");
-    readers.iter().all(|reader| {
-        // Attributes and comments directly above belong to the reader.
-        let above = lines
-            .iter()
-            .take(reader.start_line.saturating_sub(1))
-            .rev()
-            .take_while(|line| {
-                let line = line.trim();
-                line.starts_with('#') || line.starts_with("//") || line.ends_with(']')
+    let (Some(before), Some(after)) = (
+        parse_clean_source_file_memoized(&before),
+        parse_clean_source_file_memoized(source),
+    ) else {
+        return false;
+    };
+    let (before, after) = (before.tree(), after.tree());
+    // The two versions of an item, where both stand in the same place.
+    let versions = |name: &str, of: fn(&SyntaxNode) -> Option<Declared>| {
+        let find = |file: &ast::SourceFile| {
+            file.syntax().descendants().find(|node| {
+                of(node).is_some_and(|(item, _)| item.text().trim_start_matches("r#") == name)
             })
-            .count();
-        let span = reader.start_line.saturating_sub(above)..=reader.end_line;
-        let declares = |text: &str| {
-            words(text)
-                .windows(2)
-                .any(|pair| matches!(pair, [item, of] if item == "fn" && *of == reader.name))
         };
-        !changed
-            .added_lines
-            .iter()
-            .any(|line| span.contains(&line.new_side_line) && !is_comment(&line.text))
-            && !changed.removed_lines.iter().any(|line| {
-                (span.contains(&line.new_side_line) && !is_comment(&line.text))
-                    || declares(&line.text)
+        let (before, after) = (find(&before)?, find(&after)?);
+        (enclosing(&before) == enclosing(&after)).then_some((before, after))
+    };
+    // An unedited `format!` may have been the file's own macro.
+    let own_macros: Vec<String> = before
+        .syntax()
+        .descendants()
+        .filter_map(ast::MacroRules::cast)
+        .filter_map(|rules| Some(rules.name()?.text().to_string()))
+        .collect();
+    versions(constant, declared_constant).is_some()
+        && readers.iter().all(|reader| {
+            versions(&reader.name, declared_function).is_some_and(|(before, after)| {
+                let spelled = tokens(&before);
+                spelled == tokens(&after) && !spelled.iter().any(|token| own_macros.contains(token))
             })
-    })
+        })
 }
 
-/// Whether the diff removes more than one declaration of `name`, or an import
-/// that may have brought it: the readers may have read that one before.
-fn removes_another_meaning(name: &str, changed: &ChangedFile) -> bool {
-    let mut declarations = 0;
-    changed.removed_lines.iter().any(|line| {
-        let words = words(&line.text);
-        let has = |word: &str| words.iter().any(|other| other == word);
-        if has("use") && line.text.contains('*') {
-            return true;
-        }
-        if !has(name) {
-            return false;
-        }
-        if has("const") || has("static") {
-            declarations += 1;
-            return declarations > 1;
-        }
-        // `LIMIT,` may stand in a `use` of several lines.
-        has("use")
-            || line
-                .text
-                .chars()
-                .all(|ch| ch.is_alphanumeric() || ch.is_whitespace() || "_:,{}".contains(ch))
-    })
+/// The names of the items around `item`, and the head of an `impl`.
+fn enclosing(item: &SyntaxNode) -> Vec<String> {
+    item.ancestors()
+        .skip(1)
+        .filter_map(|node| {
+            if let Some(block) = ast::Impl::cast(node.clone()) {
+                let of = |ty: Option<ast::Type>| ty.map(|ty| ty.syntax().text().to_string());
+                return Some(format!(
+                    "{:?} {:?}",
+                    of(block.trait_()),
+                    of(block.self_ty())
+                ));
+            }
+            let name = ast::AnyHasName::cast(node)?.name()?;
+            Some(name.text().to_string())
+        })
+        .collect()
 }
 
-/// The words of `text` outside its comments and strings.
-fn words(text: &str) -> Vec<String> {
-    mask_comments_and_strings(text)
-        .split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
-        .filter(|word| !word.is_empty())
-        .map(str::to_string)
+/// What `item` spells outside comments and layout.
+fn tokens(item: &SyntaxNode) -> Vec<String> {
+    item.descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| !token.kind().is_trivia())
+        .map(|token| token.text().to_string())
         .collect()
 }
 
