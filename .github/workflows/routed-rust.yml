@@ -1241,6 +1241,29 @@ jobs:
           RIPR_DOCS_EVENT_BASE: ${{ steps.docs-scope.outputs.base }}
           RIPR_DOCS_EVENT_HEAD: ${{ steps.docs-scope.outputs.head }}
         run: cargo policy qualification-scope capture
+      # The steps below build `ripr` test targets. Since #19436 the scope spans
+      # every queue entry between protected main and this group, so one entry
+      # that edits docs/CI.md makes this job compile the `ripr` library unit
+      # tests for the CI-settings contract. The 16 GB runner was shut down in
+      # the middle of that compile five times on 2026-12-25 (exit 143, "runner
+      # has received a shutdown signal", in runs 51765134394, 51790079762,
+      # 51807882665, 51807890697 and 51816689799), which ejected docs-only
+      # entries with no source failure. No log records memory use, so running
+      # out of memory is an inference: the same compile needs 13-14 GB at its
+      # peak and lost test-shard runners the same way before they got this
+      # swap (#12719). Same headroom and same path as the test shards; a setup
+      # failure is logged and the build still runs. `free -m` leaves a reading
+      # in the log for the next incident.
+      - name: Add swap headroom for the docs test builds
+        run: |
+          swapfile=/mnt/ci-swapfile-8g
+          if [ ! -d /mnt ]; then swapfile=/ci-swapfile-8g; fi
+          if sudo fallocate -l 8G "$swapfile" && sudo chmod 600 "$swapfile" && sudo mkswap "$swapfile" > /dev/null && sudo swapon "$swapfile"; then
+            echo "swap enabled:"; swapon --show
+          else
+            echo "::warning::could not enable swap; the build runs without extra headroom (#12719)"
+          fi
+          free -m
       # #14986: a docs-only PR edits markdown that Rust tests pin to exact
       # prose, and this is the only lane such a PR runs. #14992 routes the
       # agent-contract skills and docs/agent-context through the Rust lanes, so
