@@ -309,8 +309,18 @@ pub(crate) fn probes_for_file_with_relations(
     // proves at the declaration (`HEADER_NAME_MAP[b]` -> `TOKEN_MAP[b]`)
     // reads the same item, and the declaration line only renames it.
     if let (Some(facts), Some(old_source)) = (find_file_facts(index, &changed.path), old_source) {
-        let rename_only =
-            super::identifier_rename::rename_only_lines(changed, &facts.source, old_source);
+        let spelled_elsewhere = |name: &str| {
+            index.files().values().any(|other| {
+                other.path != facts.path
+                    && super::identifier_rename::spells_identifier(&other.source, name)
+            })
+        };
+        let rename_only = super::identifier_rename::rename_only_lines(
+            changed,
+            &facts.source,
+            old_source,
+            &spelled_elsewhere,
+        );
         for &new_side_line in &rename_only.added {
             if let Some(&added_index) = added_at.get(&new_side_line) {
                 skip_added[added_index] = true;
@@ -419,6 +429,31 @@ pub(crate) fn probes_for_file_with_relations(
             for index in removed_indexes {
                 skip_removed[index] = true;
             }
+        }
+    }
+    // #20250: a statement the edit also re-wrapped seeds probes only on the
+    // lines that hold a changed token.
+    if let (Some(facts), Some(old_source)) = (find_file_facts(index, &changed.path), old_source) {
+        let unchanged = super::rewrapped_statement::unchanged_statement_lines(
+            changed,
+            &facts.source,
+            old_source,
+            &|line| {
+                added_position.contains(&line)
+                    || added_token_macros.contains(&line)
+                    || added_custom_macros.contains(&line)
+            },
+            &|line| {
+                removed_position.contains(&line)
+                    || removed_token_macros.contains(&line)
+                    || removed_custom_macros.contains(&line)
+            },
+        );
+        for (flag, line) in skip_added.iter_mut().zip(&changed.added_lines) {
+            *flag |= unchanged.added.contains(&line.new_side_line);
+        }
+        for (flag, line) in skip_removed.iter_mut().zip(&changed.removed_lines) {
+            *flag |= unchanged.removed.contains(&line.line);
         }
     }
     // Block-comment content is prose, not behavior: `name: value` or `x < y`
@@ -560,7 +595,13 @@ pub(crate) fn probes_for_file_with_relations(
             .and_then(|map| map.owner_of_line(added.new_side_line))
         {
             if added_macro_seeded.insert((definition.name.clone(), definition.start_line)) {
-                let before = removed_before(added.new_side_line, text, changed, &added_run_starts);
+                let before = removed_before(
+                    added.new_side_line,
+                    text,
+                    changed,
+                    &counterparts,
+                    &added_run_starts,
+                );
                 probes.push(SeededProbe::from_probe(build_probe(
                     &build_context,
                     added,
@@ -602,7 +643,7 @@ pub(crate) fn probes_for_file_with_relations(
             // Same logical declaration change: the retained probe carries this
             // line's new text and its old counterpart so no edited parameter
             // loses its evidence.
-            let counterpart = replaced_line_counterpart(added.new_side_line, changed);
+            let counterpart = replaced_line_counterpart(added.new_side_line, &counterparts);
             let probe = &mut probes[carrier].probe;
             append_signature_text(&mut probe.after, text);
             if let Some(counterpart) = counterpart.as_deref() {
@@ -636,7 +677,7 @@ pub(crate) fn probes_for_file_with_relations(
                             .added_lines
                             .iter()
                             .any(|line| line.new_side_line == subject.line)
-                            .then(|| replaced_line_counterpart(subject.line, changed))
+                            .then(|| replaced_line_counterpart(subject.line, &counterparts))
                             .flatten()
                     });
                 // No old complete expression is invented from a closing fragment.
@@ -768,7 +809,7 @@ pub(crate) fn probes_for_file_with_relations(
             // (`true == false` inside `return !false == false;`) lies inside
             // the same unchanged value and is dropped too.
             let equal_constant_line = canonical_shapes.iter().any(&equal_constant_return);
-            if let Some(removed) = changed.replaced_line_counterpart(added.new_side_line)
+            if let Some(removed) = counterparts.get(&added.new_side_line).copied()
                 && equal_constant_line
             {
                 equal_constant_counterparts.push(removed.line);
@@ -801,7 +842,7 @@ pub(crate) fn probes_for_file_with_relations(
             };
             // The positional counterpart's old-side line, not its text: an
             // identical arm deleted elsewhere in the file keeps its probe.
-            if let Some(removed) = changed.replaced_line_counterpart(added.new_side_line)
+            if let Some(removed) = counterparts.get(&added.new_side_line).copied()
                 && canonical_shapes.iter().any(&guard_only_arm)
             {
                 guard_edit_counterparts.push(removed.line);
@@ -927,6 +968,7 @@ pub(crate) fn probes_for_file_with_relations(
                     shape.start_line,
                     &canonical_text,
                     changed,
+                    &counterparts,
                     &added_run_starts,
                     &mut guard_edit_counterparts,
                 );
@@ -1045,6 +1087,7 @@ pub(crate) fn probes_for_file_with_relations(
                     added.new_side_line,
                     text,
                     changed,
+                    &counterparts,
                     &added_run_starts,
                     &mut guard_edit_counterparts,
                 )
@@ -1146,6 +1189,7 @@ pub(crate) fn probes_for_file_with_relations(
                 added.new_side_line,
                 text,
                 changed,
+                &counterparts,
                 &added_run_starts,
                 &mut guard_edit_counterparts,
             )
@@ -1385,7 +1429,14 @@ pub(crate) fn probes_for_file_with_relations(
             // file keeps its own probe.
             if family == ProbeFamily::StaticUnknown
                 && let Some(literal) = bare_literal_body(text)
-                && replaced_literal_is_paired(removed, text, literal, changed, &probes)
+                && replaced_literal_is_paired(
+                    removed,
+                    text,
+                    literal,
+                    changed,
+                    &counterparts,
+                    &probes,
+                )
             {
                 continue;
             }
@@ -1443,21 +1494,27 @@ pub(crate) fn probes_for_file_with_relations(
     probes
 }
 
-/// Whether an added line that `replaced_line_counterpart` pairs with
-/// `removed` carries a non-static-unknown probe whose `before` is the
-/// removed text, or its literal body when the parser cut `before` to the
-/// literal's span (a trailing `,`/`;`). The `nearby_removed_line` fallback
-/// is not a pairing, so an unpaired deletion fails closed.
+/// Whether an added line that `counterparts` pairs with `removed` carries a
+/// non-static-unknown probe whose `before` is the removed text, or its
+/// literal body when the parser cut `before` to the literal's span (a
+/// trailing `,`/`;`). The `nearby_removed_line` fallback is not a pairing, so
+/// an unpaired deletion fails closed.
+///
+/// `counterparts` is the file's [`ChangedFile::replacement_counterparts`]
+/// map, built once by the caller: asking the file for one line's counterpart
+/// rebuilds the whole map, and doing that per added line per removed literal
+/// made a file of N replaced literals cost N^3 (#17226).
 fn replaced_literal_is_paired(
     removed: &ChangedLine,
     text: &str,
     literal: &str,
     changed: &ChangedFile,
+    counterparts: &BTreeMap<usize, &ChangedLine>,
     probes: &[SeededProbe],
 ) -> bool {
     changed.added_lines.iter().any(|added| {
-        changed
-            .replaced_line_counterpart(added.new_side_line)
+        counterparts
+            .get(&added.new_side_line)
             .is_some_and(|counterpart| counterpart.line == removed.line)
             && probes.iter().any(|seeded| {
                 seeded.probe.family != ProbeFamily::StaticUnknown
@@ -4057,9 +4114,15 @@ fn sorted_code_characters(text: &str) -> Vec<char> {
 /// as proof that a field was left unchanged, and a guessed pairing (such as
 /// the first removed line sharing a type name with every added line) would
 /// turn that proof against the edited field.
-fn replaced_line_counterpart(added_new_side_line: usize, changed: &ChangedFile) -> Option<String> {
-    changed
-        .replaced_line_counterpart(added_new_side_line)
+///
+/// `counterparts` is the file's [`ChangedFile::replacement_counterparts`]
+/// map, built once per file by the seeding pass (#17226).
+fn replaced_line_counterpart(
+    added_new_side_line: usize,
+    counterparts: &BTreeMap<usize, &ChangedLine>,
+) -> Option<String> {
+    counterparts
+        .get(&added_new_side_line)
         .map(|line| line.text.trim().to_string())
 }
 
@@ -4191,9 +4254,10 @@ fn removed_before(
     added_new_side_line: usize,
     added: &str,
     changed: &ChangedFile,
+    counterparts: &BTreeMap<usize, &ChangedLine>,
     added_run_starts: &std::collections::BTreeMap<usize, usize>,
 ) -> Option<String> {
-    replaced_line_counterpart(added_new_side_line, changed)
+    replaced_line_counterpart(added_new_side_line, counterparts)
         .or_else(|| nearby_removed_line(added_new_side_line, added, changed, added_run_starts))
 }
 
@@ -4211,6 +4275,7 @@ fn family_before(
     added_new_side_line: usize,
     added: &str,
     changed: &ChangedFile,
+    counterparts: &BTreeMap<usize, &ChangedLine>,
     added_run_starts: &std::collections::BTreeMap<usize, usize>,
     represented: &mut Vec<usize>,
 ) -> Option<String> {
@@ -4221,7 +4286,13 @@ fn family_before(
         represented.extend(chain_lines);
         return Some(block);
     }
-    removed_before(added_new_side_line, added, changed, added_run_starts)
+    removed_before(
+        added_new_side_line,
+        added,
+        changed,
+        counterparts,
+        added_run_starts,
+    )
 }
 
 /// The whole old side of a replacement block whose removed lines continue

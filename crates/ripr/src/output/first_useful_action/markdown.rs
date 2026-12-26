@@ -1,5 +1,6 @@
 use super::FirstUsefulActionReport;
 use crate::output::first_pr::{ProofPathLabels, REPAIR_AFTER_PHASE_LABEL, REPAIR_AFTER_PHASE_STEP};
+use crate::output::markdown::code_span;
 
 /// Verify and receipt labels for a first-useful-action report (#3906).
 ///
@@ -62,23 +63,23 @@ pub(crate) fn render_first_useful_action_markdown(report: &FirstUsefulActionRepo
     {
         out.push_str("## Where\n\n");
         out.push_str(&format!(
-            "- File: `{}`\n",
-            str_or(target.file.as_deref(), "unknown")
+            "- File: {}\n",
+            code_span(str_or(target.file.as_deref(), "unknown"))
         ));
         out.push_str(&format!(
-            "- Related test: `{}`\n",
-            str_or(target.related_test.as_deref(), "unknown")
+            "- Related test: {}\n",
+            code_span(str_or(target.related_test.as_deref(), "unknown"))
         ));
         out.push_str(&format!(
-            "- Suggested test: `{}`\n\n",
-            str_or(target.suggested_test_name.as_deref(), "unknown")
+            "- Suggested test: {}\n\n",
+            code_span(str_or(target.suggested_test_name.as_deref(), "unknown"))
         ));
     }
 
     let sections = proof_path_sections(report);
     if let Some(repair) = &report.commands.repair {
         out.push_str("## Start Repair\n\n");
-        out.push_str(&format!("`{repair}`\n\n"));
+        out.push_str(&format!("{}\n\n", code_span(repair)));
         out.push_str(&format!(
             "{REPAIR_AFTER_PHASE_LABEL}: {REPAIR_AFTER_PHASE_STEP}\n\n"
         ));
@@ -86,17 +87,17 @@ pub(crate) fn render_first_useful_action_markdown(report: &FirstUsefulActionRepo
 
     if let Some(outcome) = &report.commands.analysis_outcome {
         out.push_str(&format!("## {ANALYSIS_OUTCOME_HEADING}\n\n"));
-        out.push_str(&format!("`{outcome}`\n\n"));
+        out.push_str(&format!("{}\n\n", code_span(outcome)));
     }
 
     if let Some(verify) = &report.commands.verify {
         out.push_str(&format!("## {}\n\n", sections.verify_heading));
-        out.push_str(&format!("`{verify}`\n\n"));
+        out.push_str(&format!("{}\n\n", code_span(verify)));
     }
 
     if let Some(receipt) = &report.commands.receipt {
         out.push_str(&format!("## {}\n\n", sections.receipt_heading));
-        out.push_str(&format!("`{receipt}`\n\n"));
+        out.push_str(&format!("{}\n\n", code_span(receipt)));
     }
 
     // Routes that cannot name one producing command (stale evidence, an
@@ -105,7 +106,7 @@ pub(crate) fn render_first_useful_action_markdown(report: &FirstUsefulActionRepo
     // left without a next step.
     if let Some(status) = &report.commands.status {
         out.push_str("## Check Workflow Status\n\n");
-        out.push_str(&format!("`{status}`\n\n"));
+        out.push_str(&format!("{}\n\n", code_span(status)));
     }
 
     if report.status != "actionable"
@@ -115,7 +116,7 @@ pub(crate) fn render_first_useful_action_markdown(report: &FirstUsefulActionRepo
         out.push_str("## Fallback\n\n");
         if let Some(missing) = &fallback.missing {
             out.push_str("Missing required artifact:\n");
-            out.push_str(&format!("`{missing}`\n\n"));
+            out.push_str(&format!("{}\n\n", code_span(missing)));
         } else if let Some(summary) = &fallback.summary {
             push_wrapped_paragraph(&mut out, summary);
             out.push('\n');
@@ -194,7 +195,8 @@ fn render_one_screen_recommendation_markdown(report: &FirstUsefulActionReport, o
         out.push_str(&format!("- Why: {}\n", with_period(report.why.trim())));
     }
     out.push_str(&format!(
-        "- Current evidence strength: `{evidence_strength}`\n"
+        "- Current evidence strength: {}\n",
+        code_span(evidence_strength)
     ));
     out.push_str(&format!(
         "- Missing discriminator: {missing_discriminator}\n"
@@ -206,21 +208,26 @@ fn render_one_screen_recommendation_markdown(report: &FirstUsefulActionReport, o
     // receipt commands become the manual alternative.
     let sections = proof_path_sections(report);
     if let Some(repair) = &report.commands.repair {
-        out.push_str(&format!("- Repair start: `{repair}`\n"));
+        out.push_str(&format!("- Repair start: {}\n", code_span(repair)));
         out.push_str(&format!(
             "- {REPAIR_AFTER_PHASE_LABEL}: {REPAIR_AFTER_PHASE_STEP}\n"
         ));
     }
     if let Some(outcome) = &report.commands.analysis_outcome {
-        out.push_str(&format!("- {ANALYSIS_OUTCOME_LABEL}: `{outcome}`\n"));
+        out.push_str(&format!(
+            "- {ANALYSIS_OUTCOME_LABEL}: {}\n",
+            code_span(outcome)
+        ));
     }
     out.push_str(&format!(
-        "- {}: `{verify_command}`\n",
-        sections.labels.verify
+        "- {}: {}\n",
+        sections.labels.verify,
+        code_span(verify_command)
     ));
     out.push_str(&format!(
-        "- {}: `{receipt_command}`\n",
-        sections.labels.receipt
+        "- {}: {}\n",
+        sections.labels.receipt,
+        code_span(receipt_command)
     ));
     if !artifacts.is_empty() {
         let joined = artifacts

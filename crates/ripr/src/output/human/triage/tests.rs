@@ -183,6 +183,76 @@ fn limited_journey_hidden_rows_name_kind_and_reason() {
     );
 }
 
+/// #20283: the stub block names the inputs the stub already holds, under
+/// the stub command's own label, above the command; a stub that derived no
+/// input prints the command alone.
+#[test]
+fn stub_block_names_the_inputs_the_stub_already_holds() {
+    use crate::app::test_stub::{StubPreview, StubRoute, StubRouteDecision};
+    let mut top = test_finding("finding:top-stub");
+    top.class = ExposureClass::WeaklyExposed;
+    top.probe.family = ProbeFamily::Predicate;
+    top.probe.location.line = 42;
+    top.recommended_next_step = Some("inspect the boundary".to_string());
+    assert!(offers_test_stub(&top), "eligible selected subject");
+    let output = test_output(vec![top.clone()]);
+    let triage = HumanTriage {
+        state: HumanTriageState::TopGap,
+        selected: Some(&top),
+        omitted: Vec::new(),
+    };
+    let render = |derived_inputs: Vec<String>| {
+        let navigation =
+            crate::app::FindingNavigation::legacy().with_stub_routes(vec![StubRoute {
+                finding_id: top.id.clone(),
+                decision: StubRouteDecision::Stub {
+                    file: "src/lib.rs".to_string(),
+                    line: 42,
+                    kind: "predicate",
+                    preview: StubPreview { derived_inputs },
+                },
+            }]);
+        let drill_in = FindingDrillIn::Commands(navigation);
+        let mut text = String::new();
+        render_human_triage(
+            &mut text,
+            &triage,
+            &output,
+            &RiprConfig::default(),
+            Some(&drill_in),
+            CheckDiffProvenance::CommittedHistory,
+        );
+        text
+    };
+    let named = render(vec![
+        "amount = 100".to_string(),
+        "label = \"a\u{202e}b\nc\"".to_string(),
+    ]);
+    let block = named
+        .split_once("Write a test for it:\n")
+        .map(|(_, block)| block)
+        .unwrap_or_default();
+    let mut lines = block.lines();
+    assert_eq!(
+        lines.next(),
+        Some("  Inputs from the changed code: amount = 100, label = \"a\\u{202e}b\\u{0a}c\""),
+        "{named}"
+    );
+    assert!(
+        lines
+            .next()
+            .is_some_and(|line| line.starts_with("  ripr agent stub ")
+                && line.contains("--at src/lib.rs:42 --kind predicate")),
+        "{named}"
+    );
+    let bare = render(Vec::new());
+    assert!(
+        bare.contains("Write a test for it:\n  ripr agent stub "),
+        "{bare}"
+    );
+    assert!(!bare.contains("Inputs from the changed code"), "{bare}");
+}
+
 #[test]
 fn limited_journey_hidden_unique_route_is_not_rendered() {
     use crate::app::test_stub::{StubRoute, StubRouteDecision};
@@ -221,6 +291,7 @@ fn limited_journey_hidden_unique_route_is_not_rendered() {
         file: "src/lib.rs".to_string(),
         line: 42,
         kind: "predicate",
+        preview: crate::app::test_stub::StubPreview::default(),
     });
     let hidden_block = unique
         .split_once("Hidden:")

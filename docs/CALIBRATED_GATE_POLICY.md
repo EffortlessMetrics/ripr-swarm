@@ -50,6 +50,14 @@ the base and the head commit must match; without one the gate can bind only the
 checkout's `HEAD`, so a delta for the same head computed against another base is
 not detected. Pass the guidance from the same run to bind the base too.
 
+Guidance also names the commit it was written for. When that is not the
+checkout's `HEAD`, `gate evaluate` still evaluates it, warns in the report and
+on stderr, and reports `advisory` where it would have reported `pass`, because
+a leftover or cached `comments.json` describes other code (#20359). Guidance
+for a pull request's own head is accepted on GitHub's merge checkout of that
+pull request. Guidance with a `schema_version` this ripr does not support is a
+`config_error`.
+
 The smallest local run needs only `--pr-guidance` (or `--gap-ledger`); without
 either, `gate evaluate` exits 2. `--mode` defaults to `visible-only`, `--out` to
 `target/ripr/reports/gate-decision.json` under `--root`, and `--out-md` to
@@ -71,7 +79,9 @@ either, `gate evaluate` exits 2. `--mode` defaults to `visible-only`, `--out` to
 
 Missing optional inputs remain visible as warnings, unknown confidence, or
 omitted input fields. Missing required inputs for the selected mode produce
-`config_error` with a repair-oriented Markdown report.
+`config_error` with a repair-oriented Markdown report. When `gate check` cannot
+produce its PR guidance, for example because the base does not resolve in a
+shallow checkout, both reports carry that failure and its next step (#20358).
 
 ## Modes
 
@@ -208,6 +218,13 @@ visible-only report with every count at zero and no warnings recorded nothing,
 and its Markdown report says so under the counts. To get an enforcing `pass` or
 `blocked` result, pass `--mode acknowledgeable`, `--mode baseline-check`, or
 `--mode calibrated-gate`.
+
+The evaluator copies the review-comments warning
+`preview_language_findings_not_projected` (changed Python, TypeScript or
+JavaScript files were not judged) into the decision's `warnings`, so such a run
+does not read `pass`. The warning adds, removes and blocks no candidate, so exit
+codes are unchanged. `ripr baseline create` repeats it, since the baseline it
+writes does not cover those findings either.
 
 Candidate decisions are `blocking`, `acknowledged`, `advisory`, `suppressed`,
 or `not_applicable`. Review the per-candidate `gate_reason` before changing a
