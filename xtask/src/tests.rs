@@ -6788,9 +6788,59 @@ fn non_rust_programming_policy_requires_retention_rule() {
         )
         .is_some()
     );
+    for file in ["replay_stryker.py", "test_replay_stryker.py"] {
+        let path = format!("benchmarks/mutation_spot_check/{file}");
+        assert!(non_rust_programming_retention_reason(&path).is_some());
+    }
     assert!(
         non_rust_programming_retention_reason("benchmarks/mutation_spot_check/other.py").is_none()
     );
+}
+
+#[test]
+fn effect_runtime_instrument_retention_is_exact_and_declared() -> Result<(), String> {
+    let policy = Path::new(env!("CARGO_MANIFEST_DIR")).join("../policy/non-rust-allowlist.toml");
+    let allowlist = super::read_file_policy_allowlist(&normalize_path(&policy))?;
+    for path in [
+        "fixtures/effect-corpus/runtime/replay.mjs",
+        "fixtures/effect-corpus/runtime/harness.test.mjs",
+        "fixtures/effect-corpus/runtime/static-contract.test.mjs",
+        "fixtures/effect-corpus/runtime/test-support.mjs",
+    ] {
+        assert!(is_non_rust_programming_candidate(path), "{path}");
+        assert!(super::matches_any_glob(&allowlist, path), "{path}");
+        let reason = non_rust_programming_retention_reason(path)
+            .ok_or_else(|| format!("Effect runtime instrument needs retention: {path}"))?;
+        assert!(
+            reason.contains("Effect") && reason.contains("Node"),
+            "{path}: {reason}"
+        );
+    }
+    // Any `.mjs` under `fixtures/` is retained as an analyzed fixture input
+    // by the general fixture rule. A neighbor of the four instrument modules
+    // may only get that reason, never the instrument's.
+    for path in [
+        "fixtures/effect-corpus/runtime/replay-extra.mjs",
+        "fixtures/effect-corpus/runtime/replay.mjs.extra.mjs",
+        "fixtures/effect-corpus/runtime/nested/replay.mjs",
+        "fixtures/effect-corpus/other/replay.mjs",
+        "fixtures/other-corpus/runtime/replay.mjs",
+    ] {
+        assert!(is_non_rust_programming_candidate(path), "{path}");
+        let reason = non_rust_programming_retention_reason(path)
+            .ok_or_else(|| format!("fixture input needs the general retention: {path}"))?;
+        assert!(
+            reason.contains("analyzed inputs") && !reason.contains("Effect"),
+            "{path}: {reason}"
+        );
+    }
+    let outside = "tools/effect-corpus/replay.mjs";
+    assert!(is_non_rust_programming_candidate(outside), "{outside}");
+    assert!(
+        non_rust_programming_retention_reason(outside).is_none(),
+        "{outside}"
+    );
+    Ok(())
 }
 
 #[test]
@@ -9485,11 +9535,13 @@ jobs:
   rust-github:
     needs: [admission, detect-docs-only]
     if: >-
+      github.repository == 'EffortlessMetrics/ripr-swarm' && (
       !cancelled() &&
       needs.admission.result == 'success' &&
       needs.admission.outputs.proof_phase == 'qualification' &&
       needs.detect-docs-only.result == 'success' &&
       needs.admission.outputs.docs_only != 'true'
+      )
     uses: ./.github/workflows/rust-gates.yml
     with:
       runner-config: '"ubuntu-latest"'
@@ -9499,11 +9551,13 @@ jobs:
   rust-github-tests:
     needs: [admission, detect-docs-only]
     if: >-
+      github.repository == 'EffortlessMetrics/ripr-swarm' && (
       !cancelled() &&
       needs.admission.result == 'success' &&
       needs.admission.outputs.proof_phase == 'qualification' &&
       needs.detect-docs-only.result == 'success' &&
       needs.admission.outputs.docs_only != 'true'
+      )
     uses: ./.github/workflows/rust-test-shards.yml
   docs-gate:
     name: Ripr Docs Gate
@@ -10255,8 +10309,8 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
         routed_rust_ready_event_contract_violations(&any_label_request)
     );
     let skippable_result = workflow.replace(
-        "    if: always()\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n      - name: Check out trusted admission bundle for the review recheck",
-        "    if: success()\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n      - name: Check out trusted admission bundle for the review recheck",
+        "    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (always())\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n      - name: Check out trusted admission bundle for the review recheck",
+        "    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (success())\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n      - name: Check out trusted admission bundle for the review recheck",
     );
     assert_ne!(
         skippable_result, workflow,
@@ -10265,7 +10319,7 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
     assert!(
         routed_rust_ready_event_contract_violations(&skippable_result)
             .iter()
-            .any(|violation| violation.contains("job-level `if: always()`")),
+            .any(|violation| violation.contains("result job must keep the job-level")),
         "a skippable result reports success when skipped: {:?}",
         routed_rust_ready_event_contract_violations(&skippable_result)
     );
@@ -10296,7 +10350,7 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
         ),
         (
             "the e2e job call and its selection condition",
-            "    if: ${{ !cancelled() && needs.vscode-select.result == 'success' && needs.vscode-select.outputs.selected == 'true' }}\n    uses: ./.github/workflows/vscode-e2e.yml\n",
+            "    if: github.repository == 'EffortlessMetrics/ripr-swarm' && (!cancelled() && needs.vscode-select.result == 'success' && needs.vscode-select.outputs.selected == 'true')\n    uses: ./.github/workflows/vscode-e2e.yml\n",
             "    if: ${{ !cancelled() }}\n    uses: ./.github/workflows/noop.yml\n",
             "run the extension e2e only when selected",
         ),
@@ -10349,6 +10403,10 @@ fn routed_rust_ready_event_matrix_withholds_draft_and_label_context() {
         .replace(
             "github.event_name != 'pull_request' || github.event.label.name == 'merge-ready')\n",
             "true)\n",
+        )
+        .replace(
+            "github.event_name != 'pull_request' || github.event.label.name == 'merge-ready'))\n",
+            "true))\n",
         );
         assert_ne!(
             unguarded, workflow,
@@ -30453,9 +30511,10 @@ fn policy_checker_facade_in_subprocess() -> Result<(), String> {
     const COMPLETED: &str = "policy facade child checks completed";
     const TEST: &str = "tests::policy_checker_facade_runs_current_repo_checks";
     // The child's own progress lines, replayed live by the parent below. The
-    // child deadline is longer than the advisory step's outer one (30 minutes
-    // against 20), so an outer deadline discards the captured diagnostic those
-    // phases would otherwise arrive in: the run that hit it (#5044 lane, run
+    // child deadline was longer than the advisory step's outer one (30 minutes
+    // against 20; since #12668 it is 40 against 45), and an outer deadline
+    // discards the captured diagnostic those phases would otherwise arrive in:
+    // the run that hit it (#5044 lane, run
     // 49071240050) retained only "has been running for over 60 seconds". The
     // libtest rows stay captured — a second `test <TEST> ... ok` row in the
     // retained log reads as two observations of this facade.
