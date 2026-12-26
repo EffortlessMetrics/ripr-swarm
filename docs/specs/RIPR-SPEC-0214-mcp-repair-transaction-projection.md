@@ -181,18 +181,43 @@ read-only and without execution authority (ADR 0022):
   canonical id, and root identity), an `awaiting_edit` state, the fix-site
   bounded packet (allowed edit surface limited to the test file,
   `must_not_change` edit-cage statements, stop conditions, before-evidence
-  identity, an empty `command_routes` list with the typed limitation that
-  concrete `CommandSpec` routes are published only by the durable CLI
-  before phase), the shared non-claims, and resource links. Repeating the
-  call for the same current snapshot, item, and root returns the identical
-  document and never creates a second transaction, except that a live
-  durable attempt that appeared since (below) turns the replay into the
-  durable-attempt refusal, and a replay re-runs the consumed-source custody
-  check, so an edit to a checked file made since the snapshot and before
+  identity, an empty `command_routes` list with
+  `command_route_limitation`), the shared non-claims, and resource links.
+  Repeating the call for the same current snapshot, item, and root returns
+  the same transaction and never creates a second one. Two fields are live
+  and read again on each call, so they can differ between replays:
+  `next.cli_repair_route` and `command_route_limitation` (below). They are
+  not part of the stored transaction, whose `packet` on
+  `ripr_get_repair_attempt` carries no route. The response byte bound applies
+  to the served document. A live durable attempt that appeared since (below)
+  turns the replay into the durable-attempt refusal, and a replay re-runs the
+  consumed-source custody check, so an edit to a checked file made since the snapshot and before
   that check turns it into `stale_snapshot`. The check is point-in-time:
   the server does not lock workspace files, so an edit landing after the
   check is caught only by a later call. The transaction is
   in-memory like the snapshot: a restart drops it.
+- Durable start on the ready packet (#20435): the session transaction gets no
+  receipt, so a ready packet's `next.cli_repair_route` carries the complete
+  before-phase `command` (`ripr agent repair --gap-id <canonical_id> --base
+  <base> --root . --phase before`), spelled by the shared gap-bound start
+  owner, with `run_from`, `gap_id`, `base`, `phase` and an ordering `note`.
+  `base` is the refresh's explicit base, or else the default base the analysis
+  resolved. The route is projected on a call only when the gap id resolves,
+  over the snapshot's seam inventory, to the seam the packet is bound to
+  (eligibility is as of the snapshot: a file added since is seen only after
+  the next refresh, and the CLI start can refuse over it),
+  `HEAD` and the base still name the analyzed commits, and none of the shared
+  before-phase preconditions holds the start: the root is the Git top-level;
+  check does not read the changed seam as having no test path; the seam's
+  packet names a test file the edit can be confined to; no uncommitted tracked
+  file, including a staged change to the inline target, refuses it; and
+  Cargo's build directory exists and is Git-ignored. Otherwise the route is
+  omitted and `command_route_limitation` names why and the next step (a long
+  list of held files is named by its first five and a count). The
+  projection cannot answer for the CLI's workflow locks, writability and
+  containment of `target/ripr`, edit-cage baseline capture, or changes made
+  after the call; the start rechecks the live workspace and can still refuse.
+  MCP runs nothing.
 - Single attempt per seam (#15244): when the shared CLI rule
   (`reusable_awaiting_attempt`: an ordinary durable attempt for the item's
   seam, awaiting its edit at the current HEAD) finds a live durable attempt,
@@ -454,6 +479,11 @@ read-only and without execution authority (ADR 0022):
   legacy normalization and field priority, incomplete/missing-status guards,
   and near-token refusal. They do not establish producer or retention
   authenticity for those compatibility inputs.
+- `crates/ripr/tests/mcp_cli_repair_parity.rs::ready_prepare_packet_command_reaches_a_durable_receipt`
+  `::replayed_prepare_reads_the_durable_command_again`,
+  `::prepare_withholds_the_command_until_the_build_directory_is_ignored`,
+  `::prepare_withholds_the_command_over_a_staged_inline_target` and
+  `::prepare_below_the_git_top_level_names_the_server_restart` (#20435).
 - `crates/ripr/src/mcp/gaps/tests.rs` — the committed producer
   repair-readiness evaluation and its fail-closed gates.
 - `crates/ripr/tests/mcp_stdio.rs`
