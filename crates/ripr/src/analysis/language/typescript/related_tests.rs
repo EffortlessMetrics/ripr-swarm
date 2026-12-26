@@ -3767,7 +3767,10 @@ fn owner_call_relation_with_imports(
     // A factory owner whose import the barrel rewrite followed (#18349)
     // reaches the owner through the barrel, and discloses the hop as it did
     // before the rewrite made the import direct.
-    let through_rewritten_barrel = reexport_index.class_barrel_locals.get().is_some()
+    let through_rewritten_barrel = reexport_index
+        .class_barrel_locals
+        .get()
+        .is_some_and(|locals| !locals.is_empty())
         && test.imports_in_file.iter().any(|import| {
             !import.namespace
                 && import.imported.as_deref() == Some(owner.name.as_str())

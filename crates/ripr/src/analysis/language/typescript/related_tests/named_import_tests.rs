@@ -112,16 +112,26 @@ fn uncalled_named_imports_still_observe_siblings_across_runs() -> Result<(), Str
          test('guard', () => {\n\
            const spare = 1;\n\
            const { price } = require('../src/m0');\n\
-           expect(2).toBe(2);\n\
+           expect(spare).toBe(1);\n\
          });\n",
     );
     assert_eq!(guarded.len(), 1);
+    assert_eq!(guarded[0].imports_in_file.len(), 2);
+    assert!(local_identifier_declared_in_test_body(
+        guarded[0].execution_body(),
+        "spare"
+    ));
     let nested = read(&guarded, &RelationIndex::build(&guarded, &graph));
     assert_eq!(nested, read(&guarded, &RelationIndex::empty()));
-    assert_eq!(
-        nested.1.get(&(root.clone(), PathBuf::from("src/m0.mts"))),
-        Some(&Some(false))
-    );
+    let mts = (root.clone(), PathBuf::from("src/m0.mts"));
+    assert_eq!(nested.1.get(&mts), Some(&Some(false)));
+    // With only the shadowed binding, the test still relates the same way
+    // but the nested specifier is no longer probed.
+    let mut omitted = guarded.clone();
+    omitted[0].imports_in_file = vec![guarded[0].imports_in_file[0].clone()].into();
+    let omitted = read(&omitted, &RelationIndex::empty());
+    assert_eq!(omitted.0, nested.0);
+    assert!(!omitted.1.contains_key(&mts));
 
     ts_write_file(
         &root.join("src/m0.js"),
