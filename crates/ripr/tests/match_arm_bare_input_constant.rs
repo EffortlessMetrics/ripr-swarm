@@ -1458,3 +1458,54 @@ fn platform_variants_of_a_parent_that_disagree_stay_ambiguous() -> Result<(), St
     }
     Ok(())
 }
+
+/// `KIND_LIB` with one inline test of `pick` named `name`.
+fn kind_lib_with_inline_test(name: &str, body: &str) -> String {
+    format!(
+        "{KIND_LIB}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn {name}() {{ {body} }}\n}}\n"
+    )
+}
+
+#[test]
+fn a_test_named_like_the_function_it_calls_selects_the_same_arm() -> Result<(), String> {
+    // #20458: `fn pick()` is a test, so its `assert_eq!` cannot declare a
+    // `Kind` at the match in the production `pick`.
+    for name in ["pick", "other"] {
+        let lib = kind_lib_with_inline_test(name, "assert_eq!(super::pick(Kind::Beta), 7);");
+        assert_eq!(
+            changed_arm_classes(&lib, KIND_DIFF, 9, "")?,
+            ["exposed", "exposed"],
+            "test named {name}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_test_named_like_the_function_still_needs_the_changed_arm() -> Result<(), String> {
+    // Controls: the input takes the first arm; the nested `pick` answers the
+    // call instead of the changed function.
+    for body in [
+        "assert_eq!(super::pick(Kind::Alpha), 1);",
+        "fn pick(_: Kind) -> u32 { 7 }\n        assert_eq!(pick(Kind::Beta), 7);",
+        "fn pick(_: Kind) -> u32 { 7 } assert_eq!(pick(Kind::Beta), 7);",
+    ] {
+        let lib = kind_lib_with_inline_test("pick", body);
+        let classes = changed_arm_classes(&lib, KIND_DIFF, 9, "")?;
+        assert!(
+            !classes.contains(&"exposed".to_string()),
+            "{body}: {classes:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_statement_macro_in_the_changed_function_still_hides_its_enum() -> Result<(), String> {
+    // Control: `shadow!();` in `pick` itself may declare another `Kind`.
+    let lib = kind_lib_with_inline_test("pick", "assert_eq!(super::pick(Kind::Beta), 7);")
+        .replace("    match kind {", "    shadow!(); match kind {");
+    let classes = changed_arm_classes(&lib, KIND_DIFF, 9, "")?;
+    assert!(!classes.contains(&"exposed".to_string()), "{classes:?}");
+    Ok(())
+}

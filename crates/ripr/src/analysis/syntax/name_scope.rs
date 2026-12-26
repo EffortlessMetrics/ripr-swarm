@@ -154,7 +154,8 @@ pub(crate) enum UseBinding {
     /// `use x::other as name;`: the imported path, whose last segment is
     /// not the bound name.
     Renamed(Vec<String>),
-    /// A binding whose path the scan cannot read (`extern crate`, a leading
+    /// A binding whose path the scan cannot read (an `extern crate` with a
+    /// rename or an attribute, a leading
     /// `::`, an unreadable segment).
     Opaque,
 }

@@ -3,7 +3,7 @@
   "tool": "ripr",
   "mode": "fast",
   "root": "fixtures/rust_sibling_effect_oracle/input",
-  "summary": {"changed_rust_files":1,"probes":2,"findings":2,"exposed":0,"weakly_exposed":0,"reachable_unrevealed":2,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":0,"changed_files_by_language":[{"language":"rust","files":1}]},
+  "summary": {"changed_rust_files":1,"probes":2,"findings":2,"exposed":0,"weakly_exposed":0,"reachable_unrevealed":0,"no_static_path":0,"infection_unknown":0,"propagation_unknown":0,"static_unknown":2,"changed_files_by_language":[{"language":"rust","files":1}]},
   "analysis_outcome": {
     "analysis_complete": true,
     "outcome": {"schema_version":"0.1","kind":"complete_with_findings","identity":{"repository_identity":null,"root_identity":null,"config_identity":null,"base_revision":null,"input_identity":"sha256:b9fe5ed16349f56f2b39e8c994eca5df75a47b51ae707e1aa62dda2e3d5156b2","snapshot_identity":null,"git_candidate_subject":null},"counts":{"changed_file_count":1,"changed_line_count":2,"candidate_line_count":1,"probe_count":2,"finding_count":2},"limitations":[],"claim_boundary":"Static analysis outcome only; no correctness, test-adequacy, runtime-execution, or merge-readiness claim."}
@@ -11,21 +11,9 @@
   "findings": [
     {
       "id": "probe:src_sensors_ripr_limits.rs:call_deletion:11a3eb55",
-      "canonical_gap_id": "gap:rust:src/sensors/ripr_limits.rs:module_limit_evidence:call_deletion:call_deletion:.or_insert_with_btreeset_new",
-      "canonical_gap_group_size": 1,
-      "canonical_gap": {
-        "id": "gap:rust:src/sensors/ripr_limits.rs:module_limit_evidence:call_deletion:call_deletion:.or_insert_with_btreeset_new",
-        "language": "rust",
-        "file": "src/sensors/ripr_limits.rs",
-        "owner": "module_limit_evidence",
-        "behavior_kind": "call_deletion",
-        "probe_kind": "call_deletion",
-        "normalized_discriminator": ".or_insert_with_btreeset_new"
-
-      },
-      "classification": "reachable_unrevealed",
-      "severity": "warning",
-      "confidence": 0.79,
+      "classification": "static_unknown",
+      "severity": "note",
+      "confidence": 0.64,
       "probe": {
         "id": "probe:src_sensors_ripr_limits.rs:call_deletion:11a3eb55",
         "family": "call_deletion",
@@ -52,8 +40,8 @@
       "flow_sinks": [
         {"kind":"call_effect","text":".or_insert_with(BTreeSet::new)","line":137}
       ],
-      "evidence": ["Changed behavior appears to influence call effect: .or_insert_with(BTreeSet::new)", "No statically established assertion can discriminate the changed behavior; execution or macro binding is unestablished (rust_assertion_context_unestablished)", "No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach module_limit_evidence: module_evidence_retains_single_pass_duplicates_benign_and_unavailable, module_note_line_byte_boundary_excludes_line_terminators", "assertion not credited: `assert_eq!` in module_evidence_retains_single_pass_duplicates_benign_and_unavailable at src/sensors/ripr_limits.rs:374: `json!` at src/sensors/ripr_limits.rs:101 mentions `format` in its arguments, so its expansion may define it"],
-      "missing": ["No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)", "No strong discriminator was detected"],
+      "evidence": ["Changed behavior appears to influence call effect: .or_insert_with(BTreeSet::new)", "No statically established assertion can discriminate the changed behavior; execution or macro binding is unestablished (rust_assertion_context_unestablished)", "No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach module_limit_evidence: module_evidence_retains_single_pass_duplicates_benign_and_unavailable, module_note_line_byte_boundary_excludes_line_terminators", "assertion not credited: `assert_eq!` in module_evidence_retains_single_pass_duplicates_benign_and_unavailable at src/sensors/ripr_limits.rs:374: `json!` at src/sensors/ripr_limits.rs:101 mentions `format` in its arguments, so its expansion may define it", "gap_withheld: reachable_unrevealed is not claimed; whether the refused related assertions run as the standard `assert_eq!` (rust_assertion_context_unresolved)", "limitation_last_established_edge: related tests `module_evidence_retains_single_pass_duplicates_benign_and_unavailable` (src/sensors/ripr_limits.rs:337), `module_note_line_byte_boundary_excludes_line_terminators` (src/sensors/ripr_limits.rs:194), `module_note_context_limit_counts_utf8_bytes` (src/sensors/ripr_limits.rs:268)", "limitation_first_unresolved_edge: whether the refused related assertions run as the standard `assert_eq!`", "limitation_analyzer_route: analysis/classify/gap-admission", "limitation_non_claim: no missing test, no weak oracle, and no test adequacy is established"],
+      "missing": ["A related Rust test has an `assert_eq!`, but ripr could not read whether it runs as the standard macro on the path that reaches this change (for example the file did not parse, the test carries a feature `cfg`, or a glob import may rebind the macro). ripr does not claim a gap; this is a named limitation, not a coverage claim."],
       "assertion_texts": {
         "220": "(&exact, 1, 0, 8, \"disclosed\"),",
         "221": "(&over, 0, 1, 0, \"invalid_disclosure\"),",
@@ -476,8 +464,8 @@
           "oracle": "",
           "relation_reason": "same_test_file",
           "relation_confidence": "medium",
-          "miss": "assertion_inert",
-          "why": "assertion inert: this test's assertion has a shape that can keep it from running as a standard check here"
+          "miss": "assertion_admission_unproven",
+          "why": "assertion admission unproven: ripr could not establish that this assertion counts here"
         },
         {
           "name": "unresolved_target_location_is_required_and_positive",
@@ -492,32 +480,28 @@
           "why": "assertion admission unproven: ripr could not establish that this assertion counts here"
         }
       ],
-      "stop_reasons": [],
+      "stop_reasons": ["gap_evidence_unresolved"],
       "oracle_kind": "unknown",
       "oracle_strength": "none",
       "recommended_next_step": "Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change.",
       "suggested_next_action": "Not a candidate edit target (base_deleted): the changed source is not current on the candidate side, so this finding recommends no test change.",
       "language": "rust",
+      "static_limit_kind": "rust_assertion_context_unresolved",
+      "static_limitation": {
+        "analyzer_route": "analysis/classify/gap-admission",
+        "first_unresolved_edge": "whether the refused related assertions run as the standard `assert_eq!`",
+        "kind": "rust_assertion_context_unresolved",
+        "last_established_edge": "related tests `module_evidence_retains_single_pass_duplicates_benign_and_unavailable` (src/sensors/ripr_limits.rs:337), `module_note_line_byte_boundary_excludes_line_terminators` (src/sensors/ripr_limits.rs:194), `module_note_context_limit_counts_utf8_bytes` (src/sensors/ripr_limits.rs:268)",
+        "non_claim": "no missing test, no weak oracle, and no test adequacy is established"
+      },
       "base_line": 137,
       "source_currentness": "base_deleted"
     },
     {
       "id": "probe:src_sensors_ripr_limits.rs:side_effect:fd0a4cd3",
-      "canonical_gap_id": "gap:rust:src/sensors/ripr_limits.rs:module_limit_evidence:side_effect:side_effect:.or_default",
-      "canonical_gap_group_size": 1,
-      "canonical_gap": {
-        "id": "gap:rust:src/sensors/ripr_limits.rs:module_limit_evidence:side_effect:side_effect:.or_default",
-        "language": "rust",
-        "file": "src/sensors/ripr_limits.rs",
-        "owner": "module_limit_evidence",
-        "behavior_kind": "side_effect",
-        "probe_kind": "side_effect",
-        "normalized_discriminator": ".or_default"
-
-      },
-      "classification": "reachable_unrevealed",
-      "severity": "warning",
-      "confidence": 0.79,
+      "classification": "static_unknown",
+      "severity": "note",
+      "confidence": 0.64,
       "probe": {
         "id": "probe:src_sensors_ripr_limits.rs:side_effect:fd0a4cd3",
         "family": "side_effect",
@@ -544,8 +528,8 @@
       "flow_sinks": [
         {"kind":"call_effect","text":".or_default()","line":137}
       ],
-      "evidence": ["Changed behavior appears to influence call effect: .or_default()", "No statically established assertion can discriminate the changed behavior; execution or macro binding is unestablished (rust_assertion_context_unestablished)", "No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach module_limit_evidence: module_evidence_retains_single_pass_duplicates_benign_and_unavailable, module_note_line_byte_boundary_excludes_line_terminators", "assertion not credited: `assert_eq!` in module_evidence_retains_single_pass_duplicates_benign_and_unavailable at src/sensors/ripr_limits.rs:374: `json!` at src/sensors/ripr_limits.rs:101 mentions `format` in its arguments, so its expansion may define it"],
-      "missing": ["No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)", "No strong discriminator was detected"],
+      "evidence": ["Changed behavior appears to influence call effect: .or_default()", "No statically established assertion can discriminate the changed behavior; execution or macro binding is unestablished (rust_assertion_context_unestablished)", "No statically established oracle: assertion execution or macro binding is unestablished (rust_assertion_context_unestablished)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach module_limit_evidence: module_evidence_retains_single_pass_duplicates_benign_and_unavailable, module_note_line_byte_boundary_excludes_line_terminators", "assertion not credited: `assert_eq!` in module_evidence_retains_single_pass_duplicates_benign_and_unavailable at src/sensors/ripr_limits.rs:374: `json!` at src/sensors/ripr_limits.rs:101 mentions `format` in its arguments, so its expansion may define it", "gap_withheld: reachable_unrevealed is not claimed; whether the refused related assertions run as the standard `assert_eq!` (rust_assertion_context_unresolved)", "limitation_last_established_edge: related tests `module_evidence_retains_single_pass_duplicates_benign_and_unavailable` (src/sensors/ripr_limits.rs:337), `module_note_line_byte_boundary_excludes_line_terminators` (src/sensors/ripr_limits.rs:194), `module_note_context_limit_counts_utf8_bytes` (src/sensors/ripr_limits.rs:268)", "limitation_first_unresolved_edge: whether the refused related assertions run as the standard `assert_eq!`", "limitation_analyzer_route: analysis/classify/gap-admission", "limitation_non_claim: no missing test, no weak oracle, and no test adequacy is established"],
+      "missing": ["A related Rust test has an `assert_eq!`, but ripr could not read whether it runs as the standard macro on the path that reaches this change (for example the file did not parse, the test carries a feature `cfg`, or a glob import may rebind the macro). ripr does not claim a gap; this is a named limitation, not a coverage claim."],
       "assertion_texts": {
         "220": "(&exact, 1, 0, 8, \"disclosed\"),",
         "221": "(&over, 0, 1, 0, \"invalid_disclosure\"),",
@@ -968,8 +952,8 @@
           "oracle": "",
           "relation_reason": "same_test_file",
           "relation_confidence": "medium",
-          "miss": "assertion_inert",
-          "why": "assertion inert: this test's assertion has a shape that can keep it from running as a standard check here"
+          "miss": "assertion_admission_unproven",
+          "why": "assertion admission unproven: ripr could not establish that this assertion counts here"
         },
         {
           "name": "unresolved_target_location_is_required_and_positive",
@@ -984,12 +968,20 @@
           "why": "assertion admission unproven: ripr could not establish that this assertion counts here"
         }
       ],
-      "stop_reasons": [],
+      "stop_reasons": ["gap_evidence_unresolved"],
       "oracle_kind": "unknown",
       "oracle_strength": "none",
-      "recommended_next_step": "ripr did not credit the `assert_eq!` in module_evidence_retains_single_pass_duplicates_benign_and_unavailable at src/sensors/ripr_limits.rs:374; the \"not credited\" note says why. If that assertion does run as the standard macro, this is a static limit, not a missing test: confirm with a real mutation run. Otherwise move the check onto a path that always runs.",
-      "suggested_next_action": "ripr did not credit the `assert_eq!` in module_evidence_retains_single_pass_duplicates_benign_and_unavailable at src/sensors/ripr_limits.rs:374; the \"not credited\" note says why. If that assertion does run as the standard macro, this is a static limit, not a missing test: confirm with a real mutation run. Otherwise move the check onto a path that always runs.",
+      "recommended_next_step": "ripr could not read whether the assertions in `module_evidence_retains_single_pass_duplicates_benign_and_unavailable` (src/sensors/ripr_limits.rs:337), `module_note_line_byte_boundary_excludes_line_terminators` (src/sensors/ripr_limits.rs:194), `module_note_context_limit_counts_utf8_bytes` (src/sensors/ripr_limits.rs:268) run as the standard `assert_eq!`, so it does not report a gap. Check that one of them compares the changed value; add a test only if none does.",
+      "suggested_next_action": "ripr could not read whether the assertions in `module_evidence_retains_single_pass_duplicates_benign_and_unavailable` (src/sensors/ripr_limits.rs:337), `module_note_line_byte_boundary_excludes_line_terminators` (src/sensors/ripr_limits.rs:194), `module_note_context_limit_counts_utf8_bytes` (src/sensors/ripr_limits.rs:268) run as the standard `assert_eq!`, so it does not report a gap. Check that one of them compares the changed value; add a test only if none does.",
       "language": "rust",
+      "static_limit_kind": "rust_assertion_context_unresolved",
+      "static_limitation": {
+        "analyzer_route": "analysis/classify/gap-admission",
+        "first_unresolved_edge": "whether the refused related assertions run as the standard `assert_eq!`",
+        "kind": "rust_assertion_context_unresolved",
+        "last_established_edge": "related tests `module_evidence_retains_single_pass_duplicates_benign_and_unavailable` (src/sensors/ripr_limits.rs:337), `module_note_line_byte_boundary_excludes_line_terminators` (src/sensors/ripr_limits.rs:194), `module_note_context_limit_counts_utf8_bytes` (src/sensors/ripr_limits.rs:268)",
+        "non_claim": "no missing test, no weak oracle, and no test adequacy is established"
+      },
       "source_currentness": "candidate_current"
     }
   ]

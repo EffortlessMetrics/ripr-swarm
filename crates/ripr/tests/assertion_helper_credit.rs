@@ -1566,3 +1566,60 @@ fn cloned_callbacks_keep_repo_audit_oracles_on_repeated_analysis() -> Result<(),
     }
     Ok(())
 }
+
+/// The changed predicate read under a helper whose body is `body`.
+fn under_helper(body: &str) -> Result<Finding, String> {
+    let helper = format!("    fn check(input: u32, want: bool) {{\n{body}    }}\n");
+    TempRepo::create(&tests_module(&helper, "        check(10, true);\n"))?.predicate()
+}
+
+#[test]
+fn a_fn_the_helper_declares_for_its_message_does_not_hide_the_owner_call() -> Result<(), String> {
+    // #20607: `shown` is called only for the failure message, and nothing in
+    // it calls or asserts, so the helper's call and assertion are lent.
+    for body in [
+        "        fn shown(seen: bool) -> u8 {\n            if seen { 1 } else { 0 }\n        }\n        assert_eq!(gate(input), want, \"{}\", shown(want));\n",
+        "        assert_eq!(gate(input), want, \"{}\", shown(want));\n        fn shown(seen: bool) -> u8 {\n            if seen { 1 } else { 0 }\n        }\n",
+    ] {
+        let finding = under_helper(body)?;
+        assert!(
+            state(&finding.ripr.reach.state).contains("Yes"),
+            "{body}: {finding:?}"
+        );
+        assert!(
+            finding.related_tests.iter().any(|test| {
+                test.name == "boundary"
+                    && test
+                        .oracle
+                        .as_deref()
+                        .is_some_and(|oracle| oracle.starts_with("assert_eq!(gate(input), want"))
+            }),
+            "{body}: the helper's assertion is lent: {finding:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_fn_the_helper_declares_lends_nothing_of_its_own() -> Result<(), String> {
+    // Controls: the owner call or the assertion sits in a nested `fn` nobody
+    // calls, the nested `fn` is what the name `gate` means, or it stands
+    // between the owner's result and the assertion.
+    for body in [
+        "        fn never(input: u32) {\n            assert_eq!(gate(input), true);\n        }\n        assert_eq!(input, 10, \"{want}\");\n",
+        "        fn never(input: u32) -> bool {\n            gate(input)\n        }\n        assert_eq!(input, 10, \"{want}\");\n",
+        "        fn gate(_: u32) -> bool {\n            true\n        }\n        assert_eq!(gate(input), want);\n",
+        "        fn same(_: bool) -> bool {\n            true\n        }\n        assert_eq!(same(gate(input)), want);\n",
+    ] {
+        let finding = under_helper(body)?;
+        assert_ne!(finding.class, ExposureClass::Exposed, "{body}: {finding:?}");
+        assert!(
+            finding
+                .related_tests
+                .iter()
+                .all(|test| test.oracle.is_none()),
+            "{body}: no assertion is lent: {finding:?}"
+        );
+    }
+    Ok(())
+}

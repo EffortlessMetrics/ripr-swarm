@@ -313,9 +313,10 @@ fn split_misses_keep_the_typed_value_guard_reason_in_the_headline() -> Result<()
 }
 
 /// #12881 negative control: an opaque macro ahead of the assertion can return
-/// normally, so ripr cannot settle whether the assertion runs. The inert
-/// wording says the shape *can* keep it from running; it never claims the
-/// assertion does not run, and no typed value-guard reason is invented.
+/// normally, so ripr cannot settle whether the assertion runs. Nothing in this
+/// one spells an exit, so the headline states ripr's own limit (#20465); it
+/// never claims the assertion does not run, and no typed value-guard reason is
+/// invented.
 #[test]
 fn an_opaque_macro_before_the_assertion_never_claims_execution_is_settled() -> Result<(), String> {
     let body = "checkpoint!();\n        assert_eq!(weight(2), 18);";
@@ -335,8 +336,8 @@ fn an_opaque_macro_before_the_assertion_never_claims_execution_is_settled() -> R
         .find(|line| line.trim_start().starts_with("Related test"))
         .unwrap_or("<none>");
     assert!(
-        headline.contains("can keep it from running"),
-        "an opaque macro must be named as a shape that can keep the assertion from running: {headline}"
+        headline.contains("ripr could not establish that this assertion counts here"),
+        "an opaque macro that shows no exit must read as a limit of ripr's reading: {headline}"
     );
     assert!(
         !headline.contains("(assertion not credited: ")
