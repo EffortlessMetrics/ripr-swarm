@@ -6944,6 +6944,113 @@ fn parser_declined_scope_warning_follows_the_disclosed_list() -> Result<(), Stri
     Ok(())
 }
 
+/// #21204: the gate judges only the seams the review listed, so a cap that
+/// may have dropped a changed-line seam is never a silent result. Absent or
+/// zero stays silent, and so does a producer statement that no dropped seam
+/// sits on a changed line; a positive count warns with the number, and a
+/// malformed count or statement warns too. The listed decisions are untouched.
+#[test]
+fn cap_omitted_scope_warning_follows_the_disclosed_count() -> Result<(), String> {
+    const STATEMENT: &str = "cap_omitted_seams_may_include_changed_lines";
+    let with_cap =
+        |doc: &str, count: Option<Value>, statement: Option<Value>| -> Result<Value, String> {
+            let mut doc: Value = serde_json::from_str(doc).map_err(|e| e.to_string())?;
+            let scope = doc["analysis_scope"]
+                .as_object_mut()
+                .ok_or("review document has no analysis_scope object")?;
+            scope.remove(STATEMENT);
+            match count {
+                Some(count) => scope.insert("cap_omitted_seams".to_string(), count),
+                None => scope.remove("cap_omitted_seams"),
+            };
+            if let Some(statement) = statement {
+                scope.insert(STATEMENT.to_string(), statement);
+            }
+            let doc = serde_json::to_string(&doc).map_err(|e| e.to_string())?;
+            serde_json::from_str(&e2e_gate_json(Some(&doc), None)?).map_err(|e| e.to_string())
+        };
+    let clean_doc = e2e_real_review_doc("pub fn unrelated() {}\n")?;
+    // The real producer always emits the count, zero when nothing was dropped.
+    let produced: Value = serde_json::from_str(&clean_doc).map_err(|e| e.to_string())?;
+    assert_eq!(
+        produced["analysis_scope"]["cap_omitted_seams"], 0,
+        "{produced}"
+    );
+
+    for (count, statement) in [
+        (None, None),
+        (Some(json!(0)), None),
+        (Some(json!(4)), Some(json!(false))),
+    ] {
+        let silent = with_cap(&clean_doc, count.clone(), statement.clone())?;
+        assert_eq!(
+            silent["status"], "pass",
+            "{count:?} {statement:?}: {silent}"
+        );
+        assert_eq!(
+            silent["warnings"],
+            json!([]),
+            "{count:?} {statement:?}: {silent}"
+        );
+    }
+
+    for statement in [None, Some(json!(true))] {
+        let capped = with_cap(&clean_doc, Some(json!(4)), statement.clone())?;
+        assert_eq!(capped["status"], "advisory", "{statement:?}: {capped}");
+        assert_eq!(
+            capped["warnings"].as_array().map(Vec::len),
+            Some(1),
+            "{statement:?}: {capped}"
+        );
+        assert!(
+            capped["warnings"][0].as_str().is_some_and(|w| {
+                w.contains("cap_omitted_seams: 4 seam(s)") && w.contains("`ripr check`")
+            }),
+            "{statement:?}: {capped}"
+        );
+    }
+
+    for malformed in [json!("4"), json!(-1), json!(1.5), json!([4]), Value::Null] {
+        let gate = with_cap(&clean_doc, Some(malformed.clone()), None)?;
+        assert_eq!(gate["status"], "advisory", "{malformed}: {gate}");
+        assert!(
+            gate["warnings"][0]
+                .as_str()
+                .is_some_and(|w| w.contains("malformed cap_omitted_seams,")),
+            "{malformed}: {gate}"
+        );
+    }
+    // A malformed count is not rescued by the statement, and a statement that
+    // is not a boolean does not silence a positive count.
+    let unrescued = with_cap(&clean_doc, Some(json!("4")), Some(json!(false)))?;
+    assert_eq!(unrescued["status"], "advisory", "{unrescued}");
+    for malformed in [json!("false"), json!(0), Value::Null] {
+        let gate = with_cap(&clean_doc, Some(json!(4)), Some(malformed.clone()))?;
+        assert_eq!(gate["status"], "advisory", "{malformed}: {gate}");
+        assert!(
+            gate["warnings"][0].as_str().is_some_and(|w| {
+                w.contains("malformed cap_omitted_seams_may_include_changed_lines")
+            }),
+            "{malformed}: {gate}"
+        );
+    }
+
+    // The warning changes no decision: the listed candidates are judged as before.
+    let shallow_doc = e2e_real_review_doc("pub fn early(n: i32) -> bool { n >= 10 }\n")?;
+    let plain = with_cap(&shallow_doc, Some(json!(0)), None)?;
+    let capped = with_cap(&shallow_doc, Some(json!(4)), None)?;
+    assert!(plain["summary"]["evaluated"].as_u64() >= Some(1), "{plain}");
+    assert_eq!(capped["decisions"], plain["decisions"]);
+    assert_eq!(capped["summary"], plain["summary"]);
+    assert!(
+        capped["warnings"]
+            .to_string()
+            .contains("cap_omitted_seams: 4 seam(s)"),
+        "{capped}"
+    );
+    Ok(())
+}
+
 // ---- #9599: gap-ledger path with a producer coverage disclosure ----
 
 /// Real chain for one project: full Rust inventory -> repo-exposure JSON

@@ -26,6 +26,13 @@ and then the same evaluation, with the same exit codes. If `review-comments`
 cannot complete, gate check exits `2` (config_error); it never passes. In `calibrated-gate` mode a changed file the parser could not read, or one missing from the working tree the review read, also blocks (exit `3`), since no seam was judged for it; the other modes report it as an `advisory` warning (#14485, #17231). Do not build a CI gate on `check`'s exit code; read
 its output, or run the gate.
 
+The review behind the gate lists at most ten seams, and the gate judges only
+those. When the cap left changed-line seams out, `calibrated-gate` blocks
+(exit `3`) by the same rule as an unparsed file. The other modes exit `0` with
+a warning, in the report and on stderr, that names how many seams got no
+decision; a gap among them is not judged, so run `ripr check` on the same diff
+or split the change (#21204).
+
 ## Why codes 2 and 3?
 
 ripr uses exit code `2` for all could-not-complete conditions (not `1`) to

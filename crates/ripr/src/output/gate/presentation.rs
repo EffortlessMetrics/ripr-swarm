@@ -274,6 +274,14 @@ pub(crate) fn gate_decision_unavailable_inputs(report: &GateDecisionReport) -> V
     inputs
 }
 
+/// The warning for seams the review cap left out of the gate input (#21204),
+/// read from the report's own scope by the rule that wrote the warning. The
+/// CLI prints it on stderr, so a run that exits 0 does not keep it only in
+/// the written report.
+pub(crate) fn gate_decision_cap_omission_notice(report: &GateDecisionReport) -> Option<String> {
+    super::cap_omitted_scope_warning(report.analysis_scope.as_ref()?)
+}
+
 /// Extract the first actionable detail from a failing gate report so the
 /// CLI can surface it inline instead of only pointing at the JSON artifact
 /// (#2599).
@@ -395,6 +403,18 @@ pub(crate) fn gate_decision_inline_detail(report: &GateDecisionReport) -> String
                 .unwrap_or("");
             return format!(
                 ": a changed file is absent from the working tree, so nothing was judged for it; {files}"
+            );
+        }
+        // #21204: the same block for changed-line seams the review cap left
+        // out of the gate input.
+        if report
+            .warnings
+            .iter()
+            .any(|warning| warning == super::CAP_BLOCK_WARNING)
+        {
+            let omitted = gate_decision_cap_omission_notice(report).unwrap_or_default();
+            return format!(
+                ": the review cap left changed-line seams out of the gate input, so nothing was judged for them; {omitted}"
             );
         }
     }

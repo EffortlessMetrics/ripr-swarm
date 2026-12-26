@@ -13229,7 +13229,20 @@ Field contract:
   evaluated, so a nonzero or malformed value adds a gate warning and the status
   is never `pass` when that document is the candidate source. With
   `--gap-ledger` the ledger supplies the candidates and the coverage scope, so
-  the review's budget stop applies only to its own candidates. The gate carries
+  the review's budget stop applies only to its own candidates. A review-comments
+  document lists at most `rendering_limits.max_summary_items` seams and the gate
+  judges only the listed ones, so a nonzero `cap_omitted_seams` means changed
+  seams got no decision (#21204). Unless the document states
+  `cap_omitted_seams_may_include_changed_lines: false` (seams off the changed
+  lines are never blocking candidates), a nonzero count adds a gate warning
+  with the count, the command also prints that warning on stderr, and
+  `calibrated-gate` makes the top-level `status` `blocked` (exit `3`) with an
+  extra warning saying so. A count that is not a non-negative integer, or a
+  statement that is not a boolean, warns and blocks the same way. The other
+  modes keep exit `0` with the warning: the dropped seams are still not
+  judged, so a blocking gap among them is not reported there. An absent count
+  is silent, and with `--gap-ledger` the ledger's candidates are not capped,
+  so the review's count is not carried over. The gate carries
   `parser_declined_files`, `absent_changed_files`, `excluded_languages` and
   `diff_review_file_counts` from accompanying diff guidance. These disclosures
   qualify downstream baseline and Zero reports while the ledger retains its own
