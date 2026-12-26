@@ -263,6 +263,15 @@ const SITUATIONS: &[Situation] = &[
         },
     },
     Situation {
+        section: "There is no default base",
+        exit: 2,
+        reproduce: || {
+            let repo = Scratch::repo()?;
+            repo.git(&["branch", "-m", "main", "trunk"])?;
+            repo.ripr(&["check"]).map(Some)
+        },
+    },
+    Situation {
         section: "The base does not resolve",
         exit: 2,
         reproduce: || {
