@@ -603,6 +603,8 @@ fn variant_method(
                 Some(other.clone())
             }
         }
+        ("or", [_]) if holds => Some(whole()),
+        ("or", [other]) if matches!(variant, "None" | "Err") => Some(other.clone()),
         ("is_ok", []) if matches!(variant, "Ok" | "Err") => Some(Data::Bool(holds)),
         ("is_err", []) if matches!(variant, "Ok" | "Err") => Some(Data::Bool(!holds)),
         ("is_some", []) if matches!(variant, "Some" | "None") => Some(Data::Bool(holds)),

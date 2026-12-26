@@ -75,13 +75,14 @@ impl IntegerFunction {
 }
 
 /// Why no test tells the `after` version of `owner` from the `before` one:
-/// every test that names the owner passes on both, although the versions
-/// return different values at some other input. `None` when a test is not
+/// every test that names the owner, or one of the `helpers` that call it,
+/// passes on both, although the versions return different values at some other
+/// input. `None` when a test is not
 /// evaluated, or does not pass, on one of them.
 pub(in crate::analysis) fn tests_pass_on_both_versions(
     owner: &FunctionSummary,
     (before, after): (&str, &str),
-    tests: &[&TestSummary],
+    (tests, helpers): (&[&TestSummary], &[&FunctionSummary]),
     source: &str,
     changed_lines: &[usize],
     index: &RustIndex,
@@ -92,7 +93,10 @@ pub(in crate::analysis) fn tests_pass_on_both_versions(
     }
     let tests: Vec<&&TestSummary> = tests
         .iter()
-        .filter(|test| code_name_tokens(test.body.as_str(), &owner.name) > 0)
+        .filter(|test| {
+            let mut names = std::iter::once(owner).chain(helpers.iter().copied());
+            names.any(|called| code_name_tokens(test.body.as_str(), &called.name) > 0)
+        })
         .filter(|test| !callers::names_only_others(test, owner, index))
         .collect();
     if tests.is_empty() || !tests.iter().all(|test| runs_as_written(test, owner, index)) {

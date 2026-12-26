@@ -9,7 +9,15 @@ use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode, ast, ast::HasAttrs, ast::Has
 /// there: its own body then names the items of the file. One that calls itself
 /// is not read.
 pub(super) fn inner_function(body: &ast::BlockExpr) -> Option<ast::Fn> {
-    let mut items = body.syntax().descendants().filter_map(ast::Item::cast);
+    // `assert_eq!(..)` is a macro call, which could be an item elsewhere.
+    let nodes = body.syntax().descendants();
+    let mut items = nodes
+        .filter(|node| {
+            !node
+                .parent()
+                .is_some_and(|parent| ast::MacroExpr::can_cast(parent.kind()))
+        })
+        .filter_map(ast::Item::cast);
     let (Some(ast::Item::Fn(function)), None) = (items.next(), items.next()) else {
         return None;
     };
@@ -36,28 +44,29 @@ pub(super) fn stands_still(function: &SyntaxNode, name: &str, closure: &ast::Clo
             .all(|token| bindings(&token) <= 1 && !writes(&token))
 }
 
-/// The function `name` declared beside `function`, in the same module, or
-/// `Some(None)` when there is none. Two of them stand under a `cfg`.
+/// The function `name` declared beside `function`, in the blocks around it or
+/// in the same module, or `Some(None)` when there is none. Two of them stand
+/// under a `cfg`.
 pub(super) fn function_beside(function: &SyntaxNode, name: &str) -> Option<Option<ast::Fn>> {
-    let Some(module) = function.parent() else {
-        return Some(None);
-    };
-    let mut found = module
-        .children()
-        .filter_map(ast::Fn::cast)
-        .filter(|other| other.name().is_some_and(|other| other.text() == name));
-    let function = found.next();
-    found.next().is_none().then_some(function)
+    for scope in function.ancestors().skip(1) {
+        let mut found = scope
+            .children()
+            .filter_map(ast::Fn::cast)
+            .filter(|other| other.name().is_some_and(|other| other.text() == name));
+        let function = found.next();
+        if found.next().is_some() {
+            return None;
+        }
+        if function.is_some() || ast::ItemList::can_cast(scope.kind()) {
+            return Some(function);
+        }
+    }
+    Some(None)
 }
 
 /// Whether `function` runs as it is written each time it is called.
 pub(super) fn is_plain(function: &ast::Fn) -> bool {
     plain(function) && function.async_token().is_none() && function.gen_token().is_none()
-}
-
-/// Whether `node` holds `name`, in the operands of a macro too.
-pub(super) fn names(node: &SyntaxNode, name: &str) -> bool {
-    tokens(node).any(|token| token == name)
 }
 
 /// Every name in `node`, those in the operands of a macro included.

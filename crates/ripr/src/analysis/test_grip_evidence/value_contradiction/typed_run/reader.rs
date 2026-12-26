@@ -289,7 +289,7 @@ impl Program {
         let body = Reader {
             function: test.syntax().clone(),
             closures: Vec::new(),
-            inner: None,
+            inner: locals::inner_function(&test.body()?).map(|inner| (inner, None)),
             context,
             self_type: None,
             mutable,
@@ -377,10 +377,7 @@ fn read_function_as(
     let mut reader = Reader {
         function: function.syntax().clone(),
         closures: Vec::new(),
-        // Its names would mean what they mean beside the test.
-        inner: locals::inner_function(&function.body()?)
-            .filter(|_| !in_test)
-            .map(|inner| (inner, None)),
+        inner: locals::inner_function(&function.body()?).map(|inner| (inner, None)),
         context,
         self_type,
         mutable,
@@ -1263,8 +1260,8 @@ impl Reader<'_, '_> {
             .map(|argument| self.argument(&argument, depth))
             .collect::<Option<Vec<_>>>()?;
         let segment = path.segment()?;
-        if segment.generic_arg_list().is_some() {
-            return None;
+        if let Some(types) = segment.generic_arg_list() {
+            return self.spelled_variant(&path, &types, arguments);
         }
         let name = segment.name_ref()?.text().to_string();
         let qualifier = path
@@ -1392,6 +1389,29 @@ impl Reader<'_, '_> {
         Some(Expression::Call(place, arguments))
     }
 
+    /// `Err::<u8, Error>(value)`, whose payload has the type written there.
+    fn spelled_variant(
+        &self,
+        path: &ast::Path,
+        types: &ast::GenericArgList,
+        mut arguments: Vec<Expression>,
+    ) -> Option<Expression> {
+        let name = path.as_single_name_ref()?;
+        let variant = prelude_variant(name.text())?;
+        if self.variant(path).is_some() {
+            return None;
+        }
+        let place = usize::from(variant == "Err");
+        let ast::GenericArg::TypeArg(ty) = types.generic_args().nth(place)? else {
+            return None;
+        };
+        let ty = self.declared(&ty.ty()?)?;
+        let payload = Expression::Typed(ty, Box::new(arguments.pop()?));
+        arguments
+            .is_empty()
+            .then(|| Expression::Variant(variant, Some(Box::new(payload))))
+    }
+
     /// `drop(value)`, `black_box(value)` and `catch_unwind(|| value)`. A panic
     /// ends the reading, so the last one is `Ok`.
     fn kept_from_view(
@@ -1450,7 +1470,8 @@ impl Reader<'_, '_> {
             // No path of the file is spelled like this.
             let key = format!("fn {name} {}", self.library.names.len());
             let (context, library) = (self.context, &mut *self.library);
-            let place = read_function_as(key, &inner, (None, None), context, library, depth);
+            let within = (None, self.imports);
+            let place = read_function_as(key, &inner, within, context, library, depth);
             self.inner = Some((inner, place));
             return place;
         }
@@ -1502,9 +1523,7 @@ impl Reader<'_, '_> {
                 }
                 let readable = self.library.names.len() < MAX_FUNCTIONS
                     && locals::is_plain(&function)
-                    && only_lifetimes(function.generic_param_list())
-                    // Only what the owner returns to the test itself is kept.
-                    && !locals::names(function.syntax(), self.context.owner());
+                    && only_lifetimes(function.generic_param_list());
                 let (context, library) = (self.context, &mut *self.library);
                 return readable
                     .then(|| {
@@ -1579,7 +1598,10 @@ impl Reader<'_, '_> {
         } else if let (None, Some(variant)) = (&qualifier, prelude_variant(&name)) {
             Expression::Variant(variant, Some(Box::new(parts.next()?)))
         } else {
-            let place = self.place_of(qualifier.as_deref(), &name, depth)?;
+            let place = match self.place_of(qualifier.as_deref(), &name, depth) {
+                None if self.in_test => self.place_beside_a_test(&path, &name, depth)?,
+                found => found?,
+            };
             Expression::Call(place, parts.collect())
         };
         let parameters = names.into_iter();

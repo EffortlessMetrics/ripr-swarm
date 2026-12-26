@@ -6202,7 +6202,10 @@ neither its lines nor the ones beside them.
 
 A constant that the test imports from the owner's file is read too (#21596),
 and so is a plain function of the owner's module, or one declared beside the
-test that does not call the owner (#21722). It gives no answer for another
+test or in it (#21722). A function beside the test may call the owner itself
+when only related tests call it; every test that calls it is then run too
+(#21833), so one that tells the versions apart keeps the credit. `Err::<T, E>(..)`,
+`or` and `or_else` are read as well (#21833). It gives no answer for another
 imported constant or function, any other call, method or macro, a `&mut` that is kept in a local or returned,
 a closure that assigns, an
 attribute in a body, a valued or labelled `break`, a panic, a failing
