@@ -428,13 +428,25 @@ fn accept_file_policy_coverage(
     Ok(coverage)
 }
 
+// The canonical command is mandatory. Whitespace and Cargo's network/lock
+// flags cannot turn a second copy into a different test selection.
+fn same_packet_selection(command: &str, packet: &str) -> bool {
+    fn words(command: &str) -> impl Iterator<Item = &str> {
+        command
+            .split_whitespace()
+            .filter(|word| !matches!(*word, "--locked" | "--offline"))
+    }
+    words(command).eq(words(packet))
+}
+
 fn validate_packet_coverage(coverage: &[TestCoverageObservation]) -> Result<(), String> {
     let observation = |command: &str| -> Result<&TestCoverageObservation, String> {
         let mut matching = coverage
             .iter()
-            .filter(|row| row.selector.command == command);
+            .filter(|row| same_packet_selection(&row.selector.command, command));
         let row = matching
             .next()
+            .filter(|row| row.selector.command == command)
             .ok_or_else(|| format!("packet coverage selector absent: {command}"))?;
         if matching.next().is_some() {
             return Err(format!("duplicate packet coverage selector: {command}"));
@@ -1740,6 +1752,10 @@ mod tests {
             let mut rows = packet_observations(crate::FilePolicyHost::Unix)?;
             let mut copy = packet_observations(crate::FilePolicyHost::Unix)?.remove(index);
             copy.selector.host = Some(crate::FilePolicyHost::Windows);
+            copy.selector.command = copy
+                .selector
+                .command
+                .replace("--locked --offline", "--offline  --locked");
             rows.push(copy);
             assert!(
                 super::validate_packet_coverage(&rows)

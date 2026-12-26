@@ -3,7 +3,11 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 use std::process::Output;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+#[path = "../../tools/repo-policy/tests/common/git_environment.rs"]
+mod git_environment;
 
 #[path = "common/xtask_bin.rs"]
 mod xtask_bin;
@@ -47,10 +51,24 @@ impl Fixture {
             .as_nanos();
         let temporary = std::env::temp_dir();
         fs::create_dir_all(&temporary).map_err(|error| error.to_string())?;
-        let root = temporary.join(format!("rpc{}-{nonce:x}", std::process::id()));
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let root = temporary.join(format!("rpc{}-{nonce:x}-{id}", std::process::id()));
         fs::create_dir(&root).map_err(|error| error.to_string())?;
         let mut fixture = Self(root);
         fixture.0 = fs::canonicalize(&fixture.0).map_err(|error| error.to_string())?;
+        // The path-length check must list this fixture even when temp_dir()
+        // falls inside the outer checkout. Never enumerate Cargo output.
+        let mut git = Command::new("git");
+        fixture.configure(&mut git);
+        let output = git
+            .args(["init", "--quiet", "--template="])
+            .output()
+            .map_err(|error| error.to_string())?;
+        if !output.status.success() {
+            return Err(format!("fixture git init: {}", diagnostic(&output)));
+        }
+        fixture.write(".git/info/exclude", "/target/\n")?;
         fixture.write(
             "Cargo.toml",
             "[workspace]\nmembers = [\"xtask\", \"ripr\"]\nresolver = \"3\"\n",
@@ -143,6 +161,7 @@ impl Fixture {
     }
 
     fn configure(&self, command: &mut Command) {
+        git_environment::isolate_git_environment(command);
         command
             .current_dir(&self.0)
             .env("CARGO_TARGET_DIR", self.0.join("target"))

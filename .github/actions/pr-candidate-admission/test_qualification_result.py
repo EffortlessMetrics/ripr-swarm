@@ -250,6 +250,8 @@ class InventoryTests(unittest.TestCase):
     def test_packet_has_one_declaration_across_both_inventories(self):
         for host in ("unix", "linux", "windows", "macos"):
             for command in ("cargo test -p ripr --test portable_consumer_packet",
+                            "cargo test -p xtask --bin xtask portable_consumer",
+                            "cargo test -p ripr --offline  --locked --test suite_n_p portable_consumer_packet::",
                             "cargo test -p ripr --locked --offline --test suite_n_p portable_consumer_packet::"):
                 mixed = ledger + f'[[allow]]\ncovered_by_{host} = ["{command}"]\n'.encode()
                 with self.subTest(host=host, command=command), self.assertRaisesRegex(ValueError, "packet"):

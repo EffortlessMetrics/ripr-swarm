@@ -114,7 +114,11 @@ fn partition(commands: &[FilePolicyTestCommand]) -> Result<Partition, String> {
         (&gate, PACKET_COMMON_COMMAND, None),
         (&ripr, PACKET_NATIVE_COMMAND, Some(FilePolicyHost::Unix)),
     ] {
-        if commands.iter().filter(|s| s.command == selector).count() != 1
+        if commands
+            .iter()
+            .filter(|s| super::same_packet_selection(&s.command, selector))
+            .count()
+            != 1
             || !list.iter().any(|s| s.command == selector && s.host == host)
         {
             return Err(format!(

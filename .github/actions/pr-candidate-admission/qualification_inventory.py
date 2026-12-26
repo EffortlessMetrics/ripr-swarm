@@ -51,6 +51,11 @@ def target(words):
     return found
 
 
+def packet_selection(command):
+    # Lock/network flags do not change which tests the command selects.
+    return [w for w in command.split() if w not in ("--locked", "--offline")]
+
+
 def partition(raw):
     text = raw.decode()
     entries = tomllib.loads(text)["allow"]
@@ -74,8 +79,10 @@ def partition(raw):
     for side, part in rows.items():
         require(part and len(set(part)) == len(part), "empty or duplicate declarations")
         packet, expected_host, _ = PACKET[side]
-        require([(s, h) for s, group in rows.items() for _, c, h in group if c == packet]
-                == [(side, expected_host)], "missing or duplicate packet selector")
+        selection = packet_selection(packet)
+        require([(s, c, h) for s, group in rows.items() for _, c, h in group
+                 if packet_selection(c) == selection]
+                == [(side, packet, expected_host)], "missing or duplicate packet selector")
     return rows, targets
 
 

@@ -427,6 +427,9 @@ fn every_declaration_has_one_exact_host_and_native_subject() -> Result<(), Strin
     ] {
         for command in [
             "cargo test -p ripr --test portable_consumer_packet",
+            "cargo test -p ripr --offline  --locked --test suite_n_p portable_consumer_packet::",
+            "cargo test -p xtask --bin xtask portable_consumer",
+            PACKET_COMMON_COMMAND,
             PACKET_NATIVE_COMMAND,
         ] {
             commands.push(selector(8, command, Some(host)));
