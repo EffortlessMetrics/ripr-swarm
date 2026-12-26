@@ -334,6 +334,9 @@ terse document rewrites repeated content. Exactly what differs:
 | `ripr.<stage>.summary` (#13673) | stage prose, usually repeated verbatim in `evidence` | coded the same way and sharing the `evidence` code; `state` and `confidence` stay verbatim |
 | `related_tests[].oracle` and `related_tests[].why` (#13673) | each related-test row's assertion line and miss sentence, repeated across findings that list the same test | coded the same way; an oracle line shares the code of the identical `assertion_texts` value; every other row field stays verbatim |
 | Related-test row cores (#13673) | every finding's `related_tests` rows repeat the same test's `name`, `file`, `line`, `oracle`, `oracle_kind` and `oracle_strength` | a core that appears in two or more rows is emitted once in the document-level `related_test_table`; each row that used it omits those fields and carries `table_row`, the zero-based table index, next to its per-finding `relation_reason`, `relation_confidence`, `miss` and `why`. A core seen once stays verbatim. `table_row` is a reference only when `related_test_table` is present: if any producer row already has a `table_row` key, nothing is hoisted |
+| Observed-value rows (#13673) | exact observed-value object rows repeat within or across findings inside `activation.observed_values` | an exact object row repeated at least twice moves to the document-level `observed_value_table` when the index encoding is byte-profitable. Each use becomes that row's zero-based integer index; rows seen once stay inline as objects. The same index form may appear in the compatibility `observed_values` field while that field remains present |
+| Flow-sink rows and text (#13673) | exact flow-sink objects and their prose `text` repeat within or across findings | a repeated exact object row moves to `flow_sink_table` under the same profitable-index rule; repeated `flow_sinks[].text` strings are legend-coded whether the row is inline or tabled. Repetition already removed by exact-row indexing does not by itself justify a legend entry. `kind`, `line` and other structured fields are never legend-coded |
+| Repair-card prose (#13673) | `python_repair_card` and `typescript_repair_packet` repeat explanatory guidance across findings | repeated strings in `changed_behavior`, `current_test_evidence`, `missing_discriminator`, `recommended_test_shape`, `suggested_assertion`, `assertion_shape`, `receipt.guidance`, `stop_conditions`, `limits` and `must_not_change` are legend-coded under the same admission rule. Identifiers, routes, file names, enum-like states and verification commands stay verbatim |
 | `evidence_legend` | absent | code → full template, emitted only when useful, in first-appearance order; codes avoid literal values on coded surfaces |
 | `finding_routes` | present when the CLI has navigation, the subject is not a candidate tree (#11976) and at least one finding is emitted (each finding's `explain_command`, `stub_command` and `repair` route) | not emitted; the profile keeps per-finding commands out of the token budget. Run `ripr explain <id>` or read the routes from `json` when an agent needs them. This is the one top-level member terse does not carry, and it is not listed in `dropped_aliases` because it is not an alias of another field. `canonical_next_action.stop.repair_route` is likewise absent from terse |
 | Next-action alias | both keys emitted | `suggested_next_action` is omitted only when its value equals `recommended_next_step` and is at least 24 UTF-8 bytes; the alias is listed once in `dropped_aliases` |
@@ -357,7 +360,11 @@ Guarantees and limits, stated precisely:
   `canonical_gap_id` from `canonical_gap.id`, an omitted `evidence_stages`
   from `ripr` as described above, and a row carrying `table_row` by merging
   `related_test_table[table_row]` back into it and removing `table_row` (a
-  table `oracle` may itself be a legend code). All other fields remain verbatim
+  table `oracle` may itself be a legend code). An integer in
+  `activation.observed_values`, a still-present compatibility `observed_values`
+  array, or `flow_sinks` is an index into `observed_value_table` or
+  `flow_sink_table`; restore those object rows before applying activation
+  aliases. All other fields remain verbatim
   even when their strings coincide. The schema permits omitting
   `suggested_next_action` only when both `rendering: "terse"` and the known
   alias declaration are present; full JSON continues to require it. The
@@ -367,14 +374,17 @@ Guarantees and limits, stated precisely:
   property tests, not the schema, hold that guarantee. Tying their omission
   to the alias declaration in the schema needs a narrowing change and a
   schema version bump, which is deferred.
-- What terse does *not* code: flow-sink text and repair cards stay inline.
-  Those are the remaining cross-finding duplication; coding them is
-  follow-up work if measurements justify it. (`ripr` stage summaries joined
-  the coded surfaces in #13673: on a four-finding `dtolnay/semver` diff each
-  long stage summary appeared in `ripr` and again in `evidence`. Related-test
-  `oracle` and `why` strings followed: on the five-gap budget fixture every
-  finding lists the same five test rows; their repeated row cores then moved
-  into `related_test_table`.)
+- What terse does *not* rewrite: findings, verdicts and structured values
+  outside the documented coded or indexed surfaces stay inline. In repair
+  cards in particular, identifiers, routes, file names, enum-like states and
+  verification commands stay verbatim even when repeated. (`ripr` stage
+  summaries joined the coded surfaces in #13673: on a four-finding
+  `dtolnay/semver` diff each long stage summary appeared in `ripr` and again
+  in `evidence`. Related-test `oracle` and `why` strings followed: on the
+  five-gap budget fixture every finding lists the same five test rows; their
+  repeated row cores then moved into `related_test_table`. Repeated
+  activation rows, flow-sink rows/text and repair-card guidance are the
+  residual deduplication slice.)
 - The transform runs on the stamped `json` document (including the CLI's
   canonical next-action member when present) and fails closed: an
   unparseable producer document aborts the run instead of emitting an
@@ -387,7 +397,9 @@ byte wins that can cost more tokens, each selected value must save enough to pay
 for both its entry and the legend field in isolation. This admission margin does
 not depend on which value appears first. The actual shared field overhead is
 charged once to the complete selected set; a set that cannot pay it stays inline.
-The always-present
+Object-row tables use the same byte-profitability principle: an indexed row
+must have a positive marginal byte saving, and the selected rows together
+must pay for the table field; otherwise they stay inline. The always-present
 `rendering` marker and alias metadata can make terse larger than compact on
 small or unique-heavy documents. Token counts vary by tokenizer.
 

@@ -303,7 +303,19 @@ const LEGEND: &str = "evidence_legend";
 const DROPPED_ALIASES: &str = "dropped_aliases";
 const TABLE: &str = "related_test_table";
 const TABLE_ROW: &str = "table_row";
+const OBSERVED_VALUE_TABLE: &str = "observed_value_table";
+const FLOW_SINK_TABLE: &str = "flow_sink_table";
 const STAGES: [&str; 5] = ["reach", "infect", "propagate", "observe", "discriminate"];
+const REPAIR_CARDS: [&str; 2] = ["python_repair_card", "typescript_repair_packet"];
+const REPAIR_CARD_TEXT_FIELDS: [&str; 6] = [
+    "changed_behavior",
+    "current_test_evidence",
+    "missing_discriminator",
+    "recommended_test_shape",
+    "suggested_assertion",
+    "assertion_shape",
+];
+const REPAIR_CARD_TEXT_ARRAYS: [&str; 3] = ["stop_conditions", "limits", "must_not_change"];
 
 /// Replaces a coded string by its legend template.
 fn expand(value: &mut Value, legend: &Map<String, Value>) {
@@ -321,6 +333,54 @@ fn expand_all(value: Option<&mut Value>, legend: &Map<String, Value>) {
         Some(Value::Object(entries)) => entries.values_mut().for_each(|item| expand(item, legend)),
         _ => {}
     }
+}
+
+/// Expands the explanatory repair-card strings the terse profile codes.
+fn expand_repair_card_texts(card: &mut Value, legend: &Map<String, Value>) {
+    let Some(entries) = card.as_object_mut() else {
+        return;
+    };
+    for key in REPAIR_CARD_TEXT_FIELDS {
+        if let Some(value) = entries.get_mut(key) {
+            expand(value, legend);
+        }
+    }
+    for key in REPAIR_CARD_TEXT_ARRAYS {
+        if let Some(items) = entries.get_mut(key).and_then(Value::as_array_mut) {
+            items.iter_mut().for_each(|entry| expand(entry, legend));
+        }
+    }
+    if let Some(guidance) = entries
+        .get_mut("receipt")
+        .and_then(|receipt| receipt.get_mut("guidance"))
+    {
+        expand(guidance, legend);
+    }
+}
+
+/// Replaces integer references by rows copied from one document-level table.
+fn restore_indexed_rows(
+    rows: &mut [Value],
+    table: Option<&Vec<Value>>,
+    label: &str,
+) -> Result<(), String> {
+    for row in rows {
+        if row.is_object() {
+            continue;
+        }
+        let index = row
+            .as_u64()
+            .ok_or_else(|| format!("{label} row is not an object or table index"))?;
+        let replacement = table
+            .and_then(|table| {
+                usize::try_from(index)
+                    .ok()
+                    .and_then(|index| table.get(index))
+            })
+            .ok_or_else(|| format!("{label} row index has no table entry"))?;
+        *row = replacement.clone();
+    }
+    Ok(())
 }
 
 /// Decodes a `json-terse` document into the `json` document it encodes.
@@ -350,6 +410,16 @@ fn decode_terse(terse: &Value) -> Result<Value, String> {
         None => None,
         Some(other) => return Err(format!("related_test_table is not an array: {other}")),
     };
+    let observed_value_table = match head.remove(OBSERVED_VALUE_TABLE) {
+        Some(Value::Array(rows)) => Some(rows),
+        None => None,
+        Some(other) => return Err(format!("observed_value_table is not an array: {other}")),
+    };
+    let flow_sink_table = match head.remove(FLOW_SINK_TABLE) {
+        Some(Value::Array(rows)) => Some(rows),
+        None => None,
+        Some(other) => return Err(format!("flow_sink_table is not an array: {other}")),
+    };
     let findings = head
         .get_mut("findings")
         .and_then(Value::as_array_mut)
@@ -365,6 +435,22 @@ fn decode_terse(terse: &Value) -> Result<Value, String> {
                     expand(summary, &legend);
                 }
             }
+        }
+        if let Some(rows) = finding
+            .get_mut("activation")
+            .and_then(|activation| activation.get_mut("observed_values"))
+            .and_then(Value::as_array_mut)
+        {
+            restore_indexed_rows(rows, observed_value_table.as_ref(), "observed value")?;
+        }
+        if let Some(rows) = finding
+            .get_mut("observed_values")
+            .and_then(Value::as_array_mut)
+        {
+            restore_indexed_rows(rows, observed_value_table.as_ref(), "observed value")?;
+        }
+        if let Some(rows) = finding.get_mut("flow_sinks").and_then(Value::as_array_mut) {
+            restore_indexed_rows(rows, flow_sink_table.as_ref(), "flow sink")?;
         }
         if let Some(rows) = finding
             .get_mut("related_tests")
@@ -392,6 +478,18 @@ fn decode_terse(terse: &Value) -> Result<Value, String> {
                         expand(value, &legend);
                     }
                 }
+            }
+        }
+        if let Some(rows) = finding.get_mut("flow_sinks").and_then(Value::as_array_mut) {
+            for row in rows.iter_mut().filter_map(Value::as_object_mut) {
+                if let Some(text) = row.get_mut("text") {
+                    expand(text, &legend);
+                }
+            }
+        }
+        for key in REPAIR_CARDS {
+            if let Some(card) = finding.get_mut(key) {
+                expand_repair_card_texts(card, &legend);
             }
         }
         restore_aliases(finding, &dropped)?;

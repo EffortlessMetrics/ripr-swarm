@@ -76,6 +76,38 @@ fn expand_array(
         .unwrap_or_default()
 }
 
+fn expand_repair_card_for_test(card: &mut Value, legend: &BTreeMap<String, String>) {
+    let Some(entries) = card.as_object_mut() else {
+        return;
+    };
+    for key in REPAIR_CARD_TEXT_FIELDS {
+        if let Some(item) = entries.get_mut(key)
+            && let Some(text) = item.as_str()
+        {
+            let expanded = expand_terse_string(text, legend);
+            *item = Value::String(expanded);
+        }
+    }
+    for key in REPAIR_CARD_TEXT_ARRAYS {
+        if let Some(items) = entries.get_mut(key).and_then(Value::as_array_mut) {
+            for entry in items.iter_mut() {
+                if let Some(text) = entry.as_str() {
+                    let expanded = expand_terse_string(text, legend);
+                    *entry = Value::String(expanded);
+                }
+            }
+        }
+    }
+    if let Some(guidance) = entries
+        .get_mut("receipt")
+        .and_then(|receipt| receipt.get_mut("guidance"))
+        && let Some(text) = guidance.as_str()
+    {
+        let expanded = expand_terse_string(text, legend);
+        *guidance = Value::String(expanded);
+    }
+}
+
 #[test]
 fn terse_aliases_keep_their_named_owner_and_record_once() -> Result<(), String> {
     let text = "Long coincidentally equal values are not all semantic aliases.";
@@ -123,10 +155,12 @@ fn terse_drops_finding_activation_copies_only_when_equal_and_non_empty() -> Resu
     let missing = serde_json::json!([{"value": "age == 18", "reason": "no input at 18"}]);
     let other =
         serde_json::json!([{"line": 9, "value": "age = 31", "context": "function_argument"}]);
+    let distinct_owner =
+        serde_json::json!([{"line": 10, "value": "age = 32", "context": "function_argument"}]);
     let full = serde_json::json!({"findings": [
         {"activation": {"observed_values": values, "missing_discriminators": missing},
          "observed_values": values, "missing_discriminators": missing},
-        {"activation": {"observed_values": values, "missing_discriminators": []},
+        {"activation": {"observed_values": distinct_owner, "missing_discriminators": []},
          "observed_values": other, "missing_discriminators": []},
         {"observed_values": values, "missing_discriminators": missing}
     ]});
@@ -797,5 +831,241 @@ fn terse_codes_a_stage_summary_that_repeats_an_evidence_entry() -> Result<(), St
         finding["ripr"]["reach"]["summary"],
         Value::String(short.to_string())
     );
+    Ok(())
+}
+
+#[test]
+fn terse_hoists_repeated_activation_and_flow_rows_into_tables() -> Result<(), String> {
+    // #13673: exact observed-value and flow-sink rows repeat across findings.
+    // The compatibility observed_values alias is encoded the same way before
+    // alias comparison, so it is still recognized and omitted.
+    let shared_observed = serde_json::json!({
+        "line": 10, "value": "boundary input value", "context": "assertion_argument"
+    });
+    let shared_flow = serde_json::json!({
+        "kind": "return_value", "line": 4,
+        "text": "returns input"
+    });
+    let finding = |id: &str, unique_line: usize| {
+        let unique_observed = serde_json::json!({
+            "line": unique_line, "value": "unique input value", "context": "assertion_argument"
+        });
+        let unique_flow = serde_json::json!({
+            "kind": "return_value", "line": unique_line + 10, "text": "unique result"
+        });
+        serde_json::json!({
+            "id": id,
+            "activation": {"observed_values": [shared_observed.clone(), unique_observed.clone()]},
+            "observed_values": [shared_observed.clone(), unique_observed],
+            "flow_sinks": [shared_flow.clone(), unique_flow]
+        })
+    };
+    let mut full =
+        serde_json::json!({"findings": [finding("probe:a", 11), finding("probe:b", 12)]});
+    // The second compatibility alias has the same rows in a different order.
+    // It is not an alias and must remain, with its shared row still indexed.
+    full["findings"][1]["observed_values"]
+        .as_array_mut()
+        .ok_or("second observed_values")?
+        .reverse();
+    let input = serde_json::to_string(&full).map_err(|error| error.to_string())?;
+    let terse: Value =
+        serde_json::from_str(&super::render_terse(&input)?).map_err(|error| error.to_string())?;
+
+    assert_eq!(
+        terse[OBSERVED_VALUE_TABLE_KEY].as_array().map(Vec::len),
+        Some(1),
+        "{terse}"
+    );
+    assert_eq!(terse[OBSERVED_VALUE_TABLE_KEY][0], shared_observed);
+    assert_eq!(
+        terse[FLOW_SINK_TABLE_KEY].as_array().map(Vec::len),
+        Some(1),
+        "{terse}"
+    );
+    assert_eq!(terse[FLOW_SINK_TABLE_KEY][0], shared_flow);
+    for index in 0..2 {
+        let finding = &terse["findings"][index];
+        assert_eq!(finding["activation"]["observed_values"][0], 0);
+        assert_eq!(
+            finding["activation"]["observed_values"][1],
+            full["findings"][index]["activation"]["observed_values"][1]
+        );
+        assert_eq!(finding["flow_sinks"][0], 0);
+        assert_eq!(
+            finding["flow_sinks"][1],
+            full["findings"][index]["flow_sinks"][1]
+        );
+    }
+    assert!(terse["findings"][0].get("observed_values").is_none());
+    assert_eq!(
+        terse["findings"][1]["observed_values"][0],
+        full["findings"][1]["observed_values"][0]
+    );
+    assert_eq!(terse["findings"][1]["observed_values"][1], 0);
+    assert_eq!(
+        terse[DROPPED_ALIASES_KEY],
+        serde_json::json!(["observed_values"])
+    );
+
+    let mut restored = super::restore_terse_row_tables(&terse)?;
+    for finding in restored.as_array_mut().ok_or("findings")? {
+        if finding.get("observed_values").is_none() {
+            finding["observed_values"] = finding["activation"]["observed_values"].clone();
+        }
+    }
+    assert_eq!(restored, full["findings"]);
+
+    // A non-object row would make integer indexes ambiguous, so that surface
+    // stays wholly unindexed even when other rows repeat.
+    for key in ["observed", "flow"] {
+        let malformed_finding = |id: &str| {
+            if key == "observed" {
+                serde_json::json!({"id": id, "activation": {"observed_values": [shared_observed.clone(), "literal"]}})
+            } else {
+                serde_json::json!({"id": id, "flow_sinks": [shared_flow.clone(), "literal"]})
+            }
+        };
+        let malformed = serde_json::json!({"findings": [malformed_finding("probe:a"), malformed_finding("probe:b")]});
+        let input = serde_json::to_string(&malformed).map_err(|error| error.to_string())?;
+        let terse: Value = serde_json::from_str(&super::render_terse(&input)?)
+            .map_err(|error| error.to_string())?;
+        let table_key = if key == "observed" {
+            OBSERVED_VALUE_TABLE_KEY
+        } else {
+            FLOW_SINK_TABLE_KEY
+        };
+        assert!(terse.get(table_key).is_none(), "{key}: {terse}");
+        assert_eq!(terse["findings"], malformed["findings"]);
+    }
+    Ok(())
+}
+
+#[test]
+fn terse_indexes_rows_only_when_their_table_pays_for_itself() -> Result<(), String> {
+    // #13673: an integer reference is cheap in tokens, so a row with any
+    // positive marginal byte saving may join a table once the selected set
+    // pays for the shared table field. A marginal set by itself stays inline.
+    let tiny = serde_json::json!({"a": 1});
+    let large = serde_json::json!({
+        "line": 10,
+        "value": "a boundary input value long enough to pay for the table field",
+        "context": "assertion_argument"
+    });
+    let finding = |id: &str, rows: Vec<Value>| serde_json::json!({"id": id, "activation": {"observed_values": rows}});
+    let full = serde_json::json!({"findings": [
+        finding("probe:a", vec![tiny.clone(), large.clone()]),
+        finding("probe:b", vec![tiny.clone(), large.clone()])
+    ]});
+    let input = serde_json::to_string(&full).map_err(|error| error.to_string())?;
+    let terse: Value =
+        serde_json::from_str(&super::render_terse(&input)?).map_err(|error| error.to_string())?;
+    assert_eq!(
+        terse[OBSERVED_VALUE_TABLE_KEY].as_array().map(Vec::len),
+        Some(2),
+        "the large row funds the table and the tiny row joins it: {terse}"
+    );
+    assert_eq!(terse[OBSERVED_VALUE_TABLE_KEY][0], tiny);
+    assert_eq!(terse[OBSERVED_VALUE_TABLE_KEY][1], large);
+    assert_eq!(
+        terse["findings"][0]["activation"]["observed_values"],
+        serde_json::json!([0, 1])
+    );
+
+    let tiny_only = serde_json::json!({"findings": [
+        finding("probe:a", vec![tiny.clone()]),
+        finding("probe:b", vec![tiny])
+    ]});
+    let input = serde_json::to_string(&tiny_only).map_err(|error| error.to_string())?;
+    let terse: Value =
+        serde_json::from_str(&super::render_terse(&input)?).map_err(|error| error.to_string())?;
+    assert!(
+        terse.get(OBSERVED_VALUE_TABLE_KEY).is_none(),
+        "a marginal row alone does not pay for the table field: {terse}"
+    );
+    assert_eq!(terse["findings"], tiny_only["findings"]);
+    Ok(())
+}
+
+#[test]
+fn terse_codes_flow_sink_text_and_repair_card_guidance_without_coding_routes() -> Result<(), String>
+{
+    // #13673: explanatory flow-sink and repair-card strings repeat across
+    // findings. Commands, file names and identifiers are routes and stay
+    // verbatim even when the same string repeats.
+    let guidance = "The changed branch can silently accept a boundary input because no assertion checks the returned value.";
+    let command = "python -m pytest tests/test_boundary.py -q";
+    let card = serde_json::json!({
+        "changed_behavior": guidance,
+        "missing_discriminator": guidance,
+        "current_test_evidence": guidance,
+        "recommended_test_shape": guidance,
+        "suggested_assertion": guidance,
+        "assertion_shape": guidance,
+        "receipt": {"guidance": guidance},
+        "stop_conditions": [guidance],
+        "limits": [guidance],
+        "must_not_change": [guidance],
+        "verify": {"command": command},
+        "suggested_location": {"test_file": "tests/test_boundary.py"}
+    });
+    let flow = serde_json::json!({"kind": "return_value", "line": 4, "text": guidance});
+    let literal_code = serde_json::json!({"kind": "return_value", "line": 8, "text": "E0001"});
+    let full = serde_json::json!({"findings": [
+        {"id": "probe:a", "python_repair_card": card.clone(), "flow_sinks": [flow.clone()]},
+        {"id": "probe:b", "typescript_repair_packet": card, "flow_sinks": [flow.clone()]},
+        {"id": "probe:c", "flow_sinks": [literal_code]}
+    ]});
+    let input = serde_json::to_string(&full).map_err(|error| error.to_string())?;
+    let terse: Value =
+        serde_json::from_str(&super::render_terse(&input)?).map_err(|error| error.to_string())?;
+    let legend = legend_of(&terse);
+    assert!(legend.values().any(|text| text == guidance), "{terse}");
+    assert!(
+        !legend.values().any(|text| text == command),
+        "verification commands are routes, not prose: {terse}"
+    );
+
+    let python_card = &terse["findings"][0]["python_repair_card"];
+    let typescript_card = &terse["findings"][1]["typescript_repair_packet"];
+    let code = python_card["changed_behavior"]
+        .as_str()
+        .ok_or("coded changed_behavior")?;
+    assert_ne!(code, guidance, "{terse}");
+    assert_ne!(
+        code, "E0001",
+        "a literal E0001 flow-sink string reserves that code: {terse}"
+    );
+    assert_eq!(legend.get(code).map(String::as_str), Some(guidance));
+    assert_eq!(python_card["receipt"]["guidance"], code);
+    assert_eq!(python_card["stop_conditions"][0], code);
+    assert_eq!(typescript_card["assertion_shape"], code);
+    assert_eq!(terse[FLOW_SINK_TABLE_KEY][0]["text"], code);
+    assert_eq!(terse["findings"][0]["flow_sinks"][0], 0);
+    assert_eq!(terse["findings"][1]["flow_sinks"][0], 0);
+    assert_eq!(terse["findings"][2]["flow_sinks"][0]["text"], "E0001");
+    assert_eq!(python_card["verify"]["command"], command);
+    assert_eq!(typescript_card["verify"]["command"], command);
+    assert_eq!(
+        python_card["suggested_location"]["test_file"],
+        "tests/test_boundary.py"
+    );
+
+    // Restoring indexed rows, then expanding the coded surfaces, restores the
+    // full findings byte-for-byte as JSON values.
+    let mut restored = super::restore_terse_row_tables(&terse)?;
+    for finding in restored.as_array_mut().ok_or("findings")? {
+        for key in REPAIR_CARDS {
+            if let Some(card) = finding.get_mut(key) {
+                expand_repair_card_for_test(card, &legend);
+            }
+        }
+        for row in finding["flow_sinks"].as_array_mut().ok_or("flow_sinks")? {
+            if let Some(text) = row["text"].as_str() {
+                row["text"] = Value::String(expand_terse_string(text, &legend));
+            }
+        }
+    }
+    assert_eq!(restored, full["findings"]);
     Ok(())
 }

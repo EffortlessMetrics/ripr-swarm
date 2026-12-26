@@ -22,8 +22,14 @@ are not guaranteed. A finding-level `observed_values` or `missing_discriminators
 array is omitted only when it is non-empty and equal to the same array in that
 finding's `activation`, and each omitted alias name is listed once in
 `dropped_aliases` so the value is restored from `activation`; unequal, empty or
-activation-less copies stay verbatim. `canonical_gap_id` is likewise omitted when it equals `canonical_gap.id`, and `evidence_stages` when it is exactly the basis-free five rows `ripr` yields; both are listed in `dropped_aliases`. The precise fields, alias behavior, and decoding rules are
-specified in [Output Schema](../OUTPUT_SCHEMA.md#json-terse-semantically-compacted-check-json).
+activation-less copies stay verbatim. `canonical_gap_id` is likewise omitted
+when it equals `canonical_gap.id`, and `evidence_stages` when it is exactly the
+basis-free five rows `ripr` yields; both are listed in `dropped_aliases`.
+Exact observed-value or flow-sink object rows repeated at least twice within or
+across findings may be emitted once in document-level tables when the
+integer-index encoding is byte-profitable; each use is the row's zero-based
+table index and restores by lookup. The precise fields, alias behavior, table
+admission, and decoding rules are specified in [Output Schema](../OUTPUT_SCHEMA.md#json-terse-semantically-compacted-check-json).
 
 Given a Rust/Cargo workspace and a diff, `ripr` identifies changed Rust behavior,
 creates mutation-shaped probes, and reports whether current tests appear to
