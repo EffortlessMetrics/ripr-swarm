@@ -85,6 +85,7 @@ mod receiver_unestablished;
 mod refusal_miss;
 mod related_tests;
 mod removed_owner_lines;
+mod returned_equality;
 mod reveal;
 mod self_copy_comparison;
 mod tolerance_macro;
@@ -328,6 +329,7 @@ pub(in crate::analysis) use removed_owner_lines::{
     one_line_tail_change, whole_body_tail_lost_its_old_return,
 };
 #[cfg(feature = "lang-rust")]
+pub(in crate::analysis) use returned_equality::ReturnedEquality;
 pub(in crate::analysis) use reveal::RELATED_TESTS_RENDER_CAP;
 pub(in crate::analysis) use reveal::assertion_comparison_operands;
 // #13037: the row-miss wording reads the same self-comparison rule that caps
