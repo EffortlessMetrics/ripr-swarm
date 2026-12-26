@@ -7,20 +7,29 @@
 //! `exposed` on the header while its body read `weakly_exposed`. When no
 //! input enters the arm, the owner does what it did before the edit, so the
 //! header has the same gap as the body.
+//!
+//! That holds only while the arm changes nothing by being there. A condition
+//! that may raise, a `yield`, and a name the arm makes local each change calls
+//! that never enter it, so those keep the header's verdict.
 
 use super::PythonOwner;
 use super::assertion_selection::PythonAssertionFocus;
-use super::guard_activation::{GuardedArmGap, python_guarded_arm_gap};
+use super::guard_activation::{GuardedArmGap, line_rebinds_parameter, python_inserted_arm_gap};
+use super::module_constants::mentions_identifier;
 use super::related_tests::PythonRelatedCandidate;
 use crate::analysis::diff::ChangedLine;
+use rustpython_parser::lexer::lex;
+use rustpython_parser::{Mode, Parse, Tok, ast};
+use std::collections::BTreeSet;
 
 /// The first body line of the arm `header` opens, when the edit inserted the
 /// whole arm. `replaces` says whether an added line stands in for an old one.
 ///
 /// `None` when any line of the arm existed before (an `if` wrapped around old
 /// code stops that code for the inputs that fail it), when an `if` has an
-/// `elif` or `else` arm, which runs for exactly those inputs, or when the
-/// owner itself is new, so it had no earlier behavior to keep.
+/// `elif` or `else` arm, which runs for exactly those inputs, when the owner
+/// itself is new, so it had no earlier behavior to keep, or when the arm
+/// changes the owner without running ([`changes_owner_scope`]).
 pub(super) fn inserted_arm_body(
     source: &str,
     owner: &PythonOwner,
@@ -37,6 +46,8 @@ pub(super) fn inserted_arm_body(
     let lines = super::line_index::line_index(source);
     let indent = lines.indent(header.line.checked_sub(1)?)?;
     let mut first = None;
+    let mut arm = vec![text];
+    let mut end = lines.len();
     let inserted = |line: usize, text: &str| {
         !replaces(line)
             && added.iter().any(|other| other.line == line)
@@ -60,25 +71,79 @@ pub(super) fn inserted_arm_body(
             {
                 return None;
             }
+            end = index;
             break;
         }
         if !inserted(index + 1, text) {
             return None;
         }
         first.get_or_insert(index + 1);
+        arm.push(text);
+    }
+    let outside: Vec<&str> = (owner.start_line - 1..owner.end_line.min(lines.len()))
+        .filter(|index| !(header.line - 1..end).contains(index))
+        .filter_map(|index| lines.line(index))
+        .collect();
+    if changes_owner_scope(owner, &arm, &outside) {
+        return None;
     }
     first
 }
 
-/// The guarded-arm gap of the inserted arm's body, told about its header.
+/// Whether an arm changes the owner for inputs that never enter it: a `yield`
+/// makes the owner a generator, and a name bound only in the arm is local
+/// everywhere, so another line that reads it no longer finds the global. An
+/// arm this cannot read counts as one that does.
+fn changes_owner_scope(owner: &PythonOwner, arm: &[&str], outside: &[&str]) -> bool {
+    let Some((header, body)) = arm.split_first() else {
+        return true;
+    };
+    let header = header.strip_prefix("el").unwrap_or(header);
+    let text = format!("{header}\n{}\n", body.join("\n"));
+    let unread = lex(&text, Mode::Module).any(|token| {
+        matches!(
+            token,
+            Err(_)
+                | Ok((
+                    Tok::Yield
+                        | Tok::Await
+                        | Tok::ColonEqual
+                        | Tok::Global
+                        | Tok::Nonlocal
+                        | Tok::Import
+                        | Tok::Del
+                        | Tok::Match,
+                    _
+                ))
+        )
+    });
+    let Ok(statements) = ast::Suite::parse(&text, "<inserted-arm>") else {
+        return true;
+    };
+    let mut names = BTreeSet::new();
+    super::admission::bound_names(&statements, &mut names);
+    unread
+        || names.iter().any(|name| {
+            !owner.parameters.iter().any(|known| known.name == *name)
+                && outside.iter().any(|line| mentions_identifier(line, name))
+                && !outside
+                    .iter()
+                    .any(|line| line_rebinds_parameter(line, name))
+        })
+}
+
+/// The guarded-arm gap of the inserted arm's body, told about its header on
+/// the 0-based line `header`.
 pub(super) fn python_inserted_guard_gap(
     owner: &PythonOwner,
     owner_source: &str,
+    header: usize,
     body: usize,
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
 ) -> Option<GuardedArmGap> {
-    let mut gap = python_guarded_arm_gap(owner, owner_source, body, related_candidates, focus)?;
+    let mut gap =
+        python_inserted_arm_gap(owner, owner_source, body, header, related_candidates, focus)?;
     gap.reason = gap.reason.replace(
         "the changed line never executes under an observed input",
         "the inserted arm never runs under an observed input, so no observed call can notice it",

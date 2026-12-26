@@ -308,6 +308,17 @@ repeats a removed line (an `if` wrapped around old code stops that code), when
 an inserted `if` is followed by `elif` or `else`, when the arm is written on
 the header's own line, or when the function itself is new.
 
+It also keeps it when the arm changes calls that never enter it:
+
+- the condition reaches an operand the reader cannot answer before the one that
+  settles it. `if d["k"] and not s:` raises `KeyError` for an empty `d`, while
+  `if not s and d["k"]:` never reads `d` for a non-empty `s`;
+- the arm holds a `yield`, which makes the function a generator, or an `await`,
+  a walrus, `global`, `nonlocal`, `import`, `del` or `match`;
+- the arm binds a name nothing else in the function binds, and another line
+  reads it. The name is local once the arm exists, so the other line no longer
+  finds the global.
+
 ## Unreached `match` arms and `.get` defaults (#9429)
 
 The same all-rows-excluded rule covers two more branch shapes, in

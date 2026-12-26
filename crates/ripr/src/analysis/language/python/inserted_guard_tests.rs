@@ -92,6 +92,60 @@ fn an_arm_that_held_old_code_or_has_another_arm_is_not_an_insertion() -> Result<
     Ok(())
 }
 
+#[test]
+fn an_arm_that_changes_the_owner_by_being_there_is_not_read() -> Result<(), String> {
+    for (arm, tail) in [
+        // The owner becomes a generator.
+        ("        yield 1\n", "    return y\n"),
+        // `t`, `os` and `q` turn local, so the last line no longer finds them.
+        ("        t = 2\n", "    return y + t\n"),
+        ("        import os\n", "    return y + len(os.sep)\n"),
+        (
+            "        for q in val:\n            pass\n",
+            "    return y + q\n",
+        ),
+        ("        global y\n", "    return y\n"),
+    ] {
+        let source = format!("def f(val):\n    y = 1\n    if not val:\n{arm}{tail}");
+        let lines: Vec<usize> = (3..=3 + arm.lines().count()).collect();
+        assert_eq!(body(&source, 3, &lines, &[])?, None, "{arm}");
+    }
+    // A name the owner already binds, or one nothing else reads, changes nothing.
+    for arm in ["        y = 2\n", "        val = 2\n", "        z = 2\n"] {
+        let source = format!("def f(val):\n    y = 1\n    if not val:\n{arm}    return y\n");
+        assert_eq!(body(&source, 3, &[3, 4], &[])?, Some(4), "{arm}");
+    }
+    Ok(())
+}
+
+#[test]
+fn an_operand_that_may_raise_settles_nothing_after_it() {
+    // `d["k"]` is the operand no reader answers.
+    let reads = |operand: &str| match operand {
+        "yes" => Some(true),
+        "no" => Some(false),
+        _ => None,
+    };
+    for (condition, expected) in [
+        ("no and d[\"k\"]", Some(false)),
+        ("d[\"k\"] and no", None),
+        ("yes and d[\"k\"] and no", None),
+        ("yes and no and d[\"k\"]", Some(false)),
+        ("(d[\"k\"] and no)", None),
+        ("not (no and d[\"k\"])", Some(true)),
+        ("not (d[\"k\"] and no)", None),
+        ("yes or d[\"k\"]", Some(true)),
+        ("no or d[\"k\"]", None),
+        ("no or no and d[\"k\"]", Some(false)),
+    ] {
+        assert_eq!(
+            super::guard_atoms::holds_in_order(condition, &reads),
+            expected,
+            "{condition}"
+        );
+    }
+}
+
 /// Classify the owner's `n += 7` line, edited from `n += 6`, against
 /// `assert f(..) == ..`.
 fn classify_step(owner: &str, call: &str, expected: &str) -> Result<ExposureClass, String> {

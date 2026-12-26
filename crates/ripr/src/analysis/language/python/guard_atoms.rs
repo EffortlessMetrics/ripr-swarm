@@ -112,6 +112,38 @@ pub(super) fn guard_condition_holds(
     Some(false)
 }
 
+/// The truth value of `condition` when every operand Python evaluates on the
+/// way to it has one. An operand `reads` cannot read may raise, so it settles
+/// nothing unless an operand before it already did.
+pub(super) fn holds_in_order(
+    condition: &str,
+    reads: &dyn Fn(&str) -> Option<bool>,
+) -> Option<bool> {
+    let operand_holds = |operand: &str| {
+        let (negated, inner) = match operand.strip_prefix("not ") {
+            Some(rest) => (true, rest.trim()),
+            None => (false, operand),
+        };
+        match whole_group(inner) {
+            Some(group) => holds_in_order(group, reads).map(|holds| holds != negated),
+            None => reads(operand),
+        }
+    };
+    for disjunct in split_top_level(condition, " or ") {
+        let mut every = true;
+        for conjunct in split_top_level(disjunct, " and ") {
+            if !operand_holds(conjunct.trim())? {
+                every = false;
+                break;
+            }
+        }
+        if every {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+
 /// [`guard_condition_holds`] for a condition without a top-level `or`.
 fn conjunction_holds(
     owner: &PythonOwner,

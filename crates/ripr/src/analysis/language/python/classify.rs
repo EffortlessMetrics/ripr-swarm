@@ -2188,6 +2188,7 @@ fn classify_change_for_owner_inner<'a>(
                     super::inserted_guard::python_inserted_guard_gap(
                         owner,
                         source,
+                        line.checked_sub(1)?,
                         no_behavior.inserted_arm_body?,
                         related_candidates,
                         &focus,

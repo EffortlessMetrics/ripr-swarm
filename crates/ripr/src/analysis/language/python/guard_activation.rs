@@ -72,6 +72,31 @@ pub(super) fn python_guarded_arm_gap(
         related_candidates,
         focus,
         None,
+        None,
+    )
+}
+
+/// [`python_guarded_arm_gap`] for the body of an arm the edit inserted, whose
+/// header is on the 0-based line `header` (#11739). The header itself is new,
+/// so an operand it evaluates before the false one must be readable: the edit
+/// adds a `KeyError` when `if d["k"] and not s:` runs on an empty `d`, and
+/// the test notices it although no call enters the arm.
+pub(super) fn python_inserted_arm_gap(
+    owner: &PythonOwner,
+    owner_source: &str,
+    body: usize,
+    header: usize,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    focus: &PythonAssertionFocus,
+) -> Option<GuardedArmGap> {
+    guarded_arm_gap(
+        owner,
+        owner_source,
+        body,
+        related_candidates,
+        focus,
+        None,
+        Some(header),
     )
 }
 
@@ -215,6 +240,7 @@ pub(super) fn python_old_side_guarded_arm_gap(
         related_candidates,
         focus,
         Some(parameters),
+        None,
     )
 }
 
@@ -257,6 +283,7 @@ fn guarded_arm_gap(
     related_candidates: &[PythonRelatedCandidate<'_>],
     focus: &PythonAssertionFocus,
     old_side_parameters: Option<&[String]>,
+    inserted_header: Option<usize>,
 ) -> Option<GuardedArmGap> {
     let GuardWalk {
         conditions,
@@ -328,7 +355,7 @@ fn guarded_arm_gap(
     // provably excluded when ANY guard is provably false. A row with an
     // unevaluable guard is never excluded, so one unreadable input keeps
     // the verdict.
-    let holds = |(condition_line, condition): &(usize, String), row: &CallRow| {
+    let reads = |condition_line: &usize, condition: &str, row: &CallRow| {
         super::guard_atoms::guard_condition_holds(
             owner,
             condition,
@@ -347,6 +374,15 @@ fn guarded_arm_gap(
                 owner_source,
             )
         })
+    };
+    let holds = |(condition_line, condition): &(usize, String), row: &CallRow| {
+        if inserted_header == Some(*condition_line) {
+            super::guard_atoms::holds_in_order(condition, &|operand| {
+                reads(condition_line, operand, row)
+            })
+        } else {
+            reads(condition_line, condition, row)
+        }
     };
     let fails_a_guard = |row: &CallRow| {
         readable_guards
