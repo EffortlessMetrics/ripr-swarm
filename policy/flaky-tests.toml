@@ -328,15 +328,15 @@ guard = "linux_wait_refuses_expired_settlement_before_reaping"
 
 [[flake]]
 id = "scale-guard-retry-baseline-masks-growth"
-test = "testing::scale::tests::real_clock_rejects_quadratic_work_at_the_guard_sizes"
+test = "testing::scale::tests::real_clock_rejects_cubic_work_at_the_guard_sizes"
 lane = "merge-queue test shard 2 (Linux, nextest)"
 class = "wall-clock-load"
 status = "fixed"
 issue = 15100
 first_seen = "2026-11-18"
-evidence = ["run 44256914948 (job 134641352128, merge group composing #14207)", "#15112"]
+evidence = ["run 44256914948 (job 134641352128, merge group composing #14207)", "#15112", "run 51684177480 (rust-coverage, 2026-12-24)"]
 symptom = "The should_panic control did not panic: the first measurement saw a 4.16x ratio, but the remeasure's small-size sample was slow (101 ms against about 65 ms expected), so the large size fit inside 3x plus the allowance and the guard accepted quadratic work."
-root_cause = "On a ratio failure the growth guard remeasured both sizes and judged the retry alone, so a small-only slowdown on a loaded runner inflated the baseline and erased the growth the first batch had observed. Fixed by #15112: the retry keeps the faster small baseline across batches, normalized for equal repetitions."
+root_cause = "On a ratio failure the growth guard remeasured both sizes and judged the retry alone, so a small-only slowdown on a loaded runner inflated the baseline and erased the growth the first batch had observed. Fixed by #15112: the retry keeps the faster small baseline across batches, normalized for equal repetitions. Run 51684177480 showed the remaining case: both sizes ran at one speed in the first batch (41.7 ms, 167.8 ms) and the large size ran faster in the retry (209.2 ms for twice the repetitions), so 4x work fit the 3x limit. The control, then named real_clock_rejects_quadratic_work_at_the_guard_sizes, now uses cubic work, 8x against 3x; the scripted-clock controls keep the exact quadratic boundary."
 guard = "inflated_retry_small_samples_cannot_hide_observed_quadratic_growth"
 
 [[flake]]
