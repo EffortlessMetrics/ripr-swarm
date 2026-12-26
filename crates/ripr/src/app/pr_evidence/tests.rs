@@ -78,6 +78,7 @@ use super::*;
 fn options() -> PrEvidenceOptions {
     PrEvidenceOptions {
         root: ".".to_string(),
+        root_explicit: false,
         base: "origin/main".to_string(),
         base_explicit: true,
         head: "HEAD".to_string(),
@@ -199,6 +200,7 @@ fn write_diff_ignores_textconv_like_analysis_loaders() -> Result<(), String> {
     let range = "evidence-base...HEAD";
     let options = PrEvidenceOptions {
         root: ".".to_string(),
+        root_explicit: false,
         base: "evidence-base".to_string(),
         base_explicit: true,
         head: "HEAD".to_string(),
