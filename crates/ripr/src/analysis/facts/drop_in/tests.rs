@@ -474,3 +474,66 @@ fn standard_roots_require_closed_manifest_and_fresh_index() -> Result<(), String
     std::fs::remove_dir_all(root).map_err(|error| error.to_string())?;
     Ok(())
 }
+
+/// #21719: `#![no_std]` in any file that may be the crate root refuses.
+#[test]
+fn a_crate_links_std_unless_a_possible_root_says_otherwise() -> Result<(), String> {
+    let package = "[package]\nname = \"a\"\nversion = \"0.0.0\"\n";
+    let custom = format!("{package}[lib]\npath = \"lib/root.rs\"\n");
+    let bare = "#![no_std]\n";
+    for (manifest, files, asked, expected) in [
+        (package, vec![("src/lib.rs", "")], "src/x/y.rs", true),
+        (package, vec![("src/lib.rs", bare)], "src/x/y.rs", false),
+        (
+            package,
+            vec![("src/lib.rs", ""), ("src/main.rs", bare)],
+            "src/x.rs",
+            false,
+        ),
+        (
+            package,
+            vec![("src/lib.rs", ""), ("tests/b.rs", bare)],
+            "src/x.rs",
+            true,
+        ),
+        (
+            package,
+            vec![("src/lib.rs", ""), ("tests/b.rs", bare)],
+            "tests/a.rs",
+            false,
+        ),
+        (
+            package,
+            vec![("src/bin/t/main.rs", bare)],
+            "src/bin/t/x.rs",
+            false,
+        ),
+        (
+            &custom,
+            vec![("lib/root.rs", bare), ("src/main.rs", "")],
+            "lib/x.rs",
+            false,
+        ),
+        (&custom, vec![("lib/root.rs", "")], "lib/x.rs", true),
+        // No root is found, or no package owns the file.
+        (package, vec![], "src/x.rs", false),
+        ("[workspace]\n", vec![("src/lib.rs", "")], "src/x.rs", false),
+    ] {
+        let root = temp_workspace_root("links-std", 0);
+        let write = |path: &str, text: &str| {
+            let path = root.join(path);
+            path.parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|()| std::fs::write(&path, text))
+                .map_err(|error| format!("write {}: {error}", path.display()))
+        };
+        write("Cargo.toml", manifest)?;
+        for (path, text) in &files {
+            write(path, text)?;
+        }
+        let found = DropInManifests::new(&root).verified_root(Path::new(asked), STD_MACRO_PRELUDE);
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(found, expected, "{files:?} for {asked}");
+    }
+    Ok(())
+}

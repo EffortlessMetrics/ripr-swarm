@@ -2,38 +2,10 @@ ripr static RIPR exposure analysis
 mode: fast
 root: fixtures/verification_prelude_glob_plain_import/input
 
-Summary: 1 changed behavior checked: 0 appear noticed by tests, 0 partly noticed, 0 reached but not noticed, 0 no test path, 1 unclear. 1 found, 0 suppressed by your settings
+Summary: 1 changed behavior checked: 0 appear noticed by tests, 1 partly noticed, 0 reached but not noticed, 0 no test path. 1 found, 0 suppressed by your settings
 
 Analysis outcome: findings below (analysis complete)
   Counts: 1 changed file(s), 2 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
-
-Start here:
-  State: ripr cannot tell from reading the code whether tests would notice this
-  Safe next action: look at the reason below before adding a test
-  File: ./src/lib.rs:9
-  Static exposure: unknown (severity: note, confidence 0.64)
-  Why unknown: the analysis could not determine a static exposure state
-  Not credited: `assert_eq!` in weighs at src/lib.rs:15: `use prusti_contracts::*;` at src/lib.rs:6 glob-imports from outside the workspace, which may bring in a different `vec!`
-  Changed behavior: input * 3
-  Analyzer limit: A related Rust test has an `assert_eq!`, but ripr could not read whether it runs
-    as the standard macro on the path that reaches this change (for example the file did not parse,
-    the test carries a feature `cfg`, or a glob import may rebind the macro). ripr does not claim a
-    gap; this is a named limitation, not a coverage claim
-  Related test: src/lib.rs:13 weighs (assertion admission unproven: ripr could not establish that this assertion counts here)
-  Next step: ripr could not read whether the assertions in `weighs` (src/lib.rs:13) run as the
-    standard `assert_eq!`, so it does not report a gap. Check that one of them compares the changed
-    value; add a test only if none does
-  Evidence: reach yes · infection yes · propagation yes · observation no · assertion no
-    Terms: rerun with `--legend` for the stage, state and summary definitions
-    - reach yes: Related tests appear to reach weight: weighs
-    - infection yes: Reachable tests can plausibly activate this changed behavior
-    - 8 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/verification_prelude_glob_plain_import/input --diff <cwd>/fixtures/verification_prelude_glob_plain_import/diff.patch --mode fast probe:src_lib.rs:return_value:6ea804bb
-  ripr context --root <cwd>/fixtures/verification_prelude_glob_plain_import/input --diff <cwd>/fixtures/verification_prelude_glob_plain_import/diff.patch --mode fast --at probe:src_lib.rs:return_value:6ea804bb
-  no repair start offered: this finding has no gap ID, so there is no gap to start a repair from; follow the Next step above
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
@@ -46,6 +18,33 @@ Next: drill into the top finding:
       no test path = no test path found; unclear = analysis limited, not a verdict;
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
+
+Start here:
+  State: a test gap to inspect or repair
+  Safe next action: follow the Next step below; this is static advisory evidence only
+  File: ./src/lib.rs:9
+  Static exposure: weak (severity: warning, confidence 0.92)
+  Why weak: a related test reaches this change but does not observe the exact changed value
+  Gap ID (for scripts): gap:rust:src/lib.rs:weight:return_value:return_value:input*3
+  Changed behavior: input * 3
+  Missing check: No assertion was tied to the changed value
+  Related test: src/lib.rs:13 weighs (ripr could not confirm that this assertion observes the changed behavior)
+  Next step: The related test `weighs` already has an exact assertion; this does not establish
+    observation of the returned value. Check whether the change can affect the returned value. If it
+    can, add a separating input and assert the exact returned value. If it cannot, test the changed
+    effect separately; another input cannot distinguish unchanged returns
+  Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak
+    - reach yes: Related tests appear to reach weight: weighs
+    - infection yes: Reachable tests can plausibly activate this changed behavior
+    - 7 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/verification_prelude_glob_plain_import/input --diff <cwd>/fixtures/verification_prelude_glob_plain_import/diff.patch --mode fast probe:src_lib.rs:return_value:6ea804bb
+  ripr context --root <cwd>/fixtures/verification_prelude_glob_plain_import/input --diff <cwd>/fixtures/verification_prelude_glob_plain_import/diff.patch --mode fast --at probe:src_lib.rs:return_value:6ea804bb
+  no repair start offered: `ripr check` reads a gap or limit for this change, but `ripr repair` judges the surrounding code as a whole and finds its tests already notice changes there (exposed), so it has no gap to start from. The two read different evidence (your changed lines versus the surrounding code as a whole) and ripr does not start a repair on conflicting evidence; follow the Next step above
+Write a test for it:
+  ripr agent stub --root <cwd>/fixtures/verification_prelude_glob_plain_import/input --at src/lib.rs:9 --kind return_value
 
 More:
   Full evidence: rerun with --format human-full

@@ -56,3 +56,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — verification_prelude_glob_plain_import (6)
+
+Reason:
+RIPR-SPEC-0369: a private glob cannot rebind vec!, so the assertion beside it reads as the standard one (#21719)
+
+Command:
+`cargo xtask goldens bless verification_prelude_glob_plain_import --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

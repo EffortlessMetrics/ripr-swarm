@@ -11,8 +11,9 @@ declares `prusti-contracts` as the plain registry package, locked once at the
 audited 0.3.3, so an exact `use prusti_contracts::*;` would be an admitted
 verification-prelude glob. But the same file first imports
 `shim::prusti_contracts` by name, so in this edition-2015 crate the glob reads
-`shim`'s module, whose `vec!` ripr cannot see. The test also calls
-`vec!`; the glob cannot rebind `assert_eq!` (rustc E0659, #16060).
+`shim`'s module, whose macros ripr cannot see. The test also calls `vec!`.
+A private glob can rebind neither `assert_eq!` (#16060) nor `vec!` (#21719):
+where `shim` exports either name, rustc refuses the call as ambiguous (E0659).
 
 ## When
 
@@ -21,8 +22,9 @@ on the diff.
 
 ## Then
 
-The glob stays a foreign glob, so the test's `vec!` call leaves its `assert_eq!` uncredited and
-the finding must not read `exposed`.
+The glob stays a foreign glob: the test's `assert_eq!` reads as the standard
+one, and the finding reads as it does without the `vec!` call. It must not read
+`exposed`.
 
 ## Must Not
 
