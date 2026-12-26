@@ -10522,7 +10522,7 @@ fn generic_call_args(after: &str) -> bool {
 }
 
 /// Blanks comment and string/template-literal contents, keeping byte length.
-fn mask_comments_and_strings(body: &str) -> String {
+pub(super) fn mask_comments_and_strings(body: &str) -> String {
     let bytes = body.as_bytes();
     let mut out = bytes.to_vec();
     let mut i = 0;
@@ -11004,6 +11004,8 @@ pub(crate) fn classify_change_with_alias_state(
 /// with many changed lines paid a multiplicative cost per line.
 pub(crate) struct OwnerLineContext<'a> {
     pub(crate) related_candidates: Vec<TypeScriptRelatedCandidate<'a>>,
+    /// More than one line of the owner changed.
+    pub(crate) several_owner_lines_changed: bool,
     pub(crate) mock_paths: Vec<String>,
     pub(crate) named_limitations_from_ownership: Vec<TypeScriptNamedLimitation>,
     pub(crate) named_limitations_from_spy: Vec<TypeScriptNamedLimitation>,
@@ -11080,6 +11082,7 @@ pub(crate) fn owner_line_context<'a>(
         );
     OwnerLineContext {
         related_candidates,
+        several_owner_lines_changed: false,
         mock_paths,
         named_limitations_from_ownership,
         named_limitations_from_spy,
@@ -12478,6 +12481,8 @@ fn classify_resolved_owner_once(
     // #19531: the generic "strong oracle, cannot tie it" limitation, kept only
     // when no change-specific limitation named a concrete reason.
     let mut generic_boundary_limitation: Option<String> = None;
+    // The same limitation, or the one that names a boundary.
+    let mut plain_boundary_limitation: Option<String> = None;
     let (class, reach_state, observe_state, discriminate_state, missing) = if related.is_empty()
         && is_private_member_owner(owner)
     {
@@ -12790,6 +12795,7 @@ fn classify_resolved_owner_once(
                 ts_predicate_boundary_limitation(&probe_shape, boundary_text, &owner.name);
             // Only the two readings that name no comparable boundary; one
             // that names the boundary input a test lacks is a concrete gap.
+            plain_boundary_limitation = Some(limitation.clone());
             if !probe_shape.specific || typescript_boundary_discriminator(boundary_text).is_none() {
                 generic_boundary_limitation = Some(limitation.clone());
             }
@@ -13292,6 +13298,45 @@ fn classify_resolved_owner_once(
             "The related tests omit the option in `{}`, but {}. Check the value produced by the changed fallback.",
             owner.name, change.reason
         )];
+    }
+    // #21212: a function with several changed lines, whose whole result a test
+    // compares. The ladder could not tie this one line to that assertion, which
+    // is no evidence of a gap.
+    let rewritten_owner_check = if static_limit.is_none()
+        && infection.is_none()
+        && context.several_owner_lines_changed
+        && matches!(verdict.class, ExposureClass::WeaklyExposed)
+        && plain_boundary_limitation.is_some()
+        && verdict.missing.first() == plain_boundary_limitation.as_ref()
+    {
+        super::rewritten_owner::whole_result_check(
+            owner,
+            (line, line_text),
+            &predicate_boundary,
+            related_candidates,
+            alias_map,
+            workspace_root,
+        )
+    } else {
+        None
+    };
+    if let Some(check) = &rewritten_owner_check {
+        verdict.class = ExposureClass::InfectionUnknown;
+        verdict.observe_state = StageState::Unknown;
+        verdict.discriminate_state = StageState::Unknown;
+        let reason = format!(
+            "Several lines of `{}` changed, and ripr cannot tell what this one does to its result. The test `{}` ({}:{}) compares the whole result with an exact value, so it may already notice a mistake here.",
+            owner.name,
+            check.test_name,
+            normalized_path(&check.test_file),
+            check.line
+        );
+        verdict.missing = vec![reason.clone()];
+        infection = Some(TsInfectionVerdict {
+            state: StageState::Unknown,
+            shape: super::rewritten_owner::SHAPE,
+            summary: reason,
+        });
     }
     let TsLadderVerdict {
         class,
@@ -13852,6 +13897,9 @@ fn classify_resolved_owner_once(
         match &class {
         ExposureClass::Exposed => {
             "TypeScript preview advisory: changed behavior is observed under a strong oracle; verify the assertion targets the changed boundary value.".to_string()
+        }
+        ExposureClass::InfectionUnknown if rewritten_owner_check.is_some() => {
+            "TypeScript preview advisory: break this line on purpose and run the test named above. If it still passes, add a case that this line changes. No repair packet is emitted.".to_string()
         }
         ExposureClass::InfectionUnknown if infection.is_some() => {
             "TypeScript preview advisory: infection is not established for this edit shape, so no assertion is requested and no repair packet is emitted; show a test input that changes the behavior first.".to_string()
