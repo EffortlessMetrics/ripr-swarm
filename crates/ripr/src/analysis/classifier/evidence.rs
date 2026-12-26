@@ -797,15 +797,15 @@ impl ClassifiedProbeEvidence {
         let owner_has_other_callers = context.owner_fn.is_none_or(|owner| {
             let other_function_holds_owner =
                 other_function_holds_owner(context.index, owner, &test_summaries);
-            // Only readings that compare the two versions consume this, so
-            // other families skip the per-file scans.
+            // Only the `&&`/`||` operand reading consumes this, so other
+            // families skip the per-file macro scan.
             other_function_holds_owner
                 || (matches!(
                     context.probe.family,
-                    ProbeFamily::Predicate
-                        | ProbeFamily::ReturnValue
-                        | ProbeFamily::FieldConstruction
-                ) && code_outside_functions_names_owner(context.index, owner))
+                    ProbeFamily::Predicate | ProbeFamily::ReturnValue
+                ) && (macro_names_owner(context.index, owner)
+                    || crate::analysis::test_grip_evidence::is_statement_body(&owner.body)
+                        && an_item_holds_owner(context.index, &owner.name)))
         });
         // A rebound assertion can discard its owner call or check a value
         // hidden in its expansion. Only readings that withhold credit follow
@@ -3959,6 +3959,7 @@ impl ClassifiedProbeEvidence {
             && classified.classify(context.probe) == ExposureClass::Exposed
             && let Some(owner) = context.owner_fn
             && only_tests_call_owner(context.index, owner, &test_summaries)
+            && !an_item_holds_owner(context.index, &owner.name)
             && let Some(change) = replaced_text(context, owner)
             && let Some(changed_lines) = context.owner_file_changed_lines.as_deref()
             && let Some(file) = context.index.files().get(&owner.file)
@@ -4841,17 +4842,15 @@ fn only_tests_call_owner(
 ) -> bool {
     functions_holding_owner(index, owner, test_summaries).all(|function| {
         function.name == owner.name && identifier_count(function.body.as_str(), &owner.name) <= 1
-    }) && !code_outside_functions_names_owner(index, owner)
+    }) && !macro_names_owner(index, owner)
 }
 
-/// Whether a `macro_rules!` body of the workspace or an item that is no
-/// function has the owner's name.
-fn code_outside_functions_names_owner(index: &RustIndex, owner: &FunctionSummary) -> bool {
+/// Whether a `macro_rules!` body of the workspace has the owner's name.
+fn macro_names_owner(index: &RustIndex, owner: &FunctionSummary) -> bool {
     index.files().values().any(|file| {
         macro_rules_bodies(&file.source)
             .iter()
             .any(|body| mentions_identifier(body, &owner.name))
-            || an_item_holds_owner(&file.source, &owner.name)
     })
 }
 
@@ -5394,41 +5393,58 @@ fn identifier_count(text: &str, name: &str) -> usize {
         .count()
 }
 
-/// Whether code outside every function body uses or renames `name`: a `static`
-/// table, a `const` value, an attribute (`#[serde(default = "name")]`), `use f
-/// as g`. The search for callers reads functions, so it misses a test that
-/// reaches the owner through such an item. A plain `use` is no such item.
-fn an_item_holds_owner(source: &str, name: &str) -> bool {
-    use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxToken, WalkEvent, ast};
-    let holds = |token: SyntaxToken| {
-        let within = |kind| token.parent_ancestors().any(|node| node.kind() == kind);
-        let import = token.parent_ancestors().find_map(ast::UseTree::cast);
-        (token.kind() == SyntaxKind::IDENT
-            || token.kind() == SyntaxKind::STRING && within(SyntaxKind::ATTR))
-            && mentions_identifier(token.text(), name)
-            && token
-                .parent()
-                .is_some_and(|node| node.kind() != SyntaxKind::NAME)
-            && import.is_none_or(|tree| tree.rename().is_some())
+/// Whether an item outside every function body uses `name` as a value, renames
+/// it or gives it to a macro: a `static` table, a `const` value, `use f as g`,
+/// `#[serde(default = "f")]`. The search for callers reads functions, so it
+/// misses a test that reaches the owner through such an item.
+fn an_item_holds_owner(index: &RustIndex, name: &str) -> bool {
+    use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode, SyntaxToken, WalkEvent, ast};
+    let is_use = |user: SyntaxNode| {
+        ast::PathExpr::can_cast(user.kind())
+            || ast::UseTree::cast(user).is_some_and(|tree| tree.rename().is_some())
     };
-    source.contains(name)
-        && crate::analysis::syntax::parse_clean_source_file_memoized(source).is_none_or(|file| {
-            let mut walk = file.tree().syntax().preorder_with_tokens();
-            while let Some(event) = walk.next() {
-                let WalkEvent::Enter(element) = event else {
-                    continue;
-                };
-                let in_fn = element
-                    .parent()
-                    .is_some_and(|node| node.kind() == SyntaxKind::FN);
-                if in_fn && element.kind() == SyntaxKind::BLOCK_EXPR {
-                    walk.skip_subtree();
-                } else if element.into_token().is_some_and(holds) {
-                    return true;
-                }
-            }
-            false
+    let in_code_attribute = |node: SyntaxNode| {
+        let attribute = node.ancestors().find_map(ast::Attr::cast);
+        attribute.is_some_and(|attribute| {
+            let text = attribute.syntax().text().to_string();
+            let prose = ["#[doc", "#[should_panic", "#[deprecated"];
+            !prose.iter().any(|start| text.starts_with(start))
         })
+    };
+    let holds = |token: SyntaxToken| {
+        let Some(node) = token.parent() else {
+            return false;
+        };
+        if token.kind() == SyntaxKind::STRING {
+            let path = token.text().trim_matches('"');
+            return path.rsplit("::").next() == Some(name) && in_code_attribute(node);
+        }
+        let path = || node.ancestors().find_map(ast::Path::cast);
+        token.text() == name
+            && (node.kind() == SyntaxKind::TOKEN_TREE
+                || path().is_some_and(|path| {
+                    path.parent_path().is_none() && path.syntax().parent().is_some_and(is_use)
+                }))
+    };
+    index.files().values().any(|file| {
+        let read = crate::analysis::syntax::parse_clean_source_file_memoized;
+        file.source.contains(name)
+            && read(&file.source).is_none_or(|file| {
+                let mut walk = file.tree().syntax().preorder_with_tokens();
+                while let Some(event) = walk.next() {
+                    let WalkEvent::Enter(element) = event else {
+                        continue;
+                    };
+                    let parent = element.parent().map(|node| node.kind());
+                    if (parent, element.kind()) == (Some(SyntaxKind::FN), SyntaxKind::BLOCK_EXPR) {
+                        walk.skip_subtree();
+                    } else if element.into_token().is_some_and(holds) {
+                        return true;
+                    }
+                }
+                false
+            })
+    })
 }
 
 /// The brace-delimited bodies of every `macro_rules!` item in `source`.
