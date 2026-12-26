@@ -598,6 +598,14 @@ fn classify_with_owner(
                 )
             })
     });
+    // #21084: the return sink of a whole-body `true` or `false` reads the
+    // new-side owner alone too, and also asks what the verified base owner
+    // does: whether plain `mod` declarations lead to the owner's file, or a
+    // macro may declare another file in its place.
+    context.owner_may_be_swapped |= owner_fn.is_some_and(|owner| {
+        super::classify::changes_whole_boolean_body(probe, owner)
+            && !candidate_index.module_declarations().declares(&owner.file)
+    });
     context.compile_time_guarded = owner_fn.is_none()
         && candidate_index
             .probe_index_file(probe, index)

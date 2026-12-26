@@ -24,6 +24,7 @@ mod partial_scope_narrow;
 mod partial_test_tier;
 mod probe_shape;
 pub(crate) mod probes;
+mod program_tests;
 mod proof_harness;
 mod repo;
 
@@ -2537,6 +2538,17 @@ fn apply_rust_no_static_path_limit(
 ) {
     if needs_proximity_reach_limit(finding) {
         apply_rust_proximity_reach_limit(finding, probe, index, transitive_reach, dependency_edges);
+        // Last, so a traced witness is never displaced by this package-wide one.
+        if finding.static_limit_kind.is_none()
+            && let Some(owner) = owner_name_from_id(&probe.owner, &probe.location.file)
+            && let Some(run) = program_tests::program_run_by_package_tests(
+                index,
+                &probe.location.file,
+                property_macro_mentions,
+            )
+        {
+            program_tests::apply_limit(finding, &owner, &run);
+        }
         return;
     }
     if needs_mixed_macro_reach_limit(finding) {
@@ -2618,6 +2630,13 @@ fn apply_rust_no_static_path_limit(
         // #11719: last, so no traced or structural witness is displaced.
         replace_witnessed_no_path_infection_summary(finding);
         apply_rust_trait_dispatch_ambiguity_limit(finding, &owner_name, &ambiguity);
+    } else if let Some(run) = program_tests::program_run_by_package_tests(
+        index,
+        &probe.location.file,
+        property_macro_mentions,
+    ) {
+        replace_witnessed_no_path_infection_summary(finding);
+        program_tests::apply_limit(finding, &owner_name, &run);
     }
 }
 
@@ -2704,7 +2723,7 @@ fn apply_rust_facade_reach_limit(
 
 /// RIPR-SPEC-0114/0117 for a proximity-only `weakly_exposed` finding: the
 /// class stays, and a transitive or macro witness names the limit. The
-/// subprocess and property-macro limits stay `no_static_path`-only.
+/// property-macro limit stays `no_static_path`-only.
 fn apply_rust_proximity_reach_limit(
     finding: &mut Finding,
     probe: &Probe,
@@ -3730,6 +3749,25 @@ impl RustAdapter {
         // #13703: keep raw bytes only for files whose indexed text differs;
         // origin capture borrows the rest from the index.
         let loaded_files = origin_sources(loaded_files, &index);
+        // #21287: a helper chain inside a package that is indexed whole does
+        // not need the rest of the workspace, only its declared names.
+        if index_files.len() != analyzable_rust_files.len()
+            && unreadable_unchanged_paths.is_empty()
+            && options.include_unchanged_tests
+            && !matches!(options.mode, AnalysisMode::Instant)
+        {
+            let indexed: BTreeSet<&PathBuf> = index_files.iter().collect();
+            index.package_scope = Some(std::sync::Arc::new(
+                crate::analysis::facts::PackageScope::new(
+                    &options.root,
+                    analyzable_rust_files
+                        .iter()
+                        .filter(|file| !indexed.contains(file))
+                        .cloned()
+                        .collect(),
+                ),
+            ));
+        }
         let property_macro_mentions =
             oracles::PropertyMacroMentionIndex::new(&index, &options.root);
         // #8387: tests this diff adds or changes lead their relation tier.
@@ -3737,7 +3775,8 @@ impl RustAdapter {
         let diff_touched = classify::DiffTouchedTests::from_changed_files(
             &analyzable_changed_files,
             index.tests().iter(),
-        );
+        )
+        .with_helpers(&analyzable_changed_files, index.functions().iter());
         let transitive_reach = classify::TransitiveReachIndex::new(&index);
         // #9278: the scope's shared full-selection index and the lookups
         // derived from it, built once for every finding that searches it.

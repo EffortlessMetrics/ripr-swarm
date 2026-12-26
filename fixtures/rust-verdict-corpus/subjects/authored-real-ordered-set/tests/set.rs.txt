@@ -1,0 +1,21 @@
+use ordered::set::OrderedSet;
+
+#[test]
+fn insert_reports_new_values() {
+    let mut set = OrderedSet::new();
+    assert!(set.insert(3));
+    assert!(set.insert(1));
+    assert!(!set.insert(3));
+    assert_eq!(set.len(), 2);
+}
+
+#[test]
+fn values_keep_their_insertion_order() {
+    let mut set = OrderedSet::new();
+    for value in [3, 1, 2] {
+        set.insert(value);
+    }
+    assert_eq!(set.iter().copied().collect::<Vec<_>>(), [3, 1, 2]);
+    assert_eq!(set.index_of(&2), Some(2));
+    assert_eq!(set.index_of(&9), None);
+}

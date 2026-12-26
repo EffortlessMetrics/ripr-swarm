@@ -1,0 +1,35 @@
+use ordered::map::OrderedMap;
+
+fn scores() -> OrderedMap<&'static str, u32> {
+    let mut map = OrderedMap::new();
+    for (name, score) in [("ada", 40), ("bea", 10), ("cy", 30), ("dot", 20)] {
+        map.insert(name, score);
+    }
+    map
+}
+
+#[test]
+fn insert_replaces_and_keeps_the_place() {
+    let mut map = scores();
+    assert_eq!(map.insert("bea", 15), Some(10));
+    assert_eq!(map.index_of(&"bea"), Some(1));
+    assert_eq!(map.len(), 4);
+}
+
+#[test]
+fn select_nth_by_splits_the_map_around_the_entry() {
+    let mut map = scores();
+    let (low, at, high) = map.select_nth_by(1, |_, v1, _, v2| v1.cmp(v2));
+    assert_eq!(low.keys().collect::<Vec<_>>(), [&"bea"]);
+    assert_eq!(at, (&"dot", &20));
+    let mut above: Vec<_> = high.keys().copied().collect();
+    above.sort();
+    assert_eq!(above, ["ada", "cy"]);
+}
+
+#[test]
+fn select_nth_by_key_orders_by_the_key() {
+    let mut map = scores();
+    let (_, at, _) = map.select_nth_by_key(3, |_, score| *score);
+    assert_eq!(at, (&"ada", &40));
+}

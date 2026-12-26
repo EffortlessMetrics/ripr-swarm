@@ -23,7 +23,9 @@
 //!   invocation, which sits in the same scope or a nested one;
 //! - the invocation is at item position;
 //! - every arm up to the selected one has a matcher of comma-separated
-//!   `$name:fragment` metavariables only, a one-row matcher (below), or the
+//!   `$name:fragment` metavariables only, each with an optional literal label
+//!   (`uri = $uri:literal`) and the whole with an optional trailing comma
+//!   (written, or `$(,)?`), a one-row matcher (below), or the
 //!   closure-callback shape
 //!   `$name:ident, [$input:expr,] |$param:ident| $body:block` (#6649);
 //!   the selected arm is the first whose metavariable count matches the
@@ -62,6 +64,7 @@ use super::nesting::parse_clean_source_file;
 use super::owner_pin::{OwnerPinAssertions, owner_pin_assertions, supported_item_context};
 use super::ra::{LineIndex, summarize_file_with_parser};
 use crate::analysis::facts::TestFact;
+use argument_matcher::{ArgumentMatcher, argument_matcher};
 use std::path::Path;
 
 /// One invocation of a same-file test-generating macro, expanded to Rust
@@ -712,16 +715,24 @@ fn expand(
             let [bindings] = match_rows(&single, invocation)?.try_into().ok()?;
             return expand_single_row(&transcriber, &bindings, local_macros);
         }
-        let variables = simple_matcher(&matcher)?;
+        let ArgumentMatcher {
+            labels,
+            variables,
+            trailing_comma,
+        } = argument_matcher(&matcher)?;
         // `top_level_arguments` drops a trailing comma, which a matcher
         // without one would not accept: rustc moves to the next arm.
-        if invocation_ends_with_comma(invocation) {
+        if !trailing_comma.accepts(invocation_ends_with_comma(invocation)) {
             return None;
         }
         let arguments = arguments?;
         if variables.len() != arguments.len() {
             continue;
         }
+        let Some(arguments) = argument_matcher::without_labels(&labels, arguments)? else {
+            continue;
+        };
+        let arguments = arguments.as_slice();
         let mut fits = true;
         for ((_, fragment), argument) in variables.iter().zip(arguments) {
             fits &= argument_fits(fragment, argument)?;
@@ -1546,6 +1557,8 @@ fn expand_rows(
     (!text_invokes_local_macro(&text, local_macros) && !text_has_conditional_attribute(&text))
         .then_some(text)
 }
+
+mod argument_matcher;
 
 #[cfg(test)]
 mod tests;

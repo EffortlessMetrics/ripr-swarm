@@ -1,0 +1,217 @@
+//! #21301: a test that calls `Type::name(..)` reaches what that associated
+//! function calls, however the test's file takes the type from the workspace.
+//! A type of the same name from anywhere else does not carry it.
+use ripr::{CheckInput, Mode, OutputFormat, check_workspace};
+use std::path::PathBuf;
+
+const OLD: &str = "x + 1";
+const NEW: &str = "x + 2";
+const TYPE: &str = "pub struct Unit(pub u32);\nimpl Unit {\n    pub fn outer(x: u32) -> u32 {\n        inner(x)\n    }\n}\n";
+const INNER: &str = "pub(crate) fn inner(x: u32) -> u32 {\n    x + 1\n}\n";
+const CASE: &str = "#[test]\nfn four() {\n    assert_eq!(Unit::outer(3), 4);\n}\n";
+
+fn unit_tests(imports: &str) -> String {
+    format!("#[cfg(test)]\nmod tests {{\n{imports}\n{CASE}}}\n")
+}
+
+/// Whether a related test is seen reaching the changed line of `inner`.
+fn reached(name: &str, files: &[(&str, String)]) -> Result<bool, String> {
+    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join("chain_through_type_name")
+        .join(name);
+    let write = |path: &str, text: &str| -> Result<(), String> {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().ok_or("no parent")?).map_err(|e| e.to_string())?;
+        std::fs::write(path, text).map_err(|e| e.to_string())
+    };
+    write(
+        "Cargo.toml",
+        "[package]\nname = \"subject\"\nversion = \"0.0.0\"\nedition = \"2024\"\n[workspace]\n",
+    )?;
+    let mut diff = String::new();
+    for (path, text) in files {
+        write(path, &text.replace(OLD, NEW))?;
+        if let Some((at, line)) = text
+            .lines()
+            .enumerate()
+            .find(|(_, line)| line.contains(OLD))
+        {
+            let (at, new) = (at + 1, line.replace(OLD, NEW));
+            diff = format!(
+                "diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -{at},1 +{at},1 @@\n-{line}\n+{new}\n"
+            );
+        }
+    }
+    write("diff.patch", &diff)?;
+    let report = check_workspace(CheckInput {
+        root: root.clone(),
+        diff_file: Some(root.join("diff.patch")),
+        mode: Mode::Draft,
+        format: OutputFormat::Json,
+        include_unchanged_tests: true,
+        ..CheckInput::default()
+    })?;
+    if report.findings.is_empty() {
+        return Err(format!("{name}: no finding on the changed line"));
+    }
+    Ok(report
+        .findings
+        .iter()
+        .any(|finding| finding.ripr.reach.state.as_str() == "yes"))
+}
+
+fn one_file(name: &str, text: String) -> Result<bool, String> {
+    reached(name, &[("src/lib.rs", text)])
+}
+
+#[test]
+fn a_unit_test_reaches_through_an_associated_function() -> Result<(), String> {
+    let glob = unit_tests("use super::*;");
+    assert!(one_file("glob", format!("{TYPE}{INNER}{glob}"))?, "glob");
+    let named = unit_tests("use super::Unit;");
+    assert!(one_file("named", format!("{TYPE}{INNER}{named}"))?, "named");
+    let generic = TYPE
+        .replace("Unit(pub u32)", "Unit<T>(pub T)")
+        .replace("impl Unit", "impl Unit<u8>");
+    assert!(
+        one_file("generic", format!("{generic}{INNER}{glob}"))?,
+        "generic"
+    );
+    let assoc = "pub struct Unit;\nimpl Unit {\n    pub fn outer(x: u32) -> u32 {\n        Self::inner(x)\n    }\n    fn inner(x: u32) -> u32 {\n        x + 1\n    }\n}\n";
+    assert!(one_file("assoc", format!("{assoc}{glob}"))?, "assoc");
+    Ok(())
+}
+
+#[test]
+fn a_test_in_another_file_reaches_through_the_types_module() -> Result<(), String> {
+    let split = |name: &str, tests: &str, file: &str| {
+        reached(
+            name,
+            &[
+                (
+                    "src/lib.rs",
+                    "mod part;\nmod value;\npub use value::Unit;\n".to_string(),
+                ),
+                ("src/part.rs", INNER.to_string()),
+                (
+                    "src/value/mod.rs",
+                    format!("use crate::part::inner;\n#[cfg(test)]\nmod tests;\n{TYPE}"),
+                ),
+                (file, tests.to_string()),
+                ("src/value/tests.rs", String::new()),
+            ][..if file == "src/value/tests.rs" { 4 } else { 5 }],
+        )
+    };
+    let child = format!("use super::*;\n{CASE}");
+    assert!(split("child_file", &child, "src/value/tests.rs")?, "child");
+    let integration = format!("use subject::Unit;\n{CASE}");
+    assert!(
+        split("integration", &integration, "tests/a.rs")?,
+        "integration"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_type_of_the_same_name_from_elsewhere_does_not_carry_the_chain() -> Result<(), String> {
+    let local = unit_tests(
+        "use super::*;\nstruct Unit;\nimpl Unit {\n    fn outer(_: u32) -> u32 {\n        4\n    }\n}",
+    );
+    assert!(
+        !one_file("local", format!("{TYPE}{INNER}{local}"))?,
+        "local"
+    );
+    let foreign = unit_tests("use other_crate::Unit;");
+    assert!(
+        !one_file("foreign", format!("{TYPE}{INNER}{foreign}"))?,
+        "foreign"
+    );
+    let renamed = unit_tests("use other_crate::Thing as Unit;");
+    assert!(
+        !one_file("renamed", format!("{TYPE}{INNER}{renamed}"))?,
+        "renamed"
+    );
+    let rival = "pub mod rival {\n    pub struct Unit;\n    impl Unit {\n        pub fn outer(_: u32) -> u32 {\n            4\n        }\n    }\n}\n";
+    let rival_test = unit_tests("use crate::rival::*;");
+    assert!(
+        !one_file("rival", format!("{TYPE}{INNER}{rival}{rival_test}"))?,
+        "rival"
+    );
+    // A glob from another crate alone may bring its own `Unit`.
+    let foreign_glob = format!("use other_crate::*;\n{CASE}");
+    let found = reached(
+        "foreign_glob",
+        &[
+            ("src/lib.rs", format!("{TYPE}{INNER}")),
+            ("tests/a.rs", foreign_glob),
+        ],
+    )?;
+    assert!(!found, "foreign glob");
+    // A test of another target reads its own `Unit`; the library cannot.
+    let own = format!(
+        "struct Unit;\nimpl Unit {{\n    fn outer(_: u32) -> u32 {{\n        4\n    }}\n}}\n{CASE}"
+    );
+    let library = format!("{TYPE}{INNER}");
+    let found = reached(
+        "own_type_in_tests",
+        &[("src/lib.rs", library.clone()), ("tests/a.rs", own)],
+    )?;
+    assert!(!found, "the integration test's own type");
+    let glob = unit_tests("use super::*;");
+    let found = reached(
+        "beside_another_targets_type",
+        &[
+            ("src/lib.rs", format!("{library}{glob}")),
+            ("tests/a.rs", "struct Unit;\n".to_string()),
+        ],
+    )?;
+    assert!(found, "the unit test beside it");
+    Ok(())
+}
+
+const PARSER: &str = "pub struct Parser<'a> {\n    text: &'a str,\n    at: u32,\n}\nimpl<'a> Parser<'a> {\n    pub fn parse(text: &'a str) -> u32 {\n        BUILD\n        parser.run(3)\n    }\n    fn new(text: &'a str) -> Self {\n        Self { text, at: 0 }\n    }\n    fn run(&mut self, x: u32) -> u32 {\n        x + 1\n    }\n}\n";
+const PARSED: &str = "#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn four() {\n        assert_eq!(Parser::parse(\"a\"), 4);\n    }\n}\n";
+
+#[test]
+fn a_method_behind_a_value_the_caller_builds_is_reached() -> Result<(), String> {
+    for (name, build) in [
+        ("literal", "let mut parser = Parser { text, at: 0 };"),
+        ("self_literal", "let mut parser = Self { text, at: 0 };"),
+        ("constructor", "let mut parser = Self::new(text);"),
+    ] {
+        let parser = PARSER.replace("BUILD", build);
+        assert!(one_file(name, format!("{parser}{PARSED}"))?, "{name}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_method_on_a_value_of_unread_type_is_not_reached() -> Result<(), String> {
+    let elsewhere = PARSER.replace("BUILD", "let mut parser = other_crate::build(text);");
+    assert!(
+        !one_file("elsewhere", format!("{elsewhere}{PARSED}"))?,
+        "another crate's value"
+    );
+    let parameter = "pub struct Unit;\nimpl Unit {\n    pub fn inner(x: u32) -> u32 {\n        x + 1\n    }\n}\npub trait Other {\n    fn other() -> u32;\n}\npub fn outer<Unit: Other>() -> u32 {\n    Unit::inner(3)\n}\n";
+    let tests = "#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn four() {\n        assert_eq!(outer::<Two>(), 4);\n        assert_eq!(outer(), 4);\n    }\n}\n";
+    assert!(
+        !one_file("parameter", format!("{parameter}{tests}"))?,
+        "a type parameter of the name"
+    );
+    Ok(())
+}
+
+/// A workspace type in an inline module may have the name of a prelude type.
+/// Outside that module the bare name is the standard type. Declared at the
+/// file's root it is the workspace's for a test module with `use super::*`.
+#[test]
+fn a_prelude_name_outside_the_types_module_is_the_standard_type() -> Result<(), String> {
+    let own = "pub mod own {\n    pub struct String(pub u32);\n    impl String {\n        pub fn with_capacity(x: u32) -> u32 {\n            crate::inner(x)\n        }\n    }\n}\n";
+    let standard = "pub fn entry(x: usize) -> usize {\n    String::with_capacity(x).len()\n}\n#[cfg(test)]\nmod tests {\n    use super::*;\n    #[test]\n    fn empty() {\n        assert_eq!(entry(2), 0);\n    }\n}\n";
+    assert!(!one_file("prelude", format!("{INNER}{own}{standard}"))?);
+    let root = "pub struct String(pub u32);\nimpl String {\n    pub fn with_capacity(x: u32) -> u32 {\n        inner(x)\n    }\n}\n";
+    let tests = "    #[test]\n    fn four() {\n        assert_eq!(String::with_capacity(3), 4);\n    }\n}\n";
+    let seen = format!("#[cfg(test)]\nmod tests {{\n    use super::*;\n{tests}");
+    assert!(one_file("at_root", format!("{INNER}{root}{seen}"))?);
+    Ok(())
+}

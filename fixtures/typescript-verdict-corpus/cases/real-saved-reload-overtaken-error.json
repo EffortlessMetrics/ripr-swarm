@@ -1,0 +1,44 @@
+{
+  "case_id": "real-saved-reload-overtaken-error",
+  "subject_id": "authored-ts-real-saved-reload",
+  "diff": "cases/real-saved-reload-overtaken-error.diff",
+  "anchor": {
+    "file": "src/saved.ts",
+    "line": 47
+  },
+  "edit_kind": "behavior_preserving_rewrite",
+  "behavior_family": "boundary_predicate",
+  "test_shape": "vitest_async_mock_calledwith",
+  "hard_case": "Reduced from zustand pull request 3583 (`persistImpl`), one of the changes on 30 real pull requests (#21212) that no test in the project catches. The diff keeps the shape of the pull request.",
+  "truth": {
+    "state": "not_discriminated",
+    "method": "runtime_mutant_kill",
+    "test_command": "npx vitest run",
+    "toolchain": "Node.js v22.24.0, vitest 5.1.2, x86_64-linux; edit and mutant applied to the whole package",
+    "mutants": [
+      {
+        "replacement": "`currentVersion !== loadVersion` becomes `false`",
+        "mutated_line": "if (false) {",
+        "outcome": "tests_passed",
+        "failing_test": null,
+        "equivalence_review": "not equivalent: when an overtaken load fails, its listener is called with the error; a scratch test that expects no call fails on the mutant"
+      }
+    ]
+  },
+  "expected": {
+    "ideal_verdict": "gap",
+    "acceptable_verdicts": [
+      "gap",
+      "limited"
+    ]
+  },
+  "reasoning": "One test fails a load and one test overtakes a load, but none overtakes a load that then fails, so removing the check passes. The changed line is the old line with more indentation, inside a rewritten handler.",
+  "labeling_observation": {
+    "ripr_commit": "7746df14",
+    "full_checkout_verdict": "gap",
+    "full_checkout_classifications": [
+      "weakly_exposed"
+    ],
+    "excerpt_parity": "matched"
+  }
+}
