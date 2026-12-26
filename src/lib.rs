@@ -1,6 +1,6 @@
 /// Discount in cents for an order total in cents.
 pub fn discount(total: u64) -> u64 {
-    if total > 10_000 {
+    if total >= 10_000 {
         total / 10
     } else {
         0
