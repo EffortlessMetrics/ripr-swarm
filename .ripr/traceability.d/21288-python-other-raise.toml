@@ -1,0 +1,27 @@
+# RIPR-SPEC-0238 rule 2: an edit in a raise that every match= reads past (#21288).
+[[extend]]
+id = "RIPR-SPEC-0238"
+code = [
+  "crates/ripr/src/analysis/language/python/message_pin/other_raise.rs",
+]
+tests = [
+  "crates/ripr/src/analysis/language/python/message_pin/other_raise/tests.rs::an_edit_inside_a_raise_no_pattern_matches_is_a_gap",
+  "crates/ripr/src/analysis/language/python/message_pin/other_raise/tests.rs::a_pattern_that_may_reach_the_raise_keeps_its_credit",
+  "crates/ripr/src/analysis/language/python/message_pin/other_raise/tests.rs::a_raise_that_cannot_be_read_keeps_its_credit",
+  "crates/ripr/src/analysis/language/python/message_pin/other_raise/tests.rs::a_module_that_reads_its_namespace_keeps_the_builtin_class",
+  "crates/ripr/src/analysis/language/python/message_pin/other_raise/tests.rs::an_old_message_the_pattern_misses_needs_no_other_raise",
+  "crates/ripr/src/analysis/language/python/message_pin/other_raise/tests.rs::a_test_established_to_reach_the_raise_keeps_its_credit",
+  "crates/ripr/src/analysis/language/python/message_pin/other_raise/tests.rs::a_reach_that_is_not_read_withholds_no_credit_from_an_edit",
+  "crates/ripr/src/analysis/language/python/message_pin/other_raise/tests.rs::an_added_raise_keeps_credit_only_where_no_other_raise_can_answer",
+]
+fixtures = [
+  "fixtures/python_other_raise_answers_match",
+  "fixtures/python_spread_raise_reached",
+]
+
+[[extend]]
+id = "RIPR-SPEC-0108"
+fixtures = [
+  "fixtures/python_other_raise_answers_match",
+  "fixtures/python_spread_raise_reached",
+]

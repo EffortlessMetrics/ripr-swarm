@@ -428,6 +428,22 @@ one changed raise only (#12952); the general class-only table row stays weak.
    specifier), an exception class change and a
    matches-neither pattern under any other raised class fail open and keep
    the existing verdict.
+   An added or multi-line `raise` (#21288) gives no old and new message on one
+   line. The whole statement is then read from the owner's source: when no
+   literal `match=` pattern of the strong related tests can match its message,
+   and each can match another `raise` of the owner's own body, or misses the
+   old message as well, the edit is `weakly_exposed`. A pattern that the old
+   message may satisfy fails on the new one when the test reaches the
+   statement, so an edit loses credit to it only when every owner call of the
+   test is read to miss the statement. A reach that cannot be read keeps the
+   existing verdict. An added `raise` has no old message, and a test that
+   passed before it ended in another `raise`; there an unread reach is
+   `weakly_exposed` too, unless the assertion's own calls are read to reach the
+   statement or to miss every other `raise` the pattern can match.
+   The conditions on the class, the enclosing blocks and the test's own code
+   are those above. A pattern that may match across an interpolated value, a
+   pattern no readable raise of the owner answers, an assertion without
+   `match=` and a message that is only a value keep the existing verdict.
    Same-message sibling reach (#17016): a literal pattern that matches the old
    message and rejects the new one can pass on an unchanged sibling `raise` of
    the same exception that still carries the old message, without executing
@@ -1626,6 +1642,30 @@ is `orthogonal`; without an admitted strong oracle alignment stays `unknown`.
 This reverses the legacy no-token observing exception (#7526), which could
 credit an unrelated strong assertion. Ordinary module-import links retain their
 heuristic relation and do not gain oracle eligibility from this change.
+
+The changed-sink-token branch credits a word only where the changed line and
+the assertion use it alike (#21274). A name in the changed code is read by the
+same name in the assertion's code, by a string that is that name
+(`info["help"]`, `"config.port"`), or by a label in a printed value
+(`"<Item count=2>"`, `'{"count": 2}'`). A word that stands only inside a string
+of the changed line is read by an assertion that repeats the text
+(`match="must be a URI"`) or three words of it in a row, or, when the string
+is one name, by that name in the assertion's code. So a warning that says
+`Content-Location` earns no credit from `headers["Content-Length"] == "12"`,
+which passes whatever the warning says. The expressions of an f-string are code. An error assertion on a changed condition
+keeps its word, because it reads which branch ran, and a line or an assertion
+whose quotes do not close keeps the credit it had.
+
+No branch credits a changed constructor argument from a field it does not
+decide (#21283). When the changed line is `ctx = Context("server")` or
+`return Context("server")`, an assertion that compares only fields of the
+result with literals earns no credit if each field it reads is set by a later
+statement of the same block (`ctx.check_name = False`), or is filled by a class
+of the same file from another argument or a constant. The function may only
+build the object, set its fields and return it, and the test may only bind the
+result and read its fields. The class has no base, hook, property of that name
+or computed use of the changed argument, and the argument is a name or a
+literal in both versions. Anything else keeps the credit.
 
 The two owner-name branches and the `alias` branch read the name only in
 code (#19178). The contents of a plain string literal are data: a key or

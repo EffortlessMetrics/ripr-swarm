@@ -1,0 +1,12 @@
+diff --git a/src/context.py b/src/context.py
+--- a/src/context.py
++++ b/src/context.py
+@@ -6,7 +6,7 @@
+ 
+ def make_context(verify):
+     if verify is False:
+-        ctx = Context("client")
++        ctx = Context("server")
+         ctx.check_name = False
+     else:
+         ctx = Context("client")

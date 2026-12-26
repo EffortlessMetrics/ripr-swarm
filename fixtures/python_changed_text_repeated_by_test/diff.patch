@@ -1,0 +1,9 @@
+diff --git a/src/table.py b/src/table.py
+--- a/src/table.py
++++ b/src/table.py
+@@ -5,4 +5,4 @@
+     def add(self, name, data):
+         self.rows["note"] = data
+         self.rows["total-name"] = len(data)
+-        self.rows["label"] = "size of the data"
++        self.rows["label"] = "name of the data"

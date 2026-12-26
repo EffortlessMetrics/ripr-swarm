@@ -1064,6 +1064,7 @@ fn build_behavior_item(
             feeds_return,
             unreturned_field_store: false,
             self_returned_fields: &[],
+            fields_apart: None,
             unread_store: false,
         },
     );

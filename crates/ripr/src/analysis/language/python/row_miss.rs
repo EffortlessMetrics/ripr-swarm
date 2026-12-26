@@ -106,6 +106,8 @@ pub(super) struct RowMissChange<'a> {
     pub(super) unreturned_field_store: bool,
     /// The fields only a returned `self` carries (#19495 item 2).
     pub(super) self_returned_fields: &'a [String],
+    /// The result fields the change leaves alone (#21283).
+    pub(super) fields_apart: Option<&'a super::sink_alignment::field_apart::FieldsApart>,
     /// The changed store reaches no result and no test reads it (#17962).
     pub(super) unread_store: bool,
     pub(super) focus: &'a PythonAssertionFocus,
@@ -306,6 +308,7 @@ fn strong_row_miss(
             feeds_return: change.feeds_return,
             unreturned_field_store: change.unreturned_field_store,
             self_returned_fields: change.self_returned_fields,
+            fields_apart: change.fields_apart,
             unread_store: change.unread_store,
         },
         SinkAlignmentChange {
@@ -344,6 +347,7 @@ fn strong_row_miss(
             feeds_return: change.feeds_return,
             unreturned_field_store: change.unreturned_field_store,
             self_returned_fields: change.self_returned_fields,
+            fields_apart: change.fields_apart,
             unread_store: change.unread_store,
         },
     );
