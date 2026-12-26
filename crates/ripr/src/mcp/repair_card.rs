@@ -112,7 +112,9 @@ pub(crate) struct SnapshotCardProducers {
 #[derive(Clone, Debug)]
 pub(crate) struct SeamCardBinding {
     /// The snapshot canonical item id this seam's readiness gap names.
-    pub(crate) item_canonical_id: String,
+    /// The item's finding id: unique where a canonical id can be shared by
+    /// several items, each bound to its own seam (#20431).
+    pub(crate) item_finding_id: String,
     pub(crate) seam: ClassifiedSeam,
     /// The bounded dirty-state probe over the files this card's evidence
     /// binds, observed while the committing attempt ran.
@@ -418,7 +420,7 @@ pub(crate) fn bind_snapshot_card_producers(
                 })?;
         for ((entry, item), currentness) in bound_pairs.into_iter().zip(currentness) {
             bindings.push(SeamCardBinding {
-                item_canonical_id: item.canonical_id.clone(),
+                item_finding_id: item.finding_id.clone(),
                 seam: entry.clone(),
                 currentness,
             });
@@ -473,30 +475,39 @@ fn item_bound_by_seam<'a>(
 /// binding is re-verified with the shared bind rule, as the card read does;
 /// an unbound or stale binding yields nulls, never another seam's goal.
 pub(super) fn prepared_test_goal(snapshot: &Snapshot, item: &GapItem) -> Value {
-    let goal = snapshot.card_producers.as_ref().and_then(|producers| {
-        let binding = producers
-            .bindings
-            .iter()
-            .find(|binding| binding.item_canonical_id == item.canonical_id)?;
-        let entry = &binding.seam;
-        let rebound = item_bound_by_seam(snapshot, entry, &producers.candidate_seams)?;
-        if rebound.canonical_id != item.canonical_id {
-            return None;
-        }
-        let readiness = repair_packet_eligibility(entry).readiness;
-        let witness = witness_from_findings(
-            &snapshot.findings,
-            entry,
-            readiness.canonical_gap_id.as_deref(),
-            &producers.candidate_seams,
-        )
-        .map(|(_, witness)| witness);
-        Some(card_test_goal(entry, witness.as_ref()))
-    });
+    let producers = snapshot.card_producers.as_ref();
+    let goal = producers
+        .filter(|_| !names_several_seams(item))
+        .and_then(|producers| {
+            let binding = producers
+                .bindings
+                .iter()
+                .find(|binding| binding.item_finding_id == item.finding_id)?;
+            let entry = &binding.seam;
+            let rebound = item_bound_by_seam(snapshot, entry, &producers.candidate_seams)?;
+            if rebound.finding_id != item.finding_id {
+                return None;
+            }
+            let readiness = repair_packet_eligibility(entry).readiness;
+            let witness = witness_from_findings(
+                &snapshot.findings,
+                entry,
+                readiness.canonical_gap_id.as_deref(),
+                &producers.candidate_seams,
+            )
+            .map(|(_, witness)| witness);
+            Some(card_test_goal(entry, witness.as_ref()))
+        });
     json!({
         "missing_discriminator": goal.as_ref().and_then(|goal| goal.missing_discriminator.clone()),
         "suggested_assertion": goal.and_then(|goal| goal.suggested_assertion),
     })
+}
+
+/// Whether the shared gate resolves this item to several seams (#20431), as
+/// the list row and `ripr_prepare_repair` report it.
+fn names_several_seams(item: &GapItem) -> bool {
+    item.repair_readiness.ineligibility == Some(super::repair_admission::SEAM_AMBIGUOUS)
 }
 
 /// Drop every binding whose item more than one seam claims. A shared
@@ -508,12 +519,12 @@ fn retain_unambiguous_item_bindings(bindings: &mut Vec<SeamCardBinding>) {
     let mut claims = std::collections::HashMap::new();
     for binding in bindings.iter() {
         *claims
-            .entry(binding.item_canonical_id.clone())
+            .entry(binding.item_finding_id.clone())
             .or_insert(0_usize) += 1;
     }
     bindings.retain(|binding| {
         claims
-            .get(&binding.item_canonical_id)
+            .get(&binding.item_finding_id)
             .is_some_and(|count| *count == 1)
     });
 }
@@ -744,7 +755,7 @@ impl WorkspaceSession {
     ) -> Result<Value, AttemptFailure> {
         let snapshot = self.active_snapshot(requested)?;
         // #14138: a withheld owner opt-out id refuses with `owner_opt_out`.
-        let item = snapshot.require_item(canonical_id)?;
+        let item = snapshot.require_single_item(canonical_id)?;
         refuse_source_moved_during_refresh(snapshot, item, "repair card")?;
         // A saved tracked-worktree snapshot serves a card only when its source
         // custody was established at refresh (#7357): the findings and the seam
@@ -803,10 +814,16 @@ impl WorkspaceSession {
                 ),
             )));
         }
+        // #20431: the binding joins one seam to one finding by line, while
+        // the shared gate can resolve that finding to several seams. The
+        // list's verdict wins: an ambiguous item binds no card.
+        if names_several_seams(item) {
+            return Err(unbound_item_refusal(item, producers));
+        }
         let Some(binding) = producers
             .bindings
             .iter()
-            .find(|binding| binding.item_canonical_id == item.canonical_id)
+            .find(|binding| binding.item_finding_id == item.finding_id)
         else {
             return Err(unbound_item_refusal(item, producers));
         };
@@ -830,7 +847,7 @@ impl WorkspaceSession {
         // owner's item, so the read fails closed exactly like an unbound item
         // instead of projecting a mis-attributed card.
         let rebound = item_bound_by_seam(snapshot, entry, &producers.candidate_seams);
-        if rebound.is_none_or(|bound| bound.canonical_id != item.canonical_id) {
+        if rebound.is_none_or(|bound| bound.finding_id != item.finding_id) {
             return Err(AttemptFailure::new(
                 CODE_SEAM_NOT_FOUND,
                 format!(
@@ -942,6 +959,21 @@ impl WorkspaceSession {
                 "retry with ripr_refresh",
             )
         })?;
+        // #20431: members of a shared id bind their own seams, so no member
+        // the list and prepare refuse may read a ready card.
+        if item.is_id_shared() && !item.repair_readiness.ready && !card_is_not_ready(&card_value) {
+            return Err(AttemptFailure::new(
+                CODE_SEAM_NOT_FOUND,
+                format!(
+                    "repair card for finding {} was refused: the item's list row is not repair-ready ({})",
+                    item.finding_id,
+                    item.repair_readiness
+                        .ineligibility
+                        .unwrap_or("repair_not_established")
+                ),
+                GATE_REFUSED_CARD_RECOVERY,
+            ));
+        }
         let snapshot_id = snapshot.snapshot_id.clone();
         let item_canonical_id = item.canonical_id.clone();
         let item_finding_id = item.finding_id.clone();
@@ -962,7 +994,8 @@ impl WorkspaceSession {
         // The CLI strings stay verbatim; `mcp_detail_routes` adds the MCP
         // tool carrying the finding-level detail, and a not-ready card
         // carries the finding's `missing`/`recommended_next_step`.
-        let mcp_detail_routes = mcp_detail_routes(&card_value, &item_canonical_id);
+        let item_address = item.address().to_string();
+        let mcp_detail_routes = mcp_detail_routes(&card_value, &item_address);
         let finding_guidance =
             card_is_not_ready(&card_value).then(|| super::gaps::finding_guidance(item));
         // A ready card's own next action is a CLI command, and every
@@ -972,7 +1005,7 @@ impl WorkspaceSession {
         let repair_route = (!card_is_not_ready(&card_value)).then(|| {
             json!({
                 "tool": "ripr_prepare_repair",
-                "arguments": { "canonical_id": item_canonical_id },
+                "arguments": { "canonical_id": item_address },
             })
         });
         let mut document = json!({
@@ -992,7 +1025,7 @@ impl WorkspaceSession {
             "limitations": [CARD_LIMITATIONS],
             "links": {
                 "snapshot": format!("ripr://snapshot/{snapshot_id}"),
-                "gap": format!("ripr://gap/{item_canonical_id}"),
+                "gap": format!("ripr://gap/{item_address}"),
                 "repair_attempt": durable_attempt,
                 "receipt": receipt,
             },
