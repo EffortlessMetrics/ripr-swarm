@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- JavaScript: a CommonJS module whose exported function reads its own `arguments` object, or that passes `module.exports` to a call (`populate(module.exports, codes)`), keeps its export link, so its tests relate to the function again instead of every change reading `no_static_path` with the analysis reported complete. Module-level `arguments`, files naming `callee` or `caller`, and every other use of the `module` object are refused as before (#20506).

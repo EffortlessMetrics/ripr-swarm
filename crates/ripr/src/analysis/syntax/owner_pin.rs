@@ -28,6 +28,7 @@ use super::parse_clean_source_file;
 use super::ra::{
     LineIndex, assertion_root_binding_is_unrebound, drop_in_assertion_leaf, expect_test_receiver,
     is_expect_test_comparison, slice_macro_call_text, slice_text, std_macro_root_is_unrebound,
+    use_tree_binds_name,
 };
 pub(crate) use super::tolerance_macro::ToleranceCall;
 use super::tolerance_macro::tolerance_calls_in;
@@ -463,8 +464,8 @@ impl OwnerPinAssertions {
 /// on such a module, or on an inline one, only widens the textual scope of
 /// `macro_rules!` items whose definitions every scanned file already
 /// reports, so it adds no unseen binding. `#[macro_use]` on a
-/// manifest-verified `extern crate std` or `core` imports only the standard
-/// macros, so it adds none either (#17106). Any other `#[macro_use]` (an
+/// manifest-verified `extern crate std`, `core` or `alloc` imports only the
+/// standard macros, so it adds none either (#17106, #20652). Any other `#[macro_use]` (an
 /// `extern crate`, an unresolved module) stays ambiguous for every name.
 ///
 /// Every binding site the scan finds, in source order, including
@@ -1915,11 +1916,12 @@ fn macro_binding_sites_in_tree(
                             })
                 });
                 // `#[macro_use] extern crate std;` (the `no_std` crate's
-                // `std` feature gate) or `core`: the crate's exported macros
-                // are the standard ones the prelude already supplies, so it
-                // cannot rebind a trusted name. Like the standard alias
-                // (#14390), this holds only while the manifest proves the
-                // root is the standard crate; `alloc` has no such proof.
+                // `std` feature gate), `core` or `alloc`: the crate's exported
+                // macros are the standard ones (`alloc` exports `vec!` and
+                // `format!`), so it cannot rebind a trusted name. Like the
+                // standard alias (#14390), this holds only while the manifest
+                // proves the root is the standard crate. `alloc` takes the
+                // proof a plain `use alloc::vec;` takes (#15263, #20652).
                 let standard_extern_crate = attr
                     .syntax()
                     .parent()
@@ -1928,7 +1930,13 @@ fn macro_binding_sites_in_tree(
                     .is_some_and(|name| {
                         let name = name.text();
                         let name = name.trim_start_matches("r#");
-                        matches!(name, "std" | "core") && drop_in_verified(name)
+                        match name {
+                            "std" | "core" => drop_in_verified(name),
+                            "alloc" => drop_in_verified(
+                                crate::analysis::facts::drop_in::ALLOC_MACRO_IMPORT_ROOT,
+                            ),
+                            _ => false,
+                        }
                     });
                 if standard_extern_crate {
                     continue;
@@ -11736,6 +11744,54 @@ pub(crate) fn constant_table_column_around(
     column.cells.into_iter().collect()
 }
 
+/// [`constant_table_column`] for a reading that only asks which values each
+/// row gives the call, not how often it runs (#20229): the loop body may
+/// also hold `for _ in [<literals>] { .. }` loops around the call. Such a
+/// loop binds nothing and runs its body once or more for every row, so the
+/// call still sees every row's cell and no other value.
+pub(crate) fn repeated_table_column(fn_text: &str, name: &str) -> Option<Vec<String>> {
+    table_column_with(fn_text, name, None, constant_rows, true)?
+        .cells
+        .into_iter()
+        .collect()
+}
+
+/// The header of each unlabeled `for _ in [<literals>]` loop inside `body`,
+/// from its `for` to the end of the array: a loop that binds no name and
+/// whose non-empty array of plain literals runs the body at least once.
+/// What the loop's own body holds is not covered.
+fn repeat_loop_headers(body: &ast::Expr) -> Vec<ra_ap_syntax::TextRange> {
+    body.syntax()
+        .descendants()
+        .filter_map(ast::ForExpr::cast)
+        .filter_map(|repeat| {
+            if repeat.label().is_some() || !matches!(repeat.pat()?, ast::Pat::WildcardPat(_)) {
+                return None;
+            }
+            let ast::Expr::ArrayExpr(array) = repeat.iterable()? else {
+                return None;
+            };
+            let mut cells = array.exprs().peekable();
+            cells.peek()?;
+            // `[#[cfg(any())] 0]` is empty once compiled.
+            let attributed = array
+                .syntax()
+                .descendants()
+                .any(|node| ast::Attr::can_cast(node.kind()));
+            if attributed
+                || array.semicolon_token().is_some()
+                || !cells.all(|cell| matches!(cell, ast::Expr::Literal(_)))
+            {
+                return None;
+            }
+            Some(ra_ap_syntax::TextRange::new(
+                repeat.for_token()?.text_range().start(),
+                array.syntax().text_range().end(),
+            ))
+        })
+        .collect()
+}
+
 /// Cells supplied to an input, including opaque rows alongside readable
 /// ones. An opaque tuple supplies no readable cell at the requested position.
 pub(crate) fn table_input_column_around<'a>(
@@ -11965,6 +12021,18 @@ fn table_column(
     module_source: Option<&str>,
     rows_hold: impl Fn(&ast::ArrayExpr) -> bool,
 ) -> Option<TableColumn> {
+    table_column_with(fn_text, name, module_source, rows_hold, false)
+}
+
+/// [`table_column`], with `repeats` admitting inner loops that run their
+/// body at least once for every row ([`repeat_loop_headers`]).
+fn table_column_with(
+    fn_text: &str,
+    name: &str,
+    module_source: Option<&str>,
+    rows_hold: impl Fn(&ast::ArrayExpr) -> bool,
+    repeats: bool,
+) -> Option<TableColumn> {
     // Most tests hold no `for` at all; skip the parse for them.
     // A closure bound with `let` and called with literal rows holds a `|`.
     if !(fn_text.contains("for") || fn_text.contains('|')) || !fn_text.contains(name) {
@@ -12040,11 +12108,21 @@ fn table_column(
         _ => None,
     };
     let guard_range = guard.as_ref().map(|found| found.range);
+    let repeat_headers = if repeats {
+        repeat_loop_headers(&body)
+    } else {
+        Vec::new()
+    };
     if body
         .syntax()
         .descendants_with_tokens()
         .filter_map(|element| element.into_token())
         .filter(|token| !guard_range.is_some_and(|range| range.contains_range(token.text_range())))
+        .filter(|token| {
+            !repeat_headers
+                .iter()
+                .any(|range| range.contains_range(token.text_range()))
+        })
         .any(|token| {
             matches!(
                 token.text(),
@@ -12091,6 +12169,9 @@ fn table_column(
         return None;
     }
     let range = body.syntax().text_range();
+    if reads_only_block_imports(&function, name, pattern.syntax(), range) {
+        return None;
+    }
     let body_range = usize::from(range.start())..usize::from(range.end());
     if let RowTable::Called(closure) = &table {
         let column = column_of_call_rows(closure, &function, pattern.syntax())?;
@@ -12134,6 +12215,54 @@ fn table_column(
         body: body_range,
         guarded: guard.is_some(),
     })
+}
+
+/// #20274: whether the test reads `name` only as something a block imports:
+/// every use of it besides the row `pattern` lies outside the row body
+/// `body`, inside a block holding an explicit `use` that binds it
+/// (`{ use k::x; assert_eq!(cut(x), 3); } for x in [0, 1] {}`). The rows
+/// then supply none of those reads. A glob, a conditional import, a macro
+/// handed the name (it may bind it) or any other read answers no.
+fn reads_only_block_imports(
+    function: &ast::Fn,
+    name: &str,
+    pattern: &SyntaxNode,
+    body: ra_ap_syntax::TextRange,
+) -> bool {
+    let name = name.trim_start_matches("r#");
+    if function
+        .syntax()
+        .descendants()
+        .filter_map(ast::MacroCall::cast)
+        .any(|call| macro_takes_binding(&call, name))
+    {
+        return false;
+    }
+    let imported = |token: &SyntaxToken| {
+        token.parent_ancestors().any(|node| {
+            ast::StmtList::can_cast(node.kind())
+                && node.children().filter_map(ast::Use::cast).any(|item| {
+                    !use_may_be_compiled_out(&item)
+                        && item
+                            .use_tree()
+                            .is_some_and(|tree| use_tree_binds_name(&tree, name))
+                })
+        })
+    };
+    let mut reads = function
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| token.text().trim_start_matches("r#") == name)
+        .filter(|token| !pattern.text_range().contains_range(token.text_range()))
+        .filter(|token| {
+            !token
+                .parent_ancestors()
+                .any(|node| ast::Use::can_cast(node.kind()))
+        })
+        .peekable();
+    reads.peek().is_some()
+        && reads.all(|token| !body.contains_range(token.text_range()) && imported(&token))
 }
 
 /// The literal cells the call statements of a [`closure_call_rows`] closure

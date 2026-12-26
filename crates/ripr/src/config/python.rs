@@ -17,7 +17,12 @@ pub(crate) const PYTHON_PROJECT_MARKERS: &[&str] = &[
     "tox.ini",
     "noxfile.py",
 ];
-pub(crate) const PYTHON_SOURCE_DIR_MARKERS: &[&str] = &["src", "tests"];
+/// Root directories whose detectable Python source enables the preview with
+/// no marker file. `test` (singular) is the unittest-era spelling of
+/// `tests`, still used by packages such as `tabulate`; a project with
+/// neither a marker file nor root source would otherwise read "Python not
+/// enabled" on its first check (#17738).
+pub(crate) const PYTHON_SOURCE_DIR_MARKERS: &[&str] = &["src", "tests", "test"];
 
 /// Files whose pytest settings decide which tests pytest collects
 /// (`testpaths`, `python_files`, `addopts --ignore`, ...): the inifile
@@ -321,7 +326,7 @@ pub(crate) fn python_project_marker_name(name: &str) -> Option<&'static str> {
     canonical_marker_name(PYTHON_PROJECT_MARKERS, name)
 }
 
-/// Canonical root source-directory marker (`src` or `tests`) for a path
+/// Canonical root source-directory marker (`src`, `tests` or `test`) for a path
 /// component, with the same platform rule as the marker files. The detector
 /// resolves these directories through the filesystem, so detection state can
 /// change when detectable Python source appears anywhere below them.

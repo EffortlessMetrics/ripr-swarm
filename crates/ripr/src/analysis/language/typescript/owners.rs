@@ -1,6 +1,7 @@
 //! Owner extraction for the TypeScript preview adapter.
 
 mod default_object;
+mod gate_exempt;
 
 use super::*;
 use oxc_ast::ast::{
@@ -1069,13 +1070,19 @@ fn mark_commonjs_default_binding(
         .map(|comment| comment.span.start as usize..comment.span.end as usize)
         .collect();
     let visible = super::tests_extract::blank_ranges(source, &comments);
+    // A function's own `arguments` object is not the CommonJS wrapper's, and
+    // a call handed `module.exports` cannot rebind it, so the gate reads each
+    // text with those references blanked (#20506). The masks returned for
+    // the later passes keep them.
+    let exempt = gate_exempt::gate_exempt_ranges(program);
+    let gated = |text: &str| super::tests_extract::blank_ranges(text, &exempt);
     let both = super::tests_extract::byte_preserving_code_mask(source)
-        .filter(|code| commonjs_default_gate(code, module_writes))
+        .filter(|code| commonjs_default_gate(&gated(code), module_writes))
         .zip(
             super::tests_extract::byte_preserving_division_mask(source)
-                .filter(|code| commonjs_default_gate(code, module_writes)),
+                .filter(|code| commonjs_default_gate(&gated(code), module_writes)),
         )
-        .filter(|_| commonjs_visible_text_gate(&visible, module_writes))
+        .filter(|_| commonjs_visible_text_gate(&gated(&visible), module_writes))
         .filter(|_| !names_the_module_object_in_text(source));
     let Some((code, division_code)) = both else {
         // Only the inline owners this pass flagged lose their default

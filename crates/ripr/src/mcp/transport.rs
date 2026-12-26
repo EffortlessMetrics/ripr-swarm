@@ -987,6 +987,30 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send + 'static> Transp
     }
 }
 
+/// The method a malformed `tools/call` travels under from this transport to
+/// `on_custom_request` (#20567). From rmcp 3.13 the SDK answers a custom
+/// request named `tools/call` itself, before any handler, with a text that
+/// does not say what to pass. The transport renames the request and marks it
+/// with [`MalformedToolCall`], so it still passes the SDK's lifecycle and
+/// metadata checks and the server words the refusal.
+pub(super) const MALFORMED_TOOL_CALL_METHOD: &str = "ripr/malformed-tools-call";
+
+/// Set only by this transport on a request it renamed to
+/// [`MALFORMED_TOOL_CALL_METHOD`]. A client that sends that method name
+/// itself carries no marker and gets Method not found.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct MalformedToolCall;
+
+fn malformed_tool_call(
+    params: Option<serde_json::Value>,
+    mut extensions: rmcp::model::Extensions,
+) -> CustomRequest {
+    let _ = extensions.insert(MalformedToolCall);
+    let mut custom = CustomRequest::new(MALFORMED_TOOL_CALL_METHOD, params);
+    custom.extensions = extensions;
+    custom
+}
+
 /// The SDK can erase a wrongly typed catalog cursor or treat a null tool
 /// argument object as omission. Keep that raw input available to the existing
 /// custom request handler, after ID validation and before normal SDK dispatch.
@@ -995,6 +1019,14 @@ fn preserve_malformed_request_params(message: &mut ClientJsonRpcMessage, frame: 
     let ClientJsonRpcMessage::Request(request) = message else {
         return;
     };
+    // A `tools/call` the SDK could not type (no `name`, for example) arrives
+    // as a custom request under its own method name.
+    if let ClientRequest::CustomRequest(custom) = &mut request.request
+        && custom.method == "tools/call"
+    {
+        *custom = malformed_tool_call(custom.params.take(), std::mem::take(&mut custom.extensions));
+        return;
+    }
     if !matches!(
         &request.request,
         ClientRequest::CallToolRequest(_)
@@ -1023,8 +1055,14 @@ fn preserve_malformed_request_params(message: &mut ClientJsonRpcMessage, frame: 
     if !malformed {
         return;
     }
-    let mut custom = CustomRequest::new(request.request.method(), Some(params.clone()));
-    custom.extensions = std::mem::take(request.request.extensions_mut());
+    let extensions = std::mem::take(request.request.extensions_mut());
+    let custom = if matches!(&request.request, ClientRequest::CallToolRequest(_)) {
+        malformed_tool_call(Some(params.clone()), extensions)
+    } else {
+        let mut custom = CustomRequest::new(request.request.method(), Some(params.clone()));
+        custom.extensions = extensions;
+        custom
+    };
     request.request = ClientRequest::CustomRequest(custom);
 }
 

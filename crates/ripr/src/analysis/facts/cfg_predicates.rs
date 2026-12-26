@@ -1348,9 +1348,20 @@ fn classify_predicate_at_depth(tokens: &[Token], depth: usize) -> CfgTestRequire
                     // unreadable operand stays unknown. The operand shares
                     // this frame's depth budget so chained `not`s cannot
                     // restart the recursion counter.
-                    match classify_predicate_at_depth(inner, depth) {
-                        Unknown => Unknown,
-                        _ => Independent,
+                    //
+                    // Reuse the operand's branch reading instead of
+                    // classifying `inner` again: a second walk per `not`
+                    // doubles the work at every level, so a 34-deep
+                    // `not(not(...))` chain never finished. `inner` with a
+                    // top-level comma never matched a readable shape, so
+                    // anything but exactly one operand stays unknown.
+                    if split_top_level_commas(inner).len() != 1 {
+                        return Unknown;
+                    }
+                    match branches.as_slice() {
+                        [Unknown] => Unknown,
+                        [_] => Independent,
+                        _ => Unknown,
                     }
                 }
                 _ => Unknown,

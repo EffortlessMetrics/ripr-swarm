@@ -79,6 +79,8 @@ use rustpython_parser::{Mode, Parse, Tok, lexer::lex};
 use std::path::Path;
 
 pub(super) mod argument_raise;
+pub(super) mod membership;
+mod owner_run;
 
 /// Why a message-only change to a `raise` is not discriminated.
 pub(super) struct MessagePinGap {
@@ -116,6 +118,11 @@ pub(super) fn python_message_pin_gap(
     if old_message == new_message {
         return None;
     }
+    let membership = membership::has_membership(related_candidates)
+        .then(|| {
+            membership::MembershipChange::read(line_text, old_line_text, owner, owner_source, line)
+        })
+        .flatten();
     let mut both: Vec<String> = Vec::new();
     let mut neither: Vec<String> = Vec::new();
     let mut other_class: Vec<String> = Vec::new();
@@ -138,7 +145,35 @@ pub(super) fn python_message_pin_gap(
         .filter(|candidate| candidate.relation.uses_oracle())
     {
         for assertion in &candidate.test.assertions {
-            if !is_strong_error_variant(assertion) || !focus.admits(assertion) {
+            if !focus.admits(assertion) {
+                continue;
+            }
+            if let (Some(members), Some(change)) =
+                (&assertion.exception_message_membership, &membership)
+            {
+                let accepts = match change.held_by(members) {
+                    (true, true) => Some(&mut both),
+                    (false, false) => Some(&mut neither),
+                    (false, true) => return None,
+                    (true, false) if change.is_pinned_by(candidate, assertion) => return None,
+                    // Another raise may pass this check, so it is no pin.
+                    (true, false) => None,
+                };
+                let pattern = format!(
+                    "membership in ({})",
+                    members
+                        .iter()
+                        .map(|member| format!("{member:?}"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+                if let Some(accepts) = accepts
+                    && !accepts.contains(&pattern)
+                {
+                    accepts.push(pattern);
+                }
+            }
+            if !is_strong_error_variant(assertion) {
                 continue;
             }
             // An assertion that expects only builtin classes the changed raise
@@ -1215,7 +1250,8 @@ fn changed_message_values(
     if let (Some((old_exception, old_message)), Some((new_exception, new_message))) = (
         single_raise_message(old_line_text),
         single_raise_message(line_text),
-    ) {
+    ) && raise_exception_context_matches(old_line_text, line_text)
+    {
         return (old_exception == new_exception).then_some((
             new_exception,
             old_message,
@@ -1404,6 +1440,48 @@ fn raised_through_local_at(
     }
 }
 
+fn expr_is_none_literal(expr: &Expr) -> bool {
+    matches!(
+        expr,
+        Expr::Constant(ast::ExprConstant {
+            value: ast::Constant::None,
+            ..
+        })
+    )
+}
+
+#[derive(PartialEq, Eq)]
+enum RaiseExceptionContext {
+    Absent,
+    FromNone,
+    Other,
+}
+
+fn raise_exception_context(line: &str) -> Option<RaiseExceptionContext> {
+    let text = line.trim();
+    if !text.starts_with("raise ") {
+        return None;
+    }
+    let Ok(Mod::Module(module)) = parse_module_result(Path::new("<raise-context>"), text) else {
+        return None;
+    };
+    let [Stmt::Raise(raise)] = module.body.as_slice() else {
+        return None;
+    };
+    Some(match raise.cause.as_deref() {
+        None => RaiseExceptionContext::Absent,
+        Some(cause) if expr_is_none_literal(cause) => RaiseExceptionContext::FromNone,
+        Some(_) => RaiseExceptionContext::Other,
+    })
+}
+
+fn raise_exception_context_matches(old_line: &str, new_line: &str) -> bool {
+    matches!(
+        (raise_exception_context(old_line), raise_exception_context(new_line)),
+        (Some(left), Some(right)) if left == right
+    )
+}
+
 /// The 1-based line of the raise a message edit changes: the changed line
 /// itself, or for the two-step `name = "..."` form the later
 /// `raise Exc(name)` it resolves through (#17580 review). `None` when the
@@ -1436,7 +1514,9 @@ fn single_raise_argument(line: &str) -> Option<(String, RaiseArgument)> {
     let [Stmt::Raise(raise)] = module.body.as_slice() else {
         return None;
     };
-    if raise.cause.is_some() {
+    if let Some(cause) = raise.cause.as_deref()
+        && !expr_is_none_literal(cause)
+    {
         return None;
     }
     let Expr::Call(call) = raise.exc.as_deref()? else {

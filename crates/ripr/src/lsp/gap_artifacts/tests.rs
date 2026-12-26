@@ -2036,6 +2036,25 @@ fn command_payload_accepts_only_django_manage_py_test_labels() {
 }
 
 #[test]
+fn command_payload_accepts_windows_quoted_typescript_verify_paths() {
+    let workspace = root();
+
+    // The Windows-host spelling of the TypeScript file argument (#20657).
+    for file in [
+        "src/routes/+page.test.ts",
+        "app/(auth)/login.test.ts",
+        "packages/@scope/x.test.ts",
+        "src/my tests/a.test.ts",
+    ] {
+        let command = format!("npx --no-install vitest run \"{file}\"");
+        assert!(
+            command_payload_is_safe_for(&workspace, &command, true),
+            "{command}"
+        );
+    }
+}
+
+#[test]
 fn command_payload_accepts_typescript_local_runner_verify_commands() {
     let workspace = root();
 

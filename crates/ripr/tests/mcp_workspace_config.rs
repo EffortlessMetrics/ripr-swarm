@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// One bounded sequential MCP session over the real binary: every request
@@ -165,13 +166,17 @@ impl Drop for Session {
     }
 }
 
+/// Parallel tests share the label and the process id, and a coarse clock can
+/// give two of them one stamp (#20636), so a counter tells them apart.
 fn workspace_name(label: &str) -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let sequence = NEXT.fetch_add(1, Ordering::Relaxed);
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_nanos())
         .unwrap_or(0);
     std::env::temp_dir().join(format!(
-        "ripr-mcp-workspace-config-{label}-{}-{stamp}",
+        "ripr-mcp-workspace-config-{label}-{}-{stamp}-{sequence}",
         std::process::id()
     ))
 }
@@ -1022,4 +1027,11 @@ fn refresh_honors_the_analysis_table_like_ripr_check() -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+#[test]
+fn workspaces_with_one_label_never_share_a_directory() {
+    let names: std::collections::BTreeSet<PathBuf> =
+        (0..10_000).map(|_| workspace_name("rust")).collect();
+    assert_eq!(names.len(), 10_000);
 }

@@ -90,9 +90,15 @@ Details: [CI strategy](CI.md), generated workflow section.
 What to expect on the first pull request:
 
 - **Where the result is.** The `RIPR advisory reports` check. Read its job
-  summary first, then the `ripr-reports` artifact it links. On a
-  same-repository pull request with Rust findings the workflow also posts
-  one summary comment and updates it on every push.
+  summary first, then the `ripr-reports` artifact it links. By default, the
+  workflow posts one summary comment for eligible findings and updates it
+  on later pushes to the same pull request. Fork and Dependabot pull
+  requests skip the comment.
+- **Which findings appear.** A pull request that changes only Python,
+  TypeScript or JavaScript can get a summary comment and changed-line
+  annotations. If it also changes Rust production code, those two surfaces
+  show Rust findings. Look for the other languages in the job summary and
+  in `ripr/pr/check.json` in the artifact.
 - **Permissions.** The workflow asks for three, and two are optional:
 
   | Permission | Used for | To do without it |

@@ -16,7 +16,12 @@ pub(super) struct Witness {
 /// The whole module must consist of the named export. Match the actual return
 /// span as well as the new line, so a comment or another statement with the
 /// same text cannot supply the site.
-fn sole_return(root: &Path, owner: &TypeScriptOwner, line: usize, new: &str) -> Option<()> {
+pub(super) fn sole_return(
+    root: &Path,
+    owner: &TypeScriptOwner,
+    line: usize,
+    new: &str,
+) -> Option<()> {
     let source = read_small_source(root, &owner.file)?;
     if source.lines().nth(line.checked_sub(1)?)?.trim() != new.trim() {
         return None;
@@ -193,7 +198,7 @@ fn direct_argument(
 /// Reach can match an extension-stripped module name. A positive result
 /// needs the actual file. In particular Vitest can prefer owner.js to
 /// owner.ts even for the same extensionless relative specifier.
-fn exact_owner_file(root: &Path, test: &Path, source: &str, owner: &Path) -> bool {
+pub(super) fn exact_owner_file(root: &Path, test: &Path, source: &str, owner: &Path) -> bool {
     if !(source.starts_with("./") || source.starts_with("../"))
         || source.ends_with('/')
         || source.contains(['\\', '?', '#', '%'])

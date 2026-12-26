@@ -89,6 +89,12 @@ The verdict is decided per related-test assertion against the seam owner:
   and `i32`; a parameter whose width is not recognized (an alias, a generic,
   a receiver field) leaves any such comparison not evaluable. So
   `if a + 250 > 5` at `a: u8 = 10` is not evaluable under an `i32` return.
+  When the body has no `as` cast and such a result also lies outside every
+  parameter's declared width while the operands read a parameter directly,
+  the owner really overflows there; the small-input version comparison counts
+  that input as a difference when the other version returns a value.
+  Literal-only arithmetic computes in `i32`, so it never counts as a
+  parameter overflow (#18728).
 - A fold that contradicts the asserted relation (`!=` for `assert_eq!`,
   `==` for `assert_ne!`) downgrades that assertion to at most `weak`
   strength everywhere the credit is consumed (best-oracle selection,
