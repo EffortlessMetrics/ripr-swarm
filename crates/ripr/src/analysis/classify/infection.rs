@@ -1427,9 +1427,11 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
             } else if let Some(reason) = owner
                 .zip(probe.before.as_deref())
                 .filter(|_| {
-                    (matches!(probe.family, ProbeFamily::ReturnValue) || both_versions.is_some())
+                    // #21597: the run of the tests has looked for callers.
+                    (both_versions.is_some()
+                        || matches!(probe.family, ProbeFamily::ReturnValue)
+                            && !owner_has_other_callers)
                         && !integer_names_rebound
-                        && !owner_has_other_callers
                         && !assertion_rebinding.after_module_resolution
                 })
                 .and_then(|(owner, before)| {

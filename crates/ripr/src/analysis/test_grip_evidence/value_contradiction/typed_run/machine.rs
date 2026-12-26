@@ -112,6 +112,19 @@ impl<'p> Machine<'p> {
         }
     }
 
+    /// The function at `place`, of the program or of the test.
+    fn at(&mut self, place: usize, arguments: Vec<Data>) -> Option<Data> {
+        if place == 0 {
+            return self.owner(arguments);
+        }
+        let own = &self.program.functions;
+        let function = match own.get(place) {
+            Some(function) => function,
+            None => self.functions.get(place.checked_sub(own.len())?)?,
+        };
+        self.call(function, arguments)
+    }
+
     fn owner(&mut self, arguments: Vec<Data>) -> Option<Data> {
         let program = self.program;
         let from_the_test = self.calls == 0;
@@ -179,9 +192,7 @@ impl<'p> Machine<'p> {
             | Expression::Tuple(_)
             | Expression::Array(_)
             | Expression::Variant(..) => self.composite(expression),
-            Expression::Call(..) | Expression::OwnerMethod(..) | Expression::Method(..) => {
-                self.invocation(expression)
-            }
+            Expression::Call(..) | Expression::Method(..) => self.invocation(expression),
             _ => self.value(expression),
         }
     }
@@ -422,36 +433,22 @@ impl<'p> Machine<'p> {
                 for argument in arguments {
                     found.push(value_of!(self.expression(argument)));
                 }
-                if *place == 0 {
-                    self.owner(found)?
-                } else {
-                    let own = &self.program.functions;
-                    let function = match own.get(*place) {
-                        Some(function) => function,
-                        None => self.functions.get(place.checked_sub(own.len())?)?,
-                    };
-                    self.call(function, found)?
-                }
+                self.at(*place, found)?
             }
-            Expression::OwnerMethod(ty, arguments) => {
-                let mut found = Vec::new();
+            Expression::Method(name, receiver, arguments, places) => {
+                let mut found = vec![value_of!(self.expression(receiver))];
                 for argument in arguments {
                     found.push(value_of!(self.expression(argument)));
                 }
-                // Another type may have a method of the name.
-                match found.first()? {
-                    Data::Record(shape, _) if shape.name == *ty => {}
-                    _ => return None,
+                let place = match found.first()? {
+                    Data::Record(shape, _) => places.iter().find(|(ty, _)| shape.name == *ty),
+                    _ if places.iter().any(|(ty, _)| ty.is_empty()) => return None,
+                    _ => None,
+                };
+                match place {
+                    Some((_, place)) => self.at((*place)?, found)?,
+                    None => values::method(name, found.first()?, found.get(1..)?)?,
                 }
-                self.owner(found)?
-            }
-            Expression::Method(name, receiver, arguments) => {
-                let receiver = value_of!(self.expression(receiver));
-                let mut found = Vec::new();
-                for argument in arguments {
-                    found.push(value_of!(self.expression(argument)));
-                }
-                values::method(name, &receiver, &found)?
             }
             _ => return None,
         }))

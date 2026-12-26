@@ -390,14 +390,13 @@ pub(super) fn convert(value: &Data, ty: IntType) -> Option<Data> {
 pub(super) fn method(name: &str, value: &Data, arguments: &[Data]) -> Option<Data> {
     match (value, arguments) {
         (_, []) if name == "clone" => value.clones_by_part().then(|| value.clone()),
-        (Data::Text(_), []) => {
-            matches!(name, "to_string" | "to_owned" | "as_str").then(|| value.clone())
-        }
+        (Data::Text(text), []) => match name {
+            "len" => length(text.len()),
+            "is_empty" => Some(Data::Bool(text.is_empty())),
+            _ => matches!(name, "to_string" | "to_owned" | "as_str").then(|| value.clone()),
+        },
         (Data::Array(parts), []) => match name {
-            "len" => Some(Data::Int(
-                i128::try_from(parts.len()).ok()?,
-                IntType::named("usize"),
-            )),
+            "len" => length(parts.len()),
             "is_empty" => Some(Data::Bool(parts.is_empty())),
             "iter" | "into_iter" | "to_vec" => Some(value.clone()),
             _ => None,
@@ -413,6 +412,11 @@ pub(super) fn method(name: &str, value: &Data, arguments: &[Data]) -> Option<Dat
         }
         _ => None,
     }
+}
+
+fn length(length: usize) -> Option<Data> {
+    let length = i128::try_from(length).ok()?;
+    Some(Data::Int(length, IntType::named("usize")))
 }
 
 impl Data {

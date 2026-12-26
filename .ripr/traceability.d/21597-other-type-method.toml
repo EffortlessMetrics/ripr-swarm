@@ -1,0 +1,6 @@
+# A changed condition in a whole test run, beside another type's method (#21597).
+[[extend]]
+id = "RIPR-SPEC-0197"
+tests = [
+  "crates/ripr/tests/tests_run_on_both_versions_21085.rs::a_method_of_another_type_does_not_check_a_changed_condition",
+]
