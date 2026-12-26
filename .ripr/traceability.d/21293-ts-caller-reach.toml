@@ -1,0 +1,11 @@
+# Registers the tests for functions reached only through other functions (#21293) under RIPR-SPEC-0243.
+[[extend]]
+id = "RIPR-SPEC-0243"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/caller_reach_tests.rs::a_test_of_code_that_leads_to_the_function_is_named",
+  "crates/ripr/src/analysis/language/typescript/tests/caller_reach_tests.rs::a_function_no_tested_code_leads_to_keeps_no_test_found",
+  "crates/ripr/src/analysis/language/typescript/tests/caller_reach_tests.rs::a_component_of_the_test_file_leads_to_the_hook",
+  "crates/ripr/src/analysis/language/typescript/tests/caller_reach_tests.rs::a_class_component_leads_to_what_its_methods_render",
+  "crates/ripr/src/analysis/language/typescript/tests/caller_reach_tests.rs::the_test_named_after_the_module_is_preferred",
+  "crates/ripr/src/analysis/language/typescript/tests/caller_reach_tests.rs::a_whole_default_export_counts_only_when_the_test_uses_it_whole",
+]

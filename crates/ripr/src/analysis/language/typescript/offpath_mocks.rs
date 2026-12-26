@@ -213,7 +213,7 @@ fn mock_is_off_owner_path(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Edge {
+pub(super) enum Edge {
     /// A workspace module with a module path.
     Module(String),
     /// Not a workspace TypeScript/JavaScript module: a package, a Node
@@ -231,16 +231,16 @@ enum Reach {
     Unknown,
 }
 
-struct ModuleGraph<'a> {
-    inputs: &'a ModuleGraphInputs<'a>,
+pub(super) struct ModuleGraph<'a> {
+    pub(super) inputs: &'a ModuleGraphInputs<'a>,
     /// module path -> workspace file.
-    files: HashMap<String, &'a PathBuf>,
+    pub(super) files: HashMap<String, &'a PathBuf>,
     /// workspace file (normalized) -> source.
-    sources: HashMap<String, &'a String>,
+    pub(super) sources: HashMap<String, &'a String>,
 }
 
 impl<'a> ModuleGraph<'a> {
-    fn new(inputs: &'a ModuleGraphInputs<'a>) -> Self {
+    pub(super) fn new(inputs: &'a ModuleGraphInputs<'a>) -> Self {
         let files = inputs
             .workspace_files
             .iter()
@@ -258,7 +258,7 @@ impl<'a> ModuleGraph<'a> {
         }
     }
 
-    fn resolve(&self, importer: &Path, specifier: &str) -> Edge {
+    pub(super) fn resolve(&self, importer: &Path, specifier: &str) -> Edge {
         if specifier.contains('*') {
             // A glob (`import.meta.glob("./h/*.ts")`) names many modules.
             return Edge::Opaque(specifier.to_string());
@@ -400,7 +400,7 @@ fn alias_like(specifier: &str) -> bool {
 /// quote on the same line, so the scan keeps no lexer state and cannot lose
 /// a literal to a quote in a comment or a regex; the false candidates it
 /// also yields only add edges.
-fn import_specifiers(source: &str) -> Vec<String> {
+pub(super) fn import_specifiers(source: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for (start, quote) in source
         .char_indices()
