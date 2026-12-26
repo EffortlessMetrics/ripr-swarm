@@ -1562,8 +1562,14 @@ modules, quiet definitions of the owner's module and same-file helpers read the
 same way. A test file keeps the credit when it, or a test helper it imports,
 reads any output (`capsys`, `stdout`, `subprocess`, a doctest) and it, or a
 workspace file it imports, names the owner's module; imports are followed one
-step. So does an imported helper, a class of the test file, or setup
-code around the test. A free-function owner's identity, delta-token and
+step. A file that starts a program (`subprocess`, `runpy`) names the module by
+any package around it (`-m pkg`), or by a workspace script it spells. So does
+an imported helper, a class of the test file, or setup
+code around the test. A `print(...)` that runs on every call of an owner that
+makes no other call keeps no credit through such an unknown name alone:
+something has to show a capture. That is a capture spelled in the test or a
+same-file helper, an unknown name from a test helper, `conftest.py` or test
+file that spells one, or an unknown `with` object the test checks. A free-function owner's identity, delta-token and
 effect-channel credit need module identity. An empty owner or changed-sink token
 set does not itself establish observation. All owners, including `<module>` and
 one-letter free functions, require an assertion that satisfies a credit branch

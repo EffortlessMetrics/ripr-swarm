@@ -957,6 +957,31 @@ fn replaces_print(test: &PythonTest) -> bool {
         && sets_by_name()
 }
 
+/// Whether `test` itself spells a way to read a standard stream: a known
+/// capture, its own function in place of `print`, or a doctest, which compares
+/// what its example prints.
+pub(super) fn spells_capture(test: &PythonTest) -> bool {
+    [
+        "capsys",
+        "capfd",
+        "readouterr",
+        "stdout",
+        "stderr",
+        "redirect_",
+        "getvalue",
+    ]
+    .iter()
+    .any(|word| {
+        test.body_text.contains(word)
+            || test.decorators.iter().any(|name| name.contains(word))
+            || test
+                .replacing_helpers
+                .iter()
+                .any(|helper| helper.contains(word))
+    }) || replaces_print(test)
+        || test.doctest_example
+}
+
 /// Whether `test` may read the changed effect's channel some way the effect
 /// branch does not model, so its result assertion keeps the credit it had
 /// before #17962 rather than a repair card asking for a check it may make.
@@ -972,27 +997,7 @@ pub(super) fn test_may_read_effect(
 ) -> bool {
     match effect {
         ChangedEffect::Stdout | ChangedEffect::Stderr => {
-            [
-                "capsys",
-                "capfd",
-                "readouterr",
-                "stdout",
-                "stderr",
-                "redirect_",
-                "getvalue",
-            ]
-            .iter()
-            .any(|word| {
-                test.body_text.contains(word)
-                    || test.decorators.iter().any(|name| name.contains(word))
-                    || test
-                        .replacing_helpers
-                        .iter()
-                        .any(|helper| helper.contains(word))
-            })
-                || replaces_print(test)
-                // A doctest compares what its example prints.
-                || test.doctest_example
+            spells_capture(test)
                 || test.fixtures.iter().any(|fixture| {
                     !NON_CAPTURING_FIXTURES.contains(&fixture.as_str())
                         && !test.takes_parametrize_value(fixture)

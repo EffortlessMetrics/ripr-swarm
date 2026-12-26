@@ -6,16 +6,32 @@ const TOOL: &str = "from tape import Tape\n\n\ndef check(names):\n    if names:\
 
 /// Whether no test of `test_module` reads what `check` prints.
 fn unread(test_module: &str) -> Result<bool, String> {
+    unread_when(test_module, &[], true)
+}
+
+/// The same for a guarded print (`strict`) or one that runs on every call, in
+/// a workspace that also holds `helpers`.
+fn unread_when(test_module: &str, helpers: &[(&str, &str)], strict: bool) -> Result<bool, String> {
     let owners = extract_owners(Path::new("app/tool.py"), TOOL);
     let owner = owners
         .iter()
         .find(|owner| owner.name == "check")
         .ok_or("expected the check owner")?;
-    let tests = extract_tests(Path::new("tests/test_tool.py"), test_module);
+    let mut tests = extract_tests(Path::new("tests/test_tool.py"), test_module);
+    let sources: HashMap<PathBuf, String> = helpers
+        .iter()
+        .chain(&[("app/tool.py", TOOL), ("tests/test_tool.py", test_module)])
+        .map(|(file, source)| (PathBuf::from(file), (*source).to_string()))
+        .collect();
+    if !strict {
+        mark_output_reads(&mut tests, &sources, |file| {
+            file == Path::new("app/tool.py")
+        });
+    }
     if tests.is_empty() {
         return Err("the module must hold a test".to_string());
     }
-    Ok(no_test_reads_output(TOOL, owner, &[], &tests, true))
+    Ok(no_test_reads_output(TOOL, owner, &[], &tests, strict))
 }
 
 #[test]
@@ -100,6 +116,73 @@ fn a_test_that_may_capture_output_is_a_reader() -> Result<(), String> {
     Ok(())
 }
 
+#[test]
+fn an_unknown_name_alone_does_not_read_a_print_that_always_runs() -> Result<(), String> {
+    let value = ("tests/helpers.py", "def value():\n    return [1]\n");
+    for (case, source) in [
+        (
+            "an input from a helper file",
+            "from app.tool import check\nfrom tests.helpers import value\n\n\ndef test_a():\n    assert check(value()) == 1\n",
+        ),
+        (
+            "an input from setUp",
+            "import unittest\nfrom app.tool import check\n\n\nclass T(unittest.TestCase):\n    def setUp(self):\n        self.n = [1]\n\n    def test_a(self):\n        self.assertEqual(check(self.n), 1)\n",
+        ),
+        (
+            "an unlisted standard module",
+            "import logging\nfrom app.tool import check\n\n\ndef test_a():\n    logging.disable()\n    assert check([1]) == 1\n",
+        ),
+        (
+            "a class of the test file",
+            "from app.tool import check\n\n\nclass Row:\n    names = [1]\n\n\ndef test_a():\n    assert check(Row.names) == 1\n",
+        ),
+        (
+            "a fixture and a caller",
+            "import pytest\nfrom app.tool import main\n\n\n@pytest.fixture\ndef names():\n    return [1]\n\n\ndef test_a(names):\n    assert main(names) == 1\n",
+        ),
+        (
+            "an unknown context that only makes the input",
+            "from app.tool import check\nfrom db import session\n\n\ndef test_a():\n    with session() as rows:\n        got = check(rows.all())\n    assert got == 1\n",
+        ),
+    ] {
+        assert!(unread_when(source, &[value], false)?, "{case}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_shown_capture_reads_a_print_that_always_runs() -> Result<(), String> {
+    let said = "from app.tool import check\n\n\ndef test_a():\n    assert check([1]) == 1\n\n\n";
+    let helper = (
+        "tests/helpers.py",
+        "import contextlib\nimport io\n\n\nclass Tape:\n    def start(self):\n        self.out = io.StringIO()\n        self.block = contextlib.redirect_stdout(self.out)\n        self.block.__enter__()\n",
+    );
+    for (case, rest) in [
+        (
+            "an unknown context whose text is checked",
+            "def test_b():\n    from tape import Tape\n    with Tape() as tape:\n        check([1])\n    assert tape.text == \"hello\\n\"\n",
+        ),
+        (
+            "the text is kept in a local first",
+            "def test_b():\n    from tape import Tape\n    tape = Tape()\n    with tape:\n        check([1])\n    said = tape.text\n    assert said == \"hello\\n\"\n",
+        ),
+        (
+            "an object of a helper file that captures",
+            "from tests.helpers import Tape\n\n\ndef test_b():\n    tape = Tape()\n    tape.start()\n    check([1])\n    assert tape.stop() == \"hello\\n\"\n",
+        ),
+        (
+            "an object of the test file that captures",
+            "import io\nimport sys\n\n\nclass Tape:\n    def start(self):\n        sys.stdout = self.out = io.StringIO()\n\n\ndef test_b():\n    tape = Tape()\n    tape.start()\n    check([1])\n    assert tape.stop() == \"hello\\n\"\n",
+        ),
+    ] {
+        assert!(
+            !unread_when(&format!("{said}{rest}"), &[helper], false)?,
+            "{case}"
+        );
+    }
+    Ok(())
+}
+
 /// Whether the tests of `test_tool.py` may read what `app/tool.py` prints,
 /// in a workspace of `files` with both changed files.
 fn file_reads(files: &[(&str, &str)]) -> Result<bool, String> {
@@ -168,6 +251,51 @@ fn a_test_file_that_names_the_module_outside_its_tests_reads_output() -> Result<
             vec![
                 ("tests/test_tool.py", main_test),
                 ("app/cli.py", "def main(argv):\n    print(\"hello\")\n"),
+            ],
+            false,
+        ),
+        (
+            "the package runs as a program",
+            vec![
+                (
+                    "tests/test_tool.py",
+                    "import subprocess\nimport sys\n\n\ndef test_a():\n    assert subprocess.check_output([sys.executable, \"-m\", \"app\"]) == b\"hello\\n\"\n",
+                ),
+                ("app/__init__.py", ""),
+            ],
+            true,
+        ),
+        (
+            "runpy runs the package",
+            vec![
+                (
+                    "tests/test_tool.py",
+                    "import runpy\n\n\ndef test_a(capsys):\n    runpy.run_module(\"app\", run_name=\"__main__\")\n    assert capsys.readouterr().out == \"hello\\n\"\n",
+                ),
+                ("app/__main__.py", "from app.start import go\n\ngo()\n"),
+            ],
+            true,
+        ),
+        (
+            "a script of the workspace runs",
+            vec![
+                (
+                    "tests/test_tool.py",
+                    "import subprocess\nimport sys\n\n\ndef test_a():\n    assert subprocess.check_output([sys.executable, \"bin/greet.py\"]) == b\"hello\\n\"\n",
+                ),
+                ("bin/greet.py", "from app.tool import main\n\nmain([1])\n"),
+            ],
+            true,
+        ),
+        (
+            "another program runs beside an import of the package",
+            vec![
+                (
+                    "tests/test_tool.py",
+                    "import subprocess\nfrom app import other\n\n\ndef test_a():\n    assert subprocess.check_output([\"git\", \"status\"]) == other.WANT\n",
+                ),
+                ("app/__init__.py", ""),
+                ("app/other.py", "WANT = b\"\"\n"),
             ],
             false,
         ),

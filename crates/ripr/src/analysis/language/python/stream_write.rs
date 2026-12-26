@@ -24,6 +24,7 @@
 use super::PythonOwner;
 use super::module_constants::{visit_exprs_in_statements, visit_statements, walk_expr};
 use rustpython_parser::ast::{self, Constant, Expr, Mod, Ranged, Stmt};
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 /// Standard modules none of whose functions hands back what was printed.
@@ -249,22 +250,27 @@ pub(super) fn prints_unread(
     };
     let mut functions = Vec::new();
     collect_functions(&module.body, &mut functions);
-    let quiet = names.quiet_definitions(&functions);
     // The function whose own scope runs the line.
     functions.iter().any(|function| {
+        if function.name != owner.name {
+            return false;
+        }
         let (first, last) = lines(function.statement);
         let mut reached = Vec::new();
-        function.name == owner.name
-            && first <= owner.end_line
+        first <= owner.end_line
             && last == owner.end_line
             && runs_in_scope(function.body, &|statement| {
                 let (from, to) = lines(statement);
                 matches!(statement, Stmt::Expr(_)) && is_changed(from, to)
             })
             && names.body_is_quiet(function.body, &mut reached)
-            && reached
-                .iter()
-                .all(|name| *name == owner.name || quiet.contains(name))
+            && {
+                reached.retain(|name| *name != owner.name);
+                reached.is_empty() || {
+                    let quiet = names.quiet_definitions(&functions);
+                    reached.iter().all(|name| quiet.contains(name))
+                }
+            }
     })
 }
 
@@ -296,8 +302,8 @@ fn prints_naming_a_stream(statements: &[Stmt]) -> usize {
 /// that cannot hand back what another call printed.
 #[derive(Default)]
 pub(super) struct Definitions {
-    pub(super) defined: Vec<String>,
-    pub(super) quiet: Vec<String>,
+    pub(super) defined: HashSet<String>,
+    pub(super) quiet: HashSet<String>,
 }
 
 impl Definitions {
@@ -405,7 +411,7 @@ struct ModuleNames {
     /// Names bound by any other import.
     foreign: Vec<String>,
     /// Functions, methods and classes the module defines.
-    defined: Vec<String>,
+    defined: HashSet<String>,
 }
 
 impl ModuleNames {
@@ -415,7 +421,7 @@ impl ModuleNames {
         let mut names = Self {
             quiet: Vec::new(),
             foreign: Vec::new(),
-            defined: Vec::new(),
+            defined: HashSet::new(),
         };
         let quiet_module =
             |module: &str| QUIET_MODULES.contains(&module.split('.').next().unwrap_or_default());
@@ -455,13 +461,15 @@ impl ModuleNames {
             }
             Stmt::FunctionDef(function) => {
                 rebinds |= binds_builtin(&function.args);
-                names.defined.push(function.name.to_string());
+                names.defined.insert(function.name.to_string());
             }
             Stmt::AsyncFunctionDef(function) => {
                 rebinds |= binds_builtin(&function.args);
-                names.defined.push(function.name.to_string());
+                names.defined.insert(function.name.to_string());
             }
-            Stmt::ClassDef(class) => names.defined.push(class.name.to_string()),
+            Stmt::ClassDef(class) => {
+                names.defined.insert(class.name.to_string());
+            }
             _ => {}
         });
         visit_exprs_in_statements(body, &mut |expr| {
@@ -471,18 +479,22 @@ impl ModuleNames {
         });
         // A method named like a builtin (`def format(self)`) counts too: this
         // reading does not tell it from a rebinding.
-        rebinds |= [&names.quiet, &names.foreign, &names.defined]
-            .into_iter()
-            .flatten()
+        rebinds |= names
+            .quiet
+            .iter()
+            .chain(&names.foreign)
+            .chain(&names.defined)
             .any(|name| QUIET_BUILTINS.contains(&name.as_str()));
         (!rebinds).then_some(names)
     }
 
     /// The definitions that make only quiet calls, themselves and through one
     /// another. A name defined twice is quiet when both definitions are.
-    fn quiet_definitions(&self, functions: &[ModuleFunction<'_>]) -> Vec<String> {
-        let mut quiet: Vec<&str> = functions.iter().map(|function| function.name).collect();
-        let mut waiting: Vec<(&str, Vec<String>)> = Vec::new();
+    fn quiet_definitions(&self, functions: &[ModuleFunction<'_>]) -> HashSet<String> {
+        let mut quiet: HashSet<&str> = functions.iter().map(|function| function.name).collect();
+        // Definitions known to be not quiet, whose users are still to be told.
+        let mut loud: Vec<String> = Vec::new();
+        let mut users: HashMap<String, Vec<&str>> = HashMap::new();
         for function in functions {
             let mut reached = Vec::new();
             // A base class of another module brings methods not read here.
@@ -491,7 +503,7 @@ impl ModuleNames {
                     class.keywords.is_empty()
                         && class.bases.iter().all(|base| {
                             root_name(base).is_some_and(|root| {
-                                if self.defined.iter().any(|name| name == root) {
+                                if self.defined.contains(root) {
                                     reached.push(root.to_string());
                                     return true;
                                 }
@@ -507,24 +519,32 @@ impl ModuleNames {
                 || !known_bases
                 || !self.body_is_quiet(function.body, &mut reached)
             {
-                quiet.retain(|name| *name != function.name);
-            } else {
-                waiting.push((function.name, reached));
+                if quiet.remove(function.name) {
+                    loud.push(function.name.to_string());
+                }
+                continue;
+            }
+            for name in reached {
+                users.entry(name).or_default().push(function.name);
             }
         }
-        loop {
-            let before = quiet.len();
-            for (name, reached) in &waiting {
-                if quiet.contains(name)
-                    && !reached.iter().all(|other| quiet.contains(&other.as_str()))
-                {
-                    quiet.retain(|other| other != name);
+        // A name with no definition read here, such as a nested function.
+        loud.extend(
+            users
+                .keys()
+                .filter(|name| !quiet.contains(name.as_str()))
+                .cloned()
+                .collect::<Vec<_>>(),
+        );
+        // Each name is told once, so a long chain of calls takes one pass.
+        while let Some(name) = loud.pop() {
+            for user in users.remove(&name).unwrap_or_default() {
+                if quiet.remove(user) {
+                    loud.push(user.to_string());
                 }
             }
-            if quiet.len() == before {
-                return quiet.into_iter().map(ToString::to_string).collect();
-            }
         }
+        quiet.into_iter().map(ToString::to_string).collect()
     }
 
     /// Whether every call `body` makes is quiet. `reached` collects the
@@ -563,11 +583,11 @@ impl ModuleNames {
                 let name = name.id.as_str();
                 quiet &= !holds(&self.foreign, name)
                     && !matches!(name, "eval" | "exec" | "globals" | "locals" | "__import__");
-                if holds(&self.defined, name) {
+                if self.defined.contains(name) {
                     reached.push(name.to_string());
                 }
             }
-            Expr::Attribute(attribute) if holds(&self.defined, attribute.attr.as_str()) => {
+            Expr::Attribute(attribute) if self.defined.contains(attribute.attr.as_str()) => {
                 reached.push(attribute.attr.to_string());
             }
             Expr::Call(call) => {
@@ -577,7 +597,7 @@ impl ModuleNames {
                         !holds(&other, name)
                             && (QUIET_BUILTINS.contains(&name)
                                 || holds(&self.quiet, name)
-                                || holds(&self.defined, name))
+                                || self.defined.contains(name))
                     }
                     Expr::Attribute(attribute) => {
                         let method = attribute.attr.as_str();
@@ -587,7 +607,7 @@ impl ModuleNames {
                                     || only_built(root)
                                     || matches!(root, "self" | "cls")
                                         && matches!(attribute.value.as_ref(), Expr::Name(_))
-                                        && holds(&self.defined, method)
+                                        && self.defined.contains(method)
                             })
                     }
                     _ => false,

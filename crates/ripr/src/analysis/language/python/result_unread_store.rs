@@ -50,6 +50,7 @@ use super::{PythonOwner, PythonTest};
 use crate::domain::OwnerKind;
 use rustpython_parser::ast::{self, Constant, Expr, Mod, Operator, Ranged, Stmt};
 use rustpython_parser::text_size::TextRange;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 /// Where the changed statement stores its value.
@@ -1030,21 +1031,23 @@ pub(super) fn callers_of(source: &str, owner: &PythonOwner) -> Vec<String> {
         });
         functions.push((name.to_string(), named));
     });
-    let mut callers: Vec<String> = vec![owner.name.clone()];
-    loop {
-        let next: Vec<String> = functions
-            .iter()
-            .filter(|(name, named)| {
-                !callers.contains(name) && named.iter().any(|other| callers.contains(other))
-            })
-            .map(|(name, _)| name.clone())
-            .collect();
-        if next.is_empty() {
-            break;
+    let mut named_by: HashMap<&str, Vec<&str>> = HashMap::new();
+    for (name, named) in &functions {
+        for other in named {
+            named_by.entry(other).or_default().push(name);
         }
-        callers.extend(next);
     }
-    callers.remove(0);
+    let mut seen: HashSet<&str> = HashSet::from([owner.name.as_str()]);
+    let mut waiting = vec![owner.name.as_str()];
+    let mut callers = Vec::new();
+    while let Some(name) = waiting.pop() {
+        for caller in named_by.get(name).into_iter().flatten() {
+            if seen.insert(caller) {
+                waiting.push(caller);
+                callers.push((*caller).to_string());
+            }
+        }
+    }
     callers
 }
 

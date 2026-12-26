@@ -842,6 +842,13 @@ fn an_effect_behind_a_guard_or_a_default_is_not_credited_through_the_result() ->
                 "from m import fingerprint\n\n\ndef test_p():\n    # the print goes unchecked\n    assert fingerprint(\"a\") == \"a\"\n",
             ),
             (
+                "a print that always runs, with its input from setUp",
+                "def check(n):\n    print(\"old\")\n    return n + 1\n",
+                "old",
+                "new",
+                "import unittest\n\nfrom m import check\n\n\nclass T(unittest.TestCase):\n    def setUp(self):\n        self.n = 1\n\n    def test_p(self):\n        self.assertEqual(check(self.n), 2)\n",
+            ),
+            (
                 "spaces around the stream keyword",
                 "import sys\n\n\ndef check(n):\n    if n > 0:\n        print(\"old\", file = sys.stderr)\n    return n\n",
                 "old",
@@ -863,6 +870,13 @@ fn a_guarded_effect_the_test_can_still_see_keeps_exposed() -> Result<(), String>
                 "Rejected",
                 "Refused",
                 "from m import check\n\n\ndef test_p(capsys):\n    assert check([\"ax\"]) == 1\n    assert capsys.readouterr().out == \"Rejected ax\\n\"\n",
+            ),
+            (
+                "a class of the test file captures a print that always runs",
+                "def check(n):\n    print(\"old\")\n    return n + 1\n",
+                "old",
+                "new",
+                "import io\nimport sys\n\nfrom m import check\n\n\nclass Tape:\n    def __enter__(self):\n        self.kept, sys.stdout = sys.stdout, io.StringIO()\n        return self\n\n    def __exit__(self, *error):\n        self.text = sys.stdout.getvalue()\n        sys.stdout = self.kept\n\n\ndef test_p():\n    with Tape() as tape:\n        assert check(1) == 2\n    assert tape.text == \"old\\n\"\n",
             ),
             (
                 "a parameter captures the output",

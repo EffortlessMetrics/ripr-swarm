@@ -16,10 +16,17 @@
 //! - a scalar constant of the test file.
 //!
 //! Every other name, a class of the test file included, reads as a possible
-//! capture and keeps the credit.
+//! capture and keeps the credit of a print under a loop or a branch. A print
+//! that runs on every call never had that credit (`result_cannot_read_effect`),
+//! so there an unknown name alone is no capture: something has to show one
+//! (`Reader::shows_capture`).
 
-use super::effect_alignment::{ChangedEffect, NON_CAPTURING_FIXTURES, test_may_read_effect};
-use super::module_constants::{mentions_identifier, visit_exprs_in_statements, visit_statements};
+use super::effect_alignment::{
+    ChangedEffect, NON_CAPTURING_FIXTURES, spells_capture, test_may_read_effect,
+};
+use super::module_constants::{
+    mentions_identifier, visit_exprs_in_statements, visit_statements, walk_expr,
+};
 use super::related_tests::{
     PythonRelatedCandidate, PythonRelationKind, import_source_module_matches_owner,
     owner_import_modules_for,
@@ -41,7 +48,8 @@ use std::sync::Arc;
 /// run around the tests, and no test file that names the module, itself or
 /// through a file it imports, may read any output.
 /// Otherwise a test that calls the owner and captures output by a known name
-/// is left to the per-test gate.
+/// is left to the per-test gate, and any other test counts as a reader only
+/// when something shows that it captures output.
 pub(super) fn no_test_reads_output(
     source: &str,
     owner: &PythonOwner,
@@ -97,23 +105,26 @@ pub(super) fn no_test_reads_output(
         if !runs_owner {
             return true;
         }
-        if reads_by_name {
+        if reads_by_name && (strict || names_owner || spells_capture(test)) {
             return names_owner;
         }
         let definitions = definitions.get_or_insert_with(|| Definitions::of(source));
-        !(strict && setup_may_read(test, owner))
-            && Reader {
-                test,
-                owner,
-                definitions,
-                strict,
-            }
-            .cannot_capture()
+        let reader = Reader {
+            test,
+            owner,
+            definitions,
+            strict,
+        };
+        if strict {
+            !setup_may_read(test, owner) && reader.cannot_capture()
+        } else {
+            reader.cannot_capture() || !reader.shows_capture()
+        }
     })
 }
 
-/// Words of code that reads what other code, or another process, prints.
-const OUTPUT_WORDS: [&str; 21] = [
+/// Words of code that reads what other code of its process prints.
+const CAPTURE_WORDS: [&str; 13] = [
     "capsys",
     "capfd",
     "readouterr",
@@ -125,20 +136,33 @@ const OUTPUT_WORDS: [&str; 21] = [
     "BytesIO",
     "dup2",
     "builtins",
+    "doctest",
+    "CliRunner",
+];
+
+/// Words of code that runs another process.
+const PROCESS_WORDS: [&str; 8] = [
     "check_output",
     "getoutput",
     "popen",
     "subprocess",
     "system(",
-    "doctest",
-    "CliRunner",
     "pexpect",
     "pytester",
     "testdir",
 ];
 
 fn reads_output(text: &str) -> bool {
-    OUTPUT_WORDS.iter().any(|word| text.contains(word))
+    captures_output(text) || PROCESS_WORDS.iter().any(|word| text.contains(word))
+}
+
+fn captures_output(text: &str) -> bool {
+    CAPTURE_WORDS.iter().any(|word| text.contains(word))
+}
+
+/// Whether code runs a program by a name it spells as text.
+fn runs_a_program(text: &str) -> bool {
+    text.contains("runpy") || PROCESS_WORDS.iter().any(|word| text.contains(word))
 }
 
 /// The name a module is imported or run by: the file stem, or the directory
@@ -157,6 +181,9 @@ fn module_word(file: &Path) -> &str {
 /// Record on each test the changed files whose printed output its file may
 /// read. The file may when it reads output, or a test helper it imports does,
 /// and when it names the changed module, or a workspace file it imports does.
+/// A file that starts a program names it as text: `-m pkg` runs a module of the
+/// package, so any package around the changed file counts as its name, and a
+/// workspace script it spells is read like an import.
 /// Imports are followed one step. The names are compared as words, so a module
 /// with a common name keeps the credit it had.
 pub(super) fn mark_output_reads(
@@ -177,13 +204,28 @@ pub(super) fn mark_output_reads(
         by_word.entry(module_word(file)).or_default().push(file);
     }
     let changed_words: HashSet<&str> = printing.iter().map(|file| module_word(file)).collect();
+    let is_package = |directory: &Path| {
+        ["__init__.py", "__main__.py"]
+            .iter()
+            .any(|file| sources.contains_key(&directory.join(file)))
+    };
+    // The packages around each changed file, by their own names.
+    let packages: HashMap<&Path, Vec<&str>> = printing
+        .iter()
+        .map(|file| {
+            let around = file.ancestors().skip(1).filter(|dir| is_package(dir));
+            let names = around.filter_map(|dir| dir.file_name()?.to_str());
+            (*file, names.collect())
+        })
+        .collect();
     // The changed modules one file names, read once per file.
     let mut named_by_file: HashMap<&Path, HashSet<&str>> = HashMap::new();
-    let mut by_test_file: HashMap<PathBuf, Arc<Vec<PathBuf>>> = HashMap::new();
+    type Reads = (Arc<Vec<PathBuf>>, Arc<Vec<PathBuf>>);
+    let mut by_test_file: HashMap<PathBuf, Reads> = HashMap::new();
     for test in tests {
-        let reads = by_test_file.entry(test.file.clone()).or_insert_with(|| {
+        let (reads, helpers) = by_test_file.entry(test.file.clone()).or_insert_with(|| {
             let Some((file, source)) = sources.get_key_value(&test.file) else {
-                return Arc::default();
+                return Reads::default();
             };
             let mut near: HashSet<&Path> = imported_words(source)
                 .into_iter()
@@ -198,15 +240,31 @@ pub(super) fn mark_output_reads(
             }));
             // A helper beside the tests may read output for them; a module of
             // the program that prints does not.
-            let helper_reads = |other: &Path| {
-                !printing.contains(&other)
-                    && (super::is_test_file(other) || other.parent() == file.parent())
-                    && sources.get(other).is_some_and(|text| reads_output(text))
-            };
-            if !reads_output(source) && !near.iter().any(|other| helper_reads(other)) {
-                return Arc::default();
+            let helpers: Vec<(&Path, &String)> = near
+                .iter()
+                .filter(|other| {
+                    !printing.contains(*other)
+                        && (super::is_test_file(other) || other.parent() == file.parent())
+                })
+                .filter_map(|other| Some((*other, sources.get(*other)?)))
+                .filter(|(_, text)| reads_output(text))
+                .collect();
+            if !reads_output(source) && helpers.is_empty() {
+                return Reads::default();
             }
             near.insert(file);
+            let mut programs: HashSet<String> = HashSet::new();
+            for text in helpers.iter().map(|(_, text)| *text).chain([source]) {
+                if runs_a_program(text) {
+                    programs.extend(program_words(text));
+                }
+            }
+            near.extend(
+                programs
+                    .iter()
+                    .filter_map(|word| by_word.get(word.as_str()))
+                    .flatten(),
+            );
             let mut named: HashSet<&str> = HashSet::new();
             for other in near {
                 named.extend(
@@ -224,21 +282,48 @@ pub(super) fn mark_output_reads(
                         .copied(),
                 );
             }
-            Arc::new(
-                printing
-                    .iter()
-                    .filter(|changed| named.contains(module_word(changed)))
-                    .map(|changed| changed.to_path_buf())
-                    .collect(),
-            )
+            let runs = |changed: &Path| {
+                packages
+                    .get(changed)
+                    .is_some_and(|names| names.iter().any(|name| programs.contains(*name)))
+            };
+            let reads = printing
+                .iter()
+                .filter(|changed| named.contains(module_word(changed)) || runs(changed))
+                .map(|changed| changed.to_path_buf())
+                .collect();
+            let capturing = helpers
+                .iter()
+                .filter(|(_, text)| captures_output(text))
+                .map(|(helper, _)| helper.to_path_buf())
+                .collect();
+            (Arc::new(reads), Arc::new(capturing))
         });
         test.constant_rebinding.reads_output_of = Arc::clone(reads);
+        test.constant_rebinding.capturing_helpers = Arc::clone(helpers);
     }
 }
 
 fn words(text: &str) -> impl Iterator<Item = &str> {
     text.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
         .filter(|word| !word.is_empty())
+}
+
+/// The words a file may name a program by: those outside its import
+/// statements, and `my_tool` for a command spelled `my-tool`.
+fn program_words(source: &str) -> HashSet<String> {
+    let mut found = HashSet::new();
+    for line in source.lines() {
+        let code = line.trim_start();
+        if code.starts_with("import ") || code.starts_with("from ") {
+            continue;
+        }
+        found.extend(words(line).map(ToString::to_string));
+        if line.contains('-') {
+            found.extend(words(&line.replace('-', "_")).map(ToString::to_string));
+        }
+    }
+    found
 }
 
 /// The words of a file's import statements, and of its `import_module` and
@@ -276,6 +361,13 @@ fn is_owner_module(import: &PythonImport, owner: &PythonOwner, test: &PythonTest
     owner_import_modules_for(owner, &test.file).contains(&module)
 }
 
+/// What a body names that may capture output.
+struct Unknown {
+    names: Vec<String>,
+    /// The body holds code the scan does not follow.
+    opaque: bool,
+}
+
 struct Reader<'a> {
     test: &'a PythonTest,
     owner: &'a PythonOwner,
@@ -311,9 +403,78 @@ impl Reader<'_> {
     }
 
     fn body_cannot_capture(&self, text: &str) -> bool {
-        let Some((arguments, body)) = parse_test_function_scope(text) else {
-            return false;
-        };
+        parse_test_function_scope(text).is_some_and(|(arguments, body)| {
+            let unknown = self.unknown_names(arguments, &body);
+            !unknown.opaque && unknown.names.is_empty()
+        })
+    }
+
+    /// Whether something shows that the test captures output, rather than
+    /// using a name this scan does not know: the test or a same-file helper
+    /// spells a capture, an unknown name comes from a file that does, or the
+    /// test reads an unknown `with` object after the block opened.
+    fn shows_capture(&self) -> bool {
+        let test = self.test;
+        let texts = || std::iter::once(&test.body_text).chain(&test.replacing_helpers);
+        texts().any(|text| captures_output(text))
+            || test.fixtures.iter().any(|fixture| {
+                !NON_CAPTURING_FIXTURES.contains(&fixture.as_str())
+                    && !test.takes_parametrize_value(fixture)
+                    && (self.helper_captures("conftest") || self.comes_from_a_capture(fixture))
+            })
+            || test.decorators.iter().any(|decorator| {
+                let root = words(decorator).next().unwrap_or_default();
+                !self.names_no_capture(root) && self.comes_from_a_capture(root)
+            })
+            || texts().any(|text| {
+                parse_test_function_scope(text).is_some_and(|(arguments, body)| {
+                    let names = self.unknown_names(arguments, &body).names;
+                    names.iter().any(|name| self.comes_from_a_capture(name))
+                        || reads_unknown_context(&body, &names, &self.owner.name)
+                })
+            })
+    }
+
+    /// Whether the file that gives the test an unknown name captures output:
+    /// the helper it is imported from, else the test file outside its tests.
+    fn comes_from_a_capture(&self, name: &str) -> bool {
+        let mut imports = self
+            .test
+            .imports
+            .iter()
+            .filter(|import| import.alias.split('.').next() == Some(name))
+            .peekable();
+        if imports.peek().is_some() {
+            return imports.any(|import| {
+                self.helper_captures(&import.source_module)
+                    || self.helper_captures(&import.imported)
+            });
+        }
+        self.test
+            .constant_rebinding
+            .outside_test_names
+            .as_ref()
+            .is_some_and(|names| names.iter().any(|name| captures_output(name)))
+            || self
+                .test
+                .imports
+                .iter()
+                .any(|import| import.imported == "*" && self.helper_captures(&import.source_module))
+    }
+
+    /// Whether the test helper a dotted `module` path ends in captures output.
+    fn helper_captures(&self, module: &str) -> bool {
+        let word = module.rsplit('.').next().unwrap_or_default();
+        self.test
+            .constant_rebinding
+            .capturing_helpers
+            .iter()
+            .any(|helper| module_word(helper) == word)
+    }
+
+    /// The names of a test or helper body that are not known to capture
+    /// nothing.
+    fn unknown_names(&self, arguments: Vec<String>, body: &[Stmt]) -> Unknown {
         let mut bound = arguments;
         // `import app.tool` is written `app.tool.check(...)`.
         let modules: Vec<&str> = self
@@ -326,7 +487,7 @@ impl Reader<'_> {
         let mut named: Vec<(TextRange, String)> = Vec::new();
         let mut through_module: Vec<TextRange> = Vec::new();
         let mut captures = false;
-        visit_statements(&body, &mut |statement| match statement {
+        visit_statements(body, &mut |statement| match statement {
             Stmt::Try(stmt) => {
                 for handler in &stmt.handlers {
                     let ExceptHandler::ExceptHandler(handler) = handler;
@@ -341,7 +502,8 @@ impl Reader<'_> {
             | Stmt::Global(_) => captures = true,
             _ => {}
         });
-        visit_exprs_in_statements(&body, &mut |expr| match expr {
+        let mut state = false;
+        visit_exprs_in_statements(body, &mut |expr| match expr {
             Expr::Name(name) if name.ctx.is_store() => bound.push(name.id.to_string()),
             Expr::Name(name) => named.push((name.range(), name.id.to_string())),
             Expr::Lambda(lambda) => {
@@ -360,7 +522,7 @@ impl Reader<'_> {
                 captures |= self.captures_as_attribute(name);
                 if let Some(path) = dotted(&attribute.value) {
                     if path == "self" {
-                        captures |= !(name.starts_with("assert")
+                        state |= !(name.starts_with("assert")
                             || matches!(name, "subTest" | "fail" | "skipTest")
                             || self.is_helper(name)
                             || name == self.owner.name);
@@ -374,26 +536,34 @@ impl Reader<'_> {
             }
             _ => {}
         });
-        !captures
-            && named.iter().all(|(range, name)| {
-                name == "self"
-                    || bound.contains(name)
-                    || through_module.contains(range)
-                    || self.names_no_capture(name)
+        let mut names: Vec<String> = named
+            .into_iter()
+            .filter(|(range, name)| {
+                name != "self"
+                    && !bound.contains(name)
+                    && !through_module.contains(range)
+                    && !self.names_no_capture(name)
             })
+            .map(|(_, name)| name)
+            .collect();
+        // What setup code put on the test object.
+        names.extend(state.then(|| "self".to_string()));
+        Unknown {
+            names,
+            opaque: captures,
+        }
     }
 
     /// A definition of the owner's module that may capture output, reached
     /// through any object.
     fn captures_as_attribute(&self, name: &str) -> bool {
-        self.definitions.defined.iter().any(|other| other == name)
-            && !self.definition_is_quiet(name)
+        self.definitions.defined.contains(name) && !self.definition_is_quiet(name)
     }
 
     fn definition_is_quiet(&self, name: &str) -> bool {
         name == self.owner.name
             || !self.strict && name == self.owner.class_path
-            || self.definitions.quiet.iter().any(|other| other == name)
+            || self.definitions.quiet.contains(name)
     }
 
     /// Whether the test calls a function or method of its own file by `name`;
@@ -457,6 +627,95 @@ impl Reader<'_> {
             || self.definition_is_quiet(&import.imported)
                 && import_source_module_matches_owner(import, self.owner, &self.test.file)
     }
+}
+
+/// Whether the body checks an object of a `with` statement whose maker is one
+/// of the `unknown` names (`with Tape() as tape:` and `tape.text == ...`), or
+/// a local (`with tape:`). An object only handed to the owner's own call is an
+/// input, not a capture.
+fn reads_unknown_context(body: &[Stmt], unknown: &[String], owner: &str) -> bool {
+    let mut objects: HashSet<String> = HashSet::new();
+    visit_statements(body, &mut |statement| {
+        let items = match statement {
+            Stmt::With(block) => &block.items,
+            Stmt::AsyncWith(block) => &block.items,
+            _ => return,
+        };
+        for item in items {
+            let maker = match &item.context_expr {
+                Expr::Call(call) => call.func.as_ref(),
+                other => other,
+            };
+            let Some(root) = root_name(maker) else {
+                continue;
+            };
+            let local = matches!(&item.context_expr, Expr::Name(_));
+            if !local && !unknown.iter().any(|name| name == root) {
+                continue;
+            }
+            match item.optional_vars.as_deref() {
+                Some(Expr::Name(target)) => {
+                    objects.insert(target.id.to_string());
+                }
+                _ if local => {
+                    objects.insert(root.to_string());
+                }
+                _ => {}
+            }
+        }
+    });
+    if objects.is_empty() || unknown.is_empty() {
+        return false;
+    }
+    let mut inputs: Vec<TextRange> = Vec::new();
+    visit_exprs_in_statements(body, &mut |expr| {
+        if let Expr::Call(call) = expr
+            && match call.func.as_ref() {
+                Expr::Name(name) => name.id.as_str() == owner,
+                Expr::Attribute(attribute) => attribute.attr.as_str() == owner,
+                _ => false,
+            }
+        {
+            inputs.push(call.range());
+        }
+    });
+    let mentions = |expr: &Expr, objects: &HashSet<String>| {
+        let mut found = false;
+        walk_expr(expr, &mut |inner| {
+            found |= matches!(inner, Expr::Name(name) if objects.contains(name.id.as_str()))
+                && !inputs.iter().any(|call| call.contains_range(inner.range()));
+        });
+        found
+    };
+    let mut read = false;
+    visit_statements(body, &mut |statement| match statement {
+        // `said = tape.text`, checked later.
+        Stmt::Assign(assign) if mentions(&assign.value, &objects) => {
+            for target in &assign.targets {
+                if let Expr::Name(name) = target {
+                    objects.insert(name.id.to_string());
+                }
+            }
+        }
+        Stmt::Assert(check) => read |= mentions(&check.test, &objects),
+        // A same-file helper hands the text back.
+        Stmt::Return(value) => {
+            read |= value
+                .value
+                .as_ref()
+                .is_some_and(|value| mentions(value, &objects));
+        }
+        Stmt::Expr(statement) => {
+            if let Expr::Call(call) = statement.value.as_ref()
+                && matches!(call.func.as_ref(), Expr::Attribute(method)
+                    if method.attr.as_str().starts_with("assert"))
+            {
+                read |= mentions(&statement.value, &objects);
+            }
+        }
+        _ => {}
+    });
+    read
 }
 
 /// The range of the name a dotted path starts from.
