@@ -2626,6 +2626,7 @@ impl PythonAdapter {
         let mut evidence_only_files: Vec<String> = Vec::new();
         let mut benchmark_files: usize = 0;
         let mut example_files: usize = 0;
+        let mut examples = example_files::ExampleFiles::new(&options.root, &workspace_read.sources);
         let every_source_read = refused_files == 0
             && workspace_read.limits.is_empty()
             && workspace_read.io_failures.is_empty();
@@ -2651,11 +2652,7 @@ impl PythonAdapter {
             let example = !benchmark
                 && !is_test_file(&changed.path)
                 && every_source_read
-                && example_files::is_untested_example(
-                    &options.root,
-                    &changed.path,
-                    &workspace_read.sources,
-                );
+                && examples.is_untested_example(&changed.path);
             if benchmark || example || is_test_file(&changed.path) {
                 benchmark_files += usize::from(benchmark);
                 example_files += usize::from(example);
