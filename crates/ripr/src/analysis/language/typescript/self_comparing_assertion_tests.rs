@@ -244,6 +244,12 @@ fn ts_literal_on_one_side_of_the_owner_result_stays_exposed() -> Result<(), Stri
             // The test can fail without any assertion failing.
             "  expect.assertions(1);\n  if (plural(0) !== \"0 items\") {\n    expect(1).toBe(1);\n  }",
             "  if (plural(0) !== \"0 items\") {\n    throw new Error(\"zero\");\n  }\n  expect(1).toBe(1);",
+            "  if (plural(0) !== \"0 items\") expect.unreachable();\n  expect(1).toBe(1);",
+            "  if (plural(0) !== \"0 items\") fail(\"zero\");\n  expect(1).toBe(1);",
+            "  if (plural(0) !== \"0 items\") done(new Error(\"zero\"));\n  expect(1).toBe(1);",
+            "  assert.ifError(plural(0) !== \"0 items\");\n  expect(1).toBe(1);",
+            "  if (plural(0) !== \"0 items\") process.exit(1);\n  expect(1).toBe(1);",
+            "  if (plural(0) !== \"0 items\") reject(\"zero\");\n  expect(1).toBe(1);",
         ],
         true,
         ExposureClass::Exposed,

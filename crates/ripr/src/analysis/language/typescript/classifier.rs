@@ -6844,16 +6844,39 @@ fn is_same_literal_equality(assertion: &TypeScriptAssertion, observed: &str) -> 
         && is_literal_argument_text(&masked, &[])
 }
 
-/// `true` when the test body counts its assertions (`expect.assertions(1)`,
-/// `t.plan(1)`), throws, or calls a `.fail(..)`: it can then fail although
-/// every assertion in it passes.
+/// `true` when the test body holds a listed way to fail apart from its
+/// assertions: an assertion count (`expect.assertions(1)`, `t.plan(1)`),
+/// `throw`, `.fail(..)`, `.unreachable(..)`, `.ifError(..)`, `process.exit`,
+/// or a call of `fail(..)`, `done(err)` or `reject(..)`.
 fn can_fail_apart_from_assertions(body: &str) -> bool {
     let masked = ts_mask_literals_and_comments(body);
-    [".assertions(", ".hasAssertions(", ".plan(", ".fail("]
-        .iter()
-        .any(|call| masked.contains(call))
+    let part = oxc_syntax::identifier::is_identifier_part;
+    // A call of `name` as a whole word; `done()` with no argument passes.
+    let called = |name: &str, needs_argument: bool| {
+        masked.match_indices(name).any(|(at, _)| {
+            !masked[..at].ends_with(part)
+                && masked[at + name.len()..]
+                    .trim_start()
+                    .strip_prefix('(')
+                    .is_some_and(|rest| !needs_argument || !rest.trim_start().starts_with(')'))
+        })
+    };
+    [
+        ".assertions(",
+        ".hasAssertions(",
+        ".plan(",
+        ".fail(",
+        ".unreachable(",
+        ".ifError(",
+        "process.exit",
+    ]
+    .iter()
+    .any(|call| masked.contains(call))
+        || called("fail", false)
+        || called("done", true)
+        || called("reject", false)
         || masked
-            .split(|ch: char| !oxc_syntax::identifier::is_identifier_part(ch))
+            .split(|ch: char| !part(ch))
             .any(|word| word == "throw")
 }
 
