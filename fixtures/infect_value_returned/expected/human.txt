@@ -2,36 +2,10 @@ ripr static RIPR exposure analysis
 mode: fast
 root: fixtures/infect_value_returned/input
 
-Summary: 2 changed behaviors checked: 1 appear noticed by tests, 0 partly noticed, 0 reached but not noticed, 0 no test path, 1 unclear. 2 found, 0 suppressed by your settings
+Summary: 1 changed behavior checked: 1 appear noticed by tests, 0 partly noticed, 0 reached but not noticed, 0 no test path. No test gap: 1 listed, 0 suppressed by your settings
 
 Analysis outcome: findings below (analysis complete)
-  Counts: 1 changed file(s), 3 changed line(s), 2 candidate line(s), 2 changed behavior(s) checked, 2 finding(s)
-
-Start here:
-  State: ripr cannot tell from reading the code whether tests would notice this
-  Safe next action: look at the reason below before adding a test
-  File: ./src/lib.rs:4
-  Static exposure: unknown (severity: note, confidence 0.50)
-  Why unknown: the analysis could not determine a static exposure state
-  Gap ID (for scripts): gap:rust:src/lib.rs:score:static_unknown:static_unknown:let_result=helper_amount*multiplier
-  Changed behavior: let result = helper(amount * MULTIPLIER);
-  Analyzer limit: No strong assertion was detected
-  Related test: tests/score_tests.rs:4 score_uses_multiplier
-  Next step: Inspect the changed behavior and its existing tests; ripr has not established a test
-    gap. Add or tighten a test only if this finds a gap; compare old and new code with the project's
-    configured test runner (`cargo test` for ordinary Cargo tests). The static class may remain
-    unknown
-  Evidence: reach yes · infection unknown · propagation unknown · observation yes · assertion unknown
-    Terms: rerun with `--legend` for the stage, state and summary definitions
-    - reach yes: Related tests appear to reach score: score_uses_multiplier
-    - infection unknown: Changed syntax is not mapped to a high-confidence change type
-    - 8 more detail line(s) in --format human-full
-
-Next: drill into the top finding:
-  (finding id, for explain/context)
-  ripr explain --root <cwd>/fixtures/infect_value_returned/input --diff <cwd>/fixtures/infect_value_returned/diff.patch --mode fast probe:src_lib.rs:static_unknown:134382d4
-  ripr context --root <cwd>/fixtures/infect_value_returned/input --diff <cwd>/fixtures/infect_value_returned/diff.patch --mode fast --at probe:src_lib.rs:static_unknown:134382d4
-  no repair start offered: ripr found 2 spots in this finding's file, but could not tie one to this finding's changed line, so it cannot pick one for you; `ripr pilot` lists them, or follow the Next step above
+  Counts: 1 changed file(s), 3 changed line(s), 1 candidate line(s), 1 changed behavior(s) checked, 1 finding(s)
   Evidence terms:
     Stages (static evidence): reach = test path to changed owner; infection = inputs can activate change;
       propagation = changed effect reaches output; observation = related test/assertion evidence;
@@ -45,10 +19,25 @@ Next: drill into the top finding:
       found = listed for review; suppressed by your settings = hidden by your suppression policy;
       base-side = evidence from the old code, not an edit target; candidate line = changed line ripr considers
 
-Hidden:
-  1 lower-priority finding(s) omitted from default human output.
-    - ./src/lib.rs:5 (exposed); kind: return_value; reason: Strong oracle found: exact value or pattern assertion
-  Hidden classes:
-    exposed = tests appear to notice the change
+Start here:
+  State: no test gap found
+  Safe next action: none needed; tests appear to notice every changed behavior ripr checked. This is a static reading of the code, not a test run
+  File: ./src/lib.rs:5
+  Static exposure: exposed (severity: info, confidence 1.00)
+  Gap ID (for scripts): gap:rust:src/lib.rs:score:return_value:return_value:result+1
+  Changed behavior: result + 1
+  Related test: tests/score_tests.rs:4 score_uses_multiplier
+  Evidence: reach yes · infection yes · propagation yes · observation yes · assertion yes
+    - reach yes: Related tests appear to reach score: score_uses_multiplier
+    - infection yes: Reachable tests can plausibly activate this changed behavior
+    - 8 more detail line(s) in --format human-full
+
+Next: drill into the top finding:
+  (finding id, for explain/context)
+  ripr explain --root <cwd>/fixtures/infect_value_returned/input --diff <cwd>/fixtures/infect_value_returned/diff.patch --mode fast probe:src_lib.rs:return_value:d146b764
+  ripr context --root <cwd>/fixtures/infect_value_returned/input --diff <cwd>/fixtures/infect_value_returned/diff.patch --mode fast --at probe:src_lib.rs:return_value:d146b764
+  no repair start offered: nothing to repair here; the related tests already notice this change (exposed)
+
+More:
   Full evidence: rerun with --format human-full
   Machine data: rerun with --format json

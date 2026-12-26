@@ -5319,10 +5319,13 @@ fn retarget_skips_predicate_lines_that_are_changed() -> Result<(), String> {
 
     let probes = probes_for_file_with_relations(Path::new("workspace"), &changed, &index, &[]);
 
-    // The changed let stays generic; the changed predicate carries its
-    // own probe; neither is a retarget.
-    if probes.len() != 2 {
-        return Err(format!("expected two direct probes, got {probes:?}"));
+    // The changed predicate carries its own probe and is no retarget. The
+    // changed let is read only on that line, so it adds no generic probe of
+    // its own (#21212).
+    if probes.len() != 1 || probes[0].probe.family != ProbeFamily::Predicate {
+        return Err(format!(
+            "expected one direct predicate probe, got {probes:?}"
+        ));
     }
     if probes
         .iter()

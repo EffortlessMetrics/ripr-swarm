@@ -119,6 +119,18 @@ generic syntax reason.
 - Removed-only changed bindings do not retarget (base-side evidence per
   RIPR-SPEC-0151).
 
+- #21212: a changed `let` whose every later read sits on a changed line
+  that a classified probe covers (the probe's line or any line its
+  expression spans) emits no `static_unknown` probe of its own. The binding
+  is not a behavior apart from its reads, and those reads already carry
+  findings; on ten real merged Rust pull requests the generic "cannot tell"
+  finding of such a binding led the first screen without adding anything.
+  The pattern must be a plain name or a tuple of plain names, the
+  initializer must hold no block, `if`, `match` or macro call, there must
+  be at least one read, and no later pattern may rebind the name. A read on
+  another such binding's line counts as covered. Anything else keeps the
+  probe.
+
 ## Acceptance Examples
 
 1. Accept: changed `let end = input.rfind(delim).map_or(0, |idx| idx);`
@@ -166,6 +178,7 @@ These semantic assertions supplement the corpus's runtime-label citations.
 
 - `crates/ripr/src/analysis/probes/binding_predicate.rs` — the typed relation.
 - `crates/ripr/src/analysis/probes/diff.rs` — retarget in `probes_for_file_with_relations`.
+- `crates/ripr/src/analysis/probes/read_binding.rs` — the #21212 fold of a binding read only on covered changed lines.
 - `crates/ripr/src/analysis/language/rust/probes.rs` — evidence attach; #3271 stays fallback.
 
 ## Metrics

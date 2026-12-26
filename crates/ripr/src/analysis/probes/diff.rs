@@ -1246,8 +1246,57 @@ pub(crate) fn probes_for_file_with_relations(
             .collect();
     }
 
+    // Read before the #21212 fold below: a removed line whose replacement is
+    // a folded `let` is still represented by it, so the old line does not
+    // come back as a removed-code finding of its own.
     let represented_short_lines = represented_short_replacements(changed, &probes);
     let represented_value_lines = represented_value_replacements(changed, &probes);
+    // #21212: a changed `let` read only on changed lines that carry their own
+    // classified probes is covered by those findings; its generic
+    // `static_unknown` probe would only lead with an analyzer limit.
+    // A binding read only on another covered binding's line is covered too,
+    // so the set grows until no further binding qualifies.
+    // A classified probe covers every line its expression spans (a returned
+    // tuple written over several lines).
+    let mut covered_lines: BTreeSet<usize> = probes
+        .iter()
+        .filter(|seeded| seeded.probe.family != ProbeFamily::StaticUnknown)
+        .flat_map(|seeded| {
+            let line = seeded.probe.location.line;
+            line..=line + seeded.probe.expression.matches('\n').count()
+        })
+        .collect();
+    let mut folded = vec![false; probes.len()];
+    while !covered_lines.is_empty() {
+        let mut grew = false;
+        for (at, seeded) in probes.iter().enumerate() {
+            let line = seeded.probe.location.line;
+            if folded[at]
+                || seeded.probe.family != ProbeFamily::StaticUnknown
+                || !find_owner_function(index, &changed.path, line).is_some_and(|owner| {
+                    super::read_binding::binding_read_only_on_classified_lines(
+                        owner,
+                        line,
+                        &covered_lines,
+                    )
+                })
+            {
+                continue;
+            }
+            folded[at] = true;
+            grew |= covered_lines.insert(line);
+        }
+        if !grew {
+            break;
+        }
+    }
+    if folded.contains(&true) {
+        probes = probes
+            .into_iter()
+            .zip(folded)
+            .filter_map(|(probe, folded)| (!folded).then_some(probe))
+            .collect();
+    }
     for (removed_index, removed) in changed.removed_lines.iter().enumerate() {
         if crate::analysis::cancellation::checkpoint().is_err() {
             break;

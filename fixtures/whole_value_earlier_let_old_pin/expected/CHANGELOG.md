@@ -59,3 +59,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — whole_value_earlier_let_old_pin (6)
+
+Reason:
+RIPR-SPEC-0157: a changed let read only on covered changed lines has no finding of its own (#21212)
+
+Command:
+`cargo xtask goldens bless whole_value_earlier_let_old_pin --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`
