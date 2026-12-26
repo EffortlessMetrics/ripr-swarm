@@ -183,11 +183,69 @@ fn a_module_that_can_hand_back_something_else_stays_unreached() -> Result<(), St
         format!(
             "{const_factory}module.exports = box\nObject.defineProperty(module.exports, '__esModule', {{ value: true }})\n"
         ),
+        format!("{const_factory}module.exports = v => new Other(v)\n{other}"),
+        format!("{CLASS}{other}const box = v => new Other(v)\nmodule.exports = box\n"),
     ];
     for module in commonjs {
         let (class, related) = read("js", &module, &test_file(REQUIRE, CALL))?;
         assert_eq!((class.as_str(), related), ("no_static_path", 0), "{module}");
     }
+    let export_equals = [
+        format!("{CLASS}{other}const box = v => new Other(v)\nexport = box\n"),
+        format!(
+            "{CLASS}function box(v) {{ return new Box(v) }}\n{{ function box() {{ return null }} }}\nexport = box\n"
+        ),
+        format!("{const_factory}export = box\nmodule.exports = () => null\n"),
+    ];
+    for module in export_equals {
+        let (class, related) = read(
+            "ts",
+            &module,
+            &test_file("import box = require('../src')", CALL),
+        )?;
+        assert_eq!((class.as_str(), related), ("no_static_path", 0), "{module}");
+    }
+    Ok(())
+}
+
+/// A CommonJS module is a sloppy script, so a function declared in a block
+/// rebinds the factory's name when the block runs (Annex B.3.3): `require()`
+/// then hands back the block's function and `Box.toJSON` never runs.
+#[test]
+fn a_rebound_commonjs_factory_name_stays_unreached() -> Result<(), String> {
+    let factory = format!("{CLASS}function box(v) {{ return new Box(v) }}\n");
+    let fake = "function box() { return { toJSON: () => null } }";
+    let rebinds = [
+        format!("{{ {fake} }}"),
+        format!("if (true) {{ {fake} }}"),
+        format!("if (1) {fake}"),
+        format!("switch (1) {{ case 1: {fake} }}"),
+        format!("label: {fake}"),
+        format!("try {{ {fake} }} catch (e) {{}}"),
+        "box = () => ({ toJSON: () => null })".to_string(),
+        "for (box of [() => ({ toJSON: () => null })]) {}".to_string(),
+        "{ var [box] = [() => ({ toJSON: () => null })] }".to_string(),
+    ];
+    for rebind in rebinds {
+        let module = format!("{factory}{rebind}\nmodule.exports = box\n");
+        let (class, related) = read("js", &module, &test_file(REQUIRE, CALL))?;
+        assert_eq!((class.as_str(), related), ("no_static_path", 0), "{module}");
+    }
+    // A `const` factory spelled a second time is refused too.
+    let module = format!(
+        "{CLASS}const box = v => new Box(v)\nfunction other() {{ {fake} }}\nmodule.exports = box\n"
+    );
+    let (class, related) = read("js", &module, &test_file(REQUIRE, CALL))?;
+    assert_eq!((class.as_str(), related), ("no_static_path", 0), "{module}");
+    Ok(())
+}
+
+#[test]
+fn a_destructured_test_local_over_the_factory_import_stays_unreached() -> Result<(), String> {
+    let module = format!("export default v => new Box(v)\n{CLASS}");
+    let body = format!("const {{ box }} = {{ box: v => ({{ toJSON: () => null }}) }}; {CALL}");
+    let (class, related) = read("js", &module, &test_file(ES_IMPORT, &body))?;
+    assert_eq!((class.as_str(), related), ("no_static_path", 0), "{body}");
     Ok(())
 }
 

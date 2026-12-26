@@ -4479,7 +4479,11 @@ the masker.
     (`module.exports = factory;`, `module.exports = v => new Class(v)`, or
     TypeScript `export = factory;`). The whole export passes the file-level
     `module.exports` gates of rule 19, sits in a file with no ES export
-    statement and no `__esModule` mention, and is reached by a default import
+    statement and no `__esModule` mention. A factory named by a whole export
+    must also be that name's only binding anywhere in the file: one
+    declaration spelling and no other write, on both source masks, because a
+    block-level `function factory` rebinds it in a sloppy script (Annex
+    B.3.3). It is reached by a default import
     or by a whole-module `require` local that the test file never writes,
     binds to nothing else and does not shadow. A named `require` destructure,
     `module.exports = { factory }` and a default export re-exported through

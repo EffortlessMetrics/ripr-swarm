@@ -65,6 +65,8 @@ const INSTANCE_FACTORY_MAX_PER_OWNER: usize = 16;
 struct FactoryDeclaration<'a> {
     local: &'a str,
     class_name: Option<String>,
+    /// Offset of the `const` binding name; `None` for a function declaration.
+    declarator_at: Option<usize>,
 }
 
 /// Record, on each getter or ordinary-method owner, the exported and static
@@ -103,7 +105,10 @@ pub(crate) fn assign_instance_factories(
     // `module.exports = box;` (or `= v => new Box(v)`): `require()` hands
     // back the factory itself (#20493).
     let commonjs_factory = commonjs_whole_factory(program, text, &wanted, &declarations)
-        .filter(|(local, _)| declared_counts.get(local).is_none_or(|count| *count == 1));
+        .filter(|(local, _, _)| declared_counts.get(local).is_none_or(|count| *count == 1))
+        .filter(|(local, declarator_at, _)| {
+            *local == ANONYMOUS_DEFAULT || only_binding_of(text, local, *declarator_at)
+        });
     let static_factories = static_factories(program, text, &wanted);
     let class_member_sources = class_member_sources(owners);
     let (supers, decorated_classes) = class_supers(program);
@@ -167,7 +172,7 @@ pub(crate) fn assign_instance_factories(
                 });
             }
         }
-        if let Some((_, built)) = &commonjs_factory
+        if let Some((_, _, built)) = &commonjs_factory
             && built == class_name
         {
             entries.push(TypeScriptModuleEntry {
@@ -593,6 +598,7 @@ fn push_anonymous_default<'a>(
     declarations.push(FactoryDeclaration {
         local: ANONYMOUS_DEFAULT,
         class_name: Some(class_name),
+        declarator_at: None,
     });
     record_export(exports, ANONYMOUS_DEFAULT, "default");
 }
@@ -610,28 +616,57 @@ fn value_factory_class(
     }
 }
 
-/// `(local, class)` when the module's one whole CommonJS export is a
-/// qualifying factory: a top-level factory by name, or an inline function
+/// `true` when the top-level declaration is the only thing in `text` that
+/// binds `local`. A CommonJS module is a sloppy script unless it says
+/// otherwise, so a block, `if`, `switch`, `try` or labelled `function local`
+/// rebinds the top-level one (Annex B.3.3), which the top-level declaration
+/// count does not see. `declarator_at` is the offset of the `const` binding
+/// name, `None` for a function declaration. Both masks must agree, so a `/`
+/// misread cannot hide a second spelling.
+fn only_binding_of(text: &str, local: &str, declarator_at: Option<usize>) -> bool {
+    [
+        super::tests_extract::byte_preserving_code_mask(text),
+        super::tests_extract::byte_preserving_division_mask(text),
+    ]
+    .into_iter()
+    .all(|mask| {
+        mask.is_some_and(|code| {
+            let functions = super::tests_extract::function_declaration_names(&code)
+                .iter()
+                .filter(|(name, _)| name == local)
+                .count();
+            functions == usize::from(declarator_at.is_none())
+                && super::tests_extract::strict_identifier_writes(&code)
+                    .iter()
+                    .all(|(name, at)| name != local || Some(*at) == declarator_at)
+        })
+    })
+}
+
+/// `(local, declarator offset, class)` when the module's one whole CommonJS
+/// export is a qualifying factory: a top-level factory by name, or an inline function
 /// (whose local is [`ANONYMOUS_DEFAULT`]).
 fn commonjs_whole_factory<'a>(
     program: &'a oxc_ast::ast::Program<'a>,
     text: &str,
     wanted: &BTreeSet<&str>,
     declarations: &[FactoryDeclaration<'a>],
-) -> Option<(&'a str, String)> {
+) -> Option<(&'a str, Option<usize>, String)> {
     let named = |name: &'a str| {
         declarations
             .iter()
             .find(|declaration| declaration.local == name)
-            .and_then(|declaration| declaration.class_name.clone())
-            .map(|class_name| (name, class_name))
+            .and_then(|declaration| {
+                let class_name = declaration.class_name.clone()?;
+                Some((name, declaration.declarator_at, class_name))
+            })
     };
     match super::owners::sole_whole_export_value(program)? {
         super::owners::WholeExport::Name(name) => named(name),
         super::owners::WholeExport::Value(value) => match unwrap_type_wrappers(value) {
             Expression::Identifier(ident) => named(ident.name.as_str()),
             inline => value_factory_class(inline, text, wanted)
-                .map(|class_name| (ANONYMOUS_DEFAULT, class_name)),
+                .map(|class_name| (ANONYMOUS_DEFAULT, None, class_name)),
         },
     }
 }
@@ -677,6 +712,7 @@ fn collect_function<'a>(
     declarations.push(FactoryDeclaration {
         local: name,
         class_name,
+        declarator_at: None,
     });
     qualifies.then_some(name)
 }
@@ -708,6 +744,10 @@ fn collect_variables<'a>(
         declarations.push(FactoryDeclaration {
             local: name,
             class_name,
+            declarator_at: match &declarator.id {
+                oxc_ast::ast::BindingPattern::BindingIdentifier(id) => Some(id.span.start as usize),
+                _ => None,
+            },
         });
     }
     names
