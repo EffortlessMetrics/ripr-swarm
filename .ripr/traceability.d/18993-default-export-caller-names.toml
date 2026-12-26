@@ -1,0 +1,7 @@
+# The cross-module reach summary names a default-exported caller by its file
+# (#18993).
+[[extend]]
+id = "RIPR-SPEC-0027"
+tests = [
+  "crates/ripr/src/analysis/language/typescript/tests/cross_module_entry_tests.rs::default_export_callers_are_named_by_their_file",
+]

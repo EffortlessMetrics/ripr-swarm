@@ -18956,6 +18956,36 @@ fn ts_entry_result_is_asserted(candidates: &[TypeScriptRelatedCandidate<'_>]) ->
         })
 }
 
+/// How the reach summary names one entry. An entry exported as default
+/// carries only the name `default`, whatever the function is called in its
+/// file, and two of them in one sentence cannot be told apart (#18993), so
+/// it is named by the file that exports it.
+fn module_entry_summary_name(
+    entry: &TypeScriptModuleEntry,
+    workspace_root: Option<&Path>,
+) -> String {
+    let unnamed_default = entry.name == "default"
+        && entry.exported_class.is_none()
+        && entry.object_property.is_none()
+        && entry.class_member.is_none()
+        && entry.decorated.is_none();
+    if !unnamed_default {
+        return format!("`{}`", entry.display_name());
+    }
+    match entry.cross_module.as_ref() {
+        Some(link) => {
+            let file = workspace_root
+                .and_then(|root| link.file.strip_prefix(root).ok())
+                .unwrap_or(link.file.as_path());
+            format!(
+                "the default export of `{}`",
+                file.to_string_lossy().replace('\\', "/")
+            )
+        }
+        None => "the module's default export".to_string(),
+    }
+}
+
 /// Missing-evidence line for an owner reached only through same-module
 /// entries: names the entries the related tests call.
 /// An entry is named when a related test passes the same relation gate for
@@ -18981,10 +19011,23 @@ fn module_entry_reach_summary(
         .collect();
     called_entries.sort();
     called_entries.dedup();
-    let called: Vec<String> = called_entries
+    let mut called: Vec<String> = called_entries
         .iter()
-        .map(|entry| format!("`{}`", entry.display_name()))
+        .map(|entry| module_entry_summary_name(entry, workspace_root))
         .collect();
+    // Two default-export entries of one file print the same phrase; keep
+    // one. Named entries are left as they are.
+    let mut seen_defaults: Vec<String> = Vec::new();
+    called.retain(|name| {
+        if name.starts_with('`') {
+            return true;
+        }
+        if seen_defaults.contains(name) {
+            return false;
+        }
+        seen_defaults.push(name.clone());
+        true
+    });
     let entries = if called.is_empty() {
         "an exported caller".to_string()
     } else {

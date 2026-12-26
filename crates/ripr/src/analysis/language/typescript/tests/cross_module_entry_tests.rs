@@ -1212,3 +1212,66 @@ fn a_real_non_call_use_beside_a_comment_mention_is_still_refused() -> Result<(),
     }
     Ok(())
 }
+
+/// #18993: two callers that are the default exports of their modules both
+/// carry the entry name `default`, so the reach summary printed
+/// "(`default`, `default`)" and told neither the file nor the function. Each
+/// is now named by the file that exports it; a named export keeps its name.
+#[test]
+fn default_export_callers_are_named_by_their_file() -> Result<(), String> {
+    const OWNER_SOURCE: &str = "export default function v35(version: number, value: string): string {\n  if (value.length > 3) {\n    return value + version;\n  }\n  return value;\n}\n";
+    const OWNER_LINE: &str = "  if (value.length > 3) {";
+    let caller = |version: &str| {
+        format!(
+            "import v35 from \"./v35\";\nexport default function (value: string): string {{\n  return v35({version}, value);\n}}\n"
+        )
+    };
+    let files: Files<'static> = vec![
+        ("src/v35.ts", OWNER_SOURCE.to_string()),
+        ("src/v3.ts", caller("0x30")),
+        ("src/v5.ts", caller("0x50")),
+        (
+            "tests/v.test.ts",
+            "import { expect, test } from \"vitest\";\nimport v3 from \"../src/v3\";\nimport v5 from \"../src/v5\";\ntest(\"v3\", () => {\n  expect(v3(\"abcd\")).toBe(\"abcd48\");\n});\ntest(\"v5\", () => {\n  expect(v5(\"abcd\")).toBe(\"abcd80\");\n});\n"
+                .to_string(),
+        ),
+    ];
+    let finding = finding_at(
+        "default-export-callers",
+        &files,
+        "src/v35.ts",
+        OWNER_LINE,
+        "v35",
+    )?;
+    assert_eq!(finding.class, ExposureClass::StaticUnknown);
+    let summary = finding
+        .missing
+        .iter()
+        .find(|line| line.contains("only through cross-module callers"))
+        .ok_or_else(|| format!("no reach summary: {:?}", finding.missing))?;
+    assert!(
+        summary.contains(
+            "only through cross-module callers (the default export of `src/v3.ts`, the default export of `src/v5.ts`)"
+        ),
+        "{summary}"
+    );
+    assert!(!summary.contains("`default`"), "{summary}");
+
+    // A named export of another module still prints its own name.
+    let named = finding_at(
+        "named-export-caller",
+        &base(),
+        "src/a.ts",
+        A_LINE,
+        "decodeThing",
+    )?;
+    assert!(
+        named
+            .missing
+            .iter()
+            .any(|line| line.contains("only through cross-module callers (`normalize`)")),
+        "{:?}",
+        named.missing
+    );
+    Ok(())
+}
