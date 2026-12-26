@@ -1391,7 +1391,7 @@
     },
     {
       "id": "typescript_commonjs_factory_block_rebinding",
-      "language": "typescript",
+      "language": "javascript",
       "tier": "pure",
       "source_fixture": "fixtures/typescript_commonjs_factory_block_rebinding",
       "vector": "block_function_rebinds_the_exported_factory_name",
