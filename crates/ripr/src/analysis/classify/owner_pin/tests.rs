@@ -16907,6 +16907,13 @@ fn the_withheld_fold_reads_stored_scans_and_keeps_its_result() -> Result<(), Str
         assert_eq!((&warm.0, warm.1), (&parsed.0, parsed.1), "corpus {number}");
         assert!(parsed.2 > 0, "premise: corpus {number} parses a file");
         assert_eq!(cold.2, parsed.2, "the first fold scans what a parse scans");
+        // Every file the fold read has its own entry, the unparsable one
+        // included (its scan builds no index, so the count below cannot
+        // tell a stored read of it from a parse).
+        let entries = std::fs::read_dir(dir.join(number.to_string()))
+            .map_err(|error| error.to_string())?
+            .count();
+        assert_eq!(entries, parsed.1, "corpus {number}: one entry per file");
         assert_eq!(
             warm.2, 0,
             "corpus {number}: unchanged text is not parsed again"
