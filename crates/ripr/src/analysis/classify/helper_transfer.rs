@@ -1736,26 +1736,28 @@ pub(crate) fn resolve_chain_noting_private_rule(
     (chain, fired)
 }
 
-/// The chain of `owner` when the name-keyed walk found none because the
-/// owner's one entry is a method of its own name
-/// (`qualified_hop::namesake_method_delegation`, #5330). Any other chain is
-/// returned unchanged.
-pub(in crate::analysis) fn or_namesake_method_delegation(
-    chain: HelperChain,
+/// `chain` with the delegation above its top function: the one inherent
+/// method of that function's own name, which the name-keyed walk cannot
+/// climb (`qualified_hop::namesake_method_delegation`, #5330). `None` when
+/// there is no such edge. The classifier reads this only when `chain` relates
+/// no test that reaches `owner`.
+pub(in crate::analysis) fn namesake_delegation_chain(
+    chain: &HelperChain,
     owner: &FunctionSummary,
     index: &RustIndex,
     workspace_complete: bool,
-) -> HelperChain {
-    if !chain.hops.is_empty() || !workspace_complete {
-        return chain;
+) -> Option<HelperChain> {
+    if !workspace_complete || chain.hops.len() >= MAX_HELPER_HOPS {
+        return None;
     }
-    match qualified_hop::namesake_method_delegation(owner, index) {
-        Some(hop) => HelperChain {
-            hops: vec![hop],
-            stop_above: None,
-        },
-        None => chain,
-    }
+    let top = chain.hops.last().map_or(owner, |hop| &hop.caller);
+    let delegation = qualified_hop::namesake_method_delegation(top, index)?;
+    let mut hops = chain.hops.clone();
+    hops.push(delegation);
+    Some(HelperChain {
+        hops,
+        stop_above: None,
+    })
 }
 
 /// [`resolve_chain`] with the private-entry rule off.
@@ -2641,18 +2643,6 @@ fn extend_chain(
             stop_above: Some(uniqueness_stop_edge(&caller.name)),
         }
     };
-    // #5330: the name-keyed climb stops at a free function whose method entry
-    // shares its name; the delegation above it is read by identity instead.
-    if hops.is_empty()
-        && workspace_complete
-        && next_visited.len() < MAX_HELPER_HOPS
-        && let Some(delegation) = qualified_hop::namesake_method_delegation(caller, index)
-    {
-        return HelperChain {
-            hops: vec![hop, delegation],
-            stop_above: None,
-        };
-    }
     // #18342: nothing spells a `Display`/`Debug` `fmt`, so the name-based
     // chain stops at it. The one production function that formats the
     // impl's type in the same file is the edge above it, carried as reach

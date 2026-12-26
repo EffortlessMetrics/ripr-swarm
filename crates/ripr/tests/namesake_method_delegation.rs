@@ -269,6 +269,176 @@ fn a_method_that_reshapes_the_result_stays_propagation_unknown() -> Result<(), S
     Ok(())
 }
 
+/// A crate unit test of the free function, appended to `eval.rs`.
+fn unit_test(body: &str) -> String {
+    format!(
+        "\n#[cfg(test)]\nmod tests {{\n    use super::*;\n\n    #[test]\n    fn unit() {{\n        {body}\n    }}\n}}\n"
+    )
+}
+
+/// Where a unit test already reaches the free function, the finding is the one
+/// that unit test earns: the integration test behind the method is not read,
+/// so its assertion on an input that never takes the changed line cannot fill
+/// in for the unit test's missing one.
+#[test]
+fn another_reaching_test_keeps_its_own_class() -> Result<(), String> {
+    let lib = "mod eval;
+
+#[derive(Debug, PartialEq)]
+pub enum Error {
+    Big,
+    Small,
+}
+
+pub struct Req {
+    pub(crate) n: u64,
+}
+
+impl Req {
+    pub fn new(n: u64) -> Req {
+        Req { n }
+    }
+
+    pub fn lowest(&self) -> Result<u64, Error> {
+        eval::lowest(self)
+    }
+}
+";
+    let eval = "use crate::{Error, Req};
+
+pub(crate) fn lowest(req: &Req) -> Result<u64, Error> {
+    if req.n > 10 {
+        return Err(Error::Small);
+    }
+    Ok(req.n)
+}
+";
+    let change = (
+        "        return Err(Error::Big);",
+        "        return Err(Error::Small);",
+    );
+    for (unit, class) in [
+        (
+            "let _ = lowest(&Req::new(30));",
+            ExposureClass::ReachableUnrevealed,
+        ),
+        (
+            "assert_eq!(lowest(&Req::new(3)), Ok(3));",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "assert!(lowest(&Req::new(30)).is_err());",
+            ExposureClass::WeaklyExposed,
+        ),
+    ] {
+        for expected in [
+            "Ok::<u64, Error>(3)",
+            "Ok(3)",
+            "Result::<u64, Error>::Ok(3)",
+            "[Ok(3), Err(Error::Small)][0]",
+        ] {
+            let tests = api(
+                "use verreq::{Error, Req};",
+                FACTORY,
+                &format!("    let r = req(3);\n    assert_eq!(r.lowest(), {expected});"),
+            );
+            let eval = format!("{eval}{}", unit_test(unit));
+            let findings = TempRepo::create(lib, &eval, change, &tests, &[])?.findings()?;
+            assert!(called_by(&findings).is_empty(), "{unit}: {findings:?}");
+            for finding in &findings {
+                assert_eq!(finding.class, class, "{unit} / {expected}: {finding:?}");
+            }
+        }
+    }
+    // The integration test alone: reached, and nothing more.
+    let tests = api(
+        "use verreq::{Error, Req};",
+        FACTORY,
+        "    let r = req(3);\n    assert_eq!(r.lowest(), Ok::<u64, Error>(3));",
+    );
+    let findings = TempRepo::create(lib, eval, change, &tests, &[])?.findings()?;
+    assert_reached(&findings, ExposureClass::PropagationUnknown);
+    Ok(())
+}
+
+/// Neither layout of the method changes what it delegates to.
+#[test]
+fn the_delegation_is_read_in_any_layout() -> Result<(), String> {
+    let one_line = delegating_lib("").replace(
+        "{\n        eval::lowest(self)\n    }",
+        "{ eval::lowest(self) }",
+    );
+    assert!(one_line.contains("-> Option<u64> { eval::lowest(self) }"));
+    for lib in [
+        one_line,
+        lib("return eval::lowest(self);", ""),
+        lib("let n = 1;\n        eval::lowest(self).map(|v| v + n)", ""),
+    ] {
+        let findings = findings_for(&lib, &api(REQ, FACTORY, EXACT), &[])?;
+        assert_reached(&findings, ExposureClass::PropagationUnknown);
+    }
+    Ok(())
+}
+
+/// A call the method does not make on every run is not a delegation.
+#[test]
+fn a_call_the_method_may_never_make_relates_nothing() -> Result<(), String> {
+    for body in [
+        "if false { eval::lowest(self) } else { Some(0) }",
+        "let _f = || eval::lowest(self);\n        Some(0)",
+        "for _ in 0..0 {\n            return eval::lowest(self);\n        }\n        Some(0)",
+        "match self.n {\n            0 => eval::lowest(self),\n            _ => None,\n        }",
+        "if self.n < 100 {\n            return None;\n        }\n        eval::lowest(self)",
+        "todo!();\n        eval::lowest(self)",
+        "Some(0).or_else(|| eval::lowest(self))",
+        "let out = eval::lowest(self);\n        None",
+    ] {
+        let findings = findings_for(&lib(body, ""), &api(REQ, FACTORY, EXACT), &[])?;
+        assert_unrelated(&findings, body);
+    }
+    Ok(())
+}
+
+/// Another type declaring the name, and never calling the free function, is
+/// not a second caller; its own receivers still reach nothing.
+#[test]
+fn another_types_declaration_of_the_name_is_not_a_second_caller() -> Result<(), String> {
+    for method in [
+        "pub fn lowest(&self) -> Option<u64> {\n        Some(self.n)\n    }",
+        "pub fn lowest(&self) -> Option<u64> { Some(self.n) }",
+    ] {
+        let lib = delegating_lib(&format!("\nimpl Other {{\n    {method}\n}}\n"));
+        let findings = findings_for(&lib, &api(REQ, FACTORY, EXACT), &[])?;
+        assert_reached(&findings, ExposureClass::PropagationUnknown);
+        let body = "    let r = Other { n: 3 };\n    assert_eq!(r.lowest(), Some(3));";
+        let findings = findings_for(&lib, &api("use verreq::Other;", "", body), &[])?;
+        assert_unrelated(&findings, method);
+    }
+    Ok(())
+}
+
+/// The factory's file names its return type, so the test file need not import
+/// it. An import that could bring in another method of the name still refuses.
+#[test]
+fn a_mounted_factory_types_a_receiver_the_test_file_never_names() -> Result<(), String> {
+    let util = "use verreq::Req;\n\npub(super) fn req(n: u64) -> Req {\n    Req::new(n)\n}\n";
+    let files = [("tests/util/mod.rs", util)];
+    let findings = findings_for(
+        &delegating_lib(""),
+        &api("mod util;\nuse crate::util::*;", "", EXACT),
+        &files,
+    )?;
+    assert_reached(&findings, ExposureClass::PropagationUnknown);
+    for imports in [
+        "mod util;\nuse crate::util::*;\nuse other::LowestExt as _;",
+        "mod util;\nuse crate::util::*;\nuse other::LowestExt;",
+    ] {
+        let findings = findings_for(&delegating_lib(""), &api(imports, "", EXACT), &files)?;
+        assert_unrelated(&findings, imports);
+    }
+    Ok(())
+}
+
 /// The assertion names the changed variant, but from the other arm: the test
 /// passes before and after the change. A forwarded result would let the
 /// variant match credit it, so the hop forwards nothing.

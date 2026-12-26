@@ -2211,24 +2211,30 @@ fn find_related_tests_with_candidates<'a>(
                 helper_borne_method_entry(test, entry, index)
                     || (method_entry_uses_plain_receiver(test, entry, &BTreeSet::new(), index)
                         .is_some_and(|factory_typed| {
-                            factory_typed
-                                || method_call_resolves_to_impl(
+                            if factory_typed {
+                                return entry.identity.leaves_factory_receiver_method(
                                     test,
+                                    index,
                                     &entry.caller.name,
-                                    &entry.self_type,
-                                    None,
-                                )
+                                );
+                            }
+                            (method_call_resolves_to_impl(
+                                test,
+                                &entry.caller.name,
+                                &entry.self_type,
+                                None,
+                            )
                                 // #16976: a receiver built by another associated
                                 // fn of the impl (`Req::parse("3")`, `..unwrap()`)
                                 // is typed by the shared owner-pin receiver reader
                                 // the #9638 method-entry route already uses.
-                                || method_entry_receivers_typed(test, entry.caller, index)
+                                || method_entry_receivers_typed(test, entry.caller, index))
+                                && entry.identity.binds_inherent_entry_type(
+                                    test,
+                                    index,
+                                    &entry.caller.name,
+                                )
                         })
-                        && entry.identity.binds_inherent_entry_type(
-                            test,
-                            index,
-                            &entry.caller.name,
-                        )
                         && !impl_identity_is_shadowed(
                             test,
                             entry.caller,
@@ -7914,24 +7920,25 @@ fn helper_borne_method_entry(
             );
             method_entry_uses_plain_receiver(&helper, entry, &typed, index).is_some_and(
                 |factory_typed| {
-                    factory_typed
-                        || super::helper_transfer::receivers_are_entry_type_for_call(
+                    if factory_typed {
+                        return entry.identity.leaves_factory_receiver_method(
+                            &helper,
                             index,
-                            test,
-                            entry.caller,
-                            call,
-                        )
+                            &entry.caller.name,
+                        );
+                    }
+                    super::helper_transfer::receivers_are_entry_type_for_call(
+                        index,
+                        test,
+                        entry.caller,
+                        call,
+                    ) && entry.identity.binds_inherent_entry_type(
+                        &helper,
+                        index,
+                        &entry.caller.name,
+                    )
                 },
-            ) && entry
-                .identity
-                .binds_inherent_entry_type(&helper, index, &entry.caller.name)
-                && !impl_identity_is_shadowed(
-                    &helper,
-                    entry.caller,
-                    &entry.self_type,
-                    source,
-                    index,
-                )
+            ) && !impl_identity_is_shadowed(&helper, entry.caller, &entry.self_type, source, index)
         }) && !impl_identity_is_shadowed(test, entry.caller, &entry.self_type, source, index)
     })
 }

@@ -3576,7 +3576,20 @@ impl OwnerCallIdentity {
         index: &RustIndex,
         method: &str,
     ) -> bool {
-        self.binds_entry_type(test, index, method, false)
+        self.binds_entry_type(test, index, method, false, true)
+    }
+
+    /// [`Self::binds_inherent_entry_type`] for a receiver whose type a test
+    /// factory's declared return type already gives (#5330): the test file
+    /// need not name the type, but its imports and traits must still leave the
+    /// method alone.
+    pub(super) fn leaves_factory_receiver_method(
+        &self,
+        test: &TestSummary,
+        index: &RustIndex,
+        method: &str,
+    ) -> bool {
+        self.binds_entry_type(test, index, method, false, false)
     }
 
     /// [`Self::binds_inherent_entry_type`] for a spelled associated-function
@@ -3590,7 +3603,7 @@ impl OwnerCallIdentity {
         index: &RustIndex,
         method: &str,
     ) -> bool {
-        self.binds_entry_type(test, index, method, true)
+        self.binds_entry_type(test, index, method, true, true)
     }
 
     fn binds_entry_type(
@@ -3599,6 +3612,7 @@ impl OwnerCallIdentity {
         index: &RustIndex,
         method: &str,
         assoc_path: bool,
+        names_type: bool,
     ) -> bool {
         use ra_ap_syntax::{AstNode, ast, ast::HasName};
         let Some(facts) = index.files().get(&test.file) else {
@@ -3740,11 +3754,12 @@ impl OwnerCallIdentity {
         }) {
             return false;
         }
-        self.target_of(&self.resolve_bare(
-            context.file_segments.as_deref(),
-            scopes,
-            &context.crate_names,
-        )) == CallTarget::Owner
+        !names_type
+            || self.target_of(&self.resolve_bare(
+                context.file_segments.as_deref(),
+                scopes,
+                &context.crate_names,
+            )) == CallTarget::Owner
     }
 }
 

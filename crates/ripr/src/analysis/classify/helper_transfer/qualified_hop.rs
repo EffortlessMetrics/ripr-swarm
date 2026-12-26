@@ -28,7 +28,9 @@
 
 use super::HelperHop;
 use crate::analysis::classify::{call_identity, related_tests};
-use crate::analysis::facts::{FunctionContainer, FunctionSourceRole, FunctionSummary, RustIndex};
+use crate::analysis::facts::{
+    CallFact, FunctionContainer, FunctionSourceRole, FunctionSummary, RustIndex,
+};
 use std::collections::BTreeSet;
 
 pub(super) fn qualified_free_hop(
@@ -44,22 +46,27 @@ pub(super) fn qualified_free_hop(
     if candidates.next().is_some() {
         return None;
     }
-    qualified_hop_to(caller, callee, index)
+    let mut mentions = caller.calls.iter().filter(|call| call.name == callee_name);
+    let call = mentions.next()?;
+    if mentions.next().is_some() {
+        return None;
+    }
+    qualified_hop_to(caller, callee, call, index)
 }
 
 /// The hop of [`qualified_free_hop`] once its caller has decided which
-/// function the name means: `callee` is a module-level `fn`, and `caller`
-/// spells its module path to it.
+/// function the name means and which call spells it: `callee` is a
+/// module-level `fn`, and `call` in `caller` spells its module path to it.
 fn qualified_hop_to(
     caller: &FunctionSummary,
     callee: &FunctionSummary,
+    call: &CallFact,
     index: &RustIndex,
 ) -> Option<HelperHop> {
     let callee_name = callee.name.as_str();
-    if callee.item.container != FunctionContainer::Free || !callee.item.has_body {
-        return None;
-    }
-    if !in_own_library(index, caller)
+    if callee.item.container != FunctionContainer::Free
+        || !callee.item.has_body
+        || !in_own_library(index, caller)
         || !in_own_library(index, callee)
         || related_tests::package_prefix(&caller.file)
             != related_tests::package_prefix(&callee.file)
@@ -69,16 +76,6 @@ fn qualified_hop_to(
     let caller_module = call_identity::root_library_member_module_path(index, caller)?;
     let callee_module = call_identity::root_library_item_module_path(index, callee)?;
 
-    let mut mentions = caller.calls.iter().filter(|call| {
-        // A method named like its callee records its own `fn name(` header
-        // as a call of that name (#5330); the header is not a call.
-        call.name == callee_name
-            && !(caller.name == callee_name && is_own_header(&call.text, callee_name))
-    });
-    let call = mentions.next()?;
-    if mentions.next().is_some() {
-        return None;
-    }
     let masked = crate::analysis::language::mask_rust_comments_and_strings(&call.text);
     let (qualifier, paren) = sole_qualified_call(&masked, callee_name)?;
     // A call token inside a macro need not execute, and its arguments may
@@ -108,8 +105,8 @@ fn qualified_hop_to(
 }
 
 /// Whether `text` is the declaration line `fn name(..` and nothing else that
-/// names `name`: a one-line body calling `name` keeps the fact, and the sole
-/// mention rule below then declines it.
+/// names `name`: the call scan records it as a call of `name`, and it is not
+/// one. A one-line body that also calls `name` mentions it twice.
 fn is_own_header(text: &str, name: &str) -> bool {
     let masked = crate::analysis::language::mask_rust_comments_and_strings(text);
     masked.match_indices(name).count() == 1
@@ -132,7 +129,10 @@ fn is_own_header(text: &str, name: &str) -> bool {
 ///   lives in a plain integration-test file (another crate, which cannot name
 ///   the private owner);
 /// - exactly one production function calls the name other than by method
-///   syntax, it is one of those methods, and its call resolves to the owner by
+///   syntax (a declaration of the name is not a call), and it is one of those
+///   methods;
+/// - that method hands out the call's value on every path
+///   ([`delegation_call`]), and the call resolves to the owner by
 ///   [`qualified_free_hop`]'s rules.
 ///
 /// The chain has that one hop. It is not climbed by name: a test reaches the
@@ -174,14 +174,105 @@ pub(in crate::analysis) fn namesake_method_delegation(
                 && caller
                     .calls
                     .iter()
-                    .filter(|call| call.name == owner.name)
+                    .filter(|call| {
+                        call.name == owner.name
+                            && !(caller.name == owner.name
+                                && is_own_header(&call.text, &owner.name))
+                    })
                     .any(|call| !super::mentions_only_as_receiver_call(&call.text, &owner.name))
         });
     let caller = callers.next()?;
     if callers.next().is_some() || !methods.contains(&(caller.file.clone(), caller.start_line)) {
         return None;
     }
-    qualified_hop_to(caller, owner, index)
+    // The call is read from the syntax, so the method's layout and its own
+    // header line say nothing about it.
+    let call = CallFact {
+        line: caller.start_line,
+        name: owner.name.clone(),
+        text: delegation_call(&caller.body, &owner.name)?.into(),
+    };
+    qualified_hop_to(caller, owner, &call, index)
+}
+
+/// The text of the path call of `name` in the method `body`, when it is the
+/// only mention of `name` besides the method's own and every run of the method
+/// evaluates it: the call, or a method chain or `?` on it, is the body's tail
+/// expression or a `return` statement of the body itself. A call under a
+/// branch, loop, closure, block or macro, one after a statement that can leave
+/// the body early, and a body holding any attribute answer `None`.
+fn delegation_call(body: &str, name: &str) -> Option<String> {
+    use ra_ap_syntax::{AstNode, SyntaxKind, ast, ast::HasName};
+    let parse = crate::analysis::syntax::parse_clean_source_file(body)?;
+    let function = parse
+        .tree()
+        .syntax()
+        .descendants()
+        .find_map(ast::Fn::cast)?;
+    let statements = function.body()?.stmt_list()?;
+    if statements
+        .syntax()
+        .descendants()
+        .any(|node| ast::Attr::can_cast(node.kind()))
+    {
+        return None;
+    }
+    let own_name = function.name()?.syntax().text_range();
+    let mut mentions = function
+        .syntax()
+        .descendants_with_tokens()
+        .filter_map(|element| element.into_token())
+        .filter(|token| {
+            token.kind() == SyntaxKind::IDENT
+                && token.text().trim_start_matches("r#") == name.trim_start_matches("r#")
+                && !own_name.contains_range(token.text_range())
+        });
+    let mention = mentions.next()?;
+    if mentions.next().is_some() {
+        return None;
+    }
+    let path = mention.parent_ancestors().find_map(ast::Path::cast)?;
+    let path_expr = ast::PathExpr::cast(path.syntax().parent()?)?;
+    let call = ast::CallExpr::cast(path_expr.syntax().parent()?)?;
+    if call.expr()?.syntax() != path_expr.syntax() {
+        return None;
+    }
+    let mut value = ast::Expr::CallExpr(call.clone());
+    while let Some(parent) = value.syntax().parent().and_then(ast::Expr::cast) {
+        let carries = match &parent {
+            ast::Expr::MethodCallExpr(method) => method
+                .receiver()
+                .is_some_and(|receiver| receiver.syntax() == value.syntax()),
+            ast::Expr::TryExpr(_) | ast::Expr::ParenExpr(_) | ast::Expr::ReturnExpr(_) => true,
+            _ => false,
+        };
+        if !carries {
+            return None;
+        }
+        value = parent;
+    }
+    let returns = matches!(value, ast::Expr::ReturnExpr(_));
+    let is_tail = statements
+        .tail_expr()
+        .is_some_and(|tail| tail.syntax() == value.syntax());
+    let holder = value.syntax().parent()?;
+    let own_statement = ast::ExprStmt::can_cast(holder.kind())
+        && holder.parent().as_ref() == Some(statements.syntax());
+    if !(is_tail || (returns && own_statement)) {
+        return None;
+    }
+    // Nothing before it may leave the body: a `return`, a `?` or a macro
+    // (`panic!`) could make the delegation run for some inputs or none.
+    let start = value.syntax().text_range().start();
+    if statements.syntax().descendants().any(|node| {
+        node.text_range().end() <= start
+            && (ast::ReturnExpr::can_cast(node.kind())
+                || ast::TryExpr::can_cast(node.kind())
+                || ast::MacroCall::can_cast(node.kind()))
+    }) {
+        return None;
+    }
+    Some(call.syntax().text().to_string())
 }
 
 /// The qualifier this route resolved for `hop`, spelled as the caller wrote
