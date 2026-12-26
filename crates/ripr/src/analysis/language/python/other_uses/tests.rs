@@ -94,3 +94,31 @@ fn a_test_nobody_collects_may_run_in_a_subclass() {
     let tests = extract_tests(file, &collected);
     assert!(!used_otherwise(file, &collected, "f", &tests));
 }
+
+#[test]
+fn a_helper_file_without_tests_calls_the_function_for_other_files() {
+    let file = Path::new("tests/util.py");
+    for (source, wanted) in [
+        (
+            "from lib import f\n\n\ndef chk(n):\n    return f(n)\n",
+            true,
+        ),
+        ("import lib\n\n\ndef chk(n):\n    return lib.f(n)\n", true),
+        (
+            "from lib import f\n\n\nclass Base:\n    def chk(self, n):\n        assert f(n)\n",
+            true,
+        ),
+        // The file's own `f`, and a file that only imports the function.
+        (
+            "def f(n):\n    return n\n\n\ndef chk(n):\n    return f(n)\n",
+            false,
+        ),
+        ("from lib import f\n", false),
+    ] {
+        assert_eq!(
+            used_otherwise(file, source, "f", &extract_tests(file, source)),
+            wanted,
+            "{source}"
+        );
+    }
+}

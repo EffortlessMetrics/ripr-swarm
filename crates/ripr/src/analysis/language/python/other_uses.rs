@@ -77,7 +77,8 @@ fn used_otherwise(file: &Path, source: &str, name: &str, tests: &[PythonTest]) -
     });
     found
         || if test_file {
-            held_in_test_file(&module.body, name)
+            let collects = tests.iter().any(|test| test.file == file);
+            held_in_test_file(&module.body, name, collects)
         } else {
             calls_through_package(&module.body, name)
                 || module.body.iter().any(|stmt| escapes(stmt, name))
@@ -195,11 +196,12 @@ fn dotted_root(expression: &Expr) -> Option<&str> {
 }
 
 /// Whether a test file holds the function as a value (`parametrize("g", [f])`,
-/// `G = f`), so a test may call it by a name no row spells. Without an import
-/// the name is the file's own.
-fn held_in_test_file(body: &[Stmt], name: &str) -> bool {
+/// `G = f`), so a test may call it by a name no row spells. A file without a
+/// test of its own (`tests/util.py`) that only calls it does so for the tests
+/// of other files. Without an import the name is the file's own.
+fn held_in_test_file(body: &[Stmt], name: &str, collects: bool) -> bool {
     let uses = names(body, name);
-    if uses.spelled == uses.called {
+    if uses.spelled == 0 || (collects && uses.spelled == uses.called) {
         return false;
     }
     let mut may_be_it = false;

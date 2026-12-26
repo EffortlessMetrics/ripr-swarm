@@ -2248,9 +2248,10 @@ workspace uses the function in a way the caller walk does not follow. Such a use
 is the function as a value (`REG = {"f": f}`, `map(f, ns)`, `def run(n, fn=f)`), an
 import under another name, a call at import time, in a class body or one of its
 methods, in a decorated function, or in a nested function or `lambda`. In a test
-file it is the function as a value (`parametrize("g", [f])`, `G = f`) and a test
+file it is the function as a value (`parametrize("g", [f])`, `G = f`), a test
 method that pytest does not collect in its own file, which a subclass elsewhere may
-inherit. In both it is the function fetched by its name as text
+inherit, and a call in a file that holds no test (`tests/util.py`), whose helpers
+the tests of other files call. In both it is the function fetched by its name as text
 (`getattr(core, "f")`, `globals()["f"]`) or from `import_module(...)`; a name put
 together from parts is not seen.
 
