@@ -5870,8 +5870,11 @@ way. All of these keep the previous reading:
 - the assertion reads a part that agrees while another part differs, and the
   owner's signature or the changed text may name a type with a `Drop` impl
   that is not plain (the same reading as the repair-start rule): the
-  destructor still sees the part the assertion does not read. A workspace
-  that cannot be read keeps the earlier reading too.
+  destructor still sees the part the assertion does not read. A type name
+  that starts outside ASCII counts as a type name, and a workspace that
+  implements `Drop` for any type whose name starts with a lowercase letter
+  keeps the earlier reading, since that walk reads capitalised names only. A
+  workspace that cannot be read keeps the earlier reading too.
 
 #### A two-factor product pinned only at a zero factor (#19699)
 

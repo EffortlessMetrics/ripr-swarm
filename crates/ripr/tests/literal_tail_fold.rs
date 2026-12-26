@@ -51,6 +51,8 @@ const ROW: &str = "#[derive(Debug, PartialEq)]\npub struct Row { pub total: i32,
 pub fn rev(t: [Row; 2]) -> [Row; 2] { let [x, y] = t; [y, x] }\n\
 pub struct Guarded { pub total: i32, pub id: i32 }\n\
 impl Drop for Guarded { fn drop(&mut self) { if self.total < 0 { std::process::abort(); } } }\n\
+pub struct \u{c4}rger { pub total: i32, pub id: i32 }\n\
+impl Drop for \u{c4}rger { fn drop(&mut self) { if self.total < 0 { std::process::abort(); } } }\n\
 pub struct Narrow { pub t: u8, pub id: i32 }\n";
 
 #[derive(Clone, Copy)]
@@ -236,6 +238,14 @@ fn a_leaf_reading_the_fold_cannot_stand_behind_stays_exposed() -> Result<(), Str
             "Guarded",
             "Guarded { total: a + b, id: 7 }",
             "Guarded { total: a - b, id: 7 }",
+            "let v = f(11, 22); assert_eq!(v.id, 7); assert_eq!(f(11, 0).total, 11);",
+            "field_construction",
+        ),
+        // The same destructor on a type whose name starts outside ASCII.
+        (
+            "\u{c4}rger",
+            "\u{c4}rger { total: a + b, id: 7 }",
+            "\u{c4}rger { total: a - b, id: 7 }",
             "let v = f(11, 22); assert_eq!(v.id, 7); assert_eq!(f(11, 0).total, 11);",
             "field_construction",
         ),

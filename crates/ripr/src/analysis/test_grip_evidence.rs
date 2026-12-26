@@ -1927,7 +1927,8 @@ pub(in crate::analysis) fn names_non_plain_drop_type(
     });
     let uppercase_words = |text: &str| -> Vec<String> {
         text.split(|ch: char| !(ch.is_alphanumeric() || ch == '_'))
-            .filter(|word| word.starts_with(|ch: char| ch.is_ascii_uppercase()))
+            // A type name outside ASCII (`Ärger`, `Δ`) is a type name too.
+            .filter(|word| word.starts_with(|ch: char| ch.is_uppercase() || !ch.is_ascii()))
             .map(str::to_string)
             .collect()
     };
@@ -1962,6 +1963,32 @@ pub(in crate::analysis) fn names_non_plain_drop_type(
         pending.extend(next);
     }
     false
+}
+
+/// Whether any indexed source implements `Drop` for a type whose name starts
+/// with an ASCII lowercase letter (`impl Drop for guarded`). The type-name walk
+/// above reads capitalised words only, so a reader that must not miss a
+/// destructor asks this as well.
+pub(in crate::analysis) fn declares_lowercase_drop_type(index: &RustIndex) -> bool {
+    index.files().iter().any(|(_, facts)| {
+        let mut words = facts.source.split_whitespace();
+        let mut previous = "";
+        while let Some(word) = words.next() {
+            if word == "for"
+                && (previous == "Drop"
+                    || previous.ends_with("::Drop")
+                    || previous.ends_with(">Drop"))
+                && words
+                    .clone()
+                    .next()
+                    .is_some_and(|name| name.starts_with(|ch: char| ch.is_ascii_lowercase()))
+            {
+                return true;
+            }
+            previous = word;
+        }
+        false
+    })
 }
 
 /// Whether the owner's return type is one the caller (or an implementor)
