@@ -28,7 +28,7 @@ Start here:
   Gap ID (for scripts): gap:rust:src/lib.rs:max:return_value:return_value:a.iter_.copied_.max_.unwrap_or_1
   Changed behavior: a.iter().copied().max().unwrap_or(1)
   Missing check: No assertion was tied to the changed value
-  Related test: src/lib.rs:10 checks (ripr could not confirm that this assertion observes the changed behavior)
+  Related test: src/lib.rs:14 checks (ripr could not confirm that this assertion observes the changed behavior)
   Next step: The related test `checks` already has an exact assertion; this does not establish
     observation of the returned value. Check whether the change can affect the returned value. If it
     can, add a separating input and assert the exact returned value. If it cannot, test the changed
@@ -36,7 +36,7 @@ Start here:
   Evidence: reach yes · infection yes · propagation yes · observation yes · assertion weak
     - reach yes: Related tests appear to reach max: checks
     - infection yes: Reachable tests can plausibly activate this changed behavior
-    - 8 more detail line(s) in --format human-full
+    - 6 more detail line(s) in --format human-full
 
 Next: drill into the top finding:
   (finding id, for explain/context)

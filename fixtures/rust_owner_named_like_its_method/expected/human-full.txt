@@ -37,10 +37,8 @@ Evidence
   - observation yes: A related test observes a value or effect near the changed behavior
   - discriminator weak: Discriminator unconfirmed: no assertion text references the changed expression
   - local flow reaches returned value: a.iter().copied().max().unwrap_or(1) (line 2)
-  - related test src/lib.rs:10 checks uses strong exact value oracle: assert_eq!(max(&[3, 9]), 9); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
-  - source assertion argument value 9 at line 11
-  - source function argument value a = 3 at line 11
-  - source function argument value a = 9 at line 11
+  - related test src/lib.rs:14 checks uses strong exact value oracle: assert_eq!(max(&sample()), 9); unconfirmed: ripr could not confirm that this assertion observes the changed behavior
+  - source assertion argument value 9 at line 15
 
 Weakness
   - No strong discriminator was detected

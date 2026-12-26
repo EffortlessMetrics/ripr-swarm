@@ -6,8 +6,12 @@ pub fn max(a: &[u32]) -> u32 {
 mod tests {
     use super::*;
 
+    fn sample() -> Vec<u32> {
+        vec![3, 9]
+    }
+
     #[test]
     fn checks() {
-        assert_eq!(max(&[3, 9]), 9);
+        assert_eq!(max(&sample()), 9);
     }
 }

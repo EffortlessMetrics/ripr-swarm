@@ -8,7 +8,8 @@ Issue: #20336
 
 `max(a: &[u32])` returns `a.iter().copied().max().unwrap_or(0)`, and the
 edit changes the fallback to `unwrap_or(1)`. The unit test asserts
-`max(&[3, 9]) == 9`: the input is not empty, so the fallback never runs.
+`max(&sample()) == 9`, where `sample()` returns `vec![3, 9]`: the input is not
+empty, so the fallback never runs.
 
 Executed separately with `cargo test` (not a claim of this analysis): the
 test passes on the tree before the edit and on the tree after it.

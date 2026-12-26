@@ -48,31 +48,21 @@
         {"stage":"observe","state":"yes","confidence":"medium"},
         {"stage":"discriminate","state":"weak","confidence":"medium"}
       ],
-      "evidence_path": ["reach yes: Related tests appear to reach max: checks", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches returned value: a.iter().copied().max().unwrap_or(1)", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "local flow reaches returned value: a.iter().copied().max().unwrap_or(1) (line 2)", "related test src/lib.rs:10 checks uses strong exact value oracle: assert_eq!(max(&[3, 9]), 9);", "source assertion argument value 9 at line 11", "source function argument value a = 3 at line 11", "source function argument value a = 9 at line 11"],
+      "evidence_path": ["reach yes: Related tests appear to reach max: checks", "infection yes: Reachable tests can plausibly activate this changed behavior", "propagation yes: Complete propagation witness reaches returned value: a.iter().copied().max().unwrap_or(1)", "observation yes: A related test observes a value or effect near the changed behavior", "discriminator weak: Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "local flow reaches returned value: a.iter().copied().max().unwrap_or(1) (line 2)", "related test src/lib.rs:14 checks uses strong exact value oracle: assert_eq!(max(&sample()), 9);", "source assertion argument value 9 at line 15"],
       "flow_sinks": [
         {"kind":"return_value","text":"a.iter().copied().max().unwrap_or(1)","line":2}
       ],
       "evidence": ["A related test observes a value or effect near the changed behavior", "Complete propagation witness reaches returned value: a.iter().copied().max().unwrap_or(1)", "Discriminator unconfirmed: no assertion text references this probe's changed expression (observation_unverified)", "Reachable tests can plausibly activate this changed behavior", "Related tests appear to reach max: checks"],
       "missing": ["No strong discriminator was detected"],
       "assertion_texts": {
-        "11": "assert_eq!(max(&[3, 9]), 9);"
+        "15": "assert_eq!(max(&sample()), 9);"
       },
       "activation": {
         "observed_values": [
           {
-            "line": 11,
+            "line": 15,
             "value": "9",
             "context": "assertion_argument"
-          },
-          {
-            "line": 11,
-            "value": "a = 3",
-            "context": "function_argument"
-          },
-          {
-            "line": 11,
-            "value": "a = 9",
-            "context": "function_argument"
           }
         ],
         "missing_discriminators": [
@@ -80,19 +70,9 @@
       },
       "observed_values": [
         {
-          "line": 11,
+          "line": 15,
           "value": "9",
           "context": "assertion_argument"
-        },
-        {
-          "line": 11,
-          "value": "a = 3",
-          "context": "function_argument"
-        },
-        {
-          "line": 11,
-          "value": "a = 9",
-          "context": "function_argument"
         }
       ],
       "missing_discriminators": [
@@ -102,10 +82,10 @@
         {
           "name": "checks",
           "file": "src/lib.rs",
-          "line": 10,
+          "line": 14,
           "oracle_strength": "strong",
           "oracle_kind": "exact_value",
-          "oracle": "assert_eq!(max(&[3, 9]), 9);",
+          "oracle": "assert_eq!(max(&sample()), 9);",
           "relation_reason": "direct_owner_call",
           "relation_confidence": "high",
           "miss": "observation_unconfirmed",
