@@ -529,7 +529,23 @@ fn rust_test_stub_for_target(
     let body = match was.and_then(|was| {
         separating::compare(seam, &signature, source, was).map(|compared| (was, compared))
     }) {
-        None => body_for(SeamInputs::Boundary { replaces: false })?,
+        // #17454: inputs copied from an existing test may be the ones under
+        // which both operators return the same value (`threshold = 100` for a
+        // boundary at `amount = 0`). That says nothing about other inputs, so
+        // the stub is written without the copy and the parameter stays a
+        // fill-in; only a result that holds without copied values refuses.
+        None => {
+            let boundary = |copies| {
+                body_for(SeamInputs::Boundary {
+                    replaces: false,
+                    copies,
+                })
+            };
+            match boundary(true) {
+                Err(TestStubRefusal::SameBoundaryOutput) => boundary(false)?,
+                other => other?,
+            }
+        }
         Some((_, separating::Comparison::Same)) => return Err(TestStubRefusal::SameCondition),
         Some((was, separating::Comparison::Differ(choices))) => {
             // The first input whose result differs, or is not known. A choice
@@ -563,7 +579,10 @@ fn rust_test_stub_for_target(
                     }
                     Siblings::Leave => match choice {
                         Some(separation) => SeamInputs::Separate(separation),
-                        None => SeamInputs::Boundary { replaces: true },
+                        None => SeamInputs::Boundary {
+                            replaces: true,
+                            copies: false,
+                        },
                     },
                 };
                 let needs_was = matches!(inputs, SeamInputs::Separate(_));
@@ -984,7 +1003,8 @@ fn pick_test_module<'m>(
 enum SeamInputs<'a> {
     /// The changed comparison's own boundary. `replaces` says that it tells
     /// the change from a known old condition, so the results are compared.
-    Boundary { replaces: bool },
+    /// `copies` lets the other inputs come from an existing test.
+    Boundary { replaces: bool, copies: bool },
     /// #21814: values off the boundary where the old condition differs.
     Separate(&'a Separation),
 }
@@ -1184,30 +1204,36 @@ fn stub_body(
                 .unwrap_or_else(|| format!("arg{}", index + 1))
         })
         .collect();
-    let reused = (seam.kind() == SeamKind::PredicateBoundary
-        && !boundary.is_empty()
-        // A copied argument can make both versions return the same.
-        && matches!(inputs, SeamInputs::Boundary { replaces: false })
-        && matches!(path_scope, PathScope::ChildModule))
-    .then(|| {
-        let open: Vec<String> = bindings
-            .iter()
-            .filter(|binding| {
-                !boundary.iter().any(|(name, _)| name == *binding)
-                    && pushed.as_ref().is_none_or(|(name, _)| name != *binding)
-            })
-            .cloned()
-            .collect();
-        reused_inputs::reused_inputs(
-            signature,
-            &bindings,
-            &open,
-            &boundary,
-            seam.byte_offset(),
-            scope,
-        )
-    })
-    .flatten();
+    // A copied argument can make both versions return the same, so a stub that
+    // tells the change from a known old condition copies none.
+    let copies = matches!(
+        inputs,
+        SeamInputs::Boundary {
+            replaces: false,
+            copies: true
+        }
+    );
+    let reused = (copies && seam.kind() == SeamKind::PredicateBoundary && !boundary.is_empty())
+        .then(|| {
+            let open: Vec<String> = bindings
+                .iter()
+                .filter(|binding| {
+                    !boundary.iter().any(|(name, _)| name == *binding)
+                        && pushed.as_ref().is_none_or(|(name, _)| name != *binding)
+                })
+                .cloned()
+                .collect();
+            let owner = reused_inputs::OwnerSite {
+                source,
+                seam_offset: seam.byte_offset(),
+                integration_crate: match path_scope {
+                    PathScope::ChildModule => None,
+                    PathScope::Integration(crate_name) => Some(crate_name),
+                },
+            };
+            reused_inputs::reused_inputs(signature, &bindings, &open, &boundary, &owner, scope)
+        })
+        .flatten();
     let input_setup = reused.as_ref().map(|reused| {
         let values = reused
             .values
@@ -1234,8 +1260,13 @@ fn stub_body(
             // existing test already calls with literals) builds the
             // receiver; only the inline test module sees private items.
             // Its state may decide another part of a compared condition.
-            let decides = !matches!(inputs, SeamInputs::Boundary { replaces: false })
-                && logical_extent(seam, source).is_some_and(|(is_part, _)| is_part);
+            let decides = !matches!(
+                inputs,
+                SeamInputs::Boundary {
+                    replaces: false,
+                    ..
+                }
+            ) && logical_extent(seam, source).is_some_and(|(is_part, _)| is_part);
             let construction = (matches!(path_scope, PathScope::ChildModule) && !decides)
                 .then(|| {
                     receiver::receiver_construction(
@@ -1514,8 +1545,10 @@ fn stub_body(
                         &written_inputs,
                         matches!(path_scope, PathScope::ChildModule),
                         match inputs {
-                            SeamInputs::Boundary { replaces: false } => Replaced::Unknown,
-                            SeamInputs::Boundary { replaces: true } => Replaced::AtBoundary,
+                            SeamInputs::Boundary {
+                                replaces: false, ..
+                            } => Replaced::Unknown,
+                            SeamInputs::Boundary { replaces: true, .. } => Replaced::AtBoundary,
                             SeamInputs::Separate(separation) => Replaced::By(&separation.old),
                         },
                     )

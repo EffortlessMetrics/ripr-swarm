@@ -7,7 +7,9 @@
 //! copies those literals for the parameters the boundary leaves open:
 //!
 //! - the owner is a free function or a method or associated function of an
-//!   inherent impl, and the stub goes into an existing inline test module;
+//!   inherent impl, and the stub goes into an existing inline test module,
+//!   or, for a crate-root free function, onto the end of an existing
+//!   `tests/` file that provably names it (see `integration_reach`);
 //! - the call is the first one in that module, in source order, that targets
 //!   the owner (see `Target`), with exactly one literal argument per parameter
 //!   (`5`, `-3`, `"w"`, `true`, `1.5`), authored at the top level of the
@@ -44,7 +46,9 @@ use super::receiver::{
 };
 use crate::analysis::syntax::fn_signature::{OwnerContainer, OwnerReceiver, OwnerSignature};
 use crate::analysis::syntax::parse_clean_source_file;
-use ra_ap_syntax::ast::{self, HasArgList, HasAttrs, HasGenericArgs, HasGenericParams, HasName};
+use ra_ap_syntax::ast::{
+    self, HasArgList, HasAttrs, HasGenericArgs, HasGenericParams, HasName, HasVisibility,
+};
 use ra_ap_syntax::{AstNode, AstToken, SourceFile, SyntaxKind, SyntaxNode, TextSize};
 
 /// The assertion macros whose asserted operands are evaluated on every pass.
@@ -137,12 +141,176 @@ pub(super) struct ReusedInputs {
     pub(super) test: String,
 }
 
+/// Where the owner lives, for a scope that may be another file.
+pub(super) struct OwnerSite<'a> {
+    /// The owner's file.
+    pub(super) source: &'a str,
+    /// The changed comparison's byte offset in `source`.
+    pub(super) seam_offset: usize,
+    /// The name an existing `tests/` file reaches the owner's crate by,
+    /// when the scope is that file and not an inline module of `source`.
+    pub(super) integration_crate: Option<&'a str>,
+}
+
 /// What an existing call must name to count as a call of the owner.
 struct Target<'a> {
     name: &'a str,
     /// The impl type's bare name; `None` for a free function.
     type_name: Option<&'a str>,
     receiver: Option<OwnerReceiver>,
+    /// Whether the bare `name(..)` names a free owner in this scope.
+    bare: bool,
+    /// The crate name through which `crate_name::name(..)` names a free
+    /// owner from a `tests/` file.
+    crate_name: Option<&'a str>,
+}
+
+/// How a `tests/` file names a crate-root owner (#17454).
+struct IntegrationReach {
+    /// The file imports the owner by name, or by the crate's glob.
+    bare: bool,
+    /// `crate_name::name(..)` reaches the owner.
+    qualified: bool,
+}
+
+/// The ways `test`, a `tests/` file, provably names the crate-root free
+/// function `name` of the crate it knows as `crate_name`; `None` when
+/// something in the file could bind either name to anything else:
+///
+/// - an inner attribute other than a lint level or doc (`#![cfg(..)]` may
+///   leave the whole file uncompiled), an `extern crate`, or a macro
+///   definition;
+/// - a declaration, binding or rename of the owner's or the crate's name;
+/// - a glob import of anything but the crate, or an import of either name
+///   from anywhere else.
+///
+/// The bare call needs `use crate_name::name;` or `use crate_name::*;` as
+/// a plain unattributed item of the file. A glob of the crate anywhere in
+/// the file (outside a written stub) refuses both forms when the owner's
+/// file holds a macro or re-exports anything (a `use` with a visibility),
+/// since the glob would also import an exported macro named like a
+/// standard one.
+fn integration_reach(
+    test: &SourceFile,
+    owner: &SourceFile,
+    crate_name: &str,
+    name: &str,
+) -> Option<IntegrationReach> {
+    const INNER_ATTRIBUTES: [&str; 5] = ["allow", "expect", "warn", "deny", "doc"];
+    let plain_file = test.attrs().all(|attr| {
+        attr.meta()
+            .and_then(|meta| meta.simple_name())
+            .is_some_and(|attr_name| INNER_ATTRIBUTES.contains(&attr_name.as_str()))
+    });
+    let is = |text: &str, wanted: &str| unraw(text) == unraw(wanted);
+    let rebound = test.syntax().descendants().any(|node| {
+        matches!(
+            node.kind(),
+            SyntaxKind::EXTERN_CRATE | SyntaxKind::MACRO_RULES | SyntaxKind::MACRO_DEF
+        ) || ast::Name::cast(node).is_some_and(|bound| {
+            // A local inside a written ripr stub (a parameter may be named
+            // like the owner) cannot reach another test's call.
+            let stub_local = bound
+                .syntax()
+                .parent()
+                .is_some_and(|parent| ast::IdentPat::can_cast(parent.kind()))
+                && in_ripr_stub(bound.syntax());
+            !stub_local && (is(bound.text(), name) || is(bound.text(), crate_name))
+        })
+    });
+    if !plain_file || rebound {
+        return None;
+    }
+    let mut named = false;
+    let mut glob = false;
+    let mut glob_anywhere = false;
+    for leaf in test
+        .syntax()
+        .descendants()
+        .filter_map(ast::UseTree::cast)
+        .filter(|tree| tree.use_tree_list().is_none())
+        // A written stub's own `use crate_name::*;` reaches only its body.
+        .filter(|tree| !in_ripr_stub(tree.syntax()))
+    {
+        let top_level = !leaf.syntax().ancestors().any(|ancestor| {
+            ast::Module::can_cast(ancestor.kind())
+                || ast::Fn::can_cast(ancestor.kind())
+                || ast::BlockExpr::can_cast(ancestor.kind())
+        }) && leaf
+            .syntax()
+            .ancestors()
+            .find_map(ast::Use::cast)
+            .is_some_and(|item| item.attrs().next().is_none());
+        let path = super::receiver::full_use_path(&leaf);
+        if leaf.star_token().is_some() {
+            // The crate's own glob inside a function body (a written stub
+            // has one) binds nothing else, but reaches only that body.
+            if path != crate_name {
+                return None;
+            }
+            glob_anywhere = true;
+            glob |= top_level;
+            continue;
+        }
+        // `use other::name::{self};` binds `name` through the group's own
+        // path, which the `self` leaf does not spell.
+        if let Some(group) = path.strip_suffix("::self") {
+            let bound = group.rsplit("::").next().unwrap_or(group);
+            if is(bound, name) || (is(bound, crate_name) && group != crate_name) {
+                return None;
+            }
+            continue;
+        }
+        let Some(last) = leaf
+            .path()
+            .and_then(|path| path.segment())
+            .and_then(|segment| segment.name_ref())
+        else {
+            continue;
+        };
+        if leaf.rename().is_some() {
+            // The new name was checked above; the old one is not bound.
+            continue;
+        }
+        if is(last.text(), name) {
+            if path != format!("{crate_name}::{name}") {
+                return None;
+            }
+            named |= top_level;
+        } else if is(last.text(), crate_name) && path != crate_name {
+            return None;
+        }
+    }
+    let owner_text = owner.syntax().text().to_string();
+    let exports = owner_text.contains("macro")
+        || owner
+            .syntax()
+            .descendants()
+            .filter_map(ast::Use::cast)
+            .any(|item| item.visibility().is_some());
+    // The glob would also import a crate-root item named like the crate,
+    // which `crate_name::name(..)` would then go through.
+    let crate_namesake = owner
+        .syntax()
+        .descendants()
+        .filter_map(ast::Name::cast)
+        .any(|declared| is(declared.text(), crate_name));
+    // With the glob in reach, an exported macro may stand in for
+    // `assert_eq!` around either form of the call.
+    if glob_anywhere && exports {
+        return None;
+    }
+    Some(IntegrationReach {
+        bare: named || glob,
+        qualified: !(glob_anywhere && crate_namesake),
+    })
+}
+
+/// Whether `node` sits inside a test function ripr wrote.
+fn in_ripr_stub(node: &SyntaxNode) -> bool {
+    node.ancestors()
+        .find_map(ast::Fn::cast)
+        .is_some_and(|function| is_ripr_stub(&function))
 }
 
 /// An existing call of the owner's name: its literal arguments, and the
@@ -161,9 +329,10 @@ pub(super) fn reused_inputs(
     bindings: &[String],
     open: &[String],
     written: &[(String, String)],
-    seam_offset: usize,
+    site: &OwnerSite<'_>,
     scope: &StubScope<'_>,
 ) -> Option<ReusedInputs> {
+    let seam_offset = site.seam_offset;
     if open.is_empty() || scope.range.is_empty() || bindings.len() != signature.params.len() {
         return None;
     }
@@ -179,15 +348,16 @@ pub(super) fn reused_inputs(
         }
         _ => return None,
     };
-    let target = Target {
-        name,
-        type_name,
-        receiver: signature.receiver,
-    };
+    // Only a free function is reached from a `tests/` file.
+    if site.integration_crate.is_some() && type_name.is_some() {
+        return None;
+    }
     // The name a test module could rebind: the free function's own, or the
     // type a method or associated function is reached through.
     let anchor = type_name.unwrap_or(name);
-    if scope_shadows(scope, anchor) {
+    // An inline module names the owner through `super`; a `tests/` file is
+    // judged by `integration_reach` below.
+    if site.integration_crate.is_none() && scope_shadows(scope, anchor) {
         return None;
     }
     // A type name needs the module's own import of the owner: a test that
@@ -196,6 +366,29 @@ pub(super) fn reused_inputs(
         return None;
     }
     let parse = parse_clean_source_file(scope.parse_unit)?;
+    let owner_parse = match site.integration_crate {
+        Some(_) => parse_clean_source_file(site.source)?,
+        None => parse.clone(),
+    };
+    let owner_file = owner_parse.tree();
+    let reach = match site.integration_crate {
+        Some(crate_name) => Some(integration_reach(
+            &parse.tree(),
+            &owner_file,
+            crate_name,
+            name,
+        )?),
+        None => None,
+    };
+    let target = Target {
+        name,
+        type_name,
+        receiver: signature.receiver,
+        bare: reach.as_ref().is_none_or(|reach| reach.bare),
+        crate_name: site
+            .integration_crate
+            .filter(|_| reach.as_ref().is_some_and(|reach| reach.qualified)),
+    };
     let start = TextSize::try_from(scope.range.start).ok()?;
     let end = TextSize::try_from(scope.range.end).ok()?;
     let in_scope = |node: &SyntaxNode| {
@@ -203,7 +396,7 @@ pub(super) fn reused_inputs(
         range.start() >= start && range.end() <= end
     };
     let file = parse.tree();
-    let owner = owner_fn(&file, seam_offset, name)?;
+    let owner = owner_fn(&owner_file, seam_offset, name)?;
     // A `let`, parameter, `fn`, `const` or `static` of the owner's name in
     // the module would take the call. A local inside a written ripr stub
     // cannot reach another test's call, and the stub binds `actual` itself,
@@ -260,11 +453,12 @@ pub(super) fn reused_inputs(
     };
     // With `overflowing_literals` allowed, a literal may wrap, so neither a
     // copied value nor a guard's comparison reads as written.
-    let wraps = file
-        .syntax()
-        .text()
-        .to_string()
-        .contains("overflowing_literals");
+    let wraps = [&file, &owner_file].iter().any(|unit| {
+        unit.syntax()
+            .text()
+            .to_string()
+            .contains("overflowing_literals")
+    });
     // A `mut` parameter may be reassigned before the comparison.
     let reassignable = owner.param_list().is_some_and(|params| {
         params.params().any(|param| match param.pat() {
@@ -310,6 +504,11 @@ pub(super) fn reused_inputs(
     let declared: Vec<String> = file
         .syntax()
         .descendants()
+        .chain(
+            site.integration_crate
+                .iter()
+                .flat_map(|_| owner_file.syntax().descendants()),
+        )
         .filter_map(|node| {
             ast::Name::cast(node.clone())
                 .map(|name| unraw(name.text()).to_string())
@@ -348,7 +547,7 @@ pub(super) fn reused_inputs(
             }
             // The module's import of the owner's type does not reach a test
             // in a nested module, where the bare name may be the prelude's.
-            if type_name.is_some()
+            if (type_name.is_some() || site.integration_crate.is_some())
                 && node
                     .ancestors()
                     .take_while(|ancestor| in_scope(ancestor))
@@ -439,7 +638,7 @@ pub(super) fn reused_inputs(
                 .params
                 .iter()
                 .any(|param| type_shadowed(&param.ty))
-                || !reaches_seam(&file, &owner, seam_offset, &copied, &inputs, &typed)
+                || !reaches_seam(&owner_file, &owner, seam_offset, &copied, &inputs, &typed)
             {
                 return None;
             }
@@ -571,7 +770,11 @@ fn owner_call(expr: &ast::Expr, target: &Target<'_>) -> Option<OwnerCall> {
             match (target.type_name, path.qualifier()) {
                 // A leading `::` names the crate root in the 2015 edition,
                 // which need not be the owner's module (#21677).
-                (None, None) if segment.coloncolon_token().is_none() => {}
+                (None, None) if target.bare && segment.coloncolon_token().is_none() => {}
+                (None, Some(qualifier))
+                    if target
+                        .crate_name
+                        .is_some_and(|crate_name| is_bare_path(&qualifier, crate_name)) => {}
                 (Some(base), Some(qualifier)) if is_bare_path(&qualifier, base) => {}
                 _ => return None,
             }

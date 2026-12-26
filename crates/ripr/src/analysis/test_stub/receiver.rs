@@ -678,7 +678,7 @@ fn declares_default_namesake(parse: &ra_ap_syntax::Parse<ast::SourceFile>) -> bo
 
 /// The whole path a use tree imports, joining the prefixes of the trees it
 /// is nested in (`use std::{default::Default}` gives `std::default::Default`).
-fn full_use_path(tree: &ast::UseTree) -> String {
+pub(super) fn full_use_path(tree: &ast::UseTree) -> String {
     let mut segments = Vec::new();
     let mut current = Some(tree.clone());
     while let Some(node) = current {
