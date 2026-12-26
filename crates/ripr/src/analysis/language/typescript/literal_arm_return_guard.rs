@@ -596,6 +596,9 @@ struct ModuleLoad {
     re_exports: Option<Vec<String>>,
 }
 
+/// A [`ModuleLoad`] whose specifier is resolved to a workspace file.
+type ResolvedLoad = (String, Option<Vec<String>>);
+
 /// The modules reached from test files on the way to the owner's module.
 struct ModuleLoads<'a> {
     root: &'a Path,
@@ -604,7 +607,7 @@ struct ModuleLoads<'a> {
     package_name: Option<String>,
     /// Resolved loads of each module read so far; `None` when one of them
     /// names no readable file.
-    read: BTreeMap<String, Option<Vec<(String, Option<Vec<String>>)>>>,
+    read: BTreeMap<String, Option<Vec<ResolvedLoad>>>,
 }
 
 impl<'a> ModuleLoads<'a> {
@@ -626,7 +629,7 @@ impl<'a> ModuleLoads<'a> {
 
     /// The loads of `file` as workspace files. `None` when a relative path,
     /// a path alias or the package's own name cannot be followed.
-    fn loads_of(&self, file: &Path, source: &str) -> Option<Vec<(String, Option<Vec<String>>)>> {
+    fn loads_of(&self, file: &Path, source: &str) -> Option<Vec<ResolvedLoad>> {
         let mut found = Vec::new();
         for load in module_loads(source) {
             let specifier = load.specifier.as_str();
