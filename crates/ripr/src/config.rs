@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
 
 mod all_errors;
+mod bare_word;
 mod deprecation;
 mod diagnostic;
 mod inert_sections;
@@ -518,6 +519,7 @@ fn load_for_root_with_keys(
         .map_err(|err| {
             ConfigLoadFailure::Read(config_load_parse_error_for_host(&path, &err, cfg!(windows)))
         })?;
+    config.anchor_overrides_at(root);
     config.verification_contract_decision = Some(
         verification_contract::compile_repository_verification_contract(
             verification_contract::VerificationContractCompileInput {
@@ -1415,6 +1417,7 @@ pub(crate) fn config_error_summary(error: &str) -> String {
                 .iter()
                 .any(|(key, table)| line == misplaced_key_hint_line(key, table))
             || VALUE_SHAPES.iter().any(|shape| line == shape.next)
+            || line == bare_word::HINT
     };
     let hint = error
         .lines()
@@ -2002,6 +2005,7 @@ fn parse_overrides(
             oracles,
             resolved_path_glob: None,
             nested_package_dirs: Vec::new(),
+            anchor_roots: Vec::new(),
         });
     }
     Ok(parsed)

@@ -1122,6 +1122,9 @@ pub(in crate::analysis) fn change_is_invisible_at_receiver(
             // `owner(0)`.
             let call_arguments =
                 let_bound_argument::with_let_bound_literals(test.body.as_str(), call_arguments);
+            // #20188: `const A: u32 = 2;` beside `owner(A, A)` is `owner(2, 2)`.
+            let call_arguments =
+                const_argument::with_test_file_constants(test, index, call_arguments);
             // An argument neither version flattens may be a bound spelling of
             // an absorbing zero (#17988). `None` leaves the call to the row
             // table reading below.
@@ -1392,9 +1395,7 @@ fn bound_multiplier_inputs_at(
 
 /// Read a single Rust integer literal with its radix, suffix and sign.
 fn multiplier_literal(text: &str, ty: &str) -> Option<i128> {
-    let parsed = ast::Expr::parse(text, ra_ap_syntax::Edition::CURRENT)
-        .ok()
-        .ok()?;
+    let parsed = crate::analysis::syntax::parse_clean_expression(text)?;
     let (expr, negative) = match strip_parens(parsed)? {
         ast::Expr::PrefixExpr(prefix)
             if prefix.op_kind() == Some(ast::UnaryOp::Neg) && ty.starts_with('i') =>
@@ -1427,6 +1428,15 @@ fn multiplier_literal(text: &str, ty: &str) -> Option<i128> {
 /// with each table column replaced by its cell. `None` when the columns
 /// disagree on the row count or no row runs.
 fn table_runs(test: &TestSummary, arguments: &[String]) -> Option<Vec<Vec<String>>> {
+    // #20229: a local that holds a literal or a column stands for it.
+    let arguments: Vec<String> = arguments
+        .iter()
+        .map(|argument| {
+            row_argument::through_local(test.body.as_str(), argument)
+                .unwrap_or_else(|| argument.clone())
+        })
+        .collect();
+    let arguments = arguments.as_slice();
     let columns: Vec<Option<Vec<String>>> = arguments
         .iter()
         .map(|argument| {
@@ -1434,6 +1444,8 @@ fn table_runs(test: &TestSummary, arguments: &[String]) -> Option<Vec<Vec<String
                 test.body.as_str(),
                 crate::analysis::syntax::dereferenced_identifier(argument),
             )
+            // #20229: the same rows, read one step further.
+            .or_else(|| row_argument::column(test.body.as_str(), argument))
         })
         .collect();
     let Some(rows) = columns.iter().flatten().map(Vec::len).max() else {
@@ -1532,7 +1544,7 @@ pub(in crate::analysis) fn asserted_operand_collapses_change(
     after: &str,
     test: &TestSummary,
     oracle_text: &str,
-    rebind_a_read_name: &dyn Fn() -> bool,
+    rebind_a_read_name: &dyn Fn(bool) -> bool,
 ) -> bool {
     // #20202: the text fold reads one integer-typed operand that spells the
     // call; the evaluated reading also reads a `let` the operand names, a cast
@@ -3582,6 +3594,7 @@ mod branch_index;
 mod branch_line;
 mod byte_literal;
 mod call_wrapper_peel;
+mod const_argument;
 mod constructor_receiver;
 mod enum_cast_receiver;
 mod file_shadow;
@@ -3599,6 +3612,7 @@ pub(in crate::analysis) use literal_range_input::{
 mod module_const_inline;
 mod operand_change;
 mod owner_fold;
+mod row_argument;
 mod transformed_call;
 mod tuple_guard;
 mod tuple_pair;

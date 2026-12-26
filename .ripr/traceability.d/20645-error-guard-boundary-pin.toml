@@ -1,0 +1,9 @@
+# Registers the exact error pin on a guard that returns that error (#20645).
+[[extend]]
+id = "RIPR-SPEC-0106"
+code = ["crates/ripr/src/analysis/test_grip_evidence/error_guard_pin.rs"]
+tests = [
+  "crates/ripr/tests/error_guard_boundary_pin.rs::exact_error_at_the_boundary_grips_the_guard_that_returns_it",
+  "crates/ripr/tests/error_guard_boundary_pin.rs::error_the_unchanged_path_can_also_return_does_not_grip_the_guard",
+  "crates/ripr/tests/error_guard_boundary_pin.rs::repair_attempt_closes_after_the_exact_error_test",
+]

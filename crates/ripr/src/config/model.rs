@@ -102,6 +102,22 @@ impl RiprConfig {
         &self.perl
     }
 
+    /// The `[perl] producer` that a run may invoke (#20507). An explicit
+    /// `languages.enabled` list that leaves `perl` out switches the managed
+    /// exporter off, as it does every other language section (#17526); the
+    /// loader warns that the key has no effect. Without an explicit list the
+    /// key itself is the opt-in, as before.
+    pub(crate) fn active_perl_producer(&self) -> Option<&str> {
+        let languages = &self.languages;
+        if self.languages_enabled_explicit
+            && !languages.enabled.contains(&LanguageId::Perl)
+            && !languages.uncompiled_configured.contains(&LanguageId::Perl)
+        {
+            return None;
+        }
+        self.perl.producer()
+    }
+
     pub(crate) fn source_text(&self) -> Option<&str> {
         self.source_text.as_deref()
     }
