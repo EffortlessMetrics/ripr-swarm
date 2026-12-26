@@ -262,11 +262,13 @@ fn runs_no_workspace_call(call: &ast::CallExpr) -> bool {
     }
 }
 
+/// Whether `call` is `to_string` or `to_owned` on a literal. `into` may run a
+/// `From` of the workspace.
 fn converts_a_literal(call: &ast::MethodCallExpr) -> bool {
     matches!(call.receiver(), Some(ast::Expr::Literal(_)))
         && call
             .name_ref()
-            .is_some_and(|name| matches!(name.text(), "to_string" | "to_owned" | "into"))
+            .is_some_and(|name| matches!(name.text(), "to_string" | "to_owned"))
 }
 
 fn word_count(code: &str, word: &str) -> usize {

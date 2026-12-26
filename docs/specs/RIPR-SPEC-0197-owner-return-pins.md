@@ -5975,8 +5975,9 @@ The reading only downgrades, and it is off when:
   but a constructor or a plain conversion, since that part may notice the edit;
 - another function calls the owner, and a test that pins the constant calls a
   constructor or conversion that may be it, beside the pin or in its
-  arguments. `Vec::new()`, `String::new()`, `String::from("..")`, a conversion
-  of a literal and a tuple struct or variant run no function of the workspace;
+  arguments. `Vec::new()`, `String::new()`, `String::from("..")`, a tuple
+  struct or variant, and `to_string` or `to_owned` on a literal run no function
+  of the workspace;
 - the owner takes a `&mut` parameter or `&mut self`, since the new line may
   change what the caller holds;
 - a related test is `#[should_panic]`;

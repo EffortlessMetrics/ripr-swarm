@@ -219,6 +219,7 @@ fn a_constructor_beside_the_pin_may_be_the_other_caller() {
         (format!("let c = Counter::new(&[7]); {pin}"), false),
         (format!("let c = Counter::default(); {pin}"), false),
         (format!("let c: Counter = v.into(); {pin}"), false),
+        (format!("let c: Counter = 7u32.into(); {pin}"), false),
         (
             "assert_eq!(total(&Counter::new(&[7]).0), 0);".to_string(),
             false,
