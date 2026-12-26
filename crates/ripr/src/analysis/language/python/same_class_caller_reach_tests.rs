@@ -875,6 +875,14 @@ fn given_getattr_that_does_not_name_a_called_prefixed_method_then_unrelated() ->
         "        if not text:\n            text = getattr(self, '_led_%s' % text)\n        return text('x')\n",
         "        led = getattr(self, '_led_%s' % text)\n        with open(text) as led:\n            return led(text)\n",
         "        try:\n            out = led(text)\n        except NameError:\n            out = None\n        led = getattr(self, '_led_%s' % text)\n        return out\n",
+        "        led = getattr(self, '_led_%s' % text)\n        other = (led := str)\n        return led(text)\n",
+        "        led = getattr(self, '_led_%s' % text)\n        return (led := str) and led(text)\n",
+        "        led = getattr(self, '_led_%s' % text)\n        return {led(text) for led in [str.upper]}\n",
+        "        led = getattr(self, '_led_%s' % text)\n        return list(led(text) for led in [str.upper])\n",
+        "        led = getattr(self, '_led_%s' % text)\n        return {led(text): 1 for led in [str.upper]}\n",
+        // The same through a class local, and a class local bound twice.
+        "        cls = type(self)\n        led = getattr(cls, '_led_%s' % text)\n        led = str.upper\n        return led(text)\n",
+        "        cls = type(self)\n        cls = Other\n        return getattr(cls, '_led_%s' % text)(self, text)\n",
         // The result is never called, so the method never runs.
         "        return getattr(self, '_led_%s' % text, None) is None\n",
         "        led = getattr(self, '_led_%s' % text)\n        return led\n",

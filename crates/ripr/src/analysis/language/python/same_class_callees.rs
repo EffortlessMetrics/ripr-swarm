@@ -107,7 +107,14 @@ pub(super) fn same_class_callees_from_body(
         let mut alias_methods = Vec::new();
         collect_bound_method_aliases(body, &class_alias, &mut alias_methods);
         retain_sole_dispatch_aliases(&mut alias_methods, body, parameter_names);
-        collect_receiver_calls(body, &class_alias, &alias_methods, &mut callees);
+        let mut through_class = Vec::new();
+        collect_receiver_calls(body, &class_alias, &alias_methods, &mut through_class);
+        // A class local bound more than once may name another class when the
+        // lookup runs, so a dispatch through it is not read.
+        if !super::module_constants::scope_binds_once(body, &class_alias) {
+            through_class.retain(|callee| !matches!(callee, Callee::Dispatch(_)));
+        }
+        callees.extend(through_class);
     }
     let mut methods = Vec::new();
     let mut patterns = Vec::new();
@@ -130,9 +137,20 @@ pub(super) fn same_class_callees_from_body(
 /// else when the call runs, and a prefix relates every fitting method, so the
 /// lookup is dropped instead of guessed.
 fn retain_sole_dispatch_aliases(aliases: &mut Vec<Alias>, body: &[Stmt], parameter_names: &[&str]) {
+    // `scope_binds_once` counts a walrus only where it is a statement or a
+    // branch test; one inside any other expression rebinds the name as well.
+    let mut walrus_targets: Vec<String> = Vec::new();
+    super::module_constants::visit_exprs_in_statements(body, &mut |expr| {
+        if let Expr::NamedExpr(named) = expr
+            && let Expr::Name(target) = named.target.as_ref()
+        {
+            walrus_targets.push(target.id.to_string());
+        }
+    });
     aliases.retain(|(name, callee, _)| {
         !matches!(callee, Callee::Dispatch(_))
             || (!parameter_names.contains(&name.as_str())
+                && !walrus_targets.contains(name)
                 && super::module_constants::scope_binds_once(body, name))
     });
 }
