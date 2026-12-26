@@ -337,11 +337,14 @@ An entry is removed when the new check:
   ripr build;
 - reports nothing in its file, and that file is gone.
 
+The last two need one more condition, because a rename, a move or a reformat
+gives an open gap a new id. The entry stays while the check reports an open gap
+the baseline does not list, or a finding in the same file that ripr could not
+classify. Remove it by hand if its code is gone.
+
 Every other entry stays, and the command says why. A baseline from an older
 ripr, or one that records no build, still loses its fixed gaps. Once every entry
-left is one the current build printed, the update records that build, so removed
-code resolves from then on. Until then, remove an entry whose code is gone by
-hand.
+left is one the current build printed, the update records that build.
 
 A gate decision never removes these entries: it does not list every gap the
 check reports, so a missing gap may still be open. In the same way, this check

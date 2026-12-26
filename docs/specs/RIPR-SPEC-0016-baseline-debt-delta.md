@@ -696,10 +696,16 @@ no lower rule joins. Otherwise, first match wins:
 | --- | --- |
 | Reports the id only as `exposed` | `resolved`, whatever builds are recorded |
 | Reports the id with a class it could not decide | not evaluated |
-| Reports nothing in the entry's file, and the file is not on disk | `resolved` |
-| Reports nothing in the entry's file, and the file exists | not evaluated |
+| Reports nothing in the entry's file, which is not shown to be gone | not evaluated |
+| Reports an open gap with no baseline entry, or an unclassified finding in the entry's file | not evaluated, naming that finding |
+| Reports nothing in the entry's file, and the file is gone | `resolved` |
 | Does not print the id, and both sides record the same build | `resolved` |
 | Does not print the id, and the builds differ or one is unrecorded | not evaluated, naming both builds |
+
+The third row is there because a rename, a move or a reformat gives an open gap
+a new id. A gap id that has more open findings than entries counts as a gap with
+no entry. A file is gone when it is not under the root and every file the check
+reports on is.
 
 "Not evaluated" is `stale_baseline_entry` with `evaluation: not_evaluated`, and
 `--remove-resolved` keeps the entry. When every kept entry's id was printed by
@@ -792,7 +798,8 @@ The implementation adds tests for:
   completed decision with no candidates still writes an empty baseline;
 - a whole-repository check as `--current`: `exposed` resolves whatever build is
   recorded, open and unclassified gaps stay, a missing id resolves only within
-  one build, a file without findings only when it is deleted, each kind of
+  one build and only while no unlisted finding may be the same gap, a file
+  without findings only when it is deleted, each kind of
   entry is judged only by its own producer, and a scoped, incomplete or bounded
   check is refused, with delta and update agreeing on every row;
 - `baseline create --from-check`: gap-class-only entries with canonical

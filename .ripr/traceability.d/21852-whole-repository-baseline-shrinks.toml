@@ -6,6 +6,7 @@ tests = [
   "crates/ripr/src/output/baseline_whole_check/tests.rs::a_gap_the_check_now_reports_as_exposed_leaves_the_baseline",
   "crates/ripr/src/output/baseline_whole_check/tests.rs::a_gap_that_is_open_or_unclassified_stays",
   "crates/ripr/src/output/baseline_whole_check/tests.rs::an_id_the_check_no_longer_prints_resolves_only_within_one_build",
+  "crates/ripr/src/output/baseline_whole_check/tests.rs::a_missing_id_stays_while_an_unlisted_finding_may_be_the_same_gap",
   "crates/ripr/src/output/baseline_whole_check/tests.rs::a_file_without_findings_resolves_only_when_it_is_deleted",
   "crates/ripr/src/output/baseline_whole_check/tests.rs::a_gate_decision_and_a_check_each_judge_only_their_own_entries",
   "crates/ripr/src/output/baseline_whole_check/tests.rs::a_scoped_incomplete_or_shortened_check_is_refused",

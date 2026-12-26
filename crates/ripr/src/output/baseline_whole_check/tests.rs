@@ -178,11 +178,7 @@ fn a_gap_that_is_open_or_unclassified_stays() -> Result<(), String> {
 
 #[test]
 fn an_id_the_check_no_longer_prints_resolves_only_within_one_build() -> Result<(), String> {
-    // Another gap now sits on the entry's old line; it is not the same gap.
-    let current = check(
-        Some("b1"),
-        vec![finding("weakly_exposed", "gap:other", FILE, 3)],
-    );
+    let current = check(Some("b1"), vec![finding("exposed", "gap:other", FILE, 3)]);
     let same = shrink(&baseline(Some("b1"), vec![gap("gap:gone")]), &current)?;
     assert!(same.kept.is_empty(), "{:?}", same.warnings);
 
@@ -208,12 +204,81 @@ fn an_id_the_check_no_longer_prints_resolves_only_within_one_build() -> Result<(
     Ok(())
 }
 
+/// Renaming, moving or reformatting code gives an open gap another id.
+#[test]
+fn a_missing_id_stays_while_an_unlisted_finding_may_be_the_same_gap() -> Result<(), String> {
+    let deleted = entry("whole_repo_check", "gap:old", "src/no_such_file.rs", 1);
+    let twin = || finding("weakly_exposed", "gap:listed", FILE, 8);
+    let cases = [
+        // On the same line, in another file, and after the file was renamed.
+        (
+            gap("gap:old"),
+            finding("weakly_exposed", "gap:new", FILE, 3),
+        ),
+        (
+            gap("gap:old"),
+            finding("no_static_path", "gap:new", "src/lib.rs", 3),
+        ),
+        (
+            deleted,
+            finding("weakly_exposed", "gap:new", "src/lib.rs", 1),
+        ),
+        // `rustfmt` can turn a gap into a class ripr could not decide.
+        (
+            gap("gap:old"),
+            finding("propagation_unknown", "gap:new", FILE, 4),
+        ),
+        // The new id may be one the baseline already lists once.
+        (gap("gap:old"), twin()),
+    ];
+    for (old, successor) in cases {
+        let current = check(
+            Some("b1"),
+            vec![
+                twin(),
+                successor.clone(),
+                finding("exposed", "gap:x", FILE, 1),
+            ],
+        );
+        let shrunk = shrink(
+            &baseline(Some("b1"), vec![old, gap("gap:listed")]),
+            &current,
+        )?;
+        assert_eq!(shrunk.kept, ["gap:old", "gap:listed"], "{successor}");
+        assert!(
+            shrunk.warnings[0].contains("may be the same gap after a rename"),
+            "{:?}",
+            shrunk.warnings
+        );
+    }
+    // With every other gap listed, and the unclassified one elsewhere, it is gone.
+    let current = check(
+        Some("b1"),
+        vec![twin(), finding("static_unknown", "gap:y", "src/lib.rs", 1)],
+    );
+    let shrunk = shrink(
+        &baseline(Some("b1"), vec![gap("gap:old"), gap("gap:listed")]),
+        &current,
+    )?;
+    assert_eq!(shrunk.kept, ["gap:listed"]);
+    Ok(())
+}
+
 #[test]
 fn a_file_without_findings_resolves_only_when_it_is_deleted() -> Result<(), String> {
     let current = check(
         Some("b1"),
         vec![finding("exposed", "gap:other", "src/lib.rs", 3)],
     );
+    // From another directory the same path proves nothing.
+    let elsewhere = check(
+        Some("b1"),
+        vec![finding("exposed", "gap:other", "not/this/root.rs", 3)],
+    );
+    let deleted = entry("whole_repo_check", "gap:deleted", "src/no_such_file.rs", 1);
+    let kept = shrink(&baseline(Some("b1"), vec![deleted]), &elsewhere)?.kept;
+    assert_eq!(kept, ["gap:deleted"]);
+
     let entries = vec![
         gap("gap:unread"),
         entry("whole_repo_check", "gap:deleted", "src/no_such_file.rs", 1),

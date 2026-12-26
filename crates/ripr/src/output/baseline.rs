@@ -153,7 +153,7 @@ pub(crate) fn baseline_create_report_from_check_json(
 /// Gap classes a whole-repository baseline records. Unknown and exposed
 /// classes are not debt a gate would block on, so they are skipped (counted),
 /// never baselined.
-const WHOLE_REPO_GAP_CLASSES: [&str; 3] =
+pub(super) const WHOLE_REPO_GAP_CLASSES: [&str; 3] =
     ["weakly_exposed", "reachable_unrevealed", "no_static_path"];
 const WHOLE_REPO_CHECK_MODE: &str = "whole_repo_check";
 /// `source` of every entry recorded from a whole-repository check.
