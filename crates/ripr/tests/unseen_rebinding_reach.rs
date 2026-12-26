@@ -952,6 +952,19 @@ fn an_item_written_beside_a_glob_takes_the_name() -> Result<(), String> {
             "src/lib.rs",
         )?,
     )?;
+    // The helper file is also a target of its own.
+    confirm(
+        "helper file that is its own target too",
+        true,
+        reading(
+            &[
+                ("tests/a.rs", "#[macro_use]\nmod defs;\nmod util;\n"),
+                ("tests/defs/mod.rs", &local_thread_local),
+                ("tests/util.rs", &shared),
+            ],
+            "src/lib.rs",
+        )?,
+    )?;
     // The pasted file defines the macro it calls.
     let pastes_own = with_test("use fx::*;\n#[macro_use]\nmod d;\ninclude!(\"own.in\");\n");
     let outer_twin = format!("macro_rules! m {{ () => {{ {TWIN} }} }}\n");

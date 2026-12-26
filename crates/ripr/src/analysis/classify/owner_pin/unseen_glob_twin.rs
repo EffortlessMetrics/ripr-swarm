@@ -17,7 +17,7 @@ use std::sync::Arc;
 use ra_ap_syntax::ast::{self, HasAttrs, HasModuleItem, HasName};
 use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxNode};
 
-use super::unseen_rebinding::{gated, macro_use_mount_offset, module_items, share_a_root};
+use super::unseen_rebinding::{ancestry, gated, macro_use_mount_offset, module_items};
 use super::{
     OwnerPinSyntax, RustIndex, flattened_use_paths, mask_comments_and_strings, strip_raw,
     unindexed_fragment, whole_word_offsets,
@@ -31,10 +31,10 @@ const MAX_HOPS: usize = 8;
 /// How many pasted files are searched for macro definitions per file.
 const MAX_PASTED_FILES: usize = 64;
 
-/// Every `macro_rules!` of the indexed files by name: its file and, when
-/// it sits at module level under no `cfg` and has one arm, the text
-/// inside that arm's expansion.
-pub(super) type MacroTable = BTreeMap<String, Vec<Definition>>;
+/// Every `macro_rules!` of the indexed files by name and by each file it
+/// is written in or below: where it is and, when it sits at module level
+/// under no `cfg` and has one arm, the text inside that arm's expansion.
+pub(super) type MacroTable = BTreeMap<String, BTreeMap<PathBuf, Vec<Definition>>>;
 
 /// One `macro_rules!` definition.
 #[derive(Clone, Debug)]
@@ -165,14 +165,10 @@ impl Reading<'_> {
             if self.file_may_rebind_macro(origin, &called) {
                 return false;
             }
-            // A local `include` macro would take the bare name.
-            // Which crate reads the paste decides, so a paste holding such
-            // a call is not remembered for other crates.
+            // A local `include` macro would take the bare name, in this
+            // crate or in another that pastes the same file.
             if called == "include" && self.macro_table().contains_key("include") {
-                self.scope_read.set(true);
-                if !self.definitions("include").is_empty() {
-                    return false;
-                }
+                return false;
             }
             return sole_string_literal(&arguments)
                 .and_then(|literal| repository_relative_target(origin, Path::new(&literal)))
@@ -226,8 +222,8 @@ impl Reading<'_> {
         self.items_write_twin(&items, origin, hops + 1, true)
     }
 
-    /// The expansion of the one definition of `called` in this crate and
-    /// the offset in the calling file from which it is shown to be in
+    /// The expansion of the one definition of `called` in the calling file
+    /// and the files below it, and the offset in the calling file from which it is shown to be in
     /// textual scope: after it in the same file, or after a
     /// `#[macro_use] mod` that mounts its file. Kept per name, since a
     /// file may call one macro thousands of times.
@@ -243,8 +239,8 @@ impl Reading<'_> {
     }
 
     fn find_local_macro(&self, called: &str) -> Option<(Arc<str>, u32)> {
-        let definitions = self.definitions(called);
-        let [definition] = definitions.as_slice() else {
+        let below = self.macro_table().get(called)?.get(self.crate_file)?;
+        let [definition] = below.as_slice() else {
             return None;
         };
         let expansion = definition.expansion.as_ref()?;
@@ -288,21 +284,7 @@ impl Reading<'_> {
     fn macro_table(&self) -> &MacroTable {
         self.syntax
             .macro_table
-            .get_or_init(|| macro_table(self.index))
-    }
-
-    /// The definitions of `called` in the files some target compiles
-    /// together with the crate's file.
-    fn definitions(&self, called: &str) -> Vec<&Definition> {
-        self.macro_table()
-            .get(called)
-            .into_iter()
-            .flatten()
-            .filter(|definition| {
-                definition.file == self.crate_file
-                    || share_a_root(self.index, self.syntax, &definition.file, self.crate_file)
-            })
-            .collect()
+            .get_or_init(|| macro_table(self.index, self.syntax))
     }
 }
 
@@ -339,7 +321,7 @@ fn macro_rebinds(index: &RustIndex, file: &Path) -> MacroRebinds {
     rebinds
 }
 
-fn macro_table(index: &RustIndex) -> MacroTable {
+fn macro_table(index: &RustIndex, syntax: &OwnerPinSyntax) -> MacroTable {
     let mut table = MacroTable::new();
     for (path, facts) in index.files().iter() {
         let source = &facts.data().source;
@@ -365,6 +347,7 @@ fn macro_table(index: &RustIndex) -> MacroTable {
         } else {
             Vec::new()
         };
+        let mut found = Vec::new();
         for rules in tree
             .syntax()
             .descendants()
@@ -383,22 +366,43 @@ fn macro_table(index: &RustIndex) -> MacroTable {
                 .is_some_and(|parent| parent.kind() == SyntaxKind::SOURCE_FILE);
             let dropped = file_dropped || gated(&rules, true);
             let expansion = (!dropped).then(|| sole_arm_expansion(&rules)).flatten();
-            table.entry(name).or_default().push(Definition {
-                file: path.clone(),
-                offset: rules.syntax().text_range().start().into(),
-                top_level,
-                expansion: expansion.map(Arc::from),
-            });
+            found.push((
+                name,
+                Definition {
+                    file: path.clone(),
+                    offset: rules.syntax().text_range().start().into(),
+                    top_level,
+                    expansion: expansion.map(Arc::from),
+                },
+            ));
         }
         let mut pasted = BTreeSet::new();
         pasted_macro_names(index, path, tree.syntax(), &mut pasted, &mut unread);
-        for name in unread {
-            table.entry(name).or_default().push(Definition {
-                file: path.clone(),
-                offset: 0,
-                top_level: false,
-                expansion: None,
-            });
+        found.extend(unread.into_iter().map(|name| {
+            (
+                name,
+                Definition {
+                    file: path.clone(),
+                    offset: 0,
+                    top_level: false,
+                    expansion: None,
+                },
+            )
+        }));
+        if found.is_empty() {
+            continue;
+        }
+        let above = ancestry(index, syntax, path);
+        let mut files: BTreeSet<&PathBuf> = above.iter().map(|(parent, _)| parent).collect();
+        files.insert(path);
+        for (name, definition) in found {
+            let by_file = table.entry(name).or_default();
+            for file in &files {
+                by_file
+                    .entry(PathBuf::clone(file))
+                    .or_default()
+                    .push(definition.clone());
+            }
         }
     }
     table

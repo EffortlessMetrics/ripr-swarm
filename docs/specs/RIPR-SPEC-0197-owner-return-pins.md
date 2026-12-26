@@ -915,30 +915,30 @@ wrong credits.
      (#21514): an `include!` (also `std::` and `core::`) of one plain
      string literal whose file, read inside the repository, parses and
      declares at its top level a static, constant, function, tuple
-     struct or unit struct of the name, or a call of the one
-     `macro_rules!` of that name in the files of the test's crate, when
-     it has one arm whose expansion parses as plain items and declares
-     such an item, and when that definition is shown to be in textual
-     scope at the call: among the calling file's own items before the
-     call, or among the items of a file that a top-level
-     `#[macro_use] mod` under no `cfg` mounts, in the calling file
-     before the call or in a file above it before the `mod` that leads
-     to the calling file; what a file above brings into scope is not read
-     for a file that several parents mount. A definition spelled in a file
-     that one of those files pastes, or inside another macro, counts as a
-     further definition of the name. A test whose body also names the owner as the
-     last segment of a path (`fx::scale(2)`, `use fx::scale as real;`)
-     keeps its reading. Pastes and such macro calls inside the pasted file
-     or expansion are followed for a bounded number of steps; a paste
-     an expansion writes starts from the caller's file. Nothing else
-     withholds: a computed path, an unreadable file, an expansion with
+     struct or unit struct of the name, or a call of a `macro_rules!`
+     that has one definition in the calling file and the files below
+     it, when it has one arm whose expansion parses as plain items and
+     declares such an item, and when that definition is shown to be in
+     textual scope at the call: among the calling file's own items
+     before the call, or among the items of a file that a top-level
+     `#[macro_use] mod` under no `cfg` in the calling file mounts
+     before the call. A definition that a file above brings into scope
+     does not withhold, since another target may compile the calling
+     file without it. A definition spelled in a pasted file or inside
+     another macro counts as a further definition of the name. A test
+     whose body also names the owner as the last segment of a path
+     (`fx::scale(2)`, `use fx::scale as real;`) keeps its reading.
+     Pastes and such macro calls inside the pasted file or expansion
+     are followed for a bounded number of steps; a paste an expansion
+     writes starts from the caller's file. Nothing else withholds: a
+     computed path, an unreadable file, an expansion with
      metavariables, a macro with several arms or several definitions, a
      definition under `cfg`, in a file with an inner `cfg` or outside a
      module's own items, a macro name that the calling file imports,
      aliases or may take from `#[macro_use] extern crate`, a module
-     named like the call's first segment, a macro of another crate, an imported
-     item (`use`) in the pasted text, and every call, definition or
-     declaration under `cfg` or `cfg_attr` read as before
+     named like the call's first segment, a macro of another crate, an
+     imported item (`use`) in the pasted text, and every call,
+     definition or declaration under `cfg` or `cfg_attr` read as before
      (`an_item_written_beside_a_glob_takes_the_name`).
    - A path call `a::b::name(..)` (#6974) names the same free function only
      when the path resolves to exactly the module that declares the owner.
