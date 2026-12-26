@@ -210,7 +210,8 @@ Options:
                    start command, the repair packet's admitted edit
                    surface, and — when the stub's placement differs from
                    that surface — a `placement_divergence` naming both
-                   files.
+                   files. It is absent once the stub is in its file: a
+                   repair starts from the committed test file.
 
 Stub generation supports Rust `.rs` paths only. Other --at paths receive
 `unsupported_language` (exit `3`), including with --write. For a reported

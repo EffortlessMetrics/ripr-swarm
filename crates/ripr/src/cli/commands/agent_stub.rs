@@ -232,6 +232,13 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
         })
     });
 
+    // #20912: a repair starts from the committed test file and adds the test
+    // itself. Once the stub is in that file, the start refuses it as an
+    // uncommitted change, and after a commit it finds the suggested test
+    // already there. No start is named then.
+    let in_file = written.is_some() || stub.already_present;
+    let next_repair = resolution.next_repair.as_ref().filter(|_| !in_file);
+
     if options.json {
         let mut document = serde_json::json!({
             "schema_version": RUST_TEST_STUB_SCHEMA_VERSION,
@@ -259,7 +266,7 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
         // #8727: the repair journey this stub feeds. The block is present
         // only when the classified seam also establishes the repair route;
         // otherwise the key stays absent rather than inventing a route.
-        if let Some(next_repair) = &resolution.next_repair {
+        if let Some(next_repair) = next_repair {
             document["next_repair"] = next_repair_json(next_repair);
         }
         println!("{}", render(&document)?);
@@ -316,7 +323,13 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
     // stub's placement and the repair packet's admitted surface disagree,
     // name both files here instead of letting the before phase refuse the
     // edit later at the dirty-premise gate.
-    if let Some(next_repair) = &resolution.next_repair {
+    if in_file {
+        println!(
+            "Then: fill it in, run it, and rerun `{}`.",
+            single_line(&check_command(&options))
+        );
+    }
+    if let Some(next_repair) = next_repair {
         println!("Next repair: {}", single_line(&next_repair.start_command));
         if let Some(divergence) = &next_repair.placement_divergence {
             println!("{}", single_line(&divergence_warning_line(divergence)));
@@ -442,6 +455,13 @@ fn divergent_write_refusal(seam_id: &str, next_repair: &StubNextRepair) -> Optio
 #[cfg(test)]
 #[path = "agent_stub_run_line_tests.rs"]
 mod run_line_tests;
+
+/// The check to rerun after the stub is filled in. It names the root, so it
+/// reads the stubbed project from any directory.
+fn check_command(options: &AgentStubOptions) -> String {
+    let root = shell_arg(&bound_root(&options.root.to_string_lossy()));
+    format!("ripr check --root {root}")
+}
 
 fn write_command(options: &AgentStubOptions) -> String {
     let root = shell_arg(&bound_root(&options.root.to_string_lossy()));
