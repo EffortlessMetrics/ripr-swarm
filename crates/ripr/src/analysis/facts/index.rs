@@ -157,6 +157,10 @@ pub struct RustIndex {
     /// The identifier the root package's library is imported as (#8999);
     /// `None` when not established. Not serialized, like `macro_owned_crates`.
     pub(crate) root_library_name: Option<String>,
+    /// The root functions the library re-exports under another name (#20212),
+    /// as the renamed-import pass read them; `None` when there are none. Not
+    /// serialized. Read it through [`Self::root_reexports_read_by`].
+    pub(super) root_reexports: Option<crate::analysis::syntax::renamed_import::RootReexports>,
     /// `package_names` plus the crate names of workspace members that have
     /// at least one indexed file. Only the trusted-macro binding scan reads
     /// it: a glob import from such a crate brings in macros whose

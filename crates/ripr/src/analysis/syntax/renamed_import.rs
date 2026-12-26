@@ -5,12 +5,59 @@
 
 use super::name_scope::{NameScope, NameScopes, UseBinding};
 use crate::analysis::extract::mask_comments_and_strings;
+use std::collections::BTreeMap;
 
 /// One renaming import credited as the path it names.
 pub(crate) struct Alias {
     pub(crate) bound: String,
     /// The imported path, spelled as the `use` spells it.
     pub(crate) path: Vec<String>,
+}
+
+/// The functions the root library re-exports under another name (#20212),
+/// under the crate name an integration test imports them by.
+#[derive(Clone, Debug)]
+pub(crate) struct RootReexports {
+    pub(crate) crate_name: String,
+    /// Re-exported name to the root function it renames; never empty.
+    pub(crate) renames: BTreeMap<String, String>,
+}
+
+impl RootReexports {
+    /// Cheap necessary condition: `source` spells one of the names.
+    pub(crate) fn may_be_named_in(&self, source: &str) -> bool {
+        self.renames
+            .keys()
+            .any(|name| source.contains(name.as_str()))
+    }
+
+    /// The path of the function the imported `path` re-exports.
+    fn original(&self, path: &[String]) -> Option<Vec<String>> {
+        let [crate_name, name] = path else {
+            return None;
+        };
+        if *crate_name != self.crate_name {
+            return None;
+        }
+        let original = self.renames.get(name)?;
+        Some(vec![crate_name.clone(), original.clone()])
+    }
+}
+
+/// Every alias whose calls in `text` are written as the path they stand
+/// for. The fact pass and the assertion-context read both take their names
+/// from here, so the text one writes is the text the other accepts.
+pub(crate) fn test_aliases(
+    scopes: &NameScopes,
+    reexports: Option<&RootReexports>,
+    text: &str,
+) -> Vec<Alias> {
+    let mut aliases = unambiguous_aliases(scopes);
+    if let Some(reexports) = reexports {
+        aliases.extend(reexport_aliases(scopes, reexports));
+    }
+    drop_aliases_macro_input_may_bind(&mut aliases, text);
+    aliases
 }
 
 /// Cheap necessary condition: some `use` item of the file renames a leaf.
@@ -74,7 +121,7 @@ enum AliasShape {
 /// The renaming imports visible to the test whose alias binds exactly one
 /// item: in the test (and the functions around it) or in the module or file
 /// holding it.
-pub(crate) fn unambiguous_aliases(scopes: &NameScopes) -> Vec<Alias> {
+fn unambiguous_aliases(scopes: &NameScopes) -> Vec<Alias> {
     unambiguous_aliases_of(scopes, AliasShape::Function)
 }
 
@@ -145,14 +192,9 @@ fn unambiguous_aliases_of(scopes: &NameScopes, shape: AliasShape) -> Vec<Alias> 
 
 /// The plain imports visible to the test that name a function its crate
 /// root re-exports under another name (#20212): `use demo::cost;` where
-/// `demo`'s root holds `pub use price as cost;`. `renamed` maps the imported
-/// path to the path of the function it re-exports, or `None`. Each import
-/// passes the same scope checks as a renaming import, so the call it binds
+/// `demo`'s root holds `pub use price as cost;`. Each import passes the same scope checks as a renaming import, so the call it binds
 /// is rewritten to that path only where the import provably binds it.
-pub(crate) fn reexport_aliases(
-    scopes: &NameScopes,
-    renamed: impl Fn(&[String]) -> Option<Vec<String>>,
-) -> Vec<Alias> {
+fn reexport_aliases(scopes: &NameScopes, reexports: &RootReexports) -> Vec<Alias> {
     let mut visible: Vec<&NameScope> = Vec::new();
     for scope in &scopes.scopes {
         visible.push(scope);
@@ -166,7 +208,7 @@ pub(crate) fn reexport_aliases(
             let UseBinding::Path(path) = &import.binding else {
                 continue;
             };
-            let Some(target) = renamed(path) else {
+            let Some(target) = reexports.original(path) else {
                 continue;
             };
             let bound = import.bound.as_str();
@@ -253,7 +295,7 @@ fn names_a_fn_item(before: &str) -> bool {
 /// call (`dt(..)`), a method or field name and a path segment are known not to
 /// bind. Any other mention may be a parameter, a `let`, a match arm, a nested
 /// `fn` or an import. A glob import there may bind any name.
-pub(crate) fn drop_aliases_macro_input_may_bind(aliases: &mut Vec<Alias>, text: &str) {
+fn drop_aliases_macro_input_may_bind(aliases: &mut Vec<Alias>, text: &str) {
     if aliases.is_empty() || !text.contains('!') {
         return;
     }
@@ -393,13 +435,14 @@ pub(crate) fn aliases_of_fn(
     function: &ra_ap_syntax::ast::Fn,
     lines: &super::ra::LineIndex,
     index: &super::name_scope::TreeScopeIndex,
+    reexports: Option<&RootReexports>,
 ) -> Vec<Alias> {
-    let mut aliases = unambiguous_aliases(&index.scopes_of_fn(function, lines));
-    if !aliases.is_empty() {
-        use ra_ap_syntax::AstNode;
-        drop_aliases_macro_input_may_bind(&mut aliases, &function.syntax().text().to_string());
-    }
-    aliases
+    use ra_ap_syntax::AstNode;
+    test_aliases(
+        &index.scopes_of_fn(function, lines),
+        reexports,
+        &function.syntax().text().to_string(),
+    )
 }
 
 #[cfg(test)]

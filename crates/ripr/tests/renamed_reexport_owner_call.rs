@@ -21,6 +21,8 @@ const MANIFEST: &str =
 
 const DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,3 +1,3 @@\n pub fn price(q: u32, r: u32) -> u32 {\n-    q * r + 1\n+    q + r + 1\n }\n";
 
+const PRICE: &str = "pub fn price(q: u32, r: u32) -> u32 {\n    q + r + 1\n}\n";
+
 /// The class of the one finding on line 2 of `src/lib.rs`, given the rest
 /// of the library after `price` and the body of `tests/y.rs`.
 fn class(lib_rest: &str, y: &str) -> Result<String, String> {
@@ -29,6 +31,25 @@ fn class(lib_rest: &str, y: &str) -> Result<String, String> {
 
 /// The class of that finding and the names of its related tests.
 fn finding(lib_rest: &str, y: &str) -> Result<(String, Vec<String>), String> {
+    finding_in(
+        &format!("{PRICE}{lib_rest}"),
+        DIFF,
+        &[
+            (
+                "x.rs",
+                "use demo::price;\n\n#[test]\nfn a() {\n    assert_eq!(price(2, 2), 5);\n}\n",
+            ),
+            ("y.rs", y),
+        ],
+    )
+}
+
+/// The class and related tests of the one finding on line 2 of `lib`.
+fn finding_in(
+    lib: &str,
+    diff: &str,
+    tests: &[(&str, &str)],
+) -> Result<(String, Vec<String>), String> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let path = std::env::temp_dir().join(format!(
         "ripr-renamed-reexport-{}-{}",
@@ -41,19 +62,12 @@ fn finding(lib_rest: &str, y: &str) -> Result<(String, Vec<String>), String> {
     std::fs::create_dir(root.join("src")).map_err(|error| error.to_string())?;
     std::fs::create_dir(root.join("tests")).map_err(|error| error.to_string())?;
     std::fs::write(root.join("Cargo.toml"), MANIFEST).map_err(|error| error.to_string())?;
-    std::fs::write(
-        root.join("src/lib.rs"),
-        format!("pub fn price(q: u32, r: u32) -> u32 {{\n    q + r + 1\n}}\n{lib_rest}"),
-    )
-    .map_err(|error| error.to_string())?;
-    std::fs::write(
-        root.join("tests/x.rs"),
-        "use demo::price;\n\n#[test]\nfn a() {\n    assert_eq!(price(2, 2), 5);\n}\n",
-    )
-    .map_err(|error| error.to_string())?;
-    std::fs::write(root.join("tests/y.rs"), y).map_err(|error| error.to_string())?;
+    std::fs::write(root.join("src/lib.rs"), lib).map_err(|error| error.to_string())?;
+    for (name, text) in tests {
+        std::fs::write(root.join("tests").join(name), text).map_err(|error| error.to_string())?;
+    }
     let diff_file = root.join("change.diff");
-    std::fs::write(&diff_file, DIFF).map_err(|error| error.to_string())?;
+    std::fs::write(&diff_file, diff).map_err(|error| error.to_string())?;
     let report = check_workspace(CheckInput {
         root: root.clone(),
         diff_file: Some(diff_file),
@@ -131,6 +145,70 @@ fn a_cost_the_reexport_does_not_provably_bind_earns_no_credit() -> Result<(), St
             return Err(format!(
                 "{lib_rest}: `cost` is not provably `price`; got {class} with {related:?}"
             ));
+        }
+    }
+    Ok(())
+}
+
+const TAX_DIFF: &str = "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,3 +1,3 @@\n pub fn tax(n: i32) -> i32 {\n-    n - 1\n+    n + 1\n }\n";
+
+/// A call through the re-export beside another function's check leaves that
+/// check's answer alone.
+#[test]
+fn a_renamed_reexport_call_keeps_the_answer_of_the_tests_other_checks() -> Result<(), String> {
+    let lib = "pub fn tax(n: i32) -> i32 {\n    n + 1\n}\npub fn price(n: i32) -> i32 {\n    n * 5\n}\npub use price as cost;\n";
+    for (name, line) in [
+        ("price", "assert_eq!(price(1), 5);"),
+        ("cost", "assert_eq!(cost(1), 5);"),
+        ("cost", "let n = cost(1);\n    assert_eq!(n, 5);"),
+    ] {
+        let test = format!(
+            "use demo::{{tax, {name}}};\n\n#[test]\nfn t() {{\n    assert_eq!(tax(2), 3);\n    {line}\n}}\n"
+        );
+        let (class, related) = finding_in(lib, TAX_DIFF, &[("t.rs", &test)])?;
+        if class != "exposed" || related != ["t"] {
+            return Err(format!("{line}: got {class} with {related:?}"));
+        }
+    }
+    Ok(())
+}
+
+/// With no other test in the workspace, the re-exported name reads like the
+/// original one: credited when the values differ, not when both versions of
+/// `price` agree on them.
+#[test]
+fn a_renamed_reexport_call_alone_reads_like_the_original_name() -> Result<(), String> {
+    let lib = format!("{PRICE}pub use price as cost;\n");
+    for (check, exposed) in [("(3, 3), 7", true), ("(2, 2), 5", false)] {
+        let class = |name: &str| {
+            let test = format!(
+                "use demo::{name};\n\n#[test]\nfn z() {{\n    assert_eq!({name}{check});\n}}\n"
+            );
+            finding_in(&lib, DIFF, &[("z.rs", &test)]).map(|(class, _)| class)
+        };
+        let (direct, renamed) = (class("price")?, class("cost")?);
+        if renamed != direct || (renamed == "exposed") != exposed {
+            return Err(format!("{check}: price {direct}, cost {renamed}"));
+        }
+    }
+    Ok(())
+}
+
+/// A lone test of a `cost` that is another function, or may be one, earns
+/// nothing for `price`.
+#[test]
+fn a_lone_test_of_another_cost_earns_no_credit() -> Result<(), String> {
+    let other = "pub fn other(q: u32, r: u32) -> u32 {\n    q * r - 2\n}\n";
+    let own = "pub fn cost(q: u32, r: u32) -> u32 {\n    q * r - 2\n}\n".to_string();
+    let twins = format!(
+        "{other}#[cfg(any())]\npub use price as cost;\n#[cfg(not(any()))]\npub use other as cost;\n"
+    );
+    let shadowed = "pub use price as cost;\n".to_string();
+    let local = "use demo::cost;\n\n#[test]\nfn z() {\n    fn cost(q: u32, r: u32) -> u32 {\n        q * r - 2\n    }\n    assert_eq!(cost(3, 3), 7);\n}\n";
+    for (lib_rest, test) in [(own, Y_COST), (twins, Y_COST), (shadowed, local)] {
+        let (class, related) = finding_in(&format!("{PRICE}{lib_rest}"), DIFF, &[("z.rs", test)])?;
+        if class != "no_static_path" || !related.is_empty() {
+            return Err(format!("{lib_rest}: got {class} with {related:?}"));
         }
     }
     Ok(())
