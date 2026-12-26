@@ -8097,9 +8097,9 @@ const PRIMED_REBOUND_SCANS: [(bool, &[&str]); 4] = [
 ///
 /// Each of those scans otherwise ran in line on the classify worker that
 /// asked first, and workers that miss the memo together each run it, so a
-/// four-worker run walked the corpus four times per name set. Here every
-/// file is read once for all the name sets (its parse is shared between
-/// them) and the files are read over the pool, as
+/// four-worker run walked the corpus four times per name set. Here each
+/// file is read for every name set on one thread, so the sets share its
+/// memoized parse, and the files are read over the pool, as
 /// [`super::owner_pin::OwnerPinSyntax::prime_workspace_macro_scan`] reads
 /// its scan. Each memo entry is the ordered fold [`rebound_scan`] computes,
 /// so no answer changes.

@@ -6975,6 +6975,59 @@ fn primed_rebound_scans_hold_the_in_line_answers_and_are_not_rerun() {
 }
 
 #[test]
+fn primed_rebound_scans_keep_each_module_edge_reading() {
+    // #21592: a `#[macro_use]` module counts as binding every name until
+    // the composition resolves it to an indexed file (#17911), so the two
+    // readings of one name set differ here. Priming must fill each entry
+    // with its own reading.
+    use super::{ASSERTION_MACROS, names_rebound_sites, prime_rebound_scans};
+    use crate::analysis::facts::{SourceRoleProvenanceEdge, SourceRoleProvenanceEdgeKind};
+    let build = || {
+        let mut index = rebound_scan_index(&[
+            "#[macro_use]\nmod helpers;\n",
+            "pub fn score(amount: i32) -> bool {\n    amount > 10\n}\n",
+        ]);
+        index.execution_module_parents = Some(
+            [(
+                PathBuf::from("src/file1.rs"),
+                vec![SourceRoleProvenanceEdge {
+                    kind: SourceRoleProvenanceEdgeKind::Module,
+                    parent: PathBuf::from("src/file0.rs"),
+                    child: PathBuf::from("src/file1.rs"),
+                    declaration: "mod helpers;".to_string(),
+                    line: 2,
+                    requires_test: false,
+                    block_level: false,
+                }],
+            )]
+            .into_iter()
+            .collect(),
+        );
+        index
+    };
+    let in_line = build();
+    let primed = build();
+    prime_rebound_scans(&primed);
+    let read = |index: &crate::analysis::rust_index::RustIndex, resolve| {
+        format!(
+            "{:?}",
+            names_rebound_sites(index, &ASSERTION_MACROS, resolve)
+        )
+    };
+    assert_eq!(
+        read(&in_line, false),
+        "ReboundSites { anywhere: true, expansion: {} }"
+    );
+    assert_eq!(
+        read(&in_line, true),
+        "ReboundSites { anywhere: false, expansion: {} }"
+    );
+    assert_eq!(read(&primed, false), read(&in_line, false));
+    assert_eq!(read(&primed, true), read(&in_line, true));
+    assert_eq!(primed.call_identity_memos.rebound_scan_count(), 4);
+}
+
+#[test]
 fn workers_that_miss_one_rebound_key_together_scan_once() {
     // #21592: four classify workers that asked for one name set together
     // each walked the corpus. The first now computes and the rest wait.

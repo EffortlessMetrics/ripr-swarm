@@ -682,7 +682,7 @@ impl CallIdentityMemos {
     /// [`clear`](Self::clear) these memos. Workers that miss one key
     /// together wait for the first to finish its scan rather than each
     /// walking the corpus (#21592); other keys stay free. The scan runs in
-    /// line and asks for no other memo, so the wait cannot cycle.
+    /// line and never asks for a rebound answer, so the wait cannot cycle.
     pub(in crate::analysis) fn macro_rebound(
         &self,
         key: (bool, Vec<String>),
@@ -707,9 +707,10 @@ impl CallIdentityMemos {
         .clone()
     }
 
-    /// How many unmemoized rebound scans ran on this index (#10977
-    /// scaling probe). Every repeated probe of one analysis must reuse
-    /// the first scan, so a repeated fixed-set query keeps this at one.
+    /// How many rebound memo entries were filled on this index, by an
+    /// in-line scan or by the priming pass (#10977 scaling probe). Every
+    /// repeated probe of one analysis must reuse the first scan, so a
+    /// repeated fixed-set query keeps this at one.
     #[cfg(test)]
     pub(in crate::analysis) fn rebound_scan_count(&self) -> usize {
         self.rebound_scans
