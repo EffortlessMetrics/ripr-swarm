@@ -1983,8 +1983,20 @@ the rule; ripr still reports only what the static shape shows.
     list or starred target or by a walrus, or call a method on `N` or on
     such an attribute, or pass either to a call other than `str`, `repr`, `len`, `type` or
     `isinstance` (`setattr(N.value, ...)`), or assign a value that reads
-    `N` (`msg = str(N.value)` would alias it); a compound statement in
-    between also ends the search. The joined comparison text omits its failure message. A comparison inside the `with` body
+    `N`; a compound statement in between also ends the search. One such
+    assignment is read (#20586): `name = <read>`, with a plain local name and
+    one of the reads above. The comparison may then use `name` for the read,
+    or, when `name` holds the error itself, `str(name)`, `repr(name)`,
+    `name.args` or a literal index of it. The bounds on `N` apply to `name`
+    too, the other operand is a literal, and only such assignments and
+    assertions that call nothing but pure builtins stand between the `with`
+    and the comparison. The other operand must not follow the error
+    (#20586): a call of a plain function, which may call the owner again,
+    another caught error (`str(other.value)`), or a name assigned from one of
+    these after the `with` promotes nothing. A class, a method such as
+    `.format(...)` and a pure builtin may build it. `return`, `pytest.skip`,
+    `pytest.xfail`, `pytest.exit`, `self.skipTest` and a rebound `str` or
+    `repr` end the search. A name assigned before the `with` is not followed. The joined comparison text omits its failure message. A comparison inside the `with` body
     does not count: it runs only when nothing is raised. Rule 1 applies
     to that comparison first: a tautology does not promote. The value
     assertion keeps its own table row. The promoted item, its `with`
