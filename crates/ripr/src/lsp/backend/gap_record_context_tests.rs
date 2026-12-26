@@ -230,6 +230,85 @@ fn collect_context_unknown_gap_does_not_project_an_unrelated_stale_ledger() -> R
     Ok(())
 }
 
+/// The fixture ledger with its verify and receipt commands replaced.
+fn write_gap_ledger_with_commands(root: &Path, verify: &str, receipt: &str) -> Result<(), String> {
+    let path = root.join(DEFAULT_GAP_DECISION_LEDGER_OUT);
+    let mut ledger = serde_json::from_str::<serde_json::Value>(gap_ledger_json())
+        .map_err(|err| format!("parse fixture ledger failed: {err}"))?;
+    let record = ledger
+        .pointer_mut("/records/0")
+        .and_then(serde_json::Value::as_object_mut)
+        .ok_or("fixture ledger has no first record")?;
+    record.insert(
+        "verification_commands".to_string(),
+        serde_json::json!([verify]),
+    );
+    record.insert("receipt_command".to_string(), serde_json::json!(receipt));
+    let stamped = crate::output::gap_source_subject::with_source_subject_for_test(root, ledger);
+    fs::write(path, stamped.to_string())
+        .map_err(|err| format!("write gap ledger in {} failed: {err}", root.display()))
+}
+
+/// #4001: the context packet's copied commands name the selected workspace
+/// root instead of the recorded `--root .`, and a command naming another
+/// root withholds the packet with a typed refusal.
+#[test]
+fn collect_context_packet_binds_recorded_commands_to_the_workspace_root() -> Result<(), String> {
+    let gap_id = "gap:pr:pricing:threshold-boundary";
+    let args_value = serde_json::json!({ "gap_id": gap_id });
+    let args = args_value
+        .as_object()
+        .ok_or_else(|| "expected object args".to_string())?;
+    let config = crate::config::RiprConfig::default();
+
+    let root = temp_root()?;
+    write_gap_ledger_with_commands(
+        &root,
+        "ripr agent verify --root . --json",
+        "ripr agent receipt --root . --json",
+    )?;
+    let packet = collect_gap_record_context_packet(&root, &config, args, gap_id)
+        .ok_or_else(|| "expected gap packet".to_string())?;
+    let bound = crate::agent::loop_commands::shell_arg(&crate::agent::loop_commands::bound_root(
+        &root.to_string_lossy(),
+    ));
+    let verify = format!("ripr agent verify --root {bound} --json");
+    let receipt = format!("ripr agent receipt --root {bound} --json");
+    let gap_packet = &packet["packets"][0];
+    if gap_packet["verification_commands"][0] != verify.as_str()
+        || gap_packet["verify_command"] != verify.as_str()
+        || gap_packet["receipt_command"] != receipt.as_str()
+    {
+        return Err(format!(
+            "commands must name the workspace root: {gap_packet}"
+        ));
+    }
+    if packet.to_string().contains("--root . ") {
+        return Err(format!("packet carries a portable root: {packet}"));
+    }
+
+    write_gap_ledger_with_commands(
+        &root,
+        "ripr agent verify --root ../elsewhere --json",
+        "ripr agent receipt --root . --json",
+    )?;
+    let withheld = collect_gap_record_context_packet(&root, &config, args, gap_id)
+        .ok_or_else(|| "expected a typed sentinel".to_string())?;
+    // The record reader already refuses this spelling before the binder
+    // sees it; either typed refusal is a withheld packet.
+    if withheld["status"] != "not_actionable_or_incomplete"
+        || withheld.get("packets").is_some()
+        || withheld.to_string().contains("elsewhere")
+    {
+        return Err(format!(
+            "a foreign root must withhold the packet: {withheld}"
+        ));
+    }
+    fs::remove_dir_all(&root)
+        .map_err(|err| format!("remove temp root {} failed: {err}", root.display()))?;
+    Ok(())
+}
+
 fn temp_root() -> Result<PathBuf, String> {
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)

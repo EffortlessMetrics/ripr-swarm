@@ -1337,6 +1337,30 @@ fn check_inner(
             ),
             None => crate::domain::GitCandidateBase::EmptyTree,
         };
+        // #20658: `HEAD` is resolved here, so the subject only ever holds an
+        // object ID. Every other spelling still has to be a full object ID.
+        let resolved_head =
+            if tree == crate::analysis::git_candidate_execution::HEAD_CANDIDATE_SPELLING {
+                let id = crate::analysis::git_candidate_execution::resolve_head_tree(
+                    &input.root,
+                    input.git_timeout,
+                )
+                .map_err(|error| {
+                    super::check_fanout::refuse(
+                        super::check_fanout::refusal_destination(
+                            fanout_custody.as_ref(),
+                            output_dir.as_deref(),
+                        ),
+                        &envelope_input,
+                        effective_format,
+                        error,
+                    )
+                })?;
+                Some(id)
+            } else {
+                None
+            };
+        let tree = resolved_head.as_deref().unwrap_or(tree);
         let candidate = crate::domain::GitObjectId::parse(tree).map_err(|error| {
             super::check_fanout::refuse(
                 super::check_fanout::refusal_destination(
@@ -1557,8 +1581,7 @@ fn check_inner(
         // remains supported.
         if input.perl_facts_path.is_none()
             && config
-                .perl()
-                .producer()
+                .active_perl_producer()
                 .is_some_and(app::is_managed_perl_producer)
         {
             return Err(super::check_fanout::refuse(
@@ -2328,11 +2351,23 @@ fn check_inner(
     if let Some(suppression) = &output.suppression
         && !suppression.warnings.is_empty()
     {
-        eprintln!(
-            "ripr: {} suppression policy warning(s). Run `ripr check` (human format) for details, \
-             or review the suppression policy file for expired or unmatched entries.",
-            suppression.warnings.len()
-        );
+        // #20604: a human report already lists each one as a `policy
+        // warning:` line, so sending the reader to "`ripr check` (human
+        // format)" from that same run points at the command they just ran.
+        if matches!(format, OutputFormat::Human | OutputFormat::HumanFull) {
+            eprintln!(
+                "ripr: {} suppression policy warning(s). See the `policy warning:` lines in this \
+                 report, and review the suppression policy file for expired or \
+                 unmatched entries.",
+                suppression.warnings.len()
+            );
+        } else {
+            eprintln!(
+                "ripr: {} suppression policy warning(s). Run `ripr check` (human format) for details, \
+                 or review the suppression policy file for expired or unmatched entries.",
+                suppression.warnings.len()
+            );
+        }
     }
     // RIPR-SPEC-0112: the analysis sets `unanalyzed_working_tree` when a
     // committed-history diff (an explicit --base or the resolved default base;
