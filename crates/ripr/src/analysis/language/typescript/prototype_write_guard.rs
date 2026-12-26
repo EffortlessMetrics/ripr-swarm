@@ -647,14 +647,10 @@ fn prototype_passed_to_call(
             continue;
         }
         let args = &source[idx + 1..];
-        let Some(end) = super::classifier::balanced_close_offset(args) else {
+        let Some(end) = call_close_offset(args) else {
             dynamic = true;
             continue;
         };
-        if end > MAX_ARGUMENT_BYTES {
-            dynamic = true;
-            continue;
-        }
         let args = &args[..end];
         let Some(first) = first_argument(args) else {
             continue;
@@ -668,6 +664,24 @@ fn prototype_passed_to_call(
         }
     }
     dynamic
+}
+
+/// Byte offset in `args` (the text after a call's `(`) of the parenthesis
+/// that closes the call, when it lies within [`MAX_ARGUMENT_BYTES`]; `None`
+/// for a later close or none.
+///
+/// The search reads only the characters that start within the limit. The
+/// rest of the source cannot move a close found there, and a call whose
+/// close lies further on is a dynamic write to the caller whatever follows,
+/// so a call that wraps a large body, or an unclosed quote, no longer reads
+/// to the end of the file at every call inside it (#20620).
+fn call_close_offset(args: &str) -> Option<usize> {
+    // The first character boundary after byte `MAX_ARGUMENT_BYTES`: a
+    // character that starts at or before the limit ends within four bytes.
+    let window_end = (MAX_ARGUMENT_BYTES + 1..=MAX_ARGUMENT_BYTES + 4)
+        .find(|end| args.is_char_boundary(*end))
+        .unwrap_or(args.len());
+    super::classifier::balanced_close_offset(&args[..window_end])
 }
 
 /// Read-only `Object.prototype` methods a test borrows through `.call` or

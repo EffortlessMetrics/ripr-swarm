@@ -9570,6 +9570,8 @@ fn expected_side_calls_owner(assertion: &TypeScriptAssertion, owner_name: &str) 
 /// Byte offset of the matching close parenthesis within `inner` (which
 /// excludes the opening paren), string-aware; `None` when unbalanced.
 pub(super) fn balanced_close_offset(inner: &str) -> Option<usize> {
+    #[cfg(test)]
+    CLOSE_SEARCH_INPUT_BYTES.with(|bytes| bytes.set(bytes.get() + inner.len()));
     let mut depth = 0usize;
     let mut quote: Option<char> = None;
     let mut escaped = false;
@@ -9598,6 +9600,14 @@ pub(super) fn balanced_close_offset(inner: &str) -> Option<usize> {
         }
     }
     None
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Bytes this thread has handed to [`balanced_close_offset`]: the most
+    /// its searches could have read.
+    pub(super) static CLOSE_SEARCH_INPUT_BYTES: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
 }
 
 /// Expected-side liveness for a witnessed boundary assertion (#4102).

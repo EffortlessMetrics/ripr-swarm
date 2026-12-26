@@ -1,6 +1,7 @@
 #![cfg(not(ripr_lib_test_skip = "analysis::language::typescript"))]
+use super::super::classifier::CLOSE_SEARCH_INPUT_BYTES;
 use super::{
-    PrototypeWrites, WHOLE_SOURCE_NAME_READS, prototype_writes,
+    MAX_ARGUMENT_BYTES, PrototypeWrites, WHOLE_SOURCE_NAME_READS, prototype_writes,
     prototype_written_dynamically as written, source_prototype_member_writes,
 };
 
@@ -296,4 +297,102 @@ fn a_remembered_answer_is_the_answer_of_the_source_it_was_read_from() {
     let other_rebound = "class Cart {}\nObject.keys(Cart.prototype);\n\
                          Reflect.ownKeys(Cart.prototype);\nconst Reflect = fake;\n";
     assert!(source_prototype_member_writes(other_rebound).dynamic);
+}
+
+/// The bytes a scan hands to the close search, and its result.
+fn close_search_bytes<T>(scan: impl FnOnce() -> T) -> (usize, T) {
+    let before = CLOSE_SEARCH_INPUT_BYTES.with(std::cell::Cell::get);
+    let result = scan();
+    (
+        CLOSE_SEARCH_INPUT_BYTES.with(std::cell::Cell::get) - before,
+        result,
+    )
+}
+
+/// `jest.spyOn(N.prototype, 'm' <spaces>)` whose close parenthesis sits
+/// `close_offset` bytes after the call's `(`.
+fn spy_call_closing_at(close_offset: usize) -> String {
+    let arguments = "N.prototype, 'm'";
+    format!(
+        "jest.spyOn({arguments}{});",
+        " ".repeat(close_offset - arguments.len())
+    )
+}
+
+#[test]
+fn a_call_close_at_the_argument_limit_is_read_and_one_past_it_is_dynamic() {
+    // Close exactly at the limit: the member is named.
+    let at_limit = prototype_writes(&spy_call_closing_at(MAX_ARGUMENT_BYTES));
+    assert_eq!(at_limit.named, ["m"]);
+    assert!(!at_limit.dynamic);
+    // One byte further: a dynamic write, as before the search was bounded.
+    let past_limit = prototype_writes(&spy_call_closing_at(MAX_ARGUMENT_BYTES + 1));
+    assert!(past_limit.named.is_empty());
+    assert!(past_limit.dynamic);
+    // A call that never closes, and one whose quote never closes.
+    assert!(prototype_writes("jest.spyOn(N.prototype, 'm'").dynamic);
+    assert!(prototype_writes("jest.spyOn(N.prototype, 'm);").dynamic);
+    // Text after a close within the limit does not move it: an unclosed
+    // quote later in the file leaves the call read.
+    let then_unclosed = format!("{}\nconst s = 'open", spy_call_closing_at(40));
+    let writes = prototype_writes(&then_unclosed);
+    assert_eq!(writes.named, ["m"]);
+    assert!(!writes.dynamic);
+}
+
+#[test]
+fn a_call_close_search_stops_on_a_character_boundary() {
+    // A two-, three- and four-byte character straddling the limit, inside a
+    // string argument: the close after it is past the limit, and the search
+    // does not split the character.
+    for wide in ['\u{e9}', '\u{20ac}', '\u{1f600}'] {
+        for lead in 1..wide.len_utf8() {
+            // `lead` bytes of the character sit at or before the limit.
+            let head = "N.prototype, '";
+            let fill = MAX_ARGUMENT_BYTES + 1 - lead - head.len();
+            let source = format!("jest.spyOn({head}{}{wide}');", "a".repeat(fill));
+            let writes = prototype_writes(&source);
+            assert!(writes.dynamic, "{wide:?} with {lead} byte(s) inside");
+            assert!(writes.named.is_empty());
+        }
+        // The character ending exactly at the limit, then the close: read.
+        let arguments = format!("N.prototype, '{wide}'");
+        let source = format!(
+            "jest.spyOn({arguments}{});",
+            " ".repeat(MAX_ARGUMENT_BYTES - arguments.len())
+        );
+        assert_eq!(prototype_writes(&source).named, [wide.to_string()]);
+    }
+}
+
+#[test]
+fn a_wrapping_call_is_not_re_read_to_its_close_by_every_call_inside_it() {
+    // One outer call wraps `inner` calls, so its close is far from each of
+    // them, and `function (` and the outer call search past the limit.
+    let wrapped = |inner: usize| {
+        let mut source = String::from("describe('suite', function () {\n");
+        for index in 0..inner {
+            source.push_str(&format!("  check(value{index}, compute(value{index}));\n"));
+        }
+        source.push_str("});\nN.prototype.keep = 1;\n");
+        source
+    };
+    let source = wrapped(4000);
+    assert!(source.len() > 20 * MAX_ARGUMENT_BYTES);
+    let (bytes, writes) = close_search_bytes(|| prototype_writes(&source));
+    // The outer call closes past the limit: dynamic, as before.
+    assert!(writes.dynamic);
+    let calls = source.matches('(').count();
+    assert!(
+        bytes <= calls * (MAX_ARGUMENT_BYTES + 4),
+        "{bytes} bytes searched for {calls} calls in {} bytes of source",
+        source.len()
+    );
+
+    // An unclosed quote used to send every call before it to the end of the
+    // file.
+    let unclosed = format!("{}const s = 'never closed;\n{}", wrapped(10), wrapped(4000));
+    let (bytes, _) = close_search_bytes(|| prototype_writes(&unclosed));
+    let calls = unclosed.matches('(').count();
+    assert!(bytes <= calls * (MAX_ARGUMENT_BYTES + 4));
 }
