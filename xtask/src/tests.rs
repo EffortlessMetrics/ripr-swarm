@@ -50887,7 +50887,7 @@ fn preview_editor_workflow_fixtures_pin_preview_boundaries() -> Result<(), Strin
     assert!(
         python
             .action_titles
-            .contains(&"Inspect finding: copy context packet".to_string())
+            .contains(&"Inspect finding: copy details as JSON".to_string())
     );
     assert!(python.context.refresh_available);
     assert!(!python.context.agent_packet_command_available);
@@ -50904,7 +50904,7 @@ fn preview_editor_workflow_fixtures_pin_preview_boundaries() -> Result<(), Strin
     assert!(
         typescript
             .action_titles
-            .contains(&"Inspect finding: copy context packet".to_string())
+            .contains(&"Inspect finding: copy details as JSON".to_string())
     );
     assert!(typescript.context.refresh_available);
     assert!(!typescript.context.agent_packet_command_available);

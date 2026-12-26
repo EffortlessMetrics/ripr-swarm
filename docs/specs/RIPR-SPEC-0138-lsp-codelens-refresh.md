@@ -71,10 +71,9 @@ computed from a committed snapshot's structured fields:
 - the snapshot's input identity (`input_identity_id()`).
 
 Deliberately excluded: wall-clock fields (snapshot age, refresh duration) and
-rendered title text. The `· as of Xs ago` title suffix changes on every
-snapshot without changing the semantic lens view, so comparing titles would
-falsely trigger a refresh on every commit; only structured inputs are
-compared. Findings order does not affect the identity.
+rendered title text; only structured inputs are compared, so a new snapshot
+with the same lens view sends no refresh. For the same reason a title carries
+no snapshot age (RIPR-SPEC-0100): nothing would update it. Findings order does not affect the identity.
 
 ### Refresh emission
 

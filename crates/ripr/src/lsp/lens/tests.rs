@@ -16,6 +16,7 @@ use crate::lsp::state::{AnalysisSnapshot, RefreshMetadata};
 use crate::lsp::{OPEN_RELATED_TEST_COMMAND, SHOW_RELATED_TEST_COMMAND};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::time::Duration;
 use tower_lsp_server::ls_types::{Diagnostic, Position, Range};
 
 fn parse_uri(s: &str) -> Result<Uri, String> {
@@ -203,7 +204,7 @@ fn make_snapshot_with_findings(root: &str, findings: Vec<Finding>) -> AnalysisSn
 #[test]
 fn lens_view_identity_ignores_wall_clock_age() -> Result<(), String> {
     // The wall-clock trap (#2032): a byte-identical re-commit differs only
-    // in refresh metadata, which feeds the rendered `· as of Xs ago`
+    // in refresh metadata, which the hover renders as the snapshot age
     // title suffix. The structured identity must NOT change, or every
     // snapshot would falsely trigger a codeLens refresh.
     let root = "/workspace";
@@ -374,11 +375,11 @@ fn code_lens_wire_advertises_an_honest_registered_refresh() -> Result<(), String
         if !title.contains("2 related tests")
             || !title.ends_with("· refresh saved workspace")
             || !title.contains("exposed")
-            || !title.contains("static, cached")
+            || !title.contains("· static ·")
             || preview != title.contains("preview")
         {
             return Err(format!(
-                "refresh action lost its honest cached summary: {title}"
+                "refresh action lost its honest static summary: {title}"
             ));
         }
         if command
@@ -565,7 +566,7 @@ fn code_lens_response_zero_related_tests_is_honest() -> Result<(), String> {
 fn related_test_lens_title_no_static_path_never_claims_related_test_grip() -> Result<(), String> {
     for count in [0_usize, 1, 3] {
         let finding = make_finding("src/lib.rs", 5, ExposureClass::NoStaticPath, count, None);
-        let title = related_test_lens_title(&finding, None);
+        let title = related_test_lens_title(&finding);
         if !title.contains("no static test path found") {
             return Err(format!(
                 "NoStaticPath count={count} must not imply reach, got: {title}"
@@ -593,8 +594,8 @@ fn related_test_lens_title_no_static_path_names_the_static_limit() {
     for count in [0_usize, 2] {
         let stable = make_finding("src/lib.rs", 5, ExposureClass::NoStaticPath, count, None);
         assert_eq!(
-            related_test_lens_title(&stable, None),
-            "ripr: no static test path found (no path) · static, cached"
+            related_test_lens_title(&stable),
+            "ripr: no static test path found (no path) · static"
         );
         let preview = make_finding(
             "src/lib.rs",
@@ -604,25 +605,31 @@ fn related_test_lens_title_no_static_path_names_the_static_limit() {
             Some(LanguageStatus::Preview),
         );
         assert_eq!(
-            related_test_lens_title(&preview, None),
-            "preview: no static test path found (no path) · static, cached"
+            related_test_lens_title(&preview),
+            "preview: no static test path found (no path) · static"
         );
     }
 }
 
 #[test]
 fn related_test_lens_title_pluralizes_related_test_count() -> Result<(), String> {
-    let one = related_test_lens_title(
-        &make_finding("src/lib.rs", 1, ExposureClass::Exposed, 1, None),
+    let one = related_test_lens_title(&make_finding(
+        "src/lib.rs",
+        1,
+        ExposureClass::Exposed,
+        1,
         None,
-    );
+    ));
     if !one.contains("1 related test (exposed)") || one.contains("1 related tests") {
         return Err(format!("expected singular related test label, got: {one}"));
     }
-    let many = related_test_lens_title(
-        &make_finding("src/lib.rs", 1, ExposureClass::Exposed, 2, None),
+    let many = related_test_lens_title(&make_finding(
+        "src/lib.rs",
+        1,
+        ExposureClass::Exposed,
+        2,
         None,
-    );
+    ));
     if !many.contains("2 related tests (exposed)") {
         return Err(format!("expected plural related tests label, got: {many}"));
     }
@@ -653,7 +660,7 @@ fn code_lens_response_preview_finding_softens() -> Result<(), String> {
         .ok_or("expected command in lens")?
         .title
         .clone();
-    if !title.starts_with("preview: 1 related test (exposed) · static, cached") {
+    if !title.starts_with("preview: 1 related test (exposed) · static") {
         return Err(format!(
             "preview finding must lead with the preview tier and class, got: {title}"
         ));

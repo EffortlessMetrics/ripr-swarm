@@ -436,7 +436,7 @@ the Command Palette, each takes what the cursor line's Quick Fix offers (Open
 Best Related Test also accepts the line's CodeLens), asks which one when there
 are several, and says so when there is none.
 
-The code action `Inspect finding: copy context packet` includes `finding_id` and
+The code action `Inspect finding: copy details as JSON` includes `finding_id` and
 `probe_id` from the diagnostic data so the server can resolve the finding
 without re-running workspace analysis.
 

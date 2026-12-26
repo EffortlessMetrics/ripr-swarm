@@ -2129,7 +2129,7 @@ fn derive_run_status_marks_degraded_component_run_limited() -> Result<(), String
             AnalysisComponent::SeamInventory,
             "seam_diagnostics_not_enabled",
             "repo-wide spot diagnostics require the full diagnostic profile (current: actionable)",
-            "set [lsp] diagnostic_profile = \"full\" in ripr.toml, then run ripr.refresh",
+            "set [lsp] diagnostic_profile = \"full\" in ripr.toml, then run `ripr: Refresh Full Analysis` (`ripr.refresh`)",
         ),
     ];
     let run_status = derive_run_status(&[], &[], &[], false, false, &disclosed);
@@ -2355,7 +2355,7 @@ fn seam_not_enabled_outcome_names_the_enable_route() -> Result<(), String> {
         .unwrap_or_default()
         .to_string();
     if repo_recovery
-        != "set [lsp] diagnostic_profile = \"full\" in ripr.toml, then run ripr.refresh"
+        != "set [lsp] diagnostic_profile = \"full\" in ripr.toml, then run `ripr: Refresh Full Analysis` (`ripr.refresh`)"
     {
         return Err(format!(
             "a ripr.toml profile must route to ripr.toml only: {repo_recovery}"

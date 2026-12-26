@@ -33,7 +33,6 @@ import { statusText, statusSummary, canProjectFirstUsefulAction, workspaceStatus
 import type { RiprStatusKind, RiprStatusState, FirstUsefulActionStatus } from './statusRender';
 import { RiprStatusBarController } from './statusBar';
 import {
-  REPAIR_COCKPIT_DETAILS_HEADER,
   missingRepairQueueLeadLine,
   noSnapshotWorkspaceStatusLine,
   repairCockpitLeadsStatus,
@@ -603,6 +602,12 @@ export class RiprClientController {
   private reportedEnabledLanguages: string[] | undefined;
   private typedAnalysisStatusState: RiprAnalysisStatusPayload['state'] | undefined;
   private readonly dirtyRiprDocuments = new Set<string>();
+  /**
+   * The status `markWorkspaceClean` restored, and for which document. VS Code
+   * reports a buffer clean just before it reports the save that cleaned it, so
+   * the save still replaces exactly this status with the queued one.
+   */
+  private cleanWithoutSave: { uri: string; status: RiprStatusState } | undefined;
   private firstUsefulAction: FirstUsefulActionStatus | undefined;
   private setupStatus: RiprSetupStatus = setupStatusWithoutWorkspace();
   private workspaceRootState: RiprWorkspaceRootState = workspaceRootStateNoWorkspace();
@@ -1673,8 +1678,11 @@ export class RiprClientController {
     if (!this.client || !isRiprFileDocument(document)) {
       return;
     }
-    this.dirtyRiprDocuments.delete(document.uri.toString());
-    if (this.dirtyRiprDocuments.size === 0 && this.status.kind === 'stale') {
+    const uri = document.uri.toString();
+    this.dirtyRiprDocuments.delete(uri);
+    const cleanedBySave = this.cleanWithoutSave?.uri === uri && this.cleanWithoutSave.status === this.status;
+    this.cleanWithoutSave = undefined;
+    if (this.dirtyRiprDocuments.size === 0 && (this.status.kind === 'stale' || cleanedBySave)) {
       this.updateStatus({
         kind: 'analysisQueued',
         summary: 'ripr saved-workspace analysis is queued after save.',
@@ -1688,35 +1696,61 @@ export class RiprClientController {
     if (!isRiprFileDocument(document)) {
       return;
     }
-    const closedWasDirty = this.dirtyRiprDocuments.delete(document.uri.toString());
-    if (this.client && closedWasDirty && this.dirtyRiprDocuments.size === 0 && this.status.kind === 'stale') {
-      // #7340: for a no-save close the on-disk file is byte-identical to the
-      // analyzed snapshot, so the last completed state still describes current
-      // diagnostics. Restore it instead of claiming a queued analysis: the
-      // did_close-triggered refresh is debounced and can silently no-op (no
-      // configured root, configuration failure), in which case a 'queued'
-      // claim would spin until an unrelated event overwrote it — the defect
-      // this fixes. A typed cancelled or superseded refresh can also leave
-      // 'stale' with no dirty buffer, so only a close that actually discards
-      // a dirty buffer restores the completed state. When the close-triggered
-      // refresh does run, its started/completed log lines supersede this
-      // restored status. Before the first completed refresh there is nothing
-      // to restore, so report the paused state with the real refresh
-      // triggers.
-      const closedUnsaved = `Closed unsaved ${document.languageId} buffer without saving: ${document.uri.fsPath}`;
-      const restored = this.lastCompletedStatus;
-      this.updateStatus(restored
-        ? {
-            ...restored,
-            detail: [restored.detail, closedUnsaved].filter((line): line is string => Boolean(line)).join('\n')
-          }
-        : {
-            kind: 'ready',
-            summary: 'ripr diagnostics describe the saved workspace.',
-            detail: closedUnsaved,
-            nextStep: 'Open or save a Rust or enabled preview-language file to refresh diagnostics.'
-          });
+    this.restoreCompletedStatusAfterDiscard(
+      document,
+      `Closed unsaved ${document.languageId} buffer without saving: ${document.uri.fsPath}`
+    );
+  }
+
+  /**
+   * An open buffer matches its saved file again with no `didSave`: the edit
+   * was undone, or the file was reverted or renamed away. Without this the
+   * "unsaved changes" status outlived the edit and every later analysis until
+   * that file was saved.
+   */
+  markWorkspaceClean(document: vscode.TextDocument): void {
+    if (!isRiprFileDocument(document)) {
+      return;
     }
+    const uri = document.uri.toString();
+    if (this.restoreCompletedStatusAfterDiscard(
+      document,
+      `No unsaved changes remain: ${document.uri.fsPath}`
+    )) {
+      this.cleanWithoutSave = { uri, status: this.status };
+    }
+  }
+
+  /** Returns whether the last completed status was restored. */
+  private restoreCompletedStatusAfterDiscard(document: vscode.TextDocument, note: string): boolean {
+    const wasDirty = this.dirtyRiprDocuments.delete(document.uri.toString());
+    if (!this.client || !wasDirty || this.dirtyRiprDocuments.size > 0 || this.status.kind !== 'stale') {
+      return false;
+    }
+    // #7340: the on-disk file is byte-identical to the analyzed snapshot, so
+    // the last completed state still describes current diagnostics. Restore it
+    // instead of claiming a queued analysis: the did_close-triggered refresh
+    // is debounced and can silently no-op (no configured root, configuration
+    // failure), in which case a 'queued' claim would spin until an unrelated
+    // event overwrote it — the defect this fixes. A typed cancelled or
+    // superseded refresh can also leave 'stale' with no dirty buffer, so only
+    // discarding a dirty buffer restores the completed state. When a refresh
+    // does run, its started/completed log lines supersede this restored
+    // status. Before the first completed refresh there is nothing to restore,
+    // so report the paused state with the real refresh triggers.
+    const restored = this.lastCompletedStatus;
+    this.updateStatus(restored
+      ? {
+          ...restored,
+          detail: [restored.detail, note].filter((line): line is string => Boolean(line)).join('\n')
+        }
+      : {
+          kind: 'ready',
+          summary: 'ripr diagnostics describe the saved workspace.',
+          detail: note,
+          nextStep: 'Open or save a Rust or enabled preview-language file to refresh diagnostics.'
+        });
+    return true;
   }
 
   async copyContext(target?: RiprContextTarget): Promise<void> {
@@ -2245,6 +2279,14 @@ export class RiprClientController {
       this.runtime.showInformationMessage('ripr diagnostics refresh requires a running server.');
       return;
     }
+    // A stopped client can stay bound after the crash circuit opens (#15303);
+    // a request to it can only fail, so name the command that helps (#21109).
+    if (!this.clientIsActivelyRunning(client)) {
+      this.warnWithOutput(
+        'ripr could not refresh diagnostics: the server is not running. Run ripr: Restart Server, then try again.'
+      );
+      return;
+    }
     // #8733: the server answers `ripr.refresh` only after the accepted
     // refresh finishes, which can sit pending for the rest of a long
     // analysis; tie immediate feedback to the gesture so the recovery
@@ -2524,11 +2566,12 @@ export class RiprClientController {
       case 'failed':
         this.updateStatus({
           kind: 'analysisFailed',
-          summary: 'ripr analysis failed; last-known-good evidence is retained.',
+          // #21109: before the first completed analysis there is nothing to retain.
+          summary: status.snapshot_id
+            ? 'ripr analysis failed; last-known-good evidence is retained.'
+            : 'ripr analysis failed; no analysis of this workspace has completed yet.',
           detail: `${analysisStatusDetail(status)}\n${failureMessage}${retained}`,
-          nextStep: isBaseUnresolvableFailure(failure?.kind, failureMessage)
-            ? 'Set ripr.baseRef to a ref this repository has (for example main), then run ripr: Refresh Full Analysis.'
-            : `Run ${retry} to retry the saved-workspace analysis.`
+          nextStep: failedAnalysisNextStep(failure, failureMessage, retry)
         });
         return;
       case 'cancelled':
@@ -2572,6 +2615,7 @@ export class RiprClientController {
           components: status.components,
           outcomeLimitations: status.analysis_outcome?.limitations,
           unavailableLanguages: status.unavailable_languages,
+          outcomeKind: status.analysis_outcome?.kind,
           withheldCount: typeof status.withheld_findings?.count === 'number'
             ? status.withheld_findings.count
             : undefined
@@ -3408,8 +3452,8 @@ function statusTooltip(
   const lines = [status.summary];
   // #17414: the cockpit leads only when it carries something the user must
   // see (a saved queue, a fail-closed reason, or a setup blocker). On a normal
-  // first run with no saved gap report it moves to a labelled details section
-  // at the end, and one plain line takes its place here.
+  // first run with no saved gap report one plain line takes its place: every
+  // cockpit field would only repeat that there is no report (#21100).
   // With no project there is no evidence to report: the reason, the next
   // step and the setup context are the whole story.
   if (status.kind === 'noProject') {
@@ -3456,9 +3500,6 @@ function statusTooltip(
     const firstPrLines = firstPrPacketStatusLines(status, context);
     if (firstPrLines.length > 0) {
       lines.push('', ...firstPrLines);
-    }
-    if (!cockpitLeads) {
-      lines.push('', REPAIR_COCKPIT_DETAILS_HEADER, ...cockpitLines.slice(1));
     }
   }
   return lines.join('\n');
@@ -3677,6 +3718,7 @@ function serverStartedSummary(kind: RiprStatusKind): string {
     case 'analysisQueued':
     case 'analysisRunning':
     case 'analysisReady':
+    case 'analysisNothingToCheck':
     case 'analysisFiltered':
     case 'analysisLimited':
     case 'analysisDeferred':
@@ -3721,6 +3763,8 @@ function evidenceFreshnessSummary(kind: RiprStatusKind): string {
       return 'limited; evidence is incomplete, see the next safe action';
     case 'analysisDeferred':
       return 'diagnostics current for the saved workspace; spot and gap evidence deferred until ripr: Refresh Full Analysis';
+    case 'analysisNothingToCheck':
+      return 'current for the saved workspace; its diff against the base holds no changed behavior ripr checks';
     case 'analysisStaticLimit':
       return 'current saved-workspace status reported by server refresh; some findings name a static analysis limit, which a refresh does not change';
     case 'analysisQueued':
@@ -3798,27 +3842,24 @@ function repairFirstStatusLines(
   context: RiprStatusContext
 ): string[] {
   const queue = context.setupStatus.actionableQueue;
-  const lines = ['Editor repair cockpit:'];
-  lines.push(`Workspace actionable state: ${workspaceActionableState(queue)}`);
-  lines.push(`Current-file actionable state: ${currentFileActionableState(queue, context.activeDocumentRelativePath)}`);
+  const lines = ['Repair:'];
+  lines.push(`Saved gap report: ${workspaceActionableState(queue)}`);
+  lines.push(`This file: ${currentFileActionableState(queue, context.activeDocumentRelativePath)}`);
   if (queue.state === 'topActionableGap') {
-    lines.push(`Top repair item: ${queue.topRepair ?? 'not_available'}`);
+    lines.push(`Repair first: ${queue.topRepair ?? 'not reported'}`);
     const identity = queue.canonicalGapId ?? queue.seamId ?? queue.findingId;
     if (identity) {
       lines.push(`Top repair gap: ${identity}`);
     }
-    lines.push(`Related test or target: ${queue.relatedTest ?? queue.sourceFile ?? 'not_available'}`);
-    lines.push(`Verify command: ${queue.verifyCommand ?? 'not_available'}`);
+    lines.push(`Related test or target: ${queue.relatedTest ?? queue.sourceFile ?? 'not reported'}`);
+    lines.push(`Verify command: ${queue.verifyCommand ?? 'not reported'}`);
     lines.push(`Receipt state: ${receiptStateForRepairFirst(context.setupStatus.receipt, firstAction, queue)}`);
     lines.push('Next safe command: run ripr: Start or Continue Repair.');
   } else {
-    lines.push('Top repair item: not_available');
-    lines.push('Related test or target: not_available');
-    lines.push('Verify command: not_available');
     lines.push(`Receipt state: ${receiptStateForRepairFirst(context.setupStatus.receipt, firstAction, queue)}`);
     lines.push(`Next safe command: ${repairFirstFailClosedCommand(status, queue, context)}`);
   }
-  lines.push('Boundary: advisory static projection only; no source edits, generated tests, provider calls, mutation execution, gate decision, or merge approval.');
+  lines.push('This is advice from reading the code. ripr edits no files and runs no tests here, and this approves nothing.');
   return lines;
 }
 
@@ -4092,6 +4133,26 @@ function isBaseUnresolvableFailure(kind: unknown, message: string): boolean {
 }
 
 /**
+ * The next step after a failed analysis (#21109). The server names one that
+ * can work in this repository, because it has the Git facts. Without it (an
+ * older server, or facts that name none) the client names no branch: `main`
+ * may not exist here.
+ */
+function failedAnalysisNextStep(
+  failure: Record<string, unknown> | undefined,
+  failureMessage: string,
+  retry: string
+): string {
+  const step = typeof failure?.next_step === 'string' ? failure.next_step.trim() : '';
+  if (step) {
+    return `${step} Then run ${retry}.`;
+  }
+  return isBaseUnresolvableFailure(failure?.kind, failureMessage)
+    ? `Set ripr.baseRef to a ref this repository has (git branch --all lists them), then run ${retry}.`
+    : `Run ${retry} to retry the saved-workspace analysis.`;
+}
+
+/**
  * One typed per-component outcome record from the server's
  * `ripr/analysisStatus` payload (#5004). The shape is the server's authority
  * (`crates/ripr/src/lsp/component_outcome.rs::status_payload`); the client
@@ -4112,7 +4173,6 @@ interface AnalysisStatusLimitation {
 }
 
 interface RiprAnalysisStatusPayload {
-  analysis_outcome?: { limitations?: AnalysisStatusLimitation[] } | null;
   schema_version: string;
   kind: string;
   state: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled' | 'superseded' | 'stopped';
@@ -4147,6 +4207,8 @@ interface RiprAnalysisStatusPayload {
   unavailable_languages?: AnalysisStatusUnavailableLanguage[];
   /** #13636: gaps the committed snapshot now finds exposed; the server's rows. */
   resolved_findings?: AnalysisStatusResolvedFindings | null;
+  /** The run's typed outcome; only its `kind` and limitations are read here. */
+  analysis_outcome?: { kind?: string; limitations?: AnalysisStatusLimitation[] } | null;
   /** Profile-withheld findings from the committed snapshot (#5276): present
    * with a zero count when nothing is withheld, null without a snapshot. */
   withheld_findings?: {
@@ -4396,6 +4458,8 @@ export function statusForRunStatus(
     /** Typed limitations of the run's analysis outcome. */
     outcomeLimitations?: readonly AnalysisStatusLimitation[];
     unavailableLanguages?: readonly AnalysisStatusUnavailableLanguage[];
+    /** `analysis_outcome.kind` of the committed snapshot. */
+    outcomeKind?: string;
     /** Canonical findings the diagnostic profile withheld (#5276). */
     withheldCount?: number;
   } = {}
@@ -4425,6 +4489,7 @@ function presentRunStatus(
     outcomeLimitations?: readonly AnalysisStatusLimitation[];
     unavailableLanguages?: readonly AnalysisStatusUnavailableLanguage[];
     withheldCount?: number;
+    outcomeKind?: string;
   }
 ): RiprStatusState {
   const dirty = input.dirtyRoutedDocuments ?? [];
@@ -4446,6 +4511,29 @@ function presentRunStatus(
       summary: 'ripr analysis completed with stale or limited evidence.',
       detail: input.detail,
       nextStep: `Run ${input.retryCommand ?? 'ripr: Restart Server'} after resolving the reported limitation.`
+    };
+  }
+  // A clean checkout, or a diff with no changed behavior: "changes checked"
+  // would claim work the run did not do. An unavailable language explains the
+  // empty scope better, and names what to do about it. A run that completed the
+  // spot inventory checked the whole workspace, and may list gaps beside an
+  // empty diff.
+  if (
+    (runStatus === 'seams_deferred' || runStatus === 'full')
+    && EMPTY_SCOPE_OUTCOME_KINDS.has(input.outcomeKind ?? '')
+    && !(runStatus === 'full' && input.components?.some(
+      (component) => component.component === 'seam_inventory' && component.state === 'complete'
+    ))
+    && validUnavailableLanguages(input.unavailableLanguages).length === 0
+  ) {
+    return {
+      kind: 'analysisNothingToCheck',
+      summary: 'ripr found no changed behavior to check in the saved diff against the base.',
+      detail: [
+        input.detail,
+        'This describes the diff ripr read, not the tests: it is not an all-clear. Untracked files are not part of the diff.'
+      ].filter((line): line is string => Boolean(line)).join('\n'),
+      nextStep: 'Change and save a file ripr reads, or set ripr.baseRef to the revision your change branches from.'
     };
   }
   if (runStatus === 'seams_deferred') {
@@ -4645,6 +4733,13 @@ function statusForUnavailableLanguages(
       : languageStep
   };
 }
+
+/** `AnalysisOutcomeKind::is_empty_scope` in ripr-contract. */
+const EMPTY_SCOPE_OUTCOME_KINDS: ReadonlySet<string> = new Set([
+  'no_scope',
+  'no_changed_lines',
+  'no_behavioral_candidates'
+]);
 
 /**
  * Compose the next safe action for a limited-family run (#5004, #5999).

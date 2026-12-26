@@ -87,28 +87,29 @@ export function actionableGapQueueCanBecomeStale(state: RiprActionableGapQueueSt
     || state === 'blocked';
 }
 
+/** Why a saved gap report offers no repair, in words. */
+const NO_REPAIR_REASON: Record<Exclude<RiprActionableGapQueueState, 'topActionableGap'>, string> = {
+  noAction: 'the report lists nothing to repair',
+  reportOnly: 'the report lists gaps to read, none ready to repair',
+  staticLimitOnly: 'every gap in the report hits a static analysis limit',
+  blocked: 'the report is blocked',
+  missing: 'there is no saved report',
+  malformed: 'the report cannot be read',
+  unsupportedSchema: 'the report comes from an incompatible ripr version',
+  wrongRoot: 'the report is for another folder',
+  stale: 'the report is out of date',
+  unsafePath: 'the report names a path outside this folder',
+  unsafeCommand: 'the report holds a command ripr would not write',
+  noWorkspace: 'no folder is open'
+};
+
 export function workspaceActionableState(queue: RiprActionableGapQueueStatus): string {
-  switch (queue.state) {
-    case 'topActionableGap':
-      return `repairable (${queue.actionableGaps ?? 1} actionable; ${queue.relativePath})`;
-    case 'noAction':
-      return `no_action (${queue.relativePath})`;
-    case 'reportOnly':
-      return `report_only (${queue.reportOnlyGaps ?? 0} report-only; ${queue.relativePath})`;
-    case 'staticLimitOnly':
-      return `static_limit_only (${queue.staticLimitOnlyGaps ?? 0} static-limited; ${queue.relativePath})`;
-    case 'blocked':
-    case 'missing':
-    case 'malformed':
-    case 'unsupportedSchema':
-    case 'wrongRoot':
-    case 'stale':
-    case 'unsafePath':
-    case 'unsafeCommand':
-      return `fail_closed (${queue.state}; ${queue.relativePath})`;
-    case 'noWorkspace':
-      return 'fail_closed (no workspace)';
+  if (queue.state === 'topActionableGap') {
+    const gaps = queue.actionableGaps ?? 1;
+    return `${gaps} ${gaps === 1 ? 'gap' : 'gaps'} ready to repair (${queue.relativePath})`;
   }
+  const reason = NO_REPAIR_REASON[queue.state];
+  return queue.state === 'noWorkspace' ? reason : `${reason} (${queue.relativePath})`;
 }
 
 export function currentFileActionableState(
@@ -116,15 +117,15 @@ export function currentFileActionableState(
   activeRelativePath: string | undefined
 ): string {
   if (!activeRelativePath) {
-    return 'fail_closed (no active workspace file)';
+    return 'no file is open';
   }
   if (queue.state !== 'topActionableGap') {
-    return `fail_closed (${queue.state}; ${activeRelativePath})`;
+    return `no repair offered, because ${NO_REPAIR_REASON[queue.state]} (${activeRelativePath})`;
   }
   if (queue.sourceFile && sameWorkspaceRelativePath(activeRelativePath, queue.sourceFile)) {
-    return `repairable (${activeRelativePath})`;
+    return `has the gap to repair first (${activeRelativePath})`;
   }
-  return `no_matching_gap (${activeRelativePath}; top repair source ${queue.sourceFile ?? 'not_available'})`;
+  return `the gap to repair first is in ${queue.sourceFile ?? 'a file the report does not name'}, not here (${activeRelativePath})`;
 }
 
 function sameWorkspaceRelativePath(left: string, right: string): boolean {

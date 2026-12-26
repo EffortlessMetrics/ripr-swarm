@@ -2452,6 +2452,47 @@ suite('Extension Smoke', () => {
     }
   });
 
+  test('a failed first analysis claims no retained evidence and shows the server next step (#21109)', async () => {
+    const context = createControllerTestContext({});
+    try {
+      await context.controller.start();
+      const failed = (failure: Record<string, unknown>) => {
+        context.client.emitNotification('ripr/analysisStatus', {
+          schema_version: '0.1',
+          tool: 'ripr',
+          kind: 'analysis_status',
+          state: 'failed',
+          attempt_id: '1',
+          snapshot_id: null,
+          run_status: 'no_snapshot',
+          failure,
+          retry_command: 'ripr.refresh'
+        });
+        return String(context.status.tooltip);
+      };
+
+      const base = failed({
+        kind: 'base_unresolvable',
+        message: 'could not resolve a default base',
+        next_step: 'Commit once: this repository has no commits yet, so there is nothing to compare with.'
+      });
+      assert.ok(base.includes('no analysis of this workspace has completed yet'), base);
+      assert.ok(!base.includes('retained'), base);
+      assert.ok(base.includes('Commit once: this repository has no commits yet, so there is nothing to compare with. Then run ripr: Refresh Full Analysis.'), base);
+      assert.ok(!base.includes('Set ripr.baseRef'), base);
+
+      // Without a server step the client names no branch, which may not exist here.
+      const unnamed = failed({ kind: 'base_unresolvable', message: 'x', next_step: null });
+      assert.ok(unnamed.includes('Set ripr.baseRef to a ref this repository has'), unnamed);
+      assert.ok(!unnamed.includes('for example main'), unnamed);
+
+      const plain = failed({ kind: 'analysis_error', message: 'x', next_step: null });
+      assert.ok(plain.includes('Run ripr: Refresh Full Analysis to retry'), plain);
+    } finally {
+      await context.dispose();
+    }
+  });
+
   test('a rejected configuration pull is cleared by an accepted pull while analysis is stopped (#9917)', async () => {
     const context = createControllerTestContext({});
     try {
@@ -3381,7 +3422,7 @@ suite('Extension Smoke', () => {
       // Interactive saves always defer the spot inventory, so this is the
       // steady state after a save: disclosed by its own icon and text, but
       // not in warning colours (#17414 finding 7).
-      assert.strictEqual(context.status.text, '$(history) ripr: spots deferred');
+      assert.strictEqual(context.status.text, '$(history) ripr: changes checked');
       assert.strictEqual(
         (context.status.backgroundColor as { id?: string } | undefined)?.id,
         undefined,
@@ -3418,7 +3459,7 @@ suite('Extension Smoke', () => {
         withheld_findings: { count: 2, preview_count: 0, gap_count: 2, classes: [], recovery_route: null }
       });
 
-      assert.strictEqual(context.status.text, '$(history) ripr: spots deferred');
+      assert.strictEqual(context.status.text, '$(history) ripr: changes checked');
       assert.strictEqual(
         (context.status.backgroundColor as { id?: string } | undefined)?.id,
         undefined,
@@ -4099,18 +4140,13 @@ suite('Extension Smoke', () => {
       assert.ok(statusOutput.includes('First PR packet: missing (not created yet; optional); target/ripr/reports/start-here.json was not found.'));
       assert.ok(statusOutput.includes('To create one later: after a repair has verify and receipt results, run ripr first-pr --root . for this workspace.'));
       // #17414: with no saved gap report, Show Status leads with the summary
-      // and one plain repair-queue line; the cockpit internals move to a
-      // labelled details section after the user-facing lines.
+      // and one plain repair-queue line. The repair block has nothing to add
+      // without a report, so it is left out (#21100).
       const plainQueueLine = 'Repair queue: no saved gap report yet (target/ripr/reports/actionable-gaps.json).';
-      const detailsHeader = 'Details - editor repair cockpit (no saved gap report yet):';
       assert.ok(statusOutput.includes(plainQueueLine), statusOutput);
-      assert.ok(!statusOutput.includes('Editor repair cockpit:'), statusOutput);
+      assert.ok(!/^Repair:$/m.test(statusOutput), statusOutput);
+      assert.ok(!/fail_closed|not_available|cockpit/.test(statusOutput), statusOutput);
       assert.ok(statusOutput.indexOf(plainQueueLine) < statusOutput.indexOf('Workspace:'), statusOutput);
-      assert.ok(statusOutput.indexOf('First PR packet:') < statusOutput.indexOf(detailsHeader), statusOutput);
-      assert.ok(
-        statusOutput.indexOf(detailsHeader) < statusOutput.indexOf('Workspace actionable state: fail_closed (missing; target/ripr/reports/actionable-gaps.json)'),
-        statusOutput
-      );
       const diagnosis = await diagnoseSetupReport(context);
       assert.ok(diagnosis.includes('First PR packet: missing (not created yet; optional); target/ripr/reports/start-here.json was not found.'));
       assert.strictEqual(context.runRiprCalls.length, 0);
@@ -4274,13 +4310,13 @@ suite('Extension Smoke', () => {
         await context.controller.start();
         const statusOutput = await showStatusReport(context);
         assert.ok(
-          statusOutput.indexOf('Editor repair cockpit:') < statusOutput.indexOf('Workspace:'),
+          statusOutput.search(/^Repair:$/m) < statusOutput.indexOf('Workspace:'),
           statusOutput
         );
         assertReportIncludes(statusOutput, [
-          'Workspace actionable state: repairable (1 actionable; target/ripr/reports/actionable-gaps.json)',
-          'Current-file actionable state: repairable (src/lib.rs)',
-          'Top repair item: add_boundary_assertion',
+          'Saved gap report: 1 gap ready to repair (target/ripr/reports/actionable-gaps.json)',
+          'This file: has the gap to repair first (src/lib.rs)',
+          'Repair first: add_boundary_assertion',
           'Top repair gap: gap:rust:pricing:discount:threshold-boundary',
           'Related test or target: tests/pricing.rs::premium_customer_gets_discount',
           'Verify command: ripr agent verify --root . --json',
@@ -4322,10 +4358,8 @@ suite('Extension Smoke', () => {
       await context.controller.start();
       const statusOutput = await showStatusReport(context);
       assertReportIncludes(statusOutput, [
-        'Workspace actionable state: no_action (target/ripr/reports/actionable-gaps.json)',
-        'Current-file actionable state: fail_closed (no active workspace file)',
-        'Top repair item: not_available',
-        'Verify command: not_available',
+        'Saved gap report: the report lists nothing to repair (target/ripr/reports/actionable-gaps.json)',
+        'This file: no file is open',
         'Receipt state: missing',
         'Next safe command: ripr actionable gap queue has no actionable gap; no current repair packet is available.'
       ]);
@@ -5433,6 +5467,7 @@ suite('Extension Smoke', () => {
       ready: true,
       analysisRunning: true,
       analysisReady: true,
+      analysisNothingToCheck: true,
       analysisFiltered: true,
       analysisLimited: true,
       analysisDeferred: true,
@@ -5721,6 +5756,47 @@ suite('Extension Smoke', () => {
       assert.ok(!String(context.status.tooltip).includes('Unsaved routed files'));
       await context.controller.showStatus();
       assert.ok(context.outputLines.join('\n').includes('ripr analysis completed'));
+    } finally {
+      await context.dispose();
+    }
+  });
+
+  test('undoing an edit restores the completed status without a save', async () => {
+    const context = createControllerTestContext({});
+    const succeeded = (attempt: string): void => context.client.emitNotification('ripr/analysisStatus', {
+      schema_version: '0.1', tool: 'ripr', kind: 'analysis_status', state: 'succeeded',
+      run_status: 'seams_deferred', attempt_id: attempt, snapshot_id: `snapshot:${attempt}`
+    });
+    try {
+      await context.controller.start();
+      const document = await vscode.workspace.openTextDocument(workspaceFileUri('src/lib.rs'));
+      const other = await vscode.workspace.openTextDocument(workspaceFileUri('tests/pricing.rs'));
+      succeeded('undo-1');
+      const completed = context.status.text;
+
+      context.controller.markWorkspaceStale(document);
+      assert.ok(context.status.text.includes(UNSAVED_STATUS_FRAGMENT), context.status.text);
+      context.controller.markWorkspaceClean(document);
+      assert.strictEqual(context.status.text, completed);
+      // The document no longer counts as unsaved for later analyses either.
+      succeeded('undo-2');
+      assert.strictEqual(context.status.text, completed);
+
+      // Another unsaved file keeps the unsaved state.
+      context.controller.markWorkspaceStale(document);
+      context.controller.markWorkspaceStale(other);
+      context.controller.markWorkspaceClean(document);
+      assert.ok(context.status.text.includes(UNSAVED_STATUS_FRAGMENT), context.status.text);
+
+      // A save reports the buffer clean first; it still ends queued.
+      context.controller.markWorkspaceClean(other);
+      context.controller.markWorkspaceSaved(other);
+      assert.ok(context.status.text.includes('ripr: queued'), context.status.text);
+      // A save of a file that was never dirty queues nothing.
+      succeeded('undo-3');
+      context.controller.markWorkspaceClean(document);
+      context.controller.markWorkspaceSaved(document);
+      assert.strictEqual(context.status.text, completed);
     } finally {
       await context.dispose();
     }

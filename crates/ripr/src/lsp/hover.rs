@@ -120,19 +120,19 @@ pub(super) fn classify_unanalyzed_file(
 pub(super) fn unanalyzed_file_hover_route(cause: UnanalyzedFileCause) -> &'static str {
     match cause {
         UnanalyzedFileCause::NotOnDisk => {
-            "this file is not on disk, so ripr has no saved content to analyze; save it, then refresh (`ripr.refresh`)."
+            "this file is not on disk, so ripr has no saved content to analyze; save it, then run `ripr: Refresh Full Analysis` (`ripr.refresh`)."
         }
         UnanalyzedFileCause::AttemptInProgress => {
             "an analysis attempt is already queued or running; whether it covers this file is not yet known."
         }
         UnanalyzedFileCause::SnapshotDidNotRecordFile => {
-            "the latest committed analysis did not record this file's saved content; refresh (`ripr.refresh`) to ask again. ripr does not know why it was not recorded."
+            "the latest committed analysis did not record this file's saved content; run `ripr: Refresh Full Analysis` (`ripr.refresh`) to ask again. ripr does not know why it was not recorded."
         }
         UnanalyzedFileCause::LatestAttemptFailed => {
-            "the latest analysis attempt failed and no analysis has committed; resolve the reported failure, then refresh (`ripr.refresh`)."
+            "the latest analysis attempt failed and no analysis has committed; resolve the reported failure, then run `ripr: Refresh Full Analysis` (`ripr.refresh`)."
         }
         UnanalyzedFileCause::NoCommittedAnalysis => {
-            "no analysis has committed for this workspace, so ripr has not analyzed this file's saved content; refresh (`ripr.refresh`)."
+            "no analysis has committed for this workspace, so ripr has not analyzed this file's saved content; run `ripr: Refresh Full Analysis` (`ripr.refresh`)."
         }
     }
 }
@@ -192,7 +192,7 @@ pub(super) fn hover_response_without_evidence(
             "**ripr** analysis is in progress. ripr estimates static RIPR exposure for changed {language_text} behavior, and the result will appear here when the analysis completes (the first analysis of a large repository can take a while). No action is needed."
         ),
         NoEvidenceState::NotAnalyzed => format!(
-            "ripr estimates static RIPR exposure for changed {language_text} behavior, but has not analyzed this workspace yet. Run the `ripr.refresh` editor command (or `ripr check --format json`) to obtain findings."
+            "ripr estimates static RIPR exposure for changed {language_text} behavior, but has not analyzed this workspace yet. Run `ripr: Refresh Full Analysis` (`ripr.refresh`) (or `ripr check --format json`) to obtain findings."
         ),
     };
     markdown_hover(value)
@@ -278,6 +278,11 @@ fn other_removed_code_note(others: &[&Finding]) -> Option<String> {
 
 /// Bound on findings rendered in one line hover; the rest are counted.
 const MAX_LINE_HOVER_FINDINGS: usize = 5;
+
+/// How many related tests a finding hover lists, as the seam hover does. A
+/// changed line in a widely used function can have dozens, and the full list
+/// pushed every other section out of view.
+const HOVER_RELATED_TESTS: usize = 5;
 
 /// Actionable-profile guidance for a line that has snapshot findings but no
 /// published diagnostic. Names routes that exist for every LSP client: the
@@ -400,7 +405,7 @@ pub(super) fn hover_with_analysis_health(
         ) {
             "Wait for saved-workspace analysis to complete."
         } else {
-            "Resolve any reported analysis failure, then run `ripr.refresh` to obtain current saved-workspace evidence."
+            "Resolve any reported analysis failure, then run `ripr: Refresh Full Analysis` (`ripr.refresh`) to obtain current saved-workspace evidence."
         };
         content.value = format!(
             "**ripr retained evidence is not current** (latest attempt: `{}`, run status: `{}`). \
@@ -893,7 +898,7 @@ fn finding_hover_markdown(diagnostic: &Diagnostic, finding: &Finding) -> String 
     if !finding.related_tests.is_empty() {
         lines.push(String::new());
         lines.push("## Related Tests".to_string());
-        for test in &finding.related_tests {
+        for test in finding.related_tests.iter().take(HOVER_RELATED_TESTS) {
             // #5344: a test that misses the change says why instead of
             // listing a `none` oracle grade.
             let why = crate::output::related_test_miss::related_test_miss_reason(
@@ -937,6 +942,21 @@ fn finding_hover_markdown(diagnostic: &Diagnostic, finding: &Finding) -> String 
                 code_span(&format!("{}:{}", test.file.display(), test.line)),
                 code_span(&test.name.to_string()),
                 oracle_text
+            ));
+        }
+        // A Rust finding keeps only its first rows, so the matched total says
+        // how many are left out and whether `explain` still has them.
+        let total = finding.related_tests_total();
+        let omitted = total.saturating_sub(HOVER_RELATED_TESTS);
+        if omitted > 0 {
+            let tests = if omitted == 1 { "test" } else { "tests" };
+            lines.push(format!(
+                "- {omitted} more related {tests}{}",
+                if total == finding.related_tests.len() {
+                    "; `ripr explain` lists them all"
+                } else {
+                    " not shown"
+                }
             ));
         }
     }

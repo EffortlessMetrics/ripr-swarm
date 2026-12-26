@@ -1036,9 +1036,23 @@ pub(super) fn empty_scope_diagnostic(snapshot: &AnalysisSnapshot) -> Diagnostic 
     } else {
         super::backend::EMPTY_SCOPE_LSP_RETRY_ROUTE
     };
+    // An empty diff is the ordinary state of a clean checkout, and the marker
+    // sits on every open file, so it is a Hint: readable on the line, absent
+    // from the Problems list. A recovery outside these two routes names input
+    // ripr did not read and stays Information.
+    let severity = if [
+        super::backend::EMPTY_SCOPE_LSP_DELETION_ROUTE,
+        super::backend::EMPTY_SCOPE_LSP_RETRY_ROUTE,
+    ]
+    .contains(&recovery)
+    {
+        DiagnosticSeverity::HINT
+    } else {
+        DiagnosticSeverity::INFORMATION
+    };
     Diagnostic {
         range: Range::default(),
-        severity: Some(DiagnosticSeverity::INFORMATION),
+        severity: Some(severity),
         code: Some(NumberOrString::String(
             super::diagnostic_catalog::DIAGNOSTIC_EMPTY_SCOPE_CODE.to_string(),
         )),
@@ -1152,11 +1166,11 @@ pub(super) fn quarantine_withdrawal_diagnostic(reason: DocumentStalenessReason) 
         ),
         DocumentStalenessReason::NoAnalyzedSavedContent => (
             "save_then_refresh",
-            "Save the file if it is new, then refresh (`ripr.refresh`) so ripr can restore them.",
+            "Save the file if it is new, then run `ripr: Refresh Full Analysis` (`ripr.refresh`) so ripr can restore them.",
         ),
         DocumentStalenessReason::SavedContentNotYetAnalyzed => (
             "await_analysis_or_refresh",
-            "They return when ripr analyzes the saved file; run `ripr.refresh` if they do not.",
+            "They return when ripr analyzes the saved file; run `ripr: Refresh Full Analysis` (`ripr.refresh`) if they do not.",
         ),
         DocumentStalenessReason::DeletedOnDisk => (
             "restore_file",
@@ -1167,8 +1181,19 @@ pub(super) fn quarantine_withdrawal_diagnostic(reason: DocumentStalenessReason) 
             OUTSIDE_ANALYZED_ROOT_ROUTE,
         ),
     };
+    // Typing, or a save whose analysis is still to come, withdraws the file's
+    // rows many times a minute and resolves by itself. As Information each
+    // keystroke swapped the Problems entries for this one. The states a user
+    // has to repair stay Information.
+    let severity = match reason {
+        DocumentStalenessReason::InvalidIncrementalChange
+        | DocumentStalenessReason::DocumentStoreLimitReached
+        | DocumentStalenessReason::NoAnalyzedSavedContent
+        | DocumentStalenessReason::OutsideAnalyzedRoot => DiagnosticSeverity::INFORMATION,
+        _ => DiagnosticSeverity::HINT,
+    };
     Diagnostic {
-        severity: Some(DiagnosticSeverity::INFORMATION),
+        severity: Some(severity),
         code: Some(NumberOrString::String(
             super::diagnostic_catalog::DIAGNOSTIC_QUARANTINE_WITHDRAWN_CODE.to_string(),
         )),
@@ -1216,6 +1241,7 @@ pub(super) enum AnalysisPendingRecovery {
     AnalysisFailed {
         kind: AnalysisFailureKind,
         detail: String,
+        next_step: Option<String>,
     },
 }
 
@@ -1235,12 +1261,20 @@ impl AnalysisPendingRecovery {
     /// instead of answering `unchanged` with stale reason text.
     pub(super) fn payload_identity(&self) -> String {
         match self {
-            Self::AnalysisFailed { kind, detail } => format!(
+            Self::AnalysisFailed {
+                kind,
+                detail,
+                next_step,
+            } => format!(
                 "{}:{}",
                 self.recovery_id(),
                 stable_diagnostic_id(
                     "ripr-analysis-failed-marker-v1",
-                    [kind.as_str(), detail.as_str()]
+                    [
+                        kind.as_str(),
+                        detail.as_str(),
+                        next_step.as_deref().unwrap_or_default()
+                    ]
                 )
             ),
             _ => self.recovery_id().to_string(),
@@ -1249,25 +1283,42 @@ impl AnalysisPendingRecovery {
 
     fn route_text(&self) -> String {
         let route = match self {
-            Self::SaveOrRefresh => "Save a file or run `ripr.refresh` to start analysis.",
+            Self::SaveOrRefresh => {
+                "Save a file or run `ripr: Refresh Full Analysis` (`ripr.refresh`) to start analysis."
+            }
             Self::AnalysisRunning => "Results replace this marker when it finishes.",
             Self::FixConfiguration => {
-                "Fix the workspace configuration and reload it; analysis cannot start until the configuration is valid."
+                "Fix the workspace configuration, usually `ripr.toml`, and save it; `ripr doctor` names the error. Analysis is paused until the configuration is valid."
             }
-            Self::RootBlocked("refresh") => "Run `ripr.refresh` to analyze the workspace.",
+            Self::RootBlocked("refresh") => {
+                "Run `ripr: Refresh Full Analysis` (`ripr.refresh`) to analyze the workspace."
+            }
             Self::RootBlocked(_) => {
                 "Select a single workspace root and restart the language server."
             }
-            Self::AnalysisFailed { detail, .. } => {
+            Self::AnalysisFailed {
+                detail, next_step, ..
+            } => {
                 let detail = detail.trim_end();
                 let separator = if detail.ends_with(['.', '!', '?']) {
                     " "
                 } else {
                     ". "
                 };
-                return format!(
-                    "The last analysis attempt failed: {detail}{separator}Fix that cause, then save a file or run `ripr.refresh` to analyze again."
-                );
+                // The bounded detail can end before its remedy, so a step the
+                // server knows works here replaces "that cause" (#21109).
+                // Outside Git the detail already gives the step.
+                let next_step = next_step
+                    .as_deref()
+                    .filter(|_| !detail.contains("Open a folder inside a Git repository"));
+                return match next_step {
+                    Some(step) => format!(
+                        "The last analysis attempt failed: {detail}{separator}{step} Then save a file or run `ripr: Refresh Full Analysis` (`ripr.refresh`) to analyze again."
+                    ),
+                    None => format!(
+                        "The last analysis attempt failed: {detail}{separator}Fix that cause, then save a file or run `ripr: Refresh Full Analysis` (`ripr.refresh`) to analyze again."
+                    ),
+                };
             }
         };
         route.to_string()
@@ -1358,8 +1409,14 @@ fn analysis_pending_diagnostic_for(
     } else {
         super::diagnostic_catalog::DIAGNOSTIC_ANALYSIS_PENDING_CODE
     };
+    // A first analysis that is already under way needs nothing from the user.
+    let severity = if !withdrawn && recovery == AnalysisPendingRecovery::AnalysisRunning {
+        DiagnosticSeverity::HINT
+    } else {
+        DiagnosticSeverity::INFORMATION
+    };
     Diagnostic {
-        severity: Some(DiagnosticSeverity::INFORMATION),
+        severity: Some(severity),
         code: Some(NumberOrString::String(code.to_string())),
         source: Some("ripr".to_string()),
         message,
@@ -1689,7 +1746,8 @@ fn seam_inventory_not_enabled_outcome(config: &LspAnalysisConfig) -> ComponentOu
                     config.diagnostic_profile.as_str()
                 ),
                 "set the diagnosticProfile session setting (VS Code setting \
-                 ripr.diagnosticProfile) to full, then run ripr.refresh",
+                 ripr.diagnosticProfile) to full, then run \
+                 `ripr: Refresh Full Analysis` (`ripr.refresh`)",
             )
         } else {
             (
@@ -1702,10 +1760,10 @@ fn seam_inventory_not_enabled_outcome(config: &LspAnalysisConfig) -> ComponentOu
                 // well as ripr.toml; an explicit ripr.toml value names only
                 // ripr.toml.
                 if source_of("diagnostic_profile") == Some("repo") {
-                    "set [lsp] diagnostic_profile = \"full\" in ripr.toml, then run ripr.refresh"
+                    "set [lsp] diagnostic_profile = \"full\" in ripr.toml, then run `ripr: Refresh Full Analysis` (`ripr.refresh`)"
                 } else {
                     "set the diagnostic profile to full (VS Code setting ripr.diagnosticProfile, \
-                     or [lsp] diagnostic_profile = \"full\" in ripr.toml), then run ripr.refresh"
+                     or [lsp] diagnostic_profile = \"full\" in ripr.toml), then run `ripr: Refresh Full Analysis` (`ripr.refresh`)"
                 },
             )
         };
@@ -1720,12 +1778,13 @@ fn seam_inventory_not_enabled_outcome(config: &LspAnalysisConfig) -> ComponentOu
             (
                 "repo-wide spot diagnostics are disabled by a session setting",
                 "set the seamDiagnostics session setting (VS Code setting \
-                 ripr.seamDiagnostics) to true, then run ripr.refresh",
+                 ripr.seamDiagnostics) to true, then run \
+                 `ripr: Refresh Full Analysis` (`ripr.refresh`)",
             )
         } else {
             (
                 "repo-wide spot diagnostics are disabled by configuration",
-                "set [lsp] seam_diagnostics = true in ripr.toml, then run ripr.refresh",
+                "set [lsp] seam_diagnostics = true in ripr.toml, then run `ripr: Refresh Full Analysis` (`ripr.refresh`)",
             )
         };
         ComponentOutcome::unavailable_recoverable(
@@ -1739,7 +1798,7 @@ fn seam_inventory_not_enabled_outcome(config: &LspAnalysisConfig) -> ComponentOu
             AnalysisComponent::SeamInventory,
             "seam_diagnostics_not_enabled",
             "repo-wide spot diagnostics require the rust language to be enabled",
-            "enable the rust language in the [languages] configuration, then run ripr.refresh",
+            "enable the rust language in the [languages] configuration, then run `ripr: Refresh Full Analysis` (`ripr.refresh`)",
         )
     }
 }
@@ -2999,12 +3058,23 @@ fn workspace_analysis_error_diagnostics(
     } else {
         AnalysisFailureKind::AnalysisError
     };
+    let git_timeout = Some(config.git_timeout);
+    let next_step = if kind == AnalysisFailureKind::BaseUnresolvable {
+        crate::analysis::editor_next_step_for_unresolved_base(
+            root,
+            config.base_ref.as_deref(),
+            git_timeout,
+        )
+    } else {
+        crate::analysis::editor_next_step_outside_git(root, git_timeout)
+    };
     // `ripr lsp` takes its root from `initialize`, so a root remedy names
     // the editor workspace instead of the CLI `--root` flag (#16964).
     let message: String = error.with_context("workspace analysis failed").into();
     Err(WorkspaceAnalysisFailure {
         message: crate::analysis::editor_root_remedies(&message),
         kind,
+        next_step,
     })
 }
 
@@ -3015,6 +3085,18 @@ fn workspace_analysis_error_diagnostics(
 pub(super) struct WorkspaceAnalysisFailure {
     pub(super) message: String,
     pub(super) kind: AnalysisFailureKind,
+    pub(super) next_step: Option<String>,
+}
+
+impl WorkspaceAnalysisFailure {
+    /// A failure whose cause no Git fact explains, so it names no step.
+    pub(super) fn new(kind: AnalysisFailureKind, message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            kind,
+            next_step: None,
+        }
+    }
 }
 
 impl std::fmt::Display for WorkspaceAnalysisFailure {
@@ -3025,10 +3107,7 @@ impl std::fmt::Display for WorkspaceAnalysisFailure {
 
 impl From<String> for WorkspaceAnalysisFailure {
     fn from(message: String) -> Self {
-        Self {
-            message,
-            kind: AnalysisFailureKind::AnalysisError,
-        }
+        Self::new(AnalysisFailureKind::AnalysisError, message)
     }
 }
 
@@ -5026,13 +5105,28 @@ fn related_information_for_finding(
     let mut related = fix_site_related_information(root, finding)
         .into_iter()
         .collect::<Vec<_>>();
-    related.extend(examined_test_related_information(root, finding));
+    let mut examined = examined_test_related_information(root, finding);
+    // The test to fix is usually also the first one examined. One row says
+    // both: which test to open, and why it does not notice the change. Two
+    // tests can share a line, so the name has to match too.
+    let fixed_test = DiagnosticWitness::selected_related_test(finding)
+        .map(|test| format!("Related test `{}` ", test.name));
+    if let Some(site) = related.first_mut()
+        && let Some(fixed_test) = fixed_test
+        && let Some(index) = examined.iter().position(|(row, _)| {
+            row.location == site.location && row.message.starts_with(&fixed_test)
+        })
+    {
+        let (_, reason) = examined.remove(index);
+        site.message = format!("{}; {reason}", site.message);
+    }
+    related.extend(examined.into_iter().map(|(row, _)| row));
     nonempty_related_information(related)
 }
 
 /// Editor rows for the first examined tests that miss the change (#5344), so
 /// a click opens the test the finding is about and the message says why it
-/// does not catch the change.
+/// does not catch the change. Each row comes with that reason on its own.
 const MAX_EXAMINED_TEST_ROWS: usize = 3;
 
 /// Cap matches the seam hover related-test list (`hover.rs` `.take(5)`).
@@ -5041,7 +5135,7 @@ const MAX_SEAM_RELATED_TEST_ROWS: usize = 5;
 fn examined_test_related_information(
     root: &Path,
     finding: &Finding,
-) -> Vec<DiagnosticRelatedInformation> {
+) -> Vec<(DiagnosticRelatedInformation, String)> {
     let mut seen = Vec::new();
     finding
         .related_tests
@@ -5061,16 +5155,17 @@ fn examined_test_related_information(
                 test,
                 &finding.probe.family,
             )?;
+            let reason = format!(
+                "{}: {why}",
+                crate::output::related_test_miss::related_test_miss_label(test)
+            );
             related_information_row(
                 root,
                 &test.file,
                 test.line,
-                format!(
-                    "Related test `{}` {}: {why}",
-                    test.name,
-                    crate::output::related_test_miss::related_test_miss_label(test)
-                ),
+                format!("Related test `{}` {reason}", test.name),
             )
+            .map(|row| (row, reason))
         })
         .take(MAX_EXAMINED_TEST_ROWS)
         .collect()
@@ -5090,7 +5185,9 @@ fn fix_site_related_information(
     let oracle = fix_site
         .current_oracle
         .as_deref()
-        .map_or_else(String::new, |oracle| format!(": {oracle}"));
+        .map_or_else(String::new, |oracle| {
+            format!(": {}", oracle.trim_end_matches(';'))
+        });
     related_information_row(
         root,
         Path::new(&fix_site.file),
@@ -5377,6 +5474,7 @@ fn lsp_message(finding: &Finding) -> String {
         .iter()
         .find_map(|prefix| base.strip_prefix(prefix.as_str()))
         .unwrap_or(&base);
+        let step = missing_check_first(step);
         let mut message = format!("{language} preview (advisory): {step}");
         if let Some(static_limit_kind) = &finding.static_limit_kind {
             message.push_str(&format!(" Static limit: {}.", static_limit_kind.as_str()));
@@ -5384,6 +5482,29 @@ fn lsp_message(finding: &Finding) -> String {
         return message;
     }
     base
+}
+
+/// Moves the check a preview step asks for to its front: `<action> for the
+/// missing check `X`; <rest>` reads `missing check `X`: <action>; <rest>`. A
+/// Problems row shows about 80 characters, which ended before the check.
+///
+/// The check quotes source text, which can hold a backtick before any
+/// punctuation. Only the producers' own endings close it: the refusal every
+/// TypeScript step ends with, or the backtick and full stop that end a Python
+/// step. A step with neither is left as it is.
+fn missing_check_first(step: &str) -> std::borrow::Cow<'_, str> {
+    const LINK: &str = " for the missing check `";
+    let split = step.split_once(LINK).and_then(|(action, tail)| {
+        let end = tail
+            .rfind("`; no actionable repair packet")
+            .or_else(|| tail.strip_suffix("`.").map(str::len))?;
+        let (check, rest) = (&tail[..end], &tail[end + 1..]);
+        (!action.is_empty() && !check.is_empty()).then_some((action, check, rest))
+    });
+    match split {
+        Some((action, check, rest)) => format!("missing check `{check}`: {action}{rest}").into(),
+        None => step.into(),
+    }
 }
 
 /// `Missing check: `age == 18`.` for a finding whose witness names its first

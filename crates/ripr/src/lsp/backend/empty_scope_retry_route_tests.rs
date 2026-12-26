@@ -67,7 +67,7 @@ fn empty_scope_disclosure_names_untracked_files_instead_of_base_advice() -> Resu
             || !message.contains("src/linebreak.rs")
             || message.contains('\n')
             || !message.contains("`git add -N <path>`")
-            || !message.contains("run ripr.refresh")
+            || !message.contains("run `ripr: Refresh Full Analysis` (`ripr.refresh`)")
             || !message.ends_with("This is not an all-clear.")
             || message.contains("baseRef")
             || message.contains("ripr check")

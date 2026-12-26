@@ -1,0 +1,144 @@
+#![cfg(not(ripr_lib_test_skip = "analysis::diff"))]
+use super::{editor_next_step_for_unresolved_base, editor_next_step_outside_git};
+use crate::testing::fixture_git::fixture_git_ok as git;
+use std::path::{Path, PathBuf};
+
+struct Repository(PathBuf);
+
+impl Repository {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Repository {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn repository(label: &str, branch: &str) -> Result<Repository, String> {
+    let root = Repository(std::env::temp_dir().join(format!(
+        "ripr-21109-{label}-{}",
+        crate::testing::unique_temp_suffix()
+    )));
+    std::fs::create_dir_all(root.path()).map_err(|error| format!("create root: {error}"))?;
+    git(root.path(), &["init", "-q"])?;
+    git(
+        root.path(),
+        &["symbolic-ref", "HEAD", &format!("refs/heads/{branch}")],
+    )?;
+    Ok(root)
+}
+
+fn commit(root: &Path) -> Result<(), String> {
+    git(
+        root,
+        &[
+            "-c",
+            "user.name=RIPR Test",
+            "-c",
+            "user.email=ripr@example.invalid",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "base",
+        ],
+    )
+}
+
+/// #21109: a repository whose only branch is `trunk` has no `main` to set.
+/// `HEAD` is a base it does have.
+#[test]
+fn a_single_odd_branch_is_told_to_use_head_not_main() -> Result<(), String> {
+    let root = repository("next-step-trunk", "trunk")?;
+    commit(root.path())?;
+    for requested in [None, Some("no-such-ref")] {
+        let step = editor_next_step_for_unresolved_base(root.path(), requested, None)
+            .ok_or("a resolvable HEAD must give a step")?;
+        assert!(step.contains("`HEAD`"), "{requested:?}: {step}");
+        assert!(!step.contains("main"), "{requested:?}: {step}");
+    }
+    Ok(())
+}
+
+/// Before the first commit no ref resolves, so no base setting can help.
+#[test]
+fn a_repository_without_commits_is_told_to_commit() -> Result<(), String> {
+    let root = repository("next-step-unborn", "main")?;
+    for requested in [None, Some("no-such-ref")] {
+        let step = editor_next_step_for_unresolved_base(root.path(), requested, None)
+            .ok_or("an unborn HEAD must give a step")?;
+        assert!(step.starts_with("Commit once"), "{requested:?}: {step}");
+        assert!(!step.contains("baseRef"), "{requested:?}: {step}");
+    }
+    Ok(())
+}
+
+/// A wrong `ripr.baseRef` where the default base resolves: clearing it works,
+/// and the step names the base that is then used.
+#[test]
+fn a_wrong_editor_base_names_the_default_base_that_resolves() -> Result<(), String> {
+    let root = repository("next-step-wrong-base", "master")?;
+    commit(root.path())?;
+    let step = editor_next_step_for_unresolved_base(root.path(), Some("no-such-ref"), None)
+        .ok_or("a resolvable default base must give a step")?;
+    assert!(
+        step.starts_with("Clear `ripr.baseRef` to compare with `master`"),
+        "{step}"
+    );
+    Ok(())
+}
+
+/// A wrong `analysis.base_ref` is repaired in ripr.toml, not in the editor.
+#[test]
+fn a_wrong_repository_base_names_ripr_toml() -> Result<(), String> {
+    let root = repository("next-step-config-base", "main")?;
+    commit(root.path())?;
+    std::fs::write(
+        root.path().join("ripr.toml"),
+        "[analysis]\nbase_ref = \"no-such-ref\"\n",
+    )
+    .map_err(|error| format!("write ripr.toml: {error}"))?;
+    let step = editor_next_step_for_unresolved_base(root.path(), None, None)
+        .ok_or("a configured base must give a step")?;
+    assert!(step.contains("`analysis.base_ref` in ripr.toml"), "{step}");
+    Ok(())
+}
+
+/// Inside a repository there is no "outside Git" step.
+#[test]
+fn a_repository_gets_no_outside_git_step() -> Result<(), String> {
+    let root = repository("next-step-inside", "main")?;
+    assert_eq!(editor_next_step_outside_git(root.path(), None), None);
+    Ok(())
+}
+
+/// `git checkout --orphan` in a repository with commits: "commit once" would
+/// not make the base resolve.
+#[test]
+fn an_orphan_branch_is_told_to_set_a_base_that_exists() -> Result<(), String> {
+    let root = repository("next-step-orphan", "main")?;
+    commit(root.path())?;
+    git(root.path(), &["checkout", "-q", "--orphan", "fresh"])?;
+    let step = editor_next_step_for_unresolved_base(root.path(), Some("no-such-ref"), None)
+        .ok_or("an orphan branch must give a step")?;
+    assert!(
+        step.starts_with("Set `ripr.baseRef` to a branch this repository has"),
+        "{step}"
+    );
+    Ok(())
+}
+
+/// Git calls a repository with an empty `HEAD` file "not a git repository".
+/// `git init` would leave it broken, so no such step is given.
+#[test]
+fn a_damaged_repository_is_not_told_to_run_git_init() -> Result<(), String> {
+    let root = repository("next-step-damaged", "main")?;
+    commit(root.path())?;
+    std::fs::write(root.path().join(".git/HEAD"), "")
+        .map_err(|error| format!("empty HEAD: {error}"))?;
+    assert_eq!(editor_next_step_outside_git(root.path(), None), None);
+    Ok(())
+}

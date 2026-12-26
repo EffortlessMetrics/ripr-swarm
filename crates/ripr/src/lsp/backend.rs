@@ -18,10 +18,10 @@ use super::config::{
 };
 use super::diagnostics::{
     AnalysisPendingRecovery, DiagnosticBatch, DiagnosticRefreshPlan, DiagnosticResultIdCache,
-    WorkspaceDiagnostics, analysis_pending_diagnostics, analysis_pending_withdrawal_diagnostics,
-    delivered_diagnostics_for_uri, delivery_omission_diagnostic, empty_scope_marker_payload,
-    is_empty_scope_marker, snapshot_serves_empty_scope_marker, take_all_uris,
-    withdrawn_quarantine_diagnostics,
+    WorkspaceAnalysisFailure, WorkspaceDiagnostics, analysis_pending_diagnostics,
+    analysis_pending_withdrawal_diagnostics, delivered_diagnostics_for_uri,
+    delivery_omission_diagnostic, empty_scope_marker_payload, is_empty_scope_marker,
+    snapshot_serves_empty_scope_marker, take_all_uris, withdrawn_quarantine_diagnostics,
 };
 use super::hover::{
     NoEvidenceState, UnanalyzedFileCause, classify_unanalyzed_file, unanalyzed_file_hover_route,
@@ -355,6 +355,8 @@ struct DiagnosticsInputWatch {
     /// means there is nothing to watch.
     ref_paths: Option<Vec<super::git_ref_watch::RefWatchPath>>,
     checkout: Option<super::git_ref_watch::Checkout>,
+    /// Files the checkout's index tracked when last compared.
+    tracked_files: Option<u32>,
 }
 
 impl Backend {
@@ -627,19 +629,18 @@ impl Backend {
     pub(super) async fn report_refresh_failure_after(
         &self,
         request: &RefreshRequest,
-        message: String,
+        failure: WorkspaceAnalysisFailure,
         duration: Duration,
-        kind: AnalysisFailureKind,
     ) {
         // Record the failure (and drop uncovered save digests) before the
         // client can observe the failure log: a client that re-saves
         // identical bytes in response to that log must not race the
         // invalidation and be deduplicated (#10033).
-        self.mark_attempt_failed(request, kind, &message);
+        self.mark_attempt_failed(request, &failure);
         self.client
             .log_message(
                 MessageType::WARNING,
-                refresh_failed_log_message(&message, duration),
+                refresh_failed_log_message(&failure.message, duration),
             )
             .await;
         self.publish_analysis_status().await;
@@ -1111,6 +1112,7 @@ impl Backend {
                 watch.ref_paths = None;
                 self.set_registered_git_ref_paths(Vec::new());
                 watch.checkout = None;
+                watch.tracked_files = None;
                 watch.synced_root = root.clone();
             }
         }
@@ -1155,6 +1157,7 @@ impl Backend {
             return;
         }
         let checkout = super::git_ref_watch::checkout(root, config).await;
+        let tracked_files = super::git_ref_watch::tracked_file_count(paths);
         // Published before the round trip: an event the client sends once it
         // has accepted the registration then waits on this lock instead of
         // being dropped, and is compared against the checkout set below.
@@ -1162,6 +1165,7 @@ impl Backend {
         if self.register_input_watch(GIT_REF_WATCH_ID, watchers).await {
             watch.ref_registered = true;
             watch.checkout = checkout;
+            watch.tracked_files = tracked_files;
         } else {
             self.set_registered_git_ref_paths(Vec::new());
         }
@@ -1230,32 +1234,49 @@ impl Backend {
 
     /// A ref-store event refreshes only when the active HEAD name or commit,
     /// or the effective analysis base, moved: a fetch of an unrelated branch
-    /// or a `git gc` that packs refs leaves the checkout where it was.
+    /// or a `git gc` that packs refs leaves the checkout where it was. An
+    /// index event refreshes only when the number of tracked files moved, and
+    /// is settled without starting Git: `git status` writes the index often.
     async fn git_ref_input_changed(&self, events: &[FileEvent]) -> bool {
         let Some(root) = self.effective_root() else {
             return false;
         };
-        let is_ref_event = match self.registered_git_ref_paths.lock() {
-            Ok(paths) => events.iter().any(|event| {
-                path_from_file_uri(&event.uri).is_some_and(|path| {
-                    paths
-                        .iter()
-                        .any(|watched| git_ref_path_matches(watched, &path))
-                })
-            }),
-            Err(_) => false,
-        };
-        if !is_ref_event {
+        let (mut index_event, mut ref_event) = (false, false);
+        if let Ok(paths) = self.registered_git_ref_paths.lock() {
+            for path in events
+                .iter()
+                .filter_map(|event| path_from_file_uri(&event.uri))
+            {
+                for watched in paths
+                    .iter()
+                    .filter(|watched| git_ref_path_matches(watched, &path))
+                {
+                    let index = watched.pattern == super::git_ref_watch::INDEX;
+                    index_event |= index;
+                    ref_event |= !index;
+                }
+            }
+        }
+        if !index_event && !ref_event {
             return false;
         }
         let mut watch = self.diagnostics_input_watch.lock().await;
         if !watch.ref_registered || watch.synced_root.as_ref() != Some(&root) {
             return false;
         }
+        let tracked_files = watch
+            .ref_paths
+            .as_deref()
+            .and_then(super::git_ref_watch::tracked_file_count);
+        let tracked_changed = tracked_files != watch.tracked_files;
+        watch.tracked_files = tracked_files;
+        if !ref_event {
+            return tracked_changed;
+        }
         let next =
             super::git_ref_watch::checkout(root, self.analysis_config().unwrap_or_default()).await;
         // An unreadable identity cannot establish that the checkout stayed put.
-        let changed = next.is_none() || next != watch.checkout;
+        let changed = tracked_changed || next.is_none() || next != watch.checkout;
         watch.checkout = next;
         changed
     }
@@ -1669,6 +1690,7 @@ impl Backend {
             let failure = AnalysisFailure {
                 kind,
                 message: bounded_failure_message(message),
+                next_step: None,
             };
             self.latch_base_withdrawal(&failure);
             health.failure = Some(failure);
@@ -1843,12 +1865,7 @@ impl Backend {
         health.pending_scope = Some(request.scope.as_str().to_string());
     }
 
-    fn mark_attempt_failed(
-        &self,
-        request: &RefreshRequest,
-        kind: AnalysisFailureKind,
-        message: &str,
-    ) {
+    fn mark_attempt_failed(&self, request: &RefreshRequest, failure: &WorkspaceAnalysisFailure) {
         self.invalidate_uncovered_save_digests();
         let Ok(mut health) = self.analysis_health.lock() else {
             return;
@@ -1858,8 +1875,9 @@ impl Backend {
         health.reason = Some(request.reason.as_str().to_string());
         health.requested_scope = Some(request.scope.as_str().to_string());
         let failure = AnalysisFailure {
-            kind,
-            message: bounded_failure_message(message),
+            kind: failure.kind,
+            message: bounded_failure_message(&failure.message),
+            next_step: failure.next_step.as_deref().map(bounded_failure_message),
         };
         self.latch_base_withdrawal(&failure);
         health.failure = Some(failure);
@@ -1960,6 +1978,7 @@ impl Backend {
                     message: bounded_failure_message(&deadline_exceeded_log_message(
                         refresh_deadline_ms(request.config.refresh_deadline),
                     )),
+                    next_step: None,
                 });
             }
             RefreshAttemptOutcome::Superseded => health.state = AnalysisAttemptState::Superseded,
@@ -2495,6 +2514,9 @@ impl Backend {
             "failure": health.failure.clone().map(|failure| serde_json::json!({
                 "kind": failure.kind.as_str(),
                 "message": failure.message,
+                // #21109: one step that can work in this repository; null
+                // when its Git facts name none.
+                "next_step": failure.next_step,
             })),
             "pending": health.pending(),
             "pending_attempt_id": health.pending_attempt_id.map(|id| id.to_string()),
@@ -2808,6 +2830,7 @@ impl Backend {
         let failure = AnalysisFailure {
             kind,
             message: bounded_failure_message(&message.into()),
+            next_step: None,
         };
         if let Ok(mut current) = self.configuration_failure.lock() {
             *current = Some(failure.clone());
@@ -2863,6 +2886,7 @@ impl Backend {
             .map(|failure| AnalysisPendingRecovery::AnalysisFailed {
                 kind: failure.kind,
                 detail: failure.message,
+                next_step: failure.next_step,
             })
     }
 
@@ -2885,6 +2909,7 @@ impl Backend {
                 |failure| AnalysisPendingRecovery::AnalysisFailed {
                     kind: failure.kind,
                     detail: failure.message,
+                    next_step: failure.next_step,
                 },
             ),
             recovery => recovery,
@@ -3213,6 +3238,7 @@ impl Backend {
                     message: bounded_failure_message(&format!(
                         "workspace/configuration scope URI for the selected root is invalid: {error}"
                     )),
+                    next_step: None,
                 }));
                 self.publish_analysis_status().await;
                 return;
@@ -3242,6 +3268,7 @@ impl Backend {
                     self.set_config_pull_state(ConfigPullState::Failed(AnalysisFailure {
                         kind: AnalysisFailureKind::ConfigPullInvalid,
                         message: bounded_failure_message(&pulled_rejection_summary(&rejections)),
+                        next_step: None,
                     }));
                     self.publish_analysis_status().await;
                     // #15312: the typed state lives only in
@@ -3270,6 +3297,7 @@ impl Backend {
                     message: bounded_failure_message(&format!(
                         "workspace/configuration request failed: {error}"
                     )),
+                    next_step: None,
                 }));
                 self.publish_analysis_status().await;
             }
@@ -3759,7 +3787,7 @@ impl Backend {
                     unanalyzed_file_hover_route(self.unanalyzed_file_cause(uri))
                 }
                 DocumentStalenessReason::SavedContentNotYetAnalyzed => {
-                    "Saving again cannot change this; the evidence returns when ripr analyzes the saved file. Run `ripr.refresh` if it does not."
+                    "Saving again cannot change this; the evidence returns when ripr analyzes the saved file. Run `ripr: Refresh Full Analysis` (`ripr.refresh`) if it does not."
                 }
                 DocumentStalenessReason::DeletedOnDisk => {
                     "The evidence returns when the file exists again; restore it, or close this editor."
@@ -5429,7 +5457,7 @@ pub(super) fn refresh_failed_log_message(message: &str, duration: Duration) -> S
 /// The base is a session setting only: `ripr.toml` has no base key (its
 /// `[lsp]` table rejects `base_ref`, and a rejected `ripr.toml` pauses all
 /// analysis), so the route must not name one.
-pub(super) const EMPTY_SCOPE_LSP_RETRY_ROUTE: &str = "Set the analysis base to the revision your change branches from (the `baseRef` initialization option; in VS Code, the `ripr.baseRef` setting) and run ripr.refresh to re-analyze.";
+pub(super) const EMPTY_SCOPE_LSP_RETRY_ROUTE: &str = "Set the analysis base to the revision your change branches from (the `baseRef` initialization option; in VS Code, the `ripr.baseRef` setting) and run `ripr: Refresh Full Analysis` (`ripr.refresh`) to analyze again.";
 
 /// #12416: the not-all-clear scope sentence for an empty-scope snapshot,
 /// `Some` exactly under the MCP `empty_scope_hint` gate: an empty-scope
@@ -5496,7 +5524,7 @@ fn untracked_scope_disclosure_with(
     let untracked = crate::output::analyzed_revisions::working_tree_untracked_message_then(
         untracked_routed_paths,
         |path| literal(path.chars().filter(|ch| !ch.is_control()).collect()),
-        "run ripr.refresh",
+        "run `ripr: Refresh Full Analysis` (`ripr.refresh`)",
     )?;
     Some(format!("{untracked} This is not an all-clear."))
 }
@@ -5581,12 +5609,11 @@ pub(super) fn deletion_only_scope_disclosure(
 }
 
 /// The recovery when untracked routed files are the unread input (#20388).
-pub(super) const EMPTY_SCOPE_LSP_UNTRACKED_ROUTE: &str = "Run `git add -N <path>` for the new files (or stage them) and run ripr.refresh to analyze them.";
+pub(super) const EMPTY_SCOPE_LSP_UNTRACKED_ROUTE: &str = "Run `git add -N <path>` for the new files (or stage them) and run `ripr: Refresh Full Analysis` (`ripr.refresh`) to analyze them.";
 
 /// The recovery for a deletion-only saved diff (#16992): nothing to retry,
 /// the next saved edit to a file ripr reads is analyzed on refresh.
-pub(super) const EMPTY_SCOPE_LSP_DELETION_ROUTE: &str =
-    "Save a change to a file ripr reads and run ripr.refresh to analyze it.";
+pub(super) const EMPTY_SCOPE_LSP_DELETION_ROUTE: &str = "Save a change to a file ripr reads and run `ripr: Refresh Full Analysis` (`ripr.refresh`) to analyze it.";
 
 pub(super) fn deadline_exceeded_log_message(deadline_ms: u64) -> String {
     format!(
@@ -8805,10 +8832,10 @@ fn quarantine_withdrawal_log_message(path: &Path, reason: DocumentStalenessReaso
             "close other open files, then reopen this file so ripr can track it"
         }
         DocumentStalenessReason::NoAnalyzedSavedContent => {
-            "save the file if it is new, then refresh (`ripr.refresh`)"
+            "save the file if it is new, then run `ripr: Refresh Full Analysis` (`ripr.refresh`)"
         }
         DocumentStalenessReason::SavedContentNotYetAnalyzed => {
-            "they return when ripr analyzes the saved file; run `ripr.refresh` if they do not"
+            "they return when ripr analyzes the saved file; run `ripr: Refresh Full Analysis` (`ripr.refresh`) if they do not"
         }
         DocumentStalenessReason::DeletedOnDisk => {
             "they return when the file exists again; restore it, or close the editor"
@@ -9078,8 +9105,8 @@ fn lsp_recovery_from_availability_report(
         return language.unavailable_adapter_recovery();
     }
     let mut recovery = format!(
-        "add \"{}\" to [languages] enabled in ripr.toml, then restart the language server \
-         so the enabled adapter is read",
+        "add \"{}\" to [languages] enabled in ripr.toml and save it; if this notice \
+         stays, restart the language server",
         language.as_str()
     );
     if let Some(prerequisite) = language.enable_prerequisite() {
