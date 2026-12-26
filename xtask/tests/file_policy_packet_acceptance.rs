@@ -10,15 +10,15 @@ mod xtask_bin;
 
 const COMMON_COMMAND: &str = "cargo test -p xtask --bin xtask --locked --offline portable_consumer";
 const NATIVE_COMMAND: &str =
-    "cargo test -p ripr --locked --offline --test portable_consumer_packet";
+    "cargo test -p ripr --locked --offline --test suite_n_p portable_consumer_packet::";
 const COMMON_SOURCE: &str = "xtask/src/main.rs";
 const NATIVE_SOURCE: &str = "ripr/tests/portable_consumer_packet.rs";
 const COMMON_FIRST: &str =
     "portable_consumer::tests::consumer_source_does_not_search_path_or_open_a_network_client";
 const COMMON_SECOND: &str = "portable_consumer::tests::packet_digest_matches_the_producer_formula";
-const NATIVE_FIRST: &str =
-    "native_packet_analyzes_a_boundary_gap_without_path_or_compiler_fallback";
-const NATIVE_SECOND: &str = "native_packet_pilot_consumes_the_summary_artifact";
+const NATIVE_FIRST: &str = "portable_consumer_packet::native_packet_analyzes_a_boundary_gap_without_path_or_compiler_fallback";
+const NATIVE_SECOND: &str =
+    "portable_consumer_packet::native_packet_pilot_consumes_the_summary_artifact";
 
 struct Fixture(PathBuf);
 
@@ -65,6 +65,10 @@ impl Fixture {
         }
         fixture.write("ripr/src/lib.rs", "// Dependency-free fixture library.\n")?;
         fixture.write_common(false)?;
+        fixture.write(
+            "ripr/tests/suite_n_p.rs",
+            "mod portable_consumer_packet;\n#[test]\nfn unrelated_case() {}\n",
+        )?;
         fixture.write_native(false)?;
         let mut policy = String::new();
         for (index, path) in [
@@ -129,7 +133,11 @@ impl Fixture {
         self.write(
             NATIVE_SOURCE,
             &format!(
-                "#[test]\nfn {NATIVE_FIRST}() {{}}\n#[test]\nfn {NATIVE_SECOND}{suffix}() {{}}\n"
+                concat!(
+                    "#[test]\nfn native_packet_analyzes_a_boundary_gap_without_path_or_compiler_fallback() {{}}\n",
+                    "#[test]\nfn native_packet_pilot_consumes_the_summary_artifact{suffix}() {{}}\n",
+                ),
+                suffix = suffix,
             ),
         )
     }
