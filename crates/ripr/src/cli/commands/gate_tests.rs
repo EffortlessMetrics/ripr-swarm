@@ -1284,6 +1284,8 @@ fn gate_check_blocks_a_weak_boundary_test_and_passes_waived_or_fixed() -> Result
         matches!(&weak, Err(CommandError::Decision(message)) if message.contains(GATE_STATUS_BLOCKED)),
         "a weak boundary test must block with exit 3: {weak:?}"
     );
+    // #21180: the printed commands redirect into this directory.
+    assert!(root.join("target/ripr/workflow").is_dir());
     let waived = run(&["--label", "ripr-waive"]);
     assert_eq!(waived, Ok(()), "the waiver label must acknowledge the gap");
     let advisory = run(&["--mode", "visible-only"]);
@@ -1307,4 +1309,65 @@ fn gate_check_blocks_a_weak_boundary_test_and_passes_waived_or_fixed() -> Result
     ]));
     assert_eq!(fixed, Ok(()), "a boundary-discriminating test must pass");
     remove_fixture_tree(&root)
+}
+
+/// #21223: a run that ends before it decides must not leave the decision of
+/// an earlier run, and must remove nothing but a gate report.
+#[test]
+fn a_gate_run_that_ends_early_leaves_no_older_decision() -> Result<(), String> {
+    let dir = unique_command_test_dir("gate-older-decision");
+    std::fs::create_dir_all(&dir).map_err(|err| format!("create dir: {err}"))?;
+    let guidance = dir.join("comments.json");
+    std::fs::write(&guidance, CLEAN_PR_GUIDANCE_JSON).map_err(|err| format!("write: {err}"))?;
+    let (dir_arg, guidance_arg) = (dir.display().to_string(), guidance.display().to_string());
+    let out = dir.join(output::gate::DEFAULT_GATE_OUT);
+    let out_md = output::gate::markdown_path_for(&out);
+    let evaluate = |extra: &[&str]| {
+        let mut argv = vec![
+            "evaluate",
+            "--root",
+            &dir_arg,
+            "--pr-guidance",
+            &guidance_arg,
+        ];
+        argv.extend(extra);
+        gate(&args(&argv))
+    };
+    let early: [&[&str]; 3] = [
+        &[
+            "check", "--root", &dir_arg, "--base", "main", "--mode", "bogus",
+        ],
+        // The guidance path is a directory, so it cannot be cleared.
+        &[
+            "check",
+            "--root",
+            &dir_arg,
+            "--base",
+            "main",
+            "--guidance-out",
+            &dir_arg,
+        ],
+        &["evaluate", "--root", &dir_arg],
+    ];
+    for argv in early {
+        evaluate(&[]).map_err(|err| format!("{err:?}"))?;
+        assert!(out.is_file() && out_md.is_file());
+        assert!(gate(&args(argv)).is_err(), "{argv:?}");
+        assert!(!out.exists() && !out_md.exists(), "{argv:?}");
+    }
+
+    // A completed config_error keeps the report it wrote over the old one.
+    evaluate(&[]).map_err(|err| format!("{err:?}"))?;
+    std::fs::write(&guidance, "not json").map_err(|err| format!("write: {err}"))?;
+    assert!(evaluate(&[]).is_err());
+    let written = std::fs::read_to_string(&out).map_err(|err| format!("read: {err}"))?;
+    assert!(written.contains("config_error"), "{written}");
+
+    // Any other file the arguments name stays.
+    let other = dir.join("notes.json");
+    std::fs::write(&other, "{\"tool\":\"ripr\"}").map_err(|err| format!("write: {err}"))?;
+    let other_arg = other.display().to_string();
+    assert!(gate(&args(&["check", "--out", &other_arg, "--mode", "bogus"])).is_err());
+    assert!(other.is_file());
+    std::fs::remove_dir_all(&dir).map_err(|err| format!("remove dir: {err}"))
 }

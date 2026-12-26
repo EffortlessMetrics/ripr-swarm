@@ -7,6 +7,8 @@ Blocking: 0
 Acknowledged: 0
 Advisory: 1
 
+The commands below write into `target/ripr/workflow`. Create that directory first if this checkout does not have it.
+
 ## Advisory
 
 - src/pricing.rs:88 weakly_gripped — recommendation calibration keeps this candidate advisory

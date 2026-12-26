@@ -4,6 +4,9 @@ use super::model::{
     GatePolicy, GateRepairRoute, GateRepairTarget, GateSummary, NewUnsuppressed,
 };
 use super::{LIMITS_NOTE, SCHEMA_VERSION};
+use crate::agent::loop_commands::{
+    WORKFLOW_AFTER_SNAPSHOT_ARTIFACT, WORKFLOW_BEFORE_SNAPSHOT_ARTIFACT, WORKFLOW_DIR,
+};
 use crate::app::causal_projection::insert_canonical_delta_fields;
 use crate::output::first_pr::{ProofPathLabels, REPAIR_AFTER_PHASE_LABEL, REPAIR_AFTER_PHASE_STEP};
 use crate::output::markdown::{code_span, inline_prose, table_cell_text};
@@ -127,9 +130,67 @@ fn exception_policy_json(report: &ExceptionPolicyReport) -> Value {
 /// the status token then describes the mode, not this run's findings (#7445).
 pub(super) const VISIBLE_ONLY_POSTURE_NOTE: &str = "Visible-only mode never blocks on findings, so a completed run reads `advisory` whatever it found. This run recorded no advisory, suppressed, acknowledged or blocking candidates and no warnings, so the status reflects the mode, not a finding. For an enforcing `pass` or `blocked` result, pass `--mode acknowledgeable`, `--mode baseline-check` or `--mode calibrated-gate`.";
 
+/// The printed commands redirect into this directory, and a shell does not
+/// create it. `gate` creates it beside its own reports; the note is for a
+/// reader who runs the commands in another checkout (#21180).
+const WORKFLOW_DIRECTORY_NOTE: &str = "The commands below write into `target/ripr/workflow`. \
+    Create that directory first if this checkout does not have it.";
+
+/// Whether a decision this report renders with its route carries a command
+/// that redirects into the workflow directory.
+pub(crate) fn gate_decision_prints_workflow_commands(report: &GateDecisionReport) -> bool {
+    report
+        .decisions
+        .iter()
+        .filter(|decision| decision_shows_repair_route(decision))
+        .flat_map(|decision| {
+            let route = &decision.repair_route;
+            [
+                &route.analysis_outcome_command,
+                &route.verify_command,
+                &route.receipt_command,
+                &route.inspection_command,
+            ]
+        })
+        .flatten()
+        .any(|command| {
+            command.contains(&format!("> {WORKFLOW_DIR}/"))
+                || snapshot_commands_for_verify(command).is_some()
+        })
+}
+
+fn decision_shows_repair_route(decision: &GateDecision) -> bool {
+    matches!(
+        decision.decision.as_str(),
+        "blocking" | "acknowledged" | "advisory"
+    )
+}
+
+/// The commands that write the two snapshots a carried `agent verify`
+/// command reads, before and after the test edit. `None` for any command
+/// that does not read exactly those two files.
+fn snapshot_commands_for_verify(verify: &str) -> Option<(String, String)> {
+    let arguments = verify.strip_prefix("ripr agent verify ")?;
+    let snapshots = format!(
+        " --before {WORKFLOW_BEFORE_SNAPSHOT_ARTIFACT} --after {WORKFLOW_AFTER_SNAPSHOT_ARTIFACT} "
+    );
+    let (root, _) = arguments.split_once(snapshots.as_str())?;
+    let command = |artifact: &str| {
+        format!("ripr check {root} --mode draft --format repo-exposure-json > {artifact}")
+    };
+    Some((
+        command(WORKFLOW_BEFORE_SNAPSHOT_ARTIFACT),
+        command(WORKFLOW_AFTER_SNAPSHOT_ARTIFACT),
+    ))
+}
+
+/// The first line of the Markdown report.
+pub(crate) const GATE_DECISION_MARKDOWN_TITLE: &str = "# RIPR Gate Decision";
+
 pub(crate) fn render_gate_decision_markdown(report: &GateDecisionReport) -> String {
     let mut out = String::new();
-    out.push_str("# RIPR Gate Decision\n\n");
+    out.push_str(GATE_DECISION_MARKDOWN_TITLE);
+    out.push_str("\n\n");
     out.push_str(&format!("Decision: {}\n", report.status));
     out.push_str(&format!("Mode: {}\n", report.mode.as_str()));
     out.push_str(&format!("Evaluated: {}\n", report.summary.evaluated));
@@ -157,6 +218,11 @@ pub(crate) fn render_gate_decision_markdown(report: &GateDecisionReport) -> Stri
     }
     if super::advisory_from_visible_only_posture_alone(report) {
         out.push_str(VISIBLE_ONLY_POSTURE_NOTE);
+        out.push_str("\n\n");
+    }
+
+    if gate_decision_prints_workflow_commands(report) {
+        out.push_str(WORKFLOW_DIRECTORY_NOTE);
         out.push_str("\n\n");
     }
 
@@ -256,6 +322,26 @@ pub(super) fn status_fails_gate(status: &str) -> bool {
 
 pub(crate) fn gate_decision_status(report: &GateDecisionReport) -> &str {
     &report.status
+}
+
+/// The warnings that name changed files nothing was judged in: not parsed,
+/// not on disk, or in a language ripr does not read.
+pub(crate) fn gate_decision_unjudged_files(report: &GateDecisionReport) -> Vec<&str> {
+    const DISCLOSURES: [&str; 3] = [
+        "parser_declined_files",
+        "absent_changed_files",
+        "excluded_languages",
+    ];
+    report
+        .warnings
+        .iter()
+        .map(String::as_str)
+        .filter(|warning| {
+            DISCLOSURES
+                .iter()
+                .any(|name| warning.starts_with(&format!("analysis_scope lists {name}")))
+        })
+        .collect()
 }
 
 /// Optional inputs the caller named that could not be read, so the CLI can say
@@ -694,10 +780,7 @@ fn push_decision_section(
             inline_prose(decision.static_class.as_deref().unwrap_or("unknown")),
             inline_prose(&decision.gate_reason)
         ));
-        if matches!(
-            decision.decision.as_str(),
-            "blocking" | "acknowledged" | "advisory"
-        ) {
+        if decision_shows_repair_route(decision) {
             push_optional_code(out, "Gap state", decision.gap_state.as_deref());
             push_optional_code(
                 out,
@@ -749,6 +832,17 @@ fn push_repair_route(out: &mut String, route: &GateRepairRoute, changed_line_anc
         "Analysis outcome for the receipt",
         route.analysis_outcome_command.as_deref(),
     );
+    // `agent verify` compares two snapshots. A repair start takes them itself;
+    // without one the reader has to, the first before the edit (#21180).
+    let snapshots = route
+        .verify_command
+        .as_deref()
+        .filter(|_| route.repair_command.is_none())
+        .and_then(snapshot_commands_for_verify);
+    if let Some((before, after)) = &snapshots {
+        push_optional_code(out, "Snapshot before the test edit", Some(before));
+        push_optional_code(out, "Snapshot after the test edit", Some(after));
+    }
     push_optional_code(out, labels.verify, route.verify_command.as_deref());
     push_optional_code(out, labels.receipt, route.receipt_command.as_deref());
     push_optional_code(out, "Inspect", route.inspection_command.as_deref());

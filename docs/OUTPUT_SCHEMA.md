@@ -13215,7 +13215,11 @@ Field contract:
   missing from the working tree the review read: sparse checkout, local delete,
   symlink or an unread patch side prefix; present only when non-empty) follows
   the same rule, warning and `calibrated-gate` block, because nothing was read
-  from those files (#17231). The same warning-only rule holds
+  from those files (#17231). A non-empty or malformed `excluded_languages`
+  (changed files in a language ripr has no adapter for) adds a warning too, so
+  the status is never `pass`, but it blocks in no mode: the author cannot make
+  such a file readable, so a block would stop every change to it (#21218).
+  The same warning-only rule holds
   for the optional `static_limited_omitted_seams` (an integer, present only
   when nonzero): the part of `omitted_by_policy` that was withheld because
   static evidence is opaque or unknown at a stage. Those changed seams are not
@@ -13353,6 +13357,10 @@ Field contract:
   same structured route into gap/seam identity, gap state, classification,
   changed owner/behavior, missing discriminator, tagged target, test intent,
   verify/receipt/inspection commands, and the static authority boundary.
+  When the route has no repair start and its verify command reads the standard
+  before and after snapshots, the two commands that write them come first. One
+  line above the decisions names `target/ripr/workflow`, which the commands
+  write into and which `ripr gate` creates.
   Incomplete routes print their named limitation and missing fields without a
   fabricated inspection command; suppressed and not-applicable decisions do
   not present an actionable route.

@@ -1,8 +1,8 @@
 use crate::agent::loop_commands::{
     WORKFLOW_AFTER_SNAPSHOT_ARTIFACT, WORKFLOW_AGENT_SEAM_PACKETS_ARTIFACT,
-    WORKFLOW_BEFORE_SNAPSHOT_ARTIFACT, agent_seam_packets_command, agent_verify_command,
-    anchored_redirect_target, bound_root, check_repo_exposure_command, display_path,
-    root_path_display, shell_arg,
+    WORKFLOW_BEFORE_SNAPSHOT_ARTIFACT, WORKFLOW_DIR, agent_seam_packets_command,
+    agent_verify_command, anchored_redirect_target, bound_root, check_repo_exposure_command,
+    display_path, root_path_display, shell_arg,
 };
 use crate::analysis::canonical_gap::canonical_gap_identities;
 use crate::app::Mode;
@@ -20,8 +20,6 @@ use std::path::Path;
 mod line_ranges;
 
 pub(crate) const AGENT_BRIEF_SCHEMA_VERSION: &str = "0.2";
-
-const WORKFLOW_DIR: &str = "target/ripr/workflow";
 
 /// Says which side of the diff the seam values describe. In a real-agent
 /// trial an agent read `arm_result: "450"`, doubted the change and pinned the
