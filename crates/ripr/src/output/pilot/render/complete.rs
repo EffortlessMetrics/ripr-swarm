@@ -1402,7 +1402,6 @@ fn line_break_names(classified: &[ClassifiedSeam], root: &std::path::Path) -> Li
         names.add_path(root, entry.seam.file());
         for test in &entry.evidence.related_tests {
             names.add_path(root, &test.file);
-            names.add(&test.test_name);
         }
     }
     names

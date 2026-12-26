@@ -4645,6 +4645,92 @@ mod line_break_names {
         Ok(())
     }
 
+    /// A crate with `files` committed on `main`, checked out on a new branch.
+    fn branch_over(root: &Path, files: &[(&str, &str)]) -> Result<(), String> {
+        fs::create_dir_all(root.join("src")).map_err(|e| format!("mkdir failed: {e}"))?;
+        let lib = "pub fn cap(a: u32) -> u32 { if a > 3 { 3 } else { a } }\n";
+        for (rel, body) in [("Cargo.toml", MANIFEST), ("src/lib.rs", lib)]
+            .iter()
+            .chain(files)
+        {
+            fs::write(root.join(rel), body).map_err(|e| format!("write {rel:?} failed: {e}"))?;
+        }
+        git(root, &["init", "-q", "-b", "main"])?;
+        git(root, &["add", "-A"])?;
+        git(root, &["commit", "-q", "-m", "base"])?;
+        git(root, &["checkout", "-q", "-b", "feat"])
+    }
+
+    #[test]
+    fn path_line_breaks_stay_inside_check_rows() -> Result<(), String> {
+        let scratch = Scratch::new("linebreak-check")?;
+        let name = "src/a\nZZMARK x.rs";
+        let body = "pub fn s(a: u32) -> bool { a > 1 }\n";
+        let formats: [&[&str]; 3] = [
+            &["check"],
+            &["check", "--format", "human-full"],
+            &["check", "--verbose"],
+        ];
+        let commit = |root: &Path| {
+            git(root, &["add", "-A"])?;
+            git(root, &["commit", "-q", "-m", "change"])
+        };
+
+        // The only change deletes the file: the report names it in a sentence.
+        let deleted = scratch.path.join("deleted");
+        branch_over(&deleted, &[(name, body)])?;
+        fs::remove_file(deleted.join(name)).map_err(|e| format!("remove failed: {e}"))?;
+        commit(&deleted)?;
+        // The file no longer parses: its limitation row quotes the name.
+        let unparsed = scratch.path.join("unparsed");
+        branch_over(&unparsed, &[(name, body)])?;
+        fs::write(unparsed.join(name), "pub fn s( {{{ a >= 1\n")
+            .map_err(|e| format!("write failed: {e}"))?;
+        commit(&unparsed)?;
+        // The file is new and not committed: `--verbose` lists it.
+        let edited = scratch.path.join("edited");
+        branch_over(&edited, &[])?;
+        fs::write(edited.join(name), body).map_err(|e| format!("write failed: {e}"))?;
+
+        // Each report names the file, spelled on the one row that quotes it.
+        let spelled = "a\\nZZMARK x.rs";
+        for root in [&deleted, &unparsed] {
+            for format in formats {
+                let ran = run(root, format)?;
+                assert!(ran.stdout.contains(spelled), "{format:?}\n{}", ran.stdout);
+            }
+        }
+        let listed = run(&edited, &["check", "--verbose"])?;
+        assert!(listed.stderr.contains(spelled), "{}", listed.stderr);
+
+        // A finding in such a file: its `--verbose` verdict is one row.
+        let finding = scratch.path.join("finding");
+        fs::create_dir(&finding).map_err(|e| format!("mkdir failed: {e}"))?;
+        named_repo(&finding, "b\nZZMARK=1\nz.rs", "a_y.rs")?;
+        let traced = run(&finding, &["check", "--verbose"])?;
+        assert!(
+            traced.stderr.contains("ripr: verdict "),
+            "{}",
+            traced.stderr
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn typed_selector_line_breaks_stay_inside_stub_refusal() -> Result<(), String> {
+        let scratch = Scratch::new("linebreak-stub")?;
+        let root = scratch.path.join("plain");
+        branch_over(&root, &[])?;
+        let refused = run(&root, &["agent", "stub", "--at", "src/b\nZZMARK.rs:2"])?;
+        assert_eq!(refused.code, Some(3), "{}", refused.stderr);
+        assert!(
+            refused.stderr.contains("src/b\\nZZMARK.rs"),
+            "{}",
+            refused.stderr
+        );
+        Ok(())
+    }
+
     #[test]
     fn path_line_breaks_stay_inside_one_row() -> Result<(), String> {
         let scratch = Scratch::new("linebreak")?;

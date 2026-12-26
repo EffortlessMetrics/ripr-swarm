@@ -605,14 +605,37 @@ fn normalize_output_leaf_keeps_a_leading_parent_chain() {
 }
 
 #[test]
-fn line_break_names_respell_only_names_that_could_start_a_line() {
+fn line_break_names_respell_only_file_names_where_they_stand_as_names() {
     let root = Path::new("/repo");
     let mut names = super::LineBreakNames::default();
     names.add_path(root, Path::new("/repo/src/a\nb.rs"));
-    names.add("title\n");
-    names.add("plain");
+    names.add_path(root, Path::new("/repo/src/plain.rs"));
+    // A name with only whitespace before its break, and one with no extension.
+    names.add_path(root, Path::new("/repo/src/\n- x.rs"));
+    names.add_path(root, Path::new("/repo/rows\n- one"));
     assert_eq!(
-        names.keep_on_one_line("File: ./src/a\nb.rs\nonly a\nb.rs\ntitle\nplain\n".to_string()),
-        "File: ./src/a\\nb.rs\nonly a\\nb.rs\ntitle\nplain\n"
+        names.keep_on_one_line(
+            "File: ./src/a\nb.rs:3\nonly `a\nb.rs`\nrows\n- one\n- x.rs\nextra\nb.rsx data\nb.rs\n"
+                .to_string()
+        ),
+        "File: ./src/a\\nb.rs:3\nonly `a\\nb.rs`\nrows\n- one\n- x.rs\nextra\nb.rsx data\nb.rs\n"
     );
+}
+
+#[test]
+fn name_sites_keep_overlapping_and_repeated_names_on_one_line() {
+    let text = "see d/a\nb.rs/c\nd.rs, then (c\nd.rs) and a\nb.rs\n";
+    let mut sites = super::NameSites::in_text(text);
+    assert!(sites.any());
+    sites.note_path("top/d/a\nb.rs/c\nd.rs");
+    assert_eq!(
+        sites.kept_on_one_line(),
+        "see d/a\\nb.rs/c\\nd.rs, then (c\\nd.rs) and a\\nb.rs\n"
+    );
+    // A percent sign is spelled `%25` in the stable form of a path.
+    let stable = "at src/50%25\nb.rs:1\n";
+    let mut sites = super::NameSites::in_text(stable);
+    sites.note_path("src/50%\nb.rs");
+    assert_eq!(sites.kept_on_one_line(), "at src/50%25\\nb.rs:1\n");
+    assert!(!super::NameSites::in_text("one row").any());
 }

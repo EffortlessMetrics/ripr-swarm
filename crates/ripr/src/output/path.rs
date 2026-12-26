@@ -8,8 +8,13 @@ pub(crate) use ripr_contract::path_identity::{
 };
 
 /// Show an in-root human location from the invocation directory (#15473, #15566).
-/// At the root or outside it, retain the shared finding spelling.
+/// At the root or outside it, retain the shared finding spelling. A line break
+/// in the name is spelled, so the location stays on its row (#17514).
 pub(crate) fn human_location_text(root: &Path, file: &Path) -> String {
+    prose_path_text(&human_location_spelling(root, file))
+}
+
+fn human_location_spelling(root: &Path, file: &Path) -> String {
     let shared = crate::analysis::finding_location_text(root, file);
     // A producer may supply an already-relative path outside the root prefix.
     // Its fallback can also start with "./", which is not a root marker here.
@@ -489,15 +494,19 @@ pub(crate) fn display_path_text(path: &str) -> String {
 /// it without importing the output layer.
 pub(crate) use crate::terminal_text::prose_path_text;
 
-/// File paths and test names that hold a line break, for a report built from
-/// many fragments: [`Self::keep_on_one_line`] respells each of them, wherever
-/// the finished text quotes it, the way [`prose_path_text`] does. Only those
-/// names are touched, so a report about ordinary names is unchanged.
+mod name_sites;
+pub(crate) use name_sites::NameSites;
+
+/// The file paths a report built from many fragments can quote that hold a
+/// line break. [`Self::keep_on_one_line`] respells each of them the way
+/// [`prose_path_text`] does, where the finished text quotes it as a name
+/// ([`NameSites`]). A test title is not a name of this kind: the fragment that
+/// prints one spells it, so no title can change text it did not write.
 #[derive(Default)]
 pub(crate) struct LineBreakNames(std::collections::BTreeSet<String>);
 
 impl LineBreakNames {
-    /// The names a set of findings can print.
+    /// The file names a set of findings can print.
     pub(crate) fn of_findings<'a>(
         root: &Path,
         findings: impl IntoIterator<Item = &'a crate::domain::Finding>,
@@ -507,41 +516,35 @@ impl LineBreakNames {
             names.add_path(root, &finding.probe.location.file);
             for test in &finding.related_tests {
                 names.add_path(root, &test.file);
-                names.add(&test.name);
             }
         }
         names
     }
 
-    /// The root-relative spelling is a substring of every other spelling of
-    /// the path; the file name covers text that prints it alone.
+    /// The root-relative spelling; [`NameSites::note_path`] covers the
+    /// shorter spellings of it.
     pub(crate) fn add_path(&mut self, root: &Path, file: &Path) {
         let relative = repository_relative_path(root, file);
         let relative = relative.strip_prefix(".").unwrap_or(relative);
-        for part in [Some(relative), relative.file_name().map(Path::new)]
-            .into_iter()
-            .flatten()
-        {
-            self.add(&part.to_string_lossy());
-            self.add(&display_path(part));
+        for spelling in [
+            relative.to_string_lossy().into_owned(),
+            display_path(relative),
+        ] {
+            if spelling.contains(['\r', '\n']) {
+                self.0.insert(spelling);
+            }
         }
     }
 
-    /// Text whose only line breaks trail it cannot start a line of its own.
-    pub(crate) fn add(&mut self, name: &str) {
-        if name.trim_end().contains(['\r', '\n']) {
-            self.0.insert(name.to_string());
+    pub(crate) fn keep_on_one_line(&self, report: String) -> String {
+        if self.0.is_empty() {
+            return report;
         }
-    }
-
-    pub(crate) fn keep_on_one_line(&self, mut report: String) -> String {
-        // Longest first, so a whole path is respelled before its file name.
-        let mut names: Vec<&String> = self.0.iter().collect();
-        names.sort_by_key(|name| std::cmp::Reverse(name.len()));
-        for name in names {
-            report = report.replace(name.as_str(), &prose_path_text(name));
+        let mut sites = NameSites::in_text(&report);
+        for name in &self.0 {
+            sites.note_path(name);
         }
-        report
+        sites.kept_on_one_line()
     }
 }
 

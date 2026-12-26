@@ -5186,8 +5186,10 @@ fn lexical_fallback_limitations<'a>(
         )
         .with_detail(
             format!(
-                "{portable}: {reason}; lexical fallback emits no probe shapes and can lose \
-                 this file's related tests, so its findings are incomplete."
+                "{}: {reason}; lexical fallback emits no probe shapes and can lose \
+                 this file's related tests, so its findings are incomplete.",
+                // The detail is one line of prose; the path field keeps the raw name.
+                crate::terminal_text::prose_path_text(&portable)
             )
             .chars()
             .take(crate::analysis_outcome::MAX_ANALYSIS_LIMITATION_DETAIL_CHARS)

@@ -1135,7 +1135,7 @@ fn render_analysis_outcome_disclosure(out: &mut String, output: &CheckOutput, pl
             } else {
                 out.push_str(&format!(
                     "  Not analyzed: {subject} in a language ripr is not set up to analyze.\n  Fix: {}\n",
-                    limitation.recovery.detail
+                    crate::output::path::prose_path_text(&limitation.recovery.detail)
                 ));
             }
             continue;
@@ -1144,11 +1144,13 @@ fn render_analysis_outcome_disclosure(out: &mut String, output: &CheckOutput, pl
             // #13894: the operator's own scope request, not a limitation.
             out.push_str(&format!(
                 "  Scope note: {}.\n",
-                limitation
-                    .bounded_detail
-                    .as_deref()
-                    .unwrap_or_else(|| limitation.kind.plain_label())
-                    .trim_end_matches('.')
+                crate::output::path::prose_path_text(
+                    limitation
+                        .bounded_detail
+                        .as_deref()
+                        .unwrap_or_else(|| limitation.kind.plain_label())
+                        .trim_end_matches('.')
+                )
             ));
             continue;
         }
@@ -1186,7 +1188,12 @@ fn render_analysis_outcome_disclosure(out: &mut String, output: &CheckOutput, pl
             } else {
                 detail.trim_end_matches('.')
             };
-            out.push_str(&format!("; {detail}"));
+            // A producer's cause can quote a file name; the row stays one
+            // line whichever producer wrote it (#17514).
+            out.push_str(&format!(
+                "; {}",
+                crate::output::path::prose_path_text(detail)
+            ));
         }
         let recovery = limitation.recovery.kind;
         let recovery_label = if plain || recovery.plain_label() == recovery.as_str() {
@@ -1198,7 +1205,7 @@ fn render_analysis_outcome_disclosure(out: &mut String, output: &CheckOutput, pl
             "; recovery: {recovery_label} — {}.\n",
             // The recovery detail is often a full sentence; the line supplies
             // its own terminal period.
-            limitation.recovery.detail.trim_end_matches('.')
+            crate::output::path::prose_path_text(limitation.recovery.detail.trim_end_matches('.'))
         ));
     }
     out.push('\n');

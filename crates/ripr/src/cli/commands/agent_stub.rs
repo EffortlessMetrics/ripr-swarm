@@ -64,6 +64,10 @@ pub(super) fn run_agent_stub(mut options: AgentStubOptions) -> Result<(), Comman
                 // A JSON document, not report text: keep it parseable (#6309).
                 write_stdout_refusal_json(rendered).map_err(CommandError::Failure)?;
             }
+            // The refusal echoes the typed selector and names files; the
+            // printed sentence keeps them on its one line. The JSON document
+            // above carries the message as produced.
+            let message = crate::terminal_text::prose_path_text(&message);
             let message = if list_selectors {
                 let root = shell_arg(&bound_root(&options.root.to_string_lossy()));
                 format!(
