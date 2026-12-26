@@ -720,7 +720,7 @@ pub(super) fn admit_dependents(
     // #11613: a withheld file whose text a stored scan holds, and whose
     // recorded questions still get the recorded answers, is not parsed again
     // for its macro bindings.
-    let stored_macro_scans = classify::withheld_macro_scan_store(&drop_ins);
+    let stored_macro_scans = classify::WithheldMacroBindings::stored_scans(&drop_ins);
     let members = crate::analysis::facts::member_crates::MemberCrates::new(root);
     // A package nested under a changed one relates like the owner's own, so
     // it is read first: its local empty macros join the query.

@@ -725,17 +725,6 @@ impl ProjectedCollectionWorkspaceMemo {
     }
 }
 
-/// The stored macro-site scans of the workspace `drop_ins` reads, for
-/// [`WithheldMacroBindings::absorb_with_stored_scans`]; `None` without a
-/// workspace root.
-pub(in crate::analysis) fn withheld_macro_scan_store(
-    drop_ins: &DropInManifests,
-) -> Option<Arc<crate::analysis::seam_cache::RepoMacroSiteScanCache>> {
-    drop_ins
-        .root()
-        .map(persisted_macro_scan::macro_site_scan_cache)
-}
-
 /// The macro bindings of files a narrowed diff index withheld (#5320).
 /// The ambiguity unions below run over every indexed file, so the withheld
 /// files' share is folded in to keep the decision the full selection made.
@@ -781,6 +770,16 @@ pub(in crate::analysis) struct WithheldMacroBindings {
 }
 
 impl WithheldMacroBindings {
+    /// The stored macro-site scans of the workspace `drop_ins` reads, for
+    /// [`Self::absorb_with_stored_scans`]; `None` without a workspace root.
+    pub(in crate::analysis) fn stored_scans(
+        drop_ins: &DropInManifests,
+    ) -> Option<Arc<crate::analysis::seam_cache::RepoMacroSiteScanCache>> {
+        drop_ins
+            .root()
+            .map(persisted_macro_scan::macro_site_scan_cache)
+    }
+
     /// Record one workspace-wide withheld site: an expansion-only
     /// core-prelude site goes to `expansion` (#16197), anything else
     /// refuses `name` for every test as before.
