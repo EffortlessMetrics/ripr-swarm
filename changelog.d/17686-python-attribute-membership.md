@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Python: removing a value from a literal membership set whose subject is an attribute of a parameter (`response.status_code in (200, 500)`) no longer reads `exposed` when no related test spells the removed value. The finding names it (`response.status_code == 500`) when the tests build the object from a class in the same module, and otherwise says the input was not read. A test that uses the removed value keeps its credit (#17686).

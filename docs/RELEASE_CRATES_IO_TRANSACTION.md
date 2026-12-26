@@ -331,7 +331,8 @@ interrupted upload, which belongs to the upload slice.
 `record-publication-start` and runs in the admitted `crates-io-publish`
 environment job after that command. It writes
 `<out>/crates-io-publication-receipt.json` and exits zero only when a fresh
-read shows every package public with the exact bytes.
+read shows every package public with the exact bytes and that result is
+recorded.
 
 The command revalidates the live workflow event, the authenticated ship
 inputs, the retained archive bytes and the reviewed crates.io route. The
@@ -350,10 +351,11 @@ transaction request ID. Every read carries the recorded attempts, so the
 decision core never proposes a package twice under one authorization. A
 record that cannot be read, is torn, belongs to another authorization or
 request, or reports an upload it never started refuses the run. It is never
-treated as empty. A workflow rerun that cannot see the record is refused,
-because earlier uploads cannot be established on a fresh runner. Moving the
-record between runners is part of the
-[#1646 controller](https://github.com/EffortlessMetrics/ripr/issues/1646).
+treated as empty. A workflow rerun on a fresh runner cannot see the record, so
+earlier uploads cannot be established. Such a rerun never uploads. It reads the
+registry once and completes only when every package is already public with the
+exact bytes; otherwise it is refused. A partly published set then needs a new
+owner decision.
 
 The upload sends the captured metadata-and-archive frame on stdin with one
 `curl` PUT to `https://crates.io/api/v1/crates/new`. The child environment is
@@ -369,6 +371,8 @@ The next decision still comes from a full fresh read. A package that is not
 readable after that wait stops the run as unavailable. It is not uploaded
 again under this authorization.
 
-Not established here: a live upload to crates.io, the workflow wiring,
-recording channel results in the consumption record, and a clean
-registry-only install after publication.
+A complete set is recorded on the authorization issue before the command exits
+zero. See the [completion record](RELEASE_PUBLICATION_ROUTES.md#completion-record).
+
+Not established here: a live upload to crates.io and a clean registry-only
+install after publication.
