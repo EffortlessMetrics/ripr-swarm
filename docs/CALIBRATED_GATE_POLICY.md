@@ -287,7 +287,7 @@ Top-level statuses are:
 | `pass` | An enforcing mode (`acknowledgeable`, `baseline-check`, `calibrated-gate`) recorded no advisory, suppressed, unknown-confidence, acknowledged, or blocking candidates and no warnings. Not reachable in `visible-only`. |
 | `advisory` | Either advisory evidence was recorded without a block or acknowledgement, or the mode is `visible-only`, which never blocks on findings and reads `advisory` for every completed run that an exception-policy violation does not block, including one that recorded nothing. |
 | `acknowledged` | At least one policy-eligible candidate was acknowledged by a configured label or an acknowledgement ledger row and nothing blocked. |
-| `blocked` | At least one policy-eligible candidate blocks under the explicit mode, an exception-policy violation blocks, or `calibrated-gate` finds in `analysis_scope` a changed file that was not read or parsed, or a malformed `parser_declined_files` or `absent_changed_files` list. |
+| `blocked` | At least one policy-eligible candidate blocks under the explicit mode, a blocking exception-policy violation is present, or `calibrated-gate` finds in `analysis_scope` a changed file that was not read or parsed, or a malformed `parser_declined_files` or `absent_changed_files` list. |
 | `config_error` | Required input or policy configuration is invalid. |
 
 In `visible-only` mode the `advisory` token therefore does not say whether

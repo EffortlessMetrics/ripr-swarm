@@ -317,7 +317,7 @@ Top-level decision values are:
 - `acknowledged` - at least one policy-eligible candidate was acknowledged by a
   configured label or an acknowledgement ledger row and nothing blocked.
 - `blocked` - at least one policy-eligible candidate blocks under the explicit
-  mode, an exception-policy violation blocks, or `calibrated-gate` finds in
+  mode, a blocking exception-policy violation is present, or `calibrated-gate` finds in
   `analysis_scope` a changed file that was not read or parsed, or a malformed
   `parser_declined_files` or `absent_changed_files` list.
 - `config_error` - required input or policy configuration is invalid.
