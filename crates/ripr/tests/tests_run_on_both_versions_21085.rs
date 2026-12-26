@@ -495,3 +495,88 @@ fn a_method_of_another_type_does_not_check_a_changed_condition() -> Result<(), S
     }
     Ok(())
 }
+
+// #21639: the methods of a text.
+
+#[test]
+fn a_text_that_both_versions_treat_alike_is_not_exposed() -> Result<(), String> {
+    for (returns, change, agrees, separates) in [
+        (
+            "&str",
+            ("s.trim()", "s.trim_start()"),
+            ("  a", "\"a\""),
+            ("  a ", "\"a \""),
+        ),
+        (
+            "String",
+            ("s.to_string()", "s.to_lowercase()"),
+            ("abc", "\"abc\""),
+            ("ABc", "\"abc\""),
+        ),
+        (
+            "Option<&str>",
+            ("s.split('/').next()", "s.rsplit('/').next()"),
+            ("abc", "Some(\"abc\")"),
+            ("a/b", "Some(\"b\")"),
+        ),
+        (
+            "Option<&str>",
+            ("s.split(\"--\").next()", "s.split(\"--\").last()"),
+            ("abc", "Some(\"abc\")"),
+            ("a--b", "Some(\"b\")"),
+        ),
+        (
+            "String",
+            ("s.trim_end().to_string()", "s.trim().to_string()"),
+            ("ab ", "\"ab\""),
+            (" ab", "\"ab\""),
+        ),
+    ] {
+        let lib = format!(
+            "pub fn cut(s: &str) -> {returns} {{\n    {}\n}}\n",
+            change.1
+        );
+        for ((input, expected), credited) in [(agrees, false), (separates, true)] {
+            let test = format!("assert_eq!(cut({input:?}), {expected});");
+            assert_eq!(exposed(&lib, change, &test)?, credited, "{lib}{test}");
+        }
+    }
+    Ok(())
+}
+
+/// The shape of globset's `file_name`: the test's local has the name of the
+/// returned one, and the changed line is behind a condition the input misses.
+#[test]
+fn a_returned_part_of_a_text_is_not_checked_by_another_branch() -> Result<(), String> {
+    let lib = "pub fn last_part(path: &str) -> Option<&str> {
+    let got = path.rsplit('/').next()?;
+    if got.is_empty() {
+        return None;
+    }
+    Some(got)
+}
+";
+    let test = "let got = last_part(\"a/b\");\n    assert_eq!(got, Some(\"b\"));";
+    assert!(!exposed(lib, ("return Some(got)", "return None"), test)?);
+    Ok(())
+}
+
+/// A method that is not read, and one that a local iterator is changed by.
+#[test]
+fn a_text_that_is_not_evaluated_keeps_its_reading() -> Result<(), String> {
+    for (body, change) in [
+        (
+            "s.trim_start().escape_debug().to_string()",
+            ("s.trim()", "s.trim_start()"),
+        ),
+        (
+            "let mut parts = s.split(' ');\n    parts.next();\n    parts.next().unwrap_or(s).trim_start().to_string()",
+            (".trim()", ".trim_start()"),
+        ),
+    ] {
+        let lib = format!("pub fn cut(s: &str) -> String {{\n    {body}\n}}\n");
+        let test = "assert_eq!(cut(\"abc\"), \"abc\");";
+        assert!(exposed(&lib, change, test)?, "{lib}");
+    }
+    Ok(())
+}

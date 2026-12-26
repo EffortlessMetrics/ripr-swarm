@@ -3,6 +3,7 @@
 
 use super::context::{Context, function_in};
 use super::imports::{Imports, imported_in_a_block};
+use super::texts;
 use super::values::{Data, IntType, Shape, Unlinked, prelude_variant};
 use crate::analysis::syntax::{
     parse_clean_expression, parse_clean_source_file, parse_clean_source_file_memoized,
@@ -762,6 +763,9 @@ impl Reader<'_, '_> {
         }
         let name = call.name_ref()?.text().to_string();
         let receiver = self.expression(&call.receiver()?, depth)?;
+        if texts::advances(&name) && !matches!(receiver, Expression::Method(..)) {
+            return None;
+        }
         let arguments = self.all(call.arg_list()?.args(), depth)?;
         let mut places = Vec::new();
         for member in self.context.members(&name) {
@@ -969,6 +973,7 @@ fn constant(literal: &ast::Literal) -> Option<Data> {
     match literal.kind() {
         ast::LiteralKind::Bool(value) => Some(Data::Bool(value)),
         ast::LiteralKind::String(text) => Some(Data::Text(text.value().ok()?.into_owned())),
+        ast::LiteralKind::Char(character) => Some(Data::Char(character.value().ok()?)),
         ast::LiteralKind::IntNumber(number) => {
             let value = i128::try_from(number.value().ok()?).ok()?;
             let ty = match number.suffix() {

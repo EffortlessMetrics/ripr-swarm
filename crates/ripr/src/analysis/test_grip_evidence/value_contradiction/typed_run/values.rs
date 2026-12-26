@@ -1,6 +1,7 @@
 //! The values a typed run holds, and the integer arithmetic on them.
 
 use super::super::declared_integer_range;
+use super::texts;
 use ra_ap_syntax::ast::{self, ArithOp, CmpOp};
 use std::rc::Rc;
 
@@ -126,6 +127,7 @@ pub(super) enum Data {
     Int(i128, Option<IntType>),
     Bool(bool),
     Text(String),
+    Char(char),
     Unit,
     Record(Rc<Shape>, Vec<(String, Data)>),
     Tuple(Vec<Data>),
@@ -196,6 +198,7 @@ impl Data {
             }
             (Data::Bool(left), Data::Bool(right)) => Some(left == right),
             (Data::Text(left), Data::Text(right)) => Some(left == right),
+            (Data::Char(left), Data::Char(right)) => Some(left == right),
             (Data::Unit, Data::Unit) => Some(true),
             (Data::Tuple(left), Data::Tuple(right)) | (Data::Array(left), Data::Array(right)) => {
                 all(left, right)
@@ -281,6 +284,9 @@ pub(super) fn arithmetic(
 ) -> Option<Data> {
     let (left_value, right_value) = match (left, right) {
         (Data::Int(left, _), Data::Int(right, _)) => (*left, *right),
+        (Data::Text(left), Data::Text(right)) if op == ArithOp::Add => {
+            return texts::joined(left, right);
+        }
         (Data::Bool(left), Data::Bool(right)) => {
             return Some(Data::Bool(match op {
                 ArithOp::BitAnd => left & right,
@@ -344,6 +350,7 @@ pub(super) fn compare(op: CmpOp, left: &Data, right: &Data) -> Option<bool> {
             }
             (Data::Bool(left), Data::Bool(right)) => left.cmp(right),
             (Data::Text(left), Data::Text(right)) => left.cmp(right),
+            (Data::Char(left), Data::Char(right)) => left.cmp(right),
             _ => return None,
         },
     };
@@ -390,16 +397,15 @@ pub(super) fn convert(value: &Data, ty: IntType) -> Option<Data> {
 pub(super) fn method(name: &str, value: &Data, arguments: &[Data]) -> Option<Data> {
     match (value, arguments) {
         (_, []) if name == "clone" => value.clones_by_part().then(|| value.clone()),
-        (Data::Text(text), []) => match name {
-            "len" => length(text.len()),
-            "is_empty" => Some(Data::Bool(text.is_empty())),
-            _ => matches!(name, "to_string" | "to_owned" | "as_str").then(|| value.clone()),
-        },
-        (Data::Array(parts), []) => match name {
-            "len" => length(parts.len()),
-            "is_empty" => Some(Data::Bool(parts.is_empty())),
-            "iter" | "into_iter" | "to_vec" => Some(value.clone()),
-            _ => None,
+        (Data::Text(text), _) => texts::method(name, text, arguments),
+        (Data::Char(character), []) if name == "to_string" => {
+            Some(Data::Text(character.to_string()))
+        }
+        (Data::Array(parts), _) => match (name, arguments) {
+            ("len", []) => length(parts.len()),
+            ("is_empty", []) => Some(Data::Bool(parts.is_empty())),
+            ("iter" | "into_iter" | "to_vec", []) => Some(value.clone()),
+            _ => texts::part_of(name, parts, arguments),
         },
         (Data::Variant(variant, payload), _) => variant_method(name, variant, payload, arguments),
         (Data::Int(value, Some(ty)), _) => integer_method(name, *value, *ty, arguments),
@@ -414,7 +420,7 @@ pub(super) fn method(name: &str, value: &Data, arguments: &[Data]) -> Option<Dat
     }
 }
 
-fn length(length: usize) -> Option<Data> {
+pub(super) fn length(length: usize) -> Option<Data> {
     let length = i128::try_from(length).ok()?;
     Some(Data::Int(length, IntType::named("usize")))
 }
@@ -433,6 +439,14 @@ impl Data {
     }
 }
 
+/// `Some(value)` or `None`.
+pub(super) fn optional(value: Option<Data>) -> Data {
+    match value {
+        Some(value) => Data::Variant("Some", Some(Box::new(value))),
+        None => Data::Variant("None", None),
+    }
+}
+
 fn variant_method(
     name: &str,
     variant: &'static str,
@@ -440,10 +454,6 @@ fn variant_method(
     arguments: &[Data],
 ) -> Option<Data> {
     let payload = payload.as_deref().cloned();
-    let some = |payload: Option<Data>| match payload {
-        Some(payload) => Data::Variant("Some", Some(Box::new(payload))),
-        None => Data::Variant("None", None),
-    };
     let holds = matches!(variant, "Some" | "Ok");
     match (name, arguments) {
         ("unwrap", []) | ("expect", [_]) if holds => payload,
@@ -459,8 +469,10 @@ fn variant_method(
         ("is_err", []) if matches!(variant, "Ok" | "Err") => Some(Data::Bool(!holds)),
         ("is_some", []) if matches!(variant, "Some" | "None") => Some(Data::Bool(holds)),
         ("is_none", []) if matches!(variant, "Some" | "None") => Some(Data::Bool(!holds)),
-        ("ok", []) if matches!(variant, "Ok" | "Err") => Some(some(payload.filter(|_| holds))),
-        ("err", []) if matches!(variant, "Ok" | "Err") => Some(some(payload.filter(|_| !holds))),
+        ("ok", []) if matches!(variant, "Ok" | "Err") => Some(optional(payload.filter(|_| holds))),
+        ("err", []) if matches!(variant, "Ok" | "Err") => {
+            Some(optional(payload.filter(|_| !holds)))
+        }
         _ => None,
     }
 }
@@ -507,10 +519,7 @@ fn integer_method(name: &str, value: i128, ty: IntType, arguments: &[Data]) -> O
                         .and_then(|_| value.checked_rem(*other)),
                     _ => Some(limited(binary(operation, *other)?)?),
                 };
-                return Some(match found.and_then(exact) {
-                    Some(found) => Data::Variant("Some", Some(Box::new(found))),
-                    None => Data::Variant("None", None),
-                });
+                return Some(optional(found.and_then(exact)));
             }
             match name {
                 "min" => exact(value.min(*other)),
