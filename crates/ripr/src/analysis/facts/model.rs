@@ -180,9 +180,11 @@ impl WorkspaceRootAuthority {
                         .is_some_and(|bytes| {
                             // `source_digest` hashes the indexed text, so the
                             // re-read bytes go through the same decode (BOM
-                            // dropped, non-UTF-8 lossy) before comparing.
+                            // dropped, non-UTF-8 lossy) and the same reading
+                            // of function locals before comparing.
                             let indexed = super::build::rust_source_text(&bytes);
-                            source_digest(indexed.text.as_bytes()) == authority.source_digest
+                            let read = crate::analysis::syntax::text_as_read(&indexed.text);
+                            source_digest(read.as_bytes()) == authority.source_digest
                         })
                     && matches!(
                         resolve_package_identity(&self.root, path),

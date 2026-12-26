@@ -853,7 +853,8 @@ under `rust_indirect_owner_call_unresolved`:
 
 - **function value**: a non-ignored test with an assertion, in the owner's file
   or an integration test, names the owner without calling it: an argument
-  (`.map(inc)`) or an untyped binding (`let f = inc; f(2)`; a typed `fn` pointer binding is left to RIPR-SPEC-0115).
+  (`.map(inc)`) or an untyped binding that is passed on (`let f = inc; rows.map(f)`;
+  one that is only called is the owner's own call under RIPR-SPEC-0197, and a typed `fn` pointer binding is left to RIPR-SPEC-0115).
   A bounded `.map(owner)` chain that the owner pin credits (RIPR-SPEC-0197,
   #9478 slice A) is `exposed` before this limit is consulted; a refused chain
   that still names the owner as a value (async or method owners, non-matching or

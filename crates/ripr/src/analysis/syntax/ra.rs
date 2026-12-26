@@ -902,10 +902,32 @@ impl RustSyntaxAdapter for RaRustSyntaxAdapter {
 pub fn summarize_file_with_parser(path: &Path, text: &str) -> Result<FileFacts, String> {
     summarize_file_with_collectors(
         path,
-        text,
+        &text_as_read(text),
         module_item_scopes_in,
         extract_parser_probe_shapes,
     )
+}
+
+/// The text ripr reads for a Rust file: its own, except that a test which
+/// binds a function to a local reads as if it called the function by its path
+/// (RIPR-SPEC-0197, #21498). Lines keep their numbers, and production functions
+/// keep their byte places. Whoever compares an indexed
+/// source with the file on disk puts the disk text through this first.
+pub(in crate::analysis) fn text_as_read(text: &str) -> std::borrow::Cow<'_, str> {
+    if !super::function_locals::may_bind_a_function(text) || rust_nesting_refusal(text).is_some() {
+        return text.into();
+    }
+    let (parse, error_count) = super::nesting::parse_source_file_checked(text);
+    if error_count != 0 {
+        return text.into();
+    }
+    super::function_locals::with_function_locals_named(
+        &parse.tree(),
+        text,
+        has_test_attribute,
+        is_cfg_test_module_member,
+    )
+    .map_or(text.into(), Into::into)
 }
 
 #[cfg(test)]
