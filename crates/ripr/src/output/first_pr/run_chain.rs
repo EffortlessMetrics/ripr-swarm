@@ -9,8 +9,8 @@
 //! user would paste. Default `first-pr` never reaches this module.
 
 use super::{
-    DEFAULT_REPO_EXPOSURE, FirstPrOptions, available_repo_exposure, read_json,
-    regenerate_check_output_gap_ledger_command, regenerate_repo_exposure_command,
+    DEFAULT_CHECK_OUTPUT, DEFAULT_REPO_EXPOSURE, FirstPrOptions, available_repo_exposure,
+    read_json, regenerate_check_output_gap_ledger_command, regenerate_repo_exposure_command,
     regenerate_repo_exposure_gap_ledger_command, repo_exposure_latency_report_available,
     resolve_path, review_comments_regeneration_command, ripr_flag_value, select_from_gap_ledger,
     uses_check_output_gap_ledger,
@@ -113,6 +113,36 @@ pub(super) fn plan_chain(root: &Path, options: &FirstPrOptions) -> Result<ChainP
         step.only_when_cards_needed = step.label == "review cards";
     }
     Ok(ChainPlan::Steps(steps))
+}
+
+/// Refuse before the first step when a link in the checkout would move the
+/// output of a planned step out of it (#17514). An artifact that exists has no
+/// step, so a linked directory it is only read from does not block the run.
+pub(super) fn ensure_step_outputs_contained(
+    root: &Path,
+    options: &FirstPrOptions,
+    steps: &[ChainStep],
+) -> Result<(), String> {
+    for step in steps {
+        // Alone in the plan, the ledger is on disk and already says whether
+        // the cards will be written. After a ledger step nothing says so yet.
+        if step.only_when_cards_needed && steps.len() == 1 && !review_cards_needed(root, options) {
+            continue;
+        }
+        let output = match step.label {
+            "check output" => DEFAULT_CHECK_OUTPUT,
+            "repo exposure report" => DEFAULT_REPO_EXPOSURE,
+            "gap ledger" => &options.gap_ledger,
+            "review cards" => &options.review_comments,
+            other => {
+                return Err(format!(
+                    "run-chain step `{other}` has no known output path; run the printed commands yourself instead"
+                ));
+            }
+        };
+        crate::atomic_file::ensure_output_tree_contained(root, Path::new(output))?;
+    }
+    Ok(())
 }
 
 /// Split a printed compound command at its unquoted `&&`.
