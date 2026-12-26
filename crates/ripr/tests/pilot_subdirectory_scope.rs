@@ -897,6 +897,84 @@ fn pilot_changed_build_script_keeps_complete_package_attribution() -> Result<(),
     Ok(())
 }
 
+/// #20892: pilot does not rank a build script, so a change there is not "no
+/// test to add"; the close names a `ripr check` that reports it. A run that
+/// analyzed no Rust gives the same command, and with Rust disabled the scope
+/// line does not say Rust gaps were ranked.
+#[test]
+fn pilot_build_script_change_points_to_the_check_that_reports_it() -> Result<(), String> {
+    const CLEAN: &str = "so there is no test to add";
+    const POINTER: &str = "but it did not check your changed Rust code: run `ripr check --root ";
+    let repo = Repo::create(NO_TEST)?;
+    let out = repo.root.join("target/build-script-close");
+    let args = ["--root".to_string(), repo.path(&repo.root)];
+    let run = || pilot(&repo, &repo.root, &args, Some(&out), &out);
+
+    repo.write("src/lib.rs", "pub fn a() {}\n")?;
+    repo.write("build.rs", "fn main() {}\n")?;
+    repo.git(&["add", "-A"])?;
+    repo.git(&["commit", "-q", "--no-gpg-sign", "-m", "build script"])?;
+
+    // Control: a comment in a file pilot analyzes keeps the ordinary close.
+    repo.write("src/lib.rs", "// note\npub fn a() {}\n")?;
+    let control = run()?;
+    assert!(control.stdout.contains(CLEAN), "{}", control.stdout);
+    assert!(!control.stdout.contains(POINTER), "{}", control.stdout);
+    repo.write("src/lib.rs", "pub fn a() {}\n")?;
+
+    repo.write("build.rs", "fn main() {\n    println!(\"x\");\n}\n")?;
+    let changed = run()?;
+    for text in [&changed.stdout, &changed.md] {
+        assert!(!text.contains(CLEAN), "{text}");
+        assert!(text.contains(POINTER), "{text}");
+    }
+    let command = changed
+        .stdout
+        .split_once(POINTER)
+        .and_then(|(_, rest)| rest.split_once("` and follow"))
+        .map(|(arguments, _)| format!("ripr check --root {arguments}"))
+        .ok_or_else(|| changed.stdout.clone())?;
+    let words = printed_words::printed_words(&command)?;
+    let check = Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(&repo.root)
+        .args(&words[1..])
+        .output()
+        .map_err(|error| error.to_string())?;
+    let check = String::from_utf8_lossy(&check.stdout);
+    assert!(check.contains("build.rs:"), "{command}: {check}");
+
+    // The library is gone, so the run analyzes no Rust at all.
+    repo.git(&["rm", "-q", "src/lib.rs"])?;
+    repo.git(&[
+        "commit",
+        "-q",
+        "--no-gpg-sign",
+        "-m",
+        "no library",
+        "--",
+        "src/lib.rs",
+    ])?;
+    let nothing = run()?;
+    assert_eq!(
+        nothing.summary["analysis_scope"]["limited_scope"], "no_source_analyzed",
+        "{:#}",
+        nothing.summary
+    );
+    for text in [&nothing.stdout, &nothing.md] {
+        assert!(text.contains(POINTER), "{text}");
+        assert!(text.contains("If this is the wrong directory"), "{text}");
+    }
+
+    repo.write("ripr.toml", "[languages]\nenabled = [\"python\"]\n")?;
+    let disabled = run()?;
+    for text in [&disabled.stdout, &disabled.md] {
+        assert!(!text.contains("rank first"), "{text}");
+        assert!(text.contains("Rust is not enabled"), "{text}");
+        assert!(!text.contains(POINTER), "{text}");
+    }
+    Ok(())
+}
+
 /// #20253: a run that analyzed no Rust is not a clean result, and says why.
 /// No Git and no manifest unless a case adds one.
 #[test]
