@@ -276,3 +276,46 @@ fn a_value_past_its_type_gives_no_answer() {
     let none = i32::MIN.checked_rem(-1).held();
     assert!(run(checked, &[least, -1]).is_some_and(|found| found.same(&none)));
 }
+
+/// Each text method beside the standard library's, with the pattern as a text
+/// and as a character.
+#[test]
+fn a_text_method_gives_what_the_standard_library_gives() {
+    let text = |text: &str| Data::Text(text.to_string());
+    let some = |data: Data| Data::Variant("Some", Some(Box::new(data)));
+    let source = "--a-B--";
+    for (body, expected) in [
+        (
+            "s.trim_matches('-').to_string()",
+            text(source.trim_matches('-')),
+        ),
+        (
+            "s.trim_start_matches('-').to_string()",
+            text(source.trim_start_matches('-')),
+        ),
+        (
+            "s.trim_end_matches(\"-\").to_string()",
+            text(source.trim_end_matches("-")),
+        ),
+        ("s.replace('-', \"+\")", text(&source.replace('-', "+"))),
+        ("s.to_ascii_uppercase() + \"!\"", text("--A-B--!")),
+        ("s.strip_prefix(\"--\")", some(text("a-B--"))),
+        ("s.strip_suffix('x')", Data::Variant("None", None)),
+        ("s.split('-').nth(2)", some(text("a"))),
+        ("s.rsplit(\"-\").nth(2)", some(text("B"))),
+        ("s.chars().rev().last()", some(Data::Char('-'))),
+        (
+            "s.split_once(\"-B\")",
+            some(Data::Tuple(vec![text("--a"), text("--")])),
+        ),
+        ("s.repeat(400)", Data::Unit),
+        ("{ let mut parts = s.split('-'); parts.next() }", Data::Unit),
+        ("s.split(['-', 'a']).next()", Data::Unit),
+    ] {
+        let owner = format!("fn f(s: &str) -> T {{ {body} }}");
+        let found = Program::read(&owner, &Context::alone(), &[])
+            .and_then(|program| Machine::owner_at(&program, vec![text(source)]));
+        // `Unit` stands for no answer.
+        assert_eq!(found.unwrap_or(Data::Unit), expected, "{body}");
+    }
+}
