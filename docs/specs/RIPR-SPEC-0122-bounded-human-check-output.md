@@ -1625,6 +1625,14 @@ producer's display limit cut any, only the headline test is listed and
   `--suppression-policy` is refused for this format because the replay cannot
   apply the policy.
 
+An `open=` record says what to write. When ripr read an assertion and refused
+it, `not_credited=TEXT` names the assertion and the reason, the text human
+output labels `Not credited`. A Rust record without a concrete discriminator
+prints `advice=TEXT`, the hand-written test default `check` output describes
+for the changed line's kind, on the same conditions. A TypeScript/JavaScript
+record prints its `Missing check` text as `advice=`. Neither line changes the
+class or the terminal.
+
 A `check --format agent` explain drill-in retains `--format agent` for a
 selected gap, a reach-limited open finding, or a stopped limited finding. It
 uses the existing navigation command unchanged apart from that option, so the

@@ -1497,6 +1497,7 @@ CLASS|FILE:LINE|CHANGED EXPRESSION|missing=VALUE|test=tK|id=FINDING_ID
 stages=reach:S,infect:S,propagate:S,observe:S,discriminate:S
 tK=FILE:LINE TEST_NAME ORACLE_KIND `ORACLE TEXT` miss=MISS
 place=TEST|run=COMMAND|confidence=C
+not_credited=ASSERTION AND REASON
 advice=MISSING CHECK GUIDANCE
 limit=STATIC_LIMIT_KIND
 owner=OWNER_NAME
@@ -1527,7 +1528,13 @@ next=ripr context ... --at SELECTOR
   concrete discriminator is named, `advice=` (the producer's missing-check guidance, the text human
   output labels `Missing check`) print on an `open=` record with a Python
   repair route. `advice=` is guidance prose, which is why it stays off
-  `missing=`.
+  `missing=`. A Rust `open=` record that names no concrete discriminator
+  prints `advice=` too: the test default `check` output says to write by
+  hand. A TypeScript/JavaScript `open=` record prints its `Missing check`
+  text there beside `missing=`, whose value can restate the changed code.
+  `not_credited=` prints on an `open=` record when ripr
+  read an assertion and refused it, with the reason; human output labels it
+  `Not credited`.
   A finding that is not a current edit target (`base_deleted`, `moved_or_renamed`,
   `unresolved_subject`) never prints `open=` or `done=`: its `stop=` names the
   currentness. An owner opt-out prints `stop=owner_mutants_skip|owner=NAME|scope=SCOPE`

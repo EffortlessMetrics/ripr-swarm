@@ -26,6 +26,7 @@ use super::conditional_expression;
 use super::dataclass_default::dataclass_default_credits;
 use super::discriminators::{
     python_missing_discriminators, python_multiline_return_dict_entry_discriminator,
+    python_raised_message_discriminator,
 };
 use super::dunder_truthiness;
 use super::effect_alignment;
@@ -4006,6 +4007,19 @@ fn classify_change_for_owner_inner<'a>(
             flow_sink.as_ref(),
         ) {
             vec![fact]
+        } else if let Some(fact) = matches!(focus.observed_family(), ProbeFamily::ErrorPath)
+            .then(|| {
+                python_raised_message_discriminator(
+                    line,
+                    line_text,
+                    old_line_text,
+                    owner_source,
+                    flow_sink.as_ref(),
+                )
+            })
+            .flatten()
+        {
+            vec![fact]
         } else if focus.feeds_only_a_raise() {
             // The line's own shape would name a returned value, a call effect
             // or a boundary; `missing` already asks for the exception (#20284).
@@ -4086,6 +4100,9 @@ fn classify_change_for_owner_inner<'a>(
 
     let repair_family = if module_read.is_some() {
         ProbeFamily::ReturnValue
+    } else if focus.feeds_only_a_raise() {
+        // The card asks for the exception the value ends up in (#20284).
+        ProbeFamily::ErrorPath
     } else {
         family.clone()
     };
@@ -4714,7 +4731,18 @@ fn classify_change_for_owner_inner<'a>(
         source_currentness,
         base_line: None,
     };
-    if presentation_allowed && finding.canonical_gap.is_some() {
+    if focus.feeds_only_a_raise() && finding.canonical_gap.is_some() {
+        // One name whether or not a check is missing. A gap that changes its
+        // name once a test closes it can never be verified as closed.
+        finding.canonical_gap = Some(canonical_python_gap_for(
+            file,
+            owner,
+            &ProbeFamily::ErrorPath,
+            line_text,
+        ));
+        finding.probe.family = ProbeFamily::ErrorPath;
+        finding.probe.delta = crate::domain::DeltaKind::Control;
+    } else if presentation_allowed && finding.canonical_gap.is_some() {
         let (presented_family, presented_delta) = super::probe_shape::presented_python_shape(
             owner,
             &finding.probe.family,

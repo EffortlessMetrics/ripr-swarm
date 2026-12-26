@@ -32,7 +32,9 @@
 use super::triage::{self, HumanTriage};
 use crate::app::{CheckDiffProvenance, CheckOutput, FindingDrillIn};
 use crate::config::RiprConfig;
-use crate::domain::{ExposureClass, Finding, NextActionCheckCase, ProbeFamily, RelatedTest};
+use crate::domain::{
+    ExposureClass, Finding, LanguageId, NextActionCheckCase, ProbeFamily, RelatedTest,
+};
 use crate::output::next_action::render_next_action_plain_at_root;
 use crate::output::path::repository_display_path;
 use crate::output::python_repair_card::{
@@ -657,6 +659,10 @@ pub(super) fn render_finding(
             out.push_str(&line);
             out.push('\n');
         }
+        if let Some(line) = not_credited_line(finding) {
+            out.push_str(&line);
+            out.push('\n');
+        }
         if let Some(line) = advice_line(finding) {
             out.push_str(&line);
             out.push('\n');
@@ -720,12 +726,33 @@ fn place_line(finding: &Finding, root: &Path) -> Option<String> {
 /// `advice=TEXT` (#17795): the producer's missing-check guidance for a Python
 /// route that names no concrete discriminator, the text human output labels
 /// `Missing check`. Kept off `missing=`, which carries only assertable values.
+///
+/// A Rust gap with no value to assert carries the step default `check` output
+/// prints for a test written by hand. A TypeScript one carries its `Missing
+/// check` text beside `missing=`, because that value can restate the changed
+/// code while the text names the input to add.
 fn advice_line(finding: &Finding) -> Option<String> {
-    if !finding.activation.missing_discriminators.is_empty() {
-        return None;
-    }
-    let missing = python_repair_route(finding)?.missing_check?;
-    Some(format!("advice={}", field(&missing)))
+    let advice = match finding.language {
+        Some(LanguageId::TypeScript | LanguageId::JavaScript) => {
+            let (label, text) = super::sections::digest_missing_entry(finding)?;
+            label.starts_with("Missing check").then_some(text)
+        }
+        _ if !finding.activation.missing_discriminators.is_empty() => None,
+        Some(LanguageId::Python) => python_repair_route(finding)?.missing_check,
+        _ => triage::hand_written_test_advice(finding),
+    }?;
+    Some(format!("advice={}", field(&advice)))
+}
+
+/// `not_credited=TEXT`: the assertion ripr read and refused, and why, which
+/// human output labels `Not credited`. A reader whose good test left the
+/// finding open learns what to change in it.
+fn not_credited_line(finding: &Finding) -> Option<String> {
+    let refusal = finding
+        .evidence
+        .iter()
+        .find_map(|entry| entry.strip_prefix(crate::domain::ASSERTION_NOT_CREDITED_PREFIX))?;
+    Some(format!("not_credited={}", field(refusal)))
 }
 
 fn explain_header(finding: &Finding) -> String {

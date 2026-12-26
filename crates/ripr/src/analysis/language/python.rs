@@ -419,6 +419,7 @@ mod positional_only_marker;
 mod probe_shape;
 mod property_read;
 mod raised_local;
+mod raised_message;
 mod reexports;
 mod related_tests;
 mod replaced_checks;
