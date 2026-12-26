@@ -233,6 +233,79 @@ Minimum properties:
 - validate `kind`/`scope`/`basis` and Shields schema;
 - open a narrowly scoped badge refresh PR.
 
+### Copyable workflow for the plain `ripr` badge
+
+Save as `.github/workflows/ripr-badge.yml`. It installs the released `ripr`
+with the `ripr-check` Action (checksum verified), writes and validates both
+artifacts with the commands above, and opens or updates one pull request from
+the branch `ripr-badge-refresh` when `badges/ripr.json` changed. Pin the Action
+to a release tag or commit SHA.
+
+```yaml
+name: ripr badge refresh
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 5 * * 1'
+permissions:
+  contents: read
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v6
+      - uses: EffortlessMetrics/ripr/.github/actions/ripr-check@<release tag or commit SHA>
+        with:
+          install-only: true
+      - name: Generate and validate the badge files
+        run: |
+          mkdir -p target/ripr/reports badges
+          ripr check --root . --mode ready --format repo-badge-json > target/ripr/reports/repo-ripr-badge.json
+          ripr check --root . --mode ready --format repo-badge-shields > badges/ripr.json
+          jq -e '.kind == "ripr" and .scope == "repo" and .basis == "canonical_actionable_gap"' target/ripr/reports/repo-ripr-badge.json
+          jq -e '.schemaVersion == 1 and .label == "ripr" and ((keys | sort) == ["color", "label", "message", "schemaVersion"])' badges/ripr.json
+      - name: Open or update the badge refresh pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.repository.default_branch }}
+        run: |
+          if [ -z "$(git status --porcelain -- badges/ripr.json)" ]; then
+            echo "badges/ripr.json is unchanged"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B ripr-badge-refresh
+          git add badges/ripr.json
+          git commit -m "chore: refresh the ripr badge"
+          git push --force origin ripr-badge-refresh
+          if [ -z "$(gh pr list --head ripr-badge-refresh --state open --json number --jq '.[].number')" ]; then
+            gh pr create --base "$BASE" --head ripr-badge-refresh \
+              --title "chore: refresh the ripr badge" \
+              --body "Regenerated badges/ripr.json with ripr check --format repo-badge-shields."
+          fi
+```
+
+Notes:
+
+- The default one-commit checkout is enough: the repo badge reads the whole
+  tree, not a diff.
+- The pull request step needs the repository setting **Allow GitHub Actions to
+  create and approve pull requests** (Settings, Actions, General). Without it
+  the push succeeds and `gh pr create` is refused; open the pull request by
+  hand from the pushed branch.
+- A pull request opened with the workflow token does not start other
+  workflows. If the repository requires checks on it, close and reopen it or
+  use a token that may start workflows.
+- `target/` is not committed; upload `target/ripr/reports/repo-ripr-badge.json`
+  with `actions/upload-artifact` if the native audit artifact must be kept.
+- For `ripr+`, add the conditional commands above only when the repository
+  produces `test-efficiency.json`; otherwise `ripr+` renders the neutral
+  response described above, not a measured value.
+
 ## README usage
 
 Use repo-specific endpoint URLs, e.g.:
