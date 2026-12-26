@@ -22075,10 +22075,10 @@ fn resolved_findings_require_the_same_root_and_a_current_gap_before() -> Result<
 }
 
 /// #21624: the row names a test only when the two snapshots show that test
-/// is new or changed for the finding. A test that read the same while the gap
-/// was open is never credited with closing it.
+/// is new for the finding. A test that was already related while the gap was
+/// open is never credited with closing it, whatever its rows now read.
 #[test]
-fn resolved_findings_name_only_a_new_or_changed_test() -> Result<(), String> {
+fn resolved_findings_name_only_a_new_test() -> Result<(), String> {
     let uri = test_uri("file:///workspace/src/pricing.rs")?;
     let related = |name: &str, line: usize| RelatedTest {
         name: name.to_string(),
@@ -22118,42 +22118,47 @@ fn resolved_findings_name_only_a_new_or_changed_test() -> Result<(), String> {
         }
         Ok(row.test.clone())
     };
+    let boundary = "keeps price at the boundary";
 
     let mut gap = sample_finding();
     gap.related_tests = vec![related("leaves small totals", 5)];
     let mut exposed = gap.clone();
     exposed.class = ExposureClass::Exposed;
 
-    // The reported case: the old test is listed first and unchanged, and one
-    // test was added. The added test is the one named.
+    // The reported case: the old test is listed first, and one test was
+    // added. The added test is the one named.
     let mut one_added = exposed.clone();
-    one_added
-        .related_tests
-        .push(related("keeps price at the boundary", 11));
+    one_added.related_tests.push(related(boundary, 11));
     assert_eq!(
         crate::domain::DiagnosticWitness::selected_related_test(&one_added)
             .map(|test| test.name.as_str()),
         Some("leaves small totals"),
         "the fixture must reproduce the witness picking the old test"
     );
-    assert_eq!(
-        named(&gap, &one_added)?.as_deref(),
-        Some("keeps price at the boundary")
-    );
+    assert_eq!(named(&gap, &one_added)?.as_deref(), Some(boundary));
+    // One added test with two rows is still exactly one new test.
+    let mut added_two_rows = one_added.clone();
+    let mut extra = related(boundary, 12);
+    extra.oracle = Some("expect(...).toEqual(...)".to_string());
+    added_two_rows.related_tests.push(extra);
+    assert_eq!(named(&gap, &added_two_rows)?.as_deref(), Some(boundary));
 
-    // Nothing in the rows moved: no test is credited.
+    // No new test: nothing is named, also when the old test's rows read
+    // differently. Producers derive `miss`, and for some rows the oracle
+    // text and kind, from the finding's class, so those move on untouched
+    // tests when the class moves.
     assert_eq!(named(&gap, &exposed)?, None);
-    // Only the line moved (an edit above the test): still no credit.
-    let mut shifted = exposed.clone();
-    shifted.related_tests[0].line = 9;
-    assert_eq!(named(&gap, &shifted)?, None);
-
-    // The same test, now read with a stronger oracle, is named.
-    let mut weak_before = gap.clone();
-    weak_before.related_tests[0].oracle_strength = OracleStrength::Weak;
+    let mut class_derived = gap.clone();
+    class_derived.related_tests[0].miss = Some(crate::domain::RelatedTestMiss::NoAssertion);
+    class_derived.related_tests[0].oracle = Some("assert price(50) == 50".to_string());
+    class_derived.related_tests[0].oracle_kind = OracleKind::Unknown;
+    class_derived.related_tests[0].oracle_strength = OracleStrength::Weak;
+    class_derived.related_tests[0].line = 9;
+    assert_eq!(named(&class_derived, &exposed)?, None);
+    // With one test added beside such a row, the added test is still named.
     assert_eq!(
-        named(&weak_before, &exposed)?.as_deref(),
-        Some("leaves small totals")
+        named(&class_derived, &one_added)?.as_deref(),
+        Some(boundary)
     );
 
     // Two tests were added and the witness picks neither: no single test
@@ -22163,97 +22168,37 @@ fn resolved_findings_name_only_a_new_or_changed_test() -> Result<(), String> {
         .related_tests
         .push(related("discounts above the boundary", 17));
     assert_eq!(named(&gap, &two_added)?, None);
+    // Two were added and the witness picks one of them: that one is named.
+    let mut old_nearby = gap.clone();
+    old_nearby.related_tests[0].relation_reason = Some(crate::domain::RelationReason::SameTestFile);
+    let mut several = two_added.clone();
+    several.related_tests[0].relation_reason = Some(crate::domain::RelationReason::SameTestFile);
+    assert_eq!(named(&old_nearby, &several)?.as_deref(), Some(boundary));
 
-    // One test can carry several rows. An unchanged two-assertion test is
-    // never named, whichever of its rows the witness picks.
-    let mut two_rows = gap.clone();
-    let mut second = related("leaves small totals", 6);
-    second.oracle = Some("expect(...).toEqual(...)".to_string());
-    second.oracle_strength = OracleStrength::Weak;
-    two_rows.related_tests.insert(0, second);
-    let mut two_rows_exposed = two_rows.clone();
-    two_rows_exposed.class = ExposureClass::Exposed;
-    assert_eq!(named(&two_rows, &two_rows_exposed)?, None);
-    // One added test with two rows is still exactly one new test.
-    let mut added_two_rows = exposed.clone();
-    added_two_rows
-        .related_tests
-        .push(related("keeps price at the boundary", 11));
-    let mut extra = related("keeps price at the boundary", 12);
-    extra.oracle = Some("expect(...).toEqual(...)".to_string());
-    added_two_rows.related_tests.push(extra);
-    assert_eq!(
-        named(&gap, &added_two_rows)?.as_deref(),
-        Some("keeps price at the boundary")
-    );
-
-    // An added test that only sits near the change (proximity alone), or
-    // whose row records a miss, is not credited; the strengthened existing
-    // test beside it is.
-    let mut nearby = related("smoke", 30);
-    nearby.relation_reason = Some(crate::domain::RelationReason::SameTestFile);
-    assert!(
-        nearby
-            .relation_reason
-            .is_some_and(|reason| reason.is_proximity_only())
-    );
-    let mut with_nearby = exposed.clone();
-    with_nearby.related_tests.push(nearby);
-    assert_eq!(named(&gap, &with_nearby)?, None);
-    assert_eq!(
-        named(&weak_before, &with_nearby)?.as_deref(),
-        Some("leaves small totals")
-    );
-
-    // The producer sets `miss` from the finding's class, so it clears on
-    // untouched tests when the finding becomes exposed. That alone names
-    // nothing; and when the second test was strengthened while the witness
-    // picks the untouched first one, the strengthened test is named.
-    let mut missed = gap.clone();
-    missed.related_tests[0].miss = Some(crate::domain::RelatedTestMiss::NoAssertion);
-    let mut other = related("keeps price at the boundary", 11);
-    other.oracle_strength = OracleStrength::Weak;
-    other.miss = Some(crate::domain::RelatedTestMiss::NoAssertion);
-    missed.related_tests.push(other);
-    let mut cleared = missed.clone();
-    cleared.class = ExposureClass::Exposed;
-    for row in &mut cleared.related_tests {
-        row.miss = None;
-    }
-    assert_eq!(named(&missed, &cleared)?, None);
-    let mut strengthened = cleared.clone();
-    strengthened.related_tests[1].oracle_strength = OracleStrength::Strong;
-    assert_eq!(
-        crate::domain::DiagnosticWitness::selected_related_test(&strengthened)
-            .map(|test| test.name.as_str()),
-        Some("leaves small totals"),
-        "the fixture must have the witness pick the untouched test"
-    );
-    assert_eq!(
-        named(&missed, &strengthened)?.as_deref(),
-        Some("keeps price at the boundary")
-    );
+    // A new test is not credited when its row only sits near the change,
+    // carries no oracle, or records a miss.
+    let reject = |spoil: &dyn Fn(&mut RelatedTest)| -> Result<(), String> {
+        let mut row = related("smoke", 30);
+        spoil(&mut row);
+        let mut after = exposed.clone();
+        after.related_tests.push(row);
+        match named(&gap, &after)? {
+            None => Ok(()),
+            Some(test) => Err(format!("`{test}` must not be credited")),
+        }
+    };
+    reject(&|row| row.relation_reason = Some(crate::domain::RelationReason::SameTestFile))?;
+    reject(&|row| row.oracle = None)?;
+    reject(&|row| row.miss = Some(crate::domain::RelatedTestMiss::NoAssertion))?;
+    reject(&|row| row.role = crate::domain::RelatedTestRole::Examined)?;
 
     // A bounded row list can hide a test, so "new" is not provable.
     let mut bounded = one_added.clone();
     bounded.related_tests_matched_total = Some(9);
     assert_eq!(named(&gap, &bounded)?, None);
-
-    // Several new tests and the witness picks one of them: that one is named.
-    let mut old_misses = gap.clone();
-    old_misses.related_tests[0].relation_reason = Some(crate::domain::RelationReason::SameTestFile);
-    let mut several = old_misses.clone();
-    several.class = ExposureClass::Exposed;
-    several
-        .related_tests
-        .push(related("keeps price at the boundary", 11));
-    several
-        .related_tests
-        .push(related("discounts above the boundary", 17));
-    assert_eq!(
-        named(&old_misses, &several)?.as_deref(),
-        Some("keeps price at the boundary")
-    );
+    let mut bounded_before = gap.clone();
+    bounded_before.related_tests_matched_total = Some(9);
+    assert_eq!(named(&bounded_before, &one_added)?, None);
     Ok(())
 }
 

@@ -37,9 +37,9 @@ pub(super) struct ResolvedFinding {
     /// The gap class the previous snapshot carried, such as
     /// `weakly_exposed`.
     pub(super) previous_class: &'static str,
-    /// The related test the two snapshots show is new or changed for this
-    /// finding (#21624); never a proximity-only test, and never a test that
-    /// read the same while the gap was open.
+    /// The related test the two snapshots show is new for this finding
+    /// (#21624); never a proximity-only test, and never a test that was
+    /// already related while the gap was open.
     pub(super) test: Option<String>,
 }
 
@@ -89,22 +89,23 @@ pub(super) fn resolved_since(
 /// The test to name for a finding that moved to `exposed` (#21624).
 ///
 /// The witness picker chooses a fix site, which for an exposed finding can be
-/// a test whose rows read the same as while the gap was open. Naming that
-/// test credits it with closing the gap. Rows are compared per test (file
-/// and name), as sets of oracle text, kind, strength and role. The line is
-/// ignored, and so is `miss`: the producer derives it from the finding's
-/// class, so it moves on untouched tests when the class moves.
+/// a test that was already related while the gap was open. Naming that test
+/// credits it with closing the gap. Only a new test is named: one with no
+/// row (same file and name) in `before`. Row contents are not compared,
+/// because producers derive some of them (`miss`, and for Python caller
+/// rows the oracle text and kind) from the finding's class, so they move on
+/// untouched tests when the class moves. A strengthened existing test is
+/// therefore not named; the row still reports the line.
 ///
-/// A candidate is a test whose row set differs from `before` (a test with
-/// no rows there is new) and that has a row the fix-site picker could choose
-/// (not proximity-only) recording no miss. A name is given only when:
+/// A new test counts when it has a row the fix-site picker could choose
+/// (not proximity-only) that carries an oracle and records no miss. A name
+/// is given only when:
 /// - neither snapshot's row list is bounded below its matched total (a
 ///   hidden row could make an old test look new); and
-/// - there is exactly one candidate; or
+/// - there is exactly one such new test; or
 /// - there are several and the witness-selected test is one of them.
 ///
-/// Otherwise the row carries no test name. Rows are static evidence, so a
-/// renamed test reads as new here.
+/// Rows are static evidence, so a renamed test reads as new here.
 fn closing_test_name(before: &Finding, after: &Finding) -> Option<String> {
     let bounded = |finding: &Finding| {
         finding
@@ -117,41 +118,23 @@ fn closing_test_name(before: &Finding, after: &Finding) -> Option<String> {
     let same_test = |left: &RelatedTest, right: &RelatedTest| {
         left.file == right.file && left.name == right.name
     };
-    let same_row = |left: &RelatedTest, right: &RelatedTest| {
-        left.oracle == right.oracle
-            && left.oracle_kind == right.oracle_kind
-            && left.oracle_strength == right.oracle_strength
-            && left.role == right.role
-    };
-    let rows = |finding: &'_ Finding, test: &RelatedTest| -> Vec<RelatedTest> {
-        finding
-            .related_tests
-            .iter()
-            .filter(|row| same_test(row, test))
-            .cloned()
-            .collect()
-    };
-    let changed = |test: &RelatedTest| {
-        let (earlier, later) = (rows(before, test), rows(after, test));
-        let covered = |from: &[RelatedTest], by: &[RelatedTest]| {
-            from.iter()
-                .all(|row| by.iter().any(|other| same_row(row, other)))
-        };
-        earlier.len() != later.len() || !covered(&earlier, &later) || !covered(&later, &earlier)
-    };
-    let mut candidates: Vec<&RelatedTest> = Vec::new();
+    let is_new = |test: &RelatedTest| !before.related_tests.iter().any(|row| same_test(row, test));
+    let mut added: Vec<&RelatedTest> = Vec::new();
     for test in after.oracle_related_tests().filter(|test| {
-        DiagnosticWitness::may_be_fix_site(test) && test.miss.is_none() && changed(test)
+        DiagnosticWitness::may_be_fix_site(test)
+            && test.oracle.is_some()
+            && test.miss.is_none()
+            && is_new(test)
     }) {
-        if !candidates.iter().any(|known| same_test(known, test)) {
-            candidates.push(test);
+        if !added.iter().any(|known| same_test(known, test)) {
+            added.push(test);
         }
     }
-    if let [only] = candidates.as_slice() {
+    if let [only] = added.as_slice() {
         return Some(only.name.clone());
     }
     let selected = DiagnosticWitness::selected_related_test(after)?;
-    candidates
+    added
         .iter()
         .any(|test| same_test(test, selected))
         .then(|| selected.name.clone())

@@ -13,6 +13,6 @@ id = "RIPR-SPEC-0069"
 tests = [
   "crates/ripr/src/lsp/tests.rs::analysis_status_names_a_gap_that_became_exposed_since_the_previous_commit",
   "crates/ripr/src/lsp/tests.rs::resolved_findings_require_the_same_root_and_a_current_gap_before",
-  "crates/ripr/src/lsp/tests.rs::resolved_findings_name_only_a_new_or_changed_test",
+  "crates/ripr/src/lsp/tests.rs::resolved_findings_name_only_a_new_test",
   "crates/ripr/src/lsp/backend/list_actionable_items_tests.rs::exposed_preview_findings_are_not_disclosed_as_withheld",
 ]
