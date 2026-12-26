@@ -6580,8 +6580,9 @@ fn pilot_names_changed_files_its_ranking_leaves_out() {
 /// ranking, so every close names `ripr check` for it. The same run without
 /// such a file keeps its ordinary close.
 #[test]
-fn pilot_empty_ranking_points_to_check_for_a_changed_file_it_never_ranks() -> Result<(), String> {
+fn pilot_empty_ranking_points_to_check_for_a_changed_file_it_never_ranks() {
     use crate::analysis::DiffOnlySource;
+    use crate::domain::LanguageId;
     let artifacts = pilot_artifacts();
     let change = |files: &[&str], build_script: bool, entries: &[ClassifiedSeam]| {
         let diff = files
@@ -6662,7 +6663,7 @@ fn pilot_empty_ranking_points_to_check_for_a_changed_file_it_never_ranks() -> Re
     ];
     for (files, entries, routes, pointer, ordinary) in cases {
         for build_script in [true, false] {
-            let change = change(&files, build_script, entries);
+            let change = change(files.as_slice(), build_script, entries);
             let context = PilotSummaryContext {
                 config: None,
                 current_change: Some(&change),
@@ -6685,9 +6686,28 @@ fn pilot_empty_ranking_points_to_check_for_a_changed_file_it_never_ranks() -> Re
                     );
                 }
             }
+            // A seam limit keeps its own close, which does not cover the file.
+            let limit = crate::analysis::SeamLimitInfo {
+                analyzed: 3,
+                total: 7,
+                source: crate::analysis::SeamLimitSource::Default,
+            };
+            let limited = PilotSummaryContext {
+                seam_limit: Some(&limit),
+                ..context
+            };
+            for text in [
+                render_pilot_terminal(entries, limited),
+                render_pilot_summary_md(entries, limited),
+            ] {
+                assert_eq!(text.contains(pointer), build_script, "{files:?}:\n{text}");
+                assert!(
+                    text.contains("raise or remove RIPR_PILOT_SEAM_BUDGET"),
+                    "{files:?}:\n{text}"
+                );
+            }
         }
     }
-    Ok(())
 }
 
 #[test]

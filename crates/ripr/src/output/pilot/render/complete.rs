@@ -1917,6 +1917,13 @@ fn render_pilot_terminal_unescaped(
 /// Nothing was ranked, so no focused test was named. Keep the existing
 /// Rust limitation/current-change recovery when no language route can lead.
 fn push_empty_ranking_follow_up(out: &mut String, context: PilotSummaryContext<'_>) {
+    // #20892: lifting a limit or splitting a file never checks a changed file
+    // pilot does not rank, so its check comes first.
+    let unranked_change = unranked_change_close(context);
+    if let Some(close) = &unranked_change {
+        out.push_str(close);
+        out.push('\n');
+    }
     match context.seam_limit {
         Some(limit) => out.push_str(&format!(
             "No gap was found in the {} spots checked, but {} of {} were not checked and may hold gaps: raise or remove RIPR_PILOT_SEAM_BUDGET and RIPR_REPO_EXPOSURE_SEAM_LIMIT, then rerun `ripr pilot`.\n",
@@ -1933,11 +1940,8 @@ fn push_empty_ranking_follow_up(out: &mut String, context: PilotSummaryContext<'
         // #15278: no ranked gap is not "no test to add" while check
         // reports a gap on the change.
         None => match change_check_follow_up(context) {
-            // #20892: nor while part of the change was never checked.
-            None if let Some(close) = unranked_change_close(context) => {
-                out.push_str(&close);
-                out.push('\n');
-            }
+            // The line above already says to run and follow that check.
+            _ if unranked_change.is_some() => {}
             Some((CheckFollowUp::ReadsOpen(_), check)) => out.push_str(&format!(
                 "Pilot ranked no gap, but `ripr check` reads your changed code as a gap or cannot tell: run `{check}` and follow its next step.\n"
             )),
@@ -2793,19 +2797,22 @@ const WITHHELD_ONLY_NEXT: &str = "Nothing to act on yet: the repo exposure repor
 /// absence the run did not establish, and raising the limit is the step. A
 /// changed file pilot never ranks is something to act on (#20892).
 fn withheld_only_next(context: PilotSummaryContext<'_>) -> String {
-    match context.seam_limit {
+    let unranked_change = unranked_change_close(context);
+    let next = match context.seam_limit {
         Some(limit) => format!(
             "No gap ranked among the {} spots pilot checked, but its limit left {} of {} spots unchecked and they may hold gaps: raise or remove RIPR_PILOT_SEAM_BUDGET and RIPR_REPO_EXPOSURE_SEAM_LIMIT, then rerun pilot. The repo exposure report says, for each withheld spot, which step ripr could not work out.",
             limit.analyzed,
             limit.total.saturating_sub(limit.analyzed),
             limit.total
         ),
-        None => match unranked_change_close(context) {
-            Some(close) => format!(
-                "{close} For each withheld spot, the repo exposure report says which step ripr could not work out."
-            ),
-            None => WITHHELD_ONLY_NEXT.to_string(),
-        },
+        None if unranked_change.is_some() => {
+            "For each withheld spot, the repo exposure report says which step ripr could not work out.".to_string()
+        }
+        None => WITHHELD_ONLY_NEXT.to_string(),
+    };
+    match unranked_change {
+        Some(close) => format!("{close} {next}"),
+        None => next,
     }
 }
 
