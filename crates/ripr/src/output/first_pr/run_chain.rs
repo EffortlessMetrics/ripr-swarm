@@ -134,7 +134,11 @@ pub(super) fn ensure_step_outputs_contained(
             "repo exposure report" => DEFAULT_REPO_EXPOSURE,
             "gap ledger" => &options.gap_ledger,
             "review cards" => &options.review_comments,
-            other => return Err(format!("run-chain step `{other}` has no known output path")),
+            other => {
+                return Err(format!(
+                    "run-chain step `{other}` has no known output path; run the printed commands yourself instead"
+                ));
+            }
         };
         crate::atomic_file::ensure_output_tree_contained(root, Path::new(output))?;
     }
