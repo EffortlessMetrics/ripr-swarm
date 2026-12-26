@@ -12,6 +12,9 @@ use std::collections::BTreeSet;
 /// The imports one name may be followed through.
 const MAX_IMPORTS: usize = 5;
 
+/// The functions of the standard library whose path [`of_the_library`] reads.
+const KEPT_FROM_VIEW: [&str; 4] = ["drop", "black_box", "catch_unwind", "AssertUnwindSafe"];
+
 /// The library that holds the owner, as one test file names it.
 pub(super) struct Imports<'a> {
     context: &'a Context<'a>,
@@ -176,6 +179,49 @@ pub(super) fn imported_in_a_block(node: &SyntaxNode, name: &str) -> bool {
             }),
             _ => false,
         })
+}
+
+/// `hint::black_box` for a path that means `std::hint::black_box` in the file
+/// of `node`. `None` when the file declares its first name.
+pub(super) fn of_the_library(path: &ast::Path, node: &SyntaxNode) -> Option<String> {
+    let mut path = segments(path)?;
+    if !KEPT_FROM_VIEW.contains(&path.last()?.as_str()) {
+        return None;
+    }
+    let first = path.first()?.clone();
+    if !["std", "core"].contains(&first.as_str()) || path.len() == 1 {
+        let file = node.ancestors().last()?;
+        let mut meant = None;
+        for item in file.descendants().filter_map(ast::Item::cast) {
+            if declared_name(&item).is_some_and(|name| name == first) {
+                return None;
+            }
+            let ast::Item::Use(import) = item else {
+                continue;
+            };
+            for leaf in leaves(&import)? {
+                if leaf.name.as_ref() != Some(&first) {
+                    continue;
+                }
+                if meant
+                    .replace(leaf.path.clone())
+                    .is_some_and(|other| other != leaf.path)
+                {
+                    return None;
+                }
+            }
+        }
+        let meant = match meant {
+            Some(meant) => meant,
+            None if path == ["drop"] => ["std", "mem", "drop"].map(String::from).to_vec(),
+            None => return None,
+        };
+        path.splice(..1, meant);
+    }
+    let (holder, rest) = path.split_first()?;
+    ["std", "core"]
+        .contains(&holder.as_str())
+        .then(|| rest.join("::"))
 }
 
 /// One name a `use` brings in, or a glob, which has no name.

@@ -1421,3 +1421,41 @@ assert_eq!(t.value(), Some(String::new()));",
     }
     Ok(())
 }
+
+// #21754: a second test that calls the function and checks nothing.
+#[test]
+fn a_test_that_checks_nothing_gives_no_credit() -> Result<(), String> {
+    let lib = "pub fn area(w: u32) -> u32 {\n    w + 2\n}\n";
+    let beside = |second: &str| {
+        let test = format!("assert_eq!(area(2), 4);\n}}\n{second}\n");
+        // The harness closes the last test.
+        exposed(
+            lib,
+            ("w * 2", "w + 2"),
+            test.trim_end().trim_end_matches('}'),
+        )
+    };
+    for call in [
+        "let _ = area(5);",
+        "println!(\"{}\", area(5));",
+        "for w in 0..5 { area(w); }",
+        "assert_ne!(area(5), 99);",
+        "assert_eq!(area(5), area(5));",
+        "let v = area(5); drop(v);",
+        "std::hint::black_box(area(std::hint::black_box(5)));",
+        "assert!(std::panic::catch_unwind(|| area(5)).is_ok());",
+        "let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| area(5)));",
+    ] {
+        let second = format!("#[test]\nfn runs_too() {{\n    {call}\n}}");
+        assert!(!beside(&second)?, "{call}");
+    }
+    for second in [
+        "#[test]\nfn also() {\n    assert_eq!(area(5), 7);\n}",
+        // A helper, or a `drop` of the test's own, may check the value.
+        "fn check(v: u32) {\n    assert_eq!(v, 7);\n}\n#[test]\nfn also() {\n    check(area(5));\n}",
+        "fn drop(v: u32) {\n    assert_eq!(v, 7);\n}\n#[test]\nfn also() {\n    drop(area(5));\n}",
+    ] {
+        assert!(beside(second)?, "{second}");
+    }
+    Ok(())
+}

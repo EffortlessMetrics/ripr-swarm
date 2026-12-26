@@ -6131,7 +6131,9 @@ bound twice, and so is the one function that a body declares (#21683). An
 operator that a type of the file implements, the default method of a trait,
 `..Default::default()`, the number of a variant and the sorts that take a
 closure are read too (#21686), and so are `Option::take`, `std::mem::take`,
-`std::mem::replace` and an `into()` that fills a field of a struct (#21691). It
+`std::mem::replace` and an `into()` that fills a field of a struct (#21691). A
+second test that only calls the owner is run like the first, also through
+`drop`, `std::hint::black_box` or `std::panic::catch_unwind` (#21754). It
 calls the owner, a method of its own type included, and in the owner the
 functions of its module, and in both an associated function that the owner's
 file declares, such as a constructor (#21580). A constant, function or struct

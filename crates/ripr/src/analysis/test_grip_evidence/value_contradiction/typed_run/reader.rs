@@ -5,7 +5,7 @@ use super::closures;
 use super::context::{Context, Record, function_in, without_lifetimes};
 use super::decimals::{self, FloatType};
 use super::durations;
-use super::imports::{Imports, declared_name, imported_in_a_block};
+use super::imports::{Imports, declared_name, imported_in_a_block, of_the_library};
 use super::inputs::default_value;
 use super::lists;
 use super::locals;
@@ -1228,6 +1228,9 @@ impl Reader<'_, '_> {
             return None;
         };
         let path = callee.path()?;
+        if let Some(value) = self.kept_from_view(&path, call, depth) {
+            return Some(value);
+        }
         let arguments = call.arg_list()?.args();
         let mut arguments = arguments
             .map(|argument| self.argument(&argument, depth))
@@ -1345,6 +1348,52 @@ impl Reader<'_, '_> {
             None => return None,
         };
         Some(Expression::Call(place, arguments))
+    }
+
+    /// `drop(value)`, `black_box(value)` and `catch_unwind(|| value)`. A panic
+    /// ends the reading, so the last one is `Ok`.
+    fn kept_from_view(
+        &mut self,
+        path: &ast::Path,
+        call: &ast::CallExpr,
+        depth: usize,
+    ) -> Option<Expression> {
+        let meant = of_the_library(path, &self.function)?;
+        let mut arguments = call.arg_list()?.args();
+        let (argument, None) = (arguments.next()?, arguments.next()) else {
+            return None;
+        };
+        match meant.as_str() {
+            "mem::drop" if self.context.function("drop").is_none() => {
+                Some(Expression::Dropped(vec![
+                    self.expression(&argument, depth)?,
+                ]))
+            }
+            "hint::black_box" => self.expression(&argument, depth),
+            "panic::catch_unwind" => {
+                let run = match &argument {
+                    ast::Expr::CallExpr(wrapped) => {
+                        let ast::Expr::PathExpr(wrapper) = wrapped.expr()? else {
+                            return None;
+                        };
+                        let wrapper = of_the_library(&wrapper.path()?, &self.function)?;
+                        (wrapper == "panic::AssertUnwindSafe")
+                            .then(|| wrapped.arg_list()?.args().next())??
+                    }
+                    _ => argument,
+                };
+                let ast::Expr::ClosureExpr(run) = run else {
+                    return None;
+                };
+                let Expression::Closure(parameters, value) = self.closure(&run, depth)? else {
+                    return None;
+                };
+                parameters
+                    .is_empty()
+                    .then_some(Expression::Variant("Ok", Some(value)))
+            }
+            _ => None,
+        }
     }
 
     /// The place of `crate::m::f`, or of `Row::f` for an associated function.
