@@ -2093,6 +2093,14 @@ fn classify_change_for_owner_inner<'a>(
             source,
             &related_candidates,
             &focus,
+            || {
+                super::constant_arithmetic::owner_paths_enumerated(
+                    owner,
+                    owner_source,
+                    &related_candidates,
+                    (owners, all_tests),
+                )
+            },
         )
     });
     let property_member_gap = property_member_gap.or(identity_gap);
