@@ -8307,6 +8307,18 @@ fn assertion_matches_probe_detail_with_literals(
         ..assertion.clone()
     });
     let assertion = scoped_assertion.as_ref().unwrap_or(assertion);
+    // #21698: nor can it borrow them from a type argument or a discarded
+    // element (`Ok::<_, Error>(3)`, `(3, Error::Empty).0`).
+    let compared_assertion = ((matches!(family, ProbeFamily::ErrorPath)
+        || error_construction_variant.is_some())
+        && !matches!(assertion.kind, OracleKind::GuardedResultMatch))
+    .then(|| super::text::compared_value_text(&assertion.text))
+    .flatten()
+    .map(|text| OracleFact {
+        text,
+        ..assertion.clone()
+    });
+    let assertion = compared_assertion.as_ref().unwrap_or(assertion);
     let assertion_floats = std::cell::OnceCell::new();
     let token_match = probe_tokens
         .iter()

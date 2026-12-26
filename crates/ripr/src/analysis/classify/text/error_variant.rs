@@ -145,6 +145,200 @@ fn turbofish_err_open(text: &str) -> Option<usize> {
     None
 }
 
+/// #21698: `text` without the spellings that name a type or value but compare
+/// nothing: the type arguments of a std constructor or container
+/// (`Ok::<u64, Error>(3)`, `Result::<u64, Error>::Ok(3)`,
+/// `collect::<Result<_, Error>>()`, `size_of::<Error>()`) and the tuple or
+/// array elements an immediate projection discards (`(3, Error::Empty).0`).
+/// `None` when nothing changes.
+///
+/// The RIPR-SPEC-0106 matching reads the enum and variant from an assertion's
+/// spelling, so each of these read as a comparison against the changed error.
+/// Type arguments of an `Err(..)` or `Some(..)` construction stay: there the
+/// compared value is, or may hold, the error itself (`Err::<_, Error>(want)`).
+/// Type arguments of other names stay too (`"x".parse::<Error>()` picks the
+/// compared value's type), as do const arguments in braces.
+pub(in crate::analysis) fn compared_value_text(text: &str) -> Option<String> {
+    let mut current = text.to_string();
+    while let Some((start, end)) = annotation_type_arguments(&current) {
+        current.replace_range(start..end, "");
+    }
+    while let Some((start, end, element)) = discarding_projection(&current) {
+        current.replace_range(start..end, &element);
+    }
+    (current != text).then_some(current)
+}
+
+/// The byte range (`::<..>` or `<..>`) of the first type argument list that
+/// only annotates, with the whitespace around it.
+fn annotation_type_arguments(text: &str) -> Option<(usize, usize)> {
+    let masked = crate::analysis::extract::mask_comments_and_strings(text);
+    let mut chars = masked.char_indices().peekable();
+    while let Some((start, ch)) = chars.next() {
+        if !continues_identifier(ch) {
+            continue;
+        }
+        let mut end = start + ch.len_utf8();
+        while let Some(&(at, next)) = chars.peek() {
+            if !continues_identifier(next) {
+                break;
+            }
+            end = at + next.len_utf8();
+            chars.next();
+        }
+        // Whether the name is a type, whose `<..>` needs no `::`.
+        let is_type = match &masked[start..end] {
+            "Result" | "Option" | "Vec" | "VecDeque" | "Box" | "PhantomData" | "HashMap"
+            | "HashSet" | "BTreeMap" | "BTreeSet" => true,
+            "Ok" | "None" | "size_of" | "align_of" => false,
+            _ => continue,
+        };
+        let after_name = masked[end..].trim_start();
+        let (arguments, turbofish) = match after_name.strip_prefix("::") {
+            Some(rest) => (rest.trim_start(), true),
+            None => (after_name, false),
+        };
+        if !(turbofish || is_type) || !arguments.starts_with('<') {
+            continue;
+        }
+        let Some(length) = type_argument_length(arguments) else {
+            continue;
+        };
+        let after = arguments[length..].trim_start();
+        // `Result::<T, E>::Err(x)` and `Option::<T>::Some(x)` construct the
+        // compared error itself.
+        let constructs_error = after.strip_prefix("::").is_some_and(|member| {
+            let member = member.trim_start();
+            ["Err", "Some"].iter().any(|name| {
+                member
+                    .strip_prefix(name)
+                    .is_some_and(|rest| !rest.starts_with(continues_identifier))
+            })
+        });
+        if !constructs_error {
+            return Some((end, masked.len() - after.len()));
+        }
+    }
+    None
+}
+
+/// The byte length of the balanced `<..>` that `text` opens with, or `None`
+/// when it does not close or holds a braced const argument (a value).
+fn type_argument_length(text: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut previous = ' ';
+    for (at, ch) in text.char_indices() {
+        match ch {
+            '<' => depth += 1,
+            '>' if previous != '-' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(at + 1);
+                }
+            }
+            '{' => return None,
+            _ => {}
+        }
+        previous = ch;
+    }
+    None
+}
+
+/// The first `(a, b).N` or `[a, b][N]` literal projection in `text`: the byte
+/// range it spans and the one element it keeps.
+fn discarding_projection(text: &str) -> Option<(usize, usize, String)> {
+    let masked = crate::analysis::extract::mask_comments_and_strings(text);
+    for (open, ch) in masked.char_indices() {
+        if !matches!(ch, '(' | '[') {
+            continue;
+        }
+        // After a name or a closing bracket this is a call or an index, not a
+        // tuple or array literal. `vec![..]` is the one macro read.
+        let before = masked[..open].trim_end();
+        let macro_array = ch == '[' && before.ends_with("vec!");
+        if !macro_array
+            && before
+                .chars()
+                .next_back()
+                .is_some_and(|c| continues_identifier(c) || matches!(c, ')' | ']' | '}' | '>' | '!'))
+        {
+            continue;
+        }
+        let Some((close, elements)) = literal_elements(&masked, open) else {
+            continue;
+        };
+        let rest = &masked[close + 1..];
+        let trimmed = rest.trim_start();
+        let (index, used) = if ch == '(' {
+            if elements.len() < 2 {
+                continue;
+            }
+            let Some(field) = trimmed.strip_prefix('.') else {
+                continue;
+            };
+            let field = field.trim_start();
+            let digits = field.len() - field.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+            (&field[..digits], masked.len() - field.len() + digits)
+        } else {
+            let Some(inner) = trimmed.strip_prefix('[') else {
+                continue;
+            };
+            let Some(stop) = inner.find(']') else {
+                continue;
+            };
+            (inner[..stop].trim(), masked.len() - inner.len() + stop + 1)
+        };
+        let Some((from, to)) = index
+            .parse::<usize>()
+            .ok()
+            .and_then(|index| elements.get(index))
+        else {
+            continue;
+        };
+        let start = if macro_array {
+            before.len() - "vec!".len()
+        } else {
+            open
+        };
+        return Some((start, used, text[*from..*to].trim().to_string()));
+    }
+    None
+}
+
+/// The closing byte of the bracket at `open` and the spans of its top-level
+/// comma-separated elements. `None` when the split is not certain: a closure
+/// head or a `[x; n]` repeat at depth zero.
+fn literal_elements(masked: &str, open: usize) -> Option<(usize, Vec<(usize, usize)>)> {
+    let mut depth = 0usize;
+    let mut angle = 0usize;
+    let mut from = open + 1;
+    let mut elements = Vec::new();
+    for (offset, ch) in masked[open + 1..].char_indices() {
+        let at = open + 1 + offset;
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' if depth > 0 => depth -= 1,
+            ')' | ']' => {
+                if !masked[from..at].trim().is_empty() {
+                    elements.push((from, at));
+                }
+                return Some((at, elements));
+            }
+            // Only a turbofish or a list nested in one opens a generic list;
+            // a bare `<` compares.
+            '<' if angle > 0 || masked[..at].trim_end().ends_with("::") => angle += 1,
+            '>' if angle > 0 && !masked[..at].ends_with('-') => angle -= 1,
+            ',' if depth == 0 && angle == 0 => {
+                elements.push((from, at));
+                from = at + 1;
+            }
+            '|' | ';' if depth == 0 => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
 /// #7063: whether some spelling of the error variant `variant_path`
 /// (`ConfigError::MissingEquals`) in `text` carries a payload, a `(..)` or
 /// `{ .. }` right after the path. A changed construction that carries one may
