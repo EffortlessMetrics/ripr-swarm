@@ -3262,6 +3262,9 @@ fn config_link_leaving_the_repository_is_refused_before_it_is_read() -> Result<(
                 Err(ConfigLoadFailure::Parse { .. }) => {
                     return Err(format!("{label}: the target was read and parsed"));
                 }
+                Err(ConfigLoadFailure::DetectedLanguageUnavailable { .. }) => {
+                    return Err(format!("{label}: the link was treated as absent"));
+                }
             };
             for leaked in [SENTINEL, "private-zq", "fifo-zq", outside_name.as_str()] {
                 assert!(!error.contains(leaked), "{label}: `{leaked}` in {error}");
