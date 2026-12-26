@@ -55,13 +55,15 @@ pub(super) fn read(
     {
         return None;
     }
-    let imports = owner.imports.clone();
     let (line_span, change) = locate(source, line, text, old)?;
     parse_on_worker(&owner.file, source, move |file, source, allocator| {
         let parsed = oxc_parser::Parser::new(allocator, source, source_type_for(file)).parse();
         if parsed.panicked || !parsed.errors.is_empty() {
             return None;
         }
+        // Owner indexing also records re-exports, which bind no local
+        // callee. Only actual value imports can establish a React wrapper.
+        let (imports, _) = super::owners::imports_and_plain_require_local(&parsed.program.body);
         let mut scan = Scan {
             change,
             line: line_span,

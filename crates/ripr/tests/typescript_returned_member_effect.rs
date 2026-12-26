@@ -617,6 +617,11 @@ fn other_imports_and_unsupported_hook_arguments_keep_the_limit() -> Result<(), S
             "useCallback",
         ),
         (
+            "import { useCallback } from './local'; export { useCallback } from 'react';",
+            "const open = useCallback(() => setIsOpen(true), []);",
+            "useCallback",
+        ),
+        (
             "import { other as useCallback } from 'react';",
             "const open = useCallback(() => setIsOpen(true), []);",
             "useCallback",
