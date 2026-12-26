@@ -158,6 +158,7 @@ fn rust_only_root_with_analyzed_seams_keeps_clean_pass() -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(feature = "lang-python")]
 #[test]
 fn mixed_rust_and_python_root_keeps_rust_verdict_and_names_python() -> Result<(), String> {
     let fx = Fixture::new("mixed")?;
@@ -175,6 +176,7 @@ fn mixed_rust_and_python_root_keeps_rust_verdict_and_names_python() -> Result<()
     Ok(())
 }
 
+#[cfg(feature = "lang-python")]
 #[test]
 fn rust_root_with_zero_seams_and_a_script_keeps_rust_verdict() -> Result<(), String> {
     // A Rust crate whose repo run analyzes no seam still owns the verdict;
@@ -196,6 +198,7 @@ fn rust_root_with_zero_seams_and_a_script_keeps_rust_verdict() -> Result<(), Str
     Ok(())
 }
 
+#[cfg(feature = "lang-python")]
 #[test]
 fn plus_badge_for_mixed_root_is_unchanged_by_the_preview_disclosure() -> Result<(), String> {
     // The diff-first disclosure belongs to the repo badge projection only;

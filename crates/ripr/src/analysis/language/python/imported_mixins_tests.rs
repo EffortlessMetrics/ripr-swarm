@@ -465,6 +465,90 @@ fn a_consumer_in_a_module_no_runner_collects_earns_no_credit() -> Result<(), Str
     Ok(())
 }
 
+/// A conftest filter reads an inherited test under the module that collects
+/// it, and by the marks of both its classes and of its written body.
+#[test]
+fn a_conftest_item_filter_reads_an_inherited_test_where_it_is_collected() -> Result<(), String> {
+    const SLOW: &str = "def pytest_collection_modifyitems(items):\n    items[:] = [i for i in items if 'slow' not in i.keywords]\n";
+    let by_name = |name: &str| {
+        format!(
+            "def pytest_collection_modifyitems(items):\n    items[:] = [i for i in items if i.path.name != '{name}']\n"
+        )
+    };
+    let marked = |source: &str, before: &str| {
+        let at = source.find(before).unwrap_or(source.len());
+        let indent = before.len() - before.trim_start().len();
+        format!(
+            "import pytest\n{}{}@pytest.mark.slow\n{}",
+            &source[..at],
+            " ".repeat(indent),
+            &source[at..]
+        )
+    };
+    let mixin_method = marked(SIZE_MIXIN, "    def test_");
+    let mixin_class = marked(SIZE_MIXIN, "class ");
+    let consumer_class = marked(SIZE_CONSUMER, "class ");
+    let other = format!(
+        "{SIZE_CONSUMER}\n\nimport pytest\n\n\n@pytest.mark.slow\nclass Other:\n    pass\n"
+    );
+    let rows = [
+        ("no mark", SLOW.to_string(), SIZE_MIXIN, SIZE_CONSUMER, true),
+        ("other class", SLOW.to_string(), SIZE_MIXIN, &other, true),
+        (
+            "mixin method",
+            SLOW.to_string(),
+            &mixin_method,
+            SIZE_CONSUMER,
+            false,
+        ),
+        (
+            "mixin class",
+            SLOW.to_string(),
+            &mixin_class,
+            SIZE_CONSUMER,
+            false,
+        ),
+        (
+            "consumer class",
+            SLOW.to_string(),
+            SIZE_MIXIN,
+            &consumer_class,
+            false,
+        ),
+        (
+            "consumer file",
+            by_name("test_sizes.py"),
+            SIZE_MIXIN,
+            SIZE_CONSUMER,
+            false,
+        ),
+        (
+            "mixin file",
+            by_name("__init__.py"),
+            SIZE_MIXIN,
+            SIZE_CONSUMER,
+            true,
+        ),
+    ];
+    for (label, conftest, mixin, consumer, credited) in rows {
+        let finding = analyze_size(
+            &format!("mixin-filter-{}", label.replace(' ', "-")),
+            &[
+                ("tests/__init__.py", mixin),
+                ("tests/conftest.py", &conftest),
+                ("tests/test_sizes.py", consumer),
+            ],
+        )?;
+        if (finding.class == ExposureClass::Exposed) != credited {
+            return Err(format!(
+                "{label}: expected credit {credited}, got {:?}: {:?}",
+                finding.class, finding.evidence
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Controls the consumer's module spells without a class decorator call: a
 /// class-body `pytestmark`, a mark bound to a module name, and a base that is
 /// only named `TestCase` (#17880), so no runner collects the class.
@@ -1043,6 +1127,53 @@ fn a_mixin_after_testcase_cannot_override_the_runner() -> Result<(), String> {
         if (finding.class == ExposureClass::Exposed) != exposed {
             return Err(format!(
                 "{label}: got {:?}: {:?}",
+                finding.class, finding.evidence
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A setup skip controls an inherited test where the runner collects it
+/// (#17964): the consumer's module and conftest skip it, the module that
+/// writes the body does not.
+#[test]
+fn a_setup_skip_controls_an_inherited_test_from_the_collecting_module() -> Result<(), String> {
+    const SKIP: &str = "import pytest\n\n\n@pytest.fixture(autouse=True)\ndef gate():\n    pytest.skip(\"no\")\n\n\n";
+    const SETUP: &str = "import pytest\n\n\ndef setup_module():\n    pytest.skip(\"no\")\n\n\n";
+    let consumer = SIZE_CONSUMER.replace("from . import", "from .mixins import");
+    for (label, mixin, collecting, conftest, runs) in [
+        ("plain", "", "", None, true),
+        ("fixture beside the body", SKIP, "", None, true),
+        ("hook beside the body", SETUP, "", None, true),
+        ("fixture in the consumer", "", SKIP, None, false),
+        ("hook in the consumer", "", SETUP, None, false),
+        ("conftest", "", "", Some("tests/conftest.py"), false),
+    ] {
+        let mixin = format!("{mixin}{SIZE_MIXIN}");
+        let collecting = format!("{collecting}{consumer}");
+        let mut files = vec![
+            ("pkg/__init__.py", ""),
+            ("pkg/sizes.py", SIZES_PY),
+            ("tests/__init__.py", ""),
+            ("tests/mixins.py", mixin.as_str()),
+            ("tests/test_sizes.py", collecting.as_str()),
+        ];
+        files.extend(conftest.map(|path| (path, SKIP)));
+        let finding = analyze_one_line(
+            &format!("mixin-setup-skip-{}", label.replace(' ', "-")),
+            &files,
+            "pkg/sizes.py",
+            3,
+        )?;
+        let want = if runs {
+            ExposureClass::Exposed
+        } else {
+            ExposureClass::StaticUnknown
+        };
+        if finding.class != want {
+            return Err(format!(
+                "{label}: got {:?}, want {want:?}: {:?}",
                 finding.class, finding.evidence
             ));
         }
