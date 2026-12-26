@@ -185,7 +185,9 @@ Options:
                    the nearest one in the same function instead. Without it
                    that case is refused as `no_gap_at_line` (exit `3`),
                    naming the nearest gap, and nothing is written. The
-                   commands `ripr check` prints never need it.
+                   commands `ripr check` prints never need it. It has no
+                   effect with `--kind return_value`, which never
+                   substitutes another line's gap.
   --kind FAMILY    With --at: the finding's probe family (`predicate`,
                    `return_value`, `error_path`, `match_arm`,
                    `call_deletion`, `field_construction`, `side_effect`).

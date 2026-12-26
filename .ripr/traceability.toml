@@ -12159,6 +12159,8 @@ tests = [
   "crates/ripr/tests/agent_stub_at_disclosure.rs::off_line_at_is_refused_as_no_gap_at_line_unless_nearest",
   "crates/ripr/tests/agent_stub_at_disclosure.rs::nearest_write_command_and_a_containing_condition",
   "crates/ripr/src/app/test_stub/tests.rs::stub_route_seam_choice_fails_closed_off_target",
+  "crates/ripr/src/app/test_stub/tests.rs::no_test_route_refusal_withholds_an_off_target_stub_command",
+  "crates/ripr/tests/mcp_cli_repair_parity.rs::changed_const_stub_route_names_the_consumer_line_and_kind_check_prints",
   "crates/ripr/src/mcp/repair/tests.rs::refusal_next_marks_a_stub_route_for_another_line",
   "crates/ripr/src/cli/commands/agent_stub_tests.rs::revalidation_cannot_bypass_the_off_target_refusal",
   "crates/ripr/tests/agent_stub_at_disclosure.rs::no_gap_at_line_offers_only_next_steps_that_work",

@@ -524,9 +524,12 @@ fn off_target_json(
 }
 
 fn off_target_message(options: &AgentStubOptions, resolution: &TestStubResolution) -> String {
-    let TestStubSelector::At { file, line, .. } = &options.selector else {
+    let TestStubSelector::At { file, line, kind } = &options.selector else {
         return "no_gap_at_line".to_string();
     };
+    // With `--kind` the candidates are every seam of that kind, reported gap
+    // or not, so the nearest one is only called a seam.
+    let nearest = if kind.is_some() { "seam" } else { "gap" };
     // `--nearest` is offered only when it yields a stub; a next step that
     // would itself refuse is no next step.
     let root = shell_arg(&bound_root(&options.root.to_string_lossy()));
@@ -549,7 +552,7 @@ fn off_target_message(options: &AgentStubOptions, resolution: &TestStubResolutio
         ),
     };
     format!(
-        "no_gap_at_line: {file}:{line} has no stubbable gap, so no stub was produced or written. The nearest gap is in `{}` at {file}:{} (seam {}). {next}",
+        "no_gap_at_line: {file}:{line} has no stubbable gap, so no stub was produced or written. The nearest {nearest} is in `{}` at {file}:{} (seam {}). {next}",
         resolution.owner, resolution.seam_line, resolution.seam_id
     )
 }

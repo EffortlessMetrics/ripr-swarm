@@ -2345,14 +2345,15 @@ pub(crate) fn no_test_route_refusal(
     // refuse this seam's shape. Without the source the answer is unknown and
     // the command stays, as before. So does it for a class the classified
     // lookup does not call a gap: the printed `--at ... --kind` form reads
-    // the file's shape and does not ask the class.
+    // the file's shape and does not ask the class; it is withheld when that
+    // shape would send `--at` to another line's seam (#11978).
     let stub_refuses = source.is_some_and(|text| {
         crate::analysis::test_stub::rust_test_stub_for_classified_seam(root, entry, text)
             .is_err_and(|refusal| {
                 refusal.reason() != crate::analysis::test_stub::TestStubRefusal::NotAGap.reason()
             })
     });
-    if stub_refuses {
+    if stub_refuses || super::test_stub::stub_selector_is_off_target(root, &entry.seam, family) {
         format!(
             "ripr did not start a repair for the change at `{file}:{line}`: {why}. Write the test by hand {place}; no repair attempt was started."
         )

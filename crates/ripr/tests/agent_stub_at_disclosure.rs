@@ -579,9 +579,15 @@ fn off_line_at_is_refused_as_no_gap_at_line_unless_nearest() -> Result<(), Strin
         "ripr: agent stub: no_gap_at_line: src/lib.rs:3 ",
         "src/lib.rs:2 ",
         "--nearest",
+        // `--kind` tries every seam of the kind, so it is not called a gap.
+        "The nearest seam is in",
     ] {
         assert!(stderr.contains(expected), "missing {expected:?}: {stderr}");
     }
+    // Control: without `--kind` only reported gaps are candidates.
+    let unkinded = stub_with(root, &["--at", "src/lib.rs:3"])?;
+    let unkinded = String::from_utf8_lossy(&unkinded.stderr);
+    assert!(unkinded.contains("The nearest gap is in"), "{unkinded}");
     assert_eq!(read_lib()?, OFF_LINE, "a refusal must not write");
 
     let accepted = stub_with(root, &[&base[..], &["--nearest", "--json"]].concat())?;

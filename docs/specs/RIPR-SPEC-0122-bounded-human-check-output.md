@@ -606,6 +606,8 @@ to another line's gap (which the CLI refuses without `--nearest`), it names no
 command. A seam whose span contains the requested line is that line's own gap
 and is not refused; MCP names that seam's line. A command for another line on
 purpose (a changed constant's consumer) carries `stub_route.at_target`.
+A changed constant's command names the consumer's line and seam kind, the
+ones `check` prints; when `check` prints no command there, MCP names none.
 The `no_gap_at_line` refusal offers `--nearest` only when that rerun yields a
 stub; otherwise it names the weak test or the refusal and `ripr check`.
 A changed constant routed through a consuming function follows the
@@ -905,7 +907,7 @@ refuses.
 Direct JSON stub refusals distinguish an absent selector (`seam_not_found`)
 from a suffix naming several files or disjoint same-kind seams that tie
 (`selector_ambiguous`). Both remain decisions (exit 3), with the schema
-`0.4` refused envelope on stdout, human guidance on stderr, and no stub
+`0.5` refused envelope on stdout, human guidance on stderr, and no stub
 write. Unresolved identity/disclosure fields are explicitly null and warnings
 are empty. An exact path or a suggested seam ID can select one behavior;
 nested seams remain governed by the existing nesting rule (#7762).

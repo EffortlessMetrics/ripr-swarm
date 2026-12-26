@@ -147,7 +147,7 @@ refusal is the honest resolution.
 - `agent stub --write` on a seam whose placement diverges from the packet
   surface refuses before writing, names both files and the supported
   route, and leaves the tree untouched.
-- The schema version is `0.4` on every ready and refused
+- The schema version is `0.5` on every ready and refused
   `rust_test_stub` document, and the docs/help literals agree.
 - For a seam with an admitted integration test target, the command emitted
   by `check`, with `--write`, leaves production source bytes unchanged and

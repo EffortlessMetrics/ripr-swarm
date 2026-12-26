@@ -681,11 +681,11 @@ impl GapItem {
             ) {
             match crate::app::test_stub::stub_route_seam_choice(root, finding) {
                 crate::app::test_stub::StubRouteSeamChoice::Location => (stub_route, None),
-                crate::app::test_stub::StubRouteSeamChoice::Line { line, target } => {
+                crate::app::test_stub::StubRouteSeamChoice::Line { line, kind, target } => {
                     if target == crate::app::test_stub::StubRouteTarget::OtherLine {
                         stub_requested_line = stub_route.as_ref().map(|(_, at, _)| *at);
                     }
-                    (stub_route.map(|(file, _, kind)| (file, line, kind)), None)
+                    (stub_route.map(|(file, _, _)| (file, line, kind)), None)
                 }
                 crate::app::test_stub::StubRouteSeamChoice::SeamId(id) => (stub_route, Some(id)),
                 crate::app::test_stub::StubRouteSeamChoice::Unrunnable => (None, None),

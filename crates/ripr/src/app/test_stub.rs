@@ -860,6 +860,23 @@ pub(crate) fn stub_selector(
     }
 }
 
+/// Whether `ripr agent stub --at` refuses the selector [`stub_selector_args`]
+/// prints for `seam` as `no_gap_at_line`: its own shape is refused and another
+/// seam of the kind in the function stubs instead (#11978). Printing that
+/// command would offer a next step that refuses.
+pub(crate) fn stub_selector_is_off_target(
+    root: &Path,
+    seam: &analysis::seams::RepoSeam,
+    family: &str,
+) -> bool {
+    let TestStubSelector::At { file, line, kind } = stub_selector(Some(root), seam, family) else {
+        return false;
+    };
+    let config = crate::config::load_for_root(root).unwrap_or_default();
+    resolve_at_location(root, &config, &file, line, kind.as_deref(), &mut None)
+        .is_ok_and(|resolution| resolution.at_off_target)
+}
+
 /// What the seam a [`StubRouteSeamChoice::Line`] command stubs is to the
 /// finding's line, the distinction `ripr agent stub` draws (#11978).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -875,10 +892,12 @@ pub(crate) enum StubRouteTarget {
 pub(crate) enum StubRouteSeamChoice {
     /// `--at FILE:LINE --kind FAMILY` picks one seam.
     Location,
-    /// `--at` must name `line`, the one `ripr check` prints, not the
-    /// finding's own line (#11978).
+    /// `--at` must name `line` and `kind`, the ones `ripr check` prints, not
+    /// the finding's own (#11978). A changed constant's consumer differs in
+    /// both: its own family, `static_unknown`, is not a `--kind` value.
     Line {
         line: usize,
+        kind: &'static str,
         target: StubRouteTarget,
     },
     /// `--at` would refuse as ambiguous; exactly one seam on the line produces
@@ -898,7 +917,22 @@ pub(crate) enum StubRouteSeamChoice {
 pub(crate) fn stub_route_seam_choice(root: &Path, finding: &Finding) -> StubRouteSeamChoice {
     let config = crate::config::load_for_root(root).unwrap_or_default();
     let mut index = None;
-    match stub_route_for_finding(root, &config, finding, &mut index).map(|route| route.decision) {
+    let decision =
+        stub_route_for_finding(root, &config, finding, &mut index).map(|route| route.decision);
+    // A changed constant has no seam of its own, so only a consumer's stub is
+    // a command: the location form would name `--kind static_unknown`, which
+    // `agent stub` rejects (#11978).
+    if finding.probe.changed_const_name().is_some() {
+        return match decision {
+            Some(StubRouteDecision::Stub { line, kind, .. }) => StubRouteSeamChoice::Line {
+                line,
+                kind,
+                target: StubRouteTarget::OtherLine,
+            },
+            _ => StubRouteSeamChoice::Unrunnable,
+        };
+    }
+    match decision {
         Some(StubRouteDecision::SeamStub { seam_id }) => StubRouteSeamChoice::SeamId(seam_id),
         Some(StubRouteDecision::Ambiguous { .. } | StubRouteDecision::Withheld { .. }) => {
             StubRouteSeamChoice::Unrunnable
@@ -922,16 +956,19 @@ pub(crate) fn stub_route_seam_choice(root: &Path, finding: &Finding) -> StubRout
                 Err(_) => None,
             };
             match decision {
-                Some(StubRouteDecision::Stub { line, .. }) if line != at => {
-                    StubRouteSeamChoice::Line {
-                        line,
-                        target: if own_seam_line == Some(line) {
-                            StubRouteTarget::OnTarget
-                        } else {
-                            StubRouteTarget::OtherLine
-                        },
-                    }
-                }
+                Some(StubRouteDecision::Stub {
+                    line,
+                    kind: stub_kind,
+                    ..
+                }) if line != at => StubRouteSeamChoice::Line {
+                    line,
+                    kind: stub_kind,
+                    target: if own_seam_line == Some(line) {
+                        StubRouteTarget::OnTarget
+                    } else {
+                        StubRouteTarget::OtherLine
+                    },
+                },
                 _ => StubRouteSeamChoice::Location,
             }
         }

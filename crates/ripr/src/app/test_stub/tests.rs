@@ -384,6 +384,7 @@ fn stub_route_seam_choice_fails_closed_off_target() -> Result<(), String> {
         stub_route_seam_choice(&root, &contained),
         StubRouteSeamChoice::Line {
             line: 2,
+            kind: "predicate",
             target: StubRouteTarget::OnTarget
         }
     );
@@ -394,13 +395,36 @@ fn stub_route_seam_choice_fails_closed_off_target() -> Result<(), String> {
         "pub const LIMIT: u32 = 10;\n\npub fn over(x: u32) -> bool {\n    x > LIMIT\n}\n",
         "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-pub const LIMIT: u32 = 9;\n+pub const LIMIT: u32 = 10;\n",
     )?;
-    assert!(matches!(
-        stub_route_seam_choice(&root, &constant),
-        StubRouteSeamChoice::Line {
-            target: StubRouteTarget::OtherLine,
-            ..
-        }
-    ));
+    let StubRouteSeamChoice::Line { line, kind, target } = stub_route_seam_choice(&root, &constant)
+    else {
+        return Err("a changed constant routes to its consumer's line".to_string());
+    };
+    assert_eq!((line, target), (4, StubRouteTarget::OtherLine));
+    // The consumer's kind, never the constant's own `static_unknown`, and one
+    // the `--kind` flag accepts.
+    TestStubSelector::parse_at(&format!("src/lib.rs:{line}"))?.with_kind(kind)?;
+    std::fs::remove_dir_all(&root).map_err(|error| error.to_string())?;
+
+    // A consumer whose stub is refused leaves no command: the location form
+    // would print `--kind static_unknown`.
+    let (root, refused) = finding(
+        "route-const-refused",
+        "pub const LIMIT: u32 = 10;\n\npub async fn over(x: u32) -> bool {\n    x > LIMIT\n}\n",
+        "diff --git a/src/lib.rs b/src/lib.rs\n--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1 +1 @@\n-pub const LIMIT: u32 = 9;\n+pub const LIMIT: u32 = 10;\n",
+    )?;
+    let config = RiprConfig::default();
+    let route = stub_route_for_finding(&root, &config, &refused, &mut None);
+    assert!(
+        matches!(
+            route.as_ref().map(|route| &route.decision),
+            Some(StubRouteDecision::Refused { .. })
+        ),
+        "precondition, the consumer is refused: {route:?}"
+    );
+    assert_eq!(
+        stub_route_seam_choice(&root, &refused),
+        StubRouteSeamChoice::Unrunnable
+    );
     std::fs::remove_dir_all(&root).map_err(|error| error.to_string())
 }
 
@@ -2283,4 +2307,43 @@ fn package_outside_default_members_names_only_an_excluded_root_package() -> Resu
         None
     );
     Ok(())
+}
+
+/// #11978: the repair refusal's starter command is withheld when `--at` would
+/// send it to another seam. The first field is not returned, so its own shape
+/// is refused and `--at` on its line picks the returned field instead.
+#[cfg(feature = "lang-rust")]
+#[test]
+fn no_test_route_refusal_withholds_an_off_target_stub_command() -> Result<(), String> {
+    const SOURCE: &str = "pub struct P {\n    pub x: u32,\n}\npub struct Q {\n    pub y: u32,\n}\n\npub fn mk() -> Q {\n    let _p = P {\n        x: 1,\n    };\n    Q {\n        y: 2,\n    }\n}\n";
+    let root = scratch_stub_crate("route-refusal-off-target", SOURCE)?;
+    let config = RiprConfig::default();
+    let (classified, _) = analysis::inventory_classified_seams_at_with_config(&root, &config)?;
+    let refusal = |needle: &str| -> Result<String, String> {
+        let mut entry = classified
+            .iter()
+            .find(|entry| {
+                entry.seam.kind() == SeamKind::FieldConstruction
+                    && entry.seam.expression().contains(needle)
+            })
+            .cloned()
+            .ok_or_else(|| format!("no field seam for {needle}"))?;
+        // A non-gap class hides the shape refusal from the classified check.
+        entry.class = SeamGripClass::StronglyGripped;
+        Ok(crate::app::task_first::no_test_route_refusal(
+            &root,
+            entry.seam.id().as_str(),
+            Some(&entry),
+            Some(SOURCE),
+        ))
+    };
+    let unreturned = refusal("x: 1")?;
+    assert!(!unreturned.contains("ripr agent stub"), "{unreturned}");
+    assert!(
+        unreturned.contains("Write the test by hand"),
+        "{unreturned}"
+    );
+    let returned = refusal("y: 2")?;
+    assert!(returned.contains("ripr agent stub"), "{returned}");
+    std::fs::remove_dir_all(&root).map_err(|error| error.to_string())
 }
