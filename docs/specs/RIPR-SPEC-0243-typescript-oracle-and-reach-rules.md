@@ -4522,6 +4522,12 @@ Required, all together:
 - the diff replaces one line, the changed statement is a `push` / `unshift`
   on a top-level `const` array literal, and the body's last statement returns
   that name;
+- the edit is an edit of code: the old side is the diff's removed line byte
+  for byte (only a trailing carriage return is dropped), the module parses
+  with either line, on neither side does the line start or end inside a
+  string, template literal, regular expression, JSX text or comment, and both
+  owner bodies hold the same statement kinds on the same lines apart from
+  those that start on the changed line;
 - the whole owner body, run or not, holds only `const` / `let` declarations,
   expression statements, `if`, blocks, `for...of`, `continue`, `break` and
   `return`: no `var`, function or class (declared or expression), label,
@@ -4535,26 +4541,44 @@ Required, all together:
   directly or through a local the test body names only in its declaration and
   that assertion;
 - the assertion is a direct statement of its `test` / `it` callback body, with
-  no earlier statement there that can `return` or `throw`;
+  no earlier statement there that can `return` or `throw`, and that callback
+  takes no parameter (a test context can skip the test);
 - every argument and the expected value are literals (ASCII strings, numbers,
   booleans, `null`, arrays of these);
 - both bodies evaluate completely in the bounded evaluator, which reads
   literals, locals, boolean conditions, `push` / `unshift`, the owner's own
   recursive call and a short list of string and array methods, within step,
-  depth, length and stored-item and stored-byte budgets.
+  depth, length and stored-item and stored-byte budgets. Copying the result
+  out of the evaluator is charged once per reference to a shared array.
 
 Anything else grants nothing: a free name, another call, a thrown or
-`undefined` value, a spent budget, a `.not` / `.resolves` / `.rejects` chain,
-a test file that replaces a modeled method, a test file that anywhere names
-`expect.extend`, `expect["extend"]`, `addEqualityTesters` or
-`addSnapshotSerializer`, and a test file or owner module whose text (comments
+`undefined` value, a spent budget, a `.not` / `.resolves` / `.rejects` chain or
+a test file that replaces a modeled method. A test file grants nothing when
+its code:
+
+- names `skip`, `extend` or `arguments` as an identifier, property or literal
+  computed key, or indexes `this`;
+- uses `expect` other than as a call or `expect.<helper>` (`any`, `anything`,
+  `arrayContaining`, `objectContaining`, `stringContaining`, `stringMatching`,
+  `closeTo`, `assertions`, `hasAssertions`, `soft`, `not`), or imports it under
+  another name;
+- binds `test`, `it`, `describe`, `expect`, `assert` or `deepStrictEqual`
+  itself, other than by `import` or `require`;
+- registers a `before*` / `after*` / `aroundEach` hook with anything but inline
+  callbacks that take no parameter and numbers, or names a hook other than by
+  calling it;
+- uses `process` other than as `process.<member>` with a member that is not
+  `exit`, `abort`, `reallyExit` or `kill`, or imports from `process`.
+
+Nor does a test file whose text names `addEqualityTesters` or
+`addSnapshotSerializer`, or a test file or owner module whose text (comments
 and strings included) names `prototype`, `__proto__`, `eval` or `Function(`.
 A changed push that no asserted input reaches, a length-only or partial
 assertion and an edit that leaves the returned value alone therefore keep
 their earlier reading. The rule reads only this effect; it does not change the
 recursive-owner boundary guard. Not read: methods of a class, `forEach` and
 other callbacks, object or field results, module-level constants, and matchers
-redefined in a runner setup file.
+redefined or tests skipped by a runner setup file or an imported helper.
 
 ### Loop-count witness among module siblings (#18313)
 
