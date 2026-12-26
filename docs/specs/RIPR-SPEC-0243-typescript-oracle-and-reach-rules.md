@@ -4517,30 +4517,44 @@ the assertion's literal expected value equals exactly one of the two results.
 Required, all together:
 
 - the owner is a free function or a `const` arrow with plain identifier
-  parameters, not `async` and not a generator;
+  parameters (no default, rest or destructuring), not `async` and not a
+  generator;
 - the diff replaces one line, the changed statement is a `push` / `unshift`
   on a top-level `const` array literal, and the body's last statement returns
   that name;
+- the whole owner body, run or not, holds only `const` / `let` declarations,
+  expression statements, `if`, blocks, `for...of`, `continue`, `break` and
+  `return`: no `var`, function or class (declared or expression), label,
+  assignment, update, destructuring, `arguments` or `eval`, and no name that
+  shadows or repeats a visible binding or the owner's name;
+- the owner module binds the owner's name once, at top level, as the changed
+  function declaration or `const` arrow, and never writes it (including as a
+  destructuring-assignment target);
 - a strong `toEqual`, `toStrictEqual`, `deepStrictEqual` or (for a primitive
   result) `toBe` assertion reads a call of the owner imported from its module,
   directly or through a local the test body names only in its declaration and
   that assertion;
+- the assertion is a direct statement of its `test` / `it` callback body, with
+  no earlier statement there that can `return` or `throw`;
 - every argument and the expected value are literals (ASCII strings, numbers,
   booleans, `null`, arrays of these);
-- both bodies evaluate completely in the bounded evaluator: locals, `if`,
-  `for...of` over an array, `continue`, `break`, `return`, `push` / `unshift`,
-  the owner's own recursive call and a short list of string and array methods.
+- both bodies evaluate completely in the bounded evaluator, which reads
+  literals, locals, boolean conditions, `push` / `unshift`, the owner's own
+  recursive call and a short list of string and array methods, within step,
+  depth, length and stored-item and stored-byte budgets.
 
-Anything else grants nothing: a free name, another call, a callback, a thrown
-or `undefined` value, a spent step or allocation budget, a `.not` /
-`.resolves` / `.rejects` chain or a redefined matcher in the test body, a test
-file that replaces a modeled method, and an owner module that names
-`prototype` / `__proto__` or assigns the owner's name. A changed push that no
-asserted input reaches, a length-only or partial assertion and an edit that
-leaves the returned value alone therefore keep their earlier reading. The
-rule reads only this effect; it does not change the recursive-owner boundary
-guard. Not read: methods of a class, `forEach` and other callbacks, object
-or field results, and module-level constants.
+Anything else grants nothing: a free name, another call, a thrown or
+`undefined` value, a spent budget, a `.not` / `.resolves` / `.rejects` chain,
+a test file that replaces a modeled method, a test file that anywhere names
+`expect.extend`, `expect["extend"]`, `addEqualityTesters` or
+`addSnapshotSerializer`, and a test file or owner module whose text (comments
+and strings included) names `prototype`, `__proto__`, `eval` or `Function(`.
+A changed push that no asserted input reaches, a length-only or partial
+assertion and an edit that leaves the returned value alone therefore keep
+their earlier reading. The rule reads only this effect; it does not change the
+recursive-owner boundary guard. Not read: methods of a class, `forEach` and
+other callbacks, object or field results, module-level constants, and matchers
+redefined in a runner setup file.
 
 ### Loop-count witness among module siblings (#18313)
 

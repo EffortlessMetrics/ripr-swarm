@@ -235,3 +235,39 @@ fn a_push_outside_the_returned_array_earns_no_credit() -> Result<(), String> {
     );
     Ok(())
 }
+
+#[test]
+fn a_var_rebinding_of_a_parameter_earns_no_credit() -> Result<(), String> {
+    let source = FLAT.replace(
+        "result.push(a);",
+        "for (var a of [\"z\"]) {\n  }\n  result.push(a);",
+    );
+    let pushed = r#"result.push("z");"#;
+    let assert_z = r#"expect(build("x")).toStrictEqual(["z"]);"#;
+    assert_eq!(classification(FLAT, FLAT_OLD, pushed, assert_z)?, "exposed");
+    // `var` rebinds the parameter, so both versions return `["z"]`.
+    assert_eq!(
+        classification(&source, FLAT_OLD, pushed, assert_z)?,
+        "weakly_exposed"
+    );
+    Ok(())
+}
+
+#[test]
+fn an_assertion_in_a_branch_that_never_runs_earns_no_credit() -> Result<(), String> {
+    assert_eq!(
+        classification(FLAT, FLAT_OLD, FLAT_NEW, FLAT_ASSERT)?,
+        "exposed"
+    );
+    for body in [
+        format!("const slow = false;\nif (slow) {{\n  {FLAT_ASSERT}\n}}"),
+        format!("if (!process.env.NOPE) return;\n{FLAT_ASSERT}"),
+    ] {
+        assert_ne!(
+            classification(FLAT, FLAT_OLD, FLAT_NEW, &body)?,
+            "exposed",
+            "{body}"
+        );
+    }
+    Ok(())
+}

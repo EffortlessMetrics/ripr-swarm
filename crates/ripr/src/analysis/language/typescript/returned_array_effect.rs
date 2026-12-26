@@ -22,7 +22,12 @@
 //! `undefined` value or a spent step budget yields no result. A module or
 //! test file that replaces one of those methods refuses as well.
 
+mod guards;
+#[cfg(test)]
+mod tests;
+
 use super::*;
+use guards::{TestFile, module_keeps_builtins_and_owner, owner_body_is_plain};
 use oxc_ast::ast::{
     ArrayExpressionElement, BinaryOperator, BindingPattern, Declaration,
     ExportDefaultDeclarationKind, FormalParameters, LogicalOperator, UnaryOperator,
@@ -49,8 +54,10 @@ const MODELED_METHODS: [&str; 11] = [
 const MAX_STEPS: usize = 20_000;
 const MAX_CALL_DEPTH: usize = 24;
 const MAX_LENGTH: usize = 1_000;
-/// Array items one run may allocate, so copies cannot grow without bound.
+/// Array items and string bytes one run may store, so copies and growth
+/// cannot use unbounded memory.
 const MAX_ITEMS: usize = 50_000;
+const MAX_BYTES: usize = 4_000_000;
 
 /// One strict whole-result assertion to decide.
 struct Case<'a> {
@@ -103,8 +110,10 @@ pub(crate) fn ts_returned_array_effect_pins(
     }
     lines[offset] = old.trim();
     let old_source = lines.join("\n");
-    let cases = assertion_cases(owner, candidates, alias_map, workspace_root);
-    if cases.is_empty() || !module_keeps_builtins_and_owner(owner, root) {
+    let line_start: usize = source.split('\n').take(offset).map(|l| l.len() + 1).sum();
+    let line_end = line_start + changed.len();
+    let cases = assertion_cases(owner, candidates, alias_map, root);
+    if cases.is_empty() || !module_keeps_builtins_and_owner(owner, root, line) {
         return facts;
     }
     let inputs: Vec<(Vec<String>, String, bool)> = cases
@@ -119,8 +128,6 @@ pub(crate) fn ts_returned_array_effect_pins(
         .collect();
     let name = owner.name.clone();
     let new_source = source.to_string();
-    let line_start: usize = source.split('\n').take(offset).map(|l| l.len() + 1).sum();
-    let line_end = line_start + changed.len();
     let verdicts = parse_on_worker(&owner.file, "", move |file, _, allocator| {
         let new_source = allocator.alloc_str(&new_source);
         let old_source = allocator.alloc_str(&old_source);
@@ -173,9 +180,11 @@ fn assertion_cases<'a>(
     owner: &TypeScriptOwner,
     candidates: &[TypeScriptRelatedCandidate<'a>],
     alias_map: Option<&TsAliasMap>,
-    workspace_root: Option<&Path>,
+    root: &Path,
 ) -> Vec<Case<'a>> {
+    let workspace_root = Some(root);
     let mut cases = Vec::new();
+    let mut files: HashMap<&Path, Option<TestFile>> = HashMap::new();
     for candidate in candidates
         .iter()
         .filter(|candidate| candidate.relation.uses_oracle())
@@ -189,17 +198,18 @@ fn assertion_cases<'a>(
         {
             continue;
         }
+        let Some(file) = files
+            .entry(test.file.as_path())
+            .or_insert_with(|| TestFile::read(root, &test.file))
+        else {
+            continue;
+        };
         // The extracted assertion keeps no promise or negation modifier.
         let code: String = ts_mask_literals_and_comments(&test.body_text)
             .chars()
             .filter(|c| !c.is_whitespace())
             .collect();
-        if code.contains(".resolves")
-            || code.contains(".rejects")
-            || code.contains(".not.")
-            || code.contains("expect.extend")
-            || code.contains("addEqualityTesters")
-        {
+        if code.contains(".resolves") || code.contains(".rejects") || code.contains(".not.") {
             continue;
         }
         let bare_is_owner = test.imports_in_file.iter().any(|import| {
@@ -224,7 +234,8 @@ fn assertion_cases<'a>(
             ) || !matches!(
                 assertion.oracle_kind,
                 OracleKind::ExactValue | OracleKind::WholeObjectEquality
-            ) || assertion.oracle_strength.rank() < OracleStrength::Strong.rank()
+            ) || !file.always_runs(test, assertion)
+                || assertion.oracle_strength.rank() < OracleStrength::Strong.rank()
                 || assertion.mock_payload.is_some()
                 || assertion.error_payload.is_some()
             {
@@ -280,36 +291,6 @@ fn call_or_untouched_local(test: &TypeScriptTest, assertion: &TypeScriptAssertio
         == 2
 }
 
-/// The evaluator reads built-in methods and the owner's recursive call, so a
-/// module that writes a prototype or rebinds the owner is not read.
-fn module_keeps_builtins_and_owner(owner: &TypeScriptOwner, root: &Path) -> bool {
-    let Some(source) = crate::analysis::committed_source::read_source_bytes(root, &owner.file)
-        .ok()
-        .flatten()
-        .and_then(super::decode_source_bytes)
-    else {
-        return false;
-    };
-    let masked = ts_mask_literals_and_comments(&source);
-    let lower = masked.to_ascii_lowercase();
-    if lower.contains("prototype") || lower.contains("__proto__") {
-        return false;
-    }
-    let name = owner.name.as_str();
-    !masked.match_indices(name).any(|(at, _)| {
-        let before = masked[..at].chars().next_back();
-        if before.is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | '$' | '.')) {
-            return false;
-        }
-        let head = masked[..at].trim_end();
-        let tail = masked[at + name.len()..].trim_start();
-        tail.starts_with('=')
-            && !tail.starts_with("==")
-            && !tail.starts_with("=>")
-            && !head.ends_with("const")
-    })
-}
-
 /// The owner as a function: its parameters and block body.
 struct Function<'p, 'a> {
     params: &'p FormalParameters<'a>,
@@ -341,17 +322,22 @@ fn owner_function<'p, 'a>(
         }
         // An arrow owner's source is the arrow expression alone.
         Statement::ExpressionStatement(statement) => {
-            return block_arrow(&statement.expression);
+            return block_arrow(&statement.expression, name);
         }
         _ => return None,
     };
     if function.r#async || function.generator || function.id.as_ref()?.name != name {
         return None;
     }
-    Some(Function {
-        params: &function.params,
-        body: function.body.as_ref()?,
-    })
+    plain_function(&function.params, function.body.as_ref()?, name)
+}
+
+fn plain_function<'p, 'a>(
+    params: &'p FormalParameters<'a>,
+    body: &'p oxc_ast::ast::FunctionBody<'a>,
+    name: &str,
+) -> Option<Function<'p, 'a>> {
+    owner_body_is_plain(params, body, name).then_some(Function { params, body })
 }
 
 fn arrow_function<'p, 'a>(
@@ -366,20 +352,17 @@ fn arrow_function<'p, 'a>(
     {
         return None;
     }
-    block_arrow(declarator.init.as_ref()?)
+    block_arrow(declarator.init.as_ref()?, name)
 }
 
-fn block_arrow<'p, 'a>(expression: &'p Expression<'a>) -> Option<Function<'p, 'a>> {
+fn block_arrow<'p, 'a>(expression: &'p Expression<'a>, name: &str) -> Option<Function<'p, 'a>> {
     let Expression::ArrowFunctionExpression(arrow) = expression else {
         return None;
     };
     if arrow.r#async || arrow.expression {
         return None;
     }
-    Some(Function {
-        params: &arrow.params,
-        body: &arrow.body,
-    })
+    plain_function(&arrow.params, &arrow.body, name)
 }
 
 /// Whether the changed line is one `<receiver>.push(..)` or `.unshift(..)`
@@ -523,6 +506,7 @@ struct Machine<'p, 'a, 'n> {
     arrays: Vec<Vec<Slot>>,
     steps: usize,
     items: usize,
+    bytes: usize,
 }
 
 type Scopes = Vec<HashMap<String, Slot>>;
@@ -542,6 +526,7 @@ fn run_owner(function: &Function<'_, '_>, name: &str, arguments: &[Value]) -> Op
         arrays: Vec::new(),
         steps: 0,
         items: 0,
+        bytes: 0,
     };
     let arguments = arguments
         .iter()
@@ -557,9 +542,22 @@ impl<'a> Machine<'_, 'a, '_> {
         (self.steps <= MAX_STEPS).then_some(())
     }
 
+    /// Counts values about to be stored against the run's allocation budget.
+    fn charge(&mut self, values: &[Slot]) -> Option<()> {
+        self.items += values.len();
+        self.bytes += values
+            .iter()
+            .map(|value| match value {
+                Slot::Scalar(Value::Text(text)) => text.len(),
+                _ => 0,
+            })
+            .sum::<usize>();
+        (self.items <= MAX_ITEMS && self.bytes <= MAX_BYTES).then_some(())
+    }
+
     fn array(&mut self, items: Vec<Slot>) -> Option<Slot> {
-        self.items += items.len();
-        if items.len() > MAX_LENGTH || self.items > MAX_ITEMS {
+        self.charge(&items)?;
+        if items.len() > MAX_LENGTH {
             return None;
         }
         self.arrays.push(items);
@@ -702,6 +700,7 @@ impl<'a> Machine<'_, 'a, '_> {
                     scopes,
                     depth,
                 )?;
+                self.charge(&added)?;
                 let array = self.arrays.get_mut(target)?;
                 if array.len() + added.len() > MAX_LENGTH {
                     return None;
@@ -847,6 +846,9 @@ impl<'a> Machine<'_, 'a, '_> {
                     out.push_str(quasi.value.cooked.as_ref()?.as_str());
                     if let Some(part) = template.expressions.get(index) {
                         out.push_str(&text_of(&self.value(part, scopes, depth)?)?);
+                        if out.len() > MAX_LENGTH {
+                            return None;
+                        }
                     }
                 }
                 scalar(ascii(&out)?)
@@ -928,6 +930,19 @@ impl<'a> Machine<'_, 'a, '_> {
                 }
             }
             Expression::CallExpression(call) if !call.optional => {
+                // JavaScript reads the receiver before the arguments.
+                let receiver = match &call.callee {
+                    Expression::Identifier(callee)
+                        if callee.name == self.name && lookup(scopes, self.name).is_none() =>
+                    {
+                        None
+                    }
+                    Expression::StaticMemberExpression(member) if !member.optional => Some((
+                        self.value(&member.object, scopes, depth)?,
+                        member.property.name.as_str(),
+                    )),
+                    _ => return None,
+                };
                 let arguments = self.spread_list(
                     call.arguments.iter().map(|argument| match argument {
                         oxc_ast::ast::Argument::SpreadElement(spread) => {
@@ -938,17 +953,9 @@ impl<'a> Machine<'_, 'a, '_> {
                     scopes,
                     depth,
                 )?;
-                match &call.callee {
-                    Expression::Identifier(callee)
-                        if callee.name == self.name && lookup(scopes, self.name).is_none() =>
-                    {
-                        self.call(arguments, depth + 1)
-                    }
-                    Expression::StaticMemberExpression(member) if !member.optional => {
-                        let object = self.value(&member.object, scopes, depth)?;
-                        self.method(object, member.property.name.as_str(), &arguments)
-                    }
-                    _ => None,
+                match receiver {
+                    Some((object, method)) => self.method(object, method, &arguments),
+                    None => self.call(arguments, depth + 1),
                 }
             }
             _ => None,
@@ -958,11 +965,12 @@ impl<'a> Machine<'_, 'a, '_> {
     fn method(&mut self, object: Slot, method: &str, arguments: &[Slot]) -> Option<Slot> {
         match object {
             Slot::Array(index) => {
-                let items = self.arrays.get(index)?.clone();
+                let items = self.arrays.get(index)?;
                 match (method, arguments) {
                     ("slice", _) => {
                         let (start, end) = slice_range(items.len(), arguments)?;
-                        self.array(items.get(start..end)?.to_vec())
+                        let kept = items.get(start..end)?.to_vec();
+                        self.array(kept)
                     }
                     ("join", [Slot::Scalar(Value::Text(separator))]) => {
                         let parts = items.iter().map(text_of).collect::<Option<Vec<_>>>()?;
