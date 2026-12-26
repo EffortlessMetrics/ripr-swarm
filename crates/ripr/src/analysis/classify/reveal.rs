@@ -2449,7 +2449,7 @@ fn twin_parenthesized_call(before: &str, after: &str) -> bool {
 
 /// `text` up to the first `;` outside brackets (`vec![20; n]` keeps its
 /// repeat count).
-fn twin_statement(text: &str) -> &str {
+pub(super) fn twin_statement(text: &str) -> &str {
     let mut depth = 0i64;
     for (at, ch) in text.char_indices() {
         match ch {

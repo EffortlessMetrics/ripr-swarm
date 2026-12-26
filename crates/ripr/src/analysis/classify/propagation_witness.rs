@@ -893,7 +893,10 @@ fn constant_owner_tail_line(
 /// branches, loops, `?`, `return`, `break`, `continue`, `.await` and
 /// `yield`; the owner's file
 /// must hold no binding site that may rebind `format` (a `macro_rules!`, an
-/// import, `#[macro_use]`, `#![no_implicit_prelude]` or a foreign glob).
+/// import, `#[macro_use]` or `#![no_implicit_prelude]`), as the assertion
+/// scan reads them: a `format!` inside `assert_eq!(..)` binds nothing, and
+/// neither does a private glob in a crate that links `std` (#21721).
+/// `crates` and `verified_root` are that scan's workspace facts.
 /// Whether formatting keeps two values apart (`{:.0}`, a lossy `Display`)
 /// is not settled here, as integer division is not for an arithmetic tail.
 pub(in crate::analysis) fn format_tail_witness(
@@ -901,6 +904,8 @@ pub(in crate::analysis) fn format_tail_witness(
     owner: &crate::analysis::facts::FunctionSummary,
     owner_source: Option<&str>,
     sinks: &[FlowSinkFact],
+    crates: &std::collections::BTreeSet<String>,
+    verified_root: &dyn Fn(&str) -> bool,
 ) -> Option<PropagationWitnessV1> {
     if probe.family != ProbeFamily::ReturnValue || probe.owner.as_ref() != Some(&owner.id) {
         return None;
@@ -911,9 +916,19 @@ pub(in crate::analysis) fn format_tail_witness(
         return None;
     }
     // The file parse runs only for an owner whose tail already matched.
-    let source = crate::analysis::syntax::parse_clean_source_file(owner_source?)?;
-    let bindings = crate::analysis::syntax::macro_binding_candidates(&source.tree());
-    if bindings.may_bind("format") || bindings.may_bind("write") {
+    let rebound = crate::analysis::syntax::trusted_macro_binding_sites_in_context(
+        owner_source?,
+        crates,
+        &["format", "write"],
+        &super::owner_pin::assertion_context_macros(),
+        &|_, _| false,
+        verified_root,
+    );
+    let on_the_tail = |lines: (usize, usize)| (lines.0..=lines.1).contains(&tail_line);
+    if rebound
+        .iter()
+        .any(|(_, site)| site.scope.is_none_or(on_the_tail))
+    {
         return None;
     }
     let sink = sinks.iter().find(|sink| {

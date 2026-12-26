@@ -568,6 +568,13 @@ impl ClassifiedProbeEvidence {
                         .get(&owner.file)
                         .map(|facts| facts.data().source.as_ref()),
                     &flow_sinks,
+                    context.index.macro_scope_crates(),
+                    &|krate| {
+                        context
+                            .index
+                            .drop_in_manifests
+                            .verified_root(&owner.file, krate)
+                    },
                 )
             })
         })

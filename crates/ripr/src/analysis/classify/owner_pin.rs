@@ -13020,7 +13020,7 @@ const NON_RETURNING_MACROS: &[&str] = TRUSTED_MACRO_NAMES;
 
 // `json` is a construction candidate only in assertion context. It must never
 // enter the owner-side generic non-returning list: an opaque owner macro can exit.
-fn assertion_context_macros() -> Vec<&'static str> {
+pub(super) fn assertion_context_macros() -> Vec<&'static str> {
     NON_RETURNING_MACROS
         .iter()
         .copied()

@@ -108,6 +108,12 @@ all are required:
   admitted only for `Display` and only when no inherent `to_string` competes.
   `use std::fmt;` does not defeat the pin, because a test never calls `fmt` by
   that bare name.
+  A whole `format!(..)` side pins the text the same way when no placeholder of
+  its template carries flags and one of them prints the typed value (#21721).
+  Either form may first sit in one plain `let` whose only other use is the
+  assertion. A width or precision, a text changed after the macro
+  (`.to_lowercase()`), a second macro in its arguments, and a `mut` or typed
+  binding are not read.
 
 - Stimulus (#9836). The original lexical literal-edit boundary stays the
   withholding ceiling for placeholder, argument and cancelling-fragment edits;
