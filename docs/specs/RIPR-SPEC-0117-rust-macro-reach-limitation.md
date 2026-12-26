@@ -402,7 +402,7 @@ separator-free `$( body )*` over those variables. The invocation must split
 into rows with nothing left over, and every fragment must fit as for a plain
 arm. The repetition may be followed by one optional trailing separator,
 `$(,)?` or `$(;)?` (#20304): the invocation may then end in that one token.
-Two trailing tokens, a different token, or another ending such as `$(,)*`
+A token more than that, a different token, or another ending such as `$(,)*`
 index nothing. Each row becomes one expansion of the body, so a table of ten rows
 indexes ten tests, up to 512 rows and 128 KiB of expansion text per
 invocation; a larger table indexes nothing. A token tree keeps `=>` as two

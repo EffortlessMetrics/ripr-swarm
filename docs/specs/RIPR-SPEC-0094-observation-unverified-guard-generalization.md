@@ -373,12 +373,14 @@ One `Display` rendering does confirm an effect: a `format!` operand whose whole
 format string is one placeholder (`format!("{}", v)`, `format!("{v}")`)
 compares all of the text `v` prints. That text shows the write when `v` is a
 `String` the test passes as `&mut` to the owner or to a caller of it
-(`put(&mut s, 7)`), or when the `Display` of `v`'s type, an alias or a constant
+(`put(&mut s, 7)`), where a caller has to pass its own parameter on as it is,
+or when the `Display` of `v`'s type, an alias or a constant
 of it, is the owner or calls it. A rendering of any other value
 (`format!("{}", 7)`) confirms nothing. Neither does a buffer lent to another
 type's function of the owner's name (`Other::put(&mut s)`), a buffer the owner
-takes while the changed line writes only `self` (`self.log.push(1)`), or a local
-that holds a part of the displayed value (`Version::parse("7").len()`). The other conditions of Part C still
+takes while the changed line writes only `self` (`self.log.push(1)`) or another
+parameter, a constant whose declared type is not the displayed one, or a value
+that is a part of the displayed one (`Version::parse("7").len()`). The other conditions of Part C still
 hold, so a value bound once to a literal of the type's bare name
 (`let v = Version { major: 7 };`) stays unconfirmed: the reading does not know
 whether that value runs the changed line.
@@ -545,7 +547,9 @@ Proof: `crates/ripr/src/analysis/classify/effect_carrier/tests.rs`
 `self.log.push(value);` names the field it writes, so no callee is resolved:
 the written state is that one field. The changed expression must be exactly
 `self.<field>.<mutator>(args)` with a known collection mutator, and its
-arguments may use no receiver state and nothing opaque. Every other gate
+arguments may use no receiver state and nothing opaque. A path call other than
+a constructor or `min`/`max` counts as opaque, because
+`push(std::mem::take(pending))` also empties `pending`. Every other gate
 above applies unchanged, including the declared std type of the field, the
 absence of a user `Drop`, and an owner that reads the field nowhere else.
 Until this section such a probe had no carrier, so a rendering of an
