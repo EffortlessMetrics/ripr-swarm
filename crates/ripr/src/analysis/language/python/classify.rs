@@ -2313,7 +2313,15 @@ fn classify_change_for_owner_inner<'a>(
             let forwarded = super::caller_rows::forwarded_caller_candidates(
                 owner, owners, all_tests, source, &focus,
             );
-            if forwarded.is_empty() {
+            if super::boundary::table_rows_are_not_every_call(
+                owner,
+                &related_candidates,
+                &forwarded,
+                &focus,
+                (owners, all_tests),
+            ) {
+                None
+            } else if forwarded.is_empty() {
                 Some(gap)
             } else {
                 let with_forwarded: Vec<PythonRelatedCandidate<'_>> = related_candidates

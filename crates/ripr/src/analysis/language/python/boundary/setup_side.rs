@@ -39,17 +39,7 @@ pub(super) fn setup_side_owner_channel(
                 owner.name
             ));
         }
-        let spellings = owner_spellings(owner, test);
-        let named = test
-            .constant_rebinding
-            .outside_test_names
-            .as_deref()
-            .is_none_or(|names| {
-                names
-                    .iter()
-                    .any(|name| spellings.iter().any(|spelling| spelling == name))
-            });
-        if named {
+        if named_outside_tests(owner, test).unwrap_or(true) {
             return Some(format!(
                 "code outside the test functions of {} (module scope, a class body, a setup hook, a fixture or a helper) names `{}`",
                 display_path(&test.file),
@@ -58,6 +48,54 @@ pub(super) fn setup_side_owner_channel(
         }
     }
     None
+}
+
+/// Whether the code of the test's file outside its test functions names the
+/// owner. `None` when the names could not be read.
+pub(super) fn named_outside_tests(owner: &PythonOwner, test: &PythonTest) -> Option<bool> {
+    let names = test.constant_rebinding.outside_test_names.as_deref()?;
+    let spellings = owner_spellings(owner, test);
+    Some(
+        names
+            .iter()
+            .any(|name| spellings.iter().any(|spelling| spelling == name)),
+    )
+}
+
+/// Whether the test's body uses a name from a module beside the tests
+/// (`from tests.helpers import big`), whose code no reader follows. Such a
+/// module lies in a folder of the test file that does not also hold the owner.
+pub(super) fn uses_a_support_module(owner: &PythonOwner, test: &PythonTest) -> bool {
+    let folders = |path: &std::path::Path| -> Vec<String> {
+        path.parent()
+            .into_iter()
+            .flat_map(std::path::Path::components)
+            .map(|part| part.as_os_str().to_string_lossy().into_owned())
+            .collect()
+    };
+    let owned = folders(&owner.file);
+    let beside: Vec<String> = folders(&test.file)
+        .into_iter()
+        .filter(|folder| !owned.contains(folder))
+        .collect();
+    test.imports.iter().any(|import| {
+        let module = if import.source_module.is_empty() {
+            import.imported.as_str()
+        } else {
+            import.source_module.as_str()
+        };
+        (test
+            .bare_sibling_modules
+            .iter()
+            .filter(|sibling| **sibling != owner.file)
+            .any(|sibling| {
+                sibling.file_stem().and_then(|stem| stem.to_str()) == module.split('.').next()
+            })
+            || module
+                .split('.')
+                .any(|part| beside.iter().any(|folder| folder == part)))
+            && super::super::module_constants::mentions_identifier(&test.body_text, &import.alias)
+    })
 }
 
 /// A test path as the reason shows it, with `/` on every platform so the

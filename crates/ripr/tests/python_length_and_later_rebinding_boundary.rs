@@ -661,3 +661,56 @@ fn a_table_whose_boundary_stays_unplaced_fails_closed() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// #21949: the table never enters the changed arm, and another test may do so
+/// by a way that spells no call of the function.
+#[test]
+fn a_table_is_not_every_call_when_another_test_runs_the_function_by_another_way()
+-> Result<(), String> {
+    let source = "def pick(size):\n    if size > 5:\n        return \"large\"\n    return \"small\"\n\n\ndef show(size):\n    return \"<\" + pick(size) + \">\"\n\n\ndef same(size):\n    return pick(size)\n";
+    for (name, other, expected) in [
+        (
+            "a caller",
+            "def test_show():\n    assert show(9) == \"<large>\"\n",
+            "exposed",
+        ),
+        (
+            "a setup hook",
+            "class TestBig:\n    def setup_method(self):\n        self.found = pick(9)\n\n    def test_found(self):\n        assert self.found == \"large\"\n",
+            "exposed",
+        ),
+        (
+            "a fixture",
+            "@pytest.fixture\ndef found():\n    return pick(9)\n\n\ndef test_found(found):\n    assert found == \"large\"\n",
+            "exposed",
+        ),
+        (
+            "a helper beside the tests",
+            "from tests.helpers import found\n\n\ndef test_found():\n    assert found() == \"large\"\n",
+            "exposed",
+        ),
+        (
+            "a caller nobody checks",
+            "def test_show():\n    show(9)\n",
+            "weakly_exposed",
+        ),
+        (
+            "a forwarder with an input that misses too",
+            "def test_same():\n    assert same(1) == \"small\"\n",
+            "weakly_exposed",
+        ),
+    ] {
+        let tests = format!(
+            "from size import same, show\n\n\n{}\n\n{other}",
+            table("([1], \"small\")", "")
+        );
+        let found = finding(
+            source,
+            "        return \"big\"",
+            "        return \"large\"",
+            &tests,
+        )?;
+        assert_eq!(class(&found), expected, "{name}");
+    }
+    Ok(())
+}

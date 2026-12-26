@@ -362,6 +362,38 @@ pub(super) fn python_boundary_evidence(
     Some(evidence)
 }
 
+/// Whether the rows of a table passed as `f(*args)` say less than all: another
+/// test runs the owner through a caller, a setup hook, a fixture or a helper,
+/// with inputs the table does not hold (#21949). A gate that needs every call
+/// to miss the changed line decides nothing then. The tests of `forwarded` are
+/// read as rows of their own.
+pub(super) fn table_rows_are_not_every_call(
+    owner: &PythonOwner,
+    related_candidates: &[PythonRelatedCandidate<'_>],
+    forwarded: &[PythonRelatedCandidate<'_>],
+    focus: &PythonAssertionFocus,
+    (owners, all_tests): super::constant_arithmetic::RunOwnersAndTests<'_>,
+) -> bool {
+    let strong = |test: &PythonTest| {
+        test.assertions
+            .iter()
+            .any(|assertion| assertion.oracle_strength.rank() >= OracleStrength::Strong.rank())
+    };
+    passes_table_rows(owner, related_candidates, focus)
+        && (setup_side::setup_side_owner_channel(owner, related_candidates).is_some()
+            || all_tests
+                .iter()
+                .any(|test| setup_side::named_outside_tests(owner, test) == Some(true))
+            || super::related_tests::helper_owner_call_candidates(owner, owners, all_tests)
+                .iter()
+                .map(|helper| helper.candidate.test)
+                .filter(|test| !forwarded.iter().any(|read| std::ptr::eq(read.test, *test)))
+                .any(strong)
+            || all_tests
+                .iter()
+                .any(|test| strong(test) && setup_side::uses_a_support_module(owner, test)))
+}
+
 /// Whether a strong related test calls the owner with a parametrize row as
 /// its whole argument list.
 fn passes_table_rows(
