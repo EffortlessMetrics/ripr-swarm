@@ -5363,6 +5363,21 @@ fn boundary_stub_copies_method_inputs_from_an_existing_test() -> Result<(), Stri
             "rate >= 500",
             None,
         ),
+        // An import in the test's own body may bring in a trait that takes
+        // the method call there and not in the stub (#21645 review).
+        (
+            owner,
+            "        use crate::levy::Levy;\n        let till = Till::new();\n        let _ = till.tax(77, 5);",
+            "rate >= 10_000",
+            None,
+        ),
+        // A leading `::` names the crate root in the 2015 edition.
+        (
+            owner,
+            "        let _ = ::Till::fee(77, 25);",
+            "rate >= 500",
+            None,
+        ),
         // The same group form from the owner's module names the owner.
         (
             owner,

@@ -390,6 +390,17 @@ pub(super) fn reused_inputs(
             {
                 return None;
             }
+            // An import inside the test's own body may bring in a trait whose
+            // by-value method takes the call there, while the stub, which
+            // lacks that import, calls the owner.
+            if method_receiver.is_some()
+                && function
+                    .syntax()
+                    .descendants()
+                    .any(|inner| ast::Use::can_cast(inner.kind()))
+            {
+                return None;
+            }
             // An ignored test never ran the call, and an attribute macro may
             // rewrite or drop the body, so only plain test attributes count.
             if !function.attrs().all(|attr| {
@@ -592,11 +603,13 @@ fn owner_call(expr: &ast::Expr, target: &Target<'_>) -> Option<OwnerCall> {
     })
 }
 
-/// Whether `path` is the single segment `name` with no generic arguments.
+/// Whether `path` is the single segment `name` with no generic arguments
+/// and no leading `::`, which names the crate root in the 2015 edition.
 fn is_bare_path(path: &ast::Path, name: &str) -> bool {
     path.qualifier().is_none()
         && path.segment().is_some_and(|segment| {
-            segment.generic_arg_list().is_none()
+            segment.coloncolon_token().is_none()
+                && segment.generic_arg_list().is_none()
                 && segment
                     .name_ref()
                     .is_some_and(|found| unraw(found.text()) == unraw(name))

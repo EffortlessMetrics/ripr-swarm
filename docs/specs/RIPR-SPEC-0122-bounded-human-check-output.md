@@ -853,7 +853,9 @@ the expected value stays a `todo!()`. The values are copied only when:
   stays unverified: a by-value trait method of the same name whose impl sits
   in another file or comes from a macro or derive. It needs a name clash with
   the inherent method, and the stub's own call resolves the same way the
-  copied test call does;
+  copied test call does: a test whose own body holds a `use` takes no
+  `receiver.name(..)` copy, since that import would not reach the stub. A
+  path with a leading `::` (`::Type::name(..)`) takes no copy either;
 - for a method or associated function, the test module itself imports the
   owner's module or type (`use super::*;`, `use super::Type;` or
   `use super::Type::{self};`) as a plain item of the module, with no
