@@ -305,12 +305,28 @@ fn component_script(inputs: &ModuleGraphInputs<'_>, file: &Path) -> Option<Strin
     Some(script_blocks(&source))
 }
 
+/// The `>` that closes an opening tag. A quoted attribute value may hold one
+/// (`generic="T extends Record<string, number>"`).
+fn tag_end(tag: &str) -> Option<usize> {
+    let mut quote = None;
+    for (at, ch) in tag.char_indices() {
+        match quote {
+            Some(open) if ch == open => quote = None,
+            Some(_) => {}
+            None if matches!(ch, '"' | '\'') => quote = Some(ch),
+            None if ch == '>' => return Some(at),
+            None => {}
+        }
+    }
+    None
+}
+
 fn script_blocks(source: &str) -> String {
     let mut out = String::new();
     let mut rest = source;
     while let Some(at) = rest.find("<script") {
         let tag = &rest[at + "<script".len()..];
-        let Some(open) = tag.find('>') else {
+        let Some(open) = tag_end(tag) else {
             break;
         };
         let body = &tag[open + 1..];

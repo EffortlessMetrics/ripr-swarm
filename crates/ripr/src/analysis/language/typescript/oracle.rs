@@ -2343,6 +2343,21 @@ impl TypeScriptAssertionBindings {
                     && let Some(specifiers) = &import.specifiers
                 {
                     for specifier in specifiers {
+                        // Vitest re-exports chai's TDD `assert` under its own
+                        // name (`import { assert } from "vitest"`, #20504).
+                        if let ImportDeclarationSpecifier::ImportSpecifier(specifier) = specifier
+                            && specifier.import_kind != ImportOrExportKind::Type
+                            && import.source.value == "vitest"
+                            && super::owners::module_export_name_text(&specifier.imported)
+                                .as_deref()
+                                == Some("assert")
+                        {
+                            bindings.assert_objects.push((
+                                specifier.local.name.to_string(),
+                                true,
+                                AssertFlavor::Chai,
+                            ));
+                        }
                         if let ImportDeclarationSpecifier::ImportSpecifier(specifier) = specifier
                             && specifier.import_kind != ImportOrExportKind::Type
                             && super::owners::module_export_name_text(&specifier.imported)

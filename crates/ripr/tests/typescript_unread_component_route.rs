@@ -1,4 +1,4 @@
-//! RIPR-SPEC-0243 rule 21c / #20700: a changed owner that a test reaches only
+//! RIPR-SPEC-0243 rule 21d / #20700: a changed owner that a test reaches only
 //! through a `.vue` or `.svelte` component reads unknown on an incomplete run,
 //! never a complete "no test path". Every row is driven through the built
 //! binary.

@@ -258,6 +258,13 @@ impl<'a> ModuleGraph<'a> {
         }
     }
 
+    /// The workspace file and source of a module path.
+    pub(super) fn module(&self, module: &str) -> Option<(&'a Path, &'a str)> {
+        let file = self.files.get(module)?;
+        let source = self.sources.get(&normalized_path(file))?;
+        Some((file.as_path(), source.as_str()))
+    }
+
     pub(super) fn resolve(&self, importer: &Path, specifier: &str) -> Edge {
         if specifier.contains('*') {
             // A glob (`import.meta.glob("./h/*.ts")`) names many modules.
@@ -291,13 +298,6 @@ impl<'a> ModuleGraph<'a> {
             // its text is kept for the tail match in [`ModuleGraph::reaches`].
             None => Edge::Opaque(specifier.to_string()),
         }
-    }
-
-    /// The workspace file and source of a module path.
-    pub(super) fn module(&self, module: &str) -> Option<(&'a Path, &'a str)> {
-        let file = self.files.get(module)?;
-        let source = self.sources.get(&normalized_path(file))?;
-        Some((file.as_path(), source.as_str()))
     }
 
     /// Whether `from`'s import closure reaches `target`.

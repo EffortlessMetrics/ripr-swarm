@@ -18,3 +18,12 @@ fn every_script_block_is_read_and_the_template_is_not() {
     );
     assert_eq!(script_blocks("<script>const open = 1"), "");
 }
+
+#[test]
+fn a_quoted_angle_bracket_does_not_close_the_script_tag() {
+    let source = "<script setup lang=\"ts\" generic=\"T extends Record<string, number>\">\nimport { a } from './a'\n</script>\n<script lang='ts' data-x='a > b'>\nimport { b } from './b'\n</script>\n";
+    assert_eq!(
+        script_blocks(source),
+        "\nimport { a } from './a'\n\n\nimport { b } from './b'\n\n"
+    );
+}

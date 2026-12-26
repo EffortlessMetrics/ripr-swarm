@@ -96,6 +96,9 @@ fn given_edit_undone_during_walk_then_result_is_not_cached() -> Result<(), Strin
 
 #[test]
 fn given_withdrawn_entry_when_inventory_loads_then_it_is_a_miss() -> Result<(), String> {
+    // The key embeds the process-wide seam limit; hold its mutators so a
+    // concurrent pilot test cannot move it between the reads (#12421).
+    let _seam_limit_mutators = hold_seam_limit_mutators();
     let guard = fixture("withdrawn-entry")?;
     let root = guard.0.clone();
     let key = workspace_cache_key_at_with_config(&root, &RiprConfig::default())?;

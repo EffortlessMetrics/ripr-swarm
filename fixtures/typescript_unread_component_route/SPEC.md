@@ -2,7 +2,7 @@
 
 Spec: RIPR-SPEC-0243
 
-Additional contract: rule 21c, #20700.
+Additional contract: rule 21d, #20700.
 
 ## Given
 
