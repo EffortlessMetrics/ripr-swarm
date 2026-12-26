@@ -370,7 +370,7 @@ pub(crate) fn ts_candidate_changed_sink_observation(
                 merged = merged.merge(TypeScriptChangedSinkObservation::Unresolved);
                 continue;
             };
-            // RIPR-SPEC-0243 rule 28: `result.current` of a `renderHook`
+            // RIPR-SPEC-0243 rule 30: `result.current` of a `renderHook`
             // whose callback is one hook call reads that call's value.
             let hook_form = super::render_hook_result::direct_form(observed, candidate.test);
             let observed: &str = hook_form.as_deref().unwrap_or(observed);

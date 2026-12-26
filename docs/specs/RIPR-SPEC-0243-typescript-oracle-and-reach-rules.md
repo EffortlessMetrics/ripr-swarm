@@ -2862,12 +2862,26 @@ is not. The test must prove the reading:
   call through a name or a member path (`() => useThing(1)`). A block body, a
   callback with parameters (its inputs come from `initialProps`), and a body
   that wraps, negates, indexes or combines the call are not read.
-- Outside its declaration, every use of the bound name is a read of
-  `.current` (for a bound view also `.rerender` or `.unmount`) that no
-  assignment or update operator follows. A rebinding, a shadowing
-  declaration, a write to `current` and a result object handed to a call all
-  keep the assertion's own spelling. Another object's `result` member is not
-  the bound name.
+- No `jest.mock` / `vi.mock` of the test file (or a setup file) names that
+  package, and no namespace or default import binds it, so nothing can
+  replace or spy on `renderHook`.
+- Outside its declaration, every use of the bound name is either an
+  asserted read, `expect(<name>.current...`, or a call of a function the
+  hook returned (`<name>.current.open()`, `<name>.current[1]()`,
+  `<name>.current()`), bare or inside `act`; a bound view may also call
+  `.rerender` or `.unmount`. Any other use keeps the assertion's own
+  spelling, because it could change or replace what the assertion reads: a
+  rebinding, a shadowing declaration (a rest binding included), a write
+  through `current` (`result.current.label = ..`, an index or cast spelling
+  of it, a destructuring target), an alias or destructure of `current`, and
+  a result or `current` handed to a call (`Object.assign(result.current,
+  ..)`). Another object's `result` member is not the bound name.
+
+`result.current` holds the hook's latest return value, so state the test
+changed through a returned function, a rerender or a wrapper is part of what
+the assertion reads, as an argument is for the direct call; which arm of the
+changed line that state selects is decided by the rules that read inputs,
+not by this one.
 
 The rule only rewrites what the value guard reads; the relation, the oracle
 kind and the rendered evidence keep the test's own text. It does not apply

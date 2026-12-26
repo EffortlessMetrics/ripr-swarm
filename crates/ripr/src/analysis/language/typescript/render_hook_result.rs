@@ -1,5 +1,5 @@
 //! A Testing Library `renderHook` result read as the hook's own call
-//! (RIPR-SPEC-0243 rule 28, #21694).
+//! (RIPR-SPEC-0243 rule 30, #21694).
 //!
 //! `const { result } = renderHook(() => useThing(1))` renders a component
 //! whose body is the callback, and `result.current` holds what the callback
@@ -33,7 +33,7 @@ fn bare_occurrences(text: &str, ident: &str) -> Vec<usize> {
             let after = text[*at + ident.len()..].chars().next();
             adjacent.is_none_or(|c| !is_ident_char(c))
                 && after.is_none_or(|c| !is_ident_char(c))
-                && !before.ends_with('.')
+                && (!before.ends_with('.') || before.ends_with("..."))
         })
         .map(|(at, _)| at)
         .collect()
@@ -49,17 +49,23 @@ fn strip_member<'a>(text: &'a str, name: &str) -> Option<&'a str> {
         .then_some(rest)
 }
 
-/// `true` when `rest`, the text after a read of `result.current`, writes it.
-fn writes(rest: &str) -> bool {
+/// `true` when `rest`, the text after a read of `result.current`, calls the
+/// value or one member of it (`.current()`, `.current.open(..)`,
+/// `.current[1](..)`): the test runs a function the hook returned.
+fn calls_returned_function(rest: &str) -> bool {
     let rest = rest.trim_start();
-    if rest.starts_with("++") || rest.starts_with("--") {
-        return true;
-    }
-    let operator_len = rest
-        .find(|c: char| !"+-*/%&|^<>?=".contains(c))
-        .unwrap_or(rest.len());
-    let operator = &rest[..operator_len];
-    operator.ends_with('=') && !matches!(operator, "==" | "===" | "!=" | "!==" | "<=" | ">=")
+    let after_member = if let Some(member) = rest.strip_prefix('.') {
+        member.trim_start_matches(is_ident_char)
+    } else if let Some(index) = rest.strip_prefix('[') {
+        let digits = index.trim_start_matches(|c: char| c.is_ascii_digit());
+        match digits.strip_prefix(']') {
+            Some(after) if digits.len() < index.len() => after,
+            _ => return false,
+        }
+    } else {
+        rest
+    };
+    after_member.starts_with('(')
 }
 
 /// How the test binds the `renderHook` return value.
@@ -141,9 +147,12 @@ fn callback_call(first_argument: &str) -> Option<&str> {
 ///   package (a project wrapper of the same name makes no such promise);
 /// - the test body calls it once, bound by `const`, with a parameterless
 ///   concise arrow whose whole body is one call;
-/// - every other use of the bound name reads `.current` (or, for a bound
-///   view, `.result.current`, `.rerender` or `.unmount`) and never writes it,
-///   so a rebinding, a shadowing declaration or a handed-off result object
+/// - no module mock names that package and no namespace or default import
+///   binds it;
+/// - every other use of the bound name is `expect(<name>.current..` or a call
+///   of a function the hook returned (`<name>.current.open()`), or, for a
+///   bound view, `.rerender` / `.unmount`, so a rebinding, a shadowing
+///   declaration, an alias, a write through `current` or a handed-off result
 ///   keeps the assertion's own spelling.
 ///
 /// `None` leaves the observed expression as written.
@@ -154,36 +163,60 @@ pub(super) fn direct_form(observed: &str, test: &TypeScriptTest) -> Option<Strin
     if !test.imports_in_file.iter().any(|import| {
         !import.namespace
             && import.local == "renderHook"
-            && import.imported.as_deref().is_none_or(|name| name == "renderHook")
+            && import.imported.as_deref() == Some("renderHook")
             && RENDER_HOOK_MODULES.contains(&import.source.as_str())
     }) {
         return None;
     }
-    let body = test.reach_body_text.as_deref().unwrap_or(&test.body_text);
-    let masked = ts_mask_literals_and_comments(body);
-    // The masker blanks text in place; a length change would misalign the
-    // raw callback slice read below.
-    if masked.len() != body.len() {
+    // A namespace or default binding of the package can hand `renderHook` to
+    // a spy, and a module mock replaces it outright.
+    if test.imports_in_file.iter().any(|import| {
+        RENDER_HOOK_MODULES.contains(&import.source.as_str())
+            && (import.namespace
+                || import
+                    .imported
+                    .as_deref()
+                    .is_none_or(|name| name == "default"))
+    }) || test
+        .mocks_in_file
+        .iter()
+        .any(|mock| RENDER_HOOK_MODULES.contains(&mock.specifier.as_str()))
+    {
         return None;
     }
+    let body = test.reach_body_text.as_deref().unwrap_or(&test.body_text);
+    let masked = ts_mask_literals_and_comments(body);
     let &[call_at] = bare_occurrences(&masked, "renderHook").as_slice() else {
         return None;
     };
-    let after_name = &masked[call_at + "renderHook".len()..];
-    let open = call_at + "renderHook".len() + (after_name.len() - after_name.trim_start().len());
-    if !masked[open..].starts_with('(') || !body.is_char_boundary(open + 1) {
+    if !masked[call_at + "renderHook".len()..]
+        .trim_start()
+        .starts_with('(')
+    {
         return None;
     }
     let (binding, pattern_at) = binding_before(&masked, call_at)?;
-    let arguments = balanced_call_arguments(&body[open + 1..])?;
+    // The callback is read from the test's own text. The masked text can
+    // differ from it in length, so the call is located again there, and only
+    // when the name occurs once in both.
+    let mut raw_calls = body.match_indices("renderHook");
+    let (Some((raw_at, _)), None) = (raw_calls.next(), raw_calls.next()) else {
+        return None;
+    };
+    let raw_arguments = body[raw_at + "renderHook".len()..]
+        .trim_start()
+        .strip_prefix('(')?;
+    let arguments = balanced_call_arguments(raw_arguments)?;
     let hook_call = callback_call(arguments.first()?)?;
 
     let (local, read_path): (&str, &[&str]) = match binding {
         Binding::Result(local) => (local, &["current"]),
         Binding::View(local) => (local, &["result", "current"]),
     };
-    // Outside its own declaration, every use of the bound name must be a
-    // plain read of the result.
+    // Outside its own declaration, the test may only assert on the result
+    // (`expect(<local>.current..`) or call a function the hook returned.
+    // Any other use (an alias, a destructure, a cast, an argument, a write
+    // through `current`) could change or replace what the assertion reads.
     for at in bare_occurrences(&masked, local) {
         if (pattern_at..call_at).contains(&at) {
             continue;
@@ -197,7 +230,18 @@ pub(super) fn direct_form(observed: &str, test: &TypeScriptTest) -> Option<Strin
         let after_read = read_path
             .iter()
             .try_fold(rest, |rest, segment| strip_member(rest, segment))?;
-        if writes(after_read) {
+        let asserted = masked[..at]
+            .trim_end()
+            .strip_suffix('(')
+            .is_some_and(|before| {
+                let before = before.trim_end();
+                before.strip_suffix("expect").is_some_and(|head| {
+                    head.chars()
+                        .next_back()
+                        .is_none_or(|c| !is_ident_char(c) && c != '.')
+                })
+            });
+        if !asserted && !calls_returned_function(after_read) {
             return None;
         }
     }

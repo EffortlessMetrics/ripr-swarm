@@ -273,6 +273,7 @@ mod rebound_export_names;
 mod rejection_equality_tests;
 mod related_tests;
 mod relation_index;
+mod render_hook_result;
 mod repair_export_writes;
 #[cfg(test)]
 mod replaced_block_tests;
@@ -280,7 +281,6 @@ mod repo;
 #[cfg(test)]
 mod repo_tests;
 mod returned_closure_count;
-mod render_hook_result;
 mod returned_literal_pin_guard;
 mod returned_option_guard;
 mod returned_state_guard;
