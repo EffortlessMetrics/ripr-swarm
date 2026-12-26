@@ -7456,6 +7456,57 @@ fn scan_test_body_constant_declarations(body: &str, name: &str) -> (Option<Strin
     (const_value, false)
 }
 
+pub(super) struct ObservedInitializer {
+    pub(super) text: String,
+    pub(super) normalized_call: bool,
+}
+
+/// The initializer of the one visible, unchanged local read by the assertion.
+/// The generic call relation and the boundary witness must follow the same
+/// binding, including the reassignment and escape checks (#19354).
+pub(super) fn observed_local_initializer(
+    test: &TypeScriptTest,
+    assertion: &TypeScriptAssertion,
+) -> Option<ObservedInitializer> {
+    let observed = assertion.observed_expression.as_deref()?;
+    let ident = observed.trim();
+    let ident_bytes = ident.as_bytes();
+    let ident_is_bare = !ident_bytes.is_empty()
+        && (ident_bytes[0].is_ascii_alphabetic()
+            || ident_bytes[0] == b'_'
+            || ident_bytes[0] == b'$')
+        && ident_bytes.iter().all(|&b| is_ident_byte(b));
+    if !ident_is_bare {
+        return None;
+    }
+    let body_text = test.body_text.as_str();
+    // Scope table and declaration offsets come from the landed #4117 lexical
+    // walk, so the resolver reuses its scope intervals instead of
+    // re-deriving brace scoping.
+    let scan = scan_body_lexical_facts(body_text, ident);
+    let init = single_local_initializer(test, ident)?;
+    // #7497: a local the test rewrites (`bo.adult = true`,
+    // `Object.assign(bo, ...)`) or escapes to a non-assertion call
+    // (`fix(bo)`) observes the test's own write rather than the owner call.
+    if ts_test_local_is_mutated(test, ident) {
+        return None;
+    }
+    let assertion_uses =
+        assertion_observed_use_offsets(test, assertion, ident, &scan, init.observer)?;
+    let declaration_scope = innermost_scope_containing(&scan.scopes, init.name_start);
+    if !assertion_uses
+        .iter()
+        .all(|use_offset| declaration_scope_binds(declaration_scope, *use_offset))
+    {
+        return None;
+    }
+    let call = super::local_initializer::normalized_call(test, &init.initializer);
+    Some(ObservedInitializer {
+        normalized_call: call.is_some(),
+        text: call.unwrap_or(init.initializer),
+    })
+}
+
 /// #4104-E1: the argument lists of the owner call that a bare-local observed
 /// expression aliases through its single initializer — `const result =
 /// applyDiscount(100); expect(result).toBe(90)`. One hop only, and the
@@ -7483,38 +7534,8 @@ fn ts_observed_local_owner_call_arguments(
     owner_name: &str,
     owner_receivers: &[String],
 ) -> Option<Vec<String>> {
-    let observed = assertion.observed_expression.as_deref()?;
-    let ident = observed.trim();
-    let ident_bytes = ident.as_bytes();
-    let ident_is_bare = !ident_bytes.is_empty()
-        && (ident_bytes[0].is_ascii_alphabetic()
-            || ident_bytes[0] == b'_'
-            || ident_bytes[0] == b'$')
-        && ident_bytes.iter().all(|&b| is_ident_byte(b));
-    if !ident_is_bare {
-        return None;
-    }
-    let body_text = test.body_text.as_str();
-    // Scope table and declaration offsets come from the landed #4117 lexical
-    // walk, so the resolver reuses its scope intervals instead of
-    // re-deriving brace scoping.
-    let scan = scan_body_lexical_facts(body_text, ident);
-    let init = single_local_initializer(test, ident)?;
-    // #7497: a local the test rewrites (`bo.adult = true`,
-    // `Object.assign(bo, ...)`) or escapes to a non-assertion call
-    // (`fix(bo)`) observes the test's own write rather than the owner call.
-    if ts_test_local_is_mutated(test, ident) {
-        return None;
-    }
-    let assertion_uses = assertion_observed_use_offsets(test, assertion, ident, &scan)?;
-    let declaration_scope = innermost_scope_containing(&scan.scopes, init.name_start);
-    if !assertion_uses
-        .iter()
-        .all(|use_offset| declaration_scope_binds(declaration_scope, *use_offset))
-    {
-        return None;
-    }
-    let initializer = observed_without_comments(&init.initializer);
+    let value = observed_local_initializer(test, assertion)?;
+    let initializer = observed_without_comments(&value.text);
     let stripped = initializer
         .trim()
         .strip_prefix("await ")
@@ -7559,24 +7580,27 @@ fn is_ident_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b == b'$'
 }
 
-/// The test-body byte offsets where the assertion's observed expression
-/// reads the bare identifier: the whole-word occurrences on the assertion's
-/// own line (`assertion.line` is the 1-based file line recorded at the
-/// assertion call site; `test.line` is the 1-based file line where
-/// `body_text` begins). Comment / string occurrences, member accesses
-/// (`result.value`), and the declarations' own name tokens never count as
-/// reads. `None` when the line cannot be placed in the body or the observed
-/// name does not occur on it (for example a matcher argument wrapped onto a
-/// following line) — the one-hop credit then stays unavailable, which is the
-/// fail-closed direction.
+/// A sole direct `expect` has a parsed read offset. Bind it to this
+/// assertion's line even if its argument wraps onto the next line.
+/// Other shapes keep the conservative same-line lexical check.
 fn assertion_observed_use_offsets(
     test: &TypeScriptTest,
     assertion: &TypeScriptAssertion,
     ident: &str,
     scan: &BodyLexicalScan,
+    observer: Option<(usize, usize)>,
 ) -> Option<Vec<usize>> {
     let line_index = assertion.line.checked_sub(test.line)?;
     let body = test.body_text.as_str();
+    if let Some((call, arg)) = observer
+        && test.assertions.len() == 1
+        && assertion.observed_start.is_some()
+        && body.get(call..arg)?.contains('\n')
+        && body.get(arg..arg.checked_add(ident.len())?) == Some(ident)
+        && body.get(..call)?.bytes().filter(|&b| b == b'\n').count() == line_index
+    {
+        return Some(vec![arg]);
+    }
     let mut line_start = 0usize;
     let mut line_text: Option<&str> = None;
     for (idx, line) in body.split('\n').enumerate() {
@@ -7617,6 +7641,7 @@ fn assertion_observed_use_offsets(
 /// when the name is not declared exactly once through a single `=`.
 struct SingleLocalInitializer {
     initializer: String,
+    observer: Option<(usize, usize)>,
     /// Byte offset of the declared name token — the position whose enclosing
     /// brace scope decides lexical visibility (#4213 thread
     /// PRRT_kwDOSiSx0c6mUkkO).
@@ -7670,10 +7695,11 @@ fn single_local_initializer(test: &TypeScriptTest, ident: &str) -> Option<Single
             continue;
         }
         let rhs_start = cursor + 1;
-        let rhs_end = super::local_initializer::initializer_end(test, abs)?;
-        let initializer = body.get(rhs_start..rhs_end)?.to_string();
+        let parsed = super::local_initializer::initializer(test, abs)?;
+        let initializer = body.get(rhs_start..parsed.end)?.to_string();
         declarations.push(SingleLocalInitializer {
             initializer,
+            observer: parsed.observer,
             name_start: abs,
         });
     }
