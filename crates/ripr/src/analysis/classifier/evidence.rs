@@ -797,13 +797,15 @@ impl ClassifiedProbeEvidence {
         let owner_has_other_callers = context.owner_fn.is_none_or(|owner| {
             let other_function_holds_owner =
                 other_function_holds_owner(context.index, owner, &test_summaries);
-            // Only the `&&`/`||` operand reading consumes this, so other
-            // families skip the per-file macro scan.
+            // Only readings that compare the two versions consume this, so
+            // other families skip the per-file scans.
             other_function_holds_owner
                 || (matches!(
                     context.probe.family,
-                    ProbeFamily::Predicate | ProbeFamily::ReturnValue
-                ) && macro_names_owner(context.index, owner))
+                    ProbeFamily::Predicate
+                        | ProbeFamily::ReturnValue
+                        | ProbeFamily::FieldConstruction
+                ) && code_outside_functions_names_owner(context.index, owner))
         });
         // A rebound assertion can discard its owner call or check a value
         // hidden in its expansion. Only readings that withhold credit follow
@@ -4899,15 +4901,17 @@ fn only_tests_call_owner(
 ) -> bool {
     functions_holding_owner(index, owner, test_summaries).all(|function| {
         function.name == owner.name && identifier_count(function.body.as_str(), &owner.name) <= 1
-    }) && !macro_names_owner(index, owner)
+    }) && !code_outside_functions_names_owner(index, owner)
 }
 
-/// Whether a `macro_rules!` body of the workspace has the owner's name.
-fn macro_names_owner(index: &RustIndex, owner: &FunctionSummary) -> bool {
+/// Whether a `macro_rules!` body of the workspace or an item that is no
+/// function has the owner's name.
+fn code_outside_functions_names_owner(index: &RustIndex, owner: &FunctionSummary) -> bool {
     index.files().values().any(|file| {
         macro_rules_bodies(&file.source)
             .iter()
             .any(|body| mentions_identifier(body, &owner.name))
+            || an_item_holds_owner(&file.source, &owner.name)
     })
 }
 
@@ -5448,6 +5452,43 @@ fn identifier_count(text: &str, name: &str) -> usize {
         .split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
         .filter(|token| *token == name)
         .count()
+}
+
+/// Whether code outside every function body uses or renames `name`: a `static`
+/// table, a `const` value, an attribute (`#[serde(default = "name")]`), `use f
+/// as g`. The search for callers reads functions, so it misses a test that
+/// reaches the owner through such an item. A plain `use` is no such item.
+fn an_item_holds_owner(source: &str, name: &str) -> bool {
+    use ra_ap_syntax::{AstNode, SyntaxKind, SyntaxToken, WalkEvent, ast};
+    let holds = |token: SyntaxToken| {
+        let within = |kind| token.parent_ancestors().any(|node| node.kind() == kind);
+        let import = token.parent_ancestors().find_map(ast::UseTree::cast);
+        (token.kind() == SyntaxKind::IDENT
+            || token.kind() == SyntaxKind::STRING && within(SyntaxKind::ATTR))
+            && mentions_identifier(token.text(), name)
+            && token
+                .parent()
+                .is_some_and(|node| node.kind() != SyntaxKind::NAME)
+            && import.is_none_or(|tree| tree.rename().is_some())
+    };
+    source.contains(name)
+        && crate::analysis::syntax::parse_clean_source_file_memoized(source).is_none_or(|file| {
+            let mut walk = file.tree().syntax().preorder_with_tokens();
+            while let Some(event) = walk.next() {
+                let WalkEvent::Enter(element) = event else {
+                    continue;
+                };
+                let in_fn = element
+                    .parent()
+                    .is_some_and(|node| node.kind() == SyntaxKind::FN);
+                if in_fn && element.kind() == SyntaxKind::BLOCK_EXPR {
+                    walk.skip_subtree();
+                } else if element.into_token().is_some_and(holds) {
+                    return true;
+                }
+            }
+            false
+        })
 }
 
 /// The brace-delimited bodies of every `macro_rules!` item in `source`.
