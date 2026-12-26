@@ -1049,6 +1049,11 @@ fn shared_unresolved_edge(
     Some((guidance.clone(), *count, named - count))
 }
 
+/// The fixed words of the counted all-limited `stop=` line (#20723). They
+/// say what the counted findings share, not that every listed finding is a
+/// static limit: the listed rows can include preview advisory gaps.
+const SHARED_LIMIT_STOP: &str = "remaining findings share one analyzer limit";
+
 /// #20723: the unresolved-edge `stop=` line for an all-limited run. Taking
 /// it from the selected finding alone printed the generic "ripr cannot tell
 /// ... whether tests would notice" when that finding named no edge, which
@@ -1060,11 +1065,6 @@ fn shared_unresolved_edge(
 /// edge, the line states the largest group's guidance, how many carry it,
 /// and how many of the rest name another edge or none; when none names an
 /// edge, `None`, and the caller prints the generic line.
-/// The fixed words of the counted all-limited `stop=` line (#20723). They
-/// say what the counted findings share, not that every listed finding is a
-/// static limit: the listed rows can include preview advisory gaps.
-const SHARED_LIMIT_STOP: &str = "remaining findings share one analyzer limit";
-
 fn limited_edge_stop(triage: &HumanTriage<'_>) -> Option<String> {
     let limited = limited_record_findings(triage);
     let selected_stop = || triage.selected.and_then(unresolved_edge_stop);
