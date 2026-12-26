@@ -8103,55 +8103,85 @@ const PRIMED_REBOUND_SCANS: [(bool, &[&str]); 4] = [
 /// [`super::owner_pin::OwnerPinSyntax::prime_workspace_macro_scan`] reads
 /// its scan. Each memo entry is the ordered fold [`rebound_scan`] computes,
 /// so no answer changes.
+///
+/// The input-assertion reading asks its module-resolving scan only where
+/// the unresolved one found a site
+/// ([`super::owner_pin::OwnerPinSyntax::input_assertion_rebinding`]), so
+/// that scan is primed in a second pass under the same condition: a
+/// workspace with no such site never pays for it.
 pub(in crate::analysis) fn prime_rebound_scans(index: &crate::analysis::rust_index::RustIndex) {
     super::owner_pin::with_primed_scan_fan_out(|| {
         let through_modules = super::owner_pin::module_resolver(index);
-        let unresolved: ModuleResolved<'_> = &|_, _, _| false;
-        let resolver = |resolve: bool| -> ModuleResolved<'_> {
-            if resolve {
-                &through_modules
-            } else {
-                unresolved
-            }
-        };
         let files: Vec<_> = index.files().iter().collect();
-        let mut found = PRIMED_REBOUND_SCANS.map(|_| ReboundSites::default());
-        // A scan is settled once a site rebinds a name anywhere; the in-line
-        // scan reads no file past it. Reading a bounded batch at a time
-        // keeps that: a settled name set drops out of the later batches, and
-        // no batch is read once every set has settled.
-        let mut settled = [false; PRIMED_REBOUND_SCANS.len()];
-        for batch in files.chunks(PRIMED_REBOUND_BATCH) {
-            if settled.iter().all(|settled| *settled) {
-                break;
-            }
-            let per_file = super::owner_pin::map_scans(batch, |(path, file)| {
-                let mut slot = 0;
-                PRIMED_REBOUND_SCANS.map(|(resolve, names)| {
-                    let wanted = !settled[slot];
-                    slot += 1;
-                    wanted
-                        .then(|| file_rebound_sites(index, path, file, names, resolver(resolve)))
+        let unresolved_input =
+            prime_rebound_pass(index, &files, &through_modules, &PRIMED_REBOUND_SCANS)
+                .into_iter()
+                .next();
+        if unresolved_input.is_some_and(|sites| !sites.is_empty()) {
+            prime_rebound_pass(
+                index,
+                &files,
+                &through_modules,
+                &[(true, &INPUT_ASSERTION_MACROS)],
+            );
+        }
+    });
+}
+
+/// One priming pass: fills the memo for each of `scans` and returns the
+/// entries in the same order.
+fn prime_rebound_pass(
+    index: &crate::analysis::rust_index::RustIndex,
+    files: &[(
+        &std::path::PathBuf,
+        crate::analysis::rust_index::FileFactsView<'_>,
+    )],
+    through_modules: ModuleResolved<'_>,
+    scans: &[(bool, &[&str])],
+) -> Vec<std::sync::Arc<ReboundSites>> {
+    let unresolved: ModuleResolved<'_> = &|_, _, _| false;
+    let resolver = |resolve: bool| if resolve { through_modules } else { unresolved };
+    let mut found: Vec<ReboundSites> = scans.iter().map(|_| ReboundSites::default()).collect();
+    // A scan is settled once a site rebinds a name anywhere; the in-line
+    // scan reads no file past it. Reading a bounded batch at a time keeps
+    // that: a settled name set drops out of the later batches, and no batch
+    // is read once every set has settled.
+    let mut settled = vec![false; scans.len()];
+    for batch in files.chunks(PRIMED_REBOUND_BATCH) {
+        if settled.iter().all(|settled| *settled) {
+            break;
+        }
+        let per_file = super::owner_pin::map_scans(batch, |(path, file)| {
+            scans
+                .iter()
+                .zip(&settled)
+                .map(|((resolve, names), settled)| {
+                    (!settled)
+                        .then(|| file_rebound_sites(index, path, file, names, resolver(*resolve)))
                         .flatten()
                 })
-            });
-            for (slot, found) in found.iter_mut().enumerate() {
-                for ((path, _), scans) in batch.iter().zip(&per_file) {
-                    if settled[slot] {
-                        break;
-                    }
-                    if let Some(sites) = &scans[slot] {
-                        settled[slot] = found.absorb(path, sites);
-                    }
+                .collect::<Vec<_>>()
+        });
+        for (slot, found) in found.iter_mut().enumerate() {
+            for ((path, _), scans) in batch.iter().zip(&per_file) {
+                if settled[slot] {
+                    break;
+                }
+                if let Some(sites) = &scans[slot] {
+                    settled[slot] = found.absorb(path, sites);
                 }
             }
         }
-        for ((resolve, names), found) in PRIMED_REBOUND_SCANS.into_iter().zip(found) {
+    }
+    scans
+        .iter()
+        .zip(found)
+        .map(|((resolve, names), found)| {
             index
                 .call_identity_memos
-                .macro_rebound(rebound_key(names, resolve), || found);
-        }
-    });
+                .macro_rebound(rebound_key(names, *resolve), || found)
+        })
+        .collect()
 }
 
 /// How many files [`prime_rebound_scans`] reads before it folds them and

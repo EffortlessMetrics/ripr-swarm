@@ -6955,7 +6955,10 @@ fn primed_rebound_scans_hold_the_in_line_answers_and_are_not_rerun() {
         let primed = rebound_scan_index(sources);
         prime_rebound_scans(&primed);
         let after_priming = primed.call_identity_memos.rebound_scan_count();
-        assert_eq!(after_priming, 4, "one entry per primed name set");
+        // One entry per primed name set, and the module-resolving
+        // input-assertion scan only where the unresolved one found a site.
+        let second_pass = expected != "anywhere: false, expansion: {}";
+        assert_eq!(after_priming, 4 + usize::from(second_pass));
         for (resolve, names) in keys {
             let want = format!("{:?}", names_rebound_sites(&in_line, names, resolve));
             assert_eq!(
@@ -6965,11 +6968,9 @@ fn primed_rebound_scans_hold_the_in_line_answers_and_are_not_rerun() {
             );
             assert_eq!(want, format!("ReboundSites {{ {expected} }}"));
         }
-        // Only the one unprimed key scanned on demand.
-        assert_eq!(
-            primed.call_identity_memos.rebound_scan_count(),
-            after_priming + 1
-        );
+        // Asking never rescans a primed key; the second-pass key is the only
+        // one left to scan on demand, and only where priming skipped it.
+        assert_eq!(primed.call_identity_memos.rebound_scan_count(), 5);
         assert_eq!(in_line.call_identity_memos.rebound_scan_count(), 5);
     }
 }
@@ -7024,7 +7025,22 @@ fn primed_rebound_scans_keep_each_module_edge_reading() {
     );
     assert_eq!(read(&primed, false), read(&in_line, false));
     assert_eq!(read(&primed, true), read(&in_line, true));
-    assert_eq!(primed.call_identity_memos.rebound_scan_count(), 4);
+    // The unresolved input-assertion scan found the module, so the second
+    // pass primed its module-resolving twin, with that twin's own reading.
+    let input = |index: &crate::analysis::rust_index::RustIndex, resolve| {
+        format!(
+            "{:?}",
+            names_rebound_sites(index, &super::INPUT_ASSERTION_MACROS, resolve)
+        )
+    };
+    assert_eq!(primed.call_identity_memos.rebound_scan_count(), 5);
+    assert_eq!(
+        input(&primed, true),
+        "ReboundSites { anywhere: false, expansion: {} }"
+    );
+    assert_eq!(input(&primed, true), input(&in_line, true));
+    assert_eq!(input(&primed, false), input(&in_line, false));
+    assert_eq!(primed.call_identity_memos.rebound_scan_count(), 5);
 }
 
 #[test]
