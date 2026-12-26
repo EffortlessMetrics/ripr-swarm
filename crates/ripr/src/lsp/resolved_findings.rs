@@ -19,7 +19,7 @@
 
 use super::diagnostics::is_actionable_gap_class;
 use super::state::AnalysisSnapshot;
-use crate::domain::{DiagnosticWitness, ExposureClass, Finding};
+use crate::domain::{DiagnosticWitness, ExposureClass, Finding, RelatedTest};
 use serde_json::Value;
 
 /// Upper bound on listed rows; the count stays exact.
@@ -37,8 +37,9 @@ pub(super) struct ResolvedFinding {
     /// The gap class the previous snapshot carried, such as
     /// `weakly_exposed`.
     pub(super) previous_class: &'static str,
-    /// The witness-selected related test the new snapshot names, when one
-    /// exists; never a proximity-only test.
+    /// The related test the two snapshots show is new or changed for this
+    /// finding (#21624); never a proximity-only test, and never a test that
+    /// read the same while the gap was open.
     pub(super) test: Option<String>,
 }
 
@@ -74,7 +75,7 @@ pub(super) fn resolved_since(
                 line: after.probe.location.line,
                 expression: after.probe.expression.clone(),
                 previous_class: before.class.as_str(),
-                test: DiagnosticWitness::selected_related_test(after).map(|test| test.name.clone()),
+                test: closing_test_name(before, after),
             })
         })
         .collect::<Vec<_>>();
@@ -83,6 +84,50 @@ pub(super) fn resolved_since(
     });
     rows.dedup();
     rows
+}
+
+/// The test to name for a finding that moved to `exposed` (#21624).
+///
+/// The witness picker chooses a fix site, which for an exposed finding can be
+/// a test that was related, unchanged, while the gap was still open. Naming
+/// that test credits it with closing the gap. A name is given only when the
+/// snapshots support it:
+/// - exactly one oracle-carrying related test is new since `before`; or
+/// - none is new and the witness-selected test reads differently than it did
+///   in `before` (a strengthened assertion, a miss that went away); or
+/// - several are new and the witness-selected test is one of them.
+///
+/// Otherwise the row carries no test name.
+fn closing_test_name(before: &Finding, after: &Finding) -> Option<String> {
+    let same_test = |left: &RelatedTest, right: &RelatedTest| {
+        left.file == right.file && left.name == right.name
+    };
+    let previous = |test: &RelatedTest| {
+        before
+            .related_tests
+            .iter()
+            .find(|candidate| same_test(candidate, test))
+    };
+    let added = after
+        .oracle_related_tests()
+        .filter(|test| previous(test).is_none())
+        .collect::<Vec<_>>();
+    if let [only] = added.as_slice() {
+        return Some(only.name.clone());
+    }
+    let selected = DiagnosticWitness::selected_related_test(after)?;
+    let names_it = if added.is_empty() {
+        previous(selected).is_some_and(|earlier| {
+            earlier.oracle != selected.oracle
+                || earlier.oracle_kind != selected.oracle_kind
+                || earlier.oracle_strength != selected.oracle_strength
+                || earlier.miss != selected.miss
+                || earlier.role != selected.role
+        })
+    } else {
+        added.iter().any(|test| same_test(test, selected))
+    };
+    names_it.then(|| selected.name.clone())
 }
 
 fn was_open_gap(finding: &Finding) -> bool {

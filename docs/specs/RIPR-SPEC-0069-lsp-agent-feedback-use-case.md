@@ -439,7 +439,7 @@ the only word about a live finding:
   typed rows, never the limitation's detail text.
 - `ripr/analysisStatus` carries `resolved_findings` (#13636): `count`, at
   most 20 `rows` (`path`, `line`, `expression`, `previous_class`, `class`
-  = `exposed`, the witness-selected related `test` or `null`, and a static
+  = `exposed`, the related `test` or `null`, and a static
   `text` such as `src/pricing.rs:88: now exposed: a test appears to observe
   the changed behavior`), `omitted`, and `evidence` = `static`. A row names
   a finding that the previous committed snapshot of the same root listed as
@@ -450,7 +450,13 @@ the only word about a live finding:
   the changed line moved): the match fails quiet. The set is computed once,
   at snapshot commit, cleared with the snapshot, and read under the same
   guard as the snapshot, so a later commit with nothing moved reports
-  `count` 0. It is static evidence, not a runtime mutation outcome. The VS
+  `count` 0. `test` is set only when the two snapshots show that test is
+  new or changed for the finding (#21624): the one oracle-carrying related
+  test the previous snapshot did not list; or, when none is new, the
+  witness-selected test if its oracle, strength, miss or role differs from
+  the previous snapshot; or, when several are new, the witness-selected
+  test if it is one of them. A test that read the same while the gap was
+  open is never named. It is static evidence, not a runtime mutation outcome. The VS
   Code client shows one information message per row set and adds the rows to the status
   detail, so a diagnostic that stops after a saved test reads as progress,
   not a silent failure.
