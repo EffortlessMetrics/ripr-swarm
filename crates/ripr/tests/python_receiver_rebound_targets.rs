@@ -471,6 +471,18 @@ fn a_rebuild_after_the_call_is_not_a_read_of_its_argument() -> Result<(), String
         ("argument-single", ""),
         ("argument-other-local", "    w = Version()\n"),
         ("argument-rebuilt-after", "    v = Version()\n"),
+        (
+            "argument-rebuilt-after-then-read",
+            "    v = Version(); assert v is not None\n",
+        ),
+        (
+            "argument-other-local-then-read",
+            "    w = Version(); assert w is not None\n",
+        ),
+        (
+            "argument-rebuilt-after-parenthesized",
+            "    (v) = Version()\n    assert v is not None\n",
+        ),
     ] {
         let classes = classes_of(label, source, diff, &format!("{call}{tail}"))?;
         if classes != ["weakly_exposed"] {
@@ -518,6 +530,41 @@ fn a_store_into_an_unread_argument_stays_weak_behind_a_rebuilt_receiver() -> Res
                  weakly_exposed finding, got {classes:?}"
             ));
         }
+    }
+    Ok(())
+}
+
+/// A keyword argument on its own line is not an assignment: a collaborator
+/// the test reads after the call keeps its credit with one binding (#20533
+/// review control; the test fails on the old `log.append(x)`).
+#[test]
+fn a_read_of_the_argument_after_the_call_keeps_credit() -> Result<(), String> {
+    let source = "class Version:
+    def __init__(self):
+        self.log = []
+
+    def show(self, log, x):
+        log.append(x * 2)
+        return 1
+";
+    let diff = "diff --git a/src/version.py b/src/version.py
+--- a/src/version.py
++++ b/src/version.py
+@@ -3,5 +3,5 @@
+         self.log = []
+
+     def show(self, log, x):
+-        log.append(x)
++        log.append(x * 2)
+         return 1
+";
+    let body = "    v = Version()\n    log = []\n    assert v.show(log, 5) == 1\n    d = dict(\n        log=1)\n    assert log == [10]\n";
+    let classes = classes_of("argument-read-after", source, diff, body)?;
+    if classes != ["exposed"] {
+        return Err(format!(
+            "the test reads the appended value after the call; expected one exposed \
+             finding, got {classes:?}"
+        ));
     }
     Ok(())
 }

@@ -978,6 +978,7 @@ pub(super) fn test_may_read_effect(
         ChangedEffect::FileWrite { receiver } | ChangedEffect::CallOnParameter { receiver, .. } => {
             // The gate's own question, so a rebuilt receiver's calls count.
             let calls = owner_call_arguments(test, owner, receiver, true);
+            let rebuilt = rebuilt_receivers(test, owner);
             calls.is_empty()
                 || calls.iter().any(|(end, argument)| {
                     let Some(argument) = argument else {
@@ -990,21 +991,19 @@ pub(super) fn test_may_read_effect(
                             !word.is_empty() && !word.starts_with(|ch: char| ch.is_ascii_digit())
                         })
                         .any(|word| {
-                            // An object the test binds anew is no longer the
-                            // one this call received (#20533).
-                            let later = until_reassigned(later, word);
-                            super::term_activation::code_mention_count(&later, word) > 0
+                            !rebuilt.iter().any(|local| local == word)
+                                && super::term_activation::code_mention_count(later, word) > 0
                         })
                 })
         }
         // The instance the test called the method on may be read after the
         // call (`c.total`, `c.summary()`); one built inline in the call
         // (`C().add(3)`) is gone once the assertion has its result.
-        // A receiver the test rebuilds (#20533) is another instance from its
-        // next assignment on, so only the text up to that assignment's value
-        // can read this call's write.
+        // A receiver the test rebuilds (#20533) is not one instance, so no
+        // later mention of it counts as a read of this call's write.
         ChangedEffect::SelfField { .. } => {
             let calls = owner_calls_by_class(test, owner);
+            let rebuilt = rebuilt_receivers(test, owner);
             calls.is_empty()
                 || calls.iter().any(|(_, arglist)| {
                     let start = arglist.as_ptr().addr() - test.body_text.as_ptr().addr();
@@ -1027,36 +1026,31 @@ pub(super) fn test_may_read_effect(
                         return !receiver.ends_with(')');
                     }
                     let later = test.body_text.get(end..).unwrap_or_default();
-                    let later = until_reassigned(later, root);
-                    super::term_activation::code_mention_count(&later, root) > 0
+                    !rebuilt.iter().any(|local| local == root)
+                        && super::term_activation::code_mention_count(later, root) > 0
                 })
         }
         ChangedEffect::ModuleField { .. } => true,
     }
 }
 
-/// `text` up to the next line that assigns `name` plainly (`name = ...` at
-/// the start of a line or after `;`), then that assignment's value to the end
-/// of its line. From that assignment on the name holds another object, so a
-/// later mention reads nothing of the one it held; the value is still
-/// evaluated with the old object (`v = Version(v.total)`). The match is
-/// textual: a look-alike line only shortens what counts as a read.
-fn until_reassigned(text: &str, name: &str) -> String {
-    let assigned = text.match_indices(name).find_map(|(at, _)| {
-        let before = text[..at].trim_end_matches([' ', '\t']);
-        let after = text[at + name.len()..].trim_start_matches([' ', '\t']);
-        ((before.is_empty() || before.ends_with(['\n', ';']))
-            && after.starts_with('=')
-            && !after.starts_with("=="))
-        .then(|| (at, text.len() - after.len() + 1))
-    });
-    let Some((at, value)) = assigned else {
-        return text.to_string();
+/// The locals `test` rebuilds from the owner's class (#20533): bound for a
+/// method call, but not one instance. A later mention of such a local may
+/// name another instance than the one a call ran on or received a part of,
+/// so it is never counted as a read of that call's effect.
+fn rebuilt_receivers(test: &PythonTest, owner: &PythonOwner) -> Vec<String> {
+    let Some((class, _)) = owner
+        .qualified_name
+        .rsplit_once('.')
+        .filter(|_| is_method_owner(owner))
+    else {
+        return Vec::new();
     };
-    let value_end = text[value..]
-        .find('\n')
-        .map_or(text.len(), |len| value + len);
-    format!("{}{}", &text[..at], &text[value..value_end])
+    let once = owner_method_bound_locals(test, owner, class, &owner.name);
+    owner_method_called_locals(test, owner, class, &owner.name)
+        .into_iter()
+        .filter(|local| !once.contains(local))
+        .collect()
 }
 
 /// The compared operands that read the captured `stream` (`out` or `err`)
