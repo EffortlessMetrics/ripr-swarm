@@ -70,6 +70,8 @@ pub(super) fn ts_line_never_reached(
         (owner.params.clone(), defaults, Vec::new())
     };
     let mut example = None;
+    // One file may hold hundreds of the tests; it is parsed once.
+    let mut files = HashMap::new();
     for candidate in judged {
         let test = candidate.test;
         let names: Vec<String> = ts_owner_call_names(candidate, owner, alias_map, Some(root))
@@ -77,8 +79,14 @@ pub(super) fn ts_line_never_reached(
             .chain([owner.name.as_str()])
             .map(str::to_string)
             .collect();
-        let calls = calls_of_test(&test.file, sources.get(&test.file)?, test.line, names)?;
-        for arguments in &calls {
+        let source_of_test = sources.get(&test.file)?;
+        let calls = files
+            .entry((test.file.as_path(), names))
+            .or_insert_with_key(|(file, names)| calls_by_test(file, source_of_test, names.clone()))
+            .as_ref()?
+            .get(&test.line)?;
+        for arguments in calls {
+            let arguments = arguments.as_ref()?;
             let inputs = CallInputs {
                 owner_source: source,
                 params: &params,
@@ -91,9 +99,11 @@ pub(super) fn ts_line_never_reached(
                 return None;
             }
         }
-        example.get_or_insert_with(|| calls.first().map(|arguments| arguments.join(", ")));
+        if example.is_none() {
+            example = calls.first()?.as_ref().map(|call| call.join(", "));
+        }
     }
-    let call = example??;
+    let call = example?;
     let needed: Vec<String> = conditions.iter().map(GuardCondition::display).collect();
     Some(format!(
         "The changed line runs only when `{}` holds, and every related test with an exact assertion calls `{name}` so that it does not, as `{name}({call})` does. Those tests pass whatever the line does. Add a call that reaches the line, and assert what the line changes.",
@@ -169,15 +179,17 @@ fn may_run_for_another_test(text: &str) -> bool {
         || !["it", "test"].iter().any(|word| mentions(&code, word) > 0)
 }
 
-/// The written arguments of every call the test at `line` makes to one of
-/// `names`. `None` when the file names the owner in another way there, or
-/// outside every test.
-fn calls_of_test(
+/// The written arguments of one call, `None` when they are not all plain.
+type Arguments = Option<Vec<String>>;
+
+/// Every call the tests of a file make to one of `names`, by the line of the
+/// test. `None` when the file names the owner in another way, or outside
+/// every test.
+fn calls_by_test(
     file: &Path,
     source: &str,
-    line: usize,
     names: Vec<String>,
-) -> Option<Vec<Vec<String>>> {
+) -> Option<HashMap<usize, Vec<Arguments>>> {
     let read = parse_on_worker(file, source, move |file, source, allocator| {
         let kind = source_type_for(file);
         let parsed = Parser::new(allocator, source, kind).parse();
@@ -198,14 +210,12 @@ fn calls_of_test(
         if mentions.unread || mentions.called != mentions.named {
             return None;
         }
-        let mut calls = Vec::new();
+        let mut calls: HashMap<usize, Vec<Arguments>> = HashMap::new();
         for (test, arguments) in mentions.calls {
             // A call outside every test may run before any of them.
-            if test? == line {
-                calls.push(arguments?);
-            }
+            calls.entry(test?).or_default().push(arguments);
         }
-        (!calls.is_empty()).then_some(calls)
+        Some(calls)
     });
     read.ok().flatten()
 }
@@ -216,7 +226,7 @@ struct Mentions<'s> {
     /// The lines of the test registrations around the code at hand.
     tests: Vec<usize>,
     /// Each call: the line of its test, and its arguments when all are plain.
-    calls: Vec<(Option<usize>, Option<Vec<String>>)>,
+    calls: Vec<(Option<usize>, Arguments)>,
     called: usize,
     named: usize,
     unread: bool,
@@ -232,7 +242,7 @@ impl Mentions<'_> {
         Some(before.matches('\n').count() + 1)
     }
 
-    fn arguments(&self, call: &CallExpression<'_>) -> Option<Vec<String>> {
+    fn arguments(&self, call: &CallExpression<'_>) -> Arguments {
         call.arguments
             .iter()
             .map(|argument| {
