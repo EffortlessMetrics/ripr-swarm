@@ -11,8 +11,9 @@
 //! credited on its own, so a reading can lower credit and never raise it.
 
 use super::{
-    OperandWrapper, assertion_comparison_operands, bound_wrapped_operand, literal_only_operand,
-    mask_comments_and_strings, whole_binding_operand,
+    OperandWrapper, assertion_comparison_operands, bound_wrapped_operand,
+    has_module_qualified_call, literal_only_operand, mask_comments_and_strings,
+    whole_binding_operand,
 };
 
 /// Both operands with every view of a whole collection taken off, or `None`
@@ -89,23 +90,29 @@ pub(super) fn captured_format(format: &str) -> Option<(&'static str, &str)> {
 /// `unwrapped`, the equality left once the wrappers of `assertion` are off,
 /// with a local that a `format!` printed replaced by the value it is bound to:
 /// `let got = &c.items; let exp = make_bag(20).items;` then compares `c.items`
-/// with `make_bag(20).items`.
-pub(super) fn formatted_locals_in_place(assertion: &str, unwrapped: String, body: &str) -> String {
+/// with `make_bag(20).items`. `None` when nothing is replaced. A local bound to
+/// a module-qualified call (`app::make_bag(20).items`) stays a local: the
+/// refusal follows a local to its value, and does not read such a call inline.
+pub(super) fn formatted_locals_in_place(
+    assertion: &str,
+    unwrapped: &str,
+    body: &str,
+) -> Option<String> {
     if !assertion.contains("format!(") {
-        return unwrapped;
+        return None;
     }
-    let Some(inlined) = bound_wrapped_operand::inline_bound_operand(&unwrapped, body) else {
-        return unwrapped;
+    let inlined = bound_wrapped_operand::inline_bound_operand(unwrapped, body)?;
+    let [local_left, local_right] = assertion_comparison_operands(unwrapped)?;
+    let [left, right] = assertion_comparison_operands(&inlined)?;
+    let in_place = |local: &str, value: &str| {
+        if has_module_qualified_call(value) {
+            local.to_owned()
+        } else {
+            value.to_owned()
+        }
     };
-    let Some([left, right]) = assertion_comparison_operands(&inlined) else {
-        return unwrapped;
-    };
-    match strip_views(left, right) {
-        Some((left, right)) => format!("assert_eq!({left}, {right})"),
-        None => format!(
-            "assert_eq!({}, {})",
-            without_views(left),
-            without_views(right)
-        ),
-    }
+    let (left, right) = (in_place(local_left, left), in_place(local_right, right));
+    let (left, right) =
+        strip_views(&left, &right).unwrap_or_else(|| (without_views(&left), without_views(&right)));
+    Some(format!("assert_eq!({left}, {right})"))
 }

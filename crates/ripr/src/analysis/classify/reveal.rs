@@ -1065,76 +1065,83 @@ fn field_collection_wrapped_side_owner_dependent(
 ) -> bool {
     // #19658: an expected value bound to a local first
     // (`let exp = format!("{:?}", make_bag(20).items);`) is read in place.
-    let Some(text) = unwrap_identically_wrapped_equality(&assertion.text)
-        .map(|text| collection_view::formatted_locals_in_place(&assertion.text, text, &test.body))
+    let Some((wrapped, text)) = unwrap_identically_wrapped_equality(&assertion.text)
+        .map(|text| (assertion.text.clone(), text))
         .or_else(|| {
-            bound_wrapped_operand::inline_bound_operand(&assertion.text, &test.body)
-                .and_then(|inlined| unwrap_identically_wrapped_equality(&inlined))
+            let inlined = bound_wrapped_operand::inline_bound_operand(&assertion.text, &test.body)?;
+            let text = unwrap_identically_wrapped_equality(&inlined)?;
+            Some((inlined, text))
         })
     else {
         return false;
     };
-    // #19658: the wrapped operands may sit between the owner call and a later
-    // assertion. `owner_call_reaches_read_unrewritten` reads them as reads
-    // (a formatting-macro argument, `.as_slice()`, a literal index), so a
-    // later pin that tells the versions apart keeps its own credit, and this
-    // assertion is withheld wherever it sits in the test.
-    // A module-qualified call (`other::make_bag(20)`) may name another
-    // function than the same-named helper that runs the owner; ripr cannot
-    // show which, so the plain verdict stands.
-    if has_module_qualified_call(&text) {
-        return false;
-    }
-    // #19658: a same-file helper's assertion (`check(&c)` with
-    // `fn check(b: &Bag) { assert_eq!(format!("{:?}", b.items), ..) }`) names
-    // the helper's parameter, which no owner call in the test binds, so the
-    // checks below cannot see that the operand is the receiver the test ran
-    // the owner on. Only a field compared against literals stays credited.
-    // #20007: a helper parameter (`want`) whose every call in the test passes
-    // literals (`check(&c, &[21])`) counts as literals there.
-    if assertion_outside_test(test, assertion)
-        && field_compared_against_non_literal(&text, path, &|operand| {
-            helper_literal_argument::helper_parameter_bound_to_literals(
-                operand,
-                &assertion.text,
-                test.body.as_str(),
-                callee_bodies,
-            )
-        })
-    {
-        return true;
-    }
-    let reads = assertion_field_collection_reads(&text, path, mode.count_reads, mode.append_write);
-    // #20020: a wrapped field read against literals alone is credited only
-    // when the read's receiver is the binding the test ran the owner on.
-    // A receiver built another way (`let other = Bag { items: vec![20] };`)
-    // passes on both versions, as does a helper parameter the test fed
-    // with such a receiver (`check(&other)`).
-    if wrapped_literal_field_read_unbound(
-        path,
-        &reads,
-        owner,
-        test,
-        assertion,
-        &text,
-        getter_reads_field,
-        callee_bodies,
-    ) {
-        return true;
-    }
-    let unwrapped = OracleFact {
-        text,
-        ..assertion.clone()
-    };
-    field_collection_compared_side_owner_dependent(
-        path,
-        &reads,
-        owner,
-        test,
-        &unwrapped,
-        getter_reads_field,
-        callee_bodies,
-    )
+    // #20422: the unwrapped operands are judged as written, then once more with
+    // the printed locals in place. The second reading can only add a refusal.
+    let in_place = collection_view::formatted_locals_in_place(&wrapped, &text, &test.body);
+    std::iter::once(text).chain(in_place).any(|text| {
+        // #19658: the wrapped operands may sit between the owner call and a later
+        // assertion. `owner_call_reaches_read_unrewritten` reads them as reads
+        // (a formatting-macro argument, `.as_slice()`, a literal index), so a
+        // later pin that tells the versions apart keeps its own credit, and this
+        // assertion is withheld wherever it sits in the test.
+        // A module-qualified call (`other::make_bag(20)`) may name another
+        // function than the same-named helper that runs the owner; ripr cannot
+        // show which, so the plain verdict stands.
+        if has_module_qualified_call(&text) {
+            return false;
+        }
+        // #19658: a same-file helper's assertion (`check(&c)` with
+        // `fn check(b: &Bag) { assert_eq!(format!("{:?}", b.items), ..) }`) names
+        // the helper's parameter, which no owner call in the test binds, so the
+        // checks below cannot see that the operand is the receiver the test ran
+        // the owner on. Only a field compared against literals stays credited.
+        // #20007: a helper parameter (`want`) whose every call in the test passes
+        // literals (`check(&c, &[21])`) counts as literals there.
+        if assertion_outside_test(test, assertion)
+            && field_compared_against_non_literal(&text, path, &|operand| {
+                helper_literal_argument::helper_parameter_bound_to_literals(
+                    operand,
+                    &assertion.text,
+                    test.body.as_str(),
+                    callee_bodies,
+                )
+            })
+        {
+            return true;
+        }
+        let reads =
+            assertion_field_collection_reads(&text, path, mode.count_reads, mode.append_write);
+        // #20020: a wrapped field read against literals alone is credited only
+        // when the read's receiver is the binding the test ran the owner on.
+        // A receiver built another way (`let other = Bag { items: vec![20] };`)
+        // passes on both versions, as does a helper parameter the test fed
+        // with such a receiver (`check(&other)`).
+        if wrapped_literal_field_read_unbound(
+            path,
+            &reads,
+            owner,
+            test,
+            assertion,
+            &text,
+            getter_reads_field,
+            callee_bodies,
+        ) {
+            return true;
+        }
+        let unwrapped = OracleFact {
+            text,
+            ..assertion.clone()
+        };
+        field_collection_compared_side_owner_dependent(
+            path,
+            &reads,
+            owner,
+            test,
+            &unwrapped,
+            getter_reads_field,
+            callee_bodies,
+        )
+    })
 }
 
 /// Whether `assertion` is a same-file helper's assertion credited to the

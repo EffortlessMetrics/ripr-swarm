@@ -103,6 +103,53 @@ const ROWS: &[(Reading, &str)] = &[
         Apart,
         r##"assert_eq!(&c.items[..], &make_bag(20).items[..]); assert_eq!(c.items, [21]);"##,
     ),
+    // A local bound to a module-qualified call is refused as the local, not
+    // credited because the call it holds is not read inline.
+    (
+        Together,
+        r##"let exp = app::make_bag(20).items; assert_eq!(c.items, exp);"##,
+    ),
+    (
+        Together,
+        r##"let exp = app::make_bag(20).items; assert_eq!(format!("{:?}", c.items), format!("{:?}", exp));"##,
+    ),
+    (
+        Together,
+        r##"let exp = make_bag(20).items; assert_eq!(format!("{:?}", c.items), format!("{:?}", exp));"##,
+    ),
+    (
+        Apart,
+        r##"let exp = vec![21]; assert_eq!(format!("{:?}", c.items), format!("{:?}", exp));"##,
+    ),
+    (
+        Together,
+        r##"let got = &c.items; let exp = app::make_bag(20).items; assert_eq!(format!("{got:?}"), format!("{exp:?}"));"##,
+    ),
+    // The formatted string may be saved in a local first.
+    (
+        Together,
+        r##"let got = &c.items; let exp = make_bag(20).items; let rendered = format!("{got:?}"); assert_eq!(rendered, format!("{exp:?}"));"##,
+    ),
+    (
+        Together,
+        r##"let got = &c.items; let exp = app::make_bag(20).items; let rendered = format!("{got:?}"); assert_eq!(rendered, format!("{exp:?}"));"##,
+    ),
+    (
+        Apart,
+        r##"let got = &c.items; let exp = vec![21]; let rendered = format!("{got:?}"); assert_eq!(rendered, format!("{exp:?}"));"##,
+    ),
+    (
+        Together,
+        r##"let got = &c.items; let exp = make_bag(20).items; let left = format!("{got:?}"); let right = format!("{exp:?}"); assert_eq!(left, right);"##,
+    ),
+    (
+        Together,
+        r##"let got = &c.items; let exp = app::make_bag(20).items; let left = format!("{got:?}"); let right = format!("{exp:?}"); assert_eq!(left, right);"##,
+    ),
+    (
+        Apart,
+        r##"let got = &c.items; let exp = vec![21]; let left = format!("{got:?}"); let right = format!("{exp:?}"); assert_eq!(left, right);"##,
+    ),
     // A write between the two is still a write.
     (
         Together,
