@@ -17,7 +17,7 @@
 //! one-argument `spawn` helper reads as a container too. That direction only
 //! withholds.
 
-use ra_ap_syntax::ast;
+use ra_ap_syntax::ast::{self, HasArgList};
 
 /// Free functions that start a task and hand back its join handle. Awaited,
 /// the handle is a `Result` around the task's output.
@@ -59,4 +59,27 @@ pub(super) fn call_wraps_output(callee: &ast::Path, name: &str) -> bool {
 /// output of the future it is called on.
 pub(super) fn method_wraps_output(name: &str, argument_count: usize) -> bool {
     argument_count == 0 && OUTPUT_WRAPPING_METHODS.contains(&name.trim_start_matches("r#"))
+}
+
+/// Future methods that hand their closure the output and answer with what the
+/// closure returns.
+const OUTPUT_MAPPING_METHODS: &[&str] = &["map", "then"];
+
+/// The body of `|_| ..` in an awaited `future.map(|_| ..)`: what the await
+/// yields in place of the output. Only an awaited call is asked, since `map` on
+/// an `Option` keeps the variant.
+pub(super) fn discarding_body(call: &ast::MethodCallExpr) -> Option<ast::Expr> {
+    let name = call.name_ref()?;
+    if !OUTPUT_MAPPING_METHODS.contains(&name.text().trim_start_matches("r#")) {
+        return None;
+    }
+    let mut arguments = call.arg_list()?.args();
+    let (Some(ast::Expr::ClosureExpr(closure)), None) = (arguments.next(), arguments.next()) else {
+        return None;
+    };
+    let mut parameters = closure.param_list()?.params();
+    let (Some(only), None) = (parameters.next(), parameters.next()) else {
+        return None;
+    };
+    matches!(only.pat(), Some(ast::Pat::WildcardPat(_))).then(|| closure.body())?
 }
