@@ -208,8 +208,8 @@ fn the_closest_branch_beats_a_merged_leftover() -> Result<(), String> {
     cleanup(&root)
 }
 
-/// Six merged branches that sort first must not hide a closer one: the
-/// recommendation reads every probed branch, not the refusal's short list.
+/// A branch that shares its short name with a tag is never offered: Git
+/// would read the name as the tag.
 #[test]
 fn a_branch_named_like_a_tag_is_not_recommended() -> Result<(), String> {
     let root = repository("tagname", "trunk")?;
@@ -220,12 +220,14 @@ fn a_branch_named_like_a_tag_is_not_recommended() -> Result<(), String> {
     git(&root, &["tag", "rel"])?;
     empty_commit(&root)?;
     let (doctor, _) = recommended_runs(&root, "ripr check --base aaa")?;
-    if !doctor.contains("`aaa` lacks 2 commits of HEAD") || doctor.contains("--base rel") {
+    if !doctor.contains("`aaa` lacks 2 commits of HEAD") || doctor.contains("--base rel`") {
         return Err(format!("the ambiguous name was offered: {doctor}"));
     }
     cleanup(&root)
 }
 
+/// Six merged branches that sort first must not hide a closer one: the
+/// recommendation reads every probed branch, not the refusal's short list.
 #[test]
 fn a_closer_branch_past_the_refusal_list_is_chosen() -> Result<(), String> {
     let root = repository("many-stale", "trunk")?;

@@ -2024,6 +2024,8 @@ fn base_branch_for_head(
         // Git reads a short name as the tag before the branch, so a branch
         // that shares its name with a tag would be counted, and recommended,
         // as the tag's commit. Such a name is never offered.
+        // Only tags are covered: a name shadowed by another `refs/` namespace
+        // (`refs/notes/..`) is still read by its short spelling.
         let tag = format!("refs/tags/{name}");
         if git_line(&["show-ref", "--verify", "--quiet", &tag])?.is_some() {
             continue;
