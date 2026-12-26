@@ -99,6 +99,146 @@ process.stderr.write('unrecognized subcommand lsp ' + 'x'.repeat(5000), () => pr
     assert.ok(shown.statusReport.includes('ripr server state: ripr_missing'), shown.statusReport);
   });
 
+  test('a missing Windows shim or extensionless path is missing, not a failed server', async function () {
+    this.timeout(60_000);
+    await withWindowsHost(async (root, shellRuns) => {
+      fs.mkdirSync(path.join(root, 'ripr'));
+      for (const name of ['no-such-ripr.cmd', 'no-such-ripr', 'ripr']) {
+        const missing = windowsPath(root, name);
+        const failure = await resolveFailure(missing);
+        assert.strictEqual(failure.kind, 'missing_binary', JSON.stringify(failure));
+        assert.strictEqual(failure.startProblem, undefined, JSON.stringify(failure));
+        assert.ok(failure.detail.includes(`${missing} does not exist`), failure.detail);
+        const shown = await startController(missing);
+        assert.strictEqual(shown.kind, 'serverUnavailable', name);
+        assert.ok(shown.statusReport.includes('ripr server state: ripr_missing'), shown.statusReport);
+      }
+      assert.strictEqual(shellRuns(), 0, 'a missing path must not reach the shell probe');
+    });
+  });
+
+  test('a present Windows shim that exits 1 keeps its failed class, also when named without .cmd', async function () {
+    this.timeout(60_000);
+    await withWindowsHost(async (root, shellRuns) => {
+      fs.writeFileSync(path.join(root, 'ripr.CMD'), '@exit /b 1\r\n');
+      for (const name of ['ripr.CMD', 'ripr']) {
+        const before = shellRuns();
+        const failure = await resolveFailure(windowsPath(root, name));
+        assert.strictEqual(failure.startProblem, 'exited', JSON.stringify(failure));
+        assert.strictEqual(failure.kind, 'other', JSON.stringify(failure));
+        if (!useShell()) {
+          assert.strictEqual(shellRuns(), before + 1, 'a present path must reach the shell probe');
+        }
+      }
+    });
+  });
+
+  test('a broken server on PATH is the headline', async function () {
+    this.timeout(60_000);
+    const directory = path.dirname(fakeServer(`process.stderr.write('boom', () => process.exit(1));`));
+    await withEnvironment({ PATH: `${directory}${path.delimiter}${process.env.PATH ?? ''}` }, async () => {
+      const failure = await resolveFailure('');
+      assert.strictEqual(failure.message, 'ripr on PATH failed version check.', JSON.stringify(failure));
+      assert.strictEqual(failure.startProblem, 'exited', JSON.stringify(failure));
+      const shown = await startController('');
+      assert.strictEqual(shown.kind, 'serverFailed');
+      assert.ok(shown.popup.includes('ripr on PATH failed version check.'), shown.popup);
+      assert.ok(shown.output.includes('boom'), shown.output);
+    });
+  });
+
+  test('a PATH without a ripr file is missing, not a server that is not executable', async function () {
+    // Windows resolves the PATH file itself and never sees EACCES here.
+    if (process.platform === 'win32') {
+      this.skip();
+      return;
+    }
+    this.timeout(25_000);
+    const folderNamedRipr = temporaryRoot();
+    fs.mkdirSync(path.join(folderNamedRipr, 'ripr'));
+    const unreadable = temporaryRoot();
+    fs.chmodSync(unreadable, 0o000);
+    for (const directory of [folderNamedRipr, unreadable]) {
+      await withEnvironment({ PATH: directory }, async () => {
+        for (const serverPath of ['', 'ripr']) {
+          const failure = await resolveFailure(serverPath);
+          assert.strictEqual(failure.kind, 'missing_binary', JSON.stringify(failure));
+          assert.strictEqual(failure.startProblem, undefined, JSON.stringify(failure));
+        }
+        const shown = await startController('');
+        assert.strictEqual(shown.kind, 'serverUnavailable');
+        assert.ok(shown.statusReport.includes('ripr server state: ripr_missing'), shown.statusReport);
+      });
+    }
+
+    // A ripr file that is there still says why it cannot run.
+    const present = temporaryRoot();
+    const file = path.join(present, 'ripr');
+    fs.writeFileSync(file, 'not a program\n', { mode: 0o644 });
+    await withEnvironment({ PATH: [folderNamedRipr, present].join(':') }, async () => {
+      const failure = await resolveFailure('');
+      assert.strictEqual(failure.startProblem, 'not_executable', JSON.stringify(failure));
+      assert.strictEqual(failure.message, 'ripr on PATH is not executable.');
+    });
+    fs.writeFileSync(file, `#!${path.join(present, 'no-interpreter')}\n`);
+    fs.chmodSync(file, 0o755);
+    await withEnvironment({ PATH: present }, async () => {
+      const failure = await resolveFailure('');
+      assert.strictEqual(failure.startProblem, 'could_not_start', JSON.stringify(failure));
+    });
+  });
+
+  /**
+   * Run `body` as a Windows host. Elsewhere the platform is stubbed and a fake
+   * `powershell.exe` stands in for cmd.exe: it counts its runs and exits 1, as
+   * cmd.exe does for a name it cannot find. Real Windows runs the real probe,
+   * where the run count stays 0.
+   */
+  async function withWindowsHost(body: (root: string, shellRuns: () => number) => Promise<void>): Promise<void> {
+    const root = temporaryRoot();
+    if (process.platform === 'win32') {
+      await body(root, () => 0);
+      return;
+    }
+    const tools = temporaryRoot();
+    const runs = path.join(tools, 'runs');
+    fs.writeFileSync(runs, '');
+    fs.writeFileSync(path.join(tools, 'powershell.exe'), `#!/bin/sh\necho run >> '${runs}'\nexit 1\n`, { mode: 0o755 });
+    const original = Object.getOwnPropertyDescriptor(process, 'platform');
+    await withEnvironment({ PATH: `${tools}:${process.env.PATH ?? ''}`, PATHEXT: '.COM;.EXE;.BAT;.CMD' }, async () => {
+      Object.defineProperty(process, 'platform', { value: 'win32' });
+      try {
+        await body(root, () => fs.readFileSync(runs, 'utf8').split('\n').length - 1);
+      } finally {
+        if (original) {
+          Object.defineProperty(process, 'platform', original);
+        }
+      }
+    });
+  }
+
+  /** A fully qualified Windows path; on POSIX a leading `//` reads as a UNC root and still opens. */
+  function windowsPath(root: string, name: string): string {
+    const file = path.join(root, name);
+    return file.startsWith('/') ? `/${file}` : file;
+  }
+
+  async function withEnvironment(values: Record<string, string>, body: () => Promise<void>): Promise<void> {
+    const saved = Object.keys(values).map((name) => [name, process.env[name]] as const);
+    Object.assign(process.env, values);
+    try {
+      await body();
+    } finally {
+      for (const [name, value] of saved) {
+        if (value === undefined) {
+          delete process.env[name];
+        } else {
+          process.env[name] = value;
+        }
+      }
+    }
+  }
+
   function temporaryRoot(): string {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ripr-start-problem-'));
     roots.push(root);

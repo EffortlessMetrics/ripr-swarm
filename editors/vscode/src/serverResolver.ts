@@ -768,6 +768,15 @@ export function probeServerVersion(
   useShell: boolean,
   timeoutMs = START_TIMEOUT_MS
 ): Promise<{ readonly binaryVersion?: string } | ResolveFailure> {
+  // cmd.exe itself starts and exits 1 when its target does not exist, which
+  // would read as a server that was found and failed (#21079). Look first.
+  if (useShell && process.platform === 'win32' && windowsShellTargetMissing(command)) {
+    return Promise.resolve({
+      message: `${detail} could not start.`,
+      detail: `${command} does not exist.`,
+      kind: 'missing_binary'
+    });
+  }
   return new Promise((resolve) => {
     // On POSIX the child leads a fresh process group so timeout cleanup can
     // terminate descendants as one bounded unit. Windows uses taskkill /T.
@@ -850,8 +859,37 @@ export function probeServerVersion(
 }
 
 /**
+ * True when cmd.exe has no file to run for a path: neither the name as written
+ * nor the name with a PATHEXT ending. Only a definite "no such file" or a
+ * folder counts; a file that cannot be inspected is left to the probe. So is a
+ * bare name (a PATH lookup) and a name holding `%`, which cmd.exe expands.
+ */
+function windowsShellTargetMissing(command: string): boolean {
+  if (!/[\\/]/.test(command) || command.includes('%')) {
+    return false;
+  }
+  const pathExt = process.env.PATHEXT?.trim() || WINDOWS_DEFAULT_PATHEXT;
+  const endings = ['', ...pathExt.split(';').map((ending) => ending.trim())];
+  return endings.every((ending) => {
+    try {
+      return fs.statSync(`${command}${ending}`).isDirectory();
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      return code === 'ENOENT' || code === 'ENOTDIR';
+    }
+  });
+}
+
+/** True when a POSIX PATH search for the bare `command` can see a regular file. */
+function isFileOnPosixPath(command: string): boolean {
+  return (process.env.PATH ?? '').split(':').some((entry) => isRegularFile(path.join(entry, command)));
+}
+
+/**
  * A start error for `command`. ENOENT also comes from a script whose
  * interpreter is missing, so a file that exists is never a missing binary.
+ * A PATH search also ends in EACCES when it only met an unreadable folder or a
+ * folder of that name, so a bare command with no file on PATH is missing.
  */
 function startFailureResult(
   command: string,
@@ -859,10 +897,12 @@ function startFailureResult(
   cause: string,
   kind: ResolveFailureKind
 ): ResolveFailure {
-  if (kind === 'missing_binary' && !(/[\\/]/.test(command) && fs.existsSync(command))) {
-    return { message: `${detail} could not start.`, detail: cause, kind };
-  }
   const notExecutable = /\b(EACCES|EPERM)\b/.test(cause);
+  const bareOnPosix = process.platform !== 'win32' && !command.includes('/');
+  const found = bareOnPosix ? isFileOnPosixPath(command) : /[\\/]/.test(command) && fs.existsSync(command);
+  if (!found && (kind === 'missing_binary' || (bareOnPosix && notExecutable))) {
+    return { message: `${detail} could not start.`, detail: cause, kind: 'missing_binary' };
+  }
   return {
     message: `${detail} ${notExecutable ? 'is not executable' : 'could not start'}.`,
     detail: cause,
