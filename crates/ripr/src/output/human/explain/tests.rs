@@ -278,6 +278,44 @@ fn verdict_change_recipe_carries_the_observed_call_shape_when_known() {
     );
 }
 
+/// #20254: an assertion shown ungraded checks another behavior, so the recipe
+/// names only the exact check to add; without one it keeps the general advice.
+#[test]
+fn an_ungraded_assertion_leaves_the_recipe_to_the_named_exact_check() {
+    let mut finding = sample_perl_finding();
+    finding.class = ExposureClass::WeaklyExposed;
+    finding.recommended_next_step = Some("add an exception assertion".to_string());
+    finding.probe.family = ProbeFamily::ErrorPath;
+    finding.activation.missing_discriminators = vec![MissingDiscriminatorFact {
+        value: "raises TypeError".to_string(),
+        reason: "no related assertion observes the exception".to_string(),
+        flow_sink: None,
+        shape: DiscriminatorShape::Other,
+        drafted_boundary: None,
+    }];
+    let by_name = "assert on the changed value itself, by name";
+    for (strength, general) in [
+        (OracleStrength::Unknown, false),
+        (OracleStrength::Strong, true),
+    ] {
+        finding.related_tests = vec![row(
+            "assert clamp(1) == 1",
+            strength,
+            RelatedTestMiss::ObservationUnconfirmed,
+        )];
+        let text = render_verdict_explanation(&finding, None);
+        assert!(
+            text.contains("assert the exact `raises TypeError`"),
+            "{text}"
+        );
+        assert_eq!(text.contains(by_name), general, "{text}");
+    }
+    finding.activation.missing_discriminators.clear();
+    finding.related_tests[0].oracle_strength = OracleStrength::Unknown;
+    let text = render_verdict_explanation(&finding, None);
+    assert!(text.contains(by_name), "{text}");
+}
+
 #[test]
 fn base_side_finding_gets_no_test_recipe() {
     // #15271: base-side evidence recommends no test change, so the

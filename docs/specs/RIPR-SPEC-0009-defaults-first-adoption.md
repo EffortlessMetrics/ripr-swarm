@@ -101,6 +101,17 @@ The default contract is:
   (compared with the host path case rule). It lives only in the reviewable file
   `init` writes, so `doctor` does not ask the user to enable a language that
   `init` could have enabled. No-config detection is unchanged.
+- The same list has a fallback for a repository with no Rust (#20301): `init`
+  adds the available preview languages whose source is present below the root,
+  such as `mypkg/price.py` with no `pyproject.toml`, to the detected ones, in
+  the order `python`, then `typescript`. A root that is a recognized Python
+  project gains nothing from it. Hidden, `docs`/`doc`, dependency (including
+  `fixtures`), virtualenv, cache and build-output directories do not count, nor
+  do generated files, `.d.ts` declarations, Python files under `typing_tests`,
+  or (JavaScript/TypeScript only) tool config files and files under the root
+  `scripts/`. Perl is never added, and the walk stops after 50,000
+  directory entries. A repository with Rust is unaffected, and `["rust"]`
+  stays when nothing is detected or found. No-config detection is unchanged.
 - `ripr init --agents` writes language-appropriate agent instructions. The
   Rust block stays byte-identical to `docs/AGENT_QUICKSTART.md`; a preview
   language (Python, TypeScript/JavaScript) gets its own test runner and
@@ -373,6 +384,24 @@ work-tree blocker retains its separate saved-patch remedy.
 An empty actionable ranking does not justify adding an unnamed focused test
 or a whole-repository clean claim. Markdown says the Rust scan did not run
 when Rust is absent or disabled; a numeric zero requires an actual Rust scan.
+
+An empty ranking from a run that analyzed no Rust is not a clean result
+(#20253): with Rust enabled, no production Rust file and no seam, pilot gives
+the reason (the Rust source was skipped as generated, or none of it is library
+or program source) and never says Rust code was checked. The closing line says
+to pass `--root <dir>` if this is the wrong directory or, when every skipped
+file was skipped for its name alone, to list hand-written ones in
+`handwritten_files`. Other languages keep their
+routes. JSON adds `analysis_status: "incomplete"` with
+`analysis_scope.limited_scope: "no_source_analyzed"` and withholds the snapshot
+pair, unless a declined or unreadable file, incomplete scope, a Python repair
+card or (with no Rust source at all) another language already explains the
+ranking. A declined file, an unreadable path or an incomplete change scope gives
+its own cause instead of this reason; when no production file was selected, the
+scope line then still says pilot analyzed no Rust code to rank.
+`ripr agent status` gives the same reason. The exit code stays `0`.
+Source that was read but holds no behavior to check keeps the ordinary no-gap
+close.
 
 Pilot's Rust ranking is repository-wide within its disclosed language scope,
 but a developer who just ran `ripr check` on a branch reads its top
@@ -1012,6 +1041,7 @@ baseline failure policy.
 
 Current tests and reports that support the contract:
 
+- `crates/ripr/tests/pilot_subdirectory_scope.rs::pilot_that_analyzed_no_code_is_not_a_clean_result`
 - `crates/ripr/src/output/placeholder_assertion/tests.rs::placeholder_shape_is_labelled_a_shape_with_a_fill_in_note`
 - `crates/ripr/src/output/placeholder_assertion/tests.rs::concrete_assertion_keeps_its_label_and_gets_no_note`
 - `crates/ripr/src/output/placeholder_assertion/tests.rs::empty_and_not_applicable_text_are_not_placeholders`

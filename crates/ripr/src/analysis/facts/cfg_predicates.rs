@@ -1348,9 +1348,20 @@ fn classify_predicate_at_depth(tokens: &[Token], depth: usize) -> CfgTestRequire
                     // unreadable operand stays unknown. The operand shares
                     // this frame's depth budget so chained `not`s cannot
                     // restart the recursion counter.
-                    match classify_predicate_at_depth(inner, depth) {
-                        Unknown => Unknown,
-                        _ => Independent,
+                    //
+                    // Reuse the operand's branch reading instead of
+                    // classifying `inner` again: a second walk per `not`
+                    // doubles the work at every level, so a 34-deep
+                    // `not(not(...))` chain never finished. `inner` with a
+                    // top-level comma never matched a readable shape, so
+                    // anything but exactly one operand stays unknown.
+                    if split_top_level_commas(inner).len() != 1 {
+                        return Unknown;
+                    }
+                    match branches.as_slice() {
+                        [Unknown] => Unknown,
+                        [_] => Independent,
+                        _ => Unknown,
                     }
                 }
                 _ => Unknown,
@@ -1472,6 +1483,48 @@ fn attribute_conditionally_introduces_path(attribute: &str) -> bool {
         }
         _ => false,
     }
+}
+
+/// The files the `path = ".."` attributes a `cfg_attr` introduces can name, in
+/// a build where its condition is not known false (#20309). `None` when the
+/// attribute cannot be read, or when a `path` in it is not one plain string
+/// literal, so the file it names is unknown.
+///
+/// Every `path = ".."` in the attribute counts, a `cfg` key of that name
+/// included: a reader that asks which files may be loaded can take one too
+/// many, never one too few.
+pub(crate) fn conditional_path_literals(attribute: &str) -> Option<Vec<String>> {
+    let tokens = positioned_tokens(attribute)?;
+    let plain: Vec<Token> = tokens.iter().map(|token| token.token.clone()).collect();
+    if let [
+        Token::Punct('#'),
+        Token::Punct('['),
+        Token::Word(name),
+        Token::Punct('('),
+        inner @ ..,
+        Token::Punct(')'),
+        Token::Punct(']'),
+    ] = plain.as_slice()
+        && name == "cfg_attr"
+        && let Some(condition) = split_top_level_commas(inner).first()
+        && availability_predicate(condition, 0) == Ok(Some(false))
+    {
+        return Some(Vec::new());
+    }
+    let mut literals = Vec::new();
+    for (at, token) in plain.iter().enumerate() {
+        if !matches!(token, Token::Word(name) if rust_ident_name(name) == "path") {
+            continue;
+        }
+        let (Some(Token::Punct('=')), Some(Token::Literal), Some(Token::Punct(',' | ')'))) =
+            (plain.get(at + 1), plain.get(at + 2), plain.get(at + 3))
+        else {
+            return None;
+        };
+        let literal = preservation_string_literal(attribute, tokens.get(at + 2)?.offset)?;
+        literals.push(preservation_string_value(literal)?);
+    }
+    (!literals.is_empty()).then_some(literals)
 }
 
 /// Walks `cfg_attr(condition, introduced...)` argument tokens at a bounded

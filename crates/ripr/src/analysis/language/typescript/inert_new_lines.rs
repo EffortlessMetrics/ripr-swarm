@@ -79,8 +79,8 @@ impl InertSpans<'_> {
 
     /// A default value that spans lines keeps every line of its signature, the
     /// closing one too: the rule for new signatures cannot tell it from the
-    /// parameters around it (`new_declaration_tests`,
-    /// `wrapped_signature_with_a_wrapped_default_value_keeps_probes`).
+    /// parameters around it (`typescript_advice_leftovers.rs`,
+    /// `a_new_signature_with_a_wrapped_default_value_keeps_its_lines`).
     fn keep_line_after_wrapped_default(&mut self, parameters: &FormalParameters<'_>) {
         let wrapped = parameters.items.iter().any(|parameter| {
             parameter

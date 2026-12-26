@@ -23,9 +23,12 @@
 //! serialized envelope; a tampered or truncated entry fails it and is
 //! corrupt-ignored, never served.
 
-use super::module_constants::{PythonModuleInstance, PythonModuleSubclass, PythonTestRebinding};
+use super::module_constants::{
+    PythonModuleConstant, PythonModuleInstance, PythonModuleSubclass, PythonTestRebinding,
+};
 use super::module_value::ForeignWrites;
 use super::source_facts::PythonSourceFacts;
+use super::value_helpers::PythonValueHelper;
 use super::{PythonImport, normalized_path};
 use crate::analysis::seam_cache::{self, CacheLayer, CacheLoad};
 use std::path::{Path, PathBuf};
@@ -33,9 +36,10 @@ use std::sync::Arc;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-/// On-disk schema version of a `python-file-facts` envelope. Any change to a
-/// serialized fact spelling (field rename, type change, new label) is a
-/// schema change: bump this so stale entries read as misses.
+/// On-disk schema version of a `python-file-facts` envelope. The rule for
+/// moving it is under "When to bump" below.
+///
+/// History of the earlier bumps; do not add to it.
 /// `11`: each file records `<module>.<attr>` writes so a test-module
 /// constant another file rebinds is not credited (#11424). `10` entries
 /// lack that fact.
@@ -125,12 +129,29 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// `45`: each test records the source of the same-module and same-class
 /// helpers it calls (`replacing_helpers`, #19495); `44` entries lack them, so
 /// a helper that replaces the owner method on its receiver is not read.
+///
+/// **When to bump (#20594).** A new, renamed or retyped fact field needs no
+/// new number. An entry's file name and its envelope both bind
+/// [`crate::build_identity::cache_identity`]: the commit of a clean checkout
+/// or of a packaged crate, a digest of the sources for a dirty or commit-less
+/// release build, and a value unique to the process otherwise. Builds from
+/// different commits or different digested sources therefore never share an
+/// entry, and this build is not served another build's field layout
+/// (`an_entry_from_another_build_is_never_served`). Bump when the part read
+/// across builds changes: the framing (`<digest>\n<json>`), the leading
+/// `analyzer_version` field the retention prune reads, or the directory
+/// layout. A known case the identity does not separate: a packaged crate edited
+/// after packaging keeps its recorded commit, so a patch applied that way
+/// which changes a fact field must change this number too.
 pub(crate) const PYTHON_FILE_FACT_SCHEMA_VERSION: &str = "45";
 
 /// Approximate per-run ceiling on newly persisted fact bytes. The parse
 /// already happened by store time, so exhausting the budget only skips the
-/// write.
-const MAX_STORE_BYTES_PER_RUN: usize = 256 * 1024 * 1024;
+/// write. The files it skips are the large ones, which finish extraction last
+/// and cost the next run most, so a whole large project must fit: pydantic-ai
+/// (3,548 files) stores 465 MB. The store ends at the same size either way; a
+/// smaller budget only spreads it over more slow runs (#20855).
+const MAX_STORE_BYTES_PER_RUN: usize = 512 * 1024 * 1024;
 
 /// Digest domain binding the envelope's identity and served fields. Distinct
 /// from every seam_cache domain so a cross-layer copy can never validate.
@@ -189,11 +210,14 @@ struct StoredFacts {
     /// The module-level lists every rebinding of a file repeats (#10914:
     /// pandas test files hold hundreds of distinct per-test rebindings).
     rebinding_modules: Interned<RebindingModuleLists>,
+    test_value_helpers: ValueHelperTable,
     /// Owner fields the workspace pass fills after the store is read (the
     /// foreign writes) or that every function of a module repeats (its module
-    /// objects).
+    /// objects, rebound names and constants).
     owner_foreign_writes: Interned<ForeignWrites>,
-    owner_module_objects: Interned<Vec<String>>,
+    owner_module_objects: Interned<Arc<Vec<String>>>,
+    owner_module_rebound_names: Interned<Arc<Vec<String>>>,
+    owner_module_constants: Interned<Vec<PythonModuleConstant>>,
 }
 
 /// [`PythonTestRebinding`]'s module-level lists, as one interned value.
@@ -205,6 +229,47 @@ struct RebindingModuleLists {
     attributes: Arc<Vec<String>>,
     module_instances: Arc<Vec<PythonModuleInstance>>,
     module_subclasses: Arc<Vec<PythonModuleSubclass>>,
+    module_constants: Arc<Vec<PythonModuleConstant>>,
+    module_approx_bands: Arc<Vec<PythonModuleConstant>>,
+    helper_names: Arc<Vec<String>>,
+    outside_test_names: Option<Arc<Vec<String>>>,
+    rewritten_names: Arc<Vec<String>>,
+}
+
+/// The file's distinct value helpers and, per test, the indexes of the ones it
+/// calls. Many tests call one helper, each with its text and its imports.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+struct ValueHelperTable {
+    values: Vec<Arc<PythonValueHelper>>,
+    tests: Vec<Vec<usize>>,
+}
+
+impl ValueHelperTable {
+    fn intern(tests: impl Iterator<Item = Vec<Arc<PythonValueHelper>>>) -> Self {
+        let mut table = Self::default();
+        for helpers in tests {
+            let interned = Interned::intern_into(&mut table.values, helpers.into_iter());
+            table.tests.push(interned);
+        }
+        table
+    }
+
+    /// The helpers of each test in order, or `None` when the table does not
+    /// cover `count` tests or an index names no helper.
+    fn expand(&self, count: usize) -> Option<Vec<Vec<Arc<PythonValueHelper>>>> {
+        if self.tests.len() != count {
+            return None;
+        }
+        self.tests
+            .iter()
+            .map(|indexes| {
+                indexes
+                    .iter()
+                    .map(|index| self.values.get(*index).cloned())
+                    .collect()
+            })
+            .collect()
+    }
 }
 
 /// Distinct values and, per item, the index of its value.
@@ -216,21 +281,24 @@ struct Interned<T> {
 
 impl<T: PartialEq> Interned<T> {
     fn intern(items: impl Iterator<Item = T>) -> Self {
-        let mut interned = Self {
-            values: Vec::new(),
-            indexes: Vec::new(),
-        };
-        for item in items {
-            let index = match interned.values.iter().rposition(|value| *value == item) {
-                Some(index) => index,
-                None => {
-                    interned.values.push(item);
-                    interned.values.len() - 1
-                }
-            };
-            interned.indexes.push(index);
-        }
-        interned
+        let mut values = Vec::new();
+        let indexes = Self::intern_into(&mut values, items);
+        Self { values, indexes }
+    }
+
+    /// The index of each item in `values`, which gains the ones it lacks.
+    fn intern_into(values: &mut Vec<T>, items: impl Iterator<Item = T>) -> Vec<usize> {
+        items
+            .map(
+                |item| match values.iter().rposition(|value| *value == item) {
+                    Some(index) => index,
+                    None => {
+                        values.push(item);
+                        values.len() - 1
+                    }
+                },
+            )
+            .collect()
     }
 }
 
@@ -273,8 +341,19 @@ impl StoredFacts {
                 attributes: std::mem::take(&mut rebinding.attributes),
                 module_instances: std::mem::take(&mut rebinding.module_instances),
                 module_subclasses: std::mem::take(&mut rebinding.module_subclasses),
+                module_constants: std::mem::take(&mut rebinding.module_constants),
+                module_approx_bands: std::mem::take(&mut rebinding.module_approx_bands),
+                helper_names: std::mem::take(&mut rebinding.helper_names),
+                outside_test_names: std::mem::take(&mut rebinding.outside_test_names),
+                rewritten_names: std::mem::take(&mut rebinding.rewritten_names),
             }
         }));
+        let test_value_helpers = ValueHelperTable::intern(
+            facts
+                .tests
+                .iter_mut()
+                .map(|test| std::mem::take(&mut test.value_helpers)),
+        );
         let test_rebindings = Interned::intern(
             facts
                 .tests
@@ -293,14 +372,29 @@ impl StoredFacts {
                 .iter_mut()
                 .map(|owner| std::mem::take(&mut owner.class_facts.module_objects)),
         );
+        let owner_module_rebound_names = Interned::intern(
+            facts
+                .owners
+                .iter_mut()
+                .map(|owner| std::mem::take(&mut owner.class_facts.module_rebound_names)),
+        );
+        let owner_module_constants = Interned::intern(
+            facts
+                .owners
+                .iter_mut()
+                .map(|owner| std::mem::take(&mut owner.module_constants)),
+        );
         Self {
             facts,
             owner_imports,
             test_imports,
             test_rebindings,
             rebinding_modules,
+            test_value_helpers,
             owner_foreign_writes,
             owner_module_objects,
+            owner_module_rebound_names,
+            owner_module_constants,
         }
     }
 
@@ -313,32 +407,44 @@ impl StoredFacts {
             test_imports,
             test_rebindings,
             rebinding_modules,
+            test_value_helpers,
             owner_foreign_writes,
             owner_module_objects,
+            owner_module_rebound_names,
+            owner_module_constants,
         } = self;
         let owner_imports = owner_imports.expand(facts.owners.len())?;
         let owner_foreign_writes = owner_foreign_writes.expand(facts.owners.len())?;
         let owner_module_objects = owner_module_objects.expand(facts.owners.len())?;
+        let owner_module_rebound_names = owner_module_rebound_names.expand(facts.owners.len())?;
+        let owner_module_constants = owner_module_constants.expand(facts.owners.len())?;
         let test_imports = test_imports.expand(facts.tests.len())?;
         let test_rebindings = test_rebindings.expand(facts.tests.len())?;
         let rebinding_modules = rebinding_modules.expand(facts.tests.len())?;
-        for (((owner, imports), foreign_writes), module_objects) in facts
-            .owners
-            .iter_mut()
-            .zip(owner_imports)
-            .zip(owner_foreign_writes)
-            .zip(owner_module_objects)
+        let test_value_helpers = test_value_helpers.expand(facts.tests.len())?;
+        for (((((owner, imports), foreign_writes), module_objects), rebound_names), constants) in
+            facts
+                .owners
+                .iter_mut()
+                .zip(owner_imports)
+                .zip(owner_foreign_writes)
+                .zip(owner_module_objects)
+                .zip(owner_module_rebound_names)
+                .zip(owner_module_constants)
         {
             owner.imports = imports;
             owner.foreign_writes = foreign_writes;
             owner.class_facts.module_objects = module_objects;
+            owner.class_facts.module_rebound_names = rebound_names;
+            owner.module_constants = constants;
         }
-        for (((test, imports), mut rebinding), lists) in facts
+        for ((((test, imports), mut rebinding), lists), value_helpers) in facts
             .tests
             .iter_mut()
             .zip(test_imports)
             .zip(test_rebindings)
             .zip(rebinding_modules)
+            .zip(test_value_helpers)
         {
             let RebindingModuleLists {
                 module_names,
@@ -347,6 +453,11 @@ impl StoredFacts {
                 attributes,
                 module_instances,
                 module_subclasses,
+                module_constants,
+                module_approx_bands,
+                helper_names,
+                outside_test_names,
+                rewritten_names,
             } = lists;
             rebinding.module_names = module_names;
             rebinding.module_bound = module_bound;
@@ -354,6 +465,12 @@ impl StoredFacts {
             rebinding.attributes = attributes;
             rebinding.module_instances = module_instances;
             rebinding.module_subclasses = module_subclasses;
+            rebinding.module_constants = module_constants;
+            rebinding.module_approx_bands = module_approx_bands;
+            rebinding.helper_names = helper_names;
+            rebinding.outside_test_names = outside_test_names;
+            rebinding.rewritten_names = rewritten_names;
+            test.value_helpers = value_helpers;
             test.imports = imports;
             test.constant_rebinding = rebinding;
         }

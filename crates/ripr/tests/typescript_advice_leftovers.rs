@@ -334,3 +334,28 @@ fn a_type_on_its_own_line_is_not_reported() -> Result<(), String> {
     assert_eq!(lines(new)?, [4, 9, 10]);
     Ok(())
 }
+
+/// Every line of the signature keeps its finding, the closing `): number {`
+/// too. Only the brackets on lines 5 and 8 have none. The rule for wrapped
+/// signatures (#21315) reads the same lines, so this holds with or without it.
+#[test]
+fn a_new_signature_with_a_wrapped_default_value_keeps_its_lines() -> Result<(), String> {
+    let source = "export function f(\n  a: number,\n  b = [\n    1,\n  ],\n): number {\n  return a + b[0];\n}\n";
+    let hunk = format!(
+        "@@ -0,0 +1,{} @@\n{}",
+        source.lines().count(),
+        source
+            .lines()
+            .map(|line| format!("+{line}\n"))
+            .collect::<String>()
+    );
+    let report = check(&[], "src/owner.ts", source, &hunk)?;
+    let lines: std::collections::BTreeSet<u64> = report["findings"]
+        .as_array()
+        .ok_or_else(|| format!("no findings: {report}"))?
+        .iter()
+        .filter_map(|finding| finding["probe"]["line"].as_u64())
+        .collect();
+    assert_eq!(lines.into_iter().collect::<Vec<_>>(), [1, 2, 3, 4, 6, 7]);
+    Ok(())
+}

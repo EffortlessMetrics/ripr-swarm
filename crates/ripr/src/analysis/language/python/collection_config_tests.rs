@@ -314,6 +314,85 @@ fn unevaluable_conftest_collection_forms_withhold_credit() -> Result<(), String>
     Ok(())
 }
 
+/// The docopt-ng conftest shape (#20293): a custom collector for a non-Python
+/// test file type.
+const COLLECT_FILE_HOOK: &str = "import pytest\n\n\ndef pytest_collect_file(file_path, parent):\n    if file_path.suffix == '.docopt':\n        return CaseFile.from_parent(path=file_path, parent=parent)\n\n\nclass CaseFile(pytest.File):\n    def collect(self):\n        return []\n";
+
+/// A plain `pytest_collect_file` only adds collectors: pytest still collects
+/// the test module, so the test keeps its credit (#20293).
+#[test]
+fn plain_collect_file_hook_keeps_credit() -> Result<(), String> {
+    for (label, conftest) in [
+        ("plain", COLLECT_FILE_HOOK.to_string()),
+        (
+            "guarded",
+            "import sys\n\nif sys.version_info >= (3, 9):\n    def pytest_collect_file(file_path, parent):\n        return None\n".to_string(),
+        ),
+        (
+            "beside-a-literal-ignore-of-another-file",
+            format!("collect_ignore = ['test_other.py']\n{COLLECT_FILE_HOOK}"),
+        ),
+    ] {
+        assert_credited(
+            label,
+            &[
+                ("tests/conftest.py", conftest.as_str()),
+                ("tests/test_calc.py", TEST_BODY),
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+/// Every other form of the hook can change what pytest collects, or is not
+/// read, and still withholds credit: a wrapper sees and may replace the
+/// combined result, and a body may touch another collection switch.
+#[test]
+fn other_collect_file_hook_forms_withhold_credit() -> Result<(), String> {
+    for (label, conftest) in [
+        (
+            "wrapper",
+            "import pytest\n\n\n@pytest.hookimpl(wrapper=True)\ndef pytest_collect_file(file_path, parent):\n    result = yield\n    return None\n",
+        ),
+        (
+            "old-style-wrapper",
+            "import pytest\n\n\n@pytest.hookimpl(hookwrapper=True)\ndef pytest_collect_file(file_path, parent):\n    outcome = yield\n    outcome.force_result(None)\n",
+        ),
+        (
+            "specname",
+            "import pytest\n\n\n@pytest.hookimpl(specname='pytest_collect_file')\ndef extra(file_path, parent):\n    return None\n",
+        ),
+        ("assigned", "pytest_collect_file = make_hook()\n"),
+        (
+            "body-names-another-switch",
+            "collect_ignore = []\n\n\ndef pytest_collect_file(file_path, parent):\n    collect_ignore.append(file_path.name)\n",
+        ),
+        (
+            "body-registers-another-hook",
+            "def pytest_collect_file(file_path, parent):\n    parent.config.pluginmanager.register(Plugin(), 'pytest_collect_file')\n",
+        ),
+        (
+            "class-held",
+            "class Plugin:\n    def pytest_collect_file(self, file_path, parent):\n        return None\n",
+        ),
+        (
+            "async",
+            "async def pytest_collect_file(file_path, parent):\n    return None\n",
+        ),
+        ("name-in-guard", "if pytest_collect_file:\n    pass\n"),
+    ] {
+        assert_withheld(
+            label,
+            &[
+                ("tests/conftest.py", conftest),
+                ("tests/test_calc.py", TEST_BODY),
+            ],
+            "pytest.collection(unevaluated conftest)",
+        )?;
+    }
+    Ok(())
+}
+
 const GUARDED_IGNORE: &str = "import sys\n\ncollect_ignore = []\nif sys.version_info < (3, 14):\n    collect_ignore.extend([\"test_other.py\"])\nelse:\n    collect_ignore_glob = [\"legacy_*.py\"]\n";
 
 /// A guarded `collect_ignore` withholds only the paths either branch could
