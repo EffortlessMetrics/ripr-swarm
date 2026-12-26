@@ -2907,6 +2907,38 @@ idx + 1 });` got no pin and read as a gap although
    the pinned value (`fixtures/err_tail_if_arm_same_variant_control`,
    `fixtures/err_else_if_arm_same_variant_control`,
    `fixtures/err_else_if_arm_opaque_sibling_control`).
+   An exit may also be one call `receiver.map_err(|..| Type::Sibling ..)`,
+   `receiver.map_err(Type::Sibling)`, `receiver.ok_or(Type::Sibling ..)` or
+   `receiver.ok_or_else(|| Type::Sibling ..)` (#15274). On a standard
+   `Result` or `Option` these methods return `Ok(..)` or an `Err` holding
+   exactly that value, so the exit is read as `Err(Type::Sibling ..)`
+   (`fixtures/err_early_return_converted_tail_exact_pin`). The receiver must
+   be one by construction, because no search can show that a workspace,
+   dependency or generated file defines no method of that name. It is a
+   `&str` parameter followed only by calls with literal arguments of `trim`,
+   `trim_start`, `trim_end`, `parse`, `find`, `rfind`, `split_once`,
+   `rsplit_once`, `strip_prefix`, `strip_suffix` and, after `parse`, `ok`.
+   These are inherent methods, which no trait can replace on that receiver.
+   Nothing else in the owner may bind the parameter's name (`r#name` is the
+   same name), hand it to a macro or declare an item, and no generic, item,
+   import, glob or item macro in the scopes around the owner may take the type
+   name `str`. Any other receiver, such as a helper call or a value of
+   a workspace type, refuses
+   (`fixtures/err_early_return_workspace_map_err_control`). The exit is parsed
+   whole: a converter that builds the changed variant refuses
+   (`fixtures/err_early_return_converted_same_variant_control`), and so does a
+   block or conditional closure body, a converter passed by function name, a
+   method after the conversion or an attribute inside it. The diff must
+   leave every line of the exit alone: a conversion the diff appends removes
+   no line, yet the old exit may have built the pinned error
+   (`fixtures/err_early_return_appended_conversion_control`), so without the
+   diff's lines the exit is not read either, nor when a line the diff adds to
+   the owner holds `/*` or `*/`. Limit: declarations outside the owner are
+   read only as the diff leaves them. `Type::Sibling` may have been an
+   associated constant before the diff, or `str` a workspace type the diff
+   removes, and neither is detected; nor is a derive or attribute macro that
+   emits a type named `str`. Every exit above must read the same with its
+   comments blanked.
    The gate reads only the new owner, so every error-variant pin (early
    return, tail arm or chain arm) also refuses when the diff removes lines
    of the owner other than the changed line's own old text: a removed arm or
@@ -5488,6 +5520,29 @@ value (a shadowing local binding, a foreign same-name function) is decided by th
 ordinary classification rules.
 Implementation: `substitute_owner_call`.
 
+### Plain block operands (#20287)
+
+An `assert_eq!` whose one operand is a plain block ending in a call of the
+owner, and whose other operand is a literal, is read as that call:
+`assert_eq!({ let y = 6; cut(y) }, 3);` is `assert_eq!(cut(6), 3);`. The
+block may be parenthesized. It carries no label, modifier (`unsafe`, `async`,
+`const`, `try`) or attribute. Each statement is `let <name> = <literal>;`
+with an immutable plain name, no type annotation, no `else`, no attribute and
+an integer, `bool` or `char` literal, and no two statements bind one name.
+The tail is one path-spelled call with no macro call, closure, nested block
+or item; its arguments name nothing but the block's own bindings, each as a
+whole one-segment path expression. The reading writes each literal in place
+of its name. It applies to a sync free function returning a primitive scalar,
+under the same mask and same-value gates as the function-pointer reading
+(#9478), and every owner-identity and execution gate then judges the call.
+Refused, keeping the earlier reading: a block that reads a name bound
+outside it, a `use`, item, `mut` binding or expression statement in the
+block, and a tail that is more than the one call. Not read yet: a block bound
+by `let` before the assertion, and a call inside a closure.
+Implementation: `classify/owner_pin/block_tail.rs` (`block_tail_reading`).
+Tests: `crates/ripr/tests/block_tail_owner_call.rs`,
+`classify::owner_pin::block_tail::tests`.
+
 ## Implementation Mapping
 
 - `crates/ripr/src/analysis/classifier.rs`: `generated_owner_probe` reads an
@@ -5718,8 +5773,23 @@ unmet condition keeps today's reading:
    one flat argument list) or as the whole initializer of another plain `let`
    (`let b = a;`), which is read through to the literal for up to four
    copies. Any other spelling leaves the fold unread (#17956, #20188), and so
-   does a `let` under a `cfg` attribute, which may be compiled out. A module
-   `const` argument is not resolved.
+   does a `let` under a `cfg` attribute, which may be compiled out. An argument
+   that is a const-style name (`price(A, A)`) resolves to the literal of the
+   test file's `const` only when the file's text settles what the name is: the
+   file declares the name exactly once in any role, as an unattributed `const
+   A: <integer type> = <decimal literal>;` that fits its type (16 bits for
+   `usize` and `isize`) and is a direct item of the scope holding the test
+   `fn`, or of the file when that scope is a direct `mod` of the file whose own
+   items include `use super::*;`; no `use` in the file spells the name; the
+   test `fn` holds no item of its own and invokes only standard assertion and
+   formatting macros, with no `const`, `static` or `use` token in its text; for
+   a const of the file read from that `mod`, no macro call sits outside a `fn`
+   body in the `mod`, and neither the `mod` nor anything in it carries an
+   attribute but lint levels, `cfg`, test markers, documentation and derives of
+   standard traits; and the file defines no `macro_rules!` macro and its code
+   is ASCII with no raw identifier. Any other const argument leaves the fold
+   unread (#20188). The literal is the const's value in the analyzed tree, also
+   when the diff retunes the const.
 4. At every such call the owner folds to the same value under the current and
    the baseline body, while a grid of integer arguments (each parameter over
    `0, 1, 2, 3, 5, 6, 7, 10`, at most three parameters; a single-parameter

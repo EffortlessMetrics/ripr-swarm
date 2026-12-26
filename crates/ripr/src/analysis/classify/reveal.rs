@@ -5260,7 +5260,33 @@ fn analyze_related_assertions(
             != test.assertions.len().saturating_sub(literal_only)
                 + claims_candidates.len()
                 + tolerance_candidates.len();
-        refused_context |= refused_here;
+        // #6929: a refusal only says "the assertion's context is
+        // unestablished" for the changed owner when the refused assertion
+        // could call it. An assertion that calls only a namesake of a free
+        // owner (`Other::parse(..)` beside the changed `parse`) keeps its
+        // row's refusal tag but does not supply that reason.
+        let namesake_refusals = if refused_here && return_admission.owner_is_free_function {
+            let owner_name = match_context.owner_callee.unwrap_or("");
+            test.assertions
+                .iter()
+                .filter(|assertion| !constant_only_assertion(assertion))
+                .filter(|assertion| !(return_admission.assertion_admitted)(test, assertion))
+                .filter(|assertion| {
+                    super::assertion_calls_only_a_free_function_namesake(
+                        &assertion.text,
+                        owner_name,
+                        true,
+                    )
+                })
+                .count()
+        } else {
+            0
+        };
+        refused_context |= refused_here
+            && assertions.len() + namesake_refusals
+                != test.assertions.len().saturating_sub(literal_only)
+                    + claims_candidates.len()
+                    + tolerance_candidates.len();
         if assertions.is_empty() {
             related.push(RelatedTest {
                 name: test.name.clone(),
