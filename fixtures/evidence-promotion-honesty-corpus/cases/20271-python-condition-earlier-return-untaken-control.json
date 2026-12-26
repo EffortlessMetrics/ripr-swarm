@@ -1,0 +1,22 @@
+{
+  "id": "python_condition_earlier_return_untaken_control",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_condition_earlier_return_untaken_control",
+  "vector": "a_call_that_skips_the_earlier_return_keeps_credit",
+  "control": "must_stay_exposed",
+  "probe_family": "predicate",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "must_promote"
+    },
+    {
+      "type": "expected_class",
+      "class": "exposed"
+    }
+  ]
+}
