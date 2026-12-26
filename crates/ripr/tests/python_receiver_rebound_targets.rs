@@ -623,6 +623,14 @@ fn an_unread_container_append_stays_weak_however_the_receiver_is_rebuilt() -> Re
             "    v = Version()\n    (v) = Version()\n    assert v.add(5) == 5\n",
         ),
         (
+            "append-rebuilt-parenthesized-with-look-alike",
+            "    v = Version()\n    assert v.add(5) == 5\n    (v) = Version()\n    \"\"\"\n    v = Version()\n    \"\"\"\n",
+        ),
+        (
+            "append-rebuilt-continued-with-look-alike",
+            "    v = Version()\n    assert v.add(5) == 5\n    v \\\n        = Version()\n    d = dict(\n        v=1)\n",
+        ),
+        (
             "append-rebuilt-between-calls",
             "    v = Version()\n    v.add(5); v = Version()\n    assert v.add(5) == 5\n",
         ),

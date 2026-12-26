@@ -3850,8 +3850,9 @@ pub(super) fn binding_target_for_construction(
 /// a factory, a conditional expression), a binding under `if`, `for`, `while`,
 /// `with`, `try` or `match`, any other binding form of `var`, `var` as a
 /// parameter, a body that binds the class spelling itself, a body that spells
-/// `nonlocal` or `global` anywhere, a body with a `;` anywhere, and a
-/// construction that does not start its own line as `var = ...`.
+/// the letters `nonlocal` or `global` anywhere, a body with a `;` or a `\`
+/// line continuation anywhere, and a construction that does not start its
+/// own line as `var = ...`.
 fn rebuilt_only_by(body: &str, var: &str, class_local: &str) -> bool {
     let root = class_local.split('.').next().unwrap_or(class_local);
     // A nested scope reaches this one only through `nonlocal` or `global`,
@@ -3904,7 +3905,15 @@ fn rebuilt_only_by(body: &str, var: &str, class_local: &str) -> bool {
     // joins no statements with `;`. Readers that scan the test's lines for a
     // binding of `var` then see every one of them, as they see a single
     // binding: `x(); v = Cls()` and `(v) = Cls()` hide the binding from them.
-    if text_contains(body, ";") || built.len() != plain_assignment_lines(body, var) {
+    // The line count is the same number only when no construction hides its
+    // target from it: a `\` continuation or a parenthesized target would let
+    // a look-alike line (in a string, or a keyword argument) stand in for it.
+    if text_contains(body, ";")
+        || body
+            .lines()
+            .any(|line| line.trim_end().ends_with('\\') || parenthesized_target(line, var))
+        || built.len() != plain_assignment_lines(body, var)
+    {
         return false;
     }
     // Keeping one construction, any further binding of `var` left in the
@@ -3914,6 +3923,23 @@ fn rebuilt_only_by(body: &str, var: &str, class_local: &str) -> bool {
     };
     rest.push(first);
     !super::module_constants::body_rebinds_name(&rest, var)
+}
+
+/// Whether `line` starts with `(name) =`, however many parentheses.
+fn parenthesized_target(line: &str, name: &str) -> bool {
+    let blank = |ch: char| ch == ' ' || ch == '\t';
+    let opened = line.trim_start_matches(|ch: char| blank(ch) || ch == '(');
+    if opened.len() == line.trim_start().len() {
+        return false;
+    }
+    let Some(rest) = opened.strip_prefix(name) else {
+        return false;
+    };
+    if rest.chars().next().is_some_and(is_python_identifier_char) {
+        return false;
+    }
+    let closed = rest.trim_start_matches(|ch: char| blank(ch) || ch == ')');
+    closed.starts_with('=') && !closed.starts_with("==")
 }
 
 fn is_unaliased_import(statement: &Stmt, dotted: bool) -> bool {

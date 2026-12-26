@@ -1606,9 +1606,10 @@ same-named call neither supplies nor cancels the refusal. Pinned by the
    when every binding is a `v = Cls(...)` statement of the test function
    itself, with that call as the whole value: a binding under `if`, a loop,
    `with`, `try` or `match`, any other value or binding form of `v`, a
-   parameter `v`, a body that binds `Cls`, a body that spells `nonlocal`
-   or `global`, a body with a `;`, or a construction that does not start
-   its own line as `v = ...` leaves it unbound; such a rebuilt `v` fixes the
+   parameter `v`, a body that binds `Cls`, a body with the letters
+   `nonlocal` or `global`, a `;` or a `\` line continuation anywhere, or
+   a construction that does not start its own line as `v = ...` leaves it
+   unbound; such a rebuilt `v` fixes the
    class a `v.m(` call runs on, not one instance, so a read of state or an
    effect the call left on `v` still needs the single assignment, while the
    gates that withhold result credit for a changed print, file write,
