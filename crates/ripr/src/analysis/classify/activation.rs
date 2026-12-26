@@ -13560,7 +13560,16 @@ pub(super) fn constant_boundary_literals(
         .iter()
         .filter_map(|operand| {
             let constant = boundary_constant(owner, operand, index);
-            visible_operand(operand, constant.as_ref())
+            let own = constant.as_ref().is_none_or(|constant| {
+                index.files().get(&owner.file).is_some_and(|file| {
+                    super::argument_fold::declared_beside(
+                        &file.data().source,
+                        owner,
+                        &constant.name,
+                    )
+                })
+            });
+            visible_operand(operand, constant.as_ref()).filter(|_| own)
         })
         .map(|operand| operand.value.replace('_', ""))
         .collect()

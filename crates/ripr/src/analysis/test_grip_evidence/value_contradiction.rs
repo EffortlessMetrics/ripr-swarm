@@ -461,11 +461,17 @@ impl PointerReturnChange {
         // #19705: byte literals are read as their `u8` integers on both
         // versions, and at each call in [`Self::refuses_call`].
         let reads_chars = char_literal::takes_char(owner.body.as_str());
+        let current: SourceText = read_quoted_literals(owner.body.as_str(), reads_chars)
+            .map_or_else(|| owner.body.clone(), Into::into);
+        let after = read_quoted_literals(after, reads_chars).unwrap_or_else(|| after.to_string());
+        // `'a'` is read as `97u32`, which the owner may spell elsewhere too.
+        if current.matches(after.as_str()).count() != 1 {
+            return None;
+        }
         Some(Self {
-            current: read_quoted_literals(owner.body.as_str(), reads_chars)
-                .map_or_else(|| owner.body.clone(), Into::into),
+            current,
             before: read_quoted_literals(before, reads_chars).unwrap_or_else(|| before.to_string()),
-            after: read_quoted_literals(after, reads_chars).unwrap_or_else(|| after.to_string()),
+            after,
             baseline: OnceLock::new(),
             reads_chars,
             integer_names_trusted,

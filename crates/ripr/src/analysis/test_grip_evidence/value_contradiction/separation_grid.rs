@@ -19,6 +19,10 @@ const MAX_SPELLED_VALUES: usize = 8;
 /// The ones that the versions spell matter most.
 const LEAST_GRID: [i128; 2] = [0, 1];
 const MAX_VALUES_OF_FOUR: usize = 8;
+/// The neighbours of the last `char` and of the surrogates between two ranges
+/// of `char`. A `char` parameter is read as a number (#21280) and never holds
+/// one of these, so a difference there is none for any call.
+const NEVER_A_CHAR: [i128; 3] = [0xd800, 0xdfff, 0x11_0000];
 
 /// The values each of `parameters` parameters takes: the fixed values, then
 /// those that either version spells.
@@ -45,7 +49,10 @@ pub(super) fn separation_grid(
     // that shifts its operand (`n + 1 > 50`).
     let above = spelled.iter().filter_map(|value| value.checked_add(1));
     let below = spelled.iter().filter_map(|value| value.checked_sub(1));
-    for value in spelled.iter().copied().chain(above).chain(below) {
+    let beside = above
+        .chain(below)
+        .filter(|value| !NEVER_A_CHAR.contains(value));
+    for value in spelled.iter().copied().chain(beside) {
         if grid.len() == most {
             break;
         }

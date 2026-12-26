@@ -1,4 +1,4 @@
-use super::read_chars;
+use super::{read_chars, takes_char};
 
 #[test]
 fn a_char_in_code_reads_as_its_code_point() {
@@ -50,5 +50,19 @@ fn text_without_a_char_in_code_is_left_alone() {
         "",
     ] {
         assert_eq!(read_chars(text), None, "{text}");
+    }
+}
+
+#[test]
+fn a_parameter_called_char_leaves_the_function_alone() {
+    for (parameters, takes) in [
+        ("c: char, n: u32", true),
+        ("uchar: char, n: u32", true),
+        ("char: char, u32: u32", false),
+        ("char : u32, c: char", false),
+        ("n: u32", false),
+    ] {
+        let function = format!("fn f({parameters}) -> u32 {{ 0 }}");
+        assert_eq!(takes_char(&function), takes, "{parameters}");
     }
 }

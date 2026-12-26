@@ -6,6 +6,9 @@ id = "RIPR-SPEC-0197"
 tests = [
   "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/char_literal/tests.rs::a_char_in_code_reads_as_its_code_point",
   "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/char_literal/tests.rs::text_without_a_char_in_code_is_left_alone",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/char_literal/tests.rs::a_parameter_called_char_leaves_the_function_alone",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/tests.rs::a_changed_char_beside_its_own_number_is_not_compared",
+  "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/separation_grid/tests.rs::no_difference_is_found_at_a_number_that_is_no_char",
   "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/separation_grid/tests.rs::a_difference_at_a_spelled_value_or_beside_it_is_found",
   "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/separation_grid/tests.rs::spelled_values_come_before_their_neighbours_up_to_a_limit",
   "crates/ripr/src/analysis/test_grip_evidence/value_contradiction/separation_grid/tests.rs::four_parameters_take_the_values_that_the_versions_spell",

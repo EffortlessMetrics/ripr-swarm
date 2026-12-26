@@ -34,13 +34,26 @@ pub(super) fn read_in_change(
 }
 
 /// Whether the function takes a `char` and returns none, so that its `char`
-/// values can be read as code points on every surface.
+/// values can be read as code points on every surface. A parameter that is
+/// itself called `char` would become a second `u32`, so it is left alone.
 pub(super) fn takes_char(function: &str) -> bool {
     function
         .split('{')
         .next()
         .and_then(|signature| signature.rsplit_once("->"))
-        .is_some_and(|(parameters, returned)| names_char(parameters) && !names_char(returned))
+        .is_some_and(|(parameters, returned)| {
+            names_char(parameters) && !names_char(returned) && !binds_char(parameters)
+        })
+}
+
+/// `char: char`, but not `char::from(..)`.
+fn binds_char(parameters: &str) -> bool {
+    parameters.match_indices("char").any(|(at, name)| {
+        let after = parameters[at + name.len()..].trim_start();
+        !follows_word(parameters.as_bytes(), at)
+            && after.starts_with(':')
+            && !after.starts_with("::")
+    })
 }
 
 fn names_char(text: &str) -> bool {

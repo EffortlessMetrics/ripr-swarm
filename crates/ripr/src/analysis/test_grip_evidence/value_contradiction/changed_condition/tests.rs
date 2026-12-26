@@ -220,18 +220,32 @@ fn only_one_changed_condition_and_nothing_else_is_compared() {
 
 #[test]
 fn calls_are_whole_names_in_code() {
-    let calls = owner_calls("// f(1)\nf(2); xf(3); f_x(4); \"f(5)\"; m::f(6, ',');", "f");
+    let calls = owner_calls(
+        "// f(1)\nf(2); xf(3); f_x(4); \"f(5)\"; m::f(6, ','); x.f(7);",
+        "f",
+    );
     let texts = calls
         .into_iter()
         .flatten()
-        .map(|(text, arguments)| (text, arguments.len()))
+        .map(|call| {
+            (
+                call.text,
+                call.arguments.len(),
+                call.path,
+                call.on_a_receiver,
+            )
+        })
         .collect::<Vec<_>>();
     assert_eq!(
         texts,
-        [("f(2)".to_string(), 1), ("f(6, ',')".to_string(), 2)]
+        [
+            ("f(2)".to_string(), 1, vec![], false),
+            ("f(6, ',')".to_string(), 2, vec!["m".to_string()], false),
+            ("f(7)".to_string(), 1, vec![], true),
+        ]
     );
-    assert_eq!(owner_calls("f(1); let g = f;", "f"), None);
-    assert_eq!(owner_calls("g(1);", "f"), None);
+    assert!(owner_calls("f(1); let g = f;", "f").is_none());
+    assert!(owner_calls("g(1);", "f").is_none());
 }
 
 #[test]

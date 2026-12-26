@@ -386,6 +386,25 @@ fn a_call_that_the_edit_does_not_change_is_not_credited() -> Result<(), String> 
             "assert_eq!(f(1, 50), 2);",
             true,
         ),
+        // So may the arguments of a macro that itself returns nothing.
+        (
+            "    println!(\"{}\", { if n == 50 { return 9; } n });\n",
+            "",
+            "assert_eq!(f(1, 50), 9);",
+            false,
+        ),
+        (
+            "    println!(\"{}\", { leave!(n == 50); n });\n",
+            "",
+            "assert_eq!(f(1, 50), 2);",
+            false,
+        ),
+        (
+            "    assert!(n != 7, \"return {}?\", { let k = n; k });\n",
+            "",
+            "assert_eq!(f(1, 50), 2);",
+            true,
+        ),
     ] {
         let lib = format!(
             "{LEAVE}pub fn f(a: i32, n: i32) -> i32 {{\n{before}{IF}{after}}}\n\npub fn side(n: i32) -> i32 {{\n    std::hint::black_box(n)\n}}\n"
@@ -424,6 +443,129 @@ fn a_call_that_the_edit_does_not_change_is_not_credited() -> Result<(), String> 
                 "{limit}, {other}: {findings:?}"
             );
         }
+    }
+    Ok(())
+}
+
+/// A call separates the versions only when it runs and names the changed
+/// function. A computed part has no literal boundary, so such a call is the
+/// one thing that could speak for it.
+#[test]
+fn only_a_call_of_the_owner_that_runs_separates_the_versions() -> Result<(), String> {
+    const TWINS: &str = "struct X;\nimpl X {\n    fn f(a: i32, n: i32) -> i32 { if a > 0 && n * 2 >= 10 { 1 } else { 2 } }\n    fn g(&self) -> i32 { X::f(1, 5) }\n}\nmod other {\n    pub fn f(a: i32, n: i32) -> i32 { if a > 0 && n * 2 >= 10 { 1 } else { 2 } }\n}\n";
+    for (body, separates) in [
+        ("assert_eq!(f(1, 5), 2);", true),
+        ("assert_eq!(invisible::f(1, 5), 2);", true),
+        ("let g = || f(1, 5);\n    assert_eq!(g(), 2);", true),
+        (
+            "[(1, 5)].iter().for_each(|(a, n)| assert_eq!(f(*a, *n), 2));",
+            true,
+        ),
+        // Nothing calls the closure, the function or the future.
+        (
+            "assert_eq!(f(1, 4), 2);\n    let unused = || f(1, 5);",
+            false,
+        ),
+        ("assert_eq!(f(1, 4), 2);\n    let _ = || f(1, 5);", false),
+        (
+            "assert_eq!(f(1, 4), 2);\n    fn unused() { assert_eq!(f(1, 5), 2); }",
+            false,
+        ),
+        (
+            "assert_eq!(f(1, 4), 2);\n    let _later = async { f(1, 5) };",
+            false,
+        ),
+        // Another function of the same name.
+        (
+            "assert_eq!(f(1, 4), 2);\n    assert_eq!(other::f(1, 5), 1);",
+            false,
+        ),
+        (
+            "assert_eq!(f(1, 4), 2);\n    assert_eq!(X::f(1, 5), 1);",
+            false,
+        ),
+    ] {
+        let lib = "pub fn f(a: i32, n: i32) -> i32 {\n    if a > 0 && n * 2 > 10 {\n        1\n    } else {\n        2\n    }\n}\n";
+        let test =
+            format!("use invisible::f;\n\n{TWINS}\n#[test]\nfn pinned() {{\n    {body}\n}}\n");
+        let findings = findings(lib, "    if a > 0 && n * 2 >= 10 {", &test)?;
+        assert!(!findings.is_empty(), "premise: {body}");
+        let named = findings.iter().any(|finding| {
+            finding
+                .ripr
+                .infect
+                .summary
+                .contains("give different answers at `f(")
+        });
+        let exposed = findings
+            .iter()
+            .any(|finding| finding.class == ExposureClass::Exposed);
+        assert_eq!(
+            (named, exposed),
+            (separates, separates),
+            "{body}: {findings:?}"
+        );
+    }
+    // An associated function is named through its own type.
+    for (call, exposed) in [("S::f(1, 5), 2", true), ("X::f(1, 5), 1", false)] {
+        let lib = "pub struct S;\nimpl S {\n    pub fn f(a: i32, n: i32) -> i32 {\n        if a > 0 && n * 2 > 10 { 1 } else { 2 }\n    }\n}\n";
+        let test = format!(
+            "use invisible::S;\n\n{TWINS}\n#[test]\nfn pinned() {{\n    assert_eq!(S::f(1, 4), 2);\n    assert_eq!({call});\n}}\n"
+        );
+        let findings = findings_at(
+            lib,
+            4,
+            "        if a > 0 && n * 2 >= 10 { 1 } else { 2 }",
+            &test,
+        )?;
+        assert!(!findings.is_empty(), "premise: {call}");
+        assert_eq!(
+            findings
+                .iter()
+                .any(|finding| finding.class == ExposureClass::Exposed),
+            exposed,
+            "{call}: {findings:?}"
+        );
+    }
+    Ok(())
+}
+
+/// The limit is the constant that the function reads, not one of the same name
+/// that another module of its file declares.
+#[test]
+fn an_imported_limit_is_not_read_from_another_module() -> Result<(), String> {
+    for (items, exposed) in [
+        ("const LIMIT: i32 = 50;", true),
+        (
+            "use limits::LIMIT; mod inner { pub const LIMIT: i32 = 50; }",
+            false,
+        ),
+        (
+            "use limits::*; mod inner { pub const LIMIT: i32 = 50; }",
+            false,
+        ),
+    ] {
+        let lib = format!(
+            "mod limits;\n{}\npub fn f(a: i32, n: i32) -> i32 {{\n    if a > 0 && n > LIMIT {{\n        1\n    }} else {{\n        2\n    }}\n}}\n",
+            items.replace("; ", ";\n").replace("{ ", "{\n")
+        );
+        let line = lib.lines().count() - 5;
+        let test = "use invisible::f;\n\n#[test]\nfn pinned() {\n    assert_eq!(f(1, 50), 2);\n}\n";
+        let findings = findings_with_modules(
+            &lib,
+            line,
+            "    if a > 0 && n >= LIMIT {",
+            test,
+            &[("src/limits.rs", "pub const LIMIT: i32 = 60;\n")],
+        )?;
+        assert!(!findings.is_empty(), "premise: {lib}");
+        assert_eq!(
+            findings
+                .iter()
+                .any(|finding| finding.class == ExposureClass::Exposed),
+            exposed,
+            "{items}: {findings:?}"
+        );
     }
     Ok(())
 }

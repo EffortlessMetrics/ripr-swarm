@@ -83,3 +83,22 @@ fn four_parameters_take_the_values_that_the_versions_spell() -> Result<(), Strin
     );
     Ok(())
 }
+
+/// `c == '\u{10FFFF}'` holds for no `char` above it, and no `char` stands
+/// between `'\u{D7FF}'` and `'\u{E000}'`.
+#[test]
+fn no_difference_is_found_at_a_number_that_is_no_char() -> Result<(), String> {
+    for (after, before, differ) in [
+        ("n > 1114111", "n > 1114111 && n < 0", false),
+        ("n > 55295", "n >= 57344", false),
+        ("n > 55294", "n >= 57344", true),
+        ("n > 1114110", "n > 1114111", true),
+    ] {
+        assert_eq!(
+            versions_differ_on_small_inputs(&owner(after)?, &owner(before)?),
+            differ,
+            "{before} -> {after}"
+        );
+    }
+    Ok(())
+}
