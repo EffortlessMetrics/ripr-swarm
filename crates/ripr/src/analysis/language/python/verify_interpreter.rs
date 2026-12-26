@@ -77,7 +77,7 @@ pub(crate) const VERIFY_CWD: &str = "suggested_verify_cwd: ";
 /// A tool-only configuration file (a lint-only `setup.cfg`, a `tox.ini` or
 /// `pytest.ini` inside a test directory) is not ownership evidence: moving
 /// the verify cwd there would drop the enclosing project from the import path.
-fn owns_python_project(dir: &Path) -> bool {
+pub(super) fn owns_python_project(dir: &Path) -> bool {
     let declares = |file: &str, sections: &[&str]| {
         crate::bounded_input::read_repository_artifact(dir.join(file)).is_ok_and(|text| {
             text.lines().any(|line| {
@@ -303,6 +303,15 @@ fn cap_unestablished_src_import(project: &Path, nested_dir: Option<&str>, eviden
     if src_import_unestablished(project, test_file) {
         cap_confidence(evidence, "medium");
     }
+}
+
+/// Whether the project at `root` is a `src/`-layout Python project whose
+/// package no static fact makes importable for an arbitrary test (#17341):
+/// the reading the route confidence uses, with no test file to clear the
+/// import need. `ripr doctor` reads it to say that the printed pytest command
+/// needs the project installed first.
+pub(crate) fn src_layout_import_unestablished(root: &Path) -> bool {
+    src_import_unestablished(root, None)
 }
 
 /// Whether `project` is a `src/`-layout Python project whose package is not

@@ -472,7 +472,11 @@ fn extract_tests_expanding_suite_factories(
             }
         }
         let mut member_only = default_member_only_locals(&imports, &code);
-        member_only.extend(namespace_member_call_locals(&imports, &code));
+        member_only.extend(namespace_member_call_locals(
+            &imports,
+            &code,
+            source_type_for(file).is_jsx(),
+        ));
         let named_imports = || {
             imports.iter().filter(|import| {
                 !import.namespace
@@ -2729,10 +2733,27 @@ fn default_member_only_locals(imports: &[TypeScriptImport], code: &str) -> Vec<(
 /// destructure, a shadowing declaration or parameter), an index access, a
 /// member assignment, update or `delete`, and a member of another object
 /// spelled the same.
-fn namespace_member_call_locals(imports: &[TypeScriptImport], code: &str) -> Vec<(String, String)> {
+///
+/// A string literal that spells the local is text, not a use of the binding
+/// (#20570: radash tests hold `assert.include(id, '_')` beside
+/// `import * as _`), so literal contents are masked before the search; a
+/// template `${...}` interpolation stays code. A JSX file is searched
+/// unmasked, because the masker does not read JSX text and an apostrophe
+/// there could hide real code.
+fn namespace_member_call_locals(
+    imports: &[TypeScriptImport],
+    code: &str,
+    jsx: bool,
+) -> Vec<(String, String)> {
     if file_is_opaque(code) {
         return Vec::new();
     }
+    let unquoted = if jsx {
+        None
+    } else {
+        byte_preserving_code_mask(code)
+    };
+    let code = unquoted.as_deref().unwrap_or(code);
     const WRITES: [&str; 17] = [
         "++", "--", "+=", "-=", "*=", "/=", "%=", "**=", "<<=", ">>=", ">>>=", "&=", "|=", "^=",
         "&&=", "||=", "??=",
@@ -4680,6 +4701,17 @@ fn describe_spelling_registers_a_test(
             .registration_is_known_in(call, false, &resolved.names)
 }
 
+/// A callee `NAME.test` or `NAME.it` with a plain identifier root and no
+/// modifier: the `node:test` member spelling (#20187).
+fn node_test_member_callee(call: &oxc_ast::ast::CallExpression<'_>) -> bool {
+    matches!(
+        call.callee.get_inner_expression(),
+        Expression::StaticMemberExpression(member)
+            if matches!(member.property.name.as_str(), "test" | "it")
+                && matches!(member.object.get_inner_expression(), Expression::Identifier(_))
+    )
+}
+
 fn renamed_registration_is_known(
     call: &oxc_ast::ast::CallExpression<'_>,
     registration: Option<&RegistrationScope>,
@@ -4695,9 +4727,19 @@ fn renamed_registration_is_known(
                 .context
                 .registration_is_known_in(call, false, &resolved.names);
     }
+    // #20187: `runner.test(...)` / `runner.it(...)` on `node:test`'s default
+    // export (`const runner = require('node:test')`) registers a test like
+    // `runner(...)`. Admission accepts that shape only for a `node:test`
+    // default binding, and the call owes the same skip/todo options fence.
+    if matches!(root, TestDeclarationRoot::Test) && node_test_member_callee(call) {
+        return declaration_options_are_active_with_undefined(call, resolved.unshadowed_undefined)
+            && resolved
+                .context
+                .registration_is_known_in(call, false, &resolved.names);
+    }
     // The renamed local is the root of the callee chain (`t(...)`,
-    // `t.only(...)`); a member read off the namespace (`runner.test(...)`)
-    // is not a renamed spelling and stays unindexed as before.
+    // `t.only(...)`); any other member read off a namespace stays unindexed
+    // as before.
     let Some(local) = callee_root_name(&call.callee) else {
         return false;
     };

@@ -46,18 +46,6 @@ fn owner_finding(
     name: &str,
     test: &str,
 ) -> Result<OwnerFinding, String> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let root = std::env::temp_dir().join(format!(
-        "ripr-ts-collapsed-ternary-{label}-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    std::fs::create_dir_all(&root).map_err(|error| format!("mkdir {}: {error}", root.display()))?;
-    let workspace = Workspace(root);
-    let root = &workspace.0;
-    write_file(root, "ripr.toml", "[languages]\nenabled = ['typescript']\n")?;
-    write_file(root, "src/lib.ts", owner)?;
-    write_file(root, "tests/lib.test.ts", test)?;
     let lines: Vec<&str> = owner.lines().collect();
     let new = lines
         .get(line - 1)
@@ -74,34 +62,10 @@ fn owner_finding(
         }
     }
     let count = lines.len();
-    write_file(
-        root,
-        "change.diff",
-        &format!(
-            "diff --git a/src/lib.ts b/src/lib.ts\n--- a/src/lib.ts\n+++ b/src/lib.ts\n@@ -1,{count} +1,{count} @@\n{body}"
-        ),
-    )?;
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
-        .current_dir(root)
-        .args(["check", "--quiet", "--format", "json", "--root"])
-        .arg(root)
-        .arg("--diff")
-        .arg(root.join("change.diff"))
-        .output()
-        .map_err(|error| format!("{label}: run ripr: {error}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "{label}: ripr check exited with {}: {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr)
-        ));
-    }
-    let report: Value = serde_json::from_slice(&output.stdout).map_err(|error| {
-        format!(
-            "{label}: check output is not JSON ({error}): {}",
-            String::from_utf8_lossy(&output.stderr)
-        )
-    })?;
+    let diff = format!(
+        "diff --git a/src/lib.ts b/src/lib.ts\n--- a/src/lib.ts\n+++ b/src/lib.ts\n@@ -1,{count} +1,{count} @@\n{body}"
+    );
+    let report = check_report(label, owner, &diff, test)?;
     let findings = report["findings"]
         .as_array()
         .ok_or_else(|| format!("{label}: no findings array"))?;
@@ -120,6 +84,45 @@ fn owner_finding(
     Ok(OwnerFinding {
         class,
         text: finding.to_string(),
+    })
+}
+
+/// Writes `owner` (the new side) as `src/lib.ts`, `test` as
+/// `tests/lib.test.ts` and `diff`, runs the check, and returns its report.
+fn check_report(label: &str, owner: &str, diff: &str, test: &str) -> Result<Value, String> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let root = std::env::temp_dir().join(format!(
+        "ripr-ts-collapsed-ternary-{label}-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&root).map_err(|error| format!("mkdir {}: {error}", root.display()))?;
+    let workspace = Workspace(root);
+    let root = &workspace.0;
+    write_file(root, "ripr.toml", "[languages]\nenabled = ['typescript']\n")?;
+    write_file(root, "src/lib.ts", owner)?;
+    write_file(root, "tests/lib.test.ts", test)?;
+    write_file(root, "change.diff", diff)?;
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(root)
+        .args(["check", "--quiet", "--format", "json", "--root"])
+        .arg(root)
+        .arg("--diff")
+        .arg(root.join("change.diff"))
+        .output()
+        .map_err(|error| format!("{label}: run ripr: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "{label}: ripr check exited with {}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    serde_json::from_slice(&output.stdout).map_err(|error| {
+        format!(
+            "{label}: check output is not JSON ({error}): {}",
+            String::from_utf8_lossy(&output.stderr)
+        )
     })
 }
 
@@ -317,4 +320,60 @@ fn whitespace_inside_nested_templates_and_regex_literals_is_part_of_the_arm() ->
             "weakly_exposed",
         )],
     )
+}
+
+/// #20257: the old conditional's false arm moved into a guard above, so
+/// nothing was removed. The credit stays withheld (the tested input returns
+/// the same value on both versions), but no finding may say the conditional
+/// collapsed or that an arm was removed.
+#[test]
+fn a_ternary_rewritten_as_a_guard_is_not_reported_as_a_removed_arm() -> Result<(), String> {
+    let owner = "export function parseFilename(input: string): string | undefined {\n  const matches = input.match(/\\/([^/]+)$/);\n  if (!matches || matches[1] === \"..\") {\n    return undefined;\n  }\n  return matches[1];\n}\n";
+    let diff = "diff --git a/src/lib.ts b/src/lib.ts\n--- a/src/lib.ts\n+++ b/src/lib.ts\n@@ -1,4 +1,7 @@\n export function parseFilename(input: string): string | undefined {\n   const matches = input.match(/\\/([^/]+)$/);\n-  return matches ? matches[1] : undefined;\n+  if (!matches || matches[1] === \"..\") {\n+    return undefined;\n+  }\n+  return matches[1];\n }\n";
+    let test = test_file("parseFilename", &[("parseFilename('/a/b.ts')", "'b.ts'")]);
+    let report = check_report("moved-arm", owner, diff, &test)?;
+    let text = report.to_string();
+    if text.contains("collapses the conditional") || text.contains("removed arm") {
+        return Err(format!("a finding still claims a removed arm: {text}"));
+    }
+    // The guard's own `return undefined;` line is another finding (#20152);
+    // this test reads only the line that held the conditional.
+    let finding = report["findings"]
+        .as_array()
+        .and_then(|findings| {
+            findings.iter().find(|finding| {
+                finding["probe"]["expression"]
+                    .as_str()
+                    .is_some_and(|expression| expression.contains("return matches[1]"))
+            })
+        })
+        .ok_or_else(|| format!("no finding for the rewritten return: {text}"))?;
+    if finding["classification"] != "weakly_exposed" {
+        return Err(format!("the rewritten return is not withheld: {finding}"));
+    }
+    if !finding
+        .to_string()
+        .contains("also changes other lines in this file")
+    {
+        return Err(format!("the multi-line wording is missing: {finding}"));
+    }
+    Ok(())
+}
+
+/// #20257 control: a one-line collapse keeps its specific advice when the
+/// only other edit is a one-for-one replacement outside the owner, because
+/// the owner's whole change is still that line.
+#[test]
+fn a_collapse_beside_a_replacement_in_another_function_keeps_its_advice() -> Result<(), String> {
+    let owner = "export function other(): number {\n  return 2;\n}\nexport function joinProto(input: string, proto?: string): string {\n  return input;\n}\n";
+    let diff = "diff --git a/src/lib.ts b/src/lib.ts\n--- a/src/lib.ts\n+++ b/src/lib.ts\n@@ -1,6 +1,6 @@\n export function other(): number {\n-  return 1;\n+  return 2;\n }\n export function joinProto(input: string, proto?: string): string {\n-  return proto ? proto + input : input;\n+  return input;\n }\n";
+    let test = test_file("joinProto", &[("joinProto('b')", "'b'")]);
+    let text = check_report("beside-replacement", owner, diff, &test)?.to_string();
+    if !text.contains("collapses the conditional") {
+        return Err(format!("the specific advice is gone: {text}"));
+    }
+    if text.contains("also changes other lines in this file") {
+        return Err(format!("the multi-line wording printed: {text}"));
+    }
+    Ok(())
 }
