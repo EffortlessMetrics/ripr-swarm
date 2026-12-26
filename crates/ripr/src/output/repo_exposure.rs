@@ -155,7 +155,7 @@ pub(crate) const EVIDENCE_FAILED_RUN_STATUS: &str = "limited_seam_evidence";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct GeneratedRustSkip {
     pub(crate) paths: Vec<PathBuf>,
-    naming_only_paths: Vec<PathBuf>,
+    pub(crate) naming_only_paths: Vec<PathBuf>,
     pub(crate) declined: Vec<crate::analysis::DeclinedRustFile>,
 }
 

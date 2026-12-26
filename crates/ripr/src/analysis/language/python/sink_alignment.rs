@@ -32,7 +32,7 @@ use std::rc::Rc;
 
 mod owner_name_reference;
 mod route_json;
-use route_json::{json_equivalent_keys, reads_response_json};
+use route_json::{ResponseRead, json_equivalent_keys, reads_response_json};
 /// The visible read-out of the sink-alignment decision. `ripr`'s value over
 /// coverage is that a strong oracle credits `exposed` only when it *observes the
 /// changed sink*, not merely reaches the owner. This carries which token
@@ -1095,6 +1095,9 @@ pub(super) fn oracle_is_pure_len_aggregate(oracle: &str, changed_literals: &str)
 /// for every sink-alignment read of that line (finding, rows, row misses).
 #[derive(Clone, Copy, Debug, Default)]
 pub(in crate::analysis::language::python) struct ChangedLineFacts {
+    /// The changed line returns an object whose changed fields its `==`
+    /// leaves out (#20314, [`equality_blind`]).
+    pub(in crate::analysis::language::python) equality_blind: bool,
     /// Every strong related call provably enters the guards around the line
     /// (#9833), so a guarded write is read as run.
     pub(in crate::analysis::language::python) guard_entered: bool,
@@ -1128,6 +1131,9 @@ pub(super) struct AlignmentSite<'a> {
     pub(super) self_returned_fields: &'a [String],
     /// The result fields a changed constructor argument leaves alone (#21283).
     pub(super) fields_apart: Option<&'a FieldsApart>,
+    /// The changed line stores a value that the owner's result cannot carry
+    /// and no test reads another way (#17962, [`super::result_unread_store`]).
+    pub(super) unread_store: bool,
 }
 
 /// Changed-line text and the membership checks that pin its message.
@@ -1555,6 +1561,7 @@ pub(super) fn sink_alignment_and_rows(
         membership_pins,
     } = change;
     let ChangedLineFacts {
+        equality_blind,
         guard_entered,
         result_unread_effect,
         changed_local_unread,
@@ -1576,6 +1583,7 @@ pub(super) fn sink_alignment_and_rows(
         unreturned_field_store,
         self_returned_fields,
         fields_apart,
+        unread_store,
     } = site;
     let changed_line_is_control_flow = is_control_flow_change_line(line_text);
     // `changed_sink` describes the changed line; deduped, joined for display.
@@ -2165,9 +2173,12 @@ pub(super) fn sink_alignment_and_rows(
         }
         names
     };
-    let gates_ok = |unit: &AlignmentUnit<'_>| {
-        helper_owner_supported(unit)
-            && field_construction_credit_ok(unit)
+    // Every gate but the changed-element one (#1290), which a whole response
+    // body read replaces with its own stricter pin of each changed key
+    // (#14149).
+    let gates_except_changed_element_ok = |unit: &AlignmentUnit<'_>| {
+        !unit.effect_only
+            && helper_owner_supported(unit)
             && fstring_credit_ok(unit)
             && !fields_apart.is_some_and(|apart| {
                 unit.test
@@ -2181,6 +2192,15 @@ pub(super) fn sink_alignment_and_rows(
                 edit_shape,
             )
             && !assertion_calls_stand_in(unit, owner)
+            && !(equality_blind
+                && equality_blind::compares_whole_objects(
+                    &unit.text,
+                    &coarse_owner_names(unit),
+                    line_text,
+                ))
+    };
+    let gates_ok = |unit: &AlignmentUnit<'_>| {
+        field_construction_credit_ok(unit) && gates_except_changed_element_ok(unit)
     };
     // A mock assertion credits only through the effect branch, where it pins
     // the arguments of the very call the changed line makes.
@@ -2210,15 +2230,15 @@ pub(super) fn sink_alignment_and_rows(
                 .is_some_and(|test| !super::effect_alignment::owner_calls(test, owner).is_empty())
         });
     let unread_by_test = |unit: &AlignmentUnit<'_>| {
-        every_strong_test_calls_owner
-            && effect
-                .as_ref()
-                .zip(unit.test)
-                .is_some_and(|(effect, test)| {
-                    !super::effect_alignment::test_may_read_effect(effect, test, owner)
-                })
+        unread_store
+            || every_strong_test_calls_owner
+                && effect
+                    .as_ref()
+                    .zip(unit.test)
+                    .is_some_and(|(effect, test)| {
+                        !super::effect_alignment::test_may_read_effect(effect, test, owner)
+                    })
     };
-    let gates_ok = |unit: &AlignmentUnit<'_>| !unit.effect_only && gates_ok(unit);
     // The branches that read the call's result (name, method, alias, protocol
     // entry, module call). The changed-token branch reads the written field
     // itself and keeps `gates_ok` alone.
@@ -2291,11 +2311,29 @@ pub(super) fn sink_alignment_and_rows(
         returns_changed_dict
             && unit.kind == OracleKind::ExactValue
             && unit.test.is_some_and(|test| {
-                super::related_tests::identified_route_response_names(test, owner)
-                    .iter()
-                    .any(|name| reads_response_json(&unit.text, name, &changed_response_keys))
+                // A response name bound once to the route call, or the route
+                // call itself read inline (#14149).
+                let names = super::related_tests::identified_route_response_names(test, owner);
+                let is_response = |prefix: &str| {
+                    let prefix = prefix.trim();
+                    names.iter().any(|name| name == prefix)
+                        || super::related_tests::identified_inline_route_call(test, owner, prefix)
+                };
+                match reads_response_json(
+                    &unit.text,
+                    &is_response,
+                    &changed_response_keys,
+                    gate_old,
+                ) {
+                    Some(ResponseRead::ChangedKey) => gates_ok(unit),
+                    // The whole-body read pins every changed key at its old
+                    // value itself, so the textual changed-element gate,
+                    // which reads `client.get("/path")` as a sibling-key
+                    // `.get`, is not consulted.
+                    Some(ResponseRead::WholeBody) => gates_except_changed_element_ok(unit),
+                    None => false,
+                }
             })
-            && gates_ok(unit)
     };
     // A method owner's result read through a bound receiver or a result
     // local (#17883): the assertion need not spell the method or a changed
@@ -2919,6 +2957,8 @@ fn dedent_python(source: &str) -> String {
         .collect::<Vec<_>>()
         .join("\n")
 }
+
+pub(super) mod equality_blind;
 
 #[cfg(test)]
 mod builtin_token_tests;

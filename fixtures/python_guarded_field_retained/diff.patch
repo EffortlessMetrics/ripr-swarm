@@ -1,0 +1,9 @@
+diff --git a/shop/route.py b/shop/route.py
+--- a/shop/route.py
++++ b/shop/route.py
+@@ -4,4 +4,4 @@
+ 
+     def note(self, kind):
+         if kind == "error":
+-            self.last = "error"
++            self.last = "fault"

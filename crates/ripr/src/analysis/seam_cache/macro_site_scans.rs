@@ -172,6 +172,8 @@ impl RepoMacroSiteScanCache {
             .get_or_init(|| {
                 cache_dir_not_a_directory_reason(&self.base)
                     .or_else(|| cache_base_untrusted_reason(&self.base))
+                    // #17514: a layer directory linked outside the base.
+                    .or_else(|| super::cache_store_dir_escape_reason(&self.base, &self.dir))
             })
             .as_deref()
     }
@@ -186,7 +188,8 @@ impl RepoMacroSiteScanCache {
             return None;
         }
         let bytes =
-            crate::bounded_input::read_with_limit(self.entry_path(key), MAX_ENTRY_BYTES).ok()?;
+            crate::bounded_input::read_cache_file_with_limit(self.entry_path(key), MAX_ENTRY_BYTES)
+                .ok()?;
         let envelope = serde_json::from_slice::<MacroSiteScanEnvelope>(&bytes).ok()?;
         if envelope.macro_site_scan_cache_schema_version != MACRO_SITE_SCAN_CACHE_SCHEMA_VERSION
             || envelope.analyzer_version != crate::build_identity::cache_identity()
