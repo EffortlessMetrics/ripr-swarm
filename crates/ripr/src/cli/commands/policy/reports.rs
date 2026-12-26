@@ -325,13 +325,12 @@ fn history_commit_identity(root: &Path, value: &str) -> Result<String, String> {
             Ok(value.to_string())
         };
     }
-    let full_id_route = "or pass the full 40- or 64-character commit id";
     // Git missing or a deadline says nothing about the revision.
     for run in [named, peeled].into_iter().flatten() {
         if let Err(error) = run {
             let cause = crate::git::without_saved_diff_route(&error.to_string());
             return Err(format!(
-                "policy history --commit `{shown}` cannot be resolved: {cause}; {full_id_route}"
+                "policy history --commit `{shown}` cannot be resolved: {cause}; or pass the full 40- or 64-character commit id"
             ));
         }
     }
@@ -350,7 +349,7 @@ fn history_commit_identity(root: &Path, value: &str) -> Result<String, String> {
     if let Some(message) = crate::git::dubious_ownership_message(root, &repository.stderr, "") {
         let message = message.trim_end_matches('.');
         return Err(format!(
-            "policy history --commit `{shown}` cannot be resolved: {message}; {full_id_route}"
+            "policy history --commit `{shown}` cannot be resolved: {message}; or pass the full 40- or 64-character commit id"
         ));
     }
     let stderr = String::from_utf8_lossy(&repository.stderr);
@@ -359,7 +358,7 @@ fn history_commit_identity(root: &Path, value: &str) -> Result<String, String> {
         200,
     );
     Err(format!(
-        "policy history --commit `{shown}` cannot be resolved because Git could not read a repository at {root_shown} ({cause}); point --root at a Git repository, {full_id_route}"
+        "policy history --commit `{shown}` cannot be resolved because Git could not read a repository at {root_shown} ({cause}); point --root at a Git repository, or pass the full 40- or 64-character commit id"
     ))
 }
 
