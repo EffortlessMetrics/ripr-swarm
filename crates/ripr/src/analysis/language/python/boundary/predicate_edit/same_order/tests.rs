@@ -3,6 +3,7 @@ use super::{operator_edit, region};
 use crate::analysis::language::python::classify::{
     PythonNoBehaviorContext, classify_change_with_context,
 };
+use crate::analysis::language::python::module_value::ForeignWrites;
 use crate::analysis::language::python::owners_tests::{extract_owners, extract_tests};
 use crate::domain::ExposureClass;
 use std::path::Path;
@@ -10,6 +11,17 @@ use std::path::Path;
 /// The class of the edit `old` to `new` of the one line of `source` that
 /// holds `EDIT`, with one assertion per entry of `calls`.
 fn class(source: &str, old: &str, new: &str, calls: &[&str]) -> Result<ExposureClass, String> {
+    class_beside("", source, old, new, calls)
+}
+
+/// [`class`] with another module of the text `other`.
+fn class_beside(
+    other: &str,
+    source: &str,
+    old: &str,
+    new: &str,
+    calls: &[&str],
+) -> Result<ExposureClass, String> {
     let (file, test_file) = (Path::new("src/m.py"), Path::new("tests/test_m.py"));
     let at = source
         .lines()
@@ -24,12 +36,21 @@ fn class(source: &str, old: &str, new: &str, calls: &[&str]) -> Result<ExposureC
         .map(|(index, call)| format!("def test_{index}():\n    assert {call}\n\n\n"))
         .collect();
     let tests = format!("from src.m import f\n\n\n{tests}");
+    let mut owners = extract_owners(file, &source);
+    let writes = ForeignWrites::scan(
+        file,
+        [(Path::new("src/other.py"), other)].into_iter(),
+        false,
+    );
+    for module in owners.iter_mut().filter(|owner| owner.is_module_owner()) {
+        module.foreign_writes = writes.clone();
+    }
     classify_change_with_context(
         file,
         at + 1,
         &new_line,
         Some(&old_line),
-        &extract_owners(file, &source),
+        &owners,
         &extract_tests(test_file, &tests),
         PythonNoBehaviorContext {
             sole_line_replacement: true,
@@ -146,6 +167,26 @@ fn an_input_that_tells_the_operators_apart_keeps_its_reading() -> Result<(), Str
 }
 
 #[test]
+fn a_constant_another_module_writes_is_not_fixed() -> Result<(), String> {
+    let source = "LIMIT = 1\n\n\ndef f(n):\n    return EDIT\n";
+    for (other, expected) in [
+        ("import src.m\n\nsrc.m.LIMIT = 2\n", ExposureClass::Exposed),
+        (
+            "import src.m\n\nTOP = src.m.LIMIT\n",
+            ExposureClass::WeaklyExposed,
+        ),
+    ] {
+        let calls = ["f(1) is True"];
+        assert_eq!(
+            class_beside(other, source, "n <= LIMIT", "n == LIMIT", &calls)?,
+            expected,
+            "{other}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn only_a_changed_operator_between_equal_operands_is_read() -> Result<(), String> {
     for (old, new, expected) in [
         ("if n <= 1:", "if n == 1:", Some("n < 1")),
@@ -170,7 +211,14 @@ fn only_a_changed_operator_between_equal_operands_is_read() -> Result<(), String
         ("if n <= 1 and a:", "if n == 1 and b:", None),
         ("if 0 < n <= 1:", "if 0 < n == 1:", None),
         ("if len(n) <= 1:", "if len(n) == 1:", None),
-        ("if n == 1:", "elif n is 1:", None),
+        ("if n == 1:", "if n is 1:", None),
+        ("elif n <= 1:", "if n == 1:", None),
+        ("while n <= 1:", "if n == 1:", None),
+        (
+            "return n <= 1 and a == 'range: 1'",
+            "return n == 1 and a == 'range: 2'",
+            None,
+        ),
         ("    if n <= 1:", "        if n == 1:", None),
         ("return n <= 1 \\", "return n == 1 \\", None),
     ] {

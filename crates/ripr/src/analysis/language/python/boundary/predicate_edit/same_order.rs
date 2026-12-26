@@ -38,6 +38,7 @@ struct OperatorEdit {
 pub(in crate::analysis::language::python) fn evidence(
     (new, old): (&str, &str),
     owner: &PythonOwner,
+    owners: &[PythonOwner],
     candidates: &[PythonRelatedCandidate<'_>],
 ) -> Option<PythonBoundaryEvidence> {
     let edit = operator_edit(old, new)?;
@@ -55,7 +56,18 @@ pub(in crate::analysis::language::python) fn evidence(
     {
         return None;
     }
-    let constants = unrebound_constants(owner, candidates);
+    // A module elsewhere may write the constant too (`demo.LIMIT = 2`).
+    let mut constants = unrebound_constants(owner, candidates);
+    let module = owners
+        .iter()
+        .find(|module| module.is_module_owner() && module.file == owner.file);
+    constants.retain(|constant| {
+        module.is_some_and(|module| {
+            !module
+                .foreign_writes
+                .may_rebind(&constant.name, &owner.file)
+        })
+    });
     if ![&edit.left, &edit.right]
         .into_iter()
         .all(|operand| fixed_by_the_call(operand, owner, &constants))
@@ -160,22 +172,26 @@ fn operator_edit(old: &str, new: &str) -> Option<OperatorEdit> {
     if old.get(..indent(old)) != new.get(..indent(new)) {
         return None;
     }
-    let (old, new) = (condition(old)?, condition(new)?);
+    let ((old_kind, old), (new_kind, new)) = (condition(old)?, condition(new)?);
+    // `if n <= 1:` changed to `while n == 1:` changes more than the operator.
+    if old_kind != new_kind {
+        return None;
+    }
     let parse = py::approx_band::parse_expression;
     differing(&parse(old)?, &parse(new)?)
 }
 
-/// The condition of an `if`, `elif` or `while` header, or a returned one.
-fn condition(line: &str) -> Option<&str> {
+/// The keyword and the condition of an `if`, `elif` or `while` header, or of a
+/// `return`.
+fn condition(line: &str) -> Option<(&str, &str)> {
     let line = py::truthiness_swap::strip_trailing_comment(line).trim();
-    if let Some(value) = line.strip_prefix("return ") {
+    let (keyword, rest) = line.split_once(' ')?;
+    match keyword {
         // A continued line holds only a part of the value.
-        return (!value.ends_with('\\')).then_some(value);
+        "return" => (!rest.ends_with('\\')).then_some((keyword, rest)),
+        "if" | "elif" | "while" => Some((keyword, rest.strip_suffix(':')?)),
+        _ => None,
     }
-    ["if ", "elif ", "while "]
-        .iter()
-        .find_map(|keyword| line.strip_prefix(keyword))?
-        .strip_suffix(':')
 }
 
 fn differing(old: &Expr, new: &Expr) -> Option<OperatorEdit> {

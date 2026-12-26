@@ -2241,7 +2241,8 @@ wherever the line runs. The rule only withholds credit. An input that tells the
 operators apart, an argument it cannot read, a decorated or recursive function
 and another caller of the function leave the finding to the other rules. A
 change that differs at equality alone (`<` to `<=`) stays with the boundary
-rule above.
+rule above. So does an edit that also changes the statement (`elif` to `if`), and
+a comparison with a constant that another module may write (`demo.LIMIT = 2`).
 
 The calls of the tests are taken for every call only when no file of the
 workspace uses the function in a way the caller walk does not follow. Such a use
@@ -2253,7 +2254,10 @@ method that pytest does not collect in its own file, which a subclass elsewhere 
 inherit, and a call in a file that holds no test (`tests/util.py`), whose helpers
 the tests of other files call. In both it is the function fetched by its name as text
 (`getattr(core, "f")`, `globals()["f"]`) or from `import_module(...)`; a name put
-together from parts is not seen.
+together from parts is not seen. An import counts only where it may give this
+function: not one from a module that defines or takes another function of the same
+name, nor one from outside the workspace. A test file that imports the function
+under another name is read under that name too.
 
 Static-limit findings must fail closed. They keep any observed reachability and
 oracle facts, but their infection and propagation stages remain `unknown`, the

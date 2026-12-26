@@ -1855,7 +1855,7 @@ fn classify_change_for_owner_inner<'a>(
                 && let Some(gap) = super::boundary::predicate_edit::comparison_evidence(
                     (line, line_text, old),
                     no_behavior.sole_line_replacement,
-                    owner,
+                    (owner, owners),
                     source,
                     &related_candidates,
                     &focus,
@@ -1925,6 +1925,7 @@ fn classify_change_for_owner_inner<'a>(
         super::boundary::predicate_edit::same_order::evidence(
             (line_text, old_line_text?),
             owner,
+            owners,
             &related_candidates,
         )
         .filter(|_| {

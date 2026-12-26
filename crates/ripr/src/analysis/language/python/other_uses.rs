@@ -10,11 +10,13 @@
 use super::admission::mentions_word;
 use super::module_constants::{visit_exprs_in_statements, visit_statements};
 use super::module_parse::parse_module_shared;
+use super::owners_tests::import_source_module;
+use super::related_tests::{owner_import_modules_for, owner_module_paths};
 use super::source_utils::is_test_file;
 use super::{PythonOwner, PythonTest};
 use crate::domain::OwnerKind;
 use rustpython_parser::ast::{self, Constant, Expr, Mod, Stmt};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 /// Sets `used_otherwise` on each top-level function of a changed file.
@@ -24,6 +26,7 @@ pub(super) fn mark_other_uses<'c>(
     sources: &HashMap<PathBuf, String>,
     tests: &[PythonTest],
 ) {
+    let modules = Modules::of(sources);
     for file in changed {
         for owner in owners.iter_mut().filter(|owner| {
             owner.file == file
@@ -32,57 +35,232 @@ pub(super) fn mark_other_uses<'c>(
         }) {
             owner.used_otherwise = sources.iter().any(|(path, source)| {
                 mentions_word(source, &owner.name)
-                    && used_otherwise(path, source, &owner.name, tests)
+                    && used_otherwise(path, source, owner, tests, &modules)
             });
         }
     }
 }
 
-/// Whether the file uses `name` in a way no walk follows. A file that does not
-/// parse may.
-fn used_otherwise(file: &Path, source: &str, name: &str, tests: &[PythonTest]) -> bool {
+/// Whether the file uses the owner in a way no walk follows. A file that does
+/// not parse may.
+fn used_otherwise(
+    file: &Path,
+    source: &str,
+    owner: &PythonOwner,
+    tests: &[PythonTest],
+    modules: &Modules<'_>,
+) -> bool {
+    let name = owner.name.as_str();
     let Ok(parsed) = parse_module_shared(file, source) else {
         return true;
     };
     let Mod::Module(module) = parsed.as_ref() else {
         return true;
     };
+    if fetched_as_text(source, &module.body, name) {
+        return true;
+    }
+    let Some(aliases) = names_given(file, &module.body, owner, modules) else {
+        return false;
+    };
+    let locals: Vec<&str> = std::iter::once(name)
+        .chain(aliases.iter().map(String::as_str))
+        .collect();
     // The rows read a test file; what it does not collect may still run, as a
     // base class another file inherits.
     let uncollected = |function: &str, body: &[Stmt]| {
         function.starts_with("test")
-            && names(body, name).spelled > 0
+            && locals.iter().any(|name| names(body, name).spelled > 0)
             && !tests
                 .iter()
                 .any(|test| test.file == file && test.name == function)
     };
-    let test_file = is_test_file(file);
-    let mut found = fetched_as_text(source, &module.body, name);
+    let mut found = false;
     visit_statements(&module.body, &mut |stmt| {
         found |= match stmt {
             Stmt::FunctionDef(function) => uncollected(&function.name, &function.body),
             Stmt::AsyncFunctionDef(function) => uncollected(&function.name, &function.body),
-            Stmt::ImportFrom(import) => {
-                !test_file
-                    && import.names.iter().any(|alias| {
-                        alias.name.as_str() == name
-                            && alias
-                                .asname
-                                .as_ref()
-                                .is_some_and(|given| given.as_str() != name)
-                    })
-            }
             _ => false,
         };
     });
-    found
-        || if test_file {
-            let collects = tests.iter().any(|test| test.file == file);
-            held_in_test_file(&module.body, name, collects)
-        } else {
-            calls_through_package(&module.body, name)
-                || module.body.iter().any(|stmt| escapes(stmt, name))
+    if found {
+        return true;
+    }
+    if !is_test_file(file) {
+        return !aliases.is_empty()
+            || calls_through_package(&module.body, name)
+            || module.body.iter().any(|stmt| escapes(stmt, name));
+    }
+    // A file without a test of its own (`tests/util.py`) works for the tests
+    // of other files: it calls the function for them, or renames it.
+    let collects = tests.iter().any(|test| test.file == file);
+    !collects && !aliases.is_empty()
+        || locals.iter().any(|name| {
+            let uses = names(&module.body, name);
+            uses.spelled > 0 && (!collects || uses.spelled > uses.called)
+        })
+}
+
+/// The other names the file's imports give the owner (`from lib import f as
+/// go`), or `None` where `f` cannot be the owner there: the file defines its
+/// own, or takes it from a module that holds another `f`.
+fn names_given(
+    file: &Path,
+    body: &[Stmt],
+    owner: &PythonOwner,
+    modules: &Modules<'_>,
+) -> Option<BTreeSet<String>> {
+    let name = owner.name.as_str();
+    let mut may_be_it = file == owner.file;
+    let mut given = BTreeSet::new();
+    visit_statements(body, &mut |stmt| match stmt {
+        Stmt::Import(import) => {
+            may_be_it |= import
+                .names
+                .iter()
+                .any(|alias| modules.may_lead_to(&alias.name, owner));
         }
+        Stmt::ImportFrom(import) => {
+            let module = import_source_module(file, import);
+            for alias in &import.names {
+                let imported = alias.name.as_str();
+                if imported != "*" && imported != name {
+                    // `from pkg import core`, then `core.f`.
+                    may_be_it |= modules.may_lead_to(&format!("{module}.{imported}"), owner);
+                } else if modules.may_give(&module, file, owner, &mut BTreeSet::new()) {
+                    may_be_it = true;
+                    given.extend(
+                        alias
+                            .asname
+                            .as_ref()
+                            .map(ToString::to_string)
+                            .filter(|given| given != name),
+                    );
+                }
+            }
+        }
+        _ => {}
+    });
+    may_be_it.then_some(given)
+}
+
+/// `core` of `pkg.core`.
+fn last_name(dotted: &str) -> &str {
+    dotted.rsplit('.').next().unwrap_or(dotted)
+}
+
+/// The workspace files, each with its dotted path, by the last name of that
+/// path.
+struct Modules<'s> {
+    files: HashMap<String, Vec<(String, &'s Path, &'s str)>>,
+}
+
+impl<'s> Modules<'s> {
+    fn of(sources: &'s HashMap<PathBuf, String>) -> Self {
+        let mut files: HashMap<String, Vec<_>> = HashMap::new();
+        for (file, source) in sources {
+            if let Some(dotted) = owner_module_paths(file).into_iter().next() {
+                files
+                    .entry(last_name(&dotted).to_string())
+                    .or_default()
+                    .push((dotted, file.as_path(), source.as_str()));
+            }
+        }
+        Self { files }
+    }
+
+    /// The files `module` may name, from any import root.
+    fn named<'a>(&'a self, module: &'a str) -> impl Iterator<Item = (&'s Path, &'s str)> + 'a {
+        self.files
+            .get(last_name(module))
+            .into_iter()
+            .flatten()
+            .filter(move |(dotted, ..)| {
+                dotted
+                    .strip_suffix(module)
+                    .is_some_and(|root| root.is_empty() || root.ends_with('.'))
+            })
+            .map(|(_, file, source)| (*file, *source))
+    }
+
+    /// Whether an import of `module` may give a way to the owner
+    /// (`import pkg`, then `pkg.core.f`): it is the owner's module, a package
+    /// above it, or a module that may hold the owner.
+    fn may_lead_to(&self, module: &str, owner: &PythonOwner) -> bool {
+        let module = module.trim_start_matches('.');
+        let path = owner_module_paths(&owner.file).into_iter().next();
+        path.is_some_and(|path| format!(".{path}.").contains(&format!(".{module}.")))
+            || self.may_give(module, &owner.file, owner, &mut BTreeSet::new())
+    }
+
+    /// Whether `from <module> import <owner's name>` may give the owner. A
+    /// module of the workspace that defines another function of that name, or
+    /// does not hold the name, does not; nor does one outside the workspace.
+    fn may_give(
+        &self,
+        module: &str,
+        importer: &Path,
+        owner: &PythonOwner,
+        read: &mut BTreeSet<PathBuf>,
+    ) -> bool {
+        module.is_empty()
+            || owner.reexport_modules.iter().any(|known| known == module)
+            || owner_import_modules_for(owner, importer)
+                .iter()
+                .any(|known| known == module)
+            || self.named(module).any(|(file, source)| {
+                file == owner.file
+                    || read.insert(file.to_path_buf())
+                        && (mentions_word(source, &owner.name) || source.contains("import *"))
+                        && self.hands_on(file, source, owner, read)
+            })
+    }
+
+    /// Whether the module at `file` may hold the owner under its own name.
+    fn hands_on(
+        &self,
+        file: &Path,
+        source: &str,
+        owner: &PythonOwner,
+        read: &mut BTreeSet<PathBuf>,
+    ) -> bool {
+        let Ok(parsed) = parse_module_shared(file, source) else {
+            return true;
+        };
+        let Mod::Module(module) = parsed.as_ref() else {
+            return true;
+        };
+        let name = owner.name.as_str();
+        let own = module.body.iter().any(|stmt| match stmt {
+            Stmt::FunctionDef(function) => function.name.as_str() == name,
+            Stmt::AsyncFunctionDef(function) => function.name.as_str() == name,
+            Stmt::ClassDef(class) => class.name.as_str() == name,
+            _ => false,
+        });
+        if own {
+            return false;
+        }
+        let mut handed = false;
+        visit_statements(&module.body, &mut |stmt| {
+            handed |= match stmt {
+                Stmt::ImportFrom(import) => {
+                    import.names.iter().any(|alias| {
+                        let kept = alias
+                            .asname
+                            .as_ref()
+                            .is_none_or(|given| given.as_str() == name);
+                        alias.name.as_str() == "*" || alias.name.as_str() == name && kept
+                    }) && self.may_give(&import_source_module(file, import), file, owner, read)
+                }
+                // `f = core.f`
+                Stmt::Assign(assign) => assign.targets.iter().any(
+                    |target| matches!(target, Expr::Name(target) if target.id.as_str() == name),
+                ),
+                _ => false,
+            };
+        });
+        handed
+    }
 }
 
 /// Whether a statement outside a function, or a function's own line, uses
@@ -193,29 +371,6 @@ fn dotted_root(expression: &Expr) -> Option<&str> {
         Expr::Attribute(attribute) => dotted_root(&attribute.value),
         _ => None,
     }
-}
-
-/// Whether a test file holds the function as a value (`parametrize("g", [f])`,
-/// `G = f`), so a test may call it by a name no row spells. A file without a
-/// test of its own (`tests/util.py`) that only calls it does so for the tests
-/// of other files. Without an import the name is the file's own.
-fn held_in_test_file(body: &[Stmt], name: &str, collects: bool) -> bool {
-    let uses = names(body, name);
-    if uses.spelled == 0 || (collects && uses.spelled == uses.called) {
-        return false;
-    }
-    let mut may_be_it = false;
-    visit_statements(body, &mut |stmt| {
-        may_be_it |= match stmt {
-            Stmt::Import(_) => true,
-            Stmt::ImportFrom(import) => import
-                .names
-                .iter()
-                .any(|alias| matches!(alias.name.as_str(), "*") || alias.name.as_str() == name),
-            _ => false,
-        };
-    });
-    may_be_it
 }
 
 fn names(body: &[Stmt], name: &str) -> Uses {
