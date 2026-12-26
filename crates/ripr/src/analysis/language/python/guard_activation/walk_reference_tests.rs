@@ -231,68 +231,77 @@ impl Pick {
     }
 }
 
+/// The first `PLAIN_HEADERS` read as headers; the rest are odd or cut short.
 const HEADERS: [&str; 20] = [
     "if x > 0:",
     "if x == 1:  # top",
     "if y == \"#\":",
     "elif y:",
     "else:",
-    "else :",
     "while x:",
     "for i in items:",
     "for i in range(3):",
     "with open(p) as h:",
     "try:",
     "except ValueError:",
-    "finally:",
     "def g():",
     "class C:",
+    "else :",
+    "finally:",
     "if x and (",
+    "elif (y",
     "if \"\"\"text",
     "for s in \"\"\"a",
     "else: x = 1",
-    "elif (y",
 ];
+const PLAIN_HEADERS: usize = 7;
 
+/// The first `PLAIN_STATEMENTS` are whole statements.
 const STATEMENTS: [&str; 14] = [
     "return 1",
     "return",
-    "raise",
     "raise ValueError(x)",
-    "return \"\"\"a",
-    "\"\"\"",
-    "\"\"\"doc\"\"\"",
     "x += 1",
-    "x = call(",
-    "y):",
+    "pass",
+    "raise",
     "# note",
     "",
-    "pass",
+    "\"\"\"doc\"\"\"",
     "    # deep",
+    "x = call(",
+    "y):",
+    "return \"\"\"a",
+    "\"\"\"",
 ];
+const PLAIN_STATEMENTS: usize = 5;
 
 fn random_body(pick: &mut Pick) -> String {
     let mut source = String::from("def f(x, y, items, p):\n");
     let mut depth = 1usize;
+    let odd = pick.below(2) == 0;
     for _ in 0..4 + pick.below(16) {
         // Mostly well nested; now and then an indent no block opened.
-        let indent = match pick.below(12) {
+        let indent = match if odd { pick.below(12) } else { 2 } {
             0 => pick.below(5) * 4,
             1 => (depth * 4).saturating_sub(2),
             _ => depth * 4,
         };
         let header = pick.below(2) == 0;
         let line = if header {
-            HEADERS[pick.below(HEADERS.len())]
+            HEADERS[pick.below(if odd { HEADERS.len() } else { PLAIN_HEADERS })]
         } else {
-            STATEMENTS[pick.below(STATEMENTS.len())]
+            STATEMENTS[pick.below(if odd {
+                STATEMENTS.len()
+            } else {
+                PLAIN_STATEMENTS
+            })]
         };
         source.push_str(&" ".repeat(indent));
         source.push_str(line);
         source.push('\n');
         depth = if header {
             (indent / 4 + 1).min(6)
-        } else if pick.below(3) == 0 {
+        } else if pick.below(2) == 0 {
             1 + pick.below(depth)
         } else {
             depth
@@ -312,7 +321,7 @@ fn the_linked_walks_answer_as_the_plain_ones() -> Result<(), String> {
     .ok_or("no owner")?;
     let mut pick = Pick(16_443);
     let (mut guards, mut chains, mut exits) = (0usize, 0usize, 0usize);
-    for _ in 0..6_000 {
+    for _ in 0..12_000 {
         let source = random_body(&mut pick);
         let count = source.lines().count();
         owner.end_line = count;
