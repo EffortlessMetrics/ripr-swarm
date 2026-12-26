@@ -16214,6 +16214,8 @@ tests = [
   "crates/ripr/tests/predicate_assert_run_context.rs::an_unguarded_bare_assert_keeps_its_credit",
   "crates/ripr/tests/predicate_assert_run_context.rs::a_bare_assert_in_a_branch_on_the_owner_result_keeps_its_reading",
   "crates/ripr/tests/predicate_assert_run_context.rs::a_branch_held_bare_assert_after_an_earlier_return_is_not_credited",
+  "crates/ripr/tests/predicate_assert_run_context.rs::an_exit_that_cannot_skip_the_branch_keeps_its_bare_assert",
+  "crates/ripr/tests/predicate_assert_run_context.rs::an_exit_that_can_skip_the_branch_withholds_its_bare_assert",
   "crates/ripr/tests/member_reexport_owner_call.rs::the_owner_crate_spelling_is_noticed",
   "crates/ripr/tests/member_reexport_owner_call.rs::a_call_through_the_member_item_reexport_is_noticed",
   "crates/ripr/tests/member_reexport_owner_call.rs::a_bare_call_imported_from_the_member_reexport_is_noticed",

@@ -507,6 +507,17 @@ fn route_not_ready_reason(
     } else {
         format!("{label} (missing evidence: {missing})")
     };
+    // An unconfirmed activation stage is named above, but it says what ripr
+    // could not confirm, not what a test must add. It takes no part in the
+    // choice of a manual route below, which answers the other items (#12257).
+    let actionable = missing_evidence
+        .iter()
+        .filter(|item| {
+            item.as_str() != crate::analysis::repair_route::UNCONFIRMED_ACTIVATION_EVIDENCE
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    let missing_evidence = actionable.as_slice();
     // A file with no test module blocks the producer's own new-test proposal,
     // but `ripr agent stub` adds one, so the target facts do not keep the
     // manual routes below from applying: only the discriminator fact does.

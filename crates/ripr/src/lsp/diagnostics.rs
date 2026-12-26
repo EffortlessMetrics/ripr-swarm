@@ -2,7 +2,8 @@ use super::component_outcome::{AnalysisComponent, ComponentOutcome};
 use super::config::LspAnalysisConfig;
 use super::gap_artifacts::{
     GapArtifactKind, GapArtifactRejection, GapArtifactValidationContext, bind_portable_command,
-    validate_gap_artifact, validate_workspace_gap_artifact_report, workspace_path_is_safe,
+    editor_command_is_safe, validate_gap_artifact, validate_workspace_gap_artifact_report,
+    workspace_path_is_safe,
 };
 use super::state::{
     AnalysisFailureKind, AnalysisSnapshot, CommittedDiagnostics, DocumentStalenessReason,
@@ -28,7 +29,9 @@ use crate::config::{ConfigSeverity, LspDiagnosticProfile, SeverityConfig};
 use crate::core_error::{CheckFailureKind, CoreError};
 #[cfg(test)]
 use crate::domain::RelatedTest;
-use crate::domain::{DiagnosticWitness, ExposureClass, Finding, LanguageId, LanguageStatus};
+use crate::domain::{
+    CommandSpec, DiagnosticWitness, ExposureClass, Finding, LanguageId, LanguageStatus,
+};
 use crate::output::gap_decision_ledger::{
     DEFAULT_GAP_DECISION_LEDGER_OUT, GapRecord, projection_eligible,
 };
@@ -800,11 +803,18 @@ fn normalize_path_values(root: &Path, value: &mut serde_json::Value, key: Option
                 *string = display_repo_path(root, Path::new(string)).to_string();
             } else if matches!(
                 key,
-                Some("explain_command" | "verification_commands" | "receipt_command")
+                Some(
+                    "explain_command"
+                        | "verification_commands"
+                        | "receipt_command"
+                        | "regeneration_commands"
+                        | "human_display"
+                )
             ) {
-                // The drill-in and gap verify/receipt commands name the
-                // checkout (#3948, #4001); equivalent checkouts must still
-                // share one cache identity.
+                // The drill-in, the gap verify/receipt/regeneration commands
+                // and a typed spec's display name the checkout (#3948,
+                // #4001); equivalent checkouts must still share one cache
+                // identity.
                 *string = project_bound_root(root, string);
             } else if key == Some("uri")
                 && let Ok(uri) = string.parse::<Uri>()
@@ -4296,6 +4306,30 @@ fn regeneration_specs_payload<S: serde::Serialize>(
     }
 }
 
+/// Bind one regeneration command to the selected root (#4001), or `None` when
+/// it is unsafe or names another root. The binder returns an unsafe payload
+/// unchanged, so safety is checked first.
+fn bound_regeneration_command(root: &Path, command: &str) -> Option<String> {
+    editor_command_is_safe(root, command)
+        .then(|| bind_portable_command(root, command))
+        .flatten()
+}
+
+/// The typed regeneration routes with their displays bound to `root` (#4001).
+/// Only the display changes: the argv, working directory and expected writes
+/// stay portable, so relocated checkouts keep one route identity. A spec whose
+/// display cannot be bound, or no longer validates once bound, is left out.
+fn bound_regeneration_specs(root: &Path, specs: &[CommandSpec]) -> Vec<CommandSpec> {
+    specs
+        .iter()
+        .filter_map(|spec| {
+            let mut bound = spec.clone();
+            bound.display = bound_regeneration_command(root, &spec.display)?;
+            bound.validate().is_ok().then_some(bound)
+        })
+        .collect()
+}
+
 fn gap_record_diagnostic_data_with_causal(
     root: &Path,
     ledger_path: &Path,
@@ -4314,13 +4348,21 @@ fn gap_record_diagnostic_data_with_causal(
             ],
         )
     };
-    let (regeneration_command_specs, regeneration_command_specs_error) = regeneration_specs_payload(
-        record
-            .command_specs
-            .as_ref()
-            .map(|specs| specs.regeneration.as_slice())
-            .unwrap_or(&[]),
-    );
+    let recorded_specs = record
+        .command_specs
+        .as_ref()
+        .map(|specs| specs.regeneration.as_slice())
+        .unwrap_or(&[]);
+    let bound_specs = bound_regeneration_specs(root, recorded_specs);
+    let regeneration_commands = record
+        .regeneration_commands
+        .iter()
+        .filter_map(|command| bound_regeneration_command(root, command))
+        .collect::<Vec<_>>();
+    let regeneration_withheld = bound_specs.len() < recorded_specs.len()
+        || regeneration_commands.len() < record.regeneration_commands.len();
+    let (regeneration_command_specs, regeneration_command_specs_error) =
+        regeneration_specs_payload(&bound_specs);
     let mut data = serde_json::json!({
         "schema_version": "0.1",
         "line_level": true,
@@ -4349,7 +4391,7 @@ fn gap_record_diagnostic_data_with_causal(
             .iter()
             .filter_map(|command| bind_portable_command(root, command))
             .collect::<Vec<_>>(),
-        "regeneration_commands": record.regeneration_commands,
+        "regeneration_commands": regeneration_commands,
         "regeneration_command_specs": regeneration_command_specs,
         "receipt_command": record
             .receipt_command
@@ -4358,6 +4400,10 @@ fn gap_record_diagnostic_data_with_causal(
         "receipt": record.receipt,
         "authority_boundary": record.authority_boundary,
     });
+    if regeneration_withheld {
+        // The hover says a command was withheld instead of showing nothing.
+        data["regeneration_commands_withheld"] = serde_json::Value::Bool(true);
+    }
     if let Some(package_root) = record.typescript_package_root.as_deref()
         && let Some(object) = data.as_object_mut()
     {

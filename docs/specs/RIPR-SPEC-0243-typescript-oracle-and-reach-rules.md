@@ -4408,6 +4408,25 @@ rejected alternative. Any can be reversed later without touching the rest.
     computed arguments, strings, and calls inside expressions. Rule 19 reads
     the multi-statement, string and negative-argument shapes this list rejects,
     as a literal-argument rewrite of helpers this pass leaves untouched.
+19a. **Values bound outside the test (2026-12-25, #20704).** Adopted: a
+    `const` that a `describe` body or the file binds to a one-line call naming
+    an import is copied to the start of each test that reads it, on the line
+    that opens the test, before extraction. When the first statement of the
+    test is a declaration holding the only read, the call replaces the read.
+    The copy is then judged like a value the test computes itself. The source
+    stays as it is, and the test stays unlinked, when anything but that test
+    could change the value: a read outside a test (a hook, a helper, another
+    declaration), a write, an unknown method call or an escape in another
+    test, or a second binding of the name in the scope. The same holds when
+    the call reads a name the test binds or the file reassigns, `this`,
+    `arguments`, `await` or `yield`, installs a spy, or spans lines. A value
+    the call can fill (a mock, an array a callback pushes to, a store) may be
+    reset by the runner or a hook before the test, so no copy is made for a
+    test that reads one, nor when a hook, a helper or a write elsewhere
+    touches one. What Testing Library's `render` returns is never copied,
+    because the library unmounts it after each test. A
+    `<Local />` element in the test counts as a call of the default or named
+    import `Local`, as in the relation rules.
 20. **Failures a handler rethrows (2026-10-22, #9685).** Adopted. (a) A
     `try` whose handler is exactly `catch (e) { throw e; }` (one statement,
     throwing the very binding it caught, no `finally` that can replace the
@@ -5667,8 +5686,7 @@ keys); do not take the next number.
   one character. An array, object or function literal argument is
   truthy, is never strictly equal to a primitive literal, and is never loosely
   equal to `null` or `undefined`; other loose comparisons coerce and stay
-  unread. A non-literal argument, a rewritten parameter and every other member
-  read keep the verdict.
+  unread. A non-literal argument or a rewritten parameter keeps the verdict.
   `crates/ripr/tests/typescript_argument_shape_guard.rs` holds the
   production-path positives and negatives, with the fixture pairs
   `typescript_text_length_guard_skipped_input` /
@@ -5753,6 +5771,15 @@ keys); do not take the next number.
   `typescript_each_row_enters_guard` and
   `typescript_inlined_helper_leaves_guard_unmet` /
   `typescript_inlined_helper_enters_guard`.
+- #18593: for a stable parameter bound to a plain string literal, `p[n]`
+  reads one UTF-16 code unit at a nonnegative decimal index with no leading
+  zeroes. The reader leaves an out-of-range index, a surrogate code unit,
+  a computed index or an escaped string unknown. This reading requires a
+  plain argument list of literals, parameters without defaults or destructuring,
+  and no `arguments`, `eval`, `with` or escapes in the owner. Otherwise the
+  original binding or its position can be uncertain. The CLI tests in
+  `crates/ripr/tests/typescript_argument_shape_guard.rs` cover both arms of
+  the decision and a test containing calls on both sides.
 - #15261: the same rule reads `Array.isArray(p)` and a strict
   `typeof p === 'lit'` / `!==` (either operand order) on a stable parameter
   `p` against the literal argument of every related test call: primitives,
