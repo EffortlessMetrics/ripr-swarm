@@ -529,7 +529,12 @@ pub(crate) fn ts_candidate_changed_sink_observation(
             // #17980: `f().length`, `f()[0]`, `f().includes(x)` or `f() > n`
             // that is the same for the old and the new returned literal.
             if changed_return.is_some_and(|change| {
-                change.hidden_by(observed, &owner_names, &namespace_receivers)
+                change.rules_out(
+                    candidate.test,
+                    assertion,
+                    &owner_names,
+                    &namespace_receivers,
+                )
             }) {
                 merged = merged.merge(TypeScriptChangedSinkObservation::AffirmativelyOtherSink);
                 continue;
@@ -592,6 +597,16 @@ pub(crate) fn ts_candidate_changed_sink_observation(
                     owner,
                     &owner_names,
                     line_text,
+                    |other| {
+                        changed_return.is_some_and(|change| {
+                            change.rules_out(
+                                candidate.test,
+                                other,
+                                &owner_names,
+                                &namespace_receivers,
+                            )
+                        })
+                    },
                 )
             {
                 return TypeScriptChangedSinkObservation::ConfirmedChangedSink;
@@ -7640,8 +7655,8 @@ fn assertion_observed_use_offsets(
 
 /// The single `const`/`let` initializer of `ident` in the body, or `None`
 /// when the name is not declared exactly once through a single `=`.
-struct SingleLocalInitializer {
-    initializer: String,
+pub(super) struct SingleLocalInitializer {
+    pub(super) initializer: String,
     observer: Option<(usize, usize)>,
     /// Byte offset of the declared name token — the position whose enclosing
     /// brace scope decides lexical visibility (#4213 thread
@@ -7649,7 +7664,10 @@ struct SingleLocalInitializer {
     name_start: usize,
 }
 
-fn single_local_initializer(test: &TypeScriptTest, ident: &str) -> Option<SingleLocalInitializer> {
+pub(super) fn single_local_initializer(
+    test: &TypeScriptTest,
+    ident: &str,
+) -> Option<SingleLocalInitializer> {
     let body = test.body_text.as_str();
     let body_bytes = body.as_bytes();
     let mut declarations: Vec<SingleLocalInitializer> = Vec::new();

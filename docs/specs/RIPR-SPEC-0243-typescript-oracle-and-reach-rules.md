@@ -4188,6 +4188,15 @@ not a plain literal on both sides, or when anything outside the literal changed
 (`check(); return {..}` to `boom(); return {..}`), since the test can fail on
 that. An owner whose source holds any non-ASCII character is not read either.
 
+The rest of the assertion can still notice the change, so it keeps its credit
+when the expected side, a message that runs code, or an argument of the
+observed call reads the moved field again (`toBe(make().label === 'yep' ? 3 :
+4)`), directly or through one local. An owner that names itself is not read,
+nor is an index read of `-0` against `0`, which `toBe` tells apart. An
+assertion this rule withholds is passed over when the exact check on a
+destructured field (`const { label } = make(); expect(label).toBe('yep')`) is
+judged as the test's sole assertion.
+
 `toHaveLength(n)` and `toHaveSize(n)` are weak oracles: alone, or beside an
 equal projection, they do not report `exposed`, so no projection rule reads
 them.

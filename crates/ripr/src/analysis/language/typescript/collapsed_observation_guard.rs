@@ -20,22 +20,26 @@
 //! owner, an `async` or generator owner, any other projection, and a
 //! projection whose base is not exactly one owner call.
 
-use super::classifier::{observed_is_one_owner_call_spelling, ts_mask_literals_and_comments};
+use super::classifier::{
+    balanced_close_offset, observed_is_one_owner_call_spelling, single_local_initializer,
+    ts_mask_literals_and_comments, ts_references_identifier,
+};
 use super::probe_shape::returned_object_fields;
-use super::{OwnerKind, TypeScriptOwner};
+use super::{OwnerKind, TypeScriptAssertion, TypeScriptOwner, TypeScriptTest};
 
 /// A value a plain literal or one of the read projections can be.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 enum Value {
     Str(String),
-    /// The bits of a finite `f64`, with `-0` stored as `0`.
-    Num(u64),
+    /// A finite number. `-0` and `0` compare equal here, as `.includes`
+    /// compares them; see [`only_zero_sign_differs`] for `toBe`.
+    Num(f64),
     Bool(bool),
     Null,
     Undefined,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 enum Literal {
     Scalar(Value),
     Array(Vec<Value>),
@@ -44,12 +48,12 @@ enum Literal {
 /// The literals the owner's only `return` gave before and after the change:
 /// the returned value itself, or each changed field of a returned object
 /// literal.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct TypeScriptChangedReturnLiteral {
     values: Vec<ChangedValue>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 struct ChangedValue {
     /// The returned object's field; `None` for the returned value itself.
     field: Option<String>,
@@ -99,8 +103,8 @@ pub(crate) fn ts_changed_return_literal(
 /// not a simple `key: value` (shorthand, spread, computed or quoted key,
 /// method, accessor); when a key repeats or is `__proto__`; when the two
 /// versions list different keys; when a changed field is not a plain literal
-/// on both sides; when anything outside the literal changed; or when the
-/// owner's source is not ASCII.
+/// on both sides; when anything outside the literal changed; when the owner
+/// names itself; or when the owner's source is not ASCII.
 pub(crate) fn ts_changed_return_field(
     owner: &TypeScriptOwner,
     changed_index: Option<usize>,
@@ -110,6 +114,9 @@ pub(crate) fn ts_changed_return_field(
     let (old_line, changed) = (old_line?, changed_index?);
     let return_at = sole_direct_return(owner)?;
     let source = owner.source_text.as_deref()?;
+    if names_itself(owner, source) {
+        return None;
+    }
     let old_source = old_owner_source(source, changed, old_line, new_line)?;
     let new = returned_fields(source, return_at)?;
     // The `return` sits after the changed line when that line precedes it.
@@ -300,18 +307,6 @@ fn sole_direct_return(owner: &TypeScriptOwner) -> Option<usize> {
 
 impl TypeScriptChangedReturnLiteral {
     /// `true` when `observed` is one owner call under a projection this
-    /// module computes, and the projection of the old literal equals the
-    /// projection of the new one.
-    pub(crate) fn hidden_by(
-        &self,
-        observed: &str,
-        owner_names: &[&str],
-        owner_receivers: &[String],
-    ) -> bool {
-        self.projections_differ(observed, owner_names, owner_receivers) == Some(false)
-    }
-
-    /// `true` when `observed` is one owner call under a projection this
     /// module computes, and the projection of the old literal differs from
     /// the projection of the new one. The computed pair is the stronger
     /// reading, so a rule that lowers a projection by its kind alone
@@ -351,8 +346,230 @@ impl TypeScriptChangedReturnLiteral {
         })?;
         let old = project(&value.old, &projection)?;
         let new = project(&value.new, &projection)?;
+        // A field read of `-0` against `0` keeps the reading it had.
+        if value.field.is_some() && only_zero_sign_differs(&old, &new) {
+            return None;
+        }
         Some(old != new)
     }
+
+    /// `true` when `text` reads a part of the owner's result that the change
+    /// moves. An unchanged field, or a projection that is the same for both
+    /// values, does not count. A local with one plain initializer is read
+    /// through once.
+    fn rereads_moved_result(
+        &self,
+        text: &str,
+        test: &TypeScriptTest,
+        owner_names: &[&str],
+        owner_receivers: &[String],
+    ) -> bool {
+        if self.names_moved_result(text, owner_names, owner_receivers) {
+            return true;
+        }
+        let masked = ts_mask_literals_and_comments(text);
+        let mut words: Vec<&str> = masked
+            .split(|c: char| !is_word(c))
+            .filter(|word| word.starts_with(|c: char| !c.is_ascii_digit()))
+            .collect();
+        words.sort_unstable();
+        words.dedup();
+        words.into_iter().any(|word| {
+            if owner_names.contains(&word) {
+                return false;
+            }
+            let Some(local) = single_local_initializer(test, word) else {
+                return false;
+            };
+            let initializer = local.initializer.trim();
+            let holds_result = owner_names.iter().any(|name| {
+                observed_is_one_owner_call_spelling(initializer, name, owner_receivers)
+            });
+            if holds_result && masked.len() == text.len() {
+                let read_through = replace_word(text, &masked, word, initializer);
+                self.names_moved_result(&read_through, owner_names, owner_receivers)
+            } else {
+                self.names_moved_result(initializer, owner_names, owner_receivers)
+            }
+        })
+    }
+
+    fn names_moved_result(
+        &self,
+        text: &str,
+        owner_names: &[&str],
+        owner_receivers: &[String],
+    ) -> bool {
+        let masked = ts_mask_literals_and_comments(text);
+        if masked.len() != text.len() {
+            return owner_names
+                .iter()
+                .any(|name| ts_references_identifier(&masked, name));
+        }
+        owner_names.iter().any(|name| {
+            word_offsets(&masked, name).any(|at| {
+                if member_receiver(&masked, at)
+                    .is_some_and(|receiver| !owner_receivers.iter().any(|own| own == receiver))
+                {
+                    return false;
+                }
+                self.moved_result_at(text, &masked, at, name)
+                    .unwrap_or(true)
+            })
+        })
+    }
+
+    /// Whether the owner named at `at` is read in a part the change moves;
+    /// `None` when that read is not a call followed by a field.
+    fn moved_result_at(&self, text: &str, masked: &str, at: usize, name: &str) -> Option<bool> {
+        let after_name = masked.get(at + name.len()..)?;
+        let inner = after_name.trim_start().strip_prefix('(')?;
+        let after_call = inner.get(balanced_close_offset(inner)? + 1..)?;
+        let member = after_call.trim_start().strip_prefix('.')?.trim_start();
+        let key_len = member.find(|c| !is_word(c)).unwrap_or(member.len());
+        let (key, rest) = member.split_at_checked(key_len)?;
+        if key.is_empty() {
+            return None;
+        }
+        if !self
+            .values
+            .iter()
+            .any(|value| value.field.as_deref() == Some(key))
+        {
+            return Some(false);
+        }
+        let end = masked.len() - rest.len() + projection_len(rest)?;
+        let read = text.get(at..end)?;
+        Some(self.projections_differ(read, &[name], &[]) != Some(false))
+    }
+
+    /// `true` when `assertion` cannot notice the change: its observed
+    /// projection is the same for both literals and, for a changed field
+    /// (#21734), nothing else in the assertion reads a part of the owner's
+    /// result that moved. The owner's own arguments, the expected side and a
+    /// message that runs code can each fail the test.
+    pub(crate) fn rules_out(
+        &self,
+        test: &TypeScriptTest,
+        assertion: &TypeScriptAssertion,
+        owner_names: &[&str],
+        owner_receivers: &[String],
+    ) -> bool {
+        let Some(observed) = assertion.observed_expression.as_deref() else {
+            return false;
+        };
+        if self.projections_differ(observed, owner_names, owner_receivers) != Some(false) {
+            return false;
+        }
+        if self.values.iter().all(|value| value.field.is_none()) {
+            return true;
+        }
+        let rereads =
+            |text: &str| self.rereads_moved_result(text, test, owner_names, owner_receivers);
+        let arguments = observed.split_once('(').map(|(_, rest)| rest);
+        !arguments.is_some_and(rereads)
+            && !assertion
+                .dynamic_expected_text
+                .as_deref()
+                .is_some_and(rereads)
+            && !later_arguments(&test.body_text, observed.trim())
+                .into_iter()
+                .any(|message| runs_other_code(message, owner_names) && rereads(message))
+    }
+}
+
+/// The argument text after each `<observed>,` in the test body: an
+/// assertion's message, and the expected side of an `assert.equal` form.
+fn later_arguments<'t>(body: &'t str, observed: &str) -> Vec<&'t str> {
+    body.match_indices(observed)
+        .filter_map(|(at, _)| {
+            let rest = body
+                .get(at + observed.len()..)?
+                .trim_start()
+                .strip_prefix(',')?;
+            rest.get(..balanced_close_offset(rest)?)
+        })
+        .collect()
+}
+
+/// `true` when `message` calls anything but the owner or a plain formatter.
+/// A message that only prints the result cannot fail the test.
+fn runs_other_code(message: &str, owner_names: &[&str]) -> bool {
+    let masked = ts_mask_literals_and_comments(message);
+    masked.match_indices('(').any(|(at, _)| {
+        let before = masked.get(..at).unwrap_or_default().trim_end();
+        let callee = before.rsplit(|c| !is_word(c)).next().unwrap_or_default();
+        if callee.is_empty() {
+            return before.ends_with([')', ']']);
+        }
+        !owner_names.contains(&callee) && !matches!(callee, "stringify" | "String")
+    })
+}
+
+/// The offsets of `word` in `masked` as a whole word.
+fn word_offsets<'t>(masked: &'t str, word: &'t str) -> impl Iterator<Item = usize> + 't {
+    masked.match_indices(word).filter_map(move |(at, _)| {
+        let before = masked.get(..at)?.chars().next_back();
+        let after = masked.get(at + word.len()..)?.chars().next();
+        (!before.is_some_and(is_word) && !after.is_some_and(is_word)).then_some(at)
+    })
+}
+
+/// The name before the `.` that precedes `at`; `None` when the word at `at`
+/// is not a member (a spread `...` is not a member read).
+fn member_receiver(masked: &str, at: usize) -> Option<&str> {
+    let before = masked.get(..at)?.trim_end();
+    if before.ends_with("...") {
+        return None;
+    }
+    before
+        .strip_suffix('.')?
+        .trim_end()
+        .rsplit(|c| !is_word(c))
+        .next()
+}
+
+/// `text` with each bare `word` replaced by `value`.
+fn replace_word(text: &str, masked: &str, word: &str, value: &str) -> String {
+    let mut replaced = String::new();
+    let mut from = 0;
+    for at in word_offsets(masked, word) {
+        if member_receiver(masked, at).is_some() {
+            continue;
+        }
+        replaced.push_str(text.get(from..at).unwrap_or_default());
+        replaced.push_str(value);
+        from = at + word.len();
+    }
+    replaced.push_str(text.get(from..).unwrap_or_default());
+    replaced
+}
+
+/// The length of the projection that `rest` starts with.
+fn projection_len(rest: &str) -> Option<usize> {
+    if let Some(after) = rest.strip_prefix(".length") {
+        return (!after.starts_with(is_word)).then_some(".length".len());
+    }
+    if rest.starts_with('[') {
+        return rest.find(']').map(|at| at + 1);
+    }
+    [".at(", ".includes("].iter().find_map(|open| {
+        let inner = rest.strip_prefix(open)?;
+        Some(open.len() + balanced_close_offset(inner)? + 1)
+    })
+}
+
+/// `true` when the owner's body names the owner: a call to itself can fail
+/// on the changed result before the caller reads it.
+fn names_itself(owner: &TypeScriptOwner, source: &str) -> bool {
+    let masked = ts_mask_literals_and_comments(source);
+    word_offsets(&masked, &owner.name).any(|at| {
+        let before = masked.get(..at).unwrap_or_default().trim_end();
+        let after = masked.get(at + owner.name.len()..).unwrap_or_default();
+        !before.ends_with("function")
+            && member_receiver(&masked, at).is_none()
+            && !after.trim_start().starts_with(':')
+    })
 }
 
 fn returned_literal(line: &str) -> Option<Literal> {
@@ -418,7 +635,7 @@ fn scalar(text: &str) -> Option<Value> {
         return (open == close && inner.is_ascii() && !inner.contains([open, '\\', '\n']))
             .then(|| Value::Str(inner.to_string()));
     }
-    number(text).map(number_value)
+    number(text).map(Value::Num)
 }
 
 fn number(text: &str) -> Option<f64> {
@@ -432,17 +649,14 @@ fn number(text: &str) -> Option<f64> {
         .filter(|value| value.is_finite())
 }
 
-fn number_value(value: f64) -> Value {
-    // `-0` and `0` are one value to every projection read here.
-    Value::Num(if value.abs().to_bits() == 0 {
-        0
-    } else {
-        value.to_bits()
-    })
+/// `true` for `0` and `-0`, which `toBe` and `toEqual` tell apart.
+fn only_zero_sign_differs(old: &Value, new: &Value) -> bool {
+    matches!((old, new), (Value::Num(a), Value::Num(b))
+        if a == b && a.is_sign_negative() != b.is_sign_negative())
 }
 
 fn count_value(count: usize) -> Option<Value> {
-    u32::try_from(count).ok().map(f64::from).map(number_value)
+    u32::try_from(count).ok().map(f64::from).map(Value::Num)
 }
 
 /// `observed` split into the expression a projection applies to and the

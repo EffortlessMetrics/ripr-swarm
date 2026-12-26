@@ -215,3 +215,157 @@ fn an_unread_returned_literal_keeps_exposed() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// The exact check on a destructured local is the witness beside an equal
+/// projection, in any order. A check on another field is not.
+#[test]
+fn a_destructured_check_beside_an_equal_projection_keeps_exposed() -> Result<(), String> {
+    let new = owner("label: 'yep', n: 1");
+    let length = "expect(make().label.length).toBe(3);";
+    let bind = "const { label } = make();";
+    let exact = "expect(label).toBe('yep');";
+    for (label, body, expected) in [
+        (
+            "length-first",
+            format!("{length}\n  {bind}\n  {exact}"),
+            ExposureClass::Exposed,
+        ),
+        (
+            "length-between",
+            format!("{bind}\n  {length}\n  {exact}"),
+            ExposureClass::Exposed,
+        ),
+        (
+            "length-last",
+            format!("{bind}\n  {exact}\n  {length}"),
+            ExposureClass::Exposed,
+        ),
+        (
+            "renamed",
+            format!("{length}\n  const {{ label: q }} = make();\n  expect(q).toBe('yep');"),
+            ExposureClass::Exposed,
+        ),
+        (
+            "sibling",
+            format!("{length}\n  const {{ n }} = make();\n  expect(n).toBe(1);"),
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "default",
+            format!("{length}\n  const {{ label = 'yep' }} = make();\n  {exact}"),
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "rewritten",
+            format!("{length}\n  let {{ label }} = make();\n  label = 'yep';\n  {exact}"),
+            ExposureClass::WeaklyExposed,
+        ),
+    ] {
+        let class = class_for(label, &new, 2, OLD, &one(&body))?;
+        assert_eq!(class, expected, "{label}");
+    }
+    Ok(())
+}
+
+/// The expected side, a message that runs code, or the owner's arguments can
+/// read the moved value while the observed projection stays equal.
+#[test]
+fn an_assertion_that_reads_the_moved_field_elsewhere_keeps_exposed() -> Result<(), String> {
+    let new = owner("label: 'yep', n: 1");
+    for (label, assertion, expected) in [
+        (
+            "expected",
+            "expect(make().label.length).toBe(make().label === 'yep' ? 3 : 4);",
+            ExposureClass::Exposed,
+        ),
+        (
+            "expected-local",
+            "const r = make();\n  expect(make().label.length).toBe(r.label === 'yep' ? 3 : 4);",
+            ExposureClass::Exposed,
+        ),
+        (
+            "message-throws",
+            "expect(make().label.length, make().label === 'yep' ? '' : (() => { throw new Error('x'); })()).toBe(3);",
+            ExposureClass::Exposed,
+        ),
+        (
+            "own-result",
+            "expect(make(make().label).label.length).toBe(3);",
+            ExposureClass::Exposed,
+        ),
+        (
+            "expected-same-projection",
+            "expect(make().label.length).toBe(make().label.length + 0);",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "expected-local-same-projection",
+            "const r = make();\n  expect(make().label.length).toBe(r.label.length + 0);",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "expected-sibling",
+            "expect(make().label.length).toBe(make().n + 2);",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "expected-constant",
+            "const want = 3;\n  expect(make().label.length).toBe(want);",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "message-prints",
+            "expect(make().label.length, `got ${make().label}`).toBe(3);",
+            ExposureClass::WeaklyExposed,
+        ),
+        (
+            "own-sibling",
+            "expect(make(make().n).label.length).toBe(3);",
+            ExposureClass::WeaklyExposed,
+        ),
+    ] {
+        let class = class_for(label, &new, 2, OLD, &one(assertion))?;
+        assert_eq!(class, expected, "{label}");
+    }
+    let recursive = "export function make(n = 1): { label: string } {\n  if (n > 0 && make(n - 1).label !== 'yep') throw new Error('bad');\n  return { label: 'yep' };\n}\n";
+    let old = "  return { label: 'yes' };";
+    let body = one("expect(make().label.length).toBe(3);");
+    let class = class_for("recursive", recursive, 3, old, &body)?;
+    assert_eq!(class, ExposureClass::Exposed, "recursive");
+    Ok(())
+}
+
+#[test]
+fn a_zero_that_changes_its_sign_keeps_exposed() -> Result<(), String> {
+    let new = owner("xs: [0, 1]");
+    let old = "  return { xs: [-0, 2] };";
+    for (label, assertion, expected) in [
+        (
+            "index",
+            "expect(make().xs[0]).toBe(0);",
+            ExposureClass::Exposed,
+        ),
+        (
+            "at",
+            "expect(make().xs.at(0)).toBe(0);",
+            ExposureClass::Exposed,
+        ),
+        (
+            "length",
+            "expect(make().xs.length).toBe(2);",
+            ExposureClass::WeaklyExposed,
+        ),
+    ] {
+        let class = class_for(label, &new, 2, old, &one(assertion))?;
+        assert_eq!(class, expected, "{label}");
+    }
+    let class = class_for(
+        "same-sign",
+        &new,
+        2,
+        "  return { xs: [0, 2] };",
+        &one("expect(make().xs[0]).toBe(0);"),
+    )?;
+    assert_eq!(class, ExposureClass::WeaklyExposed, "same-sign");
+    Ok(())
+}
