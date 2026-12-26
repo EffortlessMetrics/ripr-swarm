@@ -3,12 +3,18 @@
 //! [`scan_macro_sites`](super::scan_macro_sites) asks
 //! [`trusted_macro_binding_site_sets`] for each candidate file on every run.
 //! That parse and walk is a pure function of the file text, the name inputs
-//! and the answers of its two context callbacks. This wrapper records every
-//! distinct callback question with its answer, stores the result once per
-//! text and name inputs, and on a later run serves it only when every
-//! recorded question still gets the recorded answer. A scan that asked the
-//! same questions and got the same answers took the same path, so the served
-//! sites are the ones a fresh scan returns; any changed answer rescans.
+//! and the answers of its three context questions: whether a root names a
+//! workspace package, whether a `mod` declaration resolved and whether a
+//! drop-in crate verified. This wrapper records every distinct question with
+//! its answer, stores the result once per text and name inputs, and on a
+//! later scan serves it only when every recorded question still gets the
+//! recorded answer. A scan that asked the same questions and got the same
+//! answers took the same path, so the served sites are the ones a fresh scan
+//! returns; any changed answer rescans.
+//!
+//! The package list is asked, not keyed. One check builds indexes over
+//! different file sets, whose lists differ by packages most files never
+//! name; a keyed list made each index scan every file again (#13738).
 //!
 //! A callback that answered one question two ways within one scan makes the
 //! trace unreplayable, so nothing is stored for it.
@@ -16,7 +22,10 @@
 use crate::analysis::seam_cache::{
     PersistedMacroSiteScan, RepoMacroSiteScanCache, macro_site_scan_key,
 };
-use crate::analysis::syntax::{MacroBindingSite, trusted_macro_binding_site_sets};
+use crate::analysis::syntax::{
+    MacroBindingSite, names_workspace_package, trusted_macro_binding_site_sets,
+    trusted_macro_binding_site_sets_asking,
+};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -58,15 +67,27 @@ pub(super) fn trusted_macro_binding_site_sets_reused(
             drop_in_verified,
         );
     };
-    let package_names: Vec<&str> = packages.iter().map(String::as_str).collect();
-    let key = macro_site_scan_key(source, &package_names, trusted, singleton_names);
+    let names_package = |root: &str| names_workspace_package(packages, root);
+    let key = macro_site_scan_key(source, trusted, singleton_names);
     if let Some(stored) = cache.load(&key)
         && stored.source_len == source.len()
-        && replays(&stored, module_resolved, drop_in_verified)
+        && replays(&stored, &names_package, module_resolved, drop_in_verified)
     {
         return (stored.union, stored.singletons);
     }
     let consistent = Cell::new(true);
+    // Pure in the package list, so it cannot answer one root two ways.
+    let package_questions = RefCell::new(BTreeMap::<String, bool>::new());
+    let recording_package = |root: &str| {
+        if let Some(answer) = package_questions.borrow().get(root) {
+            return *answer;
+        }
+        let answer = names_package(root);
+        package_questions
+            .borrow_mut()
+            .insert(root.to_owned(), answer);
+        answer
+    };
     let module_questions = RefCell::new(BTreeMap::<(usize, String), bool>::new());
     let drop_in_questions = RefCell::new(BTreeMap::<String, bool>::new());
     let recording_module = |line: usize, declaration: &str| {
@@ -89,9 +110,9 @@ pub(super) fn trusted_macro_binding_site_sets_reused(
         }
         answer
     };
-    let (union, singletons) = trusted_macro_binding_site_sets(
+    let (union, singletons) = trusted_macro_binding_site_sets_asking(
         source,
-        packages,
+        &recording_package,
         trusted,
         singleton_names,
         &recording_module,
@@ -100,6 +121,7 @@ pub(super) fn trusted_macro_binding_site_sets_reused(
     if consistent.get() {
         let stored = PersistedMacroSiteScan {
             source_len: source.len(),
+            package_questions: package_questions.into_inner().into_iter().collect(),
             module_questions: module_questions
                 .into_inner()
                 .into_iter()
@@ -118,13 +140,18 @@ pub(super) fn trusted_macro_binding_site_sets_reused(
 /// Whether every recorded question gets its recorded answer now.
 fn replays(
     stored: &PersistedMacroSiteScan,
+    names_package: &dyn Fn(&str) -> bool,
     module_resolved: &dyn Fn(usize, &str) -> bool,
     drop_in_verified: &dyn Fn(&str) -> bool,
 ) -> bool {
     stored
-        .module_questions
+        .package_questions
         .iter()
-        .all(|(line, declaration, answer)| module_resolved(*line, declaration) == *answer)
+        .all(|(root, answer)| names_package(root) == *answer)
+        && stored
+            .module_questions
+            .iter()
+            .all(|(line, declaration, answer)| module_resolved(*line, declaration) == *answer)
         && stored
             .drop_in_questions
             .iter()
