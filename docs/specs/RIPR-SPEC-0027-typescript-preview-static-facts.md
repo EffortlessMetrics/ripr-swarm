@@ -684,8 +684,11 @@ assertion loses its unresolved dynamic argument limitation.
 
 A JavaScript test can also observe the boundary through a callback argument
 (#21728). The supported CommonJS module declares and exports one synchronous
-function. Its only statement changes the upper bound in
-`if (n >= low && n <= high)` from `<=` to `<`. At `high` the lower bound must
+function. A relative require must load that file. A closer ambiguous
+package manifest, a directory request or a bare module shadow at the
+analyzed revision withholds this credit. The function’s only statement
+changes the upper bound in `if (n >= low && n <= high)` from `<=` to `<`.
+At `high` the lower bound must
 allow the original branch to send `n` to a method on the first parameter.
 The new branch must call that same method on the same receiver with a
 different integer. Only a single line replacement and safe integer literals

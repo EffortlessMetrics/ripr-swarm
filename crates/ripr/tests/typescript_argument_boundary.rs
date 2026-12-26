@@ -2,6 +2,10 @@
 //! at the changed comparison, including a write through a callback.
 #![cfg(feature = "lang-typescript")]
 
+#[path = "common/mod.rs"]
+mod common;
+
+use common::fixture_git::fixture_git_ok;
 use serde_json::Value;
 use std::{error::Error, fs, process::Command};
 
@@ -240,6 +244,14 @@ fn node_boundary(before: &str, test: &str) -> Result<Value, Box<dyn Error>> {
     node_check(before, test, r#"{"name":"r","version":"1.0.0"}"#, false)
 }
 
+fn node_files(root: &std::path::Path, test: &str, package: &str) -> Result<(), Box<dyn Error>> {
+    fs::create_dir(root.join("lib"))?;
+    fs::create_dir(root.join("test"))?;
+    fs::write(root.join("package.json"), package)?;
+    fs::write(root.join("test/s.test.js"), test)?;
+    Ok(())
+}
+
 fn node_check(
     before: &str,
     test: &str,
@@ -248,10 +260,7 @@ fn node_check(
 ) -> Result<Value, Box<dyn Error>> {
     let workspace = tempfile::tempdir()?;
     let root = workspace.path();
-    fs::create_dir(root.join("lib"))?;
-    fs::create_dir(root.join("test"))?;
-    fs::write(root.join("package.json"), package)?;
-    fs::write(root.join("test/s.test.js"), test)?;
+    node_files(root, test, package)?;
     if with_neighbors {
         // Both adjacent tests have an equally strong assertion, but neither
         // runs at the changed upper bound. Check both tie-break directions.
@@ -416,6 +425,84 @@ fn verify_and_oracle_reference_select_the_callback_at_the_boundary() -> Result<(
         "typescript_oracle_evidence_ref: test/s.test.js:8",
     ] {
         assert!(evidence.iter().any(|line| line == expected), "{evidence:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn callback_requires_a_loadable_module_and_bindings() -> Result<(), Box<dyn Error>> {
+    for source in ["../lib/s/.", "../lib/s.js/.", "../lib/s/foo/.."] {
+        let test = CAPTURE.replace("../lib/s", source);
+        assert_ne!(node_boundary(PICK, &test)?["classification"], "exposed");
+    }
+    for test in [
+        CAPTURE.replace("got", "static"),
+        CAPTURE.replace("code (c) { got = c }", "code (let) { got = let }"),
+    ] {
+        assert_ne!(node_boundary(PICK, &test)?["classification"], "exposed");
+    }
+    let invalid = PICK.replace("reply", "package");
+    assert_ne!(
+        node_boundary(&invalid, CAPTURE)?["classification"],
+        "exposed"
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_nearer_package_cannot_prove_commonjs() -> Result<(), Box<dyn Error>> {
+    for dir in ["test", "lib"] {
+        let workspace = tempfile::tempdir()?;
+        let root = workspace.path();
+        node_files(root, CAPTURE, "{}")?;
+        fs::write(root.join("esm.json"), r#"{"type":"module"}"#)?;
+        std::os::unix::fs::symlink("../esm.json", root.join(dir).join("package.json"))?;
+        let after = PICK.replace("<=", "<");
+        fs::write(root.join("lib/s.js"), &after)?;
+        let rows = check(root, "lib/s.js", PICK, &after)?;
+        assert_ne!(rows[0]["classification"], "exposed", "{dir}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_removed_shadow_still_wins_in_the_committed_snapshot() -> Result<(), Box<dyn Error>> {
+    let workspace = tempfile::tempdir()?;
+    let root = workspace.path();
+    node_files(root, CAPTURE, "{}")?;
+    fs::write(root.join("lib/s.js"), PICK)?;
+    // require('../lib/s') loads this file before trying the .js suffix.
+    fs::write(root.join("lib/s"), "exports.pick = (r, c) => r.code(c)\n")?;
+    let git = |args: &[&str]| fixture_git_ok(root, args);
+    git(&["-c", "init.templateDir=", "init", "-q"])?;
+    git(&["config", "user.email", "test@example.invalid"])?;
+    git(&["config", "user.name", "test"])?;
+    git(&["add", "-A"])?;
+    git(&["commit", "-q", "--no-gpg-sign", "-m", "before"])?;
+    fs::write(root.join("lib/s.js"), PICK.replace("<=", "<"))?;
+    git(&["commit", "-q", "--no-gpg-sign", "-am", "after"])?;
+    fs::remove_file(root.join("lib/s"))?;
+    for stage in [false, true] {
+        if stage {
+            git(&["add", "-u"])?;
+        }
+        let output = Command::new(env!("CARGO_BIN_EXE_ripr"))
+            .current_dir(root)
+            .args(["check", "--base", "HEAD^", "--committed", "--json"])
+            .output()?;
+        assert!(output.status.success(), "{:?}", output.stderr);
+        let report: Value = serde_json::from_slice(&output.stdout)?;
+        let rows = report["findings"].as_array().ok_or("missing findings")?;
+        let row = rows
+            .iter()
+            .find(|r| r["probe"]["family"] == "predicate")
+            .ok_or("missing predicate")?;
+        assert_eq!(row["probe"]["owner"], "javascript:lib/s.js::pick");
+        assert_ne!(
+            row["classification"], "exposed",
+            "staged deletion = {stage}"
+        );
     }
     Ok(())
 }

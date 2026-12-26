@@ -5,4 +5,6 @@ tests = [
   "crates/ripr/tests/typescript_argument_boundary.rs::callback_must_write_the_checked_local_once_before_the_assertion",
   "crates/ripr/tests/typescript_argument_boundary.rs::changed_guard_must_select_different_values_on_the_same_receiver",
   "crates/ripr/tests/typescript_argument_boundary.rs::verify_and_oracle_reference_select_the_callback_at_the_boundary",
+  "crates/ripr/tests/typescript_argument_boundary.rs::callback_requires_a_loadable_module_and_bindings",
+  "crates/ripr/tests/typescript_argument_boundary.rs::a_removed_shadow_still_wins_in_the_committed_snapshot",
 ]

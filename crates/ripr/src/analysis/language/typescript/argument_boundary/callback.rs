@@ -22,7 +22,9 @@ fn commonjs(root: &Path, file: &Path) -> Option<bool> {
     }
     for dir in file.parent()?.ancestors() {
         let manifest = dir.join("package.json");
-        if bounded_read::config_regular_file_present(root, &root.join(&manifest)) {
+        // Ascend only past proven absence. A closer symlink, unsupported
+        // object or failed metadata read cannot establish the package type.
+        if related_tests::import_file_present(root, &manifest)? {
             let text = bounded_read::read_small_source(root, &manifest)?;
             let package: serde_json::Value = serde_json::from_str(&text).ok()?;
             return Some(
@@ -34,6 +36,11 @@ fn commonjs(root: &Path, file: &Path) -> Option<bool> {
         }
     }
     Some(true)
+}
+
+// The syntax parser alone accepts strict-mode reserved bindings.
+fn valid_binding(name: &str) -> bool {
+    !matches!(name, "arguments" | "eval") && !oxc_syntax::keyword::is_reserved_keyword(name)
 }
 
 /// The literal input at which the old guard forwarded the input itself,
@@ -50,18 +57,12 @@ pub(super) fn changed_capture(
     sources: &Sources,
 ) -> Option<Capture> {
     // Avoid CommonJS wrapper parameters and bindings the test also imports.
-    if matches!(
-        owner.name.as_str(),
-        "module"
-            | "exports"
-            | "require"
-            | "__filename"
-            | "__dirname"
-            | "arguments"
-            | "eval"
-            | "assert"
-            | "test"
-    ) {
+    if !valid_binding(&owner.name)
+        || matches!(
+            owner.name.as_str(),
+            "module" | "exports" | "require" | "__filename" | "__dirname" | "assert" | "test"
+        )
+    {
         return None;
     }
     let source = javascript(sources, &owner.file)?;
@@ -108,8 +109,8 @@ pub(super) fn changed_capture(
         };
         let input = integer(&upper.right)?;
         if receiver == scalar
-            || matches!(receiver, "arguments" | "eval")
-            || matches!(scalar, "arguments" | "eval")
+            || !valid_binding(receiver)
+            || !valid_binding(scalar)
             || range.operator != LogicalOperator::And
             || lower.operator != BinaryOperator::GreaterEqualThan
             || upper.operator != BinaryOperator::LessThan
@@ -184,10 +185,21 @@ impl Capture {
         let import = test.imports_in_file.iter().find(|i| {
             i.local == owner.name && i.imported.as_deref() == Some(owner.name.as_str())
         })?;
+        // A final dot segment requests a directory, even if normalizing
+        // the specifier would produce the owner's file name.
         if test.require_rebound_in_file
-            // Extensionless require does not search for .cjs files.
-            || (owner.file.extension()?.to_str()? == "cjs" && !import.source.ends_with(".cjs"))
+            || matches!(import.source.rsplit('/').next()?, "." | "..")
             || !direct_comparison::exact_owner_file(root, &test.file, &import.source, &owner.file)
+        {
+            return None;
+        }
+        let base = relative_import_base(&test.file, &import.source)?;
+        // Node tries the exact name before adding .js (never .cjs). A
+        // deleted or renamed bare file can still win at the analyzed HEAD.
+        if base != owner.file
+            && (owner.file.extension()? != "js"
+                || crate::analysis::committed_source::removed_module_name(root, &base)
+                || related_tests::import_file_present(root, &base)?)
         {
             return None;
         }
@@ -246,7 +258,8 @@ impl Capture {
             Some(
                 decl.kind == VariableDeclarationKind::Let
                     && local.init.is_none()
-                    && !matches!(captured, "arguments" | "eval" | "assert")
+                    && valid_binding(captured)
+                    && captured != "assert"
                     && captured != name
                     && integer(value.as_expression()?)? == input
                     && copies_argument(property, &method, captured)?
@@ -328,7 +341,7 @@ fn copies_argument(
             && !callback.generator
             && callback.params.rest.is_none()
             && param.initializer.is_none()
-            && !matches!(param_name.name.as_str(), "arguments" | "eval")
+            && valid_binding(&param_name.name)
             && param_name.name != local
             && target.name == local
             && identifier(value)? == param_name.name.as_str(),
