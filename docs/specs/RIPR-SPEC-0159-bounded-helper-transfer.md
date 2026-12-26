@@ -1206,6 +1206,42 @@ named imports, qualified calls (`util::version(..)`), nested modules or
 `#[path]` remaps keep their previous reading.
 Controls: `crates/ripr/tests/assoc_fn_entry_chain_reach.rs`.
 
+## A test that calls `T::from_str(..)` (#20723)
+
+bytesize's private `mul_decimal` is called by `from_str` of `impl FromStr for
+ByteSize`. A test running `ByteSize::from_str(..)` runs the changed line, yet
+the finding read "No test is seen calling `mul_decimal`": the chain climbed to
+`from_str`, but no test related to that entry. A test relates as
+`helper_owner_call` when it spells `T::from_str(..)` and that `from_str` is a
+chain entry. This is reach only; the finding reads what the same helper reads
+below a free public caller.
+
+The entry is admitted only when all of these hold:
+
+- it is the `from_str` of the one plain `impl FromStr for T` of std's trait,
+  with no inherent `from_str` that could be `T`'s (the standard-impl authority
+  of the section above);
+- no trait declaration and no other trait's impl in the workspace names a
+  method `from_str`, since a test importing that trait would run it;
+- `T` is the one unconditional, non-generic `struct`, `enum` or `union` of its
+  name, in the library of the test's package; it may be declared in another
+  module than the impl;
+- the impl and the type sit in library files whose attributes are
+  item-preserving, apart from a plain `#[cfg(..)]` on an unrelated item, and
+  neither the `from_str` nor the type is gated;
+- the impl's file has no item-position macro, and no `macro_rules!` in the
+  workspace writes a `from_str`;
+- the test binds `T` by the lexical authority of the associated-function entry.
+  `use super::*;` in an inline test module of the impl's own file also binds it
+  when the impl and `T`'s declaration are both outside every inline module of
+  that file.
+
+Limits kept: `T::from_str` in an inline test module of a file that imports `T`
+from another module stays unrelated (the parent-module declaration reads as a
+possible shadow), and `.parse::<T>()` does not enter this route.
+
+Controls: `crates/ripr/tests/from_str_entry_helper_reach.rs`.
+
 ## Relation to RIPR-SPEC-0114
 
 The 0114 transitive-reach walk is **lexical** (name-match only) and

@@ -1,0 +1,22 @@
+# A test calling `T::from_str(..)` reaches the private helper (#20723).
+[[extend]]
+id = "RIPR-SPEC-0159"
+tests = [
+  "crates/ripr/tests/from_str_entry_helper_reach.rs::an_integration_test_reaches_the_helper_through_from_str",
+  "crates/ripr/tests/from_str_entry_helper_reach.rs::the_reading_matches_a_free_public_caller",
+  "crates/ripr/tests/from_str_entry_helper_reach.rs::a_test_module_beside_the_impl_reaches_the_helper",
+  "crates/ripr/tests/from_str_entry_helper_reach.rs::a_type_declared_beside_the_impls_module_is_reached",
+  "crates/ripr/tests/from_str_entry_helper_reach.rs::the_spelled_type_picks_one_of_two_impls",
+  "crates/ripr/tests/from_str_entry_helper_reach.rs::a_type_whose_name_ends_alike_is_not_the_type",
+  "crates/ripr/tests/from_str_entry_helper_reach.rs::an_inherent_from_str_shadows_the_trait_method",
+  "crates/ripr/tests/from_str_entry_helper_reach.rs::a_local_trait_named_from_str_is_not_the_standard_one",
+  "crates/ripr/tests/from_str_entry_helper_reach.rs::another_traits_from_str_on_the_type_refuses",
+  "crates/ripr/tests/from_str_entry_helper_reach.rs::a_type_of_the_name_from_elsewhere_is_not_the_type",
+  "crates/ripr/tests/from_str_entry_helper_reach.rs::a_local_type_in_the_test_module_shadows_the_glob",
+  "crates/ripr/tests/from_str_entry_helper_reach.rs::a_gated_or_generated_impl_refuses",
+  "crates/ripr/tests/from_str_entry_helper_reach.rs::a_second_tested_caller_keeps_the_existing_refusal",
+]
+code = [
+  "crates/ripr/src/analysis/classify/related_tests.rs::assoc_entry_identity",
+  "crates/ripr/src/analysis/classify/call_identity.rs::from_str_entry_type_identity",
+]
