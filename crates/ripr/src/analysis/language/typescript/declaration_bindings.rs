@@ -165,6 +165,18 @@ impl DeclarationBindings {
         self.value(expression) == Some(Value::Root(root, false))
     }
 
+    /// An imported identifier must refer to its file-level binding at the use.
+    /// A nested alias of a different runner can resolve to the same root kind.
+    pub(super) fn active_file_binding(
+        &self,
+        expression: &Expression<'_>,
+        root: tests_extract::TestDeclarationRoot,
+    ) -> bool {
+        matches!(expression, Expression::Identifier(name)
+            if self.binding_scope(name.name.as_str(), name.span.start) == Some(0))
+            && self.active(expression, root)
+    }
+
     /// Whether `expression` names an active test runner by scope alone. Unlike
     /// [`Self::active`], a file that hands the runner around, patches it or
     /// holds code this index cannot read still answers yes: that is reason to

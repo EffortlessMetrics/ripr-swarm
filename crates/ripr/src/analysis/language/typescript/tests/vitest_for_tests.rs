@@ -230,6 +230,69 @@ fn each_style_parameters_are_not_spread_rows() {
 }
 
 #[test]
+fn named_context_equality_reads_only_its_single_running_matcher() {
+    for matcher in ["toBe", "toEqual", "toStrictEqual"] {
+        let source = vitest_for(
+            "test",
+            "[points, tier], ctx",
+            &format!("ctx.expect(loyaltyTier(points)).{matcher}(tier);"),
+        );
+        assert_eq!(observed_and_expected(&source), boundary_rows(8));
+        assert_eq!(
+            observed_and_expected(
+                &source
+                    .replace("import { test }", "import { test as spec }")
+                    .replace("test.for(", "spec.for(")
+            ),
+            boundary_rows(8)
+        );
+    }
+    let read = "ctx.expect(loyaltyTier(points)).toBe(tier);";
+    for body in [
+        format!("ctx = fake; {read}"),
+        format!("hide(ctx); {read}"),
+        format!("ctx.skip(); {read}"),
+        format!("const later = () => {{ {read} }};"),
+        "const call = ctx.expect; call(loyaltyTier(points)).toBe(tier);".into(),
+        "ctx['expect'](loyaltyTier(points)).toBe(tier);".into(),
+        "ctx.expect(loyaltyTier(points)).resolves.toBe(tier);".into(),
+    ] {
+        let source = vitest_for("test", "[points, tier], ctx", &body);
+        assert_disclosed_not_read("named context escape or unsupported matcher", &source);
+    }
+    let source = vitest_for("test", "[points, tier], ctx", read);
+    assert_disclosed_not_read(
+        "mutated runner factory",
+        &source.replace("test.for(", "test.for = fake;\ntest.for("),
+    );
+}
+
+#[test]
+fn spreading_the_context_cannot_hide_a_skip_before_an_imported_assertion() {
+    for prefix in [
+        "const clone = { ...ctx }; clone.skip();",
+        "const skipped = [...ctx.skip()];",
+    ] {
+        let source = vitest_for(
+            "expect, test",
+            "[points, tier], ctx",
+            &format!("{prefix} expect(loyaltyTier(points)).toBe(tier);"),
+        );
+        assert_disclosed_not_read("context spread", &source);
+        let renamed = source
+            .replace("expect, test", "expect, test as spec")
+            .replace("test.for(", "spec.for(");
+        assert_disclosed_not_read("context spread on renamed import", &renamed);
+    }
+    let ordinary = vitest_for(
+        "expect, test",
+        "[points, tier], ctx",
+        "const label = 'ctx.skip()'; expect(loyaltyTier(points)).toBe(tier);",
+    );
+    assert_eq!(observed_and_expected(&ordinary), boundary_rows(8));
+}
+
+#[test]
 fn context_skip_withdraws_the_registration() {
     let source = vitest_for(
         "expect, test",
@@ -390,20 +453,50 @@ fn options_object_on_the_for_registration_is_honored() {
     assert!(extract_tests(Path::new(FILE), &skipped).is_empty());
 }
 
-/// A `test` shadowed inside a suite is not the Vitest import, and a renamed
-/// import (`test as t`) is not read through `t.for`; both stay disclosed.
+/// A renamed Vitest import still registers its literal rows. The lexical root,
+/// options, callback and row constraints continue to apply.
 #[test]
-fn shadowed_or_renamed_roots_are_not_read() {
+fn renamed_vitest_roots_read_rows_only_while_the_runner_is_intact() {
     let shadowed = "import { describe, expect, test } from \"vitest\";\nimport { loyaltyTier } from \"../src/tier\";\n\ndescribe(\"tiers\", () => {\n  const test = { for: (_rows: unknown) => (_t: string, fn: (row: [number, string]) => void) => fn([1, \"x\"]) };\n  test.for([\n    [999, \"silver\"],\n  ])(\"%i\", ([points, tier]) => {\n    expect(loyaltyTier(points)).toBe(tier);\n  });\n});\n";
     assert!(
         extract_tests(Path::new(FILE), shadowed).is_empty(),
         "a suite-local test object is not a runner"
     );
     let renamed = "import { expect, test as t } from \"vitest\";\nimport { loyaltyTier } from \"../src/tier\";\n\nt.for([\n  [999, \"silver\"],\n])(\"%i\", ([points, tier]) => {\n  expect(loyaltyTier(points)).toBe(tier);\n});\n";
-    assert!(
-        extract_tests(Path::new(FILE), renamed).is_empty(),
-        "renamed .for roots are not read yet"
+    let expected = vec![(
+        Some("loyaltyTier(999)".into()),
+        Some("\"silver\"".into()),
+        false,
+        7,
+    )];
+    assert_eq!(observed_and_expected(renamed), expected);
+    assert_eq!(
+        observed_and_expected(&renamed.replace("test as t", "it as t")),
+        expected
     );
+
+    let fake = shadowed
+        .replace("expect, test", "expect, test as t")
+        .replace("const test", "const t")
+        .replace("test.for", "t.for");
+    for source in [
+        fake,
+        renamed.replace("from \"vitest\";", "from \"vitest\"; import { describe } from \"vitest\"; import { test as other } from \"node:test\";")
+            .replace("t.for([", "describe('nested', () => {const t = other; t.for([") + "});\n",
+        renamed.replace("from \"vitest\"", "from \"./runner\""),
+        renamed.replace("t.for([", "t.for = () => () => {};\nt.for(["),
+        renamed.replace("t.for([", "unknown(t);\nt.for(["),
+        renamed.replace("t.for([", "t.skip.for(["),
+        renamed.replace("\"%i\", (", "\"%i\", { skip: true }, ("),
+        renamed.replace("  [999, \"silver\"],", ""),
+    ] {
+        assert!(
+            extract_tests(Path::new(FILE), &source).is_empty(),
+            "{source}"
+        );
+    }
+    let dynamic = renamed.replace("[\n  [999, \"silver\"],\n]", "cases");
+    assert_disclosed_not_read("dynamic rows on an imported Vitest alias", &dynamic);
 }
 
 /// A generator callback never runs its body, and a `delete` of a row cell
