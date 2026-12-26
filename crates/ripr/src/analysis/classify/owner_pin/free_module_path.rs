@@ -9,7 +9,7 @@
 //! written by a macro or not found gives no answer.
 
 use super::{
-    FreeOwnerBinding, ModuleScope, OwnerPinSyntax, ScopeContext, composed_root,
+    FreeOwnerBinding, MacroItemScope, ModuleScope, OwnerPinSyntax, ScopeContext, composed_root,
     declared_module_names, file_renames_to, file_use_statements, flattened_use_paths,
     module_declaration_is, parse_clean_source_file, partition_name_uses, split_binding_use,
     split_glob_prefix, test_crate_binds_root, use_statement_binds_name, whole_word_offsets,
@@ -179,15 +179,24 @@ fn import_roots(source: &str, name: &str) -> Vec<String> {
 
 /// Whether any file gives the crate name `root` to something else: a module,
 /// an import or an `extern crate .. as root;`.
-fn crate_root_rebound(root: &str, index: &RustIndex) -> bool {
-    index.files().iter().any(|(_, facts)| {
+fn crate_root_rebound(root: &str, index: &RustIndex, syntax: &OwnerPinSyntax) -> bool {
+    if let Some(known) = syntax.path_memo.borrow().rebound_crate_names.get(root) {
+        return *known;
+    }
+    let rebound = index.files().iter().any(|(_, facts)| {
         let source: &str = &facts.data().source;
         source.contains(root)
             && (file_renames_to(source, root)
                 || file_renames_to(source, &format!("r#{root}"))
                 || name_import(source, root) == NameImport::Other
                 || declared_module_names(&mask_comments_and_strings(source)).contains(&root))
-    })
+    });
+    syntax
+        .path_memo
+        .borrow_mut()
+        .rebound_crate_names
+        .insert(root.to_string(), rebound);
+    rebound
 }
 
 /// Whether `source` brings the macros of a crate in by
@@ -241,6 +250,7 @@ impl FreeOwnerBinding<'_> {
         attributes: &[ast::Attr],
         file: &Path,
         index: &RustIndex,
+        syntax: &OwnerPinSyntax,
     ) -> bool {
         let sources = || self.sources_that_name_macros(file, index);
         let name_taken = |name: &str| {
@@ -248,7 +258,7 @@ impl FreeOwnerBinding<'_> {
                 name_import(source, name) == NameImport::Other
                     || import_roots(source, name)
                         .iter()
-                        .any(|root| crate_root_rebound(root, index))
+                        .any(|root| crate_root_rebound(root, index, syntax))
             })
         };
         let unnamed = || {
@@ -288,7 +298,7 @@ impl FreeOwnerBinding<'_> {
                 return !paths.iter().any(is_rstest);
             }
             if let Some((root, _)) = path.split_once("::") {
-                return !is_harness_attribute(path) || crate_root_rebound(root, index);
+                return !is_harness_attribute(path) || crate_root_rebound(root, index, syntax);
             }
             let known = BUILT_IN_TEST_ATTRIBUTE_PATHS.contains(&path) || path == "serial";
             !known || unnamed() || !imported(path) || name_taken(path)
@@ -306,6 +316,53 @@ impl FreeOwnerBinding<'_> {
         stack: &[String],
         any_item: bool,
         index: &RustIndex,
+        syntax: &OwnerPinSyntax,
+    ) -> bool {
+        let scope = MacroItemScope::Module {
+            stack: stack.to_vec(),
+            any_item,
+        };
+        self.macro_may_write(file, scope, index, syntax)
+    }
+
+    /// The same for every item of the test's file, at any depth. A macro
+    /// there could write an import, a module or a value of a name the test
+    /// spells, or replace the test itself.
+    fn test_file_attribute_may_write(
+        &self,
+        file: &Path,
+        index: &RustIndex,
+        syntax: &OwnerPinSyntax,
+    ) -> bool {
+        self.macro_may_write(file, MacroItemScope::WholeFile, index, syntax)
+    }
+
+    fn macro_may_write(
+        &self,
+        file: &Path,
+        scope: MacroItemScope,
+        index: &RustIndex,
+        syntax: &OwnerPinSyntax,
+    ) -> bool {
+        let key = (file.to_path_buf(), scope, self.owner_file.clone());
+        if let Some(known) = syntax.path_memo.borrow().macro_written_items.get(&key) {
+            return *known;
+        }
+        let written = self.macro_may_write_uncached(file, &key.1, index, syntax);
+        syntax
+            .path_memo
+            .borrow_mut()
+            .macro_written_items
+            .insert(key, written);
+        written
+    }
+
+    fn macro_may_write_uncached(
+        &self,
+        file: &Path,
+        scope: &MacroItemScope,
+        index: &RustIndex,
+        syntax: &OwnerPinSyntax,
     ) -> bool {
         let Some(facts) = index.files().get(file) else {
             return true;
@@ -314,39 +371,31 @@ impl FreeOwnerBinding<'_> {
         if !source.contains('#') {
             return false;
         }
-        let Some(items) =
-            parse_clean_source_file(source).and_then(|parse| direct_items(&parse.tree(), stack))
-        else {
+        let Some(parse) = parse_clean_source_file(source) else {
             return true;
         };
-        items
-            .iter()
-            .filter(|item| any_item || matches!(item, ast::Item::Use(_) | ast::Item::Module(_)))
-            .any(|item| {
-                let attributes: Vec<ast::Attr> = item.attrs().collect();
-                self.attributes_may_write_items(&attributes, file, index)
-            })
-    }
-
-    /// Whether an attribute or derive on any item of the test's file may be
-    /// a macro. It could write an import, a module or a value of a name the
-    /// test spells, or replace the test itself.
-    fn test_file_attribute_may_write(&self, file: &Path, index: &RustIndex) -> bool {
-        let Some(facts) = index.files().get(file) else {
-            return true;
+        let tree = parse.tree();
+        let items = match scope {
+            MacroItemScope::WholeFile => tree
+                .syntax()
+                .descendants()
+                .filter_map(ast::Item::cast)
+                .collect(),
+            MacroItemScope::Module { stack, any_item } => {
+                let Some(mut items) = direct_items(&tree, stack) else {
+                    return true;
+                };
+                if !any_item {
+                    items.retain(|item| matches!(item, ast::Item::Use(_) | ast::Item::Module(_)));
+                }
+                items
+            }
         };
-        let Some(parse) = parse_clean_source_file(&facts.data().source) else {
-            return true;
-        };
-        parse
-            .tree()
-            .syntax()
-            .descendants()
-            .filter_map(ast::Item::cast)
-            .any(|item| {
-                let attributes: Vec<ast::Attr> = item.attrs().collect();
-                self.attributes_may_write_items(&attributes, file, index)
-            })
+        items.iter().any(|item| {
+            let attributes: Vec<ast::Attr> = item.attrs().collect();
+            !attributes.is_empty()
+                && self.attributes_may_write_items(&attributes, file, index, syntax)
+        })
     }
 
     /// This binding with the #21350 routes switched on.
@@ -416,7 +465,7 @@ impl FreeOwnerBinding<'_> {
                     scope.macro_calls.is_empty() && scope.conditional_uses.is_empty()
                 })
             })
-            && !self.test_file_attribute_may_write(&test.file, index)
+            && !self.test_file_attribute_may_write(&test.file, index, syntax)
     }
 
     /// Whether no build drops or replaces the module `stack` of `file`: the
@@ -438,7 +487,7 @@ impl FreeOwnerBinding<'_> {
         if !starts_plainly(source)
             || syntax.file_cfg_gated(index, file)
             || mask_comments_and_strings(source).contains("r#cfg")
-            || self.attribute_may_write_in_module(file, stack, false, index)
+            || self.attribute_may_write_in_module(file, stack, false, index, syntax)
         {
             return false;
         }
@@ -469,7 +518,7 @@ impl FreeOwnerBinding<'_> {
             };
             let attributes: Vec<ast::Attr> = module.attrs().collect();
             if attributes.iter().cloned().any(names_cfg)
-                || self.attributes_may_write_items(&attributes, file, index)
+                || self.attributes_may_write_items(&attributes, file, index, syntax)
                 || items
                     .syntax()
                     .children()
@@ -677,7 +726,7 @@ impl FreeOwnerBinding<'_> {
             || target.conditional_uses.contains(glob)
             || !target.macro_calls.is_empty()
             || !target.macro_defs.is_empty()
-            || self.attribute_may_write_in_module(context.file, context.stack, true, index)
+            || self.attribute_may_write_in_module(context.file, context.stack, true, index, syntax)
         {
             return false;
         }

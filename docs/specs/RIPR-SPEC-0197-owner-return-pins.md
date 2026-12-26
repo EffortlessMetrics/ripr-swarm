@@ -942,9 +942,10 @@ wrong credits.
      an import of `rates`. An attribute macro or a custom derive may write
      an item or replace the one it sits on, so the reading is not taken when
      any item of the test's file carries one, or when one sits on a `use` or
-     `mod` of a module the path enters. These are not counted: compiler
-     built-ins other than `cfg_attr`; `#[test]`; a known test harness
-     attribute written by its full path or imported by it; `#[case]` under
+     `mod` of a module the path enters. These are not counted: the
+     common compiler built-ins listed in `free_module_path.rs` and
+     `inert_attribute.rs` (`cfg_attr` is not one); `#[test]`; a known test harness
+     attribute written by its full path or imported by it; `#[case]` beside
      `#[rstest]`; and a derive of bare standard names. `test`, the harness
      names and the derive names are counted after all when the file, its
      crate root, the owner's file or the owner's crate root imports the name

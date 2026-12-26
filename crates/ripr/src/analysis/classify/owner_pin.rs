@@ -663,6 +663,23 @@ struct PathCallMemo {
     /// Per (test crate root, path root): whether the test's crate may bind
     /// the root itself.
     test_crate_binds: BTreeMap<(PathBuf, String), bool>,
+    /// #21350, per crate name: whether a file gives it to something else.
+    rebound_crate_names: BTreeMap<String, bool>,
+    /// #21350, per (file, module read or the whole file, owner file):
+    /// whether an attribute there may be a macro that writes an item.
+    macro_written_items: BTreeMap<(PathBuf, MacroItemScope, PathBuf), bool>,
+}
+
+/// The items [`FreeOwnerBinding`] reads attributes of (#21350).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum MacroItemScope {
+    WholeFile,
+    /// The direct items of an inline module path, or only its `use` and
+    /// `mod` items.
+    Module {
+        stack: Vec<String>,
+        any_item: bool,
+    },
 }
 
 /// Only pure workspace-source verdicts belong here. The retained strong
@@ -10089,10 +10106,10 @@ impl FreeOwnerBinding<'_> {
             return *known;
         }
         let verdict = self.path_reaches_owner_uncached(prefix, test, test_source, index, syntax)
-            || (self.followed_reading_admits(test, index, syntax)
-                && self
-                    .following()
-                    .path_walks_to_owner(prefix, test, test_source, index, syntax));
+            || (self
+                .following()
+                .path_walks_to_owner(prefix, test, test_source, index, syntax)
+                && self.followed_reading_admits(test, index, syntax));
         syntax.path_memo.borrow_mut().verdicts.insert(key, verdict);
         verdict
     }
@@ -10244,14 +10261,13 @@ impl FreeOwnerBinding<'_> {
         }
         let verdict =
             self.bare_call_reaches_owner_uncached(test, test_source, index, syntax, false)
-                || (self.followed_reading_admits(test, index, syntax)
-                    && self.following().bare_call_reaches_owner_uncached(
-                        test,
-                        test_source,
-                        index,
-                        syntax,
-                        false,
-                    ));
+                || (self.following().bare_call_reaches_owner_uncached(
+                    test,
+                    test_source,
+                    index,
+                    syntax,
+                    false,
+                ) && self.followed_reading_admits(test, index, syntax));
         syntax.bare_call_memo.borrow_mut().insert(key, verdict);
         verdict
     }
@@ -10661,6 +10677,7 @@ impl FreeOwnerBinding<'_> {
                     parent_scope.stack,
                     false,
                     index,
+                    syntax,
                 ))
         {
             return None;
