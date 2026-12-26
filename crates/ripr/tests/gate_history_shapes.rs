@@ -1,0 +1,428 @@
+//! End-to-end `ripr gate check` behavior across the repository shapes a CI
+//! run meets: a new gap, a gap closed in the same change, an empty diff, a
+//! branch behind or rebased onto a moved base, a shallow clone, waiver
+//! labels, unreadable baselines and a mixed-language change.
+//!
+//! Each case pins the exit code and the status in the decision report, and
+//! where the run stops, the cause and next step on stderr. A gate that reads
+//! `pass` (exit 0) for a case that must stop, or stops a case that must pass,
+//! fails here.
+
+mod common;
+
+use common::fixture_git::fixture_git_ok;
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+const GATE_JSON: &str = "target/ripr/reports/gate-decision.json";
+
+/// One predicate whose only test stays far from the boundary.
+const SOURCE: &str = "pub fn discount(amount: u32, threshold: u32) -> u32 {\n    if amount >= threshold {\n        10\n    } else {\n        0\n    }\n}\n";
+const FAR_TEST: &str = "#[test]\nfn far_from_the_boundary() {\n    assert_eq!(pricing::discount(500, 100), 10);\n    assert_eq!(pricing::discount(5, 100), 0);\n}\n";
+const BOUNDARY_TEST: &str = "\n#[test]\nfn at_the_boundary() {\n    assert_eq!(pricing::discount(100, 100), 0);\n    assert_eq!(pricing::discount(101, 100), 10);\n}\n";
+
+struct Fixture(PathBuf);
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn unique_root(label: &str) -> PathBuf {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos())
+        .unwrap_or(0);
+    std::env::temp_dir().join(format!(
+        "ripr-gate-shapes-{label}-{stamp}-{}-{}",
+        std::process::id(),
+        TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+    ))
+}
+
+fn write(root: &Path, relative: &str, text: &str) -> Result<(), String> {
+    let path = root.join(relative);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| format!("create {}: {error}", parent.display()))?;
+    }
+    std::fs::write(&path, text).map_err(|error| format!("write {}: {error}", path.display()))
+}
+
+fn commit_all(root: &Path, message: &str) -> Result<(), String> {
+    fixture_git_ok(root, &["add", "-A"])?;
+    fixture_git_ok(
+        root,
+        &[
+            "-c",
+            "user.name=RIPR test",
+            "-c",
+            "user.email=ripr@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "-m",
+            message,
+        ],
+    )
+}
+
+/// A package on `main` with the weakly tested predicate, and a `pr` branch
+/// checked out at the same commit.
+fn base_repo(label: &str) -> Result<Fixture, String> {
+    let fixture = Fixture(unique_root(label));
+    let root = fixture.0.as_path();
+    write(
+        root,
+        "Cargo.toml",
+        "[package]\nname = \"pricing\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )?;
+    write(root, "src/lib.rs", SOURCE)?;
+    write(root, "tests/pricing.rs", FAR_TEST)?;
+    write(root, ".gitignore", "target/\n")?;
+    fixture_git_ok(root, &["init", "-q"])?;
+    fixture_git_ok(root, &["symbolic-ref", "HEAD", "refs/heads/main"])?;
+    fixture_git_ok(root, &["config", "core.autocrlf", "false"])?;
+    commit_all(root, "base")?;
+    fixture_git_ok(root, &["checkout", "-q", "-b", "pr"])?;
+    Ok(fixture)
+}
+
+/// Commits the boundary change (`>=` to `>`) that the far test does not see.
+fn commit_gap(root: &Path) -> Result<(), String> {
+    write(
+        root,
+        "src/lib.rs",
+        &SOURCE.replace("amount >= threshold", "amount > threshold"),
+    )?;
+    commit_all(root, "change the boundary")
+}
+
+fn gate_check(root: &Path, args: &[&str]) -> Result<Output, String> {
+    let _ = std::fs::remove_file(root.join(GATE_JSON));
+    Command::new(env!("CARGO_BIN_EXE_ripr"))
+        .current_dir(root)
+        .args(["gate", "check"])
+        .args(args)
+        .output()
+        .map_err(|error| format!("spawn ripr gate check {args:?}: {error}"))
+}
+
+fn diagnose(label: &str, output: &Output) -> String {
+    format!(
+        "{label} exited {:?}\nstdout:\n{}\nstderr:\n{}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
+fn decision(root: &Path) -> Result<Value, String> {
+    let path = root.join(GATE_JSON);
+    let text = std::fs::read_to_string(&path)
+        .map_err(|error| format!("read {}: {error}", path.display()))?;
+    serde_json::from_str(&text).map_err(|error| format!("parse {}: {error}", path.display()))
+}
+
+/// Runs `gate check` and asserts its exit code and the report's status.
+fn expect(
+    root: &Path,
+    label: &str,
+    args: &[&str],
+    exit: i32,
+    status: &str,
+) -> Result<Value, String> {
+    let output = gate_check(root, args)?;
+    if output.status.code() != Some(exit) {
+        return Err(diagnose(label, &output));
+    }
+    let report =
+        decision(root).map_err(|error| format!("{error}\n{}", diagnose(label, &output)))?;
+    if report["status"] != status {
+        return Err(format!("{label}: expected status {status}: {report:#}"));
+    }
+    Ok(report)
+}
+
+/// The places of the blocking decisions in a report.
+fn blocking_places(report: &Value) -> Vec<(String, u64)> {
+    report["decisions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|decision| decision["decision"] == "blocking")
+        .map(|decision| {
+            (
+                decision["placement"]["path"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_string(),
+                decision["placement"]["line"].as_u64().unwrap_or(0),
+            )
+        })
+        .collect()
+}
+
+fn stderr_has(output: &Output, needles: &[&str]) -> bool {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    needles.iter().all(|needle| stderr.contains(needle))
+}
+
+#[test]
+fn a_new_gap_blocks_with_its_place_and_next_step() -> Result<(), String> {
+    let fixture = base_repo("new-gap")?;
+    let root = fixture.0.as_path();
+    commit_gap(root)?;
+    let output = gate_check(root, &["--base", "main"])?;
+    if output.status.code() != Some(3)
+        || !stderr_has(
+            &output,
+            &[
+                "gate decision is blocked",
+                "[src/lib.rs:2]",
+                "`ripr-waive`",
+                "add a test",
+            ],
+        )
+    {
+        return Err(diagnose("new gap", &output));
+    }
+    let report = decision(root)?;
+    if report["status"] != "blocked" || blocking_places(&report) != [("src/lib.rs".to_string(), 2)]
+    {
+        return Err(format!(
+            "new gap: one blocking decision at src/lib.rs:2: {report:#}"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_gap_closed_in_the_same_change_and_an_empty_diff_pass() -> Result<(), String> {
+    let fixture = base_repo("closed-gap")?;
+    let root = fixture.0.as_path();
+    commit_gap(root)?;
+    expect(
+        root,
+        "control: the gap alone",
+        &["--base", "main"],
+        3,
+        "blocked",
+    )?;
+    expect(root, "empty diff", &["--base", "HEAD"], 0, "pass")?;
+    write(
+        root,
+        "tests/pricing.rs",
+        &format!("{FAR_TEST}{BOUNDARY_TEST}"),
+    )?;
+    commit_all(root, "pin the boundary")?;
+    expect(
+        root,
+        "gap with its boundary test",
+        &["--base", "main"],
+        0,
+        "pass",
+    )?;
+    Ok(())
+}
+
+#[test]
+fn a_base_that_moved_does_not_hide_or_add_gaps() -> Result<(), String> {
+    let fixture = base_repo("moved-base")?;
+    let root = fixture.0.as_path();
+    commit_gap(root)?;
+    // main gains an unrelated commit and a gap of its own; the branch stays
+    // behind. Only the branch's gap is the branch's to answer for.
+    fixture_git_ok(root, &["checkout", "-q", "main"])?;
+    write(
+        root,
+        "src/lib.rs",
+        &format!("{SOURCE}\npub fn other(a: u32) -> bool {{\n    a > 3\n}}\n"),
+    )?;
+    commit_all(root, "a gap on main")?;
+    fixture_git_ok(root, &["checkout", "-q", "pr"])?;
+    let behind = expect(
+        root,
+        "branch behind main",
+        &["--base", "main"],
+        3,
+        "blocked",
+    )?;
+    if blocking_places(&behind) != [("src/lib.rs".to_string(), 2)] {
+        return Err(format!(
+            "behind main: only the branch's gap blocks: {behind:#}"
+        ));
+    }
+    fixture_git_ok(
+        root,
+        &[
+            "-c",
+            "user.name=RIPR test",
+            "-c",
+            "user.email=ripr@example.invalid",
+            "rebase",
+            "-q",
+            "main",
+        ],
+    )?;
+    let rebased = expect(
+        root,
+        "branch rebased onto main",
+        &["--base", "main"],
+        3,
+        "blocked",
+    )?;
+    if blocking_places(&rebased) != [("src/lib.rs".to_string(), 2)] {
+        return Err(format!(
+            "rebased: only the branch's gap blocks: {rebased:#}"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_shallow_clone_or_unknown_base_stops_with_the_fetch_to_run() -> Result<(), String> {
+    let fixture = base_repo("shallow")?;
+    let root = fixture.0.as_path();
+    commit_gap(root)?;
+    let clone = Fixture(unique_root("shallow-clone"));
+    // `--no-local` makes Git honor `--depth` for a plain path, so the origin
+    // needs no `file://` URL, whose spelling differs on Windows.
+    let origin = root.to_str().ok_or("origin path is not UTF-8")?;
+    let parent = clone.0.parent().ok_or("clone path has no parent")?;
+    let target = clone.0.to_str().ok_or("clone path is not UTF-8")?;
+    fixture_git_ok(
+        parent,
+        &[
+            "clone",
+            "-q",
+            "--no-local",
+            "--depth",
+            "1",
+            "--branch",
+            "pr",
+            origin,
+            target,
+        ],
+    )?;
+    if !clone.0.join(".git/shallow").is_file() {
+        return Err("fixture: the clone is not shallow".to_string());
+    }
+    for (base, needles) in [
+        (
+            "HEAD~1",
+            ["This is a shallow clone", "git fetch --unshallow"],
+        ),
+        (
+            "main",
+            [
+                "No ref named `main` exists here",
+                "git fetch --unshallow origin",
+            ],
+        ),
+    ] {
+        let output = gate_check(&clone.0, &["--base", base])?;
+        if output.status.code() != Some(2)
+            || !stderr_has(&output, &needles)
+            || !stderr_has(&output, &["the analysis did not run"])
+            || decision(&clone.0)?["status"] != "config_error"
+        {
+            return Err(diagnose(&format!("shallow clone, base {base}"), &output));
+        }
+    }
+    let output = gate_check(root, &["--base", "nosuchref"])?;
+    if output.status.code() != Some(2)
+        || !stderr_has(
+            &output,
+            &[
+                "`nosuchref` does not resolve to a commit",
+                "Check the spelling",
+            ],
+        )
+        || decision(root)?["status"] != "config_error"
+    {
+        return Err(diagnose("unknown base", &output));
+    }
+    Ok(())
+}
+
+#[test]
+fn only_the_exact_waiver_label_acknowledges_a_gap() -> Result<(), String> {
+    let fixture = base_repo("labels")?;
+    let root = fixture.0.as_path();
+    commit_gap(root)?;
+    expect(
+        root,
+        "waiver label",
+        &["--base", "main", "--label", "ripr-waive"],
+        0,
+        "acknowledged",
+    )?;
+    for label in ["RIPR-WAIVE", "ripr-waive-later", "waive"] {
+        expect(
+            root,
+            &format!("label {label}"),
+            &["--base", "main", "--label", label],
+            3,
+            "blocked",
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn an_unreadable_baseline_is_a_config_error_not_a_pass() -> Result<(), String> {
+    let fixture = base_repo("baseline")?;
+    let root = fixture.0.as_path();
+    commit_gap(root)?;
+    write(root, "broken.json", "{not json")?;
+    for (baseline, needle) in [
+        ("broken.json", "required baseline broken.json is invalid"),
+        ("missing.json", "required baseline missing.json is invalid"),
+    ] {
+        let output = gate_check(
+            root,
+            &[
+                "--base",
+                "main",
+                "--mode",
+                "baseline-check",
+                "--baseline",
+                baseline,
+            ],
+        )?;
+        if output.status.code() != Some(2)
+            || !stderr_has(&output, &[needle])
+            || decision(root)?["status"] != "config_error"
+        {
+            return Err(diagnose(&format!("baseline {baseline}"), &output));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_rust_gap_still_blocks_beside_a_python_change() -> Result<(), String> {
+    let fixture = base_repo("mixed")?;
+    let root = fixture.0.as_path();
+    commit_gap(root)?;
+    write(root, "py/m.py", "def f(a):\n    return a > 3\n")?;
+    commit_all(root, "add python")?;
+    let report = expect(
+        root,
+        "rust gap and a python file",
+        &["--base", "main"],
+        3,
+        "blocked",
+    )?;
+    if blocking_places(&report) != [("src/lib.rs".to_string(), 2)] {
+        return Err(format!("mixed change: the Rust gap blocks: {report:#}"));
+    }
+    Ok(())
+}
