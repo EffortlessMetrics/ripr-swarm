@@ -50,6 +50,8 @@ mod scope_contract;
 
 #[path = "support/mcp_followed_recovery.rs"]
 mod followed_recovery;
+#[path = "support/mcp_renamed_tool_call.rs"]
+mod renamed_tool_call;
 #[cfg(feature = "lang-rust")]
 #[path = "support/mcp_worktree_recovery.rs"]
 mod worktree_recovery;
