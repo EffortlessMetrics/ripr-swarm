@@ -14467,8 +14467,8 @@ ripr policy history \
 
 `--commit` takes a revision. A full 40- or 64-character commit id is stored as
 typed, even when the checkout does not hold it (a shallow CI clone). A branch,
-tag, short id or `HEAD` is stored as the full commit id it names in the Git work
-tree at the root. A value that names no commit, or a full id of a tree or blob,
+tag, short id or `HEAD` is stored as the full commit id it names in the Git
+repository at the root. A value that names no commit, or a full id of a tree or blob,
 is refused (exit 2).
 
 The report writes:

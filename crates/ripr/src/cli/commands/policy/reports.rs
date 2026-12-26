@@ -287,27 +287,31 @@ const HISTORY_COMMIT_DEADLINE: Duration = Duration::from_mins(1);
 /// when this checkout does not hold it (CI checkouts are often shallow),
 /// unless the object it names here is not a commit.
 fn history_commit_identity(root: &Path, value: &str) -> Result<String, String> {
-    let peel = |to| crate::git::rev_parse_peeled(root, value, to, HISTORY_COMMIT_DEADLINE);
-    let resolved = peel("commit");
-    if let Ok(output) = &resolved
-        && output.status.success()
-    {
-        let id = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        if id.eq_ignore_ascii_case(value) && is_full_commit_id(value) {
-            return Ok(value.to_string());
-        }
-        // Another id: the one a ref or short id names, or a tag object's commit.
-        if is_full_commit_id(&id) {
-            return Ok(id);
-        }
+    let verify = |spec: &str| crate::git::rev_parse_verify(root, spec, HISTORY_COMMIT_DEADLINE);
+    let full = is_full_commit_id(value);
+    // Resolve any other spelling first, so `^{commit}` only ever follows an id.
+    let named = (!full).then(|| verify(value));
+    let target = match &named {
+        None => Some(value.to_string()),
+        Some(resolved) => verified_id(resolved),
+    };
+    let peeled = target.map(|id| verify(&format!("{id}^{{commit}}")));
+    if let Some(id) = peeled.as_ref().and_then(verified_id) {
+        return Ok(if full && id.eq_ignore_ascii_case(value) {
+            value.to_string()
+        } else {
+            // The id a ref or short id names, or a tag object's commit.
+            id
+        });
     }
     let shown = crate::terminal_text::terminal_safe(value.to_string());
     let root_shown = output::path::human_path(root);
-    if is_full_commit_id(value) {
+    if full {
         // Refuse only on Git's own answer: it found no commit, yet holds the
-        // object. A missing object, no work tree or a failed run keeps the id.
-        let other_object = resolved.is_ok_and(|output| !output.status.success())
-            && peel("object").is_ok_and(|output| output.status.success());
+        // object. A missing object, no repository or a failed run keeps the id.
+        let other_object = peeled
+            .is_some_and(|peeled| peeled.is_ok_and(|output| !output.status.success()))
+            && verify(&format!("{value}^{{object}}")).is_ok_and(|output| output.status.success());
         return if other_object {
             Err(format!(
                 "policy history --commit `{shown}` names an object at root {root_shown} that is not a commit; pass a commit id"
@@ -316,18 +320,49 @@ fn history_commit_identity(root: &Path, value: &str) -> Result<String, String> {
             Ok(value.to_string())
         };
     }
-    match crate::git::probe_work_tree_root(root)? {
-        crate::git::WorkTreeRootProbe::Unverified => Err(format!(
-            "policy history --commit `{shown}` cannot be resolved because Git reads no work tree at {root_shown}; pass the full 40- or 64-character commit id, or point --root at the Git checkout"
-        )),
-        crate::git::WorkTreeRootProbe::Root | crate::git::WorkTreeRootProbe::InsideWorkTree => {
-            // A spawn failure or timeout is not evidence about the revision.
-            resolved.map_err(|error| error.to_string())?;
-            Err(format!(
-                "policy history --commit `{shown}` does not name a commit at root {root_shown}; pass a commit id or a ref that exists in that repository"
-            ))
+    let full_id_route = "or pass the full 40- or 64-character commit id";
+    // Git missing or a deadline says nothing about the revision.
+    for run in [named, peeled].into_iter().flatten() {
+        if let Err(error) = run {
+            let cause = crate::git::without_saved_diff_route(&error.to_string());
+            return Err(format!(
+                "policy history --commit `{shown}` cannot be resolved: {cause}; {full_id_route}"
+            ));
         }
     }
+    let repository = crate::git::rev_parse_shallow(root, HISTORY_COMMIT_DEADLINE)
+        .map_err(|error| error.to_string())?;
+    if repository.status.success() {
+        let shallow = if repository.stdout.starts_with(b"true") {
+            "; this checkout is shallow, so older history may be missing (`git fetch --unshallow`)"
+        } else {
+            ""
+        };
+        return Err(format!(
+            "policy history --commit `{shown}` does not name a commit at root {root_shown}; pass a commit id or a ref that exists in that repository{shallow}"
+        ));
+    }
+    if let Some(message) = crate::git::dubious_ownership_message(root, &repository.stderr, "") {
+        let message = message.trim_end_matches('.');
+        return Err(format!(
+            "policy history --commit `{shown}` cannot be resolved: {message}; {full_id_route}"
+        ));
+    }
+    let stderr = String::from_utf8_lossy(&repository.stderr);
+    let cause = crate::git::bounded_git_output(
+        stderr.lines().next().unwrap_or("no diagnostic").as_bytes(),
+        200,
+    );
+    Err(format!(
+        "policy history --commit `{shown}` cannot be resolved because Git could not read a repository at {root_shown} ({cause}); point --root at a Git repository, {full_id_route}"
+    ))
+}
+
+/// The object id a successful `rev-parse --verify` printed.
+fn verified_id(run: &Result<std::process::Output, crate::core_error::CoreError>) -> Option<String> {
+    let output = run.as_ref().ok().filter(|output| output.status.success())?;
+    let id = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    is_full_commit_id(&id).then_some(id)
 }
 
 /// A whole SHA-1 or SHA-256 object id.

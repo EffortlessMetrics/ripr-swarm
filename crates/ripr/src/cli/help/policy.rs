@@ -491,7 +491,7 @@ History options:
                                         recorded as typed, even if not held
                                         locally. A branch, tag, short id or
                                         HEAD is recorded as the full id it
-                                        names in the Git work tree at the root,
+                                        names in the Git repository at the root,
                                         and refused if it names no commit.
   --pr-number NUMBER                    Optional current snapshot PR number.
   --out PATH                            JSON output path. Defaults to

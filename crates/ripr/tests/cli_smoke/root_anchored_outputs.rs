@@ -1142,7 +1142,8 @@ fn policy_history_without_a_work_tree_keeps_only_a_full_commit_id() -> Result<()
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(2), "{revision}: {stderr}");
         assert!(
-            stderr.contains("Git reads no work tree")
+            stderr.contains("Git could not read a repository")
+                && stderr.contains("not a git repository")
                 && stderr.contains("pass the full 40- or 64-character commit id"),
             "{revision}: {stderr}"
         );
@@ -1159,6 +1160,110 @@ fn policy_history_without_a_work_tree_keeps_only_a_full_commit_id() -> Result<()
         assert_eq!(
             stored_history_commits(&plain)?,
             [id.clone(), id.clone(), id.clone()]
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn policy_history_names_a_missing_git_and_keeps_a_full_id() -> Result<(), String> {
+    let fixture = Fixture::new("history-commit-no-program")?;
+    let root = fixture.root_text()?;
+    write(&fixture.foreign.join("current.json"), HISTORY_CURRENT)?;
+    let run = |commit: &str| {
+        run_command_with_env(
+            env!("CARGO_BIN_EXE_ripr"),
+            &fixture.foreign,
+            &history_args(root, commit),
+            &[("PATH", "/nonexistent")],
+        )
+        .map_err(|error| format!("run ripr: {error}"))
+    };
+
+    let output = run("HEAD")?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("git was not found on PATH; install git")
+            && stderr.contains("pass the full 40- or 64-character commit id")
+            && !stderr.contains("--diff"),
+        "{stderr}"
+    );
+    assert!(!fixture.root.join("history.json").exists());
+
+    let id = "1".repeat(40);
+    let output = run(&id)?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        stored_history_commits(&fixture.root)?,
+        [id.clone(), id.clone(), id.clone()]
+    );
+    Ok(())
+}
+
+#[test]
+fn policy_history_resolves_a_spelling_before_asking_for_its_commit() -> Result<(), String> {
+    let fixture = Fixture::new("history-commit-spelling")?;
+    let root = fixture.root_text()?;
+    write(&fixture.foreign.join("current.json"), HISTORY_CURRENT)?;
+    // Appending `^{commit}` to `HEAD:a` would name the second file's blob.
+    write(&fixture.root.join("a"), "one\n")?;
+    write(&fixture.root.join("a^{commit}"), "two\n")?;
+    run_git(&fixture.root, &["add", "-A"])?;
+    run_git(&fixture.root, &["commit", "-q", "-m", "spelled files"])?;
+    let head = std::fs::read_to_string(fixture.root.join(".git/refs/heads/main"))
+        .map_err(|error| format!("read main ref: {error}"))?
+        .trim()
+        .to_string();
+
+    let output = fixture.run(&fixture.foreign, &history_args(root, "HEAD:a"))?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("--commit `HEAD:a` does not name a commit"),
+        "{stderr}"
+    );
+    assert!(!fixture.root.join("history.json").exists());
+
+    fixture.run_ok(&fixture.foreign, &history_args(root, ":/spelled"))?;
+    assert_eq!(
+        stored_history_commits(&fixture.root)?,
+        [head.clone(), head.clone(), head.clone()]
+    );
+    Ok(())
+}
+
+#[test]
+fn policy_history_says_a_shallow_checkout_may_miss_the_revision() -> Result<(), String> {
+    let fixture = Fixture::new("history-commit-shallow")?;
+    write(&fixture.foreign.join("current.json"), HISTORY_CURRENT)?;
+    run_git(
+        &fixture.root,
+        &["commit", "-q", "--allow-empty", "-m", "two"],
+    )?;
+    let source = fixture.root_text()?.replace('\\', "/");
+    let source = format!("file:///{}", source.trim_start_matches('/'));
+    run_git(
+        &fixture.base,
+        &["clone", "-q", "--depth", "1", &source, "shallow"],
+    )?;
+    let shallow = fixture.base.join("shallow");
+    let shallow = shallow
+        .to_str()
+        .ok_or_else(|| "shallow path is not UTF-8".to_string())?;
+
+    for (root, expected) in [(shallow, true), (fixture.root_text()?, false)] {
+        let output = fixture.run(&fixture.foreign, &history_args(root, "HEAD~5"))?;
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{stderr}");
+        assert_eq!(
+            stderr.contains("this checkout is shallow"),
+            expected,
+            "{root}: {stderr}"
         );
     }
     Ok(())
