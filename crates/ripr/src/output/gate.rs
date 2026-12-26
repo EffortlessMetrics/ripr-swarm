@@ -368,6 +368,21 @@ pub(crate) fn build_gate_decision_report(
     // candidates from either is not a clean result. The warnings keep the
     // top-level status off `pass` and reach the Markdown warnings section.
     let mut unjudged_blocking = 0usize;
+    // #21215: with a gap ledger the candidates are the ledger's records, and
+    // the guidance supplies only its scope disclosures. A guidance finding the
+    // ledger holds no record for got no decision at all, so the result is not
+    // evidence about it: a warning in every mode, and a block in
+    // calibrated-gate by the rule for an unparsed or absent file.
+    if config_errors.is_empty()
+        && gap_ledger.is_some()
+        && let Some(warning) = guidance_findings_outside_ledger_warning(&pr_guidance, &candidates)
+    {
+        if input.mode == GateMode::CalibratedGate {
+            unjudged_blocking = 1;
+            warnings.push(LEDGER_UNJUDGED_BLOCK_WARNING.to_string());
+        }
+        warnings.push(warning);
+    }
     if let Some(scope) = analysis_scope.as_ref() {
         let declined = parser_declined_scope_warning(scope);
         // #14485: calibrated-gate is the mode whose job is to stop a merge, so
@@ -744,6 +759,47 @@ fn candidates_from_pr_guidance(value: &Value) -> Vec<GateCandidate> {
         candidates.push(candidate_from_guidance_item("suppressed", item, true));
     }
     candidates
+}
+
+/// The warning that marks a calibrated-gate block caused by guidance findings
+/// the supplied gap ledger holds no record for (#21215).
+pub(crate) const LEDGER_UNJUDGED_BLOCK_WARNING: &str = "gate mode calibrated-gate blocks while the PR guidance holds findings the gap ledger has no record for: no decision was made for them, so the listed decisions are not evidence that the change is tested; regenerate the gap ledger from the same change, or run `ripr gate evaluate` without `--gap-ledger`";
+
+/// The gate warning for PR-guidance findings that the gap ledger supplied in
+/// the same run does not account for (#21215). With both inputs the ledger's
+/// records are the candidates; a review comment or summary finding whose seam
+/// and gap identity match no ledger record was not judged. Suppressed
+/// guidance entries are not counted: the producer already withheld them.
+fn guidance_findings_outside_ledger_warning(
+    pr_guidance: &Value,
+    ledger_candidates: &[GateCandidate],
+) -> Option<String> {
+    let known = |id: &Option<String>, of: fn(&GateCandidate) -> &Option<String>| {
+        id.as_ref()
+            .is_some_and(|id| ledger_candidates.iter().any(|c| of(c).as_ref() == Some(id)))
+    };
+    let unjudged = candidates_from_pr_guidance(pr_guidance)
+        .into_iter()
+        .filter(|candidate| !candidate.suppressed)
+        .filter(|candidate| {
+            !known(&candidate.seam_id, |c| &c.seam_id)
+                && !known(&candidate.canonical_gap_id, |c| &c.canonical_gap_id)
+        })
+        .collect::<Vec<_>>();
+    let first = unjudged.first()?;
+    let place = match (&first.placement.path, first.placement.line) {
+        (Some(path), Some(line)) => format!(" (first: {path}:{line})"),
+        (Some(path), None) => format!(" (first: {path})"),
+        _ => String::new(),
+    };
+    Some(format!(
+        "pr_guidance holds {} finding(s){place} that the gap ledger has no record for; with \
+         `--gap-ledger` the gate judges the ledger's records only, so no decision was made for \
+         them and this result is not evidence that they are tested; regenerate the gap ledger \
+         from the same change, or run `ripr gate evaluate` without `--gap-ledger` to judge the \
+         guidance findings",
+        unjudged.len()
+    ))
 }
 
 fn candidates_from_gap_ledger(records: &[GapRecord]) -> Vec<GateCandidate> {

@@ -363,6 +363,21 @@ pub(crate) fn gate_decision_inline_detail(report: &GateDecisionReport) -> String
                 );
             }
         }
+        // #21215: calibrated-gate blocks on guidance findings the gap ledger
+        // has no record for; name it from the warning that counts them.
+        if report
+            .warnings
+            .iter()
+            .any(|warning| warning == super::LEDGER_UNJUDGED_BLOCK_WARNING)
+        {
+            let findings = report
+                .warnings
+                .iter()
+                .find(|warning| warning.starts_with("pr_guidance holds "))
+                .map(String::as_str)
+                .unwrap_or("");
+            return format!(": guidance findings got no decision; {findings}");
+        }
         // #14485: calibrated-gate blocks on a changed file the parser
         // declined; no candidate or violation carries that reason, so name
         // it from the warnings, with the disclosure that lists the files.

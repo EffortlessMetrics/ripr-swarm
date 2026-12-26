@@ -1,0 +1,2 @@
+<!-- section: Fixed -->
+- Gate: `ripr gate evaluate` given `--pr-guidance` together with a `--gap-ledger` that has no record for a guidance finding no longer reports `pass` with no warning. The ledger still supplies the candidates, and the result now carries a warning that counts the findings that got no decision and names the first one (status `advisory`); `calibrated-gate` blocks (exit 3) (#21215).

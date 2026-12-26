@@ -51,7 +51,10 @@ checkout's `HEAD`, so a delta for the same head computed against another base is
 not detected. Pass the guidance from the same run to bind the base too.
 
 The smallest local run needs only `--pr-guidance` (or `--gap-ledger`); without
-either, `gate evaluate` exits 2. `--mode` defaults to `visible-only`, `--out` to
+either, `gate evaluate` exits 2. With both, the ledger's records are the
+candidates: a guidance finding the ledger has no record for gets no decision,
+which the gate reports as a warning (status `advisory`, not `pass`) and, in
+`calibrated-gate`, as a block. `--mode` defaults to `visible-only`, `--out` to
 `target/ripr/reports/gate-decision.json` under `--root`, and `--out-md` to
 `--out` with a `.md` extension. Pass `--mode calibrated-gate` (with
 `--baseline`) to evaluate this policy. `ripr gate check --base REV` runs
