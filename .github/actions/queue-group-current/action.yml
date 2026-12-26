@@ -177,7 +177,7 @@ runs:
         [[ "$main" =~ ^[0-9a-f]{40}$ ]] || unknown invalid_main_ref
         ahead=$(printf '%s\n' "$chain" | awk -v main="$main" '
           NR == 1 || found { next }
-          $0 == main { found = 1; next }
+          $0 "" == main "" { found = 1; next }
           { print }
           END { exit !found }
         ') || unknown main_not_in_chain
