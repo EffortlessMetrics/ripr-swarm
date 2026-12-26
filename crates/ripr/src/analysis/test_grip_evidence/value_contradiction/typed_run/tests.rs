@@ -125,6 +125,7 @@ fn a_run_takes_values_apart() {
         fn emptied(a: u8, b: u8) -> u8 { let mut n = b; while let Some(m) = n.checked_sub(1) { n = m; } n + a }
         fn repeated(a: i32, b: i32) -> i32 { let mut n = 0; while n < b && n < 9 { n += 2; } n + a }
         fn defaulted(a: u8, b: u8) -> u8 { a.checked_add(b).unwrap_or(7) }
+        fn limited(a: i32, b: i32) -> i32 { let c = if a > b { 4 } else { 5 }; c.min(3) + c.max(a) }
     }
 }
 
@@ -241,6 +242,15 @@ fn an_import_in_a_test_is_read_only_for_types() -> Result<(), String> {
         assert_eq!(found, read, "{import}");
     }
     Ok(())
+}
+
+#[test]
+fn the_values_that_the_versions_spell_are_tried_too() {
+    let owner = |limit: &str| format!("fn f(a: i32) -> i32 {{ let b = a; b.min({limit}) }}");
+    let (new, old) = (owner("50"), owner("-20"));
+    let tried = super::separation_grid(2, &new, &old);
+    assert_eq!(tried[8..], [50, -20, 20, 51, -19, 21, 49, -21]);
+    assert_eq!(super::separation_grid(4, &new, &old).len(), 8);
 }
 
 /// Both panic in the least value by -1, where a wider reading finds 0, and a

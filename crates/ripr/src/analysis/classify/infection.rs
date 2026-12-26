@@ -1427,7 +1427,7 @@ pub(in crate::analysis) fn infection_evidence_for_owner(
             } else if let Some(reason) = owner
                 .zip(probe.before.as_deref())
                 .filter(|_| {
-                    matches!(probe.family, ProbeFamily::ReturnValue)
+                    (matches!(probe.family, ProbeFamily::ReturnValue) || both_versions.is_some())
                         && !integer_names_rebound
                         && !owner_has_other_callers
                         && !assertion_rebinding.after_module_resolution

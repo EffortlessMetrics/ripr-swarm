@@ -404,6 +404,13 @@ pub(super) fn method(name: &str, value: &Data, arguments: &[Data]) -> Option<Dat
         },
         (Data::Variant(variant, payload), _) => variant_method(name, variant, payload, arguments),
         (Data::Int(value, Some(ty)), _) => integer_method(name, *value, *ty, arguments),
+        // `Ord` chooses alike whatever type the literals have.
+        (Data::Int(value, None), [Data::Int(other, ty)]) if name == "min" => {
+            Some(Data::Int(*value.min(other), *ty))
+        }
+        (Data::Int(value, None), [Data::Int(other, ty)]) if name == "max" => {
+            Some(Data::Int(*value.max(other), *ty))
+        }
         _ => None,
     }
 }

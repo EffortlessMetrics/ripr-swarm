@@ -19,15 +19,16 @@
 //! withholds credit, so no answer keeps the reading of the test as it was.
 
 mod context;
+mod grid;
 mod machine;
 mod reader;
 mod values;
 
-use super::separation_grid::separation_grid;
 use super::{InvisibilityReason, Value, code_name_tokens, owner_name_rebinds_in_test};
 use crate::analysis::RustIndex;
 use crate::analysis::facts::{FunctionSummary, TestSummary};
 use context::Context;
+use grid::separation_grid;
 use machine::Machine;
 use reader::{Program, Type};
 use values::Data;

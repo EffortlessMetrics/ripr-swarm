@@ -106,97 +106,59 @@ fn owner(before: &str, signature: &str, body: &str) -> String {
 #[test]
 fn an_agreeing_input_is_not_exposed_and_a_separating_one_is() -> Result<(), String> {
     let plain = "a: i32, b: i32) -> Row";
+    let sum = "Row { total: a + b }";
     let read = (
         "assert_eq!(f(11, 0).total, 11);",
         "assert_eq!(f(11, 22).total, 33);",
     );
-    for (lib, change, (agrees, separates)) in [
+    let taken_apart = (
+        "let Row { total } = f(11, 0);\n    assert_eq!(total, 11);",
+        "let Row { total } = f(11, 22);\n    assert_eq!(total, 33);",
+    );
+    let written = (
+        "let mut v = f(11, 0);\n    v.total += 1;\n    assert_eq!(v.total, 12);",
+        "let mut v = f(11, 22);\n    v.total += 1;\n    assert_eq!(v.total, 34);",
+    );
+    let unwrapped = (
+        "assert_eq!(f(11, 0).unwrap().total, 11);",
+        "assert_eq!(f(11, 22).unwrap().total, 33);",
+    );
+    let passed_back = (
+        "assert_eq!(f(f(11, 0).total, 0).total, 11);",
+        "assert_eq!(f(f(11, 1).total, 0).total, 12);",
+    );
+    let from_a_record = (
+        "assert_eq!(f(P { x: 11 }, 0).total, 11);",
+        "assert_eq!(f(P { x: 11 }, 22).total, 33);",
+    );
+    let result = "a: i32, b: i32) -> Result<Row, String>";
+    let id = "fn id(x: i32) -> i32 {\n    x\n}\n";
+    let zero = "const ZERO: i32 = 0;\n";
+    let record = "pub struct P { pub x: i32 }\n";
+    let change = ("- b", "+ b");
+    for (before, signature, body, (agrees, separates)) in [
+        ("", plain, sum, taken_apart),
+        ("", plain, sum, written),
+        ("", result, "Ok(Row { total: a + b })", unwrapped),
+        ("", plain, sum, passed_back),
+        ("", plain, "return Row { total: a + b };", read),
+        (id, plain, "Row { total: id(a) + b }", read),
+        (zero, plain, "Row { total: a + b + ZERO }", read),
         (
-            owner("", plain, "Row { total: a + b }"),
-            ("a - b", "a + b"),
-            (
-                "let Row { total } = f(11, 0);\n    assert_eq!(total, 11);",
-                "let Row { total } = f(11, 22);\n    assert_eq!(total, 33);",
-            ),
+            record,
+            "p: P, b: i32) -> Row",
+            "Row { total: p.x + b }",
+            from_a_record,
         ),
         (
-            owner("", plain, "Row { total: a + b }"),
-            ("a - b", "a + b"),
-            (
-                "let mut v = f(11, 0);\n    v.total += 1;\n    assert_eq!(v.total, 12);",
-                "let mut v = f(11, 22);\n    v.total += 1;\n    assert_eq!(v.total, 34);",
-            ),
-        ),
-        (
-            owner(
-                "",
-                "a: i32, b: i32) -> Result<Row, String>",
-                "Ok(Row { total: a + b })",
-            ),
-            ("a - b", "a + b"),
-            (
-                "assert_eq!(f(11, 0).unwrap().total, 11);",
-                "assert_eq!(f(11, 22).unwrap().total, 33);",
-            ),
-        ),
-        (
-            owner("", plain, "Row { total: a + b }"),
-            ("a - b", "a + b"),
-            (
-                "assert_eq!(f(f(11, 0).total, 0).total, 11);",
-                "assert_eq!(f(f(11, 1).total, 0).total, 12);",
-            ),
-        ),
-        (
-            owner("", plain, "return Row { total: a + b };"),
-            ("a - b", "a + b"),
+            "",
+            "a: u8, b: i32) -> Row",
+            "Row { total: i32::from(a) + b }",
             read,
         ),
-        (
-            owner(
-                "fn id(x: i32) -> i32 {\n    x\n}\n",
-                plain,
-                "Row { total: id(a) + b }",
-            ),
-            ("id(a) - b", "id(a) + b"),
-            read,
-        ),
-        (
-            owner(
-                "const ZERO: i32 = 0;\n",
-                plain,
-                "Row { total: a + b + ZERO }",
-            ),
-            ("a - b", "a + b"),
-            read,
-        ),
-        (
-            owner(
-                "pub struct P { pub x: i32 }\n",
-                "p: P, b: i32) -> Row",
-                "Row { total: p.x + b }",
-            ),
-            ("p.x - b", "p.x + b"),
-            (
-                "assert_eq!(f(P { x: 11 }, 0).total, 11);",
-                "assert_eq!(f(P { x: 11 }, 22).total, 33);",
-            ),
-        ),
-        (
-            owner(
-                "",
-                "a: u8, b: i32) -> Row",
-                "Row { total: i32::from(a) + b }",
-            ),
-            ("(a) - b", "(a) + b"),
-            read,
-        ),
-        (
-            owner("", plain, "Row { total: (a + b) as u8 as i32 }"),
-            ("a - b", "a + b"),
-            read,
-        ),
+        ("", plain, "Row { total: (a + b) as u8 as i32 }", read),
     ] {
+        let lib = owner(before, signature, body);
         assert!(!exposed(&lib, change, agrees)?, "{lib}{agrees}");
         assert!(exposed(&lib, change, separates)?, "{lib}{separates}");
     }
@@ -241,6 +203,16 @@ fn a_constant_that_the_diff_moves_is_not_read() -> Result<(), String> {
     Ok(())
 }
 
+#[test]
+fn the_smaller_of_two_plain_numbers_hides_a_changed_choice() -> Result<(), String> {
+    let lib =
+        "pub fn price(n: u32) -> u32 {\n    let r = if n > 2 { 4 } else { 9 };\n    r.min(n)\n}\n";
+    let change = ("n > 8", "n > 2");
+    assert!(exposed(lib, change, "assert_eq!(price(6), 4);")?);
+    assert!(!exposed(lib, change, "assert_eq!(price(3), 3);")?);
+    Ok(())
+}
+
 // #21486: an owner with an early `return`, a `let` or a loop.
 
 const EARLY: &str = "pub fn f(a: i32, n: i32) -> i32 {
@@ -266,23 +238,15 @@ const SUM: &str = "pub fn f(n: u32) -> u32 {
 }
 ";
 
+const FIVE: (&str, &str) = ("n >= 5", "n > 5");
+
 #[test]
 fn a_test_on_which_both_versions_agree_is_not_credited() -> Result<(), String> {
+    let totals = "assert_eq!(f(1, 0), 1);\n    assert_eq!(f(1, 4), 5);";
     for (owner, change, assertion) in [
-        (EARLY, ("n >= 5", "n > 5"), "assert_eq!(f(0, 5), 0);"),
-        (
-            TOTAL,
-            ("total > 6", "total > 5"),
-            "assert_eq!(f(1, 0), 1);\n    assert_eq!(f(1, 4), 5);",
-        ),
+        (EARLY, FIVE, "assert_eq!(f(0, 5), 0);"),
+        (TOTAL, ("total > 6", "total > 5"), totals),
         (SUM, ("i > 3", "i >= 3"), "assert_eq!(f(3), 0);"),
-        // Limits above the fixed inputs that the comparison tries.
-        (EARLY, ("n >= 50", "n > 50"), "assert_eq!(f(0, 50), 0);"),
-        (
-            TOTAL,
-            ("total > 51", "total > 50"),
-            "assert_eq!(f(1, 0), 1);\n    assert_eq!(f(1, 4), 5);",
-        ),
     ] {
         let lib = owner.replace("CHANGED", change.1);
         assert!(!exposed(&lib, change, assertion)?, "{lib}{assertion}");
@@ -292,29 +256,16 @@ fn a_test_on_which_both_versions_agree_is_not_credited() -> Result<(), String> {
 
 #[test]
 fn a_test_on_which_they_differ_keeps_its_credit() -> Result<(), String> {
-    for (owner, change, assertion) in [
-        (EARLY, ("n >= 5", "n > 5"), "assert_eq!(f(1, 5), 5);"),
-        (
-            EARLY,
-            ("n >= 5", "n > 5"),
-            "assert_eq!(f(0, 5), 0);\n    assert_eq!(f(2, 5), 10);",
-        ),
-        // A call the run refuses leaves the reading as it was.
-        (
-            "pub fn f(a: i32, n: i32) -> i32 {
-    let base = a.abs();
-    if CHANGED {
-        return 0;
-    }
-    base * n
-}
-",
-            ("n >= 5", "n > 5"),
-            "assert_eq!(f(1, 5), 5);",
-        ),
+    let both = "assert_eq!(f(0, 5), 0);\n    assert_eq!(f(2, 5), 10);";
+    // A call the run refuses leaves the reading as it was.
+    let refused = EARLY.replace("    if", "    let a = a.isqrt();\n    if");
+    for (owner, assertion) in [
+        (EARLY, "assert_eq!(f(1, 5), 5);"),
+        (EARLY, both),
+        (&refused, "assert_eq!(f(1, 5), 5);"),
     ] {
-        let lib = owner.replace("CHANGED", change.1);
-        assert!(exposed(&lib, change, assertion)?, "{lib}{assertion}");
+        let lib = owner.replace("CHANGED", FIVE.1);
+        assert!(exposed(&lib, FIVE, assertion)?, "{lib}{assertion}");
     }
     Ok(())
 }
