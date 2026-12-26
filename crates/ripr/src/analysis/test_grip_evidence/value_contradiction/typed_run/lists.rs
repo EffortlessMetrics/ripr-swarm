@@ -266,11 +266,17 @@ pub(super) fn example_lists(part: &super::reader::Type, spelled: &[Data]) -> Vec
             integers(*ty, &[2, 2, 5, 0, 7, 100]),
             integers(*ty, &[-3, 4, -1]),
         ],
-        Type::Text => vec![
-            texts(&["a"]),
-            texts(&["b", "", "a"]),
-            texts(&[" A\u{c9}b ", "b", "b", "c"]),
-        ],
+        Type::Text => {
+            let mut lists = vec![
+                texts(&["a"]),
+                texts(&["b", "", "a"]),
+                texts(&[" A\u{c9}b ", "b", "b", "c"]),
+            ];
+            // One text that is no number stops a version that parses.
+            let alone = spelled.iter().skip(1).take(3);
+            lists.extend(alone.map(|text| Data::Array(vec![text.clone()])));
+            lists
+        }
         Type::Bool => vec![
             bools(&[true]),
             bools(&[true, false]),

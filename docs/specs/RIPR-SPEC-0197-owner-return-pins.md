@@ -6124,7 +6124,8 @@ a test uses `into` on the type, a type with lifetimes, a constant of the body,
 type's own `impl`, an `into()` inside `Ok`, `Err` or `Some`, and an
 integer's `try_from` (#21675), `cmp` and `Ordering`, `try_into`, `splitn`,
 `split_at`, `windows` and `chunks`, and a function named where a closure can
-stand, as in `map(ToString::to_string)` (#21680). It
+stand, as in `map(ToString::to_string)` (#21680), and `collect()` into a `Result` or an
+`Option`, and an `into()` that makes a `Box<dyn Error>` (#21682). It
 calls the owner, a method of its own type included, and in the owner the
 functions of its module, and in both an associated function that the owner's
 file declares, such as a constructor (#21580). A constant, function or struct

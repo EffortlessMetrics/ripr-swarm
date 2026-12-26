@@ -856,6 +856,32 @@ fn typed(ty: &Type, value: Data) -> Option<Data> {
         (Type::Option(ty), Data::Variant("Some", Some(payload))) => {
             Some(values::optional(Some(typed(ty, (**payload).clone())?)))
         }
+        (Type::Result(parts), Data::Variant(variant @ ("Ok" | "Err"), Some(payload))) => {
+            let [value, error] = &**parts;
+            let ty = if *variant == "Ok" { value } else { error };
+            let payload = typed(ty, (**payload).clone())?;
+            Some(Data::Variant(variant, Some(Box::new(payload))))
+        }
+        // The first `None` or `Err` is the answer.
+        (Type::Option(_) | Type::Result(_), Data::Gathered(parts)) => {
+            let mut held = Vec::new();
+            for part in parts {
+                match part {
+                    Data::Variant("Some" | "Ok", Some(payload)) => held.push((**payload).clone()),
+                    Data::Variant("None" | "Err", _) => return typed(ty, part.clone()),
+                    _ => return None,
+                }
+            }
+            let variant = if matches!(ty, Type::Option(_)) {
+                "Some"
+            } else {
+                "Ok"
+            };
+            typed(
+                ty,
+                Data::Variant(variant, Some(Box::new(Data::Gathered(held)))),
+            )
+        }
         (Type::Text, Data::Gathered(parts)) => lists::gathered_text(parts).map(Data::Text),
         (Type::Duration, Data::Duration(_))
         | (Type::Bool, Data::Bool(_))

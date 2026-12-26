@@ -962,3 +962,88 @@ fn a_function_named_for_a_closure_is_called_with_each_part() {
         assert!(found.same(&expected), "{body}: {found:?}");
     }
 }
+
+#[test]
+fn a_list_collects_into_a_result_or_an_option() {
+    let text = |text: &str| Data::Text(text.to_string());
+    let holds = |variant, value| Data::Variant(variant, Some(Box::new(value)));
+    let numbers = |numbers: &[i128]| {
+        Data::Array(
+            numbers
+                .iter()
+                .map(|number| Data::Int(*number, None))
+                .collect(),
+        )
+    };
+    for (at, returns, body, expected) in [
+        (
+            "ab",
+            "Result<String, E>",
+            "Ok(s.chars().rev().collect())",
+            holds("Ok", text("ba")),
+        ),
+        (
+            "1,2",
+            "Result<Vec<i32>, E>",
+            "s.split(',').map(|s| s.parse::<i32>().map_err(|_| 0)).collect()",
+            holds("Ok", numbers(&[1, 2])),
+        ),
+        (
+            "1,x,y",
+            "Result<Vec<i32>, String>",
+            "s.split(',').map(|s| s.parse::<i32>().map_err(|_| s.to_string())).collect()",
+            holds("Err", text("x")),
+        ),
+        (
+            "1,2",
+            "Option<i32>",
+            "Some(s.split(',').map(|s| s.parse::<i32>().ok()).collect::<Option<Vec<_>>>()?.iter().sum())",
+            holds("Some", Data::Int(3, None)),
+        ),
+        (
+            "1,x",
+            "Option<Vec<i32>>",
+            "s.split(',').map(|s| s.parse::<i32>().ok()).collect()",
+            Data::Variant("None", None),
+        ),
+        (
+            "",
+            "Result<Vec<i32>, E>",
+            "s.lines().map(|s| s.parse::<i32>()).collect()",
+            holds("Ok", numbers(&[])),
+        ),
+        (
+            "a",
+            "Result<i32, Box<dyn std::error::Error>>",
+            "Err(s.into())",
+            holds("Err", text("a")),
+        ),
+        (
+            "a",
+            "Result<i32, Box<dyn Error + Send>>",
+            "Err(s.into())",
+            holds("Err", text("a")),
+        ),
+        // Another type, an error that is no text, and parts of another kind.
+        (
+            "a",
+            "Result<i32, Box<dyn ErrorKind>>",
+            "Err(s.into())",
+            Data::Unit,
+        ),
+        ("a", "Result<i32, Failure>", "Err(s.into())", Data::Unit),
+        ("a", "Result<String, E>", "s.chars().collect()", Data::Unit),
+        (
+            "a",
+            "Outcome<String, E>",
+            "Ok(s.chars().collect())",
+            Data::Unit,
+        ),
+    ] {
+        let found = answer(
+            &format!("fn f(s: &str) -> {returns} {{ {body} }}"),
+            text(at),
+        );
+        assert!(found.same(&expected), "{returns} {body}: {found:?}");
+    }
+}

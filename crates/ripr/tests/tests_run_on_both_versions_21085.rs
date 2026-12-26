@@ -1159,3 +1159,43 @@ fn an_order_and_a_named_function_are_evaluated() -> Result<(), String> {
     }
     Ok(())
 }
+
+// #21682: `collect()` into a `Result`, and any error in a box.
+#[test]
+fn a_result_that_holds_a_list_or_any_error_is_evaluated() -> Result<(), String> {
+    for (signature, before, change, after, agrees, separates) in [
+        (
+            "(a: &str) -> Result<String, String>",
+            "",
+            ("Ok(a.chars().rev().collect())", "Ok(a.chars().collect())"),
+            "",
+            "assert_eq!(value(\"aa\"), Ok(\"aa\".to_string()));",
+            "assert_eq!(value(\"ab\"), Ok(\"ab\".to_string()));",
+        ),
+        (
+            "(a: &[&str]) -> Result<i32, std::num::ParseIntError>",
+            "let v = a.iter().map(|s| s.parse::<i32>()).collect::<Result<Vec<_>, _>>()?;",
+            ("Ok(v.iter().sum())", "Ok(v.iter().product())"),
+            "",
+            "assert_eq!(value(&[\"2\", \"2\"]), Ok(4));",
+            "assert_eq!(value(&[\"2\", \"3\"]), Ok(6));",
+        ),
+        (
+            "(a: i32) -> Result<i32, Box<dyn std::error::Error>>",
+            "if a < 0 { return Err(\"below\".into()); }",
+            ("Ok(a * 2)", "Ok(a + 2)"),
+            "",
+            "assert_eq!(value(2).unwrap(), 4);\n    assert_eq!(value(-1).unwrap_err().to_string(), \"below\");",
+            "assert_eq!(value(3).unwrap(), 5);",
+        ),
+    ] {
+        let lib = format!(
+            "pub fn value{signature} {{\n    {before}\n    {}\n    {after}\n}}\n",
+            change.1
+        );
+        for (test, credited) in [(agrees, false), (separates, true)] {
+            assert_eq!(exposed(&lib, change, test)?, credited, "{lib}{test}");
+        }
+    }
+    Ok(())
+}

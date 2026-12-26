@@ -152,6 +152,17 @@ impl Examples<'_, '_> {
                 let some = parts.map(|part| optional(Some(part)));
                 std::iter::once(optional(None)).chain(some).collect()
             }
+            Type::Result(parts) => {
+                let [value, error] = &**parts;
+                let made = |variant, parts: Vec<Data>| {
+                    let parts = parts.into_iter();
+                    parts.map(move |part| Data::Variant(variant, Some(Box::new(part))))
+                };
+                let failed = self.of_type(error, depth).into_iter().take(1);
+                made("Err", failed.collect())
+                    .chain(made("Ok", self.of_type(value, depth)))
+                    .collect()
+            }
             Type::List(part) => {
                 // As many as for one input: they all stand in one list.
                 let alone = Examples { varied: 1, ..*self };
@@ -328,7 +339,7 @@ fn example(ty: &Type, context: &Context<'_>, derived: bool, depth: usize) -> Opt
             let part = example(part, context, derived, depth)?;
             (*length <= MAX_PARTS).then(|| Data::Array(vec![part; *length]))?
         }
-        Type::Other => return None,
+        Type::Result(_) | Type::Other => return None,
     })
 }
 

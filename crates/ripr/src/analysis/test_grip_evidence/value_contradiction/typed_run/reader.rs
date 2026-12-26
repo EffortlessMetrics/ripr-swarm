@@ -73,6 +73,8 @@ pub(super) enum Type {
     Text,
     Tuple(Vec<Type>),
     Option(Box<Type>),
+    /// `Result<T, E>`, or a `Result<T>` whose error is not known.
+    Result(Box<[Type; 2]>),
     /// A slice or a `Vec`.
     List(Box<Type>),
     /// `[T; 3]`.
@@ -472,6 +474,10 @@ pub(super) fn declared(
             if let Some(part) = part_of(&path.path()?, "Option") {
                 return Some(Type::Option(Box::new(within(&part))));
             }
+            if let Some((value, error)) = parts_of_a_result(&path.path()?) {
+                let error = error.map_or(Type::Other, |error| within(&error));
+                return Some(Type::Result(Box::new([within(&value), error])));
+            }
             let name = without_lifetimes(&path.syntax().text().to_string());
             // Whether it is borrowed or owned is not kept: `==` does not see it.
             if ["Cow", "std::borrow::Cow"]
@@ -579,6 +585,34 @@ fn part_of(path: &ast::Path, name: &str) -> Option<ast::Type> {
         return None;
     };
     arguments.next().is_none().then(|| part.ty()).flatten()
+}
+
+/// `Box<dyn Error>`. Only its text can be read, which is the text of what was
+/// boxed.
+fn is_any_error(ty: &ast::Type) -> bool {
+    let text = ty.syntax().text().to_string();
+    let inside = text.strip_prefix("Box<dyn ").unwrap_or_default();
+    ["Error", "std::error::Error"].iter().any(|error| {
+        let rest = inside.strip_prefix(error);
+        rest.is_some_and(|rest| rest.starts_with(['>', ' ']))
+    })
+}
+
+/// The two parts of `Result<T, E>`. An alias that a file or a library gives the
+/// same name takes `T` alone.
+fn parts_of_a_result(path: &ast::Path) -> Option<(ast::Type, Option<ast::Type>)> {
+    let segment = path.segment()?;
+    if path.qualifier().is_some() || segment.name_ref()?.text() != "Result" {
+        return None;
+    }
+    let arguments = segment.generic_arg_list()?.generic_args();
+    let arguments = arguments.map(|argument| match argument {
+        ast::GenericArg::TypeArg(part) => part.ty(),
+        _ => None,
+    });
+    let mut parts = arguments.collect::<Option<Vec<_>>>()?.into_iter();
+    let found = (parts.next()?, parts.next());
+    parts.next().is_none().then_some(found)
 }
 
 struct Reader<'a, 'c> {
@@ -1287,7 +1321,11 @@ impl Reader<'_, '_> {
             return Some(Expression::Fit(ty, Box::new(receiver)));
         }
         if name == "into" && of_the_library {
-            let ty = self.declared(&wanted_type(call)?)?;
+            let wanted = wanted_type(call)?;
+            if is_any_error(&wanted) {
+                return Some(receiver);
+            }
+            let ty = self.declared(&wanted)?;
             let receiver = Box::new(receiver);
             return Some(match ty {
                 Type::Int(_) | Type::Float(_) | Type::Char => Expression::Convert(ty, receiver),
