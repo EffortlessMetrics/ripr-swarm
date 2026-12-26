@@ -151,6 +151,11 @@ pub(in crate::analysis) struct ReturnOracleAdmission<'a> {
     /// (#5830: `subtotal` in `tax(subtotal)` matched an unrelated
     /// `subtotal(3, 100)` test).
     pub(in crate::analysis) owner_parameters: &'a [String],
+    /// #20413: variants spelled on the result side of the changed match arm
+    /// that the owner also yields outside it
+    /// ([`super::arm_selection::shared_result_variants`]). Such a name in an
+    /// assertion does not say this arm ran, so it confirms nothing.
+    pub(in crate::analysis) arm_result_variants_shared: &'a [String],
     /// #17066: whether the test's own file declares the bare one-argument
     /// helper `(test, name)` and its body never reads the parameter
     /// (`owner_value_sink::helper_ignores_its_argument`). An owner call passed
@@ -318,6 +323,7 @@ fn reveal_evidence_closed_constant(
             closed_constant_call,
             arm_float_change: None,
             owner_parameters: &[],
+            arm_result_variants_shared: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
             asserted_operand_collapses_change: &|_, _| false,
             asserted_operand_separates_change: &|_, _| false,
@@ -383,6 +389,7 @@ fn reveal_evidence_with_exit(
             closed_constant_call: &|_, _, _| false,
             arm_float_change: None,
             owner_parameters: &[],
+            arm_result_variants_shared: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
             asserted_operand_collapses_change: &|_, _| false,
             asserted_operand_separates_change: &|_, _| false,
@@ -468,6 +475,7 @@ fn reveal_evidence_proximity_reach_pinning(
             closed_constant_call: &|_, _, _| false,
             arm_float_change: None,
             owner_parameters: &[],
+            arm_result_variants_shared: &[],
             owner_value_helper_ignores_argument: &|_, _| false,
             asserted_operand_collapses_change: &|_, _| false,
             asserted_operand_separates_change: &|_, _| false,
@@ -4724,7 +4732,15 @@ fn analyze_related_assertions(
     // that a sibling-arm assertion sharing the qualifier cannot spuriously
     // confirm observation of this arm.
     let match_arm_variants = if matches!(probe.family, ProbeFamily::MatchArm) {
-        match_arm_variant_tokens(analysis_expression)
+        let mut variants = match_arm_variant_tokens(analysis_expression);
+        // #20413: a result-side variant another arm or return site of the
+        // owner also yields does not name this arm.
+        variants.retain(|variant| {
+            !return_admission
+                .arm_result_variants_shared
+                .contains(variant)
+        });
+        variants
     } else {
         Vec::new()
     };
@@ -5267,7 +5283,33 @@ fn analyze_related_assertions(
             != test.assertions.len().saturating_sub(literal_only)
                 + claims_candidates.len()
                 + tolerance_candidates.len();
-        refused_context |= refused_here;
+        // #6929: a refusal only says "the assertion's context is
+        // unestablished" for the changed owner when the refused assertion
+        // could call it. An assertion that calls only a namesake of a free
+        // owner (`Other::parse(..)` beside the changed `parse`) keeps its
+        // row's refusal tag but does not supply that reason.
+        let namesake_refusals = if refused_here && return_admission.owner_is_free_function {
+            let owner_name = match_context.owner_callee.unwrap_or("");
+            test.assertions
+                .iter()
+                .filter(|assertion| !constant_only_assertion(assertion))
+                .filter(|assertion| !(return_admission.assertion_admitted)(test, assertion))
+                .filter(|assertion| {
+                    super::assertion_calls_only_a_free_function_namesake(
+                        &assertion.text,
+                        owner_name,
+                        true,
+                    )
+                })
+                .count()
+        } else {
+            0
+        };
+        refused_context |= refused_here
+            && assertions.len() + namesake_refusals
+                != test.assertions.len().saturating_sub(literal_only)
+                    + claims_candidates.len()
+                    + tolerance_candidates.len();
         if assertions.is_empty() {
             related.push(RelatedTest {
                 name: test.name.clone(),
@@ -5362,17 +5404,41 @@ fn analyze_related_assertions(
         // observer that reads the owner's result (`assert!(g(2).is_err())`,
         // `g(2).unwrap_err()`, or a read of `let r = g(2)`) gets the count the
         // test has without the literal.
+        // #20176: an assertion on another type's same-named method (#17875)
+        // is refused its match below, so it must not take the fallback from
+        // the test's observer of the owner either. Only a weak observer gets
+        // that count: a smoke `.unwrap()` keeps the weak reading it has
+        // without the other assertion, and nothing stronger is raised here.
         let full_assertion_count = test.assertions.len();
+        let other_receiver_count = std::cell::OnceCell::new();
         let related_before = related.len();
         for assertion in assertions {
-            let assertion_count = if literal_only > 0
+            let other_receiver = if full_assertion_count > 1
+                && assertion.strength.rank() <= OracleStrength::Weak.rank()
+            {
+                *other_receiver_count.get_or_init(|| {
+                    test.assertions
+                        .iter()
+                        .filter(|other| {
+                            !constant_only_assertion(other)
+                                && (return_admission.assertion_reads_other_receiver_method)(
+                                    test, other,
+                                )
+                        })
+                        .count()
+                })
+            } else {
+                0
+            };
+            let dropped = literal_only + other_receiver;
+            let assertion_count = if dropped > 0
                 && super::literal_assertion::reads_owner_result(
                     &test.body,
                     assertion,
                     match_context.owner_callee,
                     return_admission.owner_is_free_function,
                 ) {
-                full_assertion_count.saturating_sub(literal_only)
+                full_assertion_count.saturating_sub(dropped)
             } else {
                 full_assertion_count
             };
@@ -7231,6 +7297,7 @@ mod cap_contract;
 mod bound_wrapped_operand;
 mod helper_literal_argument;
 mod twin_resolve;
+mod use_tree;
 
 mod owner_selected_expected;
 
@@ -8731,34 +8798,22 @@ pub(super) fn flattened_pub_use_paths(source: &str) -> Vec<UsePath> {
 }
 
 pub(super) fn flatten_use_items(prefix: &str, items: &str, out: &mut Vec<UsePath>) {
-    for item in split_top_level_commas(items) {
-        let item = item.trim();
-        if item.is_empty() {
-            continue;
-        }
-        match item.find('{') {
-            None => {
-                let words = item.split_whitespace().collect::<Vec<_>>();
-                let (path, alias) = match words.iter().position(|word| *word == "as") {
-                    Some(at) => (
-                        words[..at].concat(),
-                        words.get(at + 1).map(|w| w.to_string()),
-                    ),
-                    None => (words.concat(), None),
-                };
-                out.push(UsePath {
-                    path: format!("{prefix}{path}"),
-                    alias,
-                });
-            }
-            Some(open) => {
-                if let Some(close) = matching_brace_close(item, open) {
-                    let head = item[..open].split_whitespace().collect::<String>();
-                    flatten_use_items(&format!("{prefix}{head}"), &item[open + 1..close], out);
-                }
-            }
-        }
-    }
+    // #20789: an explicit stack, so a deeply nested tree cannot overflow.
+    use_tree::walk_use_items(prefix, items, |prefix, item| {
+        let words = item.split_whitespace().collect::<Vec<_>>();
+        let (path, alias) = match words.iter().position(|word| *word == "as") {
+            Some(at) => (
+                words[..at].concat(),
+                words.get(at + 1).map(|w| w.to_string()),
+            ),
+            None => (words.concat(), None),
+        };
+        out.push(UsePath {
+            path: format!("{prefix}{path}"),
+            alias,
+        });
+        false
+    });
 }
 
 /// #3731 review (F11, F22): whether the related test's file imports the
@@ -9261,27 +9316,10 @@ fn file_imports_own_item_mode(
 /// brace-less item is its terminal segment (respecting `as` renames), and
 /// brace-list items recurse.
 fn use_items_bind(items: &str, callee: &str, mode: ImportMatch) -> bool {
-    for item in split_top_level_commas(items) {
-        let item = item.trim();
-        if item.is_empty() {
-            continue;
-        }
-        match item.find('{') {
-            None => {
-                if braceless_item_binds(item, callee, mode) {
-                    return true;
-                }
-            }
-            Some(open) => {
-                if let Some(close) = matching_brace_close(item, open)
-                    && use_items_bind(&item[open + 1..close], callee, mode)
-                {
-                    return true;
-                }
-            }
-        }
-    }
-    false
+    // #20789: an explicit stack, so a deeply nested tree cannot overflow.
+    use_tree::walk_use_items("", items, |_, item| {
+        braceless_item_binds(item, callee, mode)
+    })
 }
 
 /// The binding name of a brace-less import item: its terminal `::`
@@ -9314,24 +9352,6 @@ fn split_top_level_commas(items: &str) -> Vec<&str> {
     }
     out.push(&items[start..]);
     out
-}
-
-/// The byte offset of the `}` closing the `{` at `open`, or `None`.
-fn matching_brace_close(text: &str, open: usize) -> Option<usize> {
-    let mut depth = 0i32;
-    for (index, character) in text[open..].char_indices() {
-        match character {
-            '{' => depth += 1,
-            '}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(open + index);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
 }
 
 /// Whether the changed expression is a wrapper error seam: a `map_err`

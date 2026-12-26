@@ -23,7 +23,7 @@
 //! Loading is fail-closed: a missing or malformed ledger is an error the
 //! gate reports as `config_error`, never a silently ignored input.
 
-use crate::output::suppressions::is_iso_date;
+use crate::output::suppressions::{is_iso_date, iso_date_problem};
 use serde::Deserialize;
 
 /// Violation kinds, stable snake_case contract terms mirrored in
@@ -189,7 +189,7 @@ fn validate_ledger(raw: RawExceptionLedger, display: &str) -> Result<ExceptionLe
     if let Some(updated) = raw.updated.as_deref()
         && !is_iso_date(updated)
     {
-        violations.push(format!("updated `{updated}` is not in YYYY-MM-DD format"));
+        violations.push(format!("updated `{updated}` {}", iso_date_problem(updated)));
     }
 
     let mut seen_ids = std::collections::BTreeSet::new();
@@ -221,7 +221,8 @@ fn validate_ledger(raw: RawExceptionLedger, display: &str) -> Result<ExceptionLe
         ] {
             if !is_iso_date(value) {
                 violations.push(format!(
-                    "{label} `{field}` `{value}` is not in YYYY-MM-DD format"
+                    "{label} `{field}` `{value}` {}",
+                    iso_date_problem(value)
                 ));
             }
         }
