@@ -386,7 +386,8 @@ pub(crate) fn read_receipt_for_spec(
 }
 
 /// The `specs close` writer: one deterministic, content-bound receipt per
-/// call. It computes the digest from current spec bytes itself, derives the
+/// call. It computes the digest from the current spec and addenda bytes
+/// itself, derives the
 /// semantic receipt identity, links the previous generation, and never edits
 /// the spec file.
 pub(crate) fn spec_close(args: &[String]) -> Result<(), String> {
