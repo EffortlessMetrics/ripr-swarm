@@ -197,6 +197,7 @@ impl fmt::Display for Version {
 pub const LUCKY: u8 = 7;
 pub const FIRST: Version = Version { major: 7 };
 impl Version {
+    pub fn first() -> Self { FIRST }
     pub fn count(&self) -> u8 { 7 }
 }
 ";
@@ -226,7 +227,8 @@ impl Version {
         &[
             "let v = super::Version { major: 7 };\n        assert_eq!(format!(\"{}\", v), \"7\");",
             "let v = super::Version { major: 7 };\n        assert_eq!(format!(\"{v}\"), \"7\");",
-            "assert_eq!(format!(\"{}\", FIRST), \"7\");",
+            "assert_eq!(format!(\"{}\", Version::first()), \"7\");",
+            "let _ = super::Version { major: 7 }.to_string();\n        assert_eq!(format!(\"{}\", FIRST), \"7\");",
         ],
     )?;
     assert_rows(
@@ -236,8 +238,8 @@ impl Version {
         &[
             "let v = super::Version { major: 7 };\n        let _ = v.to_string();\n        assert_eq!(format!(\"{}\", 7), \"7\");",
             "let v = super::Version { major: 7 };\n        let _ = v.to_string();\n        assert_eq!(format!(\"{}\", LUCKY), \"7\");",
-            "let v = super::Version { major: 7 };\n        let _ = v.to_string();\n        assert_eq!(format!(\"{}\", Version { major: 7 }.count()), \"7\");",
-            "let v = super::Version { major: 7 };\n        let _ = v.to_string();\n        assert_eq!(format!(\"{}\", Version { major: 7 }.major), \"7\");",
+            "let v = super::Version { major: 7 };\n        let _ = v.to_string();\n        assert_eq!(format!(\"{}\", Version::first().count()), \"7\");",
+            "let v = super::Version { major: 7 };\n        let _ = v.to_string();\n        assert_eq!(format!(\"{}\", Version::first().major), \"7\");",
         ],
     )
 }

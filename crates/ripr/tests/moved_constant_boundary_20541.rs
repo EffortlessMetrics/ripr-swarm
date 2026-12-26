@@ -116,8 +116,6 @@ fn an_input_that_separates_the_versions_keeps_its_credit() -> Result<(), String>
         (20, 10, "assert!(over(10));"),
         // One call is not read.
         (10, 20, "assert!(!over(7 + 8));\n    assert!(over(20));"),
-        // One call of a line with two is not read.
-        (10, 20, "assert!(!over(7 + 8)); assert!(over(20));"),
         // The test feeds the moved value itself, which the old code refuses.
         (10, 20, "assert!(over(CAP));"),
         // `n > 10` and `n >= 11` agree for every integer: an equivalent
@@ -149,6 +147,26 @@ fn a_case_row_that_is_not_read_leaves_the_reading_alone() -> Result<(), String> 
             "use app::over;\nuse rstest::rstest;\n#[rstest]\n#[case(20, true)]\n#[case({row})]\nfn pins(#[case] n: u64, #[case] want: bool) {{\n    assert_eq!(over(n), want);\n}}\n"
         );
         assert_eq!(class_of(hunks, lib, &test)?, expected, "{row}");
+    }
+    Ok(())
+}
+
+/// The call facts of one line share its text: the unread `7 + 8` counts too.
+#[test]
+fn an_unread_call_beside_a_read_one_leaves_the_reading_alone() -> Result<(), String> {
+    let hunks = "@@ -1,4 +1,4 @@\n-pub const CAP: u64 = 10;\n+pub const CAP: u64 = 20;\n pub fn over(n: u64) -> bool {\n-    n > CAP\n+    n >= CAP\n }\n";
+    let lib = "pub const CAP: u64 = 20;\npub fn over(n: u64) -> bool {\n    n >= CAP\n}\n";
+    for (first, moved) in [("7 + 8", false), ("10", true)] {
+        let test = format!(
+            "use app::over;\n#[test]\nfn pins() {{\n    assert!(!over({first})); assert!(over(20));\n}}\n"
+        );
+        let finding = finding_of(hunks, lib, &test)?;
+        let summary = &finding.ripr.infect.summary;
+        assert_eq!(
+            summary.contains("also moves the constant"),
+            moved,
+            "{first}: {summary}"
+        );
     }
     Ok(())
 }
