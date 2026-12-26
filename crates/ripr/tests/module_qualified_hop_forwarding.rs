@@ -64,14 +64,21 @@ const TEST: &str = "#[test]\nfn big_boundary() {\n    assert_eq!(qual_forward::i
 /// `src/lib.rs` declares `mod eval;`, then `prelude`, then `pub fn is_big`
 /// with `tail`.
 fn classes_with(prelude: &str, tail: &str) -> Result<Vec<String>, String> {
+    classes_of(
+        &format!("mod eval;\n{prelude}\npub fn is_big(v: u32) -> bool {{\n    {tail}\n}}\n"),
+        Some(TEST),
+    )
+}
+
+/// The same for a whole `src/lib.rs` and an optional integration test.
+fn classes_of(lib: &str, integration_test: Option<&str>) -> Result<Vec<String>, String> {
     let scratch = Scratch::create()?;
     scratch.write("Cargo.toml", MANIFEST)?;
-    scratch.write(
-        "src/lib.rs",
-        &format!("mod eval;\n{prelude}\npub fn is_big(v: u32) -> bool {{\n    {tail}\n}}\n"),
-    )?;
+    scratch.write("src/lib.rs", lib)?;
     scratch.write("src/eval.rs", EVAL)?;
-    scratch.write("tests/api.rs", TEST)?;
+    if let Some(test) = integration_test {
+        scratch.write("tests/api.rs", test)?;
+    }
     scratch.write("change.diff", DIFF)?;
     let report = check_workspace(CheckInput {
         root: scratch.0.clone(),
@@ -151,6 +158,68 @@ fn qualifier_naming_another_module_relates_nothing() -> Result<(), String> {
     let classes = classes(
         "other::big(v)\n}\nmod other {\n    pub(crate) fn big(v: u32) -> bool { v > 100 }",
     )?;
+    assert!(
+        classes.iter().all(|class| class != "exposed"),
+        "{classes:?}"
+    );
+    Ok(())
+}
+
+/// `lib.rs` with the qualified wrapper and an inline test module holding
+/// `items`; `call` is how its two exact assertions spell the wrapper.
+fn lib_with_unit_tests(items: &str, call: &str) -> String {
+    format!(
+        "mod eval;\n\npub fn is_big(v: u32) -> bool {{\n    eval::big(v)\n}}\n\n#[cfg(test)]\nmod tests {{\n{items}\n    #[test]\n    fn ten() {{\n        assert_eq!({call}(10), true);\n    }}\n\n    #[test]\n    fn nine() {{\n        assert_eq!({call}(9), false);\n    }}\n}}\n"
+    )
+}
+
+#[test]
+fn unit_tests_beside_the_wrapper_reach_the_helper() -> Result<(), String> {
+    // #21087: the glob binds names in `mod tests` only, and `super::` and
+    // `crate::` name the wrapper of the test's own file.
+    for (items, call) in [
+        ("    use super::*;\n", "is_big"),
+        ("    use super::is_big;\n", "is_big"),
+        ("", "super::is_big"),
+        ("", "crate::is_big"),
+    ] {
+        let classes = classes_of(&lib_with_unit_tests(items, call), None)?;
+        assert_eq!(classes, ["exposed", "exposed"], "{items}{call}");
+    }
+    Ok(())
+}
+
+#[test]
+fn unit_tests_of_another_function_named_like_the_wrapper_gain_no_credit() -> Result<(), String> {
+    // The tests run their own `fake::is_big`, never the wrapper.
+    let fake = "    mod fake {\n        pub fn is_big(v: u32) -> bool { v >= 10 }\n    }\n";
+    for (items, call) in [
+        (fake.to_string(), "fake::is_big"),
+        (
+            format!("    use super::*;\n    use fake::is_big;\n{fake}"),
+            "is_big",
+        ),
+    ] {
+        let classes = classes_of(&lib_with_unit_tests(&items, call), None)?;
+        assert!(
+            !classes.is_empty(),
+            "{call}: no finding on the changed line"
+        );
+        assert!(
+            classes.iter().all(|class| class != "exposed"),
+            "{call}: {classes:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_glob_beside_the_wrapper_still_withholds_the_hop() -> Result<(), String> {
+    // A glob in the wrapper's own module may bind `eval` to another module.
+    let lib = lib_with_unit_tests("    use super::*;\n", "is_big")
+        .replace("mod eval;\n", "mod eval;\nuse std::collections::*;\n");
+    let classes = classes_of(&lib, None)?;
+    assert!(!classes.is_empty(), "no finding on the changed line");
     assert!(
         classes.iter().all(|class| class != "exposed"),
         "{classes:?}"

@@ -2806,7 +2806,7 @@ fn push_packet_json(
     let nearest_strong = nearest_strong_test_to_imitate(seam.kind(), evidence);
     out.push_str("      \"nearest_strong_test_to_imitate\": ");
     if let Some(test) = nearest_strong {
-        push_related_test_reference(out, test, "nearest strong related test by ranked evidence");
+        push_related_test_reference(out, test, imitation_reason(test.relation_reason.as_str()));
     } else {
         out.push_str("null");
     }
@@ -3628,6 +3628,29 @@ pub(crate) fn nearest_strong_test_to_imitate(
     evidence: &TestGripEvidence,
 ) -> Option<&crate::analysis::test_grip_evidence::RelatedTestGrip> {
     first_strong_test_to_imitate(seam_kind, evidence.related_tests.iter().map(AsRef::as_ref))
+}
+
+/// Whether the test named to imitate was only matched by a shared name, file
+/// or assertion word, not seen calling the changed function (#21103). Such a
+/// test shows how the project writes an assertion; it says nothing about the
+/// changed code, so the surfaces that name it say to copy only its form.
+pub(crate) fn imitate_form_only(relation_reason: &str) -> bool {
+    use crate::analysis::test_grip_evidence::RelationReason;
+    ![
+        RelationReason::DirectOwnerCall,
+        RelationReason::HelperOwnerCall,
+        RelationReason::ReExportChainFollowed,
+    ]
+    .iter()
+    .any(|called| called.as_str() == relation_reason)
+}
+
+fn imitation_reason(relation_reason: &str) -> &'static str {
+    if imitate_form_only(relation_reason) {
+        "nearest strong related test by ranked evidence; ripr did not see it call the changed function, so copy only the form of its assertion"
+    } else {
+        "nearest strong related test by ranked evidence"
+    }
 }
 
 pub(super) fn first_strong_test_to_imitate<'a>(

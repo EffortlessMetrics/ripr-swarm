@@ -415,3 +415,34 @@ fn prepare_attempt_fixture(root: &Path, seam_id: &str) -> Result<(), String> {
     })?;
     Ok(())
 }
+
+/// #21103: the brief's typed relation decides whether the named test is only
+/// a form to copy; a brief without one claims nothing.
+#[test]
+fn the_manifest_reads_whether_the_named_test_calls_the_changed_function() -> Result<(), String> {
+    for (relation, form_only) in [
+        ("", false),
+        (r#", "relation_reason": "direct_owner_call""#, false),
+        (r#", "relation_reason": "helper_owner_call""#, false),
+        (r#", "relation_reason": "assertion_target_affinity""#, true),
+        (r#", "relation_reason": "same_test_file""#, true),
+    ] {
+        let name = r#""name": "applies_discount_above_threshold""#;
+        let brief = brief_json().replace(name, &format!("{name}{relation}"));
+        let root = unique_workflow_test_dir("imitate");
+        let manifest = build_agent_workflow_manifest(
+            &root,
+            Path::new("."),
+            &Mode::Draft,
+            Path::new("target/ripr/workflow"),
+            "67fc764ba37d77bd",
+            &brief,
+        )?;
+        assert_eq!(manifest.seam.imitate_form_only, form_only, "{relation}");
+        assert_eq!(
+            manifest.seam.related_test_to_imitate.as_deref(),
+            Some("applies_discount_above_threshold")
+        );
+    }
+    Ok(())
+}

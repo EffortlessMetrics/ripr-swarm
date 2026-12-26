@@ -195,7 +195,12 @@ mod markdown {
             lines.push(format!("- Recommended test file: `{file}`"));
         }
         if let Some(test) = &manifest.seam.related_test_to_imitate {
-            lines.push(format!("- Imitate: `{test}`"));
+            let form_only = if manifest.seam.imitate_form_only {
+                " (ripr did not see it call the changed function; copy only the form of its assertion)"
+            } else {
+                ""
+            };
+            lines.push(format!("- Imitate: `{test}`{form_only}"));
         }
         lines.push(String::new());
     }
