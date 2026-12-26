@@ -577,10 +577,10 @@ fn unwrapped(mut expr: ast::Expr) -> ast::Expr {
     expr
 }
 
-/// `text` as one `--was` value. A string literal over several lines would
-/// change when joined, so it names nothing.
+/// `text` on one line, as a `--was` value. A string literal whose own spaces
+/// that would change names nothing.
 fn was_text(text: &str) -> Option<String> {
-    (!(text.contains('\n') && text.contains('"')))
-        .then(|| one_line(text))
-        .filter(|text| parse_condition(text).is_some())
+    let line = one_line(text);
+    let tokens = |text: &str| Some(spaced_tokens(parse_condition(text)?.syntax()));
+    (tokens(&line)? == tokens(text)?).then_some(line)
 }

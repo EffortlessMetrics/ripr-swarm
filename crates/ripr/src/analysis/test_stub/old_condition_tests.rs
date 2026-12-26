@@ -286,7 +286,7 @@ fn was(text: &str) -> OldSide {
 }
 
 fn returns_bool(body: &str) -> String {
-    format!("pub fn owner(v: i64, a: bool, b: bool) -> bool {{\n    {body}\n}}\n")
+    format!("pub fn owner(v: i64, t: &str, a: bool, b: bool) -> bool {{\n    {body}\n}}\n")
 }
 
 fn returns_int(body: &str) -> String {
@@ -309,6 +309,13 @@ fn a_changed_condition_names_the_old_one_in_the_same_place() -> Result<(), Strin
         ("v < 9 && a", "v < 9 && b", "v < 9", OldSide::Unknown),
         ("v < 8 && a", "v < 9 && b", "v < 9", OldSide::Unknown),
         ("v < 8 || a", "v < 9 && a", "v < 9", OldSide::Unknown),
+        // Two spaces inside a string do not survive as a command argument.
+        (
+            "t == \"a  b\"",
+            "t == \"a b\"",
+            "t == \"a b\"",
+            OldSide::Unknown,
+        ),
         // Only the layout changed.
         ("v  <  9", "v < 9", "v < 9", OldSide::Unknown),
     ];
@@ -649,6 +656,11 @@ fn an_input_where_both_versions_return_the_same_is_not_suggested() -> Result<(),
             stub.derived_inputs
         );
     }
+    let method = "pub struct Rate;\nimpl Rate {\n    pub fn owner(&self, v: i64) -> i64 {\n        if v < 100 {\n            return 0;\n        }\n        if v < 60 {\n            return 1;\n        }\n        v\n    }\n}\n";
+    assert_eq!(
+        stub(method, "v < 60", "v < 50").err().as_deref(),
+        Some("same_old_output")
+    );
     // The old code panics at the limit, so the results do differ.
     let underflow = "pub fn owner(v: u32) -> u32 {\n    if v == 0 {\n        return 0;\n    }\n    v * (v - 1)\n}\n";
     assert_eq!(
@@ -703,6 +715,20 @@ fn a_shadowed_parameter_and_mixed_length_units_are_never_refused_as_the_same_con
     assert_eq!(
         stub(length, "v.len() > 0", "v.len() != 0").err().as_deref(),
         Some("same_condition")
+    );
+    // Nothing is above `u8::MAX`.
+    let bound = "const CAP: u8 = u8::MAX;\npub fn owner(v: u8) -> bool {\n    v == CAP\n}\n";
+    assert_eq!(
+        stub(bound, "v == CAP", "v >= CAP").err().as_deref(),
+        Some("same_condition")
+    );
+    // The type of a cast is out of sight: no value past the limit is named.
+    let cast = "pub fn owner(v: i64) -> bool {\n    v as u8 > 255\n}\n";
+    let cast = stub(cast, "v as u8 > 255", "false")?;
+    assert!(
+        cast.fill_ins[0].contains("`v as u8 > 255` is true"),
+        "{:?}",
+        cast.fill_ins
     );
     let units = "pub fn owner(s: &str) -> bool {\n    s.chars().count() > 5\n}\n";
     let units = stub(units, "s.chars().count() > 5", "s.len() > 5")?;

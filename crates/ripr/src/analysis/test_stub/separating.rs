@@ -28,7 +28,7 @@ use super::super::syntax::parse_clean_source_file;
 use super::length_inputs::{self, MAX_LENGTH, Side};
 use super::match_inputs::parse_integer;
 use super::{boundary_names_hold, is_integer_type, one_line};
-use ra_ap_syntax::ast;
+use ra_ap_syntax::ast::{self, HasName};
 use ra_ap_syntax::{AstNode, TextSize};
 
 /// One way to tell the changed condition from the old one.
@@ -344,7 +344,7 @@ fn sides(
             },
             _ if named => Operand::Const {
                 name: text.to_string(),
-                value: None,
+                value: type_bound(source, text),
             },
             _ => Operand::Text(squash(text)),
         }
@@ -392,6 +392,28 @@ fn integers_near(seam: &RepoSeam, source: &str) -> Vec<i128> {
     let mut numbers = numbers().unwrap_or_default();
     numbers.truncate(8);
     numbers
+}
+
+/// The value of a constant this file declares as `u8::MAX` or another end of
+/// an integer type: there is no value past it to suggest.
+fn type_bound(source: &str, name: &str) -> Option<i128> {
+    let file = parse_clean_source_file(source)?.tree();
+    let mut named = file
+        .syntax()
+        .descendants()
+        .filter_map(ast::Const::cast)
+        .filter(|item| item.name().is_some_and(|declared| declared.text() == name));
+    let (Some(item), None) = (named.next(), named.next()) else {
+        return None;
+    };
+    let text = super::spaced_tokens(item.body()?.syntax());
+    let (ty, end) = text.split_once(" :: ")?;
+    let range = is_integer_type(ty).then(|| type_range(ty))?;
+    match end {
+        "MIN" => Some(range.0),
+        "MAX" => Some(range.1),
+        _ => None,
+    }
 }
 
 /// The values of an integer type. `isize` and `usize` read as 64-bit, and the
@@ -526,7 +548,15 @@ impl Question<'_> {
         let old_limit = self
             .old_about(&pair.left)
             .and_then(|(_, other)| other.number());
-        let (low, high) = pair.left.range();
+        let (low, high) = match &pair.left {
+            // The type is out of sight, so only what lies between the two
+            // limits is known to be a value of it.
+            Operand::Text(_) if pair.left.range().0 == i128::MIN => {
+                let old = old_limit.unwrap_or(limit);
+                (limit.min(old), limit.max(old))
+            }
+            left => left.range(),
+        };
         let mut points = Vec::new();
         let mut seen = Vec::new();
         // The old limit goes second: `ripr check` names it on its own
@@ -572,6 +602,17 @@ impl Question<'_> {
                 inputs,
                 self.condition(format!("{} == {spelled}", pair.left_text)),
             )));
+        }
+        // So does a value past the limits, when it exists in that type.
+        if points.is_empty()
+            && matches!(pair.left, Operand::Text(_))
+            && [limit, old_limit.unwrap_or(limit)]
+                .into_iter()
+                .flat_map(|at| [at.checked_sub(1), at.checked_add(1)])
+                .flatten()
+                .any(|value| pair.op.holds(value, limit) != old(value))
+        {
+            return None;
         }
         // A length past what a stub writes out may still separate them.
         if points.is_empty() && matches!(pair.left, Operand::Length { .. }) {

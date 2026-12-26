@@ -226,7 +226,10 @@ pub(super) fn expected_value(
     allow_paths: bool,
     old: Replaced<'_>,
 ) -> Option<ExpectedHint> {
-    if signature.receiver.is_some() || signature.has_type_generics || signature.is_async {
+    // Two results are compared for any owner; a constant is named for a free
+    // function only.
+    let named = signature.receiver.is_none() && !signature.has_type_generics && !signature.is_async;
+    if !named && old == Replaced::Unknown {
         return None;
     }
     // Predicate seams are measured in the same CRLF/BOM-normalized source
@@ -378,6 +381,9 @@ pub(super) fn expected_value(
                 return Some(hint);
             }
         }
+    }
+    if !named {
+        return None;
     }
     let changed = match context.block(&body.stmt_list()?, true)? {
         Flow::Return(value) => value,
