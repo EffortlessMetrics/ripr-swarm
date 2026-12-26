@@ -96,6 +96,16 @@ It does not resolve ancestor symlinks, compare hard links or case-fold names;
 it does not guarantee filesystem alias detection. Distinct parent/local paths
 and, on Unix, backslash filenames versus directory separators remain distinct.
 
+Every single-file gate input or output flag is named once. A repeat with a
+different value is refused as a usage error (exit 2) naming both values, in
+`gate evaluate` and `gate check`, before evaluation or either output write,
+and an identical repeat is absorbed. A later file never silently replaces an
+earlier one (#21621). Values are compared as written. `--mode` keeps its
+last-wins override and the label flags accumulate. The commands around the
+gate follow the same rule: `review-comments` and `baseline diff` and `update`
+for their range, input and output flags, and `baseline create` for `--out`
+(#21654).
+
 The evaluator must not:
 
 - post GitHub comments;

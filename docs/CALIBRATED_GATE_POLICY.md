@@ -98,6 +98,18 @@ exit status. Pass an explicit mode to document the intended posture;
 `--mode visible-only` suppresses the warning, while blocking modes remain
 opt-in.
 
+Each input and output flag names one file. Repeating one with a different
+value (`--exception-policy a.toml --exception-policy b.toml`) is a usage error
+(exit 2) that names both values, in `gate evaluate` and `gate check`; the same
+value twice is accepted. A later file never silently replaces an earlier one.
+Values are compared as written, so `a.toml` and `./a.toml` count as different.
+`gate check` applies the same rule to `--base` and `--head`. `review-comments`
+and `baseline diff` and `update` apply it to their range, input and output
+flags, and `baseline create` to `--out` (its one source, `--from` or
+`--from-check`, is refused on any repeat). `--label`,
+`--acknowledgement-label`, `--mode` and `--timeout-ms` are the exceptions: the
+labels accumulate, and the last `--mode` or `--timeout-ms` wins.
+
 For blocking, acknowledged, and advisory decisions, the Markdown report expands
 the structured gate repair route into the exact gap/seam identity, missing
 observation, focused test target and intent, verify/receipt commands, and
