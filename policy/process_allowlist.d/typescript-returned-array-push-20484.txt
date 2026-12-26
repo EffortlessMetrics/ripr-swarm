@@ -1,0 +1,1 @@
+crates/ripr/tests/typescript_returned_array_push.rs|Command::new|1|typescript-preview|#20484: integration test runs the worktree-built ripr binary against isolated temp TypeScript workspaces to prove a push into the returned array is credited only when an exact assertion passes on exactly one of the old and new versions; no shell, network, or user-repository mutation.
