@@ -13,6 +13,7 @@ use changed_constant::{
 };
 
 mod nullish_param_guard;
+mod projected_read;
 
 // ── Observation guard (RIPR-SPEC-0098) ───────────────────────────────────────
 
@@ -12334,6 +12335,22 @@ fn classify_resolved_owner_once(
             !pin_facts.is_empty() || lookup_change.is_some(),
             context.single_line_replacement,
         );
+    // #20317: the owner call returns another value after the edit, but every
+    // strong assertion reads it through a part read, a rounding or a clamp
+    // that gives the same value on both versions.
+    let projected_read_hides_change = strong_oracle_present
+        && !returned_expression_unexercised
+        && !shape_has_its_own_rule
+        && projected_read::ts_projected_read_hides_change(
+            line,
+            line_text,
+            old_line_text,
+            owner,
+            related_candidates,
+            alias_map,
+            workspace_root,
+            !pin_facts.is_empty() || lookup_change.is_some(),
+        );
     // #18978: past the boundary readers above, a changed constant's label
     // and missing-discriminator readers name the discriminating comparison
     // (or none), not the edited line's own comparison.
@@ -12422,6 +12439,7 @@ fn classify_resolved_owner_once(
         && assigned_field_unreturned.is_none()
         && unmatched_offset.is_none()
         && !returned_expression_unexercised
+        && !projected_read_hides_change
         && !call_argument_field_unobserved
         && unwitnessed_input_class.is_none()
         && (field_update_witnessed
@@ -12769,6 +12787,11 @@ fn classify_resolved_owner_once(
         } else if call_argument_field_unobserved {
             format!(
                 "The changed field is part of an argument passed to a call outside the project, not part of what `{}` returns; an exact assertion on its result passes on both versions when that call is stubbed. Assert the argument the call receives, for example with `toHaveBeenCalledWith`.",
+                owner.name
+            )
+        } else if projected_read_hides_change {
+            format!(
+                "Every related assertion reads the result of `{}` through a part read, a rounding or a clamp that gives the same value for the old and the changed code on its literal inputs, so it passes on both versions. Assert the whole returned value, or use an input on which the read part differs.",
                 owner.name
             )
         } else if recursive_boundary_unresolved {
@@ -13798,6 +13821,8 @@ fn classify_resolved_owner_once(
         "TypeScript preview adapter: strong oracle found but its literal inputs give the old and the changed code the same value; the assertion does not discriminate the change.".to_string()
     } else if call_argument_field_unobserved {
         "TypeScript preview adapter: strong oracle found but the changed field is passed to a call outside the project; no assertion observes that argument.".to_string()
+    } else if projected_read_hides_change {
+        "TypeScript preview adapter: strong oracle found but what it reads of the result is the same for the old and the changed code; the assertion does not discriminate the change.".to_string()
     } else if strongest_strength >= OracleStrength::Strong.rank() {
         // RIPR-SPEC-0098: strong oracle exists but observation guard failed.
         "TypeScript preview adapter: strong oracle found but no assertion's observed_expression flows from the changed sub-expression; observation_unverified — discriminate unknown.".to_string()
