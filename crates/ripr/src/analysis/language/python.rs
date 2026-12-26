@@ -895,7 +895,7 @@ struct PythonOwner {
     /// (`returned_function.rs`, #21266). Empty until the workspace pass fills
     /// it, which keeps the decorator limit.
     #[serde(default)]
-    returned_by_decorators: Vec<String>,
+    returned_by_decorators: Vec<returned_function::ReturningDecorator>,
 }
 
 /// One declared parameter of a Python function owner.
