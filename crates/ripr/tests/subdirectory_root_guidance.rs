@@ -292,7 +292,7 @@ fn roots_with_their_own_manifest_are_unchanged() -> Result<(), String> {
         assert_absent(&check, "inside the Cargo package")?;
         assert_analyzed(&check)?;
         let init = run(RIPR, &root, &["init", "--root", selected, "--dry-run"])?;
-        assert_absent(&init, "cannot be a `--root`")?;
+        assert_absent(&init, "this is a subdirectory of a")?;
     }
     Ok(())
 }

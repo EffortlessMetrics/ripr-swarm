@@ -504,7 +504,15 @@ impl DoctorFirstCommand {
         match (self, report.no_default_base.as_ref()) {
             (Self::NoDefaultBase, Some(step)) => {
                 let mut lines = self.no_default_base_lines(step, root);
-                if root != Path::new(".") {
+                // The line explains the root a command names; these steps
+                // print no command.
+                let names_command = !matches!(
+                    step,
+                    NoDefaultBaseStep::ShallowClone
+                        | NoDefaultBaseStep::ConfiguredBase
+                        | NoDefaultBaseStep::Unknown
+                );
+                if names_command && root != Path::new(".") {
                     lines.extend(enclosed_root_line(root));
                 }
                 lines
