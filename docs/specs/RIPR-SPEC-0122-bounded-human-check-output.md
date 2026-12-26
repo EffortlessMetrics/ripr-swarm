@@ -731,8 +731,9 @@ In order:
    arguments are all literals with no control characters, written directly in
    a `#[test]` function body (not inside a closure or `async` block) that is not `should_panic`
    and is not a ripr stub, and not under `cfg` or `cfg_attr` on the test, a
-   statement or a nested module; the test function is an item of the module
-   (not declared inside another function, a `const` block or an impl), and
+   statement or a nested module; the test function is an item of the test
+   module itself (not of a module nested in it, and not declared inside
+   another function, a `const` block or an impl), and
    the module imports the owner's module or type as a plain unattributed
    item (`use super::*;`, `use super::Type;` or `use super::Type::{self};`),
    or the calling test does so in a plain `use` statement of its own body,
@@ -869,9 +870,10 @@ the expected value stays a `todo!()`. The values are copied only when:
   a function body, under a `cfg` or in the parent of a nested module may not
   reach the call, which may then spell a prelude type of the same name, such
   as `Vec`;
-- the copied call sits in a `#[test]` function that is an item of the
-  module itself: one declared inside another function, a `const` block or
-  an impl is never collected, so it never ran. For a free function the call
+- the copied call sits in a `#[test]` function that is an item of a
+  module: one declared inside another function, a `const` block or an impl,
+  or in a module declared inside one of those, is never collected, so it
+  never ran. For a free function the call
   is the bare `name(..)`; `::name(..)` takes no copy;
 - nothing in the module declares, binds, imports or renames another item of
   the owner's name (for a method or associated function, of its type's name)

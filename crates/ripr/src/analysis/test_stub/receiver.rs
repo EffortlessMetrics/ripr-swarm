@@ -248,6 +248,18 @@ fn reused_call(
             let range = call.syntax().text_range();
             range.start() >= start && range.end() <= end
         })
+        // Neither import reaches a module nested in the test module or in
+        // a test body, where the bare name is the prelude's again.
+        .filter(|call| {
+            !call
+                .syntax()
+                .ancestors()
+                .take_while(|ancestor| {
+                    let range = ancestor.text_range();
+                    range.start() >= start && range.end() <= end
+                })
+                .any(|ancestor| ast::Module::can_cast(ancestor.kind()))
+        })
         .filter(|call| module_imports || test_body_imports_owner(call.syntax(), base_name))
         .find_map(|call| {
             let ast::Expr::PathExpr(callee) = call.expr()? else {
@@ -318,8 +330,12 @@ pub(super) fn proven_test_call(
     let function = node.ancestors().find_map(ast::Fn::cast)?;
     // A `#[test]` function inside another function, a `const` block or an
     // impl is not collected by the test harness, so it never runs (#21677).
-    let module_item = function.syntax().parent().is_some_and(|parent| {
-        ast::ItemList::can_cast(parent.kind()) || ast::SourceFile::can_cast(parent.kind())
+    // The same holds for a module declared inside one of those, so every
+    // ancestor of the function is a module, its item list or the file.
+    let module_item = function.syntax().ancestors().skip(1).all(|ancestor| {
+        ast::ItemList::can_cast(ancestor.kind())
+            || ast::Module::can_cast(ancestor.kind())
+            || ast::SourceFile::can_cast(ancestor.kind())
     });
     if !module_item {
         return None;

@@ -5693,6 +5693,16 @@ impl Vec {
             "    #[test]\n    fn std_vec() {\n        {\n            use super::*;\n        }\n        let v: std::vec::Vec<u8> = Vec::with_capacity(777);\n        assert!(v.is_empty());\n    }\n",
             false,
         ),
+        // The module's import does not reach a nested module.
+        (
+            "    use super::*;\n    mod inner {\n        #[test]\n        fn std_vec() {\n            let v: std::vec::Vec<u8> = Vec::with_capacity(777);\n            assert!(v.is_empty());\n        }\n    }\n",
+            false,
+        ),
+        // A module inside a `const` block is not collected either.
+        (
+            "    use super::*;\n    const _: () = {\n        mod hidden {\n            #[test]\n            fn inner() {\n                let v: std::vec::Vec<u8> = Vec::with_capacity(777);\n                assert!(v.is_empty());\n            }\n        }\n    };\n",
+            false,
+        ),
         // A `#[test]` inside another function never runs.
         (
             "    use super::*;\n    fn outer() {\n        #[test]\n        fn inner() {\n            let v = Vec::with_capacity(777);\n            assert!(!v.full(1));\n        }\n    }\n",
@@ -5745,8 +5755,17 @@ fn free_function_copy_refuses_a_leading_double_colon_call() -> Result<(), String
             "{owner}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n    #[test]\n    fn computes() {{\n        assert_eq!({call}, 77);\n    }}\n}}\n"
         )
     };
-    for (call, expected) in [("tax(77, 5)", true), ("::tax(77, 5)", false)] {
-        let source = module(call);
+    // A call in a `#[test]` declared inside another function never runs.
+    let nested = format!(
+        "{owner}\n#[cfg(test)]\nmod tests {{\n    use super::*;\n    fn outer() {{\n        #[test]\n        fn computes() {{\n            assert_eq!(tax(77, 5), 77);\n        }}\n    }}\n}}\n"
+    );
+    let sources = [
+        (module("tax(77, 5)"), true),
+        (module("::tax(77, 5)"), false),
+        (nested, false),
+    ];
+    for (source, expected) in sources {
+        let call = source.as_str();
         let seam = seam_at(
             "src/lib.rs",
             &source,
