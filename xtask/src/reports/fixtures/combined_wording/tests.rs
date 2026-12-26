@@ -72,6 +72,10 @@ fn a_gap_id_line_is_accepted_only_for_a_finding_the_golden_names() {
     );
     assert!(matches_after_migration("human-full.txt", &full, &full_new));
     assert!(!matches_after_migration("github.txt", &full, &full_new));
+    let id_line = "  gap id (for scripts): gap:typescript:typescript_preview:53cdf43e\n";
+    let doubled = full_new.replace(id_line, &id_line.repeat(2));
+    assert_ne!(doubled, full_new);
+    assert!(!matches_after_migration("human-full.txt", &full, &doubled));
 }
 
 #[test]

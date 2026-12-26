@@ -405,8 +405,11 @@ exact reviewed head immediately before issuing it:
    #19434) in the same commit as the wording change. `goldens check` then
    accepts a human golden that still carries the entry's exact old text when
    replacing it with the new text reproduces the output, so queued fixture PRs
-   with the old wording keep passing in either landing order. JSON surfaces
-   never migrate. Migration is `goldens check` equivalence only; bless
+   with the old wording keep passing in either landing order. SARIF never
+   migrates. `check.json` accepts an old text only in four named prose fields
+   and only by a listed old-to-new pair (`json_prose.rs`, #20800): a changed
+   key, id, verdict, count, any other text, or a missing or added field is
+   still drift. Migration is `goldens check` equivalence only; bless
    planning still sees the canonical-byte change so an explicit bless can drain
    old wording. A later sweep PR re-blesses the remaining old-wording goldens
    and deletes the entry. When the old line holds a per-fixture path, add a

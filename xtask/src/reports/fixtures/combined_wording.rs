@@ -171,9 +171,9 @@ fn without_admitted_gap_ids<'a>(expected: &str, lines: Vec<&'a str>) -> Vec<&'a 
             Some(b'G') => lines
                 .get(index + 1)
                 .is_some_and(|next| next.starts_with("  Changed behavior: ")),
-            _ => kept
-                .last()
-                .is_some_and(|previous| previous.starts_with("  owner:  ")),
+            _ => index
+                .checked_sub(1)
+                .is_some_and(|previous| lines[previous].starts_with("  owner:  ")),
         };
         let vouched =
             gap_id(line).is_some_and(|id| in_place && names_preview_finding(expected, id));
