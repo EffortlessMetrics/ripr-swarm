@@ -4517,7 +4517,7 @@ tests = [
   "crates/ripr/src/analysis/language/python/truthiness_swap/tests.rs::self_attr_compound_truthiness_swap_with_constructor_literals_is_weakly_exposed",
   "crates/ripr/src/analysis/language/python/truthiness_swap/tests.rs::self_attr_compound_truthiness_swap_stays_exposed_on_a_falsy_constructor_argument",
   "crates/ripr/src/analysis/language/python/truthiness_swap/tests.rs::self_attr_compound_truthiness_swap_stays_exposed_when_the_attr_is_rewritten",
-  "crates/ripr/src/analysis/language/python/truthiness_swap/tests.rs::compound_truthiness_swap_stays_exposed_when_two_operands_differ",
+  "crates/ripr/src/analysis/language/python/truthiness_swap/tests.rs::two_swapped_operands_no_call_separates_are_weakly_exposed",
   "crates/ripr/src/analysis/language/python/truthiness_swap/tests.rs::bare_parameter_compound_truthiness_swap_with_unseparated_calls_is_weakly_exposed",
   "crates/ripr/src/analysis/language/python/truthiness_swap/tests.rs::self_attr_compound_truthiness_swap_stays_exposed_on_an_unknown_constructor_keyword",
   "crates/ripr/src/analysis/language/python/truthiness_swap/tests.rs::self_attr_compound_truthiness_swap_stays_exposed_when_a_required_constructor_arg_is_missing",

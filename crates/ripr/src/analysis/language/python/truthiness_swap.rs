@@ -197,6 +197,11 @@ fn keyword_at(text: &str, idx: usize, word: &str) -> bool {
             .is_none_or(|byte| !is_ident_byte(*byte))
 }
 
+/// Whether the edit is the swap this module reads, so that its refusals stand.
+pub(super) fn is_truthiness_swap(old_condition: &str, new_condition: &str) -> bool {
+    swapped_operand(old_condition, new_condition).is_some()
+}
+
 /// The one swapped single-operand test, or None when the change is not a
 /// readable truthiness swap (#9186, #11890).
 fn swapped_operand(old_condition: &str, new_condition: &str) -> Option<(String, Test, Test)> {
@@ -873,7 +878,7 @@ fn has_assignment(line: &str) -> bool {
 /// call (`map(pick, ..)`, `alias = pick`, a callback argument), or calls a
 /// bare name the test may define itself (`w(0)` where `w` forwards to the
 /// owner), so the rows do not cover every strong input.
-fn owner_reached_indirectly(
+pub(super) fn owner_reached_indirectly(
     owner: &PythonOwner,
     related_candidates: &[PythonRelatedCandidate<'_>],
     extra_callees: &[&str],

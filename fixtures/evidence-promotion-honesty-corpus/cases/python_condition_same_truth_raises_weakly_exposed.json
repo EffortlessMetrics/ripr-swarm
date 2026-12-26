@@ -1,0 +1,23 @@
+{
+  "id": "python_condition_same_truth_raises_weakly_exposed",
+  "language": "python",
+  "tier": "pure",
+  "source_fixture": "fixtures/python_condition_same_truth_raises_weakly_exposed",
+  "vector": "message_pin_on_an_earlier_raise_does_not_credit_a_condition_every_call_reads_the_same",
+  "assertions": [
+    {
+      "type": "expected_finding_count",
+      "count": 1
+    },
+    {
+      "type": "expected_class",
+      "class": "weakly_exposed"
+    },
+    {
+      "type": "must_not_promote"
+    },
+    {
+      "type": "must_not_report_clean"
+    }
+  ]
+}

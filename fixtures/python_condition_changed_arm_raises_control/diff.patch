@@ -1,0 +1,11 @@
+diff --git a/src/lib.py b/src/lib.py
+--- a/src/lib.py
++++ b/src/lib.py
+@@ -11,6 +11,6 @@ def _validate(delay):
+ 
+ def schedule(delay, state=None):
+     _require_ready(state)
+-    if delay is not None:
++    if delay is not None and delay != 7:
+         return str(_validate(delay) * 1000)
+     return None
