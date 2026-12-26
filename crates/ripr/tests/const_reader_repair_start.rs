@@ -1137,7 +1137,7 @@ fn a_module_that_loses_its_cfg_does_not_clear_the_constant() -> Result<(), Strin
     let test = "use fx::m::scale;\n\n#[test]\nfn scales() {\n    assert_eq!(scale(2), 10);\n}\n";
     for (old, cleared) in [
         (module(3), true),
-        (format!("#[allow(dead_code)]\n{}", module(3)), true),
+        (format!("#[doc(hidden)]\n{}", module(3)), true),
         (format!("{twin}#[cfg(windows)]\n{}", module(3)), false),
         (
             format!("{twin_by_import}#[cfg(windows)]\n{}", module(3)),
