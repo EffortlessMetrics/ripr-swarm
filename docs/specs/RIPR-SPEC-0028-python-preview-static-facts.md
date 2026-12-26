@@ -1168,14 +1168,25 @@ comments, strings, and docstrings:
   (`FakeClient().get("/")`, or `client = FakeClient()` assigned once then
   `client.get(...)`; #17644). A plain class is defined once at module level
   with no decorators, keywords or base other than `object`, and the module
-  does not also import, assign or redefine its name. A class that may
-  delegate to the owner is not such an instance's class: any method body that
-  makes a call other than an inert builtin or the construction of a module
-  class that defines no method (`self._call(path)`,
-  `StatusView(False).get(None)`), or names an import, a module-level function
-  or a module-level assigned name, keeps the call; a star import keeps every
-  call. Any other receiver,
-  including an unresolved fixture or parameter, keeps the call;
+  does not also import, assign or redefine its name, including through
+  unpacking. A local must hold the construction as its entire assigned
+  value. A parameter that shadows the class name or a fixture defined in
+  another file cannot establish that receiver. A method decorator other
+  than an unshadowed builtin `staticmethod` or `classmethod`, a replacement
+  binding in the class body, or an instance assignment such
+  as `self.get = impl` or `self.__class__ = kind`, or a write into
+  `self.__dict__`, keeps the call (#18755, #19233). The same applies
+  when a method body, including a match guard, names an import, a
+  module-level function or a module-level assigned name, or calls anything
+  beyond an inert builtin or a module class that defines no method. A
+  parameter default is read as the body is, and a parameter or local that
+  takes a builtin's name is not that builtin. The call is also kept when the
+  class body assigns `__new__`, `__init__` or `__getattribute__`, when other
+  code in the test module writes the method on any object
+  (`client.get = ...`, `monkeypatch.setattr(FakeClient, "get", ...)`,
+  `@patch.object(FakeClient, "get")`) or through a name it does not spell,
+  and when the test body binds the class name or the local again in any form.
+  A star import or any unresolved receiver also keeps the call.
 - dunder method owner (`__init__`, `__eq__`, `__setitem__`, ...): only a
   reference to its class. Every class defines the same dunder names, so a
   test-local `def __init__` or `super().__init__(...)` in a helper class is
