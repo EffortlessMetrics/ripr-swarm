@@ -7909,6 +7909,7 @@ pub(in crate::analysis) fn assertion_misses_parse_result(
     test: &TestSummary,
     assertion_line: usize,
     assertion_text: &str,
+    changed_expression: &str,
 ) -> bool {
     parse_dispatch::assertion_misses_parse_result(
         index,
@@ -7916,6 +7917,7 @@ pub(in crate::analysis) fn assertion_misses_parse_result(
         test,
         assertion_line,
         assertion_text,
+        changed_expression,
     )
 }
 

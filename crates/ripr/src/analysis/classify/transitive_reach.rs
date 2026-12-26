@@ -2160,6 +2160,34 @@ impl OwnerReach<'_, '_> {
         })
     }
 
+    /// [`Self::test_calls_owner_reaching`] over the calls `text` writes,
+    /// leaving out `parse` and `from_str`, which the parse reading decides
+    /// itself (#5334).
+    pub(in crate::analysis) fn text_calls_reaching_function(
+        &self,
+        test: &TestFact,
+        text: &str,
+    ) -> bool {
+        let written: String = text.chars().filter(|ch| !ch.is_whitespace()).collect();
+        test.calls.iter().any(|call| {
+            !matches!(call.name.as_str(), "parse" | "from_str")
+                && written
+                    .match_indices(&format!("{}(", call.name))
+                    .any(|(at, _)| {
+                        !written[..at].ends_with(|ch: char| ch.is_alphanumeric() || ch == '_')
+                    })
+                && reach_kind::reach_kind_counts_for_named_owner_path(
+                    reach_kind::reach_kind_for_test_call(
+                        self.owner_name.as_str(),
+                        &self.reaching,
+                        call,
+                        test,
+                        |callee| self.graph.by_name.contains_key(callee),
+                    ),
+                )
+        })
+    }
+
     /// Whether the name walk cannot see every call of `owner` (#19151): the
     /// language can dispatch into it without naming it (`.into()` for a
     /// `From::from` owner, `Default::default`), or a macro body may name it.

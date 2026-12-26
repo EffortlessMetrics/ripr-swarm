@@ -347,18 +347,36 @@ const CHANGED: &str = "        Ok(Size(n * 2))";
 /// The return-value finding for the changed line of [`LIB`], with `test` as
 /// `tests/sizes.rs`.
 fn integration_finding(label: &str, test: &str) -> Result<Finding, String> {
+    finding_in(LIB, "        Ok(Size(n))", CHANGED, label, test)
+}
+
+/// The finding for line `changed` of `lib` (it replaced `old`), with `test`
+/// as `tests/sizes.rs`: the return-value one.
+fn finding_in(
+    lib: &str,
+    old: &str,
+    changed: &str,
+    label: &str,
+    test: &str,
+) -> Result<Finding, String> {
     static SEQUENCE: AtomicU64 = AtomicU64::new(0);
     let root = std::env::temp_dir().join(format!(
         "ripr-parse-integration-{}-{}",
         std::process::id(),
         SEQUENCE.fetch_add(1, Ordering::Relaxed)
     ));
-    let result = run_integration(test, &root);
+    let result = run_integration(lib, old, changed, test, &root);
     let _ = std::fs::remove_dir_all(&root);
     result.map_err(|message| format!("{label}: {message}"))
 }
 
-fn run_integration(test: &str, root: &Path) -> Result<Finding, String> {
+fn run_integration(
+    lib: &str,
+    old: &str,
+    changed: &str,
+    test: &str,
+    root: &Path,
+) -> Result<Finding, String> {
     let write = |path: &str, text: &str| {
         std::fs::write(root.join(path), text).map_err(|e| format!("write {path}: {e}"))
     };
@@ -369,11 +387,11 @@ fn run_integration(test: &str, root: &Path) -> Result<Finding, String> {
         "Cargo.toml",
         "[package]\nname = \"app\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n",
     )?;
-    write("src/lib.rs", LIB)?;
+    write("src/lib.rs", lib)?;
     write("tests/sizes.rs", test)?;
-    let line = LIB
+    let line = lib
         .lines()
-        .position(|line| line == CHANGED)
+        .position(|line| line == changed)
         .map(|at| at + 1)
         .ok_or("premise: the changed line is in the source")?;
     write(
@@ -384,8 +402,8 @@ index 1111111..2222222 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
 @@ -{line},1 +{line},1 @@
--        Ok(Size(n))
-+{CHANGED}
+-{old}
++{changed}
 "
         ),
     )?;
@@ -935,4 +953,261 @@ fn a_mutable_borrow_or_a_helper_taken_as_a_value_is_never_exposed() -> Result<()
             ),
         ),
     ])
+}
+
+/// Same-file literal parses were related before the other links, so no rule of
+/// theirs withholds from them.
+#[test]
+fn a_same_file_literal_parse_is_read_as_before_the_other_links() -> Result<(), String> {
+    let cases = [
+        with_body(
+            "err_projection",
+            "assert_eq!(\"\".parse::<Version>().err(), Some(Error::Empty));",
+        ),
+        with_body(
+            "mapped_error",
+            "assert_eq!(\"\".parse::<Version>().map_err(|e| e), Err(Error::Empty));",
+        ),
+        with_body(
+            "let_else",
+            "let Err(e) = \"\".parse::<Version>() else { panic!() };\n        assert_eq!(e, Error::Empty);",
+        ),
+        with_body(
+            "mut_result",
+            "let mut r = \"\".parse::<Version>();\n        assert_eq!(r, Err(Error::Empty));",
+        ),
+    ];
+    let mut failures = Vec::new();
+    for case in &cases {
+        let got = classes(&findings_of(case)?);
+        if got.iter().any(|class| *class != ExposureClass::Exposed) {
+            failures.push(format!("{}: {got:?}", case.label));
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n"))
+    }
+}
+
+/// [`LIB`] with other routes to the changed `from_str`.
+fn routed_lib() -> String {
+    format!(
+        "{LIB}
+impl From<&str> for Size {{
+    fn from(text: &str) -> Self {{
+        Size::from_str(text).unwrap_or(Size(0))
+    }}
+}}
+
+pub trait Known {{
+    fn known(&self) -> Size;
+}}
+
+impl Known for str {{
+    fn known(&self) -> Size {{
+        Size::from(self)
+    }}
+}}
+
+impl Size {{
+    pub const K: Size = Size(150);
+
+    pub fn of(text: &str) -> Self {{
+        Size::from(text)
+    }}
+
+    pub fn built(n: u64, _tag: &str) -> Self {{
+        Size(n)
+    }}
+}}
+
+pub fn load(text: &str) -> Result<Size, String> {{
+    Size::from_str(text)
+}}
+"
+    )
+}
+
+/// The return-value finding of each `body` over [`routed_lib`] reads `exposed`
+/// exactly when `exposed` says so.
+fn assert_routed(exposed: bool, cases: &[(&str, &str)]) -> Result<(), String> {
+    let lib = routed_lib();
+    let mut failures = Vec::new();
+    for (label, body) in cases {
+        let test =
+            format!("use app::Size;\n\n#[test]\nfn syntax_under_test() {{\n    {body}\n}}\n");
+        let finding = finding_in(&lib, "        Ok(Size(n))", CHANGED, label, &test)?;
+        if (finding.class == ExposureClass::Exposed) != exposed {
+            failures.push(format!("{label}: {:?}", finding.class));
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n"))
+    }
+}
+
+#[test]
+fn an_expected_value_computed_from_the_parsed_input_is_never_exposed() -> Result<(), String> {
+    assert_routed(
+        false,
+        &[
+            (
+                "from",
+                "assert_eq!(\"7\".parse::<Size>().unwrap(), Size::from(\"7\"));",
+            ),
+            (
+                "associated_function",
+                "assert_eq!(\"7\".parse::<Size>().unwrap(), Size::of(\"7\"));",
+            ),
+            (
+                "into",
+                "let want: Size = \"7\".into();\n    assert_eq!(\"7\".parse::<Size>().unwrap(), want);",
+            ),
+            (
+                "trait_method",
+                "assert_eq!(\"7\".parse::<Size>().unwrap(), \"7\".known());",
+            ),
+            (
+                "bound_input",
+                "let text = \"7\";\n    assert_eq!(text.parse::<Size>().unwrap(), Size::from(text));",
+            ),
+            (
+                "bound_input_spelled_again",
+                "let text = \"7\";\n    assert_eq!(text.parse::<Size>().unwrap(), Size::of(\"7\"));",
+            ),
+            (
+                "raw_and_owned",
+                "assert_eq!(\"7\".parse::<Size>().unwrap(), Size::of(&r\"7\".to_string()));",
+            ),
+        ],
+    )
+}
+
+#[test]
+fn an_expected_value_not_computed_from_the_parsed_input_stays_credited() -> Result<(), String> {
+    assert_routed(
+        true,
+        &[
+            (
+                "other_literal",
+                "assert_eq!(\"75\".parse::<Size>().unwrap(), Size::built(150, \"b\"));",
+            ),
+            (
+                "constant",
+                "assert_eq!(\"75\".parse::<Size>().unwrap(), Size::K);",
+            ),
+            (
+                "constructor",
+                "assert_eq!(\"75\".parse::<Size>(), Ok::<Size, String>(Size(150)));",
+            ),
+            (
+                "text_method_on_the_input",
+                "assert_eq!(\"75\".parse::<Size>().unwrap().0, \"75\".len() as u64 * 75);",
+            ),
+            (
+                "another_path_to_the_owner",
+                "assert_eq!(app::load(\"75\"), Ok(Size(150)));\n    let _ = \"1\".parse::<Size>();",
+            ),
+        ],
+    )
+}
+
+/// An owner whose error is an enum, so a type argument can name it.
+const VERSIONS: &str = "use std::str::FromStr;
+
+#[derive(Debug, PartialEq)]
+pub struct Version(pub u64);
+
+#[derive(Debug, PartialEq)]
+pub enum Error {
+    Empty,
+    Bad,
+}
+
+impl FromStr for Version {
+    type Err = Error;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        if text.is_empty() {
+            return Err(Error::Empty);
+        }
+        let major = text.parse::<u64>().map_err(|_| Error::Bad)?;
+        Ok(Version(major))
+    }
+}
+";
+
+fn version_test(body: &str) -> String {
+    format!(
+        "use app::Error;\nuse app::Version;\n\n#[test]\nfn syntax_under_test() {{\n    {body}\n}}\n"
+    )
+}
+
+#[test]
+fn an_error_type_named_only_aside_does_not_pin_the_changed_variant() -> Result<(), String> {
+    let error_line = "            return Err(Error::Empty);";
+    let success_line = "        Ok(Version(major))";
+    let turbofish = "assert_eq!(\"3\".parse::<Version>(), Ok::<_, Error>(Version(3)));";
+    let cases = [
+        ("turbofish", error_line, turbofish, false),
+        (
+            "qualified",
+            error_line,
+            "assert_eq!(\"3\".parse::<Version>(), Result::<Version, Error>::Ok(Version(3)));",
+            false,
+        ),
+        (
+            "element",
+            error_line,
+            "assert_eq!(\"3\".parse::<Version>(), [Ok(Version(3)), Err(Error::Empty)][0]);",
+            false,
+        ),
+        (
+            "field",
+            error_line,
+            "assert_eq!(\"3\".parse::<Version>().unwrap().0, (3, Error::Empty).0);",
+            false,
+        ),
+        (
+            "local",
+            error_line,
+            "let want = Ok::<_, Error>(Version(3));\n    assert_eq!(\"3\".parse::<Version>(), want);",
+            false,
+        ),
+        (
+            "compared_variant",
+            error_line,
+            "assert_eq!(\"\".parse::<Version>(), Err(Error::Empty));",
+            true,
+        ),
+        (
+            "compared_variant_with_turbofish",
+            error_line,
+            "assert_eq!(\"\".parse::<Version>(), Err::<Version, Error>(Error::Empty));",
+            true,
+        ),
+        // The change names no error, so the type argument pins nothing false.
+        ("success_change", success_line, turbofish, true),
+    ];
+    let mut failures = Vec::new();
+    for (label, changed, body, exposed) in cases {
+        let old = if changed == error_line {
+            "            return Err(Error::Bad);"
+        } else {
+            "        Ok(Version(major + 1))"
+        };
+        let finding = finding_in(VERSIONS, old, changed, label, &version_test(body))?;
+        if (finding.class == ExposureClass::Exposed) != exposed {
+            failures.push(format!("{label}: {:?}", finding.class));
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("\n"))
+    }
 }

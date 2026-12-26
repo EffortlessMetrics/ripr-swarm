@@ -39,7 +39,15 @@
 //! admits an assertion only when a compared operand is the parse result
 //! itself (or a local bound once to it) and the other compared operand is
 //! shown to be parse-free ([`ParseFree`]); any other assertion of such a test
-//! says nothing about the owner.
+//! says nothing about the owner. The other operand may not call something on
+//! the parsed input (`Size::from("7")`, `"7".into()`), which can be the same
+//! parse, nor, for a change that names the error type, name that type only in
+//! a type argument or a projected-away element.
+//!
+//! The admission withholds only from the links #5334 added here. A literal
+//! receiver in a same-file test body was related before them
+//! ([`main_reads_parse`]) and reads as it did, as does an assertion that
+//! itself calls a function reaching the owner.
 //!
 //! This only relates the test to the owner. Whether its assertion reveals a
 //! wrong result stays with the ordinary oracle pipeline; nothing here raises
@@ -50,7 +58,8 @@ use ra_ap_syntax::{
     ast::{HasArgList, HasAttrs, HasGenericArgs, HasGenericParams, HasName, HasVisibility},
 };
 
-use std::path::Path;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 
 use super::equality_dispatch::{
     impl_header, plain_type_name, std_trait_is_unshadowed, type_scope_is_clear,
@@ -67,6 +76,9 @@ pub(super) struct ParseOwner<'a> {
     /// File-level refusals are the same for every test of the owner's file,
     /// so they are computed once per owner on first use.
     file_level_clear: std::cell::OnceCell<bool>,
+    /// What an integration-test file binds, per file: every one of its tests
+    /// asks, and each ask parses the whole file.
+    integration_files: std::cell::RefCell<std::collections::BTreeMap<PathBuf, bool>>,
 }
 
 /// Whether `trait_ty` spells the standard `FromStr` trait.
@@ -110,6 +122,7 @@ pub(super) fn parse_owner<'a>(
     (impls == 1).then(|| ParseOwner {
         impl_type,
         file_level_clear: std::cell::OnceCell::new(),
+        integration_files: Default::default(),
     })
 }
 
@@ -169,6 +182,9 @@ pub(super) fn test_parses_into_owner(
     };
     let impl_type = parse.impl_type;
     let same_file = test.file == owner.file;
+    if same_file && main_reads_parse(test, owner, impl_type, source, index) {
+        return true;
+    }
     let scopes: Vec<TestSummary> = parse_scopes(test, index)
         .into_iter()
         .filter(|scope| !linked_parse_sites(test, scope, impl_type).is_empty())
@@ -177,7 +193,7 @@ pub(super) fn test_parses_into_owner(
         return false;
     }
     if !same_file {
-        return integration_test_binds(test, owner, &scopes, source, impl_type, index);
+        return integration_test_binds(test, owner, parse, &scopes, source, index);
     }
     let masked = mask_comments_and_strings(source);
     !declares_name(&masked, "str")
@@ -187,6 +203,34 @@ pub(super) fn test_parses_into_owner(
         && *parse
             .file_level_clear
             .get_or_init(|| file_is_clear(source, owner, impl_type, index))
+}
+
+/// The reading that predates the other links of this module: a literal
+/// receiver in the body of a test in the owner's own file. Its assertions are
+/// read by the ordinary pipeline alone, so the admission never withholds from
+/// it. Answered once per (owner, test).
+fn main_reads_parse(
+    test: &TestSummary,
+    owner: &FunctionSummary,
+    impl_type: &str,
+    source: &str,
+    index: &RustIndex,
+) -> bool {
+    let memos = &index.call_identity_memos;
+    let file = test.file.display();
+    test.file == owner.file
+        && memos.memo_flag(
+            format!("parse_literal:{}:{file}:{}", owner.id.0, test.start_line),
+            || {
+                linked_parse_sites(test, test, impl_type)
+                    .into_iter()
+                    .any(|dot| receiver_is_string_literal(&test.body, dot))
+                    && type_scope_is_clear(test, owner, source, impl_type, index)
+                    && memos.memo_flag(format!("parse_file_clear:{}", owner.id.0), || {
+                        file_is_clear(source, owner, impl_type, index)
+                    })
+            },
+        )
 }
 
 /// The bodies a parse of `test` can sit in: its own, and each same-file
@@ -388,11 +432,33 @@ const STD_EXPRESSION_MACROS: [&str; 15] = [
 
 /// Whether an integration test of the owner's package names the owner's type
 /// by exactly `use <lib>::T;`, and nothing else in its file can mean another
-/// `T`.
+/// `T`. Only the macro check depends on the test; the rest reads the file and
+/// is answered once per file.
 fn integration_test_binds(
     test: &TestSummary,
     owner: &FunctionSummary,
+    parse: &ParseOwner<'_>,
     scopes: &[TestSummary],
+    source: &str,
+    index: &RustIndex,
+) -> bool {
+    let known = parse.integration_files.borrow().get(&test.file).copied();
+    let file_binds = known.unwrap_or_else(|| {
+        let binds = integration_file_binds(test, owner, source, parse.impl_type, index);
+        parse
+            .integration_files
+            .borrow_mut()
+            .insert(test.file.clone(), binds);
+        binds
+    });
+    file_binds && std_macros_only(scopes)
+}
+
+/// The part of [`integration_test_binds`] that reads only the test's file and
+/// the owner.
+fn integration_file_binds(
+    test: &TestSummary,
+    owner: &FunctionSummary,
     source: &str,
     impl_type: &str,
     index: &RustIndex,
@@ -419,14 +485,16 @@ fn integration_test_binds(
         &test.file,
         "from_str",
     );
-    if names.is_empty()
-        || !index
+    !names.is_empty()
+        && index
             .member_crates
             .import_names_are_plain(&owner.file, &names)
-    {
-        return false;
-    }
-    let std_macros_only = scopes.iter().all(|scope| {
+        && file_imports_only_library_type(source, impl_type, &names)
+}
+
+/// Whether the bodies expand only [`STD_EXPRESSION_MACROS`] and import nothing.
+fn std_macros_only(scopes: &[TestSummary]) -> bool {
+    scopes.iter().all(|scope| {
         parse_clean_source_file(&scope.body).is_some_and(|parsed| {
             parsed.tree().syntax().descendants().all(|node| {
                 match ast::MacroCall::cast(node.clone()) {
@@ -437,8 +505,7 @@ fn integration_test_binds(
                 }
             })
         })
-    });
-    std_macros_only && file_imports_only_library_type(source, impl_type, &names)
+    })
 }
 
 /// Whether no `cfg` can take the owner's impl out of the library: the impl
@@ -670,10 +737,18 @@ pub(super) fn assertion_misses_parse_result(
     test: &TestSummary,
     assertion_line: usize,
     assertion_text: &str,
+    changed_expression: &str,
 ) -> bool {
     let Some(impl_type) = from_str_impl_type(owner) else {
         return false;
     };
+    if index
+        .files()
+        .get(&test.file)
+        .is_some_and(|facts| main_reads_parse(test, owner, impl_type, &facts.data().source, index))
+    {
+        return false;
+    }
     let mut from_str_calls = test
         .calls
         .iter()
@@ -704,8 +779,108 @@ pub(super) fn assertion_misses_parse_result(
     let holder = scopes
         .iter()
         .find(|scope| (scope.start_line..=scope.end_line).contains(&assertion_line));
-    !holder
-        .is_some_and(|scope| compares_parse_result(index, test, scope, assertion_text, impl_type))
+    // The error type, when the change names it: an expected value that names
+    // it only aside can then pass for a pin of the changed variant.
+    let error_type = declared_error_type(owner, index)
+        .filter(|name| names_word(&mask_comments_and_strings(changed_expression), name));
+    !holder.is_some_and(|scope| {
+        compares_parse_result(
+            index,
+            test,
+            scope,
+            assertion_text,
+            impl_type,
+            error_type.as_deref(),
+        )
+    })
+}
+
+fn names_word(masked: &str, name: &str) -> bool {
+    masked
+        .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+        .any(|word| word == name)
+}
+
+/// The last segment of the `type Err = ..;` of the owner's impl, when the
+/// workspace declares a type of that name.
+fn declared_error_type(owner: &FunctionSummary, index: &RustIndex) -> Option<String> {
+    let facts = index.files().get(&owner.file)?;
+    let source = &facts.data().source;
+    let tree = parse_clean_source_file(source)?.tree();
+    let line_of = |offset: usize| {
+        source.get(..offset).map_or(0, |head| {
+            head.bytes().filter(|&byte| byte == b'\n').count() + 1
+        })
+    };
+    let item = tree
+        .syntax()
+        .descendants()
+        .filter_map(ast::Impl::cast)
+        .find(|item| {
+            let range = item.syntax().text_range();
+            line_of(usize::from(range.start())) <= owner.start_line
+                && owner.end_line <= line_of(usize::from(range.end()))
+        })?;
+    let alias = item
+        .assoc_item_list()?
+        .assoc_items()
+        .find_map(|member| match member {
+            ast::AssocItem::TypeAlias(alias)
+                if alias.name().is_some_and(|name| name.text() == "Err") =>
+            {
+                Some(alias)
+            }
+            _ => None,
+        })?;
+    let ast::Type::PathType(written) = alias.ty()? else {
+        return None;
+    };
+    let name = segment_names(&written.path()?)?.pop()?;
+    (owner_pin::workspace_type_name_count(&name, index) > 0).then_some(name)
+}
+
+/// Whether the expected `operand`, with the initializers of the locals it
+/// reads, names `error_type` only in a type argument or in the base of a field
+/// or index projection, never in a value that is compared.
+fn names_error_only_aside(operand: &ast::Expr, function: &ast::Fn, error_type: &str) -> bool {
+    let initializers = function
+        .syntax()
+        .descendants()
+        .filter_map(ast::LetStmt::cast)
+        .filter(|statement| {
+            let Some(ast::Pat::IdentPat(bound)) = statement.pat() else {
+                return false;
+            };
+            bound.name().is_some_and(|bound| {
+                operand
+                    .syntax()
+                    .descendants()
+                    .filter_map(ast::NameRef::cast)
+                    .any(|read| read.text() == bound.text())
+            })
+        })
+        .filter_map(|statement| statement.initializer());
+    let (mut compared, mut aside) = (false, false);
+    for expression in std::iter::once(operand.clone()).chain(initializers) {
+        for name in expression
+            .syntax()
+            .descendants()
+            .filter_map(ast::NameRef::cast)
+            .filter(|name| name.text() == error_type)
+        {
+            let projected_away = name.syntax().ancestors().any(|node| {
+                ast::GenericArgList::can_cast(node.kind())
+                    || ast::FieldExpr::can_cast(node.kind())
+                    || ast::IndexExpr::can_cast(node.kind())
+            });
+            if projected_away {
+                aside = true;
+            } else {
+                compared = true;
+            }
+        }
+    }
+    aside && !compared
 }
 
 /// Whether `text` writes a path to the `from_str` of the type named exactly
@@ -854,6 +1029,7 @@ fn compares_parse_result(
     scope: &TestSummary,
     assertion_text: &str,
     impl_type: &str,
+    error_type: Option<&str>,
 ) -> bool {
     let sites = linked_parse_sites(test, scope, impl_type);
     if sites.is_empty() {
@@ -880,6 +1056,7 @@ fn compares_parse_result(
         });
     };
     let equality = name.ends_with("_eq") || name.ends_with("_ne");
+    let inputs = parse_inputs(test, scope, &receivers);
     let compared = operands.iter().take(if equality { 2 } else { 1 });
     let mut results = 0usize;
     let mut others_parse_free = true;
@@ -887,12 +1064,124 @@ fn compares_parse_result(
         if operand_is_parse_result(operand, &receivers, &locals, impl_type, !equality) {
             results += 1;
         } else if equality {
-            others_parse_free &= ParseFree::of(index, test, scope).is_some_and(|free| {
-                operand_expression(operand).is_some_and(|expression| free.holds(&expression, 0))
+            others_parse_free &= ParseFree::of(index, test, scope).is_some_and(|mut free| {
+                free.inputs = inputs.clone();
+                operand_expression(operand).is_some_and(|expression| {
+                    free.holds(&expression, 0)
+                        && !error_type.is_some_and(|error_type| {
+                            names_error_only_aside(&expression, &free.function, error_type)
+                        })
+                })
             });
         }
     }
     results == 1 && others_parse_free
+}
+
+/// `str` methods that hand the text on as data. They are inherent or blanket
+/// `std` methods, so none of them runs a user parse.
+const TEXT_METHODS: [&str; 10] = [
+    "to_string",
+    "to_owned",
+    "as_str",
+    "as_bytes",
+    "bytes",
+    "chars",
+    "len",
+    "is_empty",
+    "trim",
+    "into_bytes",
+];
+
+/// The key of a string literal: its text, however it is quoted.
+fn literal_key(expression: &ast::Expr) -> Option<String> {
+    let ast::Expr::Literal(literal) = expression else {
+        return None;
+    };
+    matches!(literal.kind(), ast::LiteralKind::String(_)).then(|| {
+        let written = literal.syntax().text().to_string();
+        let quoted = written.trim_start_matches('r').trim_matches('#');
+        format!("\"{quoted}")
+    })
+}
+
+/// The keys an expression reads: every string literal and every bare name in
+/// it, and the literal a bare name is bound to in `function`.
+fn input_keys(expression: &ast::Expr, function: &ast::Fn) -> Vec<String> {
+    let mut keys = Vec::new();
+    for part in expression
+        .syntax()
+        .descendants()
+        .filter_map(ast::Expr::cast)
+    {
+        if let Some(key) = literal_key(&part) {
+            keys.push(key);
+        } else if let ast::Expr::PathExpr(path) = &part {
+            let name = compact(&path.syntax().text().to_string());
+            keys.extend(bound_literal(function, &name));
+            keys.push(name);
+        }
+    }
+    keys
+}
+
+fn bound_literal(function: &ast::Fn, name: &str) -> Option<String> {
+    function
+        .syntax()
+        .descendants()
+        .filter_map(ast::LetStmt::cast)
+        .filter(|statement| {
+            matches!(statement.pat(), Some(ast::Pat::IdentPat(bound))
+                if bound.name().is_some_and(|bound| bound.text() == name))
+        })
+        .find_map(|statement| literal_key(&statement.initializer()?))
+}
+
+/// The inputs of the linked parses: each receiver, the literal it is bound to,
+/// and what a test passes for it when it is a lending helper's parameter.
+fn parse_inputs(test: &TestSummary, scope: &TestSummary, receivers: &[&str]) -> BTreeSet<String> {
+    let first_function = |body: &str| {
+        parse_clean_source_file(body)?
+            .tree()
+            .syntax()
+            .descendants()
+            .find_map(ast::Fn::cast)
+    };
+    let mut inputs = BTreeSet::new();
+    let Some(function) = first_function(&scope.body) else {
+        return inputs;
+    };
+    for receiver in receivers {
+        let Some(expression) = operand_expression(receiver) else {
+            continue;
+        };
+        inputs.extend(input_keys(&expression, &function));
+        let position = function.param_list().and_then(|list| {
+            list.params().position(|param| {
+                matches!(param.pat(), Some(ast::Pat::IdentPat(bound))
+                    if bound.name().is_some_and(|bound| bound.text() == *receiver))
+            })
+        });
+        let (Some(position), true) = (position, scope.start_line != test.start_line) else {
+            continue;
+        };
+        let Some(caller) = first_function(&test.body) else {
+            continue;
+        };
+        for argument in caller
+            .syntax()
+            .descendants()
+            .filter_map(ast::CallExpr::cast)
+            .filter(|call| {
+                call.expr()
+                    .is_some_and(|callee| callee.syntax().text() == scope.name.as_str())
+            })
+            .filter_map(|call| call.arg_list()?.args().nth(position))
+        {
+            inputs.extend(input_keys(&argument, &caller));
+        }
+    }
+    inputs
 }
 
 /// The values of one body that are shown to be built without a parse. Over
@@ -905,7 +1194,9 @@ fn compares_parse_result(
 /// over an array literal; and a lending helper's parameter that every call in
 /// the test body fills with one. Anything else (a free-function call, another
 /// macro, a closure or match binding, a `mut`, rebound or deferred local, a
-/// `&mut` borrow) is not established, so it keeps the admission off.
+/// `&mut` borrow) is not established, so it keeps the admission off. So does a
+/// method or associated function called on one of the parsed [`Self::inputs`]:
+/// it can be the same parse under another name.
 struct ParseFree<'a> {
     index: &'a RustIndex,
     test: &'a TestSummary,
@@ -914,6 +1205,8 @@ struct ParseFree<'a> {
     /// Set while reading `let name = <over name>;`, where `name` is the
     /// parameter the `let` rebinds.
     parameter_only: Option<String>,
+    /// The keys ([`input_keys`]) of what the linked parses read.
+    inputs: BTreeSet<String>,
 }
 
 /// Longest chain of bindings [`ParseFree`] follows.
@@ -990,6 +1283,7 @@ impl<'a> ParseFree<'a> {
             scope,
             function,
             parameter_only: None,
+            inputs: BTreeSet::new(),
         })
     }
 
@@ -1036,7 +1330,11 @@ impl<'a> ParseFree<'a> {
                 call.name_ref().is_some_and(|name| {
                     let name = name.text();
                     let name = name.trim_start_matches("r#");
-                    !may_parse_or_lend(name) && !self.test_file_declares(&["fn"], name)
+                    !may_parse_or_lend(name)
+                        && !self.test_file_declares(&["fn"], name)
+                        && (TEXT_METHODS.contains(&name)
+                            || !(self.reads_input(call.receiver())
+                                || self.passes_input(call.arg_list())))
                 }) && all(call.arg_list())
                     && free(call.receiver())
             }
@@ -1044,7 +1342,10 @@ impl<'a> ParseFree<'a> {
                 let Some(ast::Expr::PathExpr(callee)) = call.expr() else {
                     return false;
                 };
-                callee.path().is_some_and(|path| self.callee_holds(&path)) && all(call.arg_list())
+                callee.path().is_some_and(|path| {
+                    self.callee_holds(&path)
+                        && (self.only_wraps(&path) || !self.passes_input(call.arg_list()))
+                }) && all(call.arg_list())
             }
             ast::Expr::PathExpr(path) => {
                 let written = compact(&path.syntax().text().to_string());
@@ -1067,6 +1368,26 @@ impl<'a> ParseFree<'a> {
             }
             _ => false,
         }
+    }
+
+    fn reads_input(&self, expression: Option<ast::Expr>) -> bool {
+        expression.is_some_and(|expression| {
+            input_keys(&expression, &self.function)
+                .iter()
+                .any(|key| self.inputs.contains(key))
+        })
+    }
+
+    fn passes_input(&self, arguments: Option<ast::ArgList>) -> bool {
+        arguments.is_some_and(|list| list.args().any(|arg| self.reads_input(Some(arg))))
+    }
+
+    /// Whether `path` can only store its arguments: a constructor, or
+    /// `String::from`.
+    fn only_wraps(&self, path: &ast::Path) -> bool {
+        segment_names(path).is_some_and(|names| {
+            names.last().is_some_and(|last| starts_upper(last)) || names == ["String", "from"]
+        })
     }
 
     /// Whether calling `path` with parse-free arguments gives a parse-free
@@ -1136,19 +1457,28 @@ impl<'a> ParseFree<'a> {
     /// Whether the test's file declares an item called `name` after one of
     /// `keywords`.
     fn test_file_declares(&self, keywords: &[&str], name: &str) -> bool {
-        self.index
-            .files()
-            .get(&self.test.file)
-            .is_some_and(|facts| {
-                let masked = mask_comments_and_strings(&facts.data().source);
-                let words: Vec<&str> = masked
-                    .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
-                    .filter(|word| !word.is_empty() && *word != "r")
-                    .collect();
-                words
-                    .windows(2)
-                    .any(|pair| keywords.contains(&pair[0]) && pair[1] == name)
-            })
+        // Every assertion of every test in the file asks, so the file is
+        // masked once per question.
+        let key = format!(
+            "parse_declares:{}:{}:{name}",
+            self.test.file.display(),
+            keywords.join(",")
+        );
+        self.index.call_identity_memos.memo_flag(key, || {
+            self.index
+                .files()
+                .get(&self.test.file)
+                .is_some_and(|facts| {
+                    let masked = mask_comments_and_strings(&facts.data().source);
+                    let words: Vec<&str> = masked
+                        .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+                        .filter(|word| !word.is_empty() && *word != "r")
+                        .collect();
+                    words
+                        .windows(2)
+                        .any(|pair| keywords.contains(&pair[0]) && pair[1] == name)
+                })
+        })
     }
 
     /// Whether the test's file declares a `static` of that name, whose lazy
@@ -1177,6 +1507,7 @@ impl<'a> ParseFree<'a> {
                     scope: self.scope,
                     function: self.function.clone(),
                     parameter_only: Some(name.to_string()),
+                    inputs: self.inputs.clone(),
                 };
                 self.is_parameter(parameter)
                     && rebound
@@ -1241,9 +1572,10 @@ impl<'a> ParseFree<'a> {
     /// Whether the test body names the helper only to call it directly, each
     /// call filling `position` with a parse-free value.
     fn arguments_hold(&self, position: usize, depth: usize) -> bool {
-        let Some(caller) = ParseFree::of(self.index, self.test, self.test) else {
+        let Some(mut caller) = ParseFree::of(self.index, self.test, self.test) else {
             return false;
         };
+        caller.inputs = self.inputs.clone();
         let name = self.scope.name.as_str();
         let calls: Vec<ast::CallExpr> = caller
             .function
