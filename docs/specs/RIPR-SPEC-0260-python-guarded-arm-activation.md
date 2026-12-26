@@ -663,6 +663,10 @@ or `**` argument leaves the call undecidable, as before:
   string literals that spell identifiers and whose values are scalar
   literals (a name in the decorator is read in module scope, not at the
   call);
+- the test body holds no branch, loop, early exit or short-circuit
+  (`if`, `for`, `while`, `try`, `return`, `and`, `or`, ...) under which a
+  case could skip the call: the rows are read per case, and a case that never
+  runs the call is no input to it;
 - no key repeats a keyword written at the call (Python refuses that call).
 
 The rows are ordinary parametrize case rows: a key that names no

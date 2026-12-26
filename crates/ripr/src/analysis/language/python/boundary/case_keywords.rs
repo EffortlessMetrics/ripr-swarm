@@ -19,8 +19,9 @@ use rustpython_parser::{Mode, parse};
 
 use super::super::PythonTest;
 use super::{
-    call_segment_keyword_name, case_name_may_be_rebound, length_boundary, literal_value,
-    split_top_level_args, test_body_binds_local,
+    call_segment_keyword_name, case_name_may_be_rebound, is_python_identifier_char,
+    length_boundary, literal_value, split_top_level_args, test_body_after_header,
+    test_body_binds_local,
 };
 
 /// The call's argument list once per parametrize case, with the `**NAME`
@@ -32,13 +33,15 @@ use super::{
 /// - the test takes no fixture and carries no decorator but inline
 ///   parametrize marks ([`only_the_decorator_supplies_arguments`]), so
 ///   nothing else holds the dict before the call;
+/// - the body has no branch, loop or early exit under which a case could
+///   skip the call ([`body_may_skip_the_call`]);
 /// - every case's value is a dict display whose keys are distinct string
 ///   literals spelling identifiers, none repeating a keyword written at the
 ///   call (Python refuses that call), and whose values are scalar literals
 ///   (a name in the decorator is read in module scope, not at the call).
 pub(super) fn case_keyword_arglists(test: &PythonTest, arglist: &str) -> Option<Vec<String>> {
     let parametrize = test.parametrize.as_ref()?;
-    if !only_the_decorator_supplies_arguments(test, parametrize) {
+    if !only_the_decorator_supplies_arguments(test, parametrize) || body_may_skip_the_call(test) {
         return None;
     }
     let segments: Vec<&str> = split_top_level_args(arglist)
@@ -114,6 +117,28 @@ fn only_the_decorator_supplies_arguments(
     parametrize.inline_only
         && test.qualified_name == test.name
         && test.fixtures.iter().all(|name| argnames.contains(name))
+}
+
+/// Whether the test body holds a construct under which one case may not run
+/// the call (`if run:` over another argname, a loop, an early `return`). The
+/// rows are read per case, and a case that skips the call is no input to it
+/// (#21647 review). The words are matched in the body text, so a
+/// comprehension or a conditional expression refuses as well.
+fn body_may_skip_the_call(test: &PythonTest) -> bool {
+    let Some(body) = test_body_after_header(&test.body_text) else {
+        return true;
+    };
+    [
+        "if", "elif", "else", "for", "while", "try", "except", "return", "match", "raise", "break",
+        "continue", "skip", "skipif", "xfail", "and", "or", "lambda", "def",
+    ]
+    .iter()
+    .any(|word| {
+        body.match_indices(word).any(|(at, _)| {
+            !body[..at].ends_with(is_python_identifier_char)
+                && !body[at + word.len()..].starts_with(is_python_identifier_char)
+        })
+    })
 }
 
 /// The `(keyword, value text)` pairs of a dict display fit to stand at a call

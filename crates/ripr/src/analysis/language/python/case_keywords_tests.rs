@@ -161,6 +161,29 @@ fn keywords_the_decorator_does_not_fix_stay_undecidable() -> Result<(), String> 
             .replace("def test_options(items", "  def test_options(self, items")
             .replace("    assert natural", "      assert natural"),
         ),
+        // A case may skip the call: a branch over another argname, an early
+        // return, a short-circuit.
+        (
+            "branch",
+            TEST.replace(
+                call,
+                "    if expected:\n        assert natural(items, **kwargs) == expected\n",
+            ),
+        ),
+        (
+            "early return",
+            TEST.replace(
+                call,
+                &format!("    if not expected:\n        return\n{call}"),
+            ),
+        ),
+        (
+            "short circuit",
+            TEST.replace(
+                call,
+                "    assert expected is None or natural(items, **kwargs) == expected\n",
+            ),
+        ),
         // Not a parametrize argname: a fixture.
         (
             "fixture",
