@@ -35,3 +35,14 @@ Updated:
 - `expected/check.json`
 - `expected/human.txt`
 - `expected/human-full.txt`
+
+## Pending — rust_empty_guard_same_expected (4)
+
+Reason:
+RIPR-SPEC-0158: the unresolved-boundary step no longer promises that literal inputs settle it (#20570)
+
+Command:
+`cargo xtask goldens bless rust_empty_guard_same_expected --reason "..."`
+
+Updated:
+- `expected/human.txt`

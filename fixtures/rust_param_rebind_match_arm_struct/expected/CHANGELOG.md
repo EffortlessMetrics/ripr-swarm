@@ -227,3 +227,16 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_param_rebind_match_arm_struct (19)
+
+Reason:
+RIPR-SPEC-0158: the unresolved-boundary step no longer promises that literal inputs settle it (#20570)
+
+Command:
+`cargo xtask goldens bless rust_param_rebind_match_arm_struct --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
+- `expected/human-full.txt`

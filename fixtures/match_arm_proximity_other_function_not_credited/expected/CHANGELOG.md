@@ -113,3 +113,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — match_arm_proximity_other_function_not_credited (11)
+
+Reason:
+RIPR-SPEC-0158: the unresolved-boundary step no longer promises that literal inputs settle it (#20570)
+
+Command:
+`cargo xtask goldens bless match_arm_proximity_other_function_not_credited --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

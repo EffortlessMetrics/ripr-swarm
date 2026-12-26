@@ -67,3 +67,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_ident_metavariable_flags_vec_contains (7)
+
+Reason:
+RIPR-SPEC-0158: the unresolved-boundary step no longer promises that literal inputs settle it (#20570)
+
+Command:
+`cargo xtask goldens bless rust_ident_metavariable_flags_vec_contains --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

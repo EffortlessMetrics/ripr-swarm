@@ -560,3 +560,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — recursive_controls (46)
+
+Reason:
+RIPR-SPEC-0158: the unresolved-boundary step no longer promises that literal inputs settle it (#20570)
+
+Command:
+`cargo xtask goldens bless recursive_controls --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`

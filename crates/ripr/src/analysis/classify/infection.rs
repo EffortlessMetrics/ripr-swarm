@@ -2851,9 +2851,11 @@ fn balanced(text: &str) -> bool {
 fn unresolved_boundary_summary(reason: &str) -> String {
     // An operand that is a local or computed value comes from somewhere ripr
     // cannot trace (a test input it cannot fold, the runtime, a random draw).
-    // Name what it can read, so the unknown ends in a next step.
+    // Name what it can read, so the unknown ends in a next step. ripr follows
+    // some computed values from a literal input (`let half = n / 2`) and not
+    // others (a loop variable), so the step is not a promise (#20570).
     let next = if reason.starts_with("boundary operand") {
-        "; a related test that passes literal inputs on each side of the boundary would let ripr decide"
+        "; a related test that passes literal inputs on each side of the boundary and asserts the exact results can check this change, but ripr settles it only when it can follow the value from those inputs"
     } else {
         ""
     };

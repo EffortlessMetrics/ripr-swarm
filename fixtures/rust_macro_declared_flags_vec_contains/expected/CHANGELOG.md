@@ -100,3 +100,15 @@ Command:
 
 Updated:
 - `expected/human.txt`
+
+## Pending — rust_macro_declared_flags_vec_contains (10)
+
+Reason:
+RIPR-SPEC-0158: the unresolved-boundary step no longer promises that literal inputs settle it (#20570)
+
+Command:
+`cargo xtask goldens bless rust_macro_declared_flags_vec_contains --reason "..."`
+
+Updated:
+- `expected/check.json`
+- `expected/human.txt`
