@@ -863,9 +863,14 @@ fn an_order_and_the_parts_of_a_text_or_a_list_are_those_rust_gives() {
                 "match a.cmp(&2) { Ordering::Less => Ordering::Equal, other => other }",
                 ordering(value.max(2).cmp(&2)),
             ),
-            // Some other `Ordering`, or a type whose order is not read.
+            ("(1, a).cmp(&(1, 2))", ordering(value.cmp(&2))),
+            (
+                "[a, 9].cmp(&[2])",
+                ordering([value, 9].as_slice().cmp(&[2])),
+            ),
+            // Some other `Ordering`, and one of a type that may have its own.
             ("mine::Ordering::Less", Data::Unit),
-            ("(a, 1).cmp(&(2, 1))", Data::Unit),
+            ("Some(a).cmp(&None)", Data::Unit),
         ] {
             let found = answer(
                 &format!("fn f(a: i32) -> Ordering {{ {body} }}"),
@@ -1225,5 +1230,60 @@ fn a_text_cut_by_a_closure_or_once_gives_what_rust_gives() {
             let found = answer(&owner, Data::Text(text.to_string()));
             assert!(found.same(&list(expected)), "{body} at {text}: {found:?}");
         }
+    }
+}
+
+#[test]
+fn a_list_is_sorted_or_cut_by_a_closure_as_rust_does() {
+    let pairs = |pairs: &[(i32, i32)]| {
+        let int = |value: i32| Data::Int(value.into(), IntType::named("i32"));
+        let pairs = pairs.iter();
+        Data::Array(
+            pairs
+                .map(|(a, b)| Data::Tuple(vec![int(*a), int(*b)]))
+                .collect(),
+        )
+    };
+    let given = [(2, 1), (1, 2), (3, 1), (1, 1)];
+    let mut by_first = given;
+    by_first.sort_by_key(|pair| pair.0);
+    let mut by_last = given;
+    by_last.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    let mut kept = given.to_vec();
+    kept.retain(|pair| pair.0 > 1);
+    let mut swapped = given;
+    swapped.swap(0, 3);
+    let greatest = given.iter().copied().max_by_key(|pair| pair.1);
+    let least = given.iter().copied().min_by(|a, b| a.0.cmp(&b.0));
+    for (body, expected) in [
+        ("let mut a = a; a.sort_by_key(|p| p.0); a", pairs(&by_first)),
+        (
+            "let mut a = a; a.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0))); a",
+            pairs(&by_last),
+        ),
+        ("let mut a = a; a.retain(|p| p.0 > 1); a", pairs(&kept)),
+        ("let mut a = a; a.swap(0, 3); a", pairs(&swapped)),
+        (
+            "a.iter().copied().max_by_key(|p| p.1).into_list(); a",
+            Data::Unit,
+        ),
+        (
+            "vec![a.iter().copied().max_by_key(|p| p.1).unwrap()]",
+            pairs(&[greatest.unwrap_or_default()]),
+        ),
+        (
+            "vec![a.iter().copied().min_by(|a, b| a.0.cmp(&b.0)).unwrap()]",
+            pairs(&[least.unwrap_or_default()]),
+        ),
+        // Two that compare as equal may come out either way.
+        (
+            "let mut a = a; a.sort_unstable_by_key(|p| p.0); a",
+            Data::Unit,
+        ),
+        ("let mut a = a; a.swap(0, 4); a", Data::Unit),
+    ] {
+        let owner = format!("fn f(a: Vec<(i32, i32)>) -> Vec<(i32, i32)> {{ {body} }}");
+        let found = answer(&owner, pairs(&given));
+        assert!(found.same(&expected), "{body}: {found:?}");
     }
 }

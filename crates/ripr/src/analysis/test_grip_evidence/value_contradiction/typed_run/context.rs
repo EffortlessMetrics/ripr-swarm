@@ -1,7 +1,8 @@
 //! What the owner's file says of the names an owner uses.
 
 use super::imports::{declared_name, modules_around};
-use super::values::{IntType, Shape};
+use super::reader::constant;
+use super::values::{Data, IntType, Shape};
 use crate::analysis::facts::{FunctionImplContext, FunctionSummary};
 use crate::analysis::syntax::parse_clean_source_file_memoized;
 use ra_ap_syntax::ast::{self, HasAttrs, HasModuleItem, HasName};
@@ -269,37 +270,42 @@ impl<'s> Context<'s> {
     /// What the `impl` blocks of the file hold under `name`, type by type.
     pub(super) fn members(&self, name: &str) -> Vec<Member> {
         let mut found: Vec<Member> = Vec::new();
+        let mut hold = |ty: String, block: &ast::Impl, function: ast::Fn| {
+            if let Some(known) = found.iter_mut().find(|known| known.ty == ty) {
+                known.alone = false;
+                known.function = None;
+                return;
+            }
+            // The diff may change another function of the block, the
+            // owner itself.
+            let settled = block.attrs().next().is_none()
+                && plain(&function)
+                && module_of(block.syntax()) == self.module
+                && module_of(function.syntax()) == self.module
+                && !self.touched(function.syntax());
+            found.push(Member {
+                ty,
+                block: block.clone(),
+                alone: true,
+                function: settled.then_some(function),
+            });
+        };
         let file = self.file.as_ref().map(|file| file.syntax().descendants());
         for block in file.into_iter().flatten().filter_map(ast::Impl::cast) {
             let Some(ty) = block.self_ty() else {
                 continue;
             };
             let ty = without_lifetimes(&ty.syntax().text().to_string());
-            let items = block.assoc_item_list().into_iter();
-            for item in items.flat_map(|items| items.assoc_items()) {
-                let ast::AssocItem::Fn(function) = item else {
-                    continue;
-                };
-                if !named(&function, name) {
-                    continue;
-                }
-                if let Some(known) = found.iter_mut().find(|known| known.ty == ty) {
-                    known.alone = false;
-                    known.function = None;
-                    continue;
-                }
-                // The diff may change another function of the block, the
-                // owner itself.
-                let settled = block.attrs().next().is_none()
-                    && plain(&function)
-                    && module_of(block.syntax()) == self.module
-                    && !self.touched(function.syntax());
-                found.push(Member {
-                    ty: ty.clone(),
-                    block: block.clone(),
-                    alone: true,
-                    function: settled.then_some(function),
-                });
+            let mut own = functions(block.assoc_item_list(), name);
+            if own.is_empty() {
+                // What the trait says for every type that says nothing.
+                let held = block.trait_().map(|held| held.syntax().text().to_string());
+                let held = held.and_then(|held| self.only::<ast::Trait>(&held));
+                own = functions(held.and_then(|held| held.assoc_item_list()), name);
+                own.retain(|function| function.body().is_some());
+            }
+            for function in own {
+                hold(ty.clone(), &block, function);
             }
         }
         found
@@ -326,14 +332,18 @@ impl<'s> Context<'s> {
             return None;
         }
         let derived = derives(&item)?;
+        let mut numbers = numbers(&item).into_iter().flatten();
         let variants = item.variant_list()?.variants().map(|variant| {
+            let number = numbers.next();
             let attributes = || variant.attrs().map(|held| held.syntax().text().to_string());
             if attributes().any(|text| text.contains("cfg")) {
                 return None;
             }
             let label = variant.name()?.text().to_string();
+            let mut shape = derived.shape(format!("{name}::{label}"), Some(name.to_string()));
+            shape.number = number;
             Some(Record {
-                shape: Rc::new(derived.shape(format!("{name}::{label}"), Some(name.to_string()))),
+                shape: Rc::new(shape),
                 fields: fields_of(variant.field_list())?,
                 derives_default: derived.default && attributes().any(|text| text == "#[default]"),
             })
@@ -344,6 +354,28 @@ impl<'s> Context<'s> {
     pub(super) fn variant(&self, ty: &str, name: &str) -> Option<Record> {
         let mut variants = self.variants(ty)?.into_iter();
         variants.find(|variant| variant.shape.name == format!("{ty}::{name}"))
+    }
+
+    /// The types of the file that implement its trait `name`, or nothing when
+    /// the file has no such trait.
+    pub(super) fn implementers(&self, name: &str) -> Vec<String> {
+        if self.only::<ast::Trait>(name).is_none() {
+            return Vec::new();
+        }
+        let file = self.file.as_ref().map(|file| file.syntax().descendants());
+        let blocks = file.into_iter().flatten().filter_map(ast::Impl::cast);
+        blocks
+            .filter(|block| {
+                let held = block.trait_().map(|held| held.syntax().text().to_string());
+                held.as_deref() == Some(name)
+            })
+            .filter_map(|block| {
+                Some(without_lifetimes(
+                    &block.self_ty()?.syntax().text().to_string(),
+                ))
+            })
+            .filter(|ty| self.has_type(ty))
+            .collect()
     }
 
     /// Whether the file's struct or enum of this name is read.
@@ -392,6 +424,17 @@ impl<'s> Context<'s> {
     }
 }
 
+/// The functions called `name` in the list of a trait or an `impl`.
+fn functions(list: Option<ast::AssocItemList>, name: &str) -> Vec<ast::Fn> {
+    let items = list.into_iter().flat_map(|list| list.assoc_items());
+    items
+        .filter_map(|item| match item {
+            ast::AssocItem::Fn(function) if named(&function, name) => Some(function),
+            _ => None,
+        })
+        .collect()
+}
+
 /// `Row` for `Row<'a>`: how long a reference lives changes no value.
 pub(super) fn without_lifetimes(ty: &str) -> String {
     let bare = ty.strip_suffix('>').and_then(|ty| ty.split_once('<'));
@@ -417,8 +460,42 @@ impl Derives {
             variant_of,
             derives_eq: self.eq,
             derives_clone: self.clone,
+            number: None,
         }
     }
+}
+
+fn integer(literal: &ast::Literal) -> Option<i128> {
+    match constant(literal)? {
+        Data::Int(value, _) => Some(value),
+        _ => None,
+    }
+}
+
+/// The number of each variant of an enum whose variants hold nothing.
+fn numbers(item: &ast::Enum) -> Option<Vec<i128>> {
+    let mut numbers = Vec::new();
+    let mut next = 0i128;
+    for variant in item.variant_list()?.variants() {
+        if variant.field_list().is_some() {
+            return None;
+        }
+        if let Some(number) = variant.const_arg() {
+            next = match number.expr()? {
+                ast::Expr::Literal(number) => integer(&number)?,
+                ast::Expr::PrefixExpr(negated) if negated.op_kind()? == ast::UnaryOp::Neg => {
+                    let ast::Expr::Literal(number) = negated.expr()? else {
+                        return None;
+                    };
+                    -integer(&number)?
+                }
+                _ => return None,
+            };
+        }
+        numbers.push(next);
+        next += 1;
+    }
+    Some(numbers)
 }
 
 /// `None` where a `cfg` may choose between two declarations.

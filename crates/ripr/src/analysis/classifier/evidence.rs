@@ -4259,8 +4259,12 @@ fn replaced_text(context: &ProbeContext<'_>, owner: &FunctionSummary) -> Option<
         probe.family,
         ProbeFamily::ReturnValue | ProbeFamily::FieldConstruction
     );
-    if of_a_value && once(&probe.expression) {
-        return Some((probe.before.clone()?, probe.expression.clone()));
+    if of_a_value
+        && once(&probe.expression)
+        && let Some(before) = &probe.before
+        && of_the_same_field(before, probe)
+    {
+        return Some((before.clone(), probe.expression.clone()));
     }
     match probe.family {
         ProbeFamily::ReturnValue
@@ -4280,11 +4284,15 @@ fn replaced_text(context: &ProbeContext<'_>, owner: &FunctionSummary) -> Option<
                 ProbeFamily::SideEffect | ProbeFamily::CallDeletion
             ) && old == probe.expression.trim()
                 && changed.contains(&probe.location.line);
-            if !removed
-                && (still_made(context, owner, old) || !new.contains(probe.expression.trim()))
-            {
+            if !removed && !new.contains(probe.expression.trim()) {
                 return None;
             }
+            // Then the finding asks what the tests would say with no call.
+            let old = if !removed && still_made(context, owner, old) {
+                ""
+            } else {
+                old
+            };
             // A line such as `c` stands nowhere else as a line.
             Some(if once(new.trim()) {
                 (old.to_string(), new.trim().to_string())
@@ -4296,9 +4304,16 @@ fn replaced_text(context: &ProbeContext<'_>, owner: &FunctionSummary) -> Option<
     }
 }
 
+/// Whether `before` can stand where the probe's expression does: a field takes
+/// the place of a field, not of the whole line that built no record.
+fn of_the_same_field(before: &str, probe: &Probe) -> bool {
+    let field = |text: &str| text.split_once(':').map(|(name, _)| name.trim().to_string());
+    probe.family != ProbeFamily::FieldConstruction || field(before) == field(&probe.expression)
+}
+
 /// Whether the finding asks about a call that the `old` line makes too, with
-/// other arguments. The tests would notice it gone, and the finding on what
-/// the call writes asks about the arguments (RIPR-SPEC-0351).
+/// other arguments. A finding on what the call writes then asks about the
+/// arguments, and this one about the call itself (RIPR-SPEC-0351).
 fn still_made(context: &ProbeContext<'_>, owner: &FunctionSummary, old: &str) -> bool {
     let probe = context.probe;
     let called = |line: &str| {

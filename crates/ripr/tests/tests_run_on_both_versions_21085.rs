@@ -1266,3 +1266,107 @@ fn what_the_body_declares_is_evaluated() -> Result<(), String> {
     }
     Ok(())
 }
+
+const TYPES: &str = "#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct P {
+    pub x: i32,
+    pub y: i32,
+}
+impl std::ops::Add for P {
+    type Output = P;
+    fn add(self, other: P) -> P {
+        P { x: self.x + other.x, y: self.y + other.y }
+    }
+}
+pub trait Area {
+    fn area(&self) -> i32;
+    fn twice(&self) -> i32 {
+        self.area() * 2
+    }
+    fn large(&self) -> bool {
+        self.area() > 10
+    }
+}
+pub struct Square(pub i32);
+impl Area for Square {
+    fn area(&self) -> i32 {
+        self.0 * self.0
+    }
+}
+impl Area for P {
+    fn area(&self) -> i32 {
+        self.x * self.y
+    }
+}
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Level {
+    Low = 1,
+    High = 5,
+}
+";
+
+// #21686: operators, traits and defaults of the file's own types.
+#[test]
+fn what_an_own_type_implements_is_evaluated() -> Result<(), String> {
+    for (signature, change, after, agrees, separates) in [
+        (
+            "(a: P, b: P) -> P",
+            ("a + b", "P { x: a.x + b.x, y: a.y }"),
+            "",
+            "assert_eq!(value(P { x: 1, y: 1 }, P { x: 1, y: 0 }), P { x: 2, y: 1 });",
+            "assert_eq!(value(P { x: 1, y: 1 }, P { x: 1, y: 2 }), P { x: 2, y: 1 });",
+        ),
+        (
+            "(a: P) -> i32",
+            ("a.twice()", "a.area() + 4"),
+            "",
+            "assert_eq!(value(P { x: 2, y: 2 }), 8);",
+            "assert_eq!(value(P { x: 1, y: 2 }), 6);",
+        ),
+        (
+            "(a: &dyn Area) -> i32",
+            ("a.area() * 2", "a.area() + 4"),
+            "",
+            "assert_eq!(value(&P { x: 2, y: 2 }), 8);",
+            "assert_eq!(value(&P { x: 1, y: 2 }), 6);",
+        ),
+        // No square has the area at which these differ.
+        (
+            "(a: &dyn Area) -> bool",
+            ("a.large()", "a.area() >= 10"),
+            "",
+            "assert!(value(&Square(4)));",
+            "assert!(value(&P { x: 5, y: 2 }));",
+        ),
+        (
+            "(a: i32) -> P",
+            ("P { x: a, ..Default::default() }", "P { x: a, y: a }"),
+            "",
+            "assert_eq!(value(0), P { x: 0, y: 0 });",
+            "assert_eq!(value(1), P { x: 1, y: 1 });",
+        ),
+        (
+            "(a: Level) -> i32",
+            ("a as i32 * 2", "a as i32 + 5"),
+            "",
+            "assert_eq!(value(Level::High), 10);",
+            "assert_eq!(value(Level::Low), 6);",
+        ),
+        (
+            "(mut a: Vec<P>) -> Vec<P>",
+            ("a.sort_by_key(|p| p.x);", "a.sort_by_key(|p| p.y);"),
+            "a",
+            "assert_eq!(value(vec![P { x: 1, y: 2 }]), vec![P { x: 1, y: 2 }]);",
+            "assert_eq!(value(vec![P { x: 1, y: 2 }, P { x: 2, y: 1 }]), vec![P { x: 2, y: 1 }, P { x: 1, y: 2 }]);",
+        ),
+    ] {
+        let lib = format!(
+            "{TYPES}pub fn value{signature} {{\n    {}\n    {after}\n}}\n",
+            change.1
+        );
+        for (test, credited) in [(agrees, false), (separates, true)] {
+            assert_eq!(exposed(&lib, change, test)?, credited, "{lib}{test}");
+        }
+    }
+    Ok(())
+}

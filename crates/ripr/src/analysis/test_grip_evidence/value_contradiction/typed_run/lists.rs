@@ -175,6 +175,12 @@ pub(super) fn changes(name: &str) -> bool {
             | "truncate"
             | "extend"
             | "extend_from_slice"
+            | "retain"
+            | "sort_by"
+            | "sort_by_key"
+            | "sort_unstable_by"
+            | "sort_unstable_by_key"
+            | "swap"
     )
 }
 
@@ -219,6 +225,13 @@ pub(super) fn change(name: &str, place: &mut Data, arguments: Vec<Data>) -> Opti
                     }
                 }
                 ("reverse", None, None) => parts.reverse(),
+                ("swap", first, second) => {
+                    let (first, second) = (at(&first)?, at(&second)?);
+                    if first.max(second) >= parts.len() {
+                        return None;
+                    }
+                    parts.swap(first, second);
+                }
                 ("dedup", None, None) => {
                     let mut kept: Vec<Data> = Vec::new();
                     for part in parts.iter() {

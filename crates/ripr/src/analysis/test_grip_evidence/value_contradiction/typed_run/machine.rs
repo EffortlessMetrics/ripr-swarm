@@ -212,6 +212,7 @@ impl<'p> Machine<'p> {
             | Expression::Or(..)
             | Expression::Compare(..)
             | Expression::Arithmetic(..)
+            | Expression::Operator(..)
             | Expression::Assign(..) => self.operation(expression),
             Expression::If(..) | Expression::Match(..) | Expression::Block(_) => {
                 self.branch(expression)
@@ -350,6 +351,17 @@ impl<'p> Machine<'p> {
                 let left = value_of!(self.expression(left));
                 let right = value_of!(self.expression(right));
                 values::arithmetic(*op, &left, &right, unlinked)?
+            }
+            Expression::Operator(op, left, right, places) => {
+                let left = value_of!(self.expression(left));
+                let right = value_of!(self.expression(right));
+                match &left {
+                    Data::Record(shape, _) => {
+                        let (_, place) = places.iter().find(|(ty, _)| shape.ty() == ty)?;
+                        self.at((*place)?, vec![left, right], &[None, None])?
+                    }
+                    _ => values::arithmetic(*op, &left, &right, unlinked)?,
+                }
             }
             Expression::Assign(place, op, right) => {
                 let right = value_of!(self.expression(right));
@@ -571,6 +583,17 @@ impl<'p> Machine<'p> {
                 total
             }
             Expression::Change(place, method, arguments) => {
+                if let [closure @ (Expression::Closure(..) | Expression::Held(_))] =
+                    arguments.as_slice()
+                {
+                    let path = self.path_to(place)?;
+                    let Data::Array(parts) = self.at_place(&place.local, &path)?.clone() else {
+                        return None;
+                    };
+                    let parts = self.rearranged(method, parts, closure)?;
+                    *self.at_place(&place.local, &path)? = Data::Array(parts);
+                    return Some(Outcome::Value(Data::Unit));
+                }
                 let mut found = Vec::new();
                 for argument in arguments {
                     found.push(value_of!(self.expression(argument)));
@@ -912,7 +935,7 @@ fn typed(ty: &Type, value: Data) -> Option<Data> {
             let parts = parts.iter().map(|part| typed(ty, part.clone()));
             Some(Data::Array(parts.collect::<Option<_>>()?))
         }
-        (Type::Other, _) => value.settled().then_some(value),
+        (Type::Other | Type::Implementer(_), _) => value.settled().then_some(value),
         _ => None,
     }
 }

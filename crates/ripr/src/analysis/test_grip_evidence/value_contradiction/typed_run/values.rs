@@ -136,6 +136,8 @@ pub(super) struct Shape {
     pub(super) derives_eq: bool,
     /// Its `clone()` copies field by field.
     pub(super) derives_clone: bool,
+    /// What `as` makes of a variant, where no variant holds anything.
+    pub(super) number: Option<i128>,
 }
 
 impl Shape {
@@ -408,7 +410,7 @@ pub(super) fn compare(op: CmpOp, left: &Data, right: &Data) -> Option<bool> {
 }
 
 /// How `left` stands to `right`; `Some(None)` beside what is no number.
-fn order(left: &Data, right: &Data) -> Option<Option<Ordering>> {
+pub(super) fn order(left: &Data, right: &Data) -> Option<Option<Ordering>> {
     Some(Some(match (left, right) {
         (Data::Int(left_value, _), Data::Int(right_value, _)) => {
             left.shared_type(right)?;
@@ -421,8 +423,28 @@ fn order(left: &Data, right: &Data) -> Option<Option<Ordering>> {
         (Data::Text(left), Data::Text(right)) => left.cmp(right),
         (Data::Char(left), Data::Char(right)) => left.cmp(right),
         (Data::Duration(left), Data::Duration(right)) => left.cmp(right),
+        // The first part that is not equal decides, then the length.
+        (Data::Tuple(left), Data::Tuple(right)) | (Data::Array(left), Data::Array(right)) => {
+            for (left, right) in left.iter().zip(right) {
+                match order(left, right)? {
+                    Some(Ordering::Equal) => {}
+                    decided => return Some(decided),
+                }
+            }
+            left.len().cmp(&right.len())
+        }
         _ => return None,
     }))
+}
+
+/// The `Ordering` that a comparison gave.
+pub(super) fn ordered(found: &Data) -> Option<Ordering> {
+    match found {
+        Data::Variant("Less", _) => Some(Ordering::Less),
+        Data::Variant("Equal", _) => Some(Ordering::Equal),
+        Data::Variant("Greater", _) => Some(Ordering::Greater),
+        _ => None,
+    }
 }
 
 /// A `std::cmp::Ordering`.
@@ -442,6 +464,7 @@ pub(super) fn cast(value: &Data, ty: IntType) -> Option<Data> {
         // `300 as u8` would first need the type of `300`.
         Data::Int(value, None) => ty.holds(*value).then_some(*value)?,
         Data::Bool(value) => i128::from(*value),
+        Data::Record(shape, _) => ty.cast(shape.number?)?,
         _ => return None,
     };
     Some(Data::Int(cast, Some(ty)))

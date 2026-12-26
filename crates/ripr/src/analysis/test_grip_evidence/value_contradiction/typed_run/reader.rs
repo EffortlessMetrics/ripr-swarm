@@ -83,6 +83,8 @@ pub(super) enum Type {
     Record(String),
     /// An enum of the file.
     Enum(String),
+    /// A type of the file that implements this trait of the file.
+    Implementer(String),
     /// Any other type: a value keeps what is known of it.
     Other,
 }
@@ -121,6 +123,14 @@ pub(super) enum Expression {
     Or(Box<Expression>, Box<Expression>),
     Compare(CmpOp, Box<Expression>, Box<Expression>),
     Arithmetic(ArithOp, Box<Expression>, Box<Expression>),
+    /// The same where a type of the file implements the operator: the places
+    /// of the functions, by the type on the left.
+    Operator(
+        ArithOp,
+        Box<Expression>,
+        Box<Expression>,
+        Vec<(String, Option<usize>)>,
+    ),
     /// A place, and the value it takes.
     Assign(Place, Option<ArithOp>, Box<Expression>),
     /// `let pattern = value` as a condition.
@@ -538,9 +548,10 @@ pub(super) fn declared(
             let text = ty.syntax().text().to_string();
             match text.as_str() {
                 "impl Into<String>" | "impl AsRef<str>" => Type::Text,
-                _ => Type::Other,
+                _ => implementer(ty, context),
             }
         }
+        ast::Type::DynTraitType(_) => implementer(ty, context),
         ast::Type::TupleType(parts) if parts.fields().next().is_some() => {
             Type::Tuple(parts.fields().map(|part| within(&part)).collect())
         }
@@ -578,6 +589,33 @@ fn ordering_variant(holder: &str, name: &str) -> Option<&'static str> {
         .find(|variant| *variant == name && holds.contains(&holder))
 }
 
+/// `impl Shape` or `dyn Shape`, for a trait of the file.
+fn implementer(ty: &ast::Type, context: &Context<'_>) -> Type {
+    let text = ty.syntax().text().to_string();
+    match text.split_once(' ') {
+        Some((_, name)) if !context.implementers(name).is_empty() => {
+            Type::Implementer(name.to_string())
+        }
+        _ => Type::Other,
+    }
+}
+
+/// The method that an operator calls on a type of the file.
+fn operator_method(op: ArithOp) -> &'static str {
+    match op {
+        ArithOp::Add => "add",
+        ArithOp::Sub => "sub",
+        ArithOp::Mul => "mul",
+        ArithOp::Div => "div",
+        ArithOp::Rem => "rem",
+        ArithOp::Shl => "shl",
+        ArithOp::Shr => "shr",
+        ArithOp::BitXor => "bitxor",
+        ArithOp::BitOr => "bitor",
+        ArithOp::BitAnd => "bitand",
+    }
+}
+
 /// `Rc` for `std::rc::Rc`.
 fn without_the_library(path: &str) -> &str {
     [
@@ -595,7 +633,7 @@ fn without_the_library(path: &str) -> &str {
 }
 
 /// A struct or an enum; a value of a type that is not read fits neither.
-fn type_of_the_file(name: &str, context: &Context<'_>) -> Type {
+pub(super) fn type_of_the_file(name: &str, context: &Context<'_>) -> Type {
     if context.variants(name).is_some() {
         Type::Enum(name.to_string())
     } else {
@@ -1050,7 +1088,14 @@ impl Reader<'_, '_> {
             BinaryOp::LogicOp(LogicOp::And) => Expression::And(left, right),
             BinaryOp::LogicOp(LogicOp::Or) => Expression::Or(left, right),
             BinaryOp::CmpOp(op) => Expression::Compare(op, left, right),
-            BinaryOp::ArithOp(op) => Expression::Arithmetic(op, left, right),
+            BinaryOp::ArithOp(op) => {
+                let places = self.places(operator_method(op), depth);
+                if places.is_empty() {
+                    Expression::Arithmetic(op, left, right)
+                } else {
+                    Expression::Operator(op, left, right, places)
+                }
+            }
             BinaryOp::Assignment { .. } => return None,
         })
     }
@@ -1117,15 +1162,43 @@ impl Reader<'_, '_> {
             }
             let name = field.field_name()?;
             let name = name.text().trim_start_matches("r#").to_string();
-            let value = self.expression(&field.expr()?, depth)?;
+            let value = field.expr()?;
+            let value = if value.syntax().text() == "Default::default()" {
+                let (_, ty) = declaration
+                    .fields()
+                    .iter()
+                    .find(|(held, _)| *held == name)?;
+                self.default_of(&self.declared(ty)?, depth)?
+            } else {
+                self.expression(&value, depth)?
+            };
             fields.push((name.clone(), self.field(&declaration, &name, value)?));
         }
         let rest = match (list.spread(), list.dotdot_token()) {
+            (Some(rest), _) if rest.syntax().text() == "Default::default()" => {
+                let shape = declaration.shape();
+                if shape.variant_of.is_some() {
+                    return None;
+                }
+                let call = self.default_of(&Type::Record(shape.name.clone()), depth)?;
+                Some(Box::new(call))
+            }
             (Some(rest), _) => Some(self.boxed(Some(rest), depth)?),
             (None, Some(_)) => return None,
             (None, None) => None,
         };
         Some(Expression::Record(declaration.shape(), fields, rest))
+    }
+
+    /// What `Default` gives for the type: by its own function, or derived.
+    fn default_of(&mut self, ty: &Type, depth: usize) -> Option<Expression> {
+        if let Type::Record(name) | Type::Enum(name) = ty
+            && let Some(function) = self.context.associated(name, "default")
+        {
+            let place = self.member(name, &function, depth)?;
+            return Some(Expression::Call(place, Vec::new()));
+        }
+        Some(Expression::Constant(default_value(ty, self.context)?))
     }
 
     /// `value` held to the type that `declaration` gives `field`.
@@ -1379,7 +1452,7 @@ impl Reader<'_, '_> {
         if lists::changes(&name) && self.context.members(&name).is_empty() {
             match self.place(call.receiver()?, depth) {
                 Some(place) => {
-                    let arguments = self.all(call.arg_list()?.args(), depth)?;
+                    let arguments = self.arguments(&name, call, depth)?;
                     return Some(Expression::Change(place, name, arguments));
                 }
                 // Of an `Ordering`, which it leaves as it is.
@@ -1391,22 +1464,7 @@ impl Reader<'_, '_> {
         if lists::advances(&name) && !matches!(receiver, Expression::Method(..)) {
             return None;
         }
-        let mut arguments = Vec::new();
-        let mut given = call.arg_list()?.args().peekable();
-        while let Some(argument) = given.next() {
-            let mut taken = closures::taken(&name).filter(|_| given.peek().is_none());
-            // `text.split(char::is_whitespace)`.
-            if matches!(&argument, ast::Expr::PathExpr(named) if of_a_character(named)) {
-                taken = Some(1);
-            }
-            arguments.push(match (&argument, taken) {
-                (ast::Expr::ClosureExpr(closure), _) => self.closure(closure, depth)?,
-                (ast::Expr::PathExpr(named), Some(taken)) => {
-                    self.named_closure(named, taken, depth)?
-                }
-                (other, _) => self.argument(other, depth)?,
-            });
-        }
+        let mut arguments = self.arguments(&name, call, depth)?;
         let total = match name.as_str() {
             "sum" => Some(ArithOp::Add),
             "product" => Some(ArithOp::Mul),
@@ -1461,8 +1519,46 @@ impl Reader<'_, '_> {
                 None,
             ));
         }
+        let places = self.places(&name, depth);
+        let place = self.place(call.receiver()?, depth);
+        let called = Expression::Method(name, Box::new(receiver), arguments, places, place);
+        Some(match spelled {
+            Some(ty) => Expression::Typed(ty, Box::new(called)),
+            None => called,
+        })
+    }
+
+    /// What the method is called with. The last argument may be a closure.
+    fn arguments(
+        &mut self,
+        name: &str,
+        call: &ast::MethodCallExpr,
+        depth: usize,
+    ) -> Option<Vec<Expression>> {
+        let mut arguments = Vec::new();
+        let mut given = call.arg_list()?.args().peekable();
+        while let Some(argument) = given.next() {
+            let mut taken = closures::taken(name).filter(|_| given.peek().is_none());
+            // `text.split(char::is_whitespace)`.
+            if matches!(&argument, ast::Expr::PathExpr(named) if of_a_character(named)) {
+                taken = Some(1);
+            }
+            arguments.push(match (&argument, taken) {
+                (ast::Expr::ClosureExpr(closure), _) => self.closure(closure, depth)?,
+                (ast::Expr::PathExpr(named), Some(taken)) => {
+                    self.named_closure(named, taken, depth)?
+                }
+                (other, _) => self.argument(other, depth)?,
+            });
+        }
+        Some(arguments)
+    }
+
+    /// The places of the functions called `name`, by the type of the file that
+    /// has them. An empty type stands for all others.
+    fn places(&mut self, name: &str, depth: usize) -> Vec<(String, Option<usize>)> {
         let mut places = Vec::new();
-        for member in self.context.members(&name) {
+        for member in self.context.members(name) {
             let owners = name == self.context.owner()
                 && self.context.self_type() == Some(member.ty.as_str());
             let place = if owners {
@@ -1479,12 +1575,7 @@ impl Reader<'_, '_> {
                 places.push((String::new(), None));
             }
         }
-        let place = self.place(call.receiver()?, depth);
-        let called = Expression::Method(name, Box::new(receiver), arguments, places, place);
-        Some(match spelled {
-            Some(ty) => Expression::Typed(ty, Box::new(called)),
-            None => called,
-        })
+        places
     }
 
     /// An argument, which may lend a place to the function.
@@ -1789,7 +1880,7 @@ fn literal_pattern(literal: &ast::LiteralPat) -> Option<Data> {
     }
 }
 
-fn constant(literal: &ast::Literal) -> Option<Data> {
+pub(super) fn constant(literal: &ast::Literal) -> Option<Data> {
     match literal.kind() {
         ast::LiteralKind::Bool(value) => Some(Data::Bool(value)),
         ast::LiteralKind::String(text) => Some(Data::Text(text.value().ok()?.into_owned())),
