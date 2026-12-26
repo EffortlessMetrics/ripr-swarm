@@ -684,6 +684,91 @@ fn excludes(source: &str, line: usize, text: &str, arguments: &[&str]) -> bool {
     call_excludes_arm(&call, &arms)
 }
 
+/// #21149: code written without semicolons reads the same conditions.
+#[test]
+fn semicolon_free_statements_read_the_same_conditions() {
+    let conditions = |source: &str, line: usize, text: &str| {
+        enclosing_conditions(source, 1, line, text)
+            .map(|c| c.iter().map(GuardCondition::display).collect::<Vec<_>>())
+    };
+    let sources = [
+        SOURCE,
+        "function run(qty, coupon) {\n  let total = qty * 10;\n  if (coupon === 'HALF')\n    total = total / 3;\n  return total;\n}\n",
+        "function run(qty, coupon) {\n  let total = qty * 10;\n  log(qty);\n  if (coupon === 'HALF') {\n    total = 1;\n  } else if (qty > 100)\n    total = 2;\n  else\n    total = 3;\n  return total;\n}\n",
+        "function run(a, b) {\n  const names = [a, b];\n  const text = 'x';\n  if (a &&\n    b) {\n    a = 1;\n  }\n  return a;\n}\n",
+        "function run(qty, s) {\n  let total = qty * 10;\n  if (s === 'H' && qty > 1) {\n    log(total);\n    total = total / 2;\n  }\n  return total;\n}\n",
+        "function run(items, flag) {\n  let n = 0;\n  for (const item of items) {\n    n += item;\n  }\n  if (flag) {\n    n = 0;\n  }\n  return n;\n}\n",
+    ];
+    let mut guarded = 0;
+    for source in sources {
+        let bare = source.replace(";\n", "\n");
+        assert_ne!(bare, source);
+        for (index, line) in source.lines().enumerate() {
+            let with = conditions(source, index + 1, line);
+            let without = conditions(&bare, index + 1, line.trim_end_matches(';'));
+            assert_eq!(without, with, "line {} of {source}", index + 1);
+            guarded += usize::from(with.is_some());
+        }
+    }
+    assert!(guarded >= 10, "{guarded} guarded lines compared");
+}
+
+/// #21149: a line break ends a statement only where the text before it is
+/// complete; anything else keeps the whole segment, which reads no condition.
+#[test]
+fn a_line_break_that_leaves_a_statement_open_reads_nothing() {
+    let conditions = |source: &str, line: usize, text: &str| {
+        enclosing_conditions(source, 1, line, text)
+            .map(|c| c.iter().map(GuardCondition::display).collect::<Vec<_>>())
+    };
+    for open in [
+        "if (a)",
+        "for (const x of xs)",
+        "while (a)",
+        "do",
+        "x = a +",
+        "x = a,",
+        "return",
+        "const f = () =>",
+        "x = /re/",
+        "(a, b)",
+        "i++",
+    ] {
+        let source = format!(
+            "function run(a, b, xs, x, i) {{\n  {open}\n  if (b === 1) {{\n    a = 1\n  }}\n  return a\n}}\n"
+        );
+        assert_eq!(conditions(&source, 4, "a = 1"), None, "{open}");
+    }
+    // Complete statements before the head: a name, a call, a member call, a
+    // literal, an index, and a member named like a keyword.
+    for closed in [
+        "let t = a",
+        "log(a)",
+        "a.b.c(1, (2))",
+        "const s = 'x'",
+        "const s = `x`",
+        "const y = xs[0]",
+        "const y = a.in",
+        "if (a) log(a)",
+    ] {
+        let source = format!(
+            "function run(a, b, xs, x, i) {{\n  {closed}\n  if (b === 1) {{\n    a = 1\n  }}\n  return a\n}}\n"
+        );
+        assert_eq!(
+            conditions(&source, 4, "a = 1"),
+            Some(vec!["b === 1".to_string()]),
+            "{closed}"
+        );
+    }
+    // Inside a switch clause the statements still share a segment, so the
+    // inner guard is left out and only the clause is read.
+    let clause = "function run(m, b) {\n  switch (m) {\n    case 'a':\n      foo()\n      if (b) {\n        bar()\n      }\n  }\n}\n";
+    assert_eq!(
+        conditions(clause, 6, "bar()"),
+        Some(vec!["m === 'a'".to_string()])
+    );
+}
+
 #[test]
 fn reads_destructured_options_parameters() {
     let shapes = parameter_shapes(OPTIONS).map(|s| (s.names, s.defaults, s.options.len()));
@@ -1248,89 +1333,4 @@ fn a_throw_after_a_nonzero_return_reads_the_prior_exit() {
         "throw new Error('zero');",
         &["0"]
     ));
-}
-
-/// #21149: code written without semicolons reads the same conditions.
-#[test]
-fn semicolon_free_statements_read_the_same_conditions() {
-    let conditions = |source: &str, line: usize, text: &str| {
-        enclosing_conditions(source, 1, line, text)
-            .map(|c| c.iter().map(GuardCondition::display).collect::<Vec<_>>())
-    };
-    let sources = [
-        SOURCE,
-        "function run(qty, coupon) {\n  let total = qty * 10;\n  if (coupon === 'HALF')\n    total = total / 3;\n  return total;\n}\n",
-        "function run(qty, coupon) {\n  let total = qty * 10;\n  log(qty);\n  if (coupon === 'HALF') {\n    total = 1;\n  } else if (qty > 100)\n    total = 2;\n  else\n    total = 3;\n  return total;\n}\n",
-        "function run(a, b) {\n  const names = [a, b];\n  const text = 'x';\n  if (a &&\n    b) {\n    a = 1;\n  }\n  return a;\n}\n",
-        "function run(qty, s) {\n  let total = qty * 10;\n  if (s === 'H' && qty > 1) {\n    log(total);\n    total = total / 2;\n  }\n  return total;\n}\n",
-        "function run(items, flag) {\n  let n = 0;\n  for (const item of items) {\n    n += item;\n  }\n  if (flag) {\n    n = 0;\n  }\n  return n;\n}\n",
-    ];
-    let mut guarded = 0;
-    for source in sources {
-        let bare = source.replace(";\n", "\n");
-        assert_ne!(bare, source);
-        for (index, line) in source.lines().enumerate() {
-            let with = conditions(source, index + 1, line);
-            let without = conditions(&bare, index + 1, line.trim_end_matches(';'));
-            assert_eq!(without, with, "line {} of {source}", index + 1);
-            guarded += usize::from(with.is_some());
-        }
-    }
-    assert!(guarded >= 10, "{guarded} guarded lines compared");
-}
-
-/// #21149: a line break ends a statement only where the text before it is
-/// complete; anything else keeps the whole segment, which reads no condition.
-#[test]
-fn a_line_break_that_leaves_a_statement_open_reads_nothing() {
-    let conditions = |source: &str, line: usize, text: &str| {
-        enclosing_conditions(source, 1, line, text)
-            .map(|c| c.iter().map(GuardCondition::display).collect::<Vec<_>>())
-    };
-    for open in [
-        "if (a)",
-        "for (const x of xs)",
-        "while (a)",
-        "do",
-        "x = a +",
-        "x = a,",
-        "return",
-        "const f = () =>",
-        "x = /re/",
-        "(a, b)",
-        "i++",
-    ] {
-        let source = format!(
-            "function run(a, b, xs, x, i) {{\n  {open}\n  if (b === 1) {{\n    a = 1\n  }}\n  return a\n}}\n"
-        );
-        assert_eq!(conditions(&source, 4, "a = 1"), None, "{open}");
-    }
-    // Complete statements before the head: a name, a call, a member call, a
-    // literal, an index, and a member named like a keyword.
-    for closed in [
-        "let t = a",
-        "log(a)",
-        "a.b.c(1, (2))",
-        "const s = 'x'",
-        "const s = `x`",
-        "const y = xs[0]",
-        "const y = a.in",
-        "if (a) log(a)",
-    ] {
-        let source = format!(
-            "function run(a, b, xs, x, i) {{\n  {closed}\n  if (b === 1) {{\n    a = 1\n  }}\n  return a\n}}\n"
-        );
-        assert_eq!(
-            conditions(&source, 4, "a = 1"),
-            Some(vec!["b === 1".to_string()]),
-            "{closed}"
-        );
-    }
-    // Inside a switch clause the statements still share a segment, so the
-    // inner guard is left out and only the clause is read.
-    let clause = "function run(m, b) {\n  switch (m) {\n    case 'a':\n      foo()\n      if (b) {\n        bar()\n      }\n  }\n}\n";
-    assert_eq!(
-        conditions(clause, 6, "bar()"),
-        Some(vec!["m === 'a'".to_string()])
-    );
 }
