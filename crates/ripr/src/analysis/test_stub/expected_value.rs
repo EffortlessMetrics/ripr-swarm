@@ -424,6 +424,100 @@ pub(super) fn expected_value(
     Some(ExpectedHint { changed, neighbor })
 }
 
+/// What the other operands of the changed comparison's `&&`/`||` do with the
+/// inputs chosen for the comparison alone (#21814).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Siblings {
+    /// They leave the answer to the comparison, or to an input that is open.
+    Leave,
+    /// One of them decides the whole condition, whatever the comparison says.
+    Decide,
+    /// One of them reads a chosen input in a way ripr cannot evaluate.
+    Unread,
+}
+
+/// How the operands beside the seam's comparison read `inputs`.
+pub(super) fn siblings(
+    seam: &RepoSeam,
+    signature: &OwnerSignature,
+    source: &str,
+    inputs: &[(String, String)],
+) -> Siblings {
+    read_siblings(seam, signature, source, inputs).unwrap_or(Siblings::Leave)
+}
+
+fn read_siblings(
+    seam: &RepoSeam,
+    signature: &OwnerSignature,
+    source: &str,
+    inputs: &[(String, String)],
+) -> Option<Siblings> {
+    let indexed = crate::analysis::facts::rust_source_text(source.as_bytes());
+    let file = parse_clean_source_file(indexed.text.as_ref())?.tree();
+    let offset = TextSize::try_from(seam.byte_offset()).ok()?;
+    let owner = file
+        .syntax()
+        .descendants()
+        .filter_map(ast::Fn::cast)
+        .filter(|function| function.syntax().text_range().contains(offset))
+        .max_by_key(|function| function.syntax().text_range().start())?;
+    let changed_text = one_spaced(seam.expression());
+    let own = owner
+        .syntax()
+        .descendants()
+        .filter_map(ast::BinExpr::cast)
+        .filter(|bin| bin.syntax().text_range().contains(offset))
+        .filter(|bin| {
+            matches!(bin.op_kind(), Some(ast::BinaryOp::CmpOp(_)))
+                && changed_text.ends_with(&one_spaced(&bin.syntax().text().to_string()))
+        })
+        .max_by_key(|bin| bin.syntax().text_range().len())?;
+    let context = Context {
+        file: &file,
+        owner: Some((&owner, signature)),
+        inputs: inputs
+            .iter()
+            .map(|(name, text)| (name.clone(), text.clone(), input_value(text, &file)))
+            .collect(),
+        allow_paths: false,
+        flip: None,
+        negate: None,
+        compares: Some(own.syntax().text_range()),
+    };
+    let written = |name: &str| inputs.iter().any(|(input, _)| unraw(input) == unraw(name));
+    let mut effect = Siblings::Leave;
+    let mut child = own.syntax().clone();
+    while let Some(parent) = child.parent() {
+        if let Some(bin) = ast::BinExpr::cast(parent.clone()) {
+            let ast::BinaryOp::LogicOp(op) = bin.op_kind()? else {
+                break;
+            };
+            let sibling = [bin.lhs()?, bin.rhs()?]
+                .into_iter()
+                .find(|side| *side.syntax() != child)?;
+            let open = signature
+                .params
+                .iter()
+                .filter_map(|param| param.name.as_deref())
+                .any(|name| !written(name) && mentions(sibling.syntax(), name));
+            let reads = inputs
+                .iter()
+                .any(|(name, _)| mentions(sibling.syntax(), name));
+            match context.condition(&sibling) {
+                Some(value) if value == (op == ast::LogicOp::Or) => return Some(Siblings::Decide),
+                None if reads && !open => effect = Siblings::Unread,
+                _ => {}
+            }
+        } else if !ast::ParenExpr::can_cast(parent.kind())
+            && !ast::PrefixExpr::can_cast(parent.kind())
+        {
+            break;
+        }
+        child = parent;
+    }
+    Some(effect)
+}
+
 /// A path condition's value for `inputs` (`(binding, value text)`), when
 /// the evaluator decides it: comparisons of written parameters and literals
 /// combined with `&&`, `||`, `!` and parentheses.

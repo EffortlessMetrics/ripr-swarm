@@ -543,14 +543,29 @@ fn rust_test_stub_for_target(
                 TestStubRefusal::SameOldOutput
             });
             for choice in &choices {
-                let inputs = match choice {
-                    Some(separation) => SeamInputs::Separate(separation),
-                    None => SeamInputs::Boundary { replaces: true },
+                let chosen_inputs = match choice {
+                    Some(separation) => separation.inputs.clone(),
+                    None => Some(boundary_inputs(seam, &signature))
+                        .filter(|inputs| !inputs.is_empty())
+                        .unwrap_or_else(|| length_inputs::length_inputs(seam, &signature, source)),
                 };
+                let stated;
+                let inputs = match siblings(seam, &signature, source, &chosen_inputs) {
+                    Siblings::Decide => continue,
+                    Siblings::Unread => {
+                        stated = separating::stated(seam, was);
+                        SeamInputs::Separate(&stated)
+                    }
+                    Siblings::Leave => match choice {
+                        Some(separation) => SeamInputs::Separate(separation),
+                        None => SeamInputs::Boundary { replaces: true },
+                    },
+                };
+                let needs_was = matches!(inputs, SeamInputs::Separate(_));
                 match body_for(inputs) {
                     Err(TestStubRefusal::SameBoundaryOutput) => {}
                     outcome => {
-                        replaced_condition = choice.is_some().then(|| was.to_string());
+                        replaced_condition = needs_was.then(|| was.to_string());
                         chosen = outcome;
                         break;
                     }
@@ -3107,7 +3122,7 @@ fn escape(text: &str) -> String {
 
 mod expected_value;
 pub(in crate::analysis) use expected_value::condition_value;
-use expected_value::{Replaced, expected_value};
+use expected_value::{Replaced, Siblings, expected_value, siblings};
 mod format_alignment;
 mod length_inputs;
 pub(in crate::analysis) mod match_inputs;

@@ -730,6 +730,8 @@ fn a_shadowed_parameter_and_mixed_length_units_are_never_refused_as_the_same_con
         let expected = same.then_some("same_condition");
         assert_eq!(refusal.as_deref(), expected, "{old} -> {new}");
     }
+    let own = "pub struct Bag(Vec<u8>);\nimpl Bag {\n    pub fn is_empty(&self) -> bool {\n        self.0.iter().all(|slot| *slot == 0)\n    }\n}\npub fn owner(v: &Bag) -> bool {\n    v.is_empty()\n}\n";
+    assert!(stub(own, "v.is_empty()\n", "v.len() == 0").is_ok());
     // Nothing is above `u8::MAX`.
     let bound = "const CAP: u8 = u8::MAX;\npub fn owner(v: u8) -> bool {\n    v == CAP\n}\n";
     assert_eq!(
@@ -751,6 +753,48 @@ fn a_shadowed_parameter_and_mixed_length_units_are_never_refused_as_the_same_con
         units.fill_ins[0].contains("give different results"),
         "{:?}",
         units.fill_ins
+    );
+    Ok(())
+}
+
+/// The value has to get past the other operands of the same condition too.
+#[test]
+fn an_input_that_another_operand_decides_or_reads_is_not_suggested() -> Result<(), String> {
+    let source = |ty: &str, condition: &str| {
+        format!("pub fn owner(v: {ty}, a: i64) -> bool {{\n    {condition}\n}}\n")
+    };
+    let cases = [
+        // The other operand reads the text the stub would write.
+        (
+            "&str",
+            "v.len() > 1 && v.starts_with('0')",
+            "v.len() > 1",
+            "v.len() > 2",
+            "",
+        ),
+        (
+            "u64",
+            "v >= 64 || v.is_power_of_two()",
+            "v >= 64",
+            "v > 64",
+            "",
+        ),
+        // It decides at the first value, and not at the next.
+        ("i64", "v > 20 && v != 20", "v > 20", "v > 10", "v = 11"),
+        // It leaves the value alone, or depends on an open input.
+        ("i64", "v >= 11 && v > 5", "v >= 11", "v >= 10", "v = 10"),
+        ("i64", "v >= 11 && a > v", "v >= 11", "v >= 10", "v = 10"),
+    ];
+    for (ty, condition, changed, was, input) in cases {
+        let stub = stub(&source(ty, condition), changed, was)?;
+        assert_eq!(stub.derived_inputs.join(", "), input, "{condition}");
+    }
+    // Every value where the operand differs, the other one already decides.
+    assert_eq!(
+        stub(&source("i64", "v >= 11 && v > 50"), "v >= 11", "v >= 10")
+            .err()
+            .as_deref(),
+        Some("same_old_output")
     );
     Ok(())
 }

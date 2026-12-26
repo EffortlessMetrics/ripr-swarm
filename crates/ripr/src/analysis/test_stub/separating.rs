@@ -96,28 +96,37 @@ impl Old {
         match text.trim() {
             "true" => Self::Always(true),
             "false" => Self::Always(false),
-            text => comparison_in(text).map_or(Self::Other, Self::Compares),
+            text => single_comparison(text).map_or(Self::Other, Self::Compares),
         }
     }
 }
 
-/// The comparison `text` makes. `x.is_empty()` compares a length with zero.
-fn comparison_in(text: &str) -> Option<ComparisonFact> {
-    let empty = |text: &str| {
-        let ast::Expr::MethodCallExpr(call) = parse_condition(text)? else {
-            return None;
-        };
-        let plain = call.generic_arg_list().is_none() && call.arg_list()?.args().next().is_none();
-        (plain && call.name_ref()?.text() == "is_empty")
-            .then(|| Some(format!("{}.len()", call.receiver()?.syntax().text())))?
+/// `x.is_empty()` or its negation as a comparison of `x.len()` with zero. A
+/// file that defines either method may give them other meanings.
+fn length_of_empty(text: &str, source: &str) -> Option<ComparisonFact> {
+    let text = text.trim();
+    let (text, op) = match text.strip_prefix('!') {
+        Some(rest) => (rest, "!="),
+        None => (text, "=="),
     };
-    single_comparison(text).or_else(|| {
-        let text = text.trim();
-        let (text, op) = text
-            .strip_prefix('!')
-            .map_or((text, "=="), |rest| (rest, "!="));
-        single_comparison(&format!("{} {op} 0", empty(text)?))
-    })
+    let ast::Expr::MethodCallExpr(call) = parse_condition(text)? else {
+        return None;
+    };
+    let plain = call.generic_arg_list().is_none() && call.arg_list()?.args().next().is_none();
+    if !plain || call.name_ref()?.text() != "is_empty" {
+        return None;
+    }
+    let own_meaning = parse_clean_source_file(source)?
+        .tree()
+        .syntax()
+        .descendants()
+        .filter_map(ast::Fn::cast)
+        .filter_map(|function| function.name())
+        .any(|name| matches!(name.text().as_str(), "is_empty" | "len"));
+    let receiver = call.receiver()?.syntax().text().to_string();
+    (!own_meaning)
+        .then(|| single_comparison(&format!("{receiver}.len() {op} 0")))
+        .flatten()
 }
 
 /// Whether `text` is one expression `--was` can hold: it parses on its own,
@@ -152,11 +161,14 @@ pub(super) fn compare(
         return None;
     }
     let new = one_line(seam_condition(seam));
-    let old = Old::read(was);
+    let old = match Old::read(was) {
+        Old::Other => length_of_empty(was, source).map_or(Old::Other, Old::Compares),
+        old => old,
+    };
     let Some(comparison) = single_comparison(seam.expression()) else {
         // The stub writes no value for a condition that is no comparison, but
         // it can still be another spelling of the old one.
-        if let (Some(empty), Old::Compares(before)) = (comparison_in(&new), &old) {
+        if let (Some(empty), Old::Compares(before)) = (length_of_empty(&new, source), &old) {
             let (sides, before_sides) = sides(seam, signature, source, &empty, Some(before));
             let question = Question {
                 new: &new,
@@ -206,6 +218,23 @@ fn seam_condition(seam: &RepoSeam) -> &str {
     text.strip_prefix("if ").unwrap_or(text).trim()
 }
 
+/// The seam and the condition it replaced stated without a value, for inputs
+/// that something else in the condition reads as well.
+pub(super) fn stated(seam: &RepoSeam, was: &str) -> Separation {
+    let new = one_line(seam_condition(seam));
+    match Old::read(was) {
+        Old::Always(value) => Separation {
+            inputs: Vec::new(),
+            condition: Condition::Is {
+                code: new,
+                value: !value,
+            },
+            old: "without this condition".to_string(),
+        },
+        Old::Compares(_) | Old::Other => unread(&new, was),
+    }
+}
+
 /// A separation for two conditions this module cannot compare.
 fn unread(new: &str, was: &str) -> Separation {
     Separation {
@@ -222,15 +251,8 @@ fn unread(new: &str, was: &str) -> Separation {
 /// `None` keeps today's text, which is right when only the `&&` or `||`
 /// changed.
 fn logical(seam: &RepoSeam, new: &str, was: &str, old: &Old) -> Option<Separation> {
-    if let Old::Always(value) = old {
-        return Some(Separation {
-            inputs: Vec::new(),
-            condition: Condition::Is {
-                code: new.to_string(),
-                value: !value,
-            },
-            old: "without this condition".to_string(),
-        });
+    if let Old::Always(_) = old {
+        return Some(stated(seam, was));
     }
     if let (Some(now), Some(before)) = (single_logical(seam.expression()), single_logical(was))
         && now.op != before.op
@@ -447,7 +469,8 @@ fn type_bound(source: &str, name: &str) -> Option<i128> {
     let range = is_integer_type(ty).then(|| type_range(ty))?;
     match end {
         "MIN" => Some(range.0),
-        "MAX" => Some(range.1),
+        // `type_range` stops short of this one.
+        "MAX" if ty != "u128" => Some(range.1),
         _ => None,
     }
 }
