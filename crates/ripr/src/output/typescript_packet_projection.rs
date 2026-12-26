@@ -1821,13 +1821,23 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
         .oracle
         .as_deref()
         .is_some_and(assertion_style::is_rejection_assertion);
-    let assertion_shape = assertion_shape.map(|shape| {
-        if rejection {
-            assertion_style::respell_rejection(&shape, style)
-        } else {
-            assertion_style::respell(&shape, style)
-        }
+    // RIPR-SPEC-0243 rule 9c (#21887): the shape awaits an `async` owner.
+    let call_result = single_evidence_value(finding, "typescript_repair_call_result: ");
+    let has_shape = assertion_shape.is_some();
+    let assertion_shape = assertion_shape.and_then(|shape| match call_result {
+        None if rejection => Some(assertion_style::respell_rejection(&shape, style)),
+        None => Some(assertion_style::respell(&shape, style)),
+        Some("promise") => assertion_style::respell_awaited(&shape, style, |value| {
+            parse_static_call_expression(value)
+                .is_some_and(|call| call_callee_is_owner(&call.callee, callable))
+                || (is_plain_identifier(value)
+                    && single_evidence_value(finding, "typescript_repair_observed_result: ")
+                        == Some("pending"))
+        }),
+        // An async iterator is not settled by `await`.
+        Some(_) => None,
     });
+    let unawaitable = has_shape && assertion_shape.is_none();
     let mut stop_conditions = vec![
         "Stop if the gap record is no longer present or loses agent-packet eligibility."
             .to_string(),
@@ -1835,6 +1845,17 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
     ];
     if let Some(boundary_stop) = target_shape.boundary_stop_condition() {
         stop_conditions.push(boundary_stop);
+    }
+    if call_result == Some("promise")
+        && let Some(owner) = callable
+        && assertion_shape
+            .as_deref()
+            .is_some_and(|shape| shape.contains("await "))
+    {
+        stop_conditions.push(format!(
+            "`{owner}` is `async`, so the assertion awaits its promise. Stop if the test \
+             callback that would hold it cannot be `async`."
+        ));
     }
     if bare_variant.is_some() {
         stop_conditions.push(
@@ -1889,7 +1910,16 @@ pub(crate) fn typescript_gap_record_for(finding: &Finding) -> Option<GapRecord> 
                 .to_string(),
         )
     } else {
-        target_shape.packet_ineligibility_reason()
+        target_shape.packet_ineligibility_reason().or_else(|| {
+            unawaitable.then(|| {
+                format!(
+                    "write an assertion that waits for the result of `{}` before this repair can \
+                     be handed to an agent: its call is asynchronous, and the related assertion's \
+                     form has no safe awaited spelling",
+                    callable.unwrap_or("the changed function")
+                )
+            })
+        })
     };
     // A value-only assertion such as expect(result) introduces no callable.
     // Any eligible route that does introduce or borrow a call must carry the

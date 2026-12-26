@@ -1111,7 +1111,16 @@ fn collect_nested_callback_assertions(
                 context.bindings,
                 true,
             ) {
-                out.extend(assertions);
+                // The parameter holds the settled value, not the promise the
+                // substituted receiver text spells (rule 9c).
+                let settled = format!("({receiver})");
+                out.extend(assertions.into_iter().map(|mut assertion| {
+                    assertion.settles_subject |= assertion
+                        .observed_expression
+                        .as_deref()
+                        .is_some_and(|observed| observed.contains(&settled));
+                    assertion
+                }));
             }
         }
         // RIPR-SPEC-0243 rule 16: an awaited or returned Playwright
@@ -1849,6 +1858,7 @@ pub(crate) fn expect_assertion_from_expression(
         rendered_call,
         loose_number_expected: false,
         loose_literal_pin: false,
+        settles_subject: async_modifier.is_some(),
         compares_reference_identity,
         expected_object_const,
     })
@@ -2014,6 +2024,7 @@ pub(crate) fn ava_assertion_from_expression(
         loose_number_expected: false,
         loose_literal_pin: false,
         expected_object_const: None,
+        settles_subject: false,
         compares_reference_identity: TypeScriptAssertion::ava_compares_reference_identity(method),
     })
 }
@@ -3116,6 +3127,7 @@ fn assert_call_assertion(
         loose_number_expected,
         loose_literal_pin,
         expected_object_const: None,
+        settles_subject: false,
         compares_reference_identity: (flavor == AssertFlavor::Uvu && method == "is")
             || TypeScriptAssertion::node_assert_compares_reference_identity(method),
     })
@@ -3500,6 +3512,7 @@ pub(crate) fn chai_expect_assertion_from_expression(
         loose_number_expected: false,
         loose_literal_pin: false,
         expected_object_const: None,
+        settles_subject: false,
         compares_reference_identity: false,
     })
 }
@@ -4889,7 +4902,7 @@ pub(crate) fn collect_oracle_metadata_evidence_lines(
                 &test.file,
                 test.evidence_line(assertion),
             );
-            lines.extend(repair_callable_evidence(
+            let repair_lines = repair_callable_evidence(
                 assertion,
                 test,
                 owner,
@@ -4897,7 +4910,29 @@ pub(crate) fn collect_oracle_metadata_evidence_lines(
                 sources,
                 alias_map,
                 workspace_root,
-            ));
+            );
+            // RIPR-SPEC-0243 rule 9c (#21887): a repair shape that calls an
+            // `async` owner has to await the call.
+            if !repair_lines.is_empty()
+                && let Some(result) =
+                    super::pending_promise_guard::owner_async_result(owner, sources)
+            {
+                lines.push(format!(
+                    "typescript_repair_call_result: {}",
+                    result.evidence_value()
+                ));
+                if super::pending_promise_guard::observes_pending_owner_call(
+                    candidate,
+                    assertion,
+                    owner,
+                    reexport_index,
+                    alias_map,
+                    workspace_root,
+                ) {
+                    lines.push("typescript_repair_observed_result: pending".to_string());
+                }
+            }
+            lines.extend(repair_lines);
             if *probe_family == ProbeFamily::Predicate
                 && candidate.relation.uses_oracle()
                 && let Some(observed) = assertion.observed_expression.as_deref()

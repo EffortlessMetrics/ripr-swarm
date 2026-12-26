@@ -11449,6 +11449,29 @@ fn classify_resolved_owner_once(
     let related_candidates = object_member_gate
         .as_ref()
         .map_or(related_candidates, |gate| &gate.kept);
+    // RIPR-SPEC-0243 rule 9c (#21887): a comparison of the promise an
+    // `async` owner returns with a literal is no exact-value check.
+    let pending_demoted = super::pending_promise_guard::ts_pending_promise_demotions(
+        owner,
+        related_candidates,
+        sources,
+        reexport_index,
+        alias_map,
+        workspace_root,
+    );
+    let pending_missing = super::pending_promise_guard::ts_pending_promise_missing(
+        owner,
+        related_candidates,
+        &pending_demoted,
+    );
+    let written_candidates = related_candidates;
+    let pending_rebound: Vec<TypeScriptRelatedCandidate<'_>>;
+    let related_candidates = if pending_demoted.is_empty() {
+        related_candidates
+    } else {
+        pending_rebound = ts_rebind_loose_literal_demotions(related_candidates, &pending_demoted);
+        &pending_rebound
+    };
     // RIPR-SPEC-0247 rule 2 (#17991): a loose `==` literal pin reads weak
     // for a change that may alter the value's type.
     let loose_demoted = ts_loose_literal_demotions(
@@ -13311,15 +13334,29 @@ fn classify_resolved_owner_once(
     }
     // #19164: the input can reach the changed fallback, but direct equality
     // on the call alone does not establish discrimination of that value.
+    // Rule 9c may already have withdrawn that equality; the tests as written
+    // still show that the input reaches the fallback.
     if static_limit.is_none()
         && context.single_line_replacement
-        && verdict.class == ExposureClass::Exposed
+        && (verdict.class == ExposureClass::Exposed
+            || (!pending_demoted.is_empty()
+                && infection
+                    .as_ref()
+                    .is_some_and(|infection| infection.shape == "fallback_literal")))
         && matches!(probe_shape.family, ProbeFamily::ReturnValue)
         && let Some(change) =
             old_line_text.and_then(|old| super::returned_option_guard::read(owner, old, line_text))
-        && only_direct_omitted_option_calls(&post_ladder_context, &change)
+        && only_direct_omitted_option_calls(
+            owner,
+            written_candidates,
+            alias_map,
+            workspace_root,
+            &change,
+        )
     {
+        infection = None;
         verdict.class = ExposureClass::WeaklyExposed;
+        verdict.observe_state = StageState::Yes;
         verdict.discriminate_state = StageState::Weak;
         verdict.missing = vec![format!(
             "The related tests omit the option in `{}`, but {}. Check the value produced by the changed fallback.",
@@ -13387,6 +13424,7 @@ fn classify_resolved_owner_once(
     }
     if !matches!(class, ExposureClass::Exposed) {
         missing.extend(ts_loose_literal_demotion_missing(&loose_demoted));
+        missing.extend(pending_missing);
     }
 
     // #17779: a strictness flip whose guarded branch returns a compared
@@ -18075,12 +18113,14 @@ fn ts_owner_mentions_in(text: &str, names: &[&str]) -> usize {
 /// Keep the prior reading if a related test consumes a promise or iterator,
 /// supplies the options argument, or uses the owner outside a direct assertion.
 fn only_direct_omitted_option_calls(
-    context: &TsPostLadderContext<'_>,
+    owner: &TypeScriptOwner,
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
     change: &super::returned_option_guard::Change,
 ) -> bool {
-    let owner = context.owner;
-    !context.candidates.is_empty()
-        && context.candidates.iter().all(|candidate| {
+    !candidates.is_empty()
+        && candidates.iter().all(|candidate| {
             let test = candidate.test;
             let body = ts_mask_literals_and_comments(&test.body_text);
             if !candidate.relation.uses_oracle()
@@ -18089,8 +18129,7 @@ fn only_direct_omitted_option_calls(
             {
                 return false;
             }
-            let names =
-                ts_owner_call_names(candidate, owner, context.alias_map, context.workspace_root);
+            let names = ts_owner_call_names(candidate, owner, alias_map, workspace_root);
             let mut direct = 0;
             for assertion in &test.assertions {
                 if !ts_assertion_mentions_owner(assertion, &names, &[]) {

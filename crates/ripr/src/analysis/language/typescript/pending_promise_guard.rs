@@ -1,0 +1,404 @@
+//! RIPR-SPEC-0243 rule 9c (#21887): a literal is never equal to the promise
+//! an `async` owner returns.
+//!
+//! `expect(load(50)).toBe("ok")` compares the promise itself with `"ok"`.
+//! It fails on every version of `load`, so it does not tell two versions
+//! apart, and it is not the exact-value check it is spelled as. The same
+//! holds for `assert.strictEqual(load(50), "ok")`, `t.is(load(50), "ok")`,
+//! `expect(load(50)).to.equal("ok")` and for `const p = load(50);
+//! expect(p).toBe("ok")`.
+//!
+//! The credit is withdrawn only when all of this is read, not assumed:
+//!
+//! - the owner is declared `async` (a function, an arrow or a method). A
+//!   `Promise<...>` annotation alone does not count, and a decorated method
+//!   may be replaced by its decorator;
+//! - the assertion's subject is one direct call of that owner, or a local
+//!   bound once to it, with no `await`, `.then(..)`, `.resolves` or
+//!   `.rejects` between the call and the comparison;
+//! - the expected value is a literal, so it cannot itself be a promise.
+
+use super::parse::parse_on_worker;
+use super::related_tests::{default_import_owner_locals, method_call_receivers};
+use super::*;
+use oxc_ast::ast::{ChainElement, ClassElement, MethodDefinitionKind, ObjectProperty};
+use oxc_ast_visit::{Visit, walk};
+use oxc_span::GetSpan;
+use std::collections::HashMap;
+
+/// What a call of a function declared `async` returns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AsyncResult {
+    /// `async function f()`, `async () => ..`, `async m() {}`.
+    Promise,
+    /// `async function* f()`: an iterator, which `await` does not unwrap.
+    Iterator,
+}
+
+impl AsyncResult {
+    fn of(is_async: bool, generator: bool) -> Option<Self> {
+        match (is_async, generator) {
+            (true, false) => Some(Self::Promise),
+            (true, true) => Some(Self::Iterator),
+            (false, _) => None,
+        }
+    }
+
+    /// The `typescript_repair_call_result: ` evidence value.
+    pub(super) fn evidence_value(self) -> &'static str {
+        match self {
+            Self::Promise => "promise",
+            Self::Iterator => "async_iterator",
+        }
+    }
+}
+
+/// What a call of `owner` returns when its declaration says `async`; `None`
+/// for a synchronous owner and for one whose declaration is not read.
+pub(super) fn owner_async_result(
+    owner: &TypeScriptOwner,
+    sources: Option<&HashMap<PathBuf, String>>,
+) -> Option<AsyncResult> {
+    if owner.decorated || owner.method_kind != TypeScriptMethodKind::Ordinary {
+        return None;
+    }
+    let text = owner.source_text.as_deref()?;
+    let is_method = matches!(owner.owner_kind, OwnerKind::Method | OwnerKind::ClassMethod);
+    if text.contains("async")
+        && let Some(result) = declared_async(&owner.file, text, is_method)
+    {
+        return Some(result);
+    }
+    // The span of a shorthand method of an object literal starts at its
+    // parameter list, after the `async` keyword. Read the file for it.
+    if is_method || !text.starts_with(['(', '<']) {
+        return None;
+    }
+    let source = sources?.get(&owner.file)?;
+    source.contains("async").then_some(())?;
+    shorthand_method_async(owner, source, text)
+}
+
+/// The owner's own span read as one function, arrow or class method.
+fn declared_async(file: &Path, text: &str, is_method: bool) -> Option<AsyncResult> {
+    let wrapped = if is_method {
+        format!("class Owner {{\n{text}\n}}")
+    } else {
+        format!("(\n{text}\n)")
+    };
+    parse_on_worker(file, &wrapped, move |file, source, arena| {
+        let tree = Parser::new(arena, source, source_type_for(file)).parse();
+        if tree.panicked || !tree.errors.is_empty() {
+            return None;
+        }
+        match tree.program.body.as_slice() {
+            [Statement::ExpressionStatement(only)] if !is_method => {
+                match only.expression.without_parentheses() {
+                    Expression::ArrowFunctionExpression(arrow) => {
+                        AsyncResult::of(arrow.r#async, false)
+                    }
+                    Expression::FunctionExpression(function) => {
+                        AsyncResult::of(function.r#async, function.generator)
+                    }
+                    _ => None,
+                }
+            }
+            [Statement::ClassDeclaration(class)] if is_method => match class.body.body.as_slice() {
+                [ClassElement::MethodDefinition(method)]
+                    if method.kind == MethodDefinitionKind::Method =>
+                {
+                    AsyncResult::of(method.value.r#async, method.value.generator)
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    })
+    .ok()
+    .flatten()
+}
+
+/// The object-literal method named like the owner whose function is `text`.
+/// Two such methods that disagree leave the owner unread.
+fn shorthand_method_async(
+    owner: &TypeScriptOwner,
+    source: &str,
+    text: &str,
+) -> Option<AsyncResult> {
+    struct Methods<'s> {
+        name: String,
+        text: String,
+        source: &'s str,
+        found: Vec<Option<AsyncResult>>,
+    }
+    impl<'a> Visit<'a> for Methods<'_> {
+        fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {
+            if property.method
+                && property.key.static_name().as_deref() == Some(self.name.as_str())
+                && let Expression::FunctionExpression(function) = &property.value
+                && function.span.source_text(self.source) == self.text
+            {
+                self.found
+                    .push(AsyncResult::of(function.r#async, function.generator));
+            }
+            walk::walk_object_property(self, property);
+        }
+    }
+    let (name, text) = (owner.name.clone(), text.to_owned());
+    parse_on_worker(&owner.file, source, move |file, source, arena| {
+        let tree = Parser::new(arena, source, source_type_for(file)).parse();
+        if tree.panicked {
+            return None;
+        }
+        let mut methods = Methods {
+            name,
+            text,
+            source,
+            found: Vec::new(),
+        };
+        methods.visit_program(&tree.program);
+        let first = methods.found.first().copied().flatten()?;
+        methods
+            .found
+            .iter()
+            .all(|found| *found == Some(first))
+            .then_some(first)
+    })
+    .ok()
+    .flatten()
+}
+
+/// The callee of an expression that is one call and nothing around it.
+#[derive(Debug, PartialEq, Eq)]
+enum DirectCallee {
+    /// `load(..)`.
+    Name(String),
+    /// `receiver.load(..)`, with the receiver as written.
+    Member { receiver: String, name: String },
+    /// `new Store(..).load(..)`.
+    Constructed { class: String, name: String },
+}
+
+/// `text` as one un-awaited call. Parentheses and type assertions around it
+/// do not change its value; `await`, a member read, `.then(..)` or any other
+/// operation does, and yields `None`.
+fn direct_callee(file: &Path, text: &str) -> Option<DirectCallee> {
+    if !text.contains('(') {
+        return None;
+    }
+    parse_on_worker(file, text, |file, source, arena| {
+        let expression = Parser::new(arena, source, source_type_for(file))
+            .parse_expression()
+            .ok()?;
+        let callee = match expression.get_inner_expression() {
+            Expression::CallExpression(call) => &call.callee,
+            Expression::ChainExpression(chain) => match &chain.expression {
+                ChainElement::CallExpression(call) => &call.callee,
+                _ => return None,
+            },
+            _ => return None,
+        };
+        match callee.get_inner_expression() {
+            Expression::Identifier(id) => Some(DirectCallee::Name(id.name.to_string())),
+            Expression::StaticMemberExpression(access) => {
+                let name = access.property.name.to_string();
+                Some(match access.object.get_inner_expression() {
+                    Expression::NewExpression(new) => DirectCallee::Constructed {
+                        class: new.callee.span().source_text(source).to_string(),
+                        name,
+                    },
+                    object => DirectCallee::Member {
+                        receiver: object.span().source_text(source).to_string(),
+                        name,
+                    },
+                })
+            }
+            _ => None,
+        }
+    })
+    .ok()
+    .flatten()
+}
+
+/// The spellings by which one test calls the owner.
+struct OwnerCallNames {
+    names: Vec<String>,
+    /// Receivers whose member named like the owner is the owner.
+    receivers: Vec<String>,
+    /// Classes whose instances' member named like the owner is the owner.
+    constructors: Vec<String>,
+}
+
+impl OwnerCallNames {
+    fn read(
+        candidate: &TypeScriptRelatedCandidate<'_>,
+        owner: &TypeScriptOwner,
+        reexport_index: &ReExportIndex,
+        alias_map: Option<&TsAliasMap>,
+        workspace_root: Option<&Path>,
+    ) -> Self {
+        let test = candidate.test;
+        if matches!(owner.owner_kind, OwnerKind::Method | OwnerKind::ClassMethod) {
+            let calls = method_call_receivers(test, owner, alias_map, workspace_root);
+            let (receivers, constructors) =
+                calls.map_or_else(Default::default, |calls| (calls.bound, calls.constructors));
+            return Self {
+                names: Vec::new(),
+                receivers,
+                constructors,
+            };
+        }
+        let mut names: Vec<String> =
+            import_alias_owner_locals(test, owner, alias_map, workspace_root)
+                .into_iter()
+                .chain(default_import_owner_locals(
+                    test,
+                    owner,
+                    alias_map,
+                    workspace_root,
+                ))
+                .map(str::to_string)
+                .collect();
+        if related_tests::bare_owner_name_is_owner(
+            candidate,
+            owner,
+            reexport_index,
+            alias_map,
+            workspace_root,
+        ) {
+            names.push(owner.name.clone());
+        }
+        Self {
+            names,
+            receivers: unshadowed_owner_namespace_receivers(test, owner, alias_map, workspace_root),
+            constructors: Vec::new(),
+        }
+    }
+
+    fn names_owner(&self, callee: &DirectCallee, owner: &str) -> bool {
+        match callee {
+            DirectCallee::Name(name) => self.names.contains(name),
+            DirectCallee::Member { receiver, name } => {
+                name == owner && self.receivers.contains(receiver)
+            }
+            DirectCallee::Constructed { class, name } => {
+                name == owner && self.constructors.contains(class)
+            }
+        }
+    }
+
+    /// `true` when `assertion` observes the un-awaited result of the owner,
+    /// written in the assertion or held by a local bound once to it.
+    fn observes_pending_call(
+        &self,
+        test: &TypeScriptTest,
+        assertion: &TypeScriptAssertion,
+        owner: &TypeScriptOwner,
+    ) -> bool {
+        let Some(observed) = assertion.observed_expression.as_deref() else {
+            return false;
+        };
+        let direct = |text: &str| {
+            direct_callee(&test.file, text)
+                .is_some_and(|callee| self.names_owner(&callee, &owner.name))
+        };
+        direct(observed)
+            || classifier::observed_local_initializer(test, assertion)
+                .is_some_and(|local| direct(&local.text))
+    }
+}
+
+/// A comparison with a literal that no promise satisfies.
+fn pins_a_literal(assertion: &TypeScriptAssertion) -> bool {
+    !assertion.settles_subject
+        && matches!(assertion.oracle_kind, OracleKind::ExactValue)
+        && assertion.error_payload.is_none()
+        && assertion.expected_value_or_variant.is_some()
+}
+
+/// Whether `assertion` of `candidate` observes the un-awaited result of
+/// `owner`, whatever it compares it with. The caller has read the owner as
+/// `async`.
+pub(super) fn observes_pending_owner_call(
+    candidate: &TypeScriptRelatedCandidate<'_>,
+    assertion: &TypeScriptAssertion,
+    owner: &TypeScriptOwner,
+    reexport_index: &ReExportIndex,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> bool {
+    !assertion.settles_subject
+        && OwnerCallNames::read(candidate, owner, reexport_index, alias_map, workspace_root)
+            .observes_pending_call(candidate.test, assertion, owner)
+}
+
+/// Per-change copies of the related tests that compare the owner's promise
+/// with a literal, each with its position in `candidates`. The copies read
+/// those assertions `relational_check` / weak. Empty for a synchronous owner.
+pub(super) fn ts_pending_promise_demotions(
+    owner: &TypeScriptOwner,
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+    sources: Option<&HashMap<PathBuf, String>>,
+    reexport_index: &ReExportIndex,
+    alias_map: Option<&TsAliasMap>,
+    workspace_root: Option<&Path>,
+) -> Vec<(usize, TypeScriptTest)> {
+    let pinned = |candidate: &TypeScriptRelatedCandidate<'_>| {
+        candidate.test.assertions.iter().any(pins_a_literal)
+    };
+    if !candidates.iter().any(pinned) || owner_async_result(owner, sources).is_none() {
+        return Vec::new();
+    }
+    let mut demoted = Vec::new();
+    for (index, candidate) in candidates.iter().enumerate() {
+        if !pinned(candidate) {
+            continue;
+        }
+        let calls =
+            OwnerCallNames::read(candidate, owner, reexport_index, alias_map, workspace_root);
+        let mut test: Option<TypeScriptTest> = None;
+        for (position, assertion) in candidate.test.assertions.iter().enumerate() {
+            if !pins_a_literal(assertion)
+                || !calls.observes_pending_call(candidate.test, assertion, owner)
+            {
+                continue;
+            }
+            let copy = test.get_or_insert_with(|| candidate.test.clone());
+            if let Some(copy) = copy.assertions.get_mut(position) {
+                copy.oracle_kind = OracleKind::RelationalCheck;
+                copy.oracle_strength = OracleStrength::Weak;
+                copy.oracle_confidence = derive_oracle_confidence(
+                    &copy.oracle_strength,
+                    &copy.expected_value_or_variant,
+                    None,
+                );
+                copy.loose_literal_pin = false;
+                copy.compares_reference_identity = false;
+            }
+        }
+        demoted.extend(test.map(|test| (index, test)));
+    }
+    demoted
+}
+
+/// The sentence a finding carries when a related test compares the owner's
+/// promise with a literal.
+pub(super) fn ts_pending_promise_missing(
+    owner: &TypeScriptOwner,
+    candidates: &[TypeScriptRelatedCandidate<'_>],
+    demoted: &[(usize, TypeScriptTest)],
+) -> Option<String> {
+    let (index, test) = demoted.first()?;
+    let original = candidates.get(*index)?.test;
+    let line = test
+        .assertions
+        .iter()
+        .zip(&original.assertions)
+        .find(|(copy, original)| copy.oracle_kind != original.oracle_kind)
+        .map(|(copy, _)| copy.line)?;
+    Some(format!(
+        "The assertion at {}:{line} compares the un-awaited result of the `async` `{}` with a literal. It reads the promise, not the value inside it, so it does not observe this change; `await` the call before comparing.",
+        normalized_path(&test.file),
+        owner.name,
+    ))
+}

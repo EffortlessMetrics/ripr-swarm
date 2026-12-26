@@ -138,6 +138,7 @@ mod fast_check;
 mod fast_check_tests;
 mod named_object_calls;
 mod passed_closure_guard;
+mod pending_promise_guard;
 mod push_argument_guard;
 mod returned_member_effect;
 #[cfg(test)]

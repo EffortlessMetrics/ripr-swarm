@@ -2,7 +2,9 @@
 //! assertion style (#17346).
 
 use super::AssertionStyle::{Ava, Chai, Matcher, NodeAssert, NodeTestContext};
-use super::{is_rejection_assertion, respell, respell_rejection, style_of_assertion};
+use super::{
+    is_rejection_assertion, respell, respell_awaited, respell_rejection, style_of_assertion,
+};
 
 #[test]
 fn node_assert_spells_the_value_and_throw_shapes() {
@@ -292,5 +294,47 @@ fn only_a_rejection_assertion_waits() {
         "await expect(parse(1)).resolves.toBe(1)",
     ] {
         assert!(!is_rejection_assertion(sync), "{sync}");
+    }
+}
+
+#[test]
+fn an_async_owner_is_awaited_in_every_style() {
+    let pending = |value: &str| value == "load(50)" || value == "p";
+    let awaited = |shape: &str, style| respell_awaited(shape, style, pending);
+    for (style, spelled) in [
+        (Matcher, "expect(await load(50)).toBe(expected)"),
+        (NodeAssert, "assert.strictEqual(await load(50), expected)"),
+        (
+            NodeTestContext,
+            "t.assert.strictEqual(await load(50), expected)",
+        ),
+        (Ava, "t.is(await load(50), expected)"),
+        (Chai, "expect(await load(50)).to.equal(expected)"),
+    ] {
+        assert_eq!(
+            awaited("expect(load(50)).toBe(expected)", style).as_deref(),
+            Some(spelled)
+        );
+    }
+    assert_eq!(
+        awaited("expect(p).toBe(expected)", Matcher).as_deref(),
+        Some("expect(await p).toBe(expected)")
+    );
+    // A local that holds the settled value is not awaited again.
+    assert_eq!(
+        awaited("expect(result).toBe(expected)", Matcher).as_deref(),
+        Some("expect(result).toBe(expected)")
+    );
+    assert_eq!(
+        awaited("expect(() => load(50)).toThrow(TypeError)", Matcher).as_deref(),
+        Some("await expect(() => load(50)).rejects.toThrow(TypeError)")
+    );
+    // No awaited form is known to be right, so none is offered.
+    for (shape, style) in [
+        ("expect(JSON.stringify(load(50))).toBe(expected)", Matcher),
+        ("expect(() => load(50)).toThrow(TypeError)", Chai),
+        ("expect(await load(50)).toThrow(TypeError)", Matcher),
+    ] {
+        assert_eq!(awaited(shape, style), None, "{shape}");
     }
 }
