@@ -1,0 +1,14 @@
+# Optional raw transport decoding only. Project selection and process ownership
+# are outside this parser and are still required by #6540.
+[[extend]]
+id = "RIPR-SPEC-0414"
+code = [
+  "crates/ripr/src/analysis/go_list.rs",
+  "crates/ripr/src/analysis/go_list/records.rs",
+]
+tests = [
+  "crates/ripr/src/analysis/go_list/tests.rs::consecutive_package_test_and_error_rows_survive_chunk_boundaries",
+  "crates/ripr/src/analysis/go_list/tests.rs::applies_exact_limits_to_total_wire_bytes_packages_and_skipped_fields",
+  "crates/ripr/src/analysis/go_list/tests.rs::malformed_or_truncated_tail_never_returns_a_successful_prefix",
+  "crates/ripr/src/analysis/go_list/tests.rs::stops_reading_after_a_bound_and_distinguishes_pipe_failure",
+]
