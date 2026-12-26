@@ -274,17 +274,14 @@ impl IndexedRowKind {
         }
     }
 
-    fn rows<'a>(self, finding: &'a serde_json::Map<String, Value>) -> Option<&'a Vec<Value>> {
+    fn rows(self, finding: &serde_json::Map<String, Value>) -> Option<&Vec<Value>> {
         match self {
             Self::ObservedValue => finding.get(ACTIVATION)?.get(OBSERVED_VALUES)?.as_array(),
             Self::FlowSink => finding.get(FLOW_SINKS)?.as_array(),
         }
     }
 
-    fn rows_mut<'a>(
-        self,
-        finding: &'a mut serde_json::Map<String, Value>,
-    ) -> Option<&'a mut Vec<Value>> {
+    fn rows_mut(self, finding: &mut serde_json::Map<String, Value>) -> Option<&mut Vec<Value>> {
         match self {
             Self::ObservedValue => finding
                 .get_mut(ACTIVATION)?
